@@ -169,6 +169,7 @@ describe("Market page (/futures/[id]) — failed vs truly empty states", () => {
     const h = host as unknown as FakeEl;
     const errBox = findAll(h, (el) => el["data-testid"] === "futures-history-error")[0];
     expect(errBox).toBeDefined();
+    expect(findAll(errBox, (el) => el["role"] === "alert").length).toBeGreaterThanOrEqual(1);
     expect(h.textContent).toContain("Couldn't load probability history.");
     expect(h.textContent).not.toContain("Limited probability history available");
 
@@ -181,6 +182,7 @@ describe("Market page (/futures/[id]) — failed vs truly empty states", () => {
     );
 
     expect(findAll(h, (el) => el["data-testid"] === "futures-history-error")).toHaveLength(0);
+    expect(findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))).toHaveLength(0);
     expect(h.textContent).toContain("No readings in");
 
     await act(async () => root.unmount());
