@@ -98,9 +98,6 @@ export default function GameNuggetsDeckView({
     <main className="mx-auto max-w-5xl px-4 py-6">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
         <div className="flex flex-wrap items-center gap-3">
-          <Link href="/grade/groupings" className="hover:underline">
-            ← Groupings
-          </Link>
           <span>Slate: {deck.slate_id}</span>
           <span>Grader: {grader}</span>
           {builtLabel && <span>Built {builtLabel}</span>}

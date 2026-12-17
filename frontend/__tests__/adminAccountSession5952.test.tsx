@@ -452,13 +452,11 @@ describe("#5952 /grade and /grade/groupings recover from a 403 deck read via cle
     expect(errors[0]).toContain("500");
   });
 
-  it("both /grade and /grade/groupings wire deck-read failures through handleGradeDeckReadError", () => {
+  it("/grade wires deck-read failures through handleGradeDeckReadError", () => {
     const fs = require("fs") as typeof import("fs");
     const path = require("path") as typeof import("path");
-    for (const rel of ["app/grade/page.tsx", "app/grade/groupings/page.tsx"]) {
-      const source = fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
-      expect(source).toContain("handleGradeDeckReadError");
-      expect(source).toContain("clearSecret");
-    }
+    const source = fs.readFileSync(path.join(__dirname, "..", "app/grade/page.tsx"), "utf8");
+    expect(source).toContain("handleGradeDeckReadError");
+    expect(source).toContain("clearSecret");
   });
 });
