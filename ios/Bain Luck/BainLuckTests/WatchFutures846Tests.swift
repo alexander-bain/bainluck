@@ -335,5 +335,42 @@ final class WatchFutures846Tests: XCTestCase {
             XCTAssertTrue(detailSetJoined.contains("Lost"), "\(spec.tag) settled detail missing Lost: \(detailSetJoined)")
         }
     }
+
+    func testLongSingleWordRunnerUpsNeverSliceMidWordAt41And49Millimeters() throws {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let obs = now.addingTimeInterval(-120)
+        XCTAssertNil(WatchRectangularReading.wholeWordFutureOutcome("Thunderbolts", percentText: "31%", limit: 13))
+        XCTAssertEqual(WatchRectangularReading.wholeWordFutureOutcome("Harbor City", percentText: "31%", limit: 13), "Harbor")
+
+        let runnerUps: [WatchFutureComplicationFacts15195.RunnerUp] = [
+            .init(name: "Thunderbolts", percent: 31),
+            .init(name: "Silverstream", percent: 27),
+        ]
+        let snap = try XCTUnwrap(WatchComplicationProjection.futureSnapshot(
+            marketID: 99_846,
+            marketTitle: "2030 Cloudberry Cup Winner",
+            outcomeName: "Northstar Club",
+            probability: 0.42,
+            observedAt: obs,
+            savedAt: now,
+            runnerUps: runnerUps
+        ))
+
+        for spec in [(tag: "41mm", compW: CGFloat(150), compH: CGFloat(62)),
+                     (tag: "49mm", compW: CGFloat(182), compH: CGFloat(76))] {
+            let (_, obsLines) = try renderFixedView(
+                WatchSavedComplicationContent(snapshot: snap, now: now),
+                width: spec.compW,
+                height: spec.compH
+            )
+            let lines = obsLines.compactMap { $0.topCandidates(1).first?.string }
+            let joined = lines.joined(separator: "\n")
+            XCTAssertFalse(lines.contains(where: { $0.contains("…") || $0.contains("...") }), "\(spec.tag) long Next ellipsis: \(joined)")
+            XCTAssertFalse(joined.contains("Thunderbo\n") || joined.contains("Thunderbo ") || joined.contains("Silverstr"), "\(spec.tag) sliced single word mid-word: \(joined)")
+            if joined.contains("Next:") {
+                XCTAssertTrue(joined.contains("Thunderbolts"), "\(spec.tag) Next line must keep whole word Thunderbolts: \(joined)")
+            }
+        }
+    }
     #endif
 }
