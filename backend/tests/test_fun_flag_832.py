@@ -1268,3 +1268,78 @@ async def test_849a_owner_great_skips_category_label_only(monkeypatch) -> None:
         assert r1203["daily"]["eligible"] is False
         assert r1203["daily"]["steps"]["content_rules"]["reason"] == "disallowed_daily_subject"
 
+
+def test_849a_validate_written_card_subject_step() -> None:
+    """849: A — validate_written_card skips category label only for owner-Great, never copy/ungraded."""
+    from app.utils.guess_daily_writer import validate_written_card
+
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+    res_iso = datetime(2024, 6, 20, 12, 0, tzinfo=timezone.utc).isoformat()
+    base_detail = {
+        "id": 1201,
+        "name": "Will the city council approve the bridge budget?",
+        "status": "open",
+        "category": "politics",
+        "llm_sport_category": "economics",
+        "resolution_date": res_iso,
+        "outcomes": [
+            {"id": 12011, "name": "Yes", "probability": 0.55, "current_probability": 0.55, "last_updated": now.isoformat()},
+            {"id": 12012, "name": "No", "probability": 0.45, "current_probability": 0.45, "last_updated": now.isoformat()},
+        ],
+    }
+
+    def _card(prompt: str) -> dict:
+        return {
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🏛️",
+            "prompt": prompt,
+            "short": "Bridge budget",
+            "context": "Council members review the capital spending plan this month.",
+            "roastHigh": "{n} saw {g}% for {o}.",
+            "roastLow": "{n} saw {g}% for {o}.",
+            "source": {"market_id": 1201, "outcome_name": "Yes"},
+        }
+
+    # 1. Great politics-category market with plain words gets past the subject step
+    reasons_great: list[str] = []
+    validate_written_card(
+        _card("City council approves the bridge budget."),
+        expected_step="hard",
+        market_details={1201: {**base_detail, "owner_great": True}},
+        reference_time=now,
+        day_seed="2024-06-11",
+        played_fps=set(),
+        reasons_out=reasons_great,
+    )
+    assert "disallowed_subject" not in reasons_great
+
+    # 2. Same Great politics-category market with an election word in card text -> refused disallowed_subject
+    reasons_election: list[str] = []
+    ok_election = validate_written_card(
+        _card("Primary election turnout exceeds expectations."),
+        expected_step="hard",
+        market_details={1201: {**base_detail, "owner_great": True}},
+        reference_time=now,
+        day_seed="2024-06-11",
+        played_fps=set(),
+        reasons_out=reasons_election,
+    )
+    assert ok_election is False
+    assert reasons_election == ["disallowed_subject"]
+
+    # 3. Ungraded politics-category market with plain words -> refused disallowed_subject
+    reasons_ungraded: list[str] = []
+    ok_ungraded = validate_written_card(
+        _card("City council approves the bridge budget."),
+        expected_step="hard",
+        market_details={1201: dict(base_detail)},
+        reference_time=now,
+        day_seed="2024-06-11",
+        played_fps=set(),
+        reasons_out=reasons_ungraded,
+    )
+    assert ok_ungraded is False
+    assert reasons_ungraded == ["disallowed_subject"]
+
+
