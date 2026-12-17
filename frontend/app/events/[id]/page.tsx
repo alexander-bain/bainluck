@@ -1057,12 +1057,16 @@ export default function EventPage({ params }: EventPageProps) {
   quoteHistoryRangeRef.current = fullHistoryRequested;
 
   const hasInvalidHistoryItem = (arr: unknown): boolean =>
-    Array.isArray(arr) && arr.some((item) => !item || typeof item !== "object");
+    Array.isArray(arr) && arr.some((item) => !item || typeof item !== "object" || Array.isArray(item));
+  const hasNonArrayWhenPresent = (arr: unknown): boolean =>
+    arr !== undefined && arr !== null && !Array.isArray(arr);
   const hasInvalidHistorySeriesMap = (seriesMap: unknown): boolean =>
     !!seriesMap &&
     typeof seriesMap === "object" &&
     !Array.isArray(seriesMap) &&
-    Object.values(seriesMap).some((points) => points !== null && hasInvalidHistoryItem(points));
+    Object.values(seriesMap).some(
+      (points) => points !== null && (!Array.isArray(points) || hasInvalidHistoryItem(points)),
+    );
   const isMalformedHistoryPayload = (raw: unknown): boolean => {
     if (raw === null) return true;
     if (raw === undefined) return false;
@@ -1075,13 +1079,27 @@ export default function EventPage({ params }: EventPageProps) {
       aggregate_line?: unknown;
       bookmaker_history?: unknown;
     };
+    const bookmakerNonMap =
+      candidate.bookmaker_history !== undefined &&
+      candidate.bookmaker_history !== null &&
+      (typeof candidate.bookmaker_history !== "object" || Array.isArray(candidate.bookmaker_history));
+    const winProbNonCollection =
+      candidate.win_prob_history !== undefined &&
+      candidate.win_prob_history !== null &&
+      typeof candidate.win_prob_history !== "object";
     return (
       (!Array.isArray(candidate.history) &&
         !Array.isArray(candidate.score_history) &&
         !Array.isArray(candidate.espn_history) &&
         !Array.isArray(candidate.win_prob_history) &&
         !Array.isArray(candidate.aggregate_line) &&
-        (!candidate.bookmaker_history || typeof candidate.bookmaker_history !== "object")) ||
+        (!candidate.bookmaker_history || typeof candidate.bookmaker_history !== "object" || Array.isArray(candidate.bookmaker_history))) ||
+      hasNonArrayWhenPresent(candidate.history) ||
+      hasNonArrayWhenPresent(candidate.score_history) ||
+      hasNonArrayWhenPresent(candidate.espn_history) ||
+      hasNonArrayWhenPresent(candidate.aggregate_line) ||
+      bookmakerNonMap ||
+      winProbNonCollection ||
       hasInvalidHistoryItem(candidate.history) ||
       hasInvalidHistoryItem(candidate.score_history) ||
       hasInvalidHistoryItem(candidate.espn_history) ||
