@@ -107,6 +107,69 @@ function describeShowdownLinkError(status: number | null, detail: string | null)
   };
 }
 
+function hasValidCardList(cards: unknown, expectedCount: number, requireAnswer: boolean): boolean {
+  if (!Array.isArray(cards) || cards.length !== expectedCount) return false;
+  return cards.every((c) => {
+    if (!c || typeof c !== "object") return false;
+    const rec = c as Record<string, unknown>;
+    if (typeof rec.id !== "string" || typeof rec.prompt !== "string") return false;
+    if (requireAnswer) {
+      return typeof rec.answer === "number" && Number.isFinite(rec.answer);
+    }
+    return true;
+  });
+}
+
+function hasValidSubmittedRoundPayload(view: unknown, expectedCount: number): view is ShowdownSubmittedRoundView {
+  if (!view || typeof view !== "object") return false;
+  const v = view as Record<string, unknown>;
+  const viewerSeat = v.viewer_seat;
+  if (typeof viewerSeat !== "number" || !Number.isFinite(viewerSeat)) return false;
+  if (!hasValidCardList(v.cards, expectedCount, true)) return false;
+  if (
+    !Array.isArray(v.luck_guesses) ||
+    v.luck_guesses.length < expectedCount ||
+    !v.luck_guesses.slice(0, expectedCount).every((g) => typeof g === "number" && Number.isFinite(g))
+  ) {
+    return false;
+  }
+  if (!Array.isArray(v.seats) || v.seats.length === 0) return false;
+  let hasViewerSeat = false;
+  for (const s of v.seats) {
+    if (!s || typeof s !== "object") return false;
+    const seat = s as Record<string, unknown>;
+    if (typeof seat.seat_number !== "number" || !Number.isFinite(seat.seat_number)) return false;
+    if (typeof seat.nickname !== "string" || !seat.nickname.trim()) return false;
+    if (
+      !Array.isArray(seat.guesses) ||
+      seat.guesses.length !== expectedCount ||
+      !seat.guesses.every((g) => typeof g === "number" && Number.isFinite(g))
+    ) {
+      return false;
+    }
+    if (seat.seat_number === viewerSeat) hasViewerSeat = true;
+  }
+  return hasViewerSeat;
+}
+
+function hasValidOpenRoundPayload(view: unknown, expectedCount: number): view is ShowdownUnsubmittedRoundView {
+  if (!view || typeof view !== "object") return false;
+  const v = view as Record<string, unknown>;
+  if (!hasValidCardList(v.cards, expectedCount, false)) return false;
+  if (typeof v.seat_count !== "number" || !Number.isFinite(v.seat_count)) return false;
+  if (typeof v.seats_remaining !== "number" || !Number.isFinite(v.seats_remaining)) return false;
+  if (!Array.isArray(v.seats)) return false;
+  return v.seats.every((s) => {
+    if (!s || typeof s !== "object") return false;
+    const seat = s as Record<string, unknown>;
+    return (
+      typeof seat.seat_number === "number" &&
+      Number.isFinite(seat.seat_number) &&
+      typeof seat.nickname === "string"
+    );
+  });
+}
+
 export default function ShowdownLinkRound({
   initialRoundCode,
   onBackToFresh,
@@ -171,15 +234,30 @@ export default function ShowdownLinkRound({
     try {
       const view = await fetchShowdownRound(code, storedToken, controller.signal);
       if (seq !== loadSeqRef.current || ownerKey !== currentAuthKeyRef.current) return;
-      const isSubmittedView = "viewer_seat" in view && typeof view.viewer_seat === "number";
       const expectedCardCount =
         submittedRoundRef.current?.cards.length ?? openRoundRef.current?.cards.length ?? SHOWDOWN_CARDS;
-      const hasValidCards = Array.isArray(view.cards) && view.cards.length === expectedCardCount;
-      const hasValidSeats = !isSubmittedView || (Array.isArray(view.seats) && view.seats.length > 0);
-      const missingViewerSeat =
+      const rawObj = view && typeof view === "object" ? (view as unknown as Record<string, unknown>) : null;
+      const isSubmittedView = Boolean(rawObj && typeof rawObj.viewer_seat === "number");
+      const hasCardCount = Boolean(rawObj && hasValidCardList(rawObj.cards, expectedCardCount, false));
+      const validSubmitted =
+        isSubmittedView && hasValidSubmittedRoundPayload(view, expectedCardCount) ? view : null;
+      const validOpen =
         !isSubmittedView &&
-        ((quiet && submittedRoundRef.current !== null) || "luck_guesses" in view || "result" in view);
-      if (!hasValidCards || !hasValidSeats || missingViewerSeat) {
+        rawObj !== null &&
+        !("luck_guesses" in rawObj) &&
+        !("result" in rawObj) &&
+        hasValidOpenRoundPayload(view, expectedCardCount)
+          ? view
+          : null;
+      if (validSubmitted) {
+        setSubmittedRound(validSubmitted);
+        setOpenRound(null);
+        setPhase("final");
+      } else if (validOpen && !(quiet && submittedRoundRef.current !== null)) {
+        setOpenRound(validOpen);
+        setSubmittedRound(null);
+        setPhase("setup");
+      } else {
         if (quiet) {
           throw new Error("Could not refresh these Showdown results right now. Try again.");
         }
@@ -187,19 +265,11 @@ export default function ShowdownLinkRound({
         setSubmittedRound(null);
         setErrorStatus(null);
         setErrorDetail(
-          hasValidCards
+          hasCardCount
             ? "Could not open this Showdown round right now."
             : "This Showdown round has no cards ready right now.",
         );
         setPhase("error");
-      } else if (isSubmittedView) {
-        setSubmittedRound(view);
-        setOpenRound(null);
-        setPhase("final");
-      } else {
-        setOpenRound(view);
-        setSubmittedRound(null);
-        setPhase("setup");
       }
     } catch (err) {
       if (seq !== loadSeqRef.current || ownerKey !== currentAuthKeyRef.current) return;
@@ -338,6 +408,9 @@ export default function ShowdownLinkRound({
         seatToken: token,
       });
       if (requestAuthKey !== currentAuthKeyRef.current) return;
+      if (!hasValidSubmittedRoundPayload(completed, openRound.cards.length)) {
+        throw new Error("Could not save your guesses right now. Try again.");
+      }
       saveShowdownSeatToken(openRound.round_code, token, requestAuthKey);
       setSubmittedRound(completed);
       setOpenRound(null);
