@@ -322,18 +322,31 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   const isMalformedHistoryOutcome = (entry: unknown): boolean => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
     const candidate = entry as { outcome_id?: unknown; history?: unknown };
-    if (typeof candidate.outcome_id !== "number" || !Number.isFinite(candidate.outcome_id)) {
+    if (typeof candidate.outcome_id !== "number" || !Number.isInteger(candidate.outcome_id)) {
       return true;
     }
     if (!Array.isArray(candidate.history)) return true;
     return candidate.history.some(isMalformedHistoryPoint);
   };
-  const isMalformedHistoryPayload = (payload: unknown): boolean =>
-    !payload ||
-    typeof payload !== "object" ||
-    Array.isArray(payload) ||
-    !Array.isArray((payload as { outcomes?: unknown }).outcomes) ||
-    (payload as { outcomes: unknown[] }).outcomes.some(isMalformedHistoryOutcome);
+  const isMalformedHistoryPayload = (payload: unknown): boolean => {
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      Array.isArray(payload) ||
+      !Array.isArray((payload as { outcomes?: unknown }).outcomes)
+    ) {
+      return true;
+    }
+    const outcomes = (payload as { outcomes: unknown[] }).outcomes;
+    const seenIds = new Set<number>();
+    for (const entry of outcomes) {
+      if (isMalformedHistoryOutcome(entry)) return true;
+      const outcomeId = (entry as { outcome_id: number }).outcome_id;
+      if (seenIds.has(outcomeId)) return true;
+      seenIds.add(outcomeId);
+    }
+    return false;
+  };
 
   const {
     data: historyData,
