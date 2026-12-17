@@ -141,7 +141,7 @@ import {
   type ReminderEmailStatus,
 } from "./BackTomorrowChecklist";
 import CardRatingBar from "./CardRatingBar";
-import PureLuckFace, { type PureLuckPose } from "./PureLuckFace";
+import PureLuckFace, { pureLuckResultPose, type PureLuckPose } from "./PureLuckFace";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import ScoreCurveCard from "./ScoreCurveCard";
 import SignedInStatsPanel, { formatTodayRankLabel } from "./SignedInStatsPanel";
@@ -1012,6 +1012,7 @@ function StepTable({
   pack,
   rows,
   shown,
+  pureLuckPose = "idle",
   adminModeration,
   boardReport,
   boardBlock,
@@ -1020,6 +1021,7 @@ function StepTable({
   pack: GamePack;
   rows: StepRow[];
   shown: number;
+  pureLuckPose?: PureLuckPose;
   adminModeration?: BoardAdminModerationProps;
   boardReport?: BoardReportProps;
   boardBlock?: BoardBlockProps;
@@ -1117,7 +1119,7 @@ function StepTable({
                   <div className="min-w-0">
                     <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                       {row.isHouse ? (
-                        <PureLuckFace pose="idle" size={22} />
+                        <PureLuckFace pose={pureLuckPose} size={22} />
                       ) : (
                         <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
                       )}
@@ -1562,6 +1564,7 @@ function PublicBoardPanel({
   myEntryIds,
   primaryEntryId,
   herePlayerCount,
+  playerScoreForLuck = null,
   onPageChange,
   onRetry,
   onSendChallenge,
@@ -1580,6 +1583,7 @@ function PublicBoardPanel({
   myEntryIds: Set<number>;
   primaryEntryId: number | null;
   herePlayerCount: number;
+  playerScoreForLuck?: number | null;
   onPageChange: (nextPage: number) => void;
   onRetry: () => void;
   onSendChallenge?: () => void;
@@ -1833,7 +1837,14 @@ function PublicBoardPanel({
                             data-testid="public-board-pure-luck-pill"
                             className="inline-flex shrink-0 items-center gap-1 rounded-full border border-surface-border bg-surface-card py-0.5 pl-1 pr-2 text-xs font-bold uppercase tracking-wide text-text-secondary"
                           >
-                            <PureLuckFace pose="idle" size={22} />
+                            <PureLuckFace
+                              pose={
+                                playerScoreForLuck !== null && playerScoreForLuck !== undefined
+                                  ? pureLuckResultPose(playerScoreForLuck, pl.points)
+                                  : "idle"
+                              }
+                              size={22}
+                            />
                             <span>Random</span>
                           </span>
                         </span>
@@ -5990,7 +6001,7 @@ export default function ChanceGame({
                 ) : (
                   <div className="flex justify-center">
                     <PureLuckFace
-                      pose={myTotal < coinPoints ? "right" : "idle"}
+                      pose={myTotal < coinPoints ? "ooh" : "idle"}
                       size={56}
                     />
                   </div>
@@ -6012,7 +6023,7 @@ export default function ChanceGame({
               {firstPlaceEntries.some((e) => e.from === "house") ? (
                 <div className="flex justify-center">
                   <PureLuckFace
-                    pose={firstPlaceEntries.length === 1 && firstPlaceEntries[0].from === "house" ? "right" : "idle"}
+                    pose={firstPlaceEntries.length === 1 && firstPlaceEntries[0].from === "house" ? "ooh" : "idle"}
                     size={56}
                   />
                 </div>
@@ -6227,6 +6238,7 @@ export default function ChanceGame({
           pack={pack}
           rows={stepRows}
           shown={pack.steps.length}
+          pureLuckPose={game.here.length > 0 ? pureLuckResultPose(challengeScore, coinPoints) : "idle"}
           adminModeration={boardAdminModeration}
           boardReport={boardReport}
           boardBlock={boardBlock}
@@ -6699,6 +6711,7 @@ export default function ChanceGame({
                   myEntryIds={myEntryIds}
                   primaryEntryId={primaryEntryId}
                   herePlayerCount={game.here.length}
+                  playerScoreForLuck={game.here.length > 0 ? challengeScore : null}
                   onPageChange={(nextPage) => setPublicPage(nextPage)}
                   onRetry={() => setPublicRefreshTick((t) => t + 1)}
                   onSendChallenge={() => {

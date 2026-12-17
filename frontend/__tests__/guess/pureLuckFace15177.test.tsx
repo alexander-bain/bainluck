@@ -16,8 +16,11 @@ jest.mock("@/hooks", () => ({
 
 import ChanceGame from "@/app/guess/ChanceGame";
 import PureLuckFace, { PURE_LUCK_LABELS, type PureLuckPose } from "@/app/guess/PureLuckFace";
+import { ShowdownBoard, ShowdownSharedResult } from "@/app/guess/showdown/ShowdownSharedResult";
 import { coinEntry, emptyEntry, fullGuess, totalPoints } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
+import { PURE_LUCK, type Seat, SHOWDOWN_CARDS } from "@/lib/guess/showdown";
+import type { ShowdownSubmittedRoundView } from "@/lib/guess/showdownApi";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -102,8 +105,10 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     globalThis.fetch = origFetch;
   });
 
-  it("ships scaled head (<44px) and full (>=44px) PNGs and enforces fixed square box + exact spoken alt labels", async () => {
-    const poses: PureLuckPose[] = ["idle", "picking", "right", "wrong"];
+  it("ships scaled head (<44px) and full (>=44px) PNGs for all 6 poses and enforces fixed square box + exact spoken alt labels", async () => {
+    const poses: PureLuckPose[] = ["idle", "picking", "right", "wrong", "grumpy", "ooh"];
+    expect(PURE_LUCK_LABELS.grumpy).toBe("Pure Luck, grumpy that you beat it");
+    expect(PURE_LUCK_LABELS.ooh).toBe("Pure Luck, surprised it won");
     const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     for (const pose of poses) {
       expect(fs.existsSync(path.join(__dirname, "../..", `public/guess/pure-luck-${pose}.svg`))).toBe(false);
@@ -223,12 +228,13 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
 
     expect(host.querySelector('[data-testid="results"]')?.textContent).toContain("🏆");
     expect(host.querySelector('[data-testid="results"] [data-testid="pure-luck-face"][data-pose="wrong"]')).toBeNull();
+    expect(host.querySelector('[data-testid="step-table"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("grumpy");
     const pill = host.querySelector('[data-testid="public-board-pure-luck-pill"]');
     expect(pill?.textContent).toBe("Random");
-    expect(pill?.querySelector('[data-testid="pure-luck-face"][data-pose="idle"]')).not.toBeNull();
+    expect(pill?.querySelector('[data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("grumpy");
     expect(host.textContent).not.toContain("🪙");
 
-    // Results when Pure Luck wins -> right face + no coin
+    // Results when Pure Luck wins -> surprised (ooh) face on hero, step-table & public board pill
     const losingMe = makePlayerScore("You", false);
     expect(totalPoints(GUESS_PACK, coinEntry(GUESS_PACK))).toBeGreaterThan(totalPoints(GUESS_PACK, losingMe));
     saveGame({
@@ -245,7 +251,8 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     await flushUi();
 
     expect(coinEntry(GUESS_PACK).from).toBe("house");
-    expect(host.querySelector('[data-testid="results"] [data-testid="pure-luck-face"][data-pose="right"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="results-hero-summary"] [data-testid="pure-luck-face"][data-pose="ooh"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="step-table"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("ooh");
     expect(host.textContent).not.toContain("🪙");
   });
 
@@ -318,7 +325,7 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     await flushUi();
 
     expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("Pure Luck wins. Ouch.");
-    expect(host.querySelector('[data-testid="results"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("right");
+    expect(host.querySelector('[data-testid="results-hero-summary"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("ooh");
     expect(host.querySelector('[data-testid="results-totals-line"]')?.textContent).toContain("Pure Luck beat you by");
 
     // 2. Board leader ahead + player ties Pure Luck -> heading and idle face stay visible
@@ -358,5 +365,103 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     expect(
       host.querySelector('[data-testid="winner"]')?.parentElement?.querySelector('[data-testid="pure-luck-face"]'),
     ).toBeNull();
+  });
+
+  it("845: A places grumpy/ooh/idle on Showdown final standings for players and keeps idle for unplayed spectators", async () => {
+    const seatsWin: Seat[] = [
+      { name: "Maya", misses: Array(SHOWDOWN_CARDS).fill(2), isLuck: false },
+      { name: PURE_LUCK, misses: Array(SHOWDOWN_CARDS).fill(18), isLuck: true },
+    ];
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <ShowdownBoard
+          title="Final standings"
+          seats={seatsWin}
+          chances={[]}
+          secondChances={[]}
+          before={null}
+          beforeSecond={null}
+          said={null}
+          cardsRemain={false}
+          pureLuckPose="grumpy"
+        />,
+      );
+    });
+    expect(host.querySelector('[data-testid="showdown-board"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("grumpy");
+
+    const cards = Array.from({ length: SHOWDOWN_CARDS }, (_, idx) => ({
+      id: `sd-${idx}`,
+      prompt: `Sample Card ${idx + 1}`,
+      sub: "Sample context",
+      topic: "Sports",
+      answer: 50,
+    }));
+    const sharedRound: ShowdownSubmittedRoundView = {
+      round_code: "round845a",
+      share_path: "/guess/showdown/r/round845a",
+      created_at: "2026-12-01T00:00:00Z",
+      expires_at: "2026-12-08T00:00:00Z",
+      seat_count: 2,
+      seats_remaining: 0,
+      rematch_round_code: null,
+      viewer_seat: 1,
+      cards,
+      luck_guesses: Array(SHOWDOWN_CARDS).fill(20),
+      seats: [
+        { seat_number: 1, nickname: "Maya", guesses: Array(SHOWDOWN_CARDS).fill(48), submitted_at: "2026-12-01T00:00:00Z" },
+        { seat_number: 2, nickname: "Devon", guesses: Array(SHOWDOWN_CARDS).fill(10), submitted_at: "2026-12-01T00:01:00Z" },
+      ],
+      result: {
+        rankings: [
+          { seat_number: 1, nickname: "Maya", cards_won: 10, total_miss: 20 },
+          { seat_number: 2, nickname: "Devon", cards_won: 0, total_miss: 400 },
+        ],
+        winner_seat_numbers: [1],
+        is_tie: false,
+        pure_luck: { total_miss: 300 },
+      },
+    };
+
+    // Viewer (seat_number 1) played & beat Pure Luck -> grumpy
+    await act(async () => {
+      root!.render(<ShowdownSharedResult round={sharedRound} seatToken="tok-maya" />);
+    });
+    expect(host.querySelector('[data-testid="showdown-board"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("grumpy");
+
+    // Viewer (seat_number 1) played & lost to Pure Luck even though Seat 2 won -> ooh
+    const lostRound: ShowdownSubmittedRoundView = {
+      ...sharedRound,
+      luck_guesses: Array(SHOWDOWN_CARDS).fill(49),
+      seats: [
+        { seat_number: 1, nickname: "Maya", guesses: Array(SHOWDOWN_CARDS).fill(10), submitted_at: "2026-12-01T00:00:00Z" },
+        { seat_number: 2, nickname: "Devon", guesses: Array(SHOWDOWN_CARDS).fill(50), submitted_at: "2026-12-01T00:01:00Z" },
+      ],
+    };
+    await act(async () => {
+      root!.render(<ShowdownSharedResult round={lostRound} seatToken="tok-maya" />);
+    });
+    expect(host.querySelector('[data-testid="showdown-board"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("ooh");
+
+    // Tied score -> idle
+    const tiedRound: ShowdownSubmittedRoundView = {
+      ...sharedRound,
+      luck_guesses: Array(SHOWDOWN_CARDS).fill(48),
+      seats: [
+        { seat_number: 1, nickname: "Maya", guesses: Array(SHOWDOWN_CARDS).fill(48), submitted_at: "2026-12-01T00:00:00Z" },
+        { seat_number: 2, nickname: "Devon", guesses: Array(SHOWDOWN_CARDS).fill(10), submitted_at: "2026-12-01T00:01:00Z" },
+      ],
+    };
+    await act(async () => {
+      root!.render(<ShowdownSharedResult round={tiedRound} seatToken="tok-maya" />);
+    });
+    expect(host.querySelector('[data-testid="showdown-board"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("idle");
+
+    // Spectator who did NOT play (shared link, no viewer_seat / seatToken) -> stays idle
+    const spectatorRound: ShowdownSubmittedRoundView = { ...sharedRound, viewer_seat: 0 };
+    await act(async () => {
+      root!.render(<ShowdownSharedResult round={spectatorRound} seatToken="" />);
+    });
+    expect(host.querySelector('[data-testid="showdown-board"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("idle");
   });
 });
