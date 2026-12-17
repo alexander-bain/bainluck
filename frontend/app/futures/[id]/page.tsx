@@ -321,6 +321,22 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     { keepPreviousData: true, revalidateOnFocus: false, revalidateOnReconnect: false }
   );
 
+  const isMalformedHistoryOutcome = (entry: unknown): boolean => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
+    const candidate = entry as { history?: unknown };
+    if (!Array.isArray(candidate.history)) return true;
+    return candidate.history.some(
+      (pt) => !pt || typeof pt !== "object" || Array.isArray(pt),
+    );
+  };
+  const historyMalformed =
+    historyData !== undefined &&
+    (!historyData ||
+      typeof historyData !== "object" ||
+      Array.isArray(historyData) ||
+      !Array.isArray(historyData.outcomes) ||
+      historyData.outcomes.some(isMalformedHistoryOutcome));
+
   // #7547 — WHICH rung the history on screen was fetched for. The chip above
   // lights at the tap, but `keepPreviousData` keeps drawing the last rung that
   // arrived until the new one does — on /futures/199045 a week of prices sat
@@ -330,7 +346,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // is the only moment this record moves. A late answer for a rung the reader
   // has already left fills its own cache key and never reaches this line.
   const shownHistory = useRef<{ marketId: number; range: FuturesRangeKey } | null>(null);
-  if (historyData && !historyLoading && !historyError) {
+  if (historyData && !historyMalformed && !historyLoading && !historyError) {
     shownHistory.current = { marketId, range: effectiveRange };
   }
   // A body kept from another market is never drawn under this one's title.
@@ -351,7 +367,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // or unmount aborts the in-flight read and cancels the next one, so a late
   // answer can never land under another rung's chips.
   useFuturesHistoryFillRetry({
-    inFlight: !historyLoading && !historyError && historyFillPending(historyData),
+    inFlight: !historyLoading && !historyError && !historyMalformed && historyFillPending(historyData),
     rungKey: `${marketId}:${historyHours}:${historyRange ?? ""}`,
     refetch: (signal) => fetchFuturesHistory(
       marketId, historyHours, undefined, undefined, undefined,
@@ -664,10 +680,10 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     representation: VERIFIED_TITLE,
   });
   const historyLabel = verifiedHistoryLabel(market, historyData?.history_basis);
-  const historyMalformed = Boolean(historyData && !Array.isArray(historyData.outcomes));
-  const historyOutcomes = Array.isArray(historyData?.outcomes)
-    ? historyData.outcomes
-    : [];
+  const historyOutcomes =
+    !historyMalformed && Array.isArray(historyData?.outcomes)
+      ? historyData.outcomes
+      : [];
 
   // L2-156 Item 2 — the chart is never an empty "select outcomes below" state.
   // Default to the top 2-3 outcomes; on a settled market default to the WINNER
@@ -1069,7 +1085,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // stands down the furniture that reads as a live market below.
   const isWithdrawn = market.status === "withdrawn";
   // The Probability Trend card draws only a body it can name for THIS market.
-  const trendCardShown = !!historyData && historyOutcomes.length > 0 && !historyIsForeign;
+  const trendCardShown = !!historyData && !historyMalformed && historyOutcomes.length > 0 && !historyIsForeign;
   // #7545's empty state, for the current rung's empty answer — or, #7547, for a
   // held empty rung while the picked one loads, so tapping "Try a longer range"
   // no longer removes the card (and its chips) for the length of the request.

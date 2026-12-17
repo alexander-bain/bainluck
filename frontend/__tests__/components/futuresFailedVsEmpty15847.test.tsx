@@ -213,4 +213,68 @@ describe("Market page (/futures/[id]) — failed vs truly empty states", () => {
 
     await act(async () => root.unmount());
   });
+
+  it("null HTTP 200 history payload renders FailedReadNotice instead of empty 'No readings in' state", async () => {
+    mockMarket.mockResolvedValue(MARKET);
+    mockHistory.mockResolvedValueOnce(null);
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <FuturesDetailPage params={{ id: "9911" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(
+      () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "futures-history-error").length > 0,
+      "null history payload",
+    );
+
+    const h = host as unknown as FakeEl;
+    expect(findAll(h, (el) => el["data-testid"] === "futures-history-error")).toHaveLength(1);
+    expect(h.textContent).toContain("Couldn't load probability history.");
+    expect(h.textContent).not.toContain("No readings in");
+
+    await act(async () => root.unmount());
+  });
+
+  it("outcomes array containing a null entry renders FailedReadNotice without crashing the market page", async () => {
+    mockMarket.mockResolvedValue(MARKET);
+    mockHistory.mockResolvedValueOnce({
+      market_id: 9911,
+      market_name: "Harbor Cup Winner",
+      hours: 168,
+      actual_hours: 168,
+      sparse: false,
+      total_data_points: 1,
+      outcomes: [
+        { outcome_id: 1, name: "Maya United", history: [{ timestamp: "2025-11-15T00:00:00+00:00", probability: 0.54 }] },
+        null,
+      ],
+    });
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <FuturesDetailPage params={{ id: "9911" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(
+      () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "futures-history-error").length > 0,
+      "null outcome entry in history payload",
+    );
+
+    const h = host as unknown as FakeEl;
+    expect(h.textContent).toContain("Harbor Cup Winner");
+    expect(findAll(h, (el) => el["data-testid"] === "futures-history-error")).toHaveLength(1);
+    expect(h.textContent).toContain("Couldn't load probability history.");
+    expect(h.textContent).not.toContain("No readings in");
+
+    await act(async () => root.unmount());
+  });
 });
