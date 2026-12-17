@@ -86,13 +86,13 @@ describe("Call 382 item 1 (#14562): record-only sets sit apart between Waiting a
     global.fetch = originalFetch;
   });
 
-  test("lists the five record-only sets under 'Nothing reads these yet' with Open badges while Waiting says 'Nothing waiting right now.'", async () => {
+  test("lists the active record-only sets under 'Nothing reads these yet' with Open badges while Waiting says 'Nothing waiting right now.'", async () => {
     global.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/api/admin/ranking/label/batches")) {
         return jsonRes({
           grader: "Devon",
-          inbox_order: ["daily_top_n", "containers", "containers-v2", "forms", "game-nuggets", "screens"].map(
+          inbox_order: ["daily_top_n", "containers-v2", "game-nuggets"].map(
             (id, index) => ({ id, place: index + 1, start_here: false, record_only: index > 0 }),
           ),
           batches: [
@@ -181,16 +181,12 @@ describe("Call 382 item 1 (#14562): record-only sets sit apart between Waiting a
     expect(html.indexOf("label-inbox-record-only")).toBeLessThan(html.indexOf("label-inbox-finished"));
 
     const expectedRoutes: Record<string, string> = {
-      containers: "/grade/containers",
       "containers-v2": "/grade/containers-v2",
-      forms: "/grade/forms",
       "game-nuggets": "/grade/game-nuggets",
-      screens: "/grade/screens",
     };
 
     expect(recordOnlyEl?.textContent).toContain("Collections v2");
-    expect(recordOnlyEl?.textContent).toContain("Collections blind 20");
-    expect(recordOnlyEl?.textContent).toContain("Collection pairs check");
+    expect(recordOnlyEl?.textContent).toContain("Game nuggets");
     expect(recordOnlyEl?.textContent).not.toContain("Container");
 
     for (const [id, href] of Object.entries(expectedRoutes)) {

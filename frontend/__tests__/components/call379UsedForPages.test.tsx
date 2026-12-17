@@ -44,7 +44,6 @@ jest.mock("@/components/AuthProvider", () => ({
   useOptionalAuthContext: () => null,
 }));
 
-import ScreensGradePage from "@/app/grade/screens/page";
 import GameNuggetsDeckView from "@/components/admin/GameNuggetsDeckView";
 
 async function flushEffects(rounds = 8) {
@@ -55,16 +54,18 @@ async function flushEffects(rounds = 8) {
   }
 }
 
-const TWELVE_SURFACES: Array<{ surface: GradeUsedForSurface; relPath: string }> = [
+const TWELVE_SURFACES: Array<{ surface: GradeUsedForSurface; relPath: string | null }> = [
   { surface: "morning", relPath: "app/grade/page.tsx" },
   { surface: "pair", relPath: "app/grade/pair/page.tsx" },
-  { surface: "groupings", relPath: "app/grade/groupings/page.tsx" },
-  { surface: "containers", relPath: "app/grade/containers/page.tsx" },
+  // Retired in Call 408 (/grade/groupings now points to /grade/label); keep notice copy covered below.
+  { surface: "groupings", relPath: null },
+  // Retired in Call 411 (frozen decks with ended markets shown as open); keep notice copy covered below.
+  { surface: "containers", relPath: null },
   { surface: "containers_v2", relPath: "app/grade/containers-v2/page.tsx" },
-  { surface: "forms", relPath: "app/grade/forms/page.tsx" },
+  { surface: "forms", relPath: null },
   { surface: "game_nuggets", relPath: "components/admin/GameNuggetsDeckView.tsx" },
   { surface: "scout", relPath: "app/grade/scout/page.tsx" },
-  { surface: "screens", relPath: "app/grade/screens/page.tsx" },
+  { surface: "screens", relPath: null },
   { surface: "search", relPath: "components/admin/SearchEvalWorkspace.tsx" },
   { surface: "sets_v2", relPath: "app/grade/sets-v2/page.tsx" },
   { surface: "size_pairs", relPath: "app/grade/size-pairs/page.tsx" },
@@ -96,8 +97,10 @@ describe("Call 379 item 3 (#14562): all 12 website-only grading pages explain wh
         expect(sentence.toLowerCase()).not.toContain("checksum");
         expect(sentence.toLowerCase()).not.toContain("judgments log");
 
-        const src = fs.readFileSync(path.resolve(__dirname, "../..", relPath), "utf8");
-        expect(src).toContain(`surface="${surface}"`);
+        if (relPath) {
+          const src = fs.readFileSync(path.resolve(__dirname, "../..", relPath), "utf8");
+          expect(src).toContain(`surface="${surface}"`);
+        }
 
         await act(async () => {
           root.render(<GradeUsedForNotice surface={surface} />);
@@ -115,58 +118,11 @@ describe("Call 379 item 3 (#14562): all 12 website-only grading pages explain wh
     }
   });
 
-  test("Screens and GameNuggets finish states display their GradeUsedForNotice box", async () => {
-    const jsonRes = (body: unknown) =>
-      ({
-        ok: true,
-        status: 200,
-        json: async () => body,
-        text: async () => JSON.stringify(body),
-      }) as unknown as Response;
-
-    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.includes("/api/admin/ranking/screens")) {
-        return jsonRes({
-          week: "w-379",
-          screens: [{ n: 1, image: "/img1.png" }],
-        });
-      }
-      if (url.includes("/api/admin/ranking/screen-grades")) {
-        return jsonRes({ ok: true });
-      }
-      return jsonRes({});
-    }) as typeof fetch;
-
+  test("GameNuggets finish state displays its GradeUsedForNotice box", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
     try {
-      await act(async () => {
-        root.render(<ScreensGradePage />);
-      });
-      await flushEffects();
-
-      const nameInput = container.querySelector("input") as HTMLInputElement;
-      await act(async () => {
-        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-        setter?.call(nameInput, "Maya");
-        nameInput.dispatchEvent(new Event("input", { bubbles: true }));
-        nameInput.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-      const funBtn = Array.from(container.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Fun",
-      ) as HTMLButtonElement;
-      expect(funBtn).toBeDefined();
-      await act(async () => {
-        funBtn.click();
-      });
-      await flushEffects();
-
-      const usedFor = container.querySelector('[data-testid="grade-used-for-screens"]');
-      expect(usedFor).not.toBeNull();
-      expect(usedFor!.textContent).toContain(CALL379_USED_FOR_COPY.screens);
-
       await act(async () => {
         root.render(
           <GameNuggetsDeckView

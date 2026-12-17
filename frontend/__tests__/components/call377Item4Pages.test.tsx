@@ -46,9 +46,7 @@ jest.mock("@/components/admin/AdminAuthProvider", () => ({
   useAdminAuth: () => mockAuth,
 }));
 
-import GradeContainersDeckPage from "@/app/grade/containers/page";
 import GradeContainersV2Page from "@/app/grade/containers-v2/page";
-import GradeFormsDeckPage from "@/app/grade/forms/page";
 import GradeSetsV2DeckPage from "@/app/grade/sets-v2/page";
 import GradeScoutPage from "@/app/grade/scout/page";
 import {
@@ -206,7 +204,6 @@ describe("Call 377 item 4 (#14562): grading pages stop sending fixed owner/admin
     }) as unknown as typeof fetch;
 
     for (const [Comp, buttonName] of [
-      [GradeContainersDeckPage, "Keep"],
       [GradeContainersV2Page, "Keep"],
       [GradeSetsV2DeckPage, "Keep"],
       [GradeScoutPage, "Keep"],
@@ -230,30 +227,7 @@ describe("Call 377 item 4 (#14562): grading pages stop sending fixed owner/admin
       host.remove();
     }
 
-    // Forms: add card into New pile, then Save draft.
-    const formsHost = document.createElement("div");
-    document.body.appendChild(formsHost);
-    const formsRoot = createRoot(formsHost);
-    await act(async () => {
-      formsRoot.render(React.createElement(GradeFormsDeckPage));
-    });
-    await flushEffects();
-    const newPileBtn = formsHost.querySelector('[data-testid="quick-place-new-pile"]') as HTMLButtonElement;
-    expect(newPileBtn).toBeTruthy();
-    await act(async () => {
-      newPileBtn.click();
-    });
-    await flushEffects();
-    const saveDraftBtn = formsHost.querySelector('[data-testid="save-piles-btn"]') as HTMLButtonElement;
-    expect(saveDraftBtn).toBeTruthy();
-    await act(async () => {
-      saveDraftBtn.click();
-    });
-    await flushEffects();
-    act(() => formsRoot.unmount());
-    formsHost.remove();
-
-    expect(postedBodies).toHaveLength(5);
+    expect(postedBodies).toHaveLength(3);
     for (const body of postedBodies) {
       expect(body.reviewer).toBe("devon@example.com");
       expect(body.reviewer).not.toBe("alex");
@@ -274,7 +248,7 @@ describe("Call 377 item 4 (#14562): grading pages stop sending fixed owner/admin
     document.body.appendChild(ownerHost);
     const ownerRoot = createRoot(ownerHost);
     await act(async () => {
-      ownerRoot.render(React.createElement(GradeContainersDeckPage));
+      ownerRoot.render(React.createElement(GradeContainersV2Page));
     });
     await flushEffects();
     const ownerKeep = Array.from(ownerHost.querySelectorAll("button")).find((b) =>

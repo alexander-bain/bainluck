@@ -78,6 +78,15 @@ const CU_RERUN_NOV_27: FigureTruth = {
   },
 };
 
+const FUN_ROUND2_DEC_17: FigureTruth = {
+  kind: "last_run",
+  asOf: "2026-12-17",
+  source: {
+    label: "Round two tally",
+    href: "https://github.com/alexander-bain/bainluck/issues/14083#issuecomment-7807209293",
+  },
+};
+
 export const LADDER_STEP_ORDER: readonly LadderStepKey[] = [
   "strongModel",
   "humanGrades",
@@ -142,6 +151,44 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
         status: "not_started",
         summary: "Not tested yet.",
         waitsOn: "Two hundred person grades",
+      },
+      cheaperModel: {
+        status: "not_started",
+        summary: "No test run.",
+        waitsOn: "Earlier steps",
+      },
+    },
+  },
+  {
+    key: "fun-or-not",
+    name: "Fun or not",
+    steps: {
+      strongModel: {
+        status: "not_started",
+        summary: "No model shortlist run yet; shortlist figures came from code rules.",
+        issueNumber: 14083,
+        waitsOn: "Strong model trial",
+      },
+      humanGrades: {
+        status: "under_way",
+        summary: "Round two practice totals posted without held-back items.",
+        count: {
+          kind: "pair",
+          before: "Round two complete:",
+          first: 164,
+          middle: "distinct practice items graded with",
+          second: 125,
+          after: "kept or marked Great.",
+        },
+        truth: FUN_ROUND2_DEC_17,
+        issueNumber: 14083,
+        waitsOn: "Next round and held-back tally",
+      },
+      judgeAgreement: {
+        status: "not_started",
+        summary: "No model judge has run yet.",
+        issueNumber: 14083,
+        waitsOn: "Judge trial on round two",
       },
       cheaperModel: {
         status: "not_started",

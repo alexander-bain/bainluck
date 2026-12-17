@@ -1,0 +1,238 @@
+/**
+ * Game page (/events/[id]) — failed vs truly empty states.
+ *
+ * - Failed/malformed event response routes cleanly to [data-testid="event-error-state"]
+ *   via describeLoadFailure (never crashes or fakes empty).
+ * - History error sanitizes raw HTML/JSON transport errors with describeLoadFailure and
+ *   offers Retry inside [data-testid="event-history-error"].
+ * - Malformed HTTP 200 history payload triggers showHistoryError + Retry instead of "No history data available".
+ * - GameNuggetsStrip13511 separates error (with Try again + role="alert") from empty (role="status").
+ */
+import "../helpers/minimalDom";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { SWRConfig } from "swr";
+
+jest.mock("next/navigation", () => ({
+  useParams: () => ({ id: "90421" }),
+  useSearchParams: () => new URLSearchParams(""),
+  useRouter: () => ({ replace: () => {}, push: () => {} }),
+}));
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ children, href, ...rest }: { children: React.ReactNode; href: unknown }) =>
+    React.createElement("a", { href: String(href), ...rest }, children),
+}));
+jest.mock("@/hooks", () => ({
+  ...jest.requireActual("@/hooks"),
+  usePageTracking: () => {},
+  useScrollDepth: () => {},
+  useEngagementTime: () => {},
+  useAnalytics: () => ({ track: jest.fn(), trackNavigationClick: jest.fn(), recordEvent: jest.fn() }),
+  usePinnedEvents: () => ({ isPinned: () => false, togglePin: () => {}, isMaxReached: false }),
+}));
+jest.mock("@/components/Analytics", () => ({ useAnalyticsContext: () => ({ track: () => {} }) }));
+jest.mock("@/components/AuthProvider", () => ({
+  useAuthContext: () => ({ user: null, isLoading: false, isAuthenticated: false }),
+}));
+jest.mock("@/hooks/useLiveEventStream", () => ({
+  heldFrameAfter: () => null,
+  useLiveEventStream: () => ({
+    connected: false,
+    blendPreview: null,
+    blendPreviewNow: null,
+    latestFrame: null,
+  }),
+}));
+jest.mock("@/hooks/useGameMarketsStream", () => ({
+  useGameMarketsStream: () => ({ data: undefined }),
+}));
+jest.mock("@/lib/event/ownerNuggetsSwitch", () => ({
+  ...jest.requireActual("@/lib/event/ownerNuggetsSwitch"),
+  resolveOwnerNuggetsViewState: () => ({ showStrip: false, showLists: true }),
+}));
+jest.mock("@/hooks/useOwnerNuggetsPreview", () => ({
+  useOwnerNuggetsPreview: () => ({
+    shouldFetch: false,
+    isOwner: false,
+    switchOn: false,
+    listsOpen: false,
+    toggleSwitch: () => {},
+    toggleLists: () => {},
+    openSection: () => {},
+  }),
+}));
+jest.mock("@/components/OddsChart", () => ({
+  __esModule: true,
+  default: () => React.createElement("div", { "data-testid": "odds-chart" }, "chart"),
+}));
+
+jest.mock("@/lib/api", () => ({
+  ...jest.requireActual("@/lib/api"),
+  fetchEvent: jest.fn(),
+  fetchEventHistory: jest.fn(),
+  fetchEventTournament: jest.fn(async () => null),
+  fetchEventPublications: jest.fn(async () => []),
+  fetchTeamProgression: jest.fn(async () => null),
+  fetchRelatedFutures: jest.fn(async () => ({ markets: [] })),
+}));
+
+import EventDetailPage from "@/app/events/[id]/page";
+import { fetchEvent, fetchEventHistory } from "@/lib/api";
+
+interface FakeEl {
+  nodeType?: number;
+  tagName?: string;
+  childNodes?: FakeEl[];
+  textContent?: string;
+  [extra: string]: unknown;
+}
+
+function findAll(root: FakeEl | null | undefined, pred: (el: FakeEl) => boolean, out: FakeEl[] = []): FakeEl[] {
+  if (!root) return out;
+  if (root.nodeType === 1 && pred(root)) out.push(root);
+  for (const ch of root.childNodes ?? []) findAll(ch, pred, out);
+  return out;
+}
+
+const until = async (pred: () => boolean, what: string) => {
+  const deadline = Date.now() + 2500;
+  while (!pred()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for: ${what}`);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+  }
+};
+
+async function clickButton(btn: FakeEl | undefined) {
+  await act(async () => {
+    if (!btn) return;
+    const propsKey = Object.keys(btn).find((k) => k.startsWith("__reactProps$"));
+    const props = propsKey ? (btn[propsKey] as { onClick?: (e?: unknown) => void }) : undefined;
+    if (typeof props?.onClick === "function") props.onClick({ preventDefault() {}, stopPropagation() {} });
+  });
+}
+
+const EVENT = {
+  id: 90421,
+  sport: "basketball_nba",
+  sport_title: "NBA",
+  home_team: "Harbor Hawks",
+  away_team: "Valley Foxes",
+  status: "scheduled",
+  commence_time: new Date(Date.now() + 3600_000).toISOString(),
+  has_price_history: true,
+  win_probability_sources: {},
+  current_odds: { home_probability: 0.56, away_probability: 0.44 },
+};
+
+describe("Game page (/events/[id]) — failed vs truly empty states", () => {
+  const mockEvent = fetchEvent as jest.Mock;
+  const mockHistory = fetchEventHistory as jest.Mock;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    Object.assign(window as unknown as Record<string, unknown>, {
+      history: { state: null, replaceState: jest.fn() },
+      location: { hostname: "localhost", href: "http://localhost/events/90421" },
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    });
+    Object.assign(document as unknown as Record<string, unknown>, {
+      referrer: "",
+    });
+    (document.body as unknown as FakeEl).childNodes = [];
+  });
+
+  it("malformed HTTP 200 event reply lands on event-error-state instead of crashing", async () => {
+    mockEvent.mockResolvedValueOnce({ ok: true });
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <EventDetailPage params={{ id: "90421" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(
+      () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "event-error-state").length > 0,
+      "malformed event error",
+    );
+
+    const h = host as unknown as FakeEl;
+    expect(findAll(h, (el) => el["data-testid"] === "event-error-state")).toHaveLength(1);
+    expect(h.textContent).not.toContain("Event not found");
+
+    await act(async () => root.unmount());
+  });
+
+  it("history failure sanitizes raw JSON/transport errors and recovers to OddsChart on Retry", async () => {
+    mockEvent.mockResolvedValue(EVENT);
+    mockHistory
+      .mockRejectedValueOnce(Object.assign(new Error("Unexpected token '<', \"<html>\" is not valid JSON"), { status: 502 }))
+      .mockResolvedValueOnce({ history: [], win_prob_history: [], espn_history: [], bookmaker_history: {} });
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <EventDetailPage params={{ id: "90421" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(
+      () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "event-history-error").length > 0,
+      "history error state",
+    );
+
+    const h = host as unknown as FakeEl;
+    const errBox = findAll(h, (el) => el["data-testid"] === "event-history-error")[0];
+    expect(errBox).toBeDefined();
+    expect(errBox?.role).toBe("alert");
+    expect(h.textContent).toContain("Unable to load history");
+    expect(h.textContent).not.toContain("Unexpected token");
+    expect(h.textContent).not.toContain("not valid JSON");
+
+    const retry = findAll(errBox, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Retry"))[0];
+    expect(retry).toBeDefined();
+    await clickButton(retry);
+    await until(() => findAll(h, (el) => el["data-testid"] === "odds-chart").length > 0, "history recovered");
+
+    expect(findAll(h, (el) => el["data-testid"] === "event-history-error")).toHaveLength(0);
+    await act(async () => root.unmount());
+  });
+
+  it("null history reply and history array containing a null reading both show retryable history error (#16103 Checker follow-up)", async () => {
+    mockEvent.mockResolvedValue(EVENT);
+    for (const badHistory of [
+      null,
+      { history: [null], win_prob_history: [], espn_history: [], bookmaker_history: {} },
+    ]) {
+      mockHistory.mockResolvedValueOnce(badHistory);
+
+      const host = document.createElement("div");
+      const root: Root = createRoot(host);
+      await act(async () => {
+        root.render(
+          <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+            <EventDetailPage params={{ id: "90421" }} />
+          </SWRConfig>,
+        );
+      });
+      await until(
+        () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "event-history-error").length > 0,
+        "malformed history error",
+      );
+
+      const h = host as unknown as FakeEl;
+      expect(h.textContent).toContain("Unable to load history");
+      expect(h.textContent).not.toContain("No history data available");
+      await act(async () => root.unmount());
+    }
+  });
+});

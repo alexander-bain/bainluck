@@ -15,7 +15,7 @@
 // does not know, a number that is not a whole percent from 1 to 99, no words)
 // is left out. It does not cost the other cards.
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { API_URL } from "../api";
 import { cleanRodeoCardSub, hasRodeoCardWords, RODEO_TOPICS, sanitizeRodeoBank, type RodeoCard, type RodeoTopic } from "./rodeo";
@@ -65,27 +65,50 @@ function readCard(raw: unknown): RodeoCard | null {
   };
 }
 
+export type ServedDeckClassification =
+  | { state: "served"; deck: ServedDeck }
+  | { state: "empty" }
+  | { state: "failed" };
+
+/**
+ * Classify one parsed `/api/guess/rodeo/cards` JSON body into `"served"`,
+ * a true `"empty"` (valid shape with fewer than `SERVED_MIN_CARDS` and no unreadable rows),
+ * or `"failed"` (malformed envelope, or unreadable rows leaving fewer than `SERVED_MIN_CARDS`).
+ */
+export function classifyServedDeck(body: unknown): ServedDeckClassification {
+  if (typeof body !== "object" || body === null) return { state: "failed" };
+  const b = body as Record<string, unknown>;
+  if (!Array.isArray(b.cards)) return { state: "failed" };
+  const readAt = typeof b.read_at === "string" ? b.read_at : "";
+  if (!readAt || Number.isNaN(Date.parse(readAt))) return { state: "failed" };
+  const seen = new Set<string>();
+  const cards: RodeoCard[] = [];
+  let unreadable = 0;
+  for (const raw of b.cards) {
+    const card = readCard(raw);
+    if (card === null) {
+      unreadable += 1;
+      continue;
+    }
+    if (seen.has(card.id)) continue;
+    seen.add(card.id);
+    cards.push(card);
+  }
+  if (cards.length < SERVED_MIN_CARDS) {
+    if (unreadable > 0) return { state: "failed" };
+    return { state: "empty" };
+  }
+  return { state: "served", deck: { cards, readAt } };
+}
+
 /**
  * The cards of one answer from the server, read one at a time. `null` when the
  * answer is not a deck this page can deal from: no list, no time of reading, or
  * too few cards it can read.
  */
 export function decodeServedDeck(body: unknown): ServedDeck | null {
-  if (typeof body !== "object" || body === null) return null;
-  const b = body as Record<string, unknown>;
-  if (!Array.isArray(b.cards)) return null;
-  const readAt = typeof b.read_at === "string" ? b.read_at : "";
-  if (!readAt || Number.isNaN(Date.parse(readAt))) return null;
-  const seen = new Set<string>();
-  const cards: RodeoCard[] = [];
-  for (const raw of b.cards) {
-    const card = readCard(raw);
-    if (card === null || seen.has(card.id)) continue;
-    seen.add(card.id);
-    cards.push(card);
-  }
-  if (cards.length < SERVED_MIN_CARDS) return null;
-  return { cards, readAt };
+  const classified = classifyServedDeck(body);
+  return classified.state === "served" ? classified.deck : null;
 }
 
 /** "4:21 AM PT on Mon Dec 7": the time the numbers were read, in Pacific time, as the page prints it. */
@@ -97,18 +120,25 @@ export function readAtLabel(iso: string): string {
   return `${time} PT on ${part({ weekday: "short" })} ${part({ month: "short" })} ${part({ day: "numeric" })}`;
 }
 
-/** The served cards, or `null` for any reason they cannot be had. It never throws. */
-export async function fetchServedDeck(signal?: AbortSignal): Promise<ServedDeck | null> {
-  if (typeof fetch !== "function") return null;
+export async function fetchServedDeckResult(signal?: AbortSignal): Promise<ServedDeckClassification> {
+  if (typeof fetch !== "function") return { state: "failed" };
   try {
     const res = await fetch(`${API_URL}/api/guess/rodeo/cards?limit=${SERVED_ASK}`, { cache: "no-store", signal });
-    if (!res.ok) return null;
-    return decodeServedDeck(await res.json());
+    if (!res.ok) return { state: "failed" };
+    return classifyServedDeck(await res.json());
   } catch {
     // The network, a stopped request, a body that is not JSON: the page deals its own cards.
-    return null;
+    return { state: "failed" };
   }
 }
+
+/** The served cards, or `null` for any reason they cannot be had. It never throws. */
+export async function fetchServedDeck(signal?: AbortSignal): Promise<ServedDeck | null> {
+  const res = await fetchServedDeckResult(signal);
+  return res.state === "served" ? res.deck : null;
+}
+
+export type ServedDeckSourceState = "loading" | "served" | "failed" | "empty";
 
 export interface RodeoDeck {
   /** False until the page knows which cards it deals. Nothing is dealt before then. */
@@ -118,6 +148,10 @@ export interface RodeoDeck {
   cards: RodeoCard[];
   /** When the numbers on these cards were read, as the page prints it. */
   readLabel: string;
+  /** Distinguishes served vs truly empty vs failed served-deck fetches. */
+  sourceState?: ServedDeckSourceState;
+  /** Re-fetches `/api/guess/rodeo/cards` after a failure. */
+  retry?: () => void;
 }
 
 const PAGE_DECK = { served: false, cards: sanitizeRodeoBank(RODEO_BANK), readLabel: RODEO_BANK_READ };
@@ -128,34 +162,46 @@ const PAGE_DECK = { served: false, cards: sanitizeRodeoBank(RODEO_BANK), readLab
  * changes decks under a person.
  */
 export function useRodeoDeck(): RodeoDeck {
-  const [deck, setDeck] = useState<RodeoDeck>({ ready: false, ...PAGE_DECK });
+  const [attempt, setAttempt] = useState(0);
+  const [deck, setDeck] = useState<RodeoDeck>({ ready: false, sourceState: "loading", ...PAGE_DECK });
+
+  const retry = useCallback(() => {
+    setDeck({ ready: false, sourceState: "loading", ...PAGE_DECK });
+    setAttempt((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let settled = false;
     const controller = typeof AbortController === "function" ? new AbortController() : null;
-    const settle = (served: ServedDeck | null) => {
+    const settle = (res: ServedDeckClassification) => {
       if (settled) return;
       settled = true;
       setDeck(
-        served === null
-          ? { ready: true, ...PAGE_DECK }
-          : { ready: true, served: true, cards: served.cards, readLabel: readAtLabel(served.readAt) },
+        res.state === "served"
+          ? {
+              ready: true,
+              served: true,
+              cards: res.deck.cards,
+              readLabel: readAtLabel(res.deck.readAt),
+              sourceState: "served",
+            }
+          : { ready: true, ...PAGE_DECK, sourceState: res.state },
       );
     };
     const timer = setTimeout(() => {
-      settle(null);
+      settle({ state: "failed" });
       controller?.abort();
     }, SERVED_WAIT_MS);
-    void fetchServedDeck(controller?.signal).then((served) => {
+    void fetchServedDeckResult(controller?.signal).then((res) => {
       clearTimeout(timer);
-      settle(served);
+      settle(res);
     });
     return () => {
       settled = true;
       clearTimeout(timer);
       controller?.abort();
     };
-  }, []);
+  }, [attempt]);
 
-  return deck;
+  return { ...deck, retry };
 }

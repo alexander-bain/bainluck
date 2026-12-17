@@ -378,6 +378,32 @@ final class ShowdownViewModel14973: ObservableObject {
         return cardStandings.first(where: \.isLuck)?.cardsWon == topCards
     }
 
+    var finalPureLuckPose: PureLuckPose716A {
+        guard let luck = cardStandings.first(where: \.isLuck),
+              let bestHuman = cardStandings.first(where: { !$0.isLuck }) else {
+            return .idle
+        }
+        return PureLuckPose716A.showdownFinalResultPose(
+            playerCardsWon: bestHuman.cardsWon,
+            playerTotalMiss: bestHuman.totalMiss,
+            pureLuckCardsWon: luck.cardsWon,
+            pureLuckTotalMiss: luck.totalMiss
+        )
+    }
+
+    var standingsPureLuckPose: PureLuckPose716A {
+        switch phase {
+        case .guess:
+            return .picking
+        case .reveal:
+            return (cardStandings.first(where: \.isLuck)?.wonLast == true) ? .right : .wrong
+        case .final:
+            return finalPureLuckPose
+        case .setup, .loading, .failed:
+            return .idle
+        }
+    }
+
     var winningAverageMiss: Double? {
         standingsRows.first?.average
     }

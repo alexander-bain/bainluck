@@ -60,25 +60,26 @@ final class TypeaheadRowHitAreaTests: XCTestCase {
             .joined(separator: "\n")
     }
 
-    /// Both `.buttonStyle(.plain)` rows in `suggestionList` — the suggestion rows and
-    /// the "Showing results for" row above them — carry an explicit hit shape.
+    /// All three `.buttonStyle(.plain)` rows in `suggestionList` — the
+    /// "Showing results for" row, the typeahead suggestion rows, and the `840: D`
+    /// catalog completion rows — carry an explicit hit shape.
     ///
-    /// Two, not one: the did-you-mean row has the same defect in a different dress
-    /// (its content is a short caption, so the rest of the row took no touches), and
-    /// fixing only the row the issue named is how a class comes back one component
-    /// over.
+    /// Three, not two or one: the did-you-mean row has the same defect in a
+    /// different dress (its content is a short caption, so the rest of the row
+    /// took no touches), and every newly added row must carry the full-width
+    /// `.contentShape(Rectangle())` too.
     func testTheSuggestionRowsDeclareAHitShape() throws {
         let body = try suggestionListCode(try searchViewSource)
 
         // Split at each `.buttonStyle(.plain)` and look at the text BEFORE it — the
         // row that button styles. A bare count of each modifier over the whole list
-        // would be satisfied by two hit shapes on one row and none on the other,
+        // would be satisfied by hit shapes on one row and none on another,
         // which is precisely the state this guard exists to refuse.
         let segments = body.components(separatedBy: ".buttonStyle(.plain)")
         let plainButtons = segments.count - 1
         XCTAssertEqual(
-            plainButtons, 2,
-            "suggestionList's shape changed (\(plainButtons) plain buttons, expected 2). "
+            plainButtons, 3,
+            "suggestionList's shape changed (\(plainButtons) plain buttons, expected 3). "
             + "If a row was added, it needs a hit shape too — see #6268."
         )
 

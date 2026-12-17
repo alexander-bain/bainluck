@@ -1436,7 +1436,8 @@ export function computeSharedChartDomain(
     live_edge?: boolean;
     evidence?: WinProbHistoryPoint["evidence"];
     kind?: string;
-  }) => {
+  } | null | undefined) => {
+    if (!pt || typeof pt !== "object" || typeof pt.timestamp !== "string") return;
     if (stopAtLastObservation) {
       const kind = pt.evidence?.kind;
       if (!Number.isFinite(pt.home_probability) || pt.live_edge || pt.kind === "synthetic" ||
@@ -1445,20 +1446,30 @@ export function computeSharedChartDomain(
     const timestamp = Date.parse(pt.timestamp);
     if (Number.isFinite(timestamp)) timestamps.push(timestamp);
   };
-  for (const pt of historyData.history ?? []) {
-    addPoint(pt);
-  }
-  for (const pts of Object.values(historyData.win_prob_history ?? {})) {
-    for (const pt of pts) {
+  if (Array.isArray(historyData.history)) {
+    for (const pt of historyData.history) {
       addPoint(pt);
     }
   }
-  for (const pt of historyData.espn_history ?? []) {
-    addPoint(pt);
+  if (historyData.win_prob_history && typeof historyData.win_prob_history === "object") {
+    for (const pts of Object.values(historyData.win_prob_history)) {
+      if (!Array.isArray(pts)) continue;
+      for (const pt of pts) {
+        addPoint(pt);
+      }
+    }
   }
-  for (const pts of Object.values(historyData.bookmaker_history ?? {})) {
-    for (const pt of pts) {
+  if (Array.isArray(historyData.espn_history)) {
+    for (const pt of historyData.espn_history) {
       addPoint(pt);
+    }
+  }
+  if (historyData.bookmaker_history && typeof historyData.bookmaker_history === "object") {
+    for (const pts of Object.values(historyData.bookmaker_history)) {
+      if (!Array.isArray(pts)) continue;
+      for (const pt of pts) {
+        addPoint(pt);
+      }
     }
   }
   if (!stopAtLastObservation && renderedProbabilityAt && ["live", "scheduled", "suspended"].includes(eventStatus ?? "")) {

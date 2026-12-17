@@ -288,7 +288,22 @@ struct FirstRunChecklistView364A: View {
             sfSymbol: "laptopcomputer.and.iphone",
             accentHex: "#005CC2"
         )
+        let playTodayFallback = FirstRunChecklistRowPreview364A(
+            subtitle: "15 cards against Pure Luck",
+            percentText: nil,
+            imageUrl: nil,
+            sfSymbol: "dice.fill",
+            accentHex: "#005CC2"
+        )
         return VStack(spacing: 0) {
+            standardRow(
+                row: .playToday,
+                preview: content.playTodayRowPreview ?? playTodayFallback,
+                lit: true,
+                mutedNote: nil,
+                badgePillText: nil
+            )
+            Divider().padding(.leading, 14)
             standardRow(
                 row: .lookUp,
                 preview: content.lookupRowPreview,
@@ -505,6 +520,8 @@ struct FirstRunChecklistView364A: View {
 
     private func reservedSubtitleSample(for row: FirstRunChecklistRowID364A) -> String {
         switch row {
+        case .playToday:
+            return "15 cards against Pure Luck"
         case .lookUp:
             return "No account needed \u{00B7} games, awards & elections"
         case .follow:

@@ -49,6 +49,7 @@ import {
 import { archiveWidenedRange, historyRangeDataAttributes, historyRangeOption, servedPartialHistory } from "@/lib/historyRange";
 import { renderedOutcomeRowPercents } from "@/lib/renderedPercent";
 import ErrorMessage from "@/components/ErrorMessage";
+import { FailedReadNotice } from "@/components/FailedReadNotice";
 import { resolveFuturesLoadError } from "@/lib/futures/loadError";
 import { usePinnedFutures } from "@/hooks";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
@@ -663,6 +664,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     representation: VERIFIED_TITLE,
   });
   const historyLabel = verifiedHistoryLabel(market, historyData?.history_basis);
+  const historyMalformed = Boolean(historyData && !Array.isArray(historyData.outcomes));
   const historyOutcomes = Array.isArray(historyData?.outcomes)
     ? historyData.outcomes
     : [];
@@ -1071,7 +1073,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // #7545's empty state, for the current rung's empty answer — or, #7547, for a
   // held empty rung while the picked one loads, so tapping "Try a longer range"
   // no longer removes the card (and its chips) for the length of the request.
-  const trendEmptyShown = historyOutcomes.length === 0 && !historyIsForeign
+  const trendEmptyShown = historyOutcomes.length === 0 && !historyIsForeign && !historyMalformed
     && (heldRangeNote != null || (!historyLoading && !historyError));
   const historyTimedOut = (historyError as { status?: number } | undefined)?.status === 504;
   // #8135 / #10074: the Probability Trend card's ONE cadence sentence. Printed by the
@@ -1645,21 +1647,24 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           <div className="h-[290px] w-full animate-pulse rounded-lg bg-surface-elevated" />
         </div>
       )}
-      {historyError && !historyTimedOut && !historyLoading && !trendCardShown && !trendEmptyShown && (
-        <div className="bg-surface-card rounded-card shadow-card p-6">
+      {((historyError && !historyTimedOut) || historyMalformed) && !historyLoading && !trendCardShown && !trendEmptyShown && (
+        <div
+          data-testid="futures-history-error"
+          className="bg-surface-card rounded-card shadow-card p-6"
+        >
           <h2 className="text-title-3 font-semibold text-text-primary flex items-center gap-2 mb-4">
             <span>📈</span>
             Probability Trend
           </h2>
-          <div className="h-32 flex flex-col items-center justify-center gap-2 text-sm text-text-secondary">
-            <svg className="w-5 h-5 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-            </svg>
-            <span>Limited probability history available</span>
-            <span className="text-xs text-text-muted">
-              {priceCadenceNote(isResolved, { long: true })}
-            </span>
-          </div>
+          <FailedReadNotice
+            compact
+            message={
+              (historyError as { status?: number } | undefined)?.status === 429
+                ? "Rate limit exceeded while loading probability history."
+                : "Couldn't load probability history."
+            }
+            onRetry={() => void refreshHistory()}
+          />
         </div>
       )}
       {historyData && trendCardShown && (

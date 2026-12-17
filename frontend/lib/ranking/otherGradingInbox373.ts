@@ -1,6 +1,5 @@
 import { AdminApiError, adminFetchJSON } from "@/lib/adminFetch";
 import type { AdminAccessLevel } from "@/lib/adminAccountSession";
-import { isPostFixFormsJudgmentRow } from "@/lib/ranking/blindDeckGrade363a";
 import {
   CONTAINERS_V2_SURFACE,
   restoreContainerV2Grades,
@@ -14,7 +13,6 @@ import {
   SCOUT_DECK_DEFAULT_SURFACE,
   type ScoutMorningDeckResponse,
 } from "@/lib/ranking/scoutMorningDeck13102";
-import type { ScreenWeek } from "@/lib/ranking/screenSession";
 import { sizePairsInit, type SizePairsDeck } from "@/lib/ranking/sizePairSession";
 import type { KitContainerPageSpec } from "@/components/collections/KitContainerPageView";
 import type { ReviewerContext } from "@/lib/ranking/reviewerIdentity";
@@ -112,12 +110,6 @@ interface PairPickRow {
   grader?: string | null;
 }
 
-interface ScreenGradesRow {
-  n?: number;
-  id?: string;
-  grades?: Record<string, string>;
-}
-
 function isNotReadyOrNotFoundError(err: unknown): boolean {
   return err instanceof AdminApiError && (err.status === 404 || err.status === 409);
 }
@@ -165,10 +157,6 @@ interface JudgmentRowLike {
   } | null;
 }
 
-const CONTAINERS_BLIND_DECK_ID = "containers-blind-20-2026-11-23";
-const CONTAINERS_BLIND_TOTAL = 20;
-const FORMS_BLIND_DECK_ID = "forms-blind-deck-2026-11-27";
-const FORMS_BLIND_TOTAL = 11;
 const SETS_V2_BLIND_DECK_ID = "discover-blind-40-v2-2026-11-23";
 const SETS_V2_BLIND_TOTAL = 40;
 
@@ -374,40 +362,6 @@ async function probeStaticBlindDeck({
   });
 }
 
-async function probeFormsDeck(secret: string): Promise<OtherGradingRow | null> {
-  if (FORMS_BLIND_TOTAL <= 0) return null;
-  const raw = await adminFetchJSON<unknown>(
-    `/api/admin/ranking-judgments?surface=grade_forms_deck&limit=20`,
-    secret,
-  );
-  const rows = extractJudgmentRows(raw);
-  if (!rows) {
-    throw new Error("Unexpected judgments payload for grade_forms_deck");
-  }
-  let maxSorted = 0;
-  for (const r of rows) {
-    if (!isPostFixFormsJudgmentRow(r, null, FORMS_BLIND_DECK_ID)) continue;
-    const piles = r.label_metadata?.piles ?? [];
-    const ids = new Set<string>();
-    for (const p of piles) {
-      if (Array.isArray(p?.item_ids)) {
-        for (const item of p.item_ids) {
-          if (typeof item === "string") ids.add(item);
-        }
-      }
-    }
-    maxSorted = Math.max(maxSorted, ids.size);
-  }
-  const remaining = Math.max(0, FORMS_BLIND_TOTAL - maxSorted);
-  return formatProgressRow({
-    id: "forms",
-    title: "Forms pile sort",
-    description: "Visual forms pile sort",
-    href: "/grade/forms",
-    remaining,
-  });
-}
-
 async function probeGameNuggets(secret: string, graderName: string): Promise<OtherGradingRow | null> {
   const cleanGrader = graderName.trim();
   const init = cleanGrader
@@ -485,41 +439,6 @@ async function probeScout(secret: string): Promise<OtherGradingRow | null> {
   });
 }
 
-async function probeScreens(secret: string, graderName: string): Promise<OtherGradingRow | null> {
-  const week = await adminFetchJSON<ScreenWeek>("/api/admin/ranking/screens", secret).catch((err) => {
-    if (isNotReadyOrNotFoundError(err)) return null;
-    throw err;
-  });
-  if (!week) return null;
-  if (!Array.isArray(week.screens)) {
-    throw new Error("Unexpected /api/admin/ranking/screens payload");
-  }
-  if (week.screens.length === 0) return null;
-  const gradesRes = await adminFetchJSON<{ screens?: ScreenGradesRow[] }>(
-    `/api/admin/ranking/screen-grades?week=${encodeURIComponent(week.week)}`,
-    secret,
-  );
-  if (!gradesRes || !Array.isArray(gradesRes.screens)) {
-    throw new Error("Unexpected /api/admin/ranking/screen-grades payload");
-  }
-  const targetGrader = graderName.trim().toLowerCase();
-  let remaining = 0;
-  for (const s of gradesRes.screens) {
-    const keys = Object.keys(s.grades ?? {});
-    const doneByGrader = targetGrader
-      ? keys.some((k) => k.trim().toLowerCase() === targetGrader)
-      : keys.length > 0;
-    if (!doneByGrader) remaining += 1;
-  }
-  return formatProgressRow({
-    id: "screens",
-    title: "Screens",
-    description: "Weekly phone screen feel check",
-    href: "/grade/screens",
-    remaining,
-  });
-}
-
 async function probeSizePairs(secret: string, graderName: string): Promise<OtherGradingRow | null> {
   const deck = await adminFetchJSON<SizePairsDeck>(
     "/api/admin/ranking/size-pairs",
@@ -535,7 +454,7 @@ async function probeSizePairs(secret: string, graderName: string): Promise<Other
   return formatProgressRow({
     id: "size-pairs",
     title: "Size pairs",
-    description: "Pick the bigger game, team, or market",
+    description: "Pick the bigger game, team, or market · Cards frozen Nov 30, 2026",
     href: "/grade/size-pairs",
     remaining,
   });
@@ -559,13 +478,12 @@ export async function loadWaitingAdminGradingRows(
     [
       { promise: probeMorningRoutine(secret, graderName) },
       { promise: probePair(secret, graderName) },
-      { promise: probeGroupings(secret, graderName) },
       { promise: probeScout(secret) },
       {
         promise: probeStaticBlindDeck({
           id: "sets-v2",
           title: "Sets blind 40",
-          description: "Forty Discover cards blind check",
+          description: "Forty Discover cards blind check · Cards frozen Nov 23, 2026",
           href: "/grade/sets-v2",
           surface: "grade_sets_v2_deck",
           deckId: SETS_V2_BLIND_DECK_ID,
@@ -575,22 +493,7 @@ export async function loadWaitingAdminGradingRows(
       },
       { promise: probeSizePairs(secret, graderName) },
       { promise: probeContainersV2(secret, graderName, reviewerContext), countFailures: false },
-      {
-        promise: probeStaticBlindDeck({
-          id: "containers",
-          title: "Collections blind 20",
-          description: "Collection pairs check",
-          href: "/grade/containers",
-          surface: "grade_containers_deck",
-          deckId: CONTAINERS_BLIND_DECK_ID,
-          total: CONTAINERS_BLIND_TOTAL,
-          secret,
-        }),
-        countFailures: false,
-      },
-      { promise: probeFormsDeck(secret), countFailures: false },
       { promise: probeGameNuggets(secret, graderName), countFailures: false },
-      { promise: probeScreens(secret, graderName), countFailures: false },
     ],
     timeoutMs,
   );

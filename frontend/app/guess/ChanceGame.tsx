@@ -1742,8 +1742,12 @@ function PublicBoardPanel({
       )}
 
       {error && (
-        <div className="space-y-2" data-testid="public-board-error">
-          <p className="text-sm text-text-secondary break-words [overflow-wrap:anywhere]">{error.message}</p>
+        <div
+          role="alert"
+          className="rounded-2xl border border-status-loss/35 bg-status-loss/5 p-3 space-y-2"
+          data-testid="public-board-error"
+        >
+          <p className="text-sm font-semibold text-text-primary break-words [overflow-wrap:anywhere]">{error.message}</p>
           {error.canRetry && (
             <button type="button" className={QUIET} onClick={onRetry} data-testid="public-board-retry">
               Try again
@@ -1759,7 +1763,11 @@ function PublicBoardPanel({
       )}
 
       {readyBoard && readyBoard.entries.length === 0 && !readyBoard.pure_luck && (
-        <div className="space-y-2.5" data-testid="public-board-empty">
+        <div
+          role="status"
+          className="rounded-2xl border border-surface-border bg-surface-elevated p-3 space-y-2.5"
+          data-testid="public-board-empty"
+        >
           <p className="text-sm text-text-secondary">
             No finished games saved on {dayPossessive} public board yet.
           </p>
@@ -4041,6 +4049,29 @@ export default function ChanceGame({
     setPublicBoardError(null);
     fetchPublicBoard(pack.id, publicPage, 20, publicBoardRequestEntryId)
       .then((res) => {
+        const hasBadEntry =
+          Array.isArray(res?.entries) &&
+          res.entries.some((entry) => {
+            if (!entry || typeof entry !== "object") return true;
+            return typeof (entry as { nickname?: unknown }).nickname !== "string";
+          });
+        const countZeroMismatch =
+          publicPage === 1 &&
+          typeof res?.total_count === "number" &&
+          res.total_count > 0 &&
+          Array.isArray(res.entries) &&
+          res.entries.length === 0 &&
+          !res.pure_luck &&
+          !res.me;
+        if (
+          !res ||
+          typeof res.total_count !== "number" ||
+          !Array.isArray(res.entries) ||
+          hasBadEntry ||
+          countZeroMismatch
+        ) {
+          throw new Error("Unreadable public board response.");
+        }
         if (!cancelled) setPublicBoard(res);
       })
       .catch((err) => {

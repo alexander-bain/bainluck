@@ -95,6 +95,13 @@ export function isFeedUnavailable(payload: unknown): boolean {
   return readFeedAvailability(payload).unavailable;
 }
 
+function hasItemsArray(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  const items = (payload as { items?: unknown }).items;
+  if (!Array.isArray(items)) return false;
+  return items.every((item) => Boolean(item) && typeof item === "object" && !Array.isArray(item));
+}
+
 function itemCount(payload: unknown): number {
   const items = (payload as { items?: unknown } | null | undefined)?.items;
   return Array.isArray(items) ? items.length : 0;
@@ -137,12 +144,12 @@ export interface FeedPageDecision {
 export function decideFeedPage(input: FeedPageDecisionInput): FeedPageDecision {
   const availability = readFeedAvailability(input.payload);
 
-  if (availability.unavailable) {
+  if (availability.unavailable || !hasItemsArray(input.payload)) {
     return {
       acceptItems: false,
       // Never advance and never CLOSE pagination from a page that carries no
-      // knowledge of the feed. `has_more: false` on an unavailable response is
-      // an artifact of the empty body, not an exhaustion claim.
+      // knowledge of the feed or lacks a valid items array. `has_more: false`
+      // on an unavailable or malformed body is not an exhaustion claim.
       hasMore: input.previousHasMore,
       showUnavailable: true,
       availability,

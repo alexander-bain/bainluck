@@ -160,7 +160,9 @@ export default function MobileSearchOverlay({ isOpen, onClose }: Props) {
     if (lastQueryRef.current !== query) {
       lastQueryRef.current = query;
       gate.cancel();
+      setSuggestions((prev) => (prev.length === 0 ? prev : []));
       setCompletions((prev) => (prev.length === 0 ? prev : []));
+      setDidYouMean((prev) => (prev === null ? prev : null));
     }
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => fetchSuggestions(query), 200);

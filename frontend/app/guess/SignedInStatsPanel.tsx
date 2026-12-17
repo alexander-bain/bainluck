@@ -246,7 +246,11 @@ export default function SignedInStatsPanel({
 
   if (error || (stats && !stats.available)) {
     return (
-      <section className={`${PANEL} ${STATS_PANEL_HEIGHT_CLASS}`} data-testid="signed-in-stats-unavailable">
+      <section
+        role={error ? "alert" : "status"}
+        className={`${PANEL} ${STATS_PANEL_HEIGHT_CLASS}`}
+        data-testid="signed-in-stats-unavailable"
+      >
         <div className="space-y-2">
           <h2 className="text-base font-black text-text-primary">You, over time</h2>
           <p className="text-sm text-text-secondary">

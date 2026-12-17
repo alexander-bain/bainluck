@@ -114,6 +114,12 @@
         "/api/admin/ranking/label/batch/{batch_id}"
       ],
       "description": "Read-only single labeling batch detail; confirmed DB read-only via get_db (allowed once by 833, #14083)."
+    },
+    {
+      "name": "ranking_size_pairs_picks",
+      "path": "/api/admin/ranking/size-pairs-picks",
+      "templates": [],
+      "description": "Read-only blind size-pairs picks and scores; confirmed DB read-only via get_db (848: A, #11937)."
     }
   ]
 }

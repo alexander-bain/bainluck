@@ -214,9 +214,9 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
             text: async () => JSON.stringify(body),
           }) as unknown as Response;
         if (url.includes("/api/admin/ranking/label/batches")) {
-          const linked = ["morning", "pair", "groupings", "scout", "sets-v2", "size-pairs"];
+          const linked = ["morning", "pair", "scout", "sets-v2", "size-pairs"];
           if (mockAuthState.accessLevel === "owner") linked.unshift("searches");
-          const ids = [...linked, "containers", "containers-v2", "forms", "game-nuggets", "screens"];
+          const ids = [...linked, "containers-v2", "game-nuggets"];
           return jsonRes({
             batches: [],
             inbox_order: ids.map((id, i) => ({
@@ -256,13 +256,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
           });
         }
         if (url.includes("/api/admin/ranking/grouping-deck")) {
-          return jsonRes({
-            slate_id: "2026-12-14",
-            items: [{ item_key: "g1" }],
-          });
-        }
-        if (url.includes("/api/admin/ranking/grouping-grades?")) {
-          return jsonRes({ tally: [{ grader: "Devon", kid: false, today: 1 }] });
+          throw new Error("groupings deck should not be probed");
         }
         if (url.includes("/api/containers/preview/kit-pages")) {
           return jsonRes({
@@ -287,22 +281,19 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
             items: [{ item_id: "sc-1" }, { item_id: "sc-2" }],
           });
         }
-        if (url.includes("/api/admin/ranking/screen-grades")) {
-          return jsonRes({
-            week: "2026-w50",
-            surface: "screens",
-            screens: [{ n: 1, id: "s1", grades: {} }],
-          });
-        }
-        if (url.includes("/api/admin/ranking/screens")) {
-          return jsonRes({ week: "2026-w50", screens: [{ n: 1, image: "/a.png" }] });
+        if (url.includes("/api/admin/ranking/screens") || url.includes("/api/admin/ranking/screen-grades")) {
+          throw new Error("retired screens deck should not be probed");
         }
         if (url.includes("/api/admin/ranking/size-pairs")) {
           return jsonRes({ slate_id: "size-pairs-v1", surface: "size_pairs", pass_threshold: 90, total_pairs: 100, graded_ids: ["1", "2"], pairs: [] });
         }
         if (url.includes("surface=grade_containers_v2")) return jsonRes([]);
-        if (url.includes("surface=grade_containers_deck")) return jsonRes([]);
-        if (url.includes("surface=grade_forms_deck")) return jsonRes([]);
+        if (url.includes("surface=grade_containers_deck")) {
+          throw new Error("retired containers deck should not be probed");
+        }
+        if (url.includes("surface=grade_forms_deck")) {
+          throw new Error("retired forms deck should not be probed");
+        }
         if (url.includes("surface=grade_scout_morning_deck")) return jsonRes([]);
         if (url.includes("surface=grade_sets_v2_deck")) return jsonRes([]);
         return jsonRes({}, false, 404);
@@ -318,7 +309,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     });
     await flushEffects();
 
-    // Waiting admin screens show under Waiting; Groupings (done: 1 of 1) sits under Finished with Done; record-only sets sit under Record only with Open; Searches (owner-only) hides for admin.
+    // Waiting admin screens show under Waiting; retired Groupings never appears; record-only sets sit under Record only with Open; Searches (owner-only) hides for admin.
     const waitingEl = container.querySelector('[data-testid="label-inbox-waiting"]');
     const finishedEl = container.querySelector('[data-testid="label-inbox-finished"]');
     const recordOnlyEl = container.querySelector('[data-testid="label-inbox-record-only"]');
@@ -326,9 +317,10 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     expect(waitingEl?.querySelector('[data-testid="label-inbox-other-morning"]')?.textContent).toContain("2 left");
     expect(waitingEl?.querySelector('[data-testid="label-inbox-other-pair"]')?.getAttribute("href")).toBe("/grade/pair");
     expect(waitingEl?.querySelector('[data-testid="label-inbox-other-groupings"]')).toBeNull();
-    expect(finishedEl?.querySelector('[data-testid="label-inbox-other-groupings"]')?.textContent).toContain("Done");
+    expect(finishedEl?.querySelector('[data-testid="label-inbox-other-groupings"]') ?? null).toBeNull();
+    expect(container.querySelector('[href="/grade/groupings"]')).toBeNull();
     expect(waitingEl?.querySelector('[data-testid="label-inbox-other-containers-v2"]')).toBeNull();
-    expect(finishedEl?.querySelector('[data-testid="label-inbox-other-containers-v2"]')).toBeNull();
+    expect(finishedEl?.querySelector('[data-testid="label-inbox-other-containers-v2"]') ?? null).toBeNull();
     expect(waitingEl?.querySelector('[data-testid="label-inbox-other-containers"]')).toBeNull();
     expect(waitingEl?.querySelector('[data-testid="label-inbox-other-forms"]')).toBeNull();
     expect(waitingEl?.querySelector('[data-testid="label-inbox-other-game-nuggets"]')).toBeNull();
@@ -336,17 +328,16 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
     expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-containers-v2"]')?.getAttribute("href")).toBe("/grade/containers-v2");
     expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-containers-v2"]')?.textContent).toContain("Open");
     expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-containers-v2"]')?.textContent).not.toContain("left");
-    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-containers"]')?.getAttribute("href")).toBe("/grade/containers");
-    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-containers"]')?.textContent).toContain("Open");
-    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-forms"]')?.getAttribute("href")).toBe("/grade/forms");
-    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-forms"]')?.textContent).toContain("Open");
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-containers"]')).toBeNull();
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-forms"]')).toBeNull();
     expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-game-nuggets"]')?.getAttribute("href")).toBe("/grade/game-nuggets");
     expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-game-nuggets"]')?.textContent).toContain("Open");
-    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-screens"]')?.getAttribute("href")).toBe("/grade/screens");
-    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-screens"]')?.textContent).toContain("Open");
+    expect(recordOnlyEl?.querySelector('[data-testid="label-inbox-other-screens"]')).toBeNull();
     expect(waitingEl?.querySelector('[data-testid="label-inbox-other-scout"]')?.textContent).toContain("2 left");
     expect(waitingEl?.querySelector('[data-testid="label-inbox-other-sets-v2"]')?.textContent).toContain("40 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-sets-v2"]')?.textContent).toContain("Nov 23, 2026");
     expect(waitingEl?.querySelector('[data-testid="label-inbox-other-size-pairs"]')?.textContent).toContain("98 left");
+    expect(waitingEl?.querySelector('[data-testid="label-inbox-other-size-pairs"]')?.textContent).toContain("Nov 30, 2026");
     expect(container.querySelector('[data-testid="label-inbox-searches-row"]')).toBeNull();
 
     // Switch to owner -> Searches appears too.
@@ -531,10 +522,7 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
         return jsonRes({ slate_id: "2026-12-14", pair: "p1", captured_at: "2026-12-14T15:15:00Z", left: [{ card: {} }], right: [{ card: {} }] });
       }
       if (url.includes("/api/admin/ranking/grouping-deck")) {
-        return jsonRes({ slate_id: "2026-12-14", items: [{ item_key: "g1" }] });
-      }
-      if (url.includes("/api/admin/ranking/grouping-grades")) {
-        return jsonRes({ tally: [{ grader: "Devon", kid: false, today: 1 }] });
+        throw new Error("groupings deck should not be probed");
       }
       if (url.includes("/api/containers/preview/kit-pages")) {
         return jsonRes({ status: "ready", deck_id: "kit-v2-test", pages: [{ slug: "a", title: "A", kicker: "K", variants: [] }] });

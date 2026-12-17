@@ -1214,13 +1214,14 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
                 let firstDiff = maxDiff(before: f1, after: f2)
                 rows.append(StressRow(screen: "First run · Checklist launch sheet", condition: "3s delayed load", widthLabel: w.label, pass: firstDiff.shift <= 1.0, maxShiftPt: firstDiff.shift, notes: firstDiff.note))
 
-                // 3) Five pushed real checklist step views inside FirstRunChecklistRootView364A
+                // 3) Six pushed real checklist step views inside FirstRunChecklistRootView364A
                 let stepCases: [(id: FirstRunChecklistRowID364A, title: String, delayLoad: Bool)] = [
-                    (.lookUp, "First run · Step 1 Look up", false),
-                    (.follow, "First run · Step 2 Follow", false),
-                    (.exploreSets, "First run · Step 3 Explore sets", true),
-                    (.syncDevices, "First run · Step 4 Sign in", false),
-                    (.alerts, "First run · Step 5 Alerts", false),
+                    (.playToday, "First run · Step 1 Play today", false),
+                    (.lookUp, "First run · Step 2 Look up", false),
+                    (.follow, "First run · Step 3 Follow", false),
+                    (.exploreSets, "First run · Step 4 Explore sets", true),
+                    (.syncDevices, "First run · Step 5 Sign in", false),
+                    (.alerts, "First run · Step 6 Alerts", false),
                 ]
                 for stepCase in stepCases {
                     let dStep = makeDefaults()

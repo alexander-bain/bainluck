@@ -28,9 +28,10 @@ function allLadderStrings(): string[] {
 }
 
 describe("Call 362 /evals four-step ladder record", () => {
-  it("lists five active area rows plus one combined row for the four not-started areas, each with all four steps", () => {
-    expect(LADDER_AREAS).toHaveLength(6);
+  it("lists six active area rows plus one combined row for the four not-started areas, each with all four steps", () => {
+    expect(LADDER_AREAS).toHaveLength(7);
     const byKey = Object.fromEntries(LADDER_AREAS.map((a) => [a.key, a]));
+    expect(byKey["fun-or-not"].name).toBe("Fun or not");
     expect(byKey["not-started-areas"].name).toBe("Collections, visual forms, screens, feed order");
     for (const area of LADDER_AREAS) {
       for (const stepKey of LADDER_STEP_ORDER) {
@@ -87,6 +88,15 @@ describe("Call 362 /evals four-step ladder record", () => {
     expect(byKey["content-understanding"].steps.strongModel.issueNumber).toBe(13897);
     expect(byKey["content-understanding"].steps.strongModel.truth?.source.href).toContain("7240781956");
     expect(byKey["groupings"].steps.humanGrades.count).toBeUndefined();
+    expect(byKey["groupings"].steps.strongModel.status).toBe("not_started");
+    expect(byKey["fun-or-not"].steps.strongModel.status).toBe("not_started");
+    expect(byKey["fun-or-not"].steps.humanGrades.count).toMatchObject({
+      kind: "pair",
+      first: 164,
+      second: 125,
+    });
+    expect(byKey["fun-or-not"].steps.humanGrades.truth?.source.href).toContain("7807209293");
+    expect(byKey["fun-or-not"].steps.judgeAgreement.status).toBe("not_started");
   });
 
   it("passes all site-wide and /evals copy bans, uses no bare digits or long dashes, and keeps totals-only wording (804: A)", () => {

@@ -22,6 +22,7 @@ from app.models.models import (
     GuessRodeoCard,
 )
 from app.utils.discover_llm_view import get_discover_llm_view
+from app.utils.fun_flag import load_fun_flagged_market_ids
 from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
 from app.utils.guess_daily import MAX_OUTCOME_AGE, today_pt
 from app.utils.guess_daily_writer import (
@@ -109,6 +110,43 @@ def _rodeo_profile_drop_reason(profile: Any, topic: Optional[str]) -> str:
     if topic is None or topic not in RODEO_TOPICS:
         return "unmapped_rodeo_topic"
     return "no_rodeo_topic"
+
+
+async def _daily_fun_cap_drop_reason(
+    db: AsyncSession,
+    market_id: int,
+    *,
+    fun_ids: set[int],
+    market_topic: str,
+    now_utc: datetime,
+    target_day: Any,
+    daily_per_kind_limit: int,
+) -> Optional[str]:
+    """Return Call 399 Daily cap drop reason by reading the Daily writer's own pool."""
+    if not fun_ids or int(market_id) not in fun_ids:
+        return None
+    from app.utils.guess_daily_writer import (
+        collect_all_played_fingerprints,
+        load_candidate_markets_for_writer,
+    )
+
+    played_fps = await collect_all_played_fingerprints(db, target_day)
+    cands, _details = await load_candidate_markets_for_writer(
+        db,
+        reference_time=now_utc,
+        target_day=target_day,
+        played_fps=played_fps,
+        per_kind_limit=daily_per_kind_limit,
+        only_market_ids=set(fun_ids),
+    )
+    kept_fun = {int(c["id"]): str(c.get("t") or "") for c in cands if int(c["id"]) in fun_ids}
+    if int(market_id) in kept_fun:
+        return None
+    if any(t == market_topic for t in kept_fun.values()):
+        return "fun_flag_per_topic_cap"
+    if len(kept_fun) >= 3:
+        return "fun_flag_total_cap"
+    return None
 
 
 async def _daily_volume_rank(
@@ -335,8 +373,37 @@ async def diagnose_market_why_not_card(
                 )
                 daily_steps["topic"] = {"status": "passed", "topic": d_topic}
 
+                fun_ids = await load_fun_flagged_market_ids(db)
+                past_played = await _past_daily_market_ids(db, before_day_pt=cur_day_pt)
                 place, cut = await _daily_volume_rank(db, market, per_kind_cut=daily_per_kind_limit)
-                if place > cut:
+                fun_cap_reason = (
+                    await _daily_fun_cap_drop_reason(
+                        db,
+                        int(market_id),
+                        fun_ids=fun_ids,
+                        market_topic=d_topic,
+                        now_utc=now,
+                        target_day=target_day,
+                        daily_per_kind_limit=daily_per_kind_limit,
+                    )
+                    if int(market_id) in fun_ids and int(market_id) not in past_played
+                    else None
+                )
+                if fun_cap_reason is not None:
+                    daily_steps["volume_rank"] = {
+                        "status": "dropped",
+                        "reason": fun_cap_reason,
+                        "place": place,
+                        "cut": cut,
+                    }
+                elif place > cut and int(market_id) in fun_ids:
+                    daily_steps["volume_rank"] = {
+                        "status": "passed",
+                        "reason": "skipped_cut_fun_flag",
+                        "place": place,
+                        "cut": cut,
+                    }
+                elif place > cut:
                     daily_steps["volume_rank"] = {
                         "status": "dropped",
                         "reason": "below_volume_cut",
@@ -345,9 +412,9 @@ async def diagnose_market_why_not_card(
                     }
                 else:
                     daily_steps["volume_rank"] = {"status": "passed", "place": place, "cut": cut}
+                if daily_steps["volume_rank"]["status"] == "passed":
                     daily_steps["parked_or_refused"] = {"status": "not_applicable"}
 
-                    past_played = await _past_daily_market_ids(db, before_day_pt=cur_day_pt)
                     if int(market_id) in past_played:
                         daily_steps["already_a_card"] = {"status": "dropped", "reason": "played_in_past_daily"}
                     else:
@@ -418,8 +485,16 @@ async def diagnose_market_why_not_card(
                         rodeo_steps["band_and_horizon"] = {"status": "passed"}
                         rodeo_steps["topic"] = {"status": "passed", "topic": r_topic}
 
+                        fun_ids = await load_fun_flagged_market_ids(db)
                         place, cut = await _rodeo_volume_rank(db, market, scan_cut=rodeo_scan_limit)
-                        if place > cut:
+                        if place > cut and int(market_id) in fun_ids:
+                            rodeo_steps["volume_rank"] = {
+                                "status": "passed",
+                                "reason": "skipped_cut_fun_flag",
+                                "place": place,
+                                "cut": cut,
+                            }
+                        elif place > cut:
                             rodeo_steps["volume_rank"] = {
                                 "status": "dropped",
                                 "reason": "below_volume_cut",
@@ -428,6 +503,7 @@ async def diagnose_market_why_not_card(
                             }
                         else:
                             rodeo_steps["volume_rank"] = {"status": "passed", "place": place, "cut": cut}
+                        if rodeo_steps["volume_rank"]["status"] == "passed":
 
                             existing_cards = (
                                 await db.execute(

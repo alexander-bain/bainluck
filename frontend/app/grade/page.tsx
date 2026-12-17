@@ -382,21 +382,8 @@ function Shell({ children, tally }: { children: React.ReactNode; tally?: string 
         {children}
         {tally && <p className="mt-6 text-center text-sm text-text-muted">{tally}</p>}
         <p className="mt-4 text-center text-xs text-text-muted">
-          <Link href="/grade/groupings" className="hover:underline">
-            Grade proposed grouping cards beside best single member →
-          </Link>
-        </p>
-        <p className="mt-2 text-center text-xs text-text-muted">
           <Link href="/grade/label" className="hover:underline">
             Unified phone labeler (506: A) →
-          </Link>
-          {" · "}
-          <Link href="/grade/forms" className="hover:underline">
-            Forms blind pile sort (363: A) →
-          </Link>
-          {" · "}
-          <Link href="/grade/containers" className="hover:underline">
-            Collections blind 20 (363: A) →
           </Link>
           {" · "}
           <Link href="/grade/sets-v2" className="hover:underline">

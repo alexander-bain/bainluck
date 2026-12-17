@@ -404,7 +404,7 @@ export default function EventPage({ params }: EventPageProps) {
   );
 
   const {
-    data: event,
+    data: servedEvent,
     error: eventError,
     isLoading: eventLoading,
     mutate: refreshEvent,
@@ -438,6 +438,13 @@ export default function EventPage({ params }: EventPageProps) {
       onSuccess: (stored) => { storedEventRef.current = stored; setLastRefresh(Date.now()); },
     }
   );
+  const event =
+    servedEvent &&
+    typeof servedEvent.id === "number" &&
+    typeof servedEvent.home_team === "string" &&
+    typeof servedEvent.away_team === "string"
+      ? servedEvent
+      : undefined;
   // #9051: a ref, so the push effect does not re-run — and re-apply its frame —
   // on every cache write.
   heldEventRef.current = event;
@@ -1347,7 +1354,30 @@ export default function EventPage({ params }: EventPageProps) {
      "tracking will begin" over a chart that would have drawn — and suppressing
      on the same test would have turned a wrong sentence into a missing chart,
      which is worse. The predicate below asks the question the chart asks. */
+  const hasInvalidHistoryItem = (arr: unknown): boolean =>
+    Array.isArray(arr) && arr.some((item) => !item || typeof item !== "object");
+  const hasInvalidHistorySeriesMap = (seriesMap: unknown): boolean =>
+    !!seriesMap &&
+    typeof seriesMap === "object" &&
+    !Array.isArray(seriesMap) &&
+    Object.values(seriesMap).some((points) => points !== null && hasInvalidHistoryItem(points));
+  const historyMalformed =
+    (!historyLoading && !historyError && historyData === null) ||
+    (!!historyData &&
+      (typeof historyData !== "object" ||
+        (!Array.isArray(historyData.history) &&
+          !Array.isArray(historyData.espn_history) &&
+          !Array.isArray(historyData.win_prob_history) &&
+          !Array.isArray(historyData.aggregate_line) &&
+          (!historyData.bookmaker_history || typeof historyData.bookmaker_history !== "object")) ||
+        hasInvalidHistoryItem(historyData.history) ||
+        hasInvalidHistoryItem(historyData.espn_history) ||
+        hasInvalidHistoryItem(historyData.win_prob_history) ||
+        hasInvalidHistoryItem(historyData.aggregate_line) ||
+        hasInvalidHistorySeriesMap(historyData.win_prob_history) ||
+        hasInvalidHistorySeriesMap(historyData.bookmaker_history)));
   const historyHoldsASeries =
+    !historyMalformed &&
     !!historyData &&
     ((historyData.history?.length ?? 0) > 0 ||
       hasAnyWinProbData(historyData) ||
@@ -1364,6 +1394,7 @@ export default function EventPage({ params }: EventPageProps) {
        show one plain line inside the seat instead of collapsing 642 pt. */
   const hasNoPriceHistoryAtAll =
     !historyHoldsASeries &&
+    !historyMalformed &&
     event?.has_price_history !== true &&
     (event?.has_price_history === false ||
       (!historyLoading && !historyError && !!historyData));
@@ -1374,7 +1405,7 @@ export default function EventPage({ params }: EventPageProps) {
      height change jumped the page under the reader's thumb. The error box is for
      a card with nothing to draw — the same five-series question as above — and
      keeps its Retry there; a curve we hold stays drawn through the failure. */
-  const showHistoryError = !!historyError && !historyHoldsASeries;
+  const showHistoryError = (!!historyError || historyMalformed) && !historyHoldsASeries;
   const eventHasBegun = hasStarted || !isPregameStatus(event?.status);
   const suppressWinProbabilityCard = hasNoPriceHistoryAtAll && eventHasBegun;
 
@@ -1578,6 +1609,7 @@ export default function EventPage({ params }: EventPageProps) {
     data: eventNuggets,
     isLoading: eventNuggetsLoading,
     error: eventNuggetsError,
+    mutate: refreshEventNuggets,
   } = useSWR<EventNuggetsResponse>(
     ownerNuggets.shouldFetch && event ? ["event-nuggets", event.id] : null,
     () => fetchEventNuggets(event!.id, 12),
@@ -1907,7 +1939,7 @@ export default function EventPage({ params }: EventPageProps) {
   const sharedChartDomain = useMemo(
     () =>
       computeSharedChartDomain(
-        historyData,
+        historyMalformed ? null : historyData,
         chartTimeRange,
         event?.status,
         event?.commence_time,
@@ -1917,7 +1949,7 @@ export default function EventPage({ params }: EventPageProps) {
         previewChartAt,
         endedWithoutResult,
       ),
-    [historyData, chartTimeRange, event?.commence_time, event?.status, event?.sport, periodBoundaries, previewChartAt, endedWithoutResult],
+    [historyMalformed, historyData, chartTimeRange, event?.commence_time, event?.status, event?.sport, periodBoundaries, previewChartAt, endedWithoutResult],
   );
   const lastChartReading = endedWithoutResult && sharedChartDomain ? (
     <span className="text-[11px] text-text-muted">
@@ -3431,14 +3463,21 @@ export default function EventPage({ params }: EventPageProps) {
               <LoadingSpinner size="sm" />
             </div>
           ) : showHistoryError ? (
-            <div className="h-48 flex flex-col items-center justify-center text-sm text-text-secondary gap-2">
-              <span>Unable to load history</span>
-              <span className="text-xs text-text-muted">
-                {historyError?.message || 'Unknown error'}
+            <div
+              role="alert"
+              data-testid="event-history-error"
+              className="h-48 flex flex-col items-center justify-center text-sm text-text-secondary gap-2 text-center px-4"
+            >
+              <span className="font-medium text-text-primary">Unable to load history</span>
+              <span className="text-xs text-text-muted max-w-sm">
+                {historyError
+                  ? describeLoadFailure(historyError as { status?: number; message?: string } | null | undefined, "history").message
+                  : "History data was unreadable. Try again in a moment."}
               </span>
               <button
-                onClick={() => refreshHistory()}
-                className="text-xs text-blue-600 hover:underline mt-2"
+                type="button"
+                onClick={() => void refreshHistory()}
+                className="min-h-[44px] px-3 text-xs font-medium text-accent-brand hover:underline mt-1"
               >
                 Retry
               </button>
@@ -3750,6 +3789,7 @@ export default function EventPage({ params }: EventPageProps) {
             data={eventNuggets}
             isLoading={eventNuggetsLoading}
             error={eventNuggetsError}
+            onRetry={() => void refreshEventNuggets()}
             onOpenSection={ownerNuggets.openSection}
             fullListsOpen={ownerNuggets.listsOpen}
             onToggleFullLists={ownerNuggets.toggleLists}

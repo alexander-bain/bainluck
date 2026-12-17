@@ -64,7 +64,7 @@ export default function CategoryBrowser() {
     );
   }
 
-  if (categoriesError && !categoriesData) {
+  if ((categoriesError && !categoriesData) || !categoriesData || !Array.isArray(categoriesData.categories)) {
     return (
       <FailedReadNotice
         message="Couldn't load categories."
@@ -73,7 +73,21 @@ export default function CategoryBrowser() {
     );
   }
 
-  if (!categoriesData || categoriesData.categories.length === 0) return null;
+  const validCategories = categoriesData.categories.filter(
+    (cat): cat is { key: string; count: number } =>
+      Boolean(cat) && typeof cat === "object" && typeof cat.key === "string",
+  );
+
+  if (validCategories.length === 0) {
+    return (
+      <div
+        className="rounded-card border border-surface-border bg-surface-card px-5 py-6 text-center text-sm text-text-secondary"
+        data-testid="categories-empty-state"
+      >
+        No categories available right now.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -81,18 +95,20 @@ export default function CategoryBrowser() {
         <h2 className="text-sm font-semibold text-text-primary">
           Browse by category
         </h2>
-        <span className="text-micro text-text-muted">
-          {categoriesData.total.toLocaleString()} markets
-        </span>
+        {typeof categoriesData.total === "number" && (
+          <span className="text-micro text-text-muted">
+            {categoriesData.total.toLocaleString()} markets
+          </span>
+        )}
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-        {categoriesData.categories.map((cat) => (
+        {validCategories.map((cat) => (
           <button
             key={cat.key}
             onClick={() => toggleCategory(cat.key)}
             aria-expanded={expandedCategory === cat.key}
-            aria-label={`Browse ${formatCategoryName(cat.key)} markets (${cat.count})`}
+            aria-label={`Browse ${formatCategoryName(cat.key)} markets (${typeof cat.count === "number" ? cat.count : 0})`}
             className={`flex items-center gap-2 p-3 rounded-card border transition-all text-left ${
               expandedCategory === cat.key
                 ? "bg-accent-brand/10 border-accent-brand/30 ring-1 ring-accent-brand/20"
@@ -104,7 +120,7 @@ export default function CategoryBrowser() {
               <div className="text-sm font-medium text-text-primary truncate">
                 {formatCategoryName(cat.key)}
               </div>
-              <div className="text-micro text-text-muted">{cat.count}</div>
+              <div className="text-micro text-text-muted">{typeof cat.count === "number" ? cat.count : 0}</div>
             </div>
           </button>
         ))}
@@ -179,6 +195,7 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
     }),
     {
       onSuccess: (newData) => {
+        if (!Array.isArray(newData?.items)) return;
         if (offset === 0) {
           setAllItems(newData.items);
         } else {
@@ -191,9 +208,11 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
     }
   );
 
+  const hasInvalidBrowsePayload = Boolean(data && !Array.isArray(data.items));
+
   // Sync from SWR cache hits too (e.g. toggling Biggest <-> Ending soon back).
   useEffect(() => {
-    if (!data) return;
+    if (!data || !Array.isArray(data.items)) return;
     if (offset === 0) {
       setAllItems(data.items);
     }
@@ -285,7 +304,7 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
         </div>
       )}
 
-      {!isLoading && marketsError && (
+      {!isLoading && (marketsError || hasInvalidBrowsePayload) && (
         <FailedReadNotice
           compact
           message="Couldn't load these markets."
@@ -293,7 +312,7 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
         />
       )}
 
-      {!isLoading && !marketsError && allItems.length === 0 && (
+      {!isLoading && !marketsError && !hasInvalidBrowsePayload && allItems.length === 0 && (
         <p className="text-xs text-text-muted py-4 text-center">No markets found</p>
       )}
 
