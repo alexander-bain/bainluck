@@ -37,6 +37,7 @@ from app.utils.prematch_reading import (
     prematch_row_to_reading,
     serialize_prematch_odds,
 )
+from app.utils.request_cache import mark_soft_read_failure
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +112,7 @@ async def settled_prematch_odds_by_event(
             else:
                 await nested.rollback()
     except Exception as exc:  # noqa: BLE001 — one optional key, never the page
+        mark_soft_read_failure("settled_prematch")
         by_event = {}
         logger.warning(
             "%s: pre-match venue read failed (%s) — books rung only",
@@ -139,6 +141,7 @@ async def settled_prematch_odds_by_event(
                 sport=loaded_sport_key(e) or "",
             )
         except Exception:  # noqa: BLE001 — gotcha #42: one row, never the page
+            mark_soft_read_failure("settled_prematch_row")
             logger.exception("%s: event %s pre-match reading failed", surface, e.id)
             continue
         if reading is not None:
