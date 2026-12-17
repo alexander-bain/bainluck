@@ -50,11 +50,13 @@ struct DailyGameStepBoardRowModel15642: Identifiable {
     let totalPoints: Int
     let accessibilityId: String
     let reportConfig: ReportConfig?
+    var pureLuckPose: PureLuckPose716A = .idle
 
     static func pureLuck(
         from pack: DailyGamePack12619,
         id: String = "pure-luck",
         pillBadge: String? = nil,
+        playerScore: Int? = nil,
         accessibilityId: String = "dailyGame.groupBoard.pureLuckRow"
     ) -> DailyGameStepBoardRowModel15642 {
         let coinGuesses = DailyGameWinChanceA9.coinEntry(for: pack).guesses
@@ -67,6 +69,9 @@ struct DailyGameStepBoardRowModel15642: Identifiable {
             labels.append(parts.isTapStep ? parts.scoreText : "\(parts.points)")
             total += parts.points
         }
+        let resolvedPose = playerScore.map {
+            PureLuckPose716A.finalResultPose(playerScore: $0, pureLuckScore: total)
+        } ?? .idle
         return DailyGameStepBoardRowModel15642(
             id: id,
             displayName: DailyGameCopy12619.pureLuckName,
@@ -80,7 +85,8 @@ struct DailyGameStepBoardRowModel15642: Identifiable {
             stepLabels: labels,
             totalPoints: total,
             accessibilityId: accessibilityId,
-            reportConfig: nil
+            reportConfig: nil,
+            pureLuckPose: resolvedPose
         )
     }
 }
@@ -253,7 +259,7 @@ struct DailyGameStepBoardTable15642: View {
         HStack(alignment: .center, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if row.isHouse {
-                    PureLuckFaceView716A(pose: .idle, size: 16)
+                    PureLuckFaceView716A(pose: row.pureLuckPose, size: 22)
                         .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.bottom] - 2 }
                 } else if row.showCrown {
                     Image(systemName: "crown.fill")
@@ -351,7 +357,7 @@ struct DailyGameStepBoardTable15642: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if row.isHouse {
-                    PureLuckFaceView716A(pose: .idle, size: 18)
+                    PureLuckFaceView716A(pose: row.pureLuckPose, size: 24)
                 } else if row.showCrown {
                     Image(systemName: "crown.fill")
                         .font(.subheadline)
