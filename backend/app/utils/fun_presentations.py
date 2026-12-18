@@ -96,11 +96,48 @@ def _visible_text(value: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", visible).casefold().split())
 
 
+_RELEASE = re.compile(
+    r"\b(?:release|premiere|launch|debut|opening|rollout|screening)\b"
+)
+
+
+def _film_subject(phrase: str) -> str:
+    """Use the film inside a release phrase, never the distribution terms."""
+    # In "A's B release", B may be a qualifier or the film itself.
+    # Without evidence to distinguish those roles, skip the entire phrase.
+    action = _RELEASE.search(phrase)
+    if action:
+        before = phrase[: action.start()].strip()
+        after = phrase[action.end() :].strip()
+        if _RELEASE.search(after) or "'s " in before:
+            return ""
+        owner = re.fullmatch(r"(.+)'s", before)
+        subject = re.match(r"^(?:(?:date|window|schedule) )?(?:of|for) (.+)$", after)
+        if owner and not subject:
+            phrase = owner[1]
+        elif subject and not owner:
+            phrase = re.split(
+                r" (?:in|on|at|by|before|after|during|from|for) ",
+                subject[1],
+                maxsplit=1,
+            )[0]
+        elif re.fullmatch(r"(?:the )?\w+", before) and before != "the" and not after:
+            phrase = before
+        else:
+            # Without a boundary, "Spring Bay release" may refer to a film
+            # called Spring Bay or to the spring release of Bay.
+            return ""
+    phrase = re.sub(r"^(?:the )?(?:film |movie )?", "", phrase.replace("'s", " s"))
+    return re.sub(r" (?:film|movie)$", "", phrase)
+
+
 def _subject(title: str, kind: str) -> str:
     """Extract a subject, never a residual title. Decline ambiguous frames."""
     text = _visible_text(title)
-    words = " ".join(re.findall(r"[^\W_]+|&", text))
     if kind == "delays":
+        # Keep possessive punctuation through parsing. The S in U.S. is
+        # not a possessive boundary.
+        words = " ".join(re.findall(r"[^\W_]+(?:'s\b)?|&", text.replace("’", "'")))
         match = re.match(
             r"^(?:will|can|has|is) (.+?) (?:be|been|get|become|being) "
             r"(?:delayed|postponed|pushed back)\b",
@@ -108,13 +145,8 @@ def _subject(title: str, kind: str) -> str:
         )
         if not match:
             return ""
-        # The release and the film itself identify one subject. Collapse
-        # trailing possessives without splitting names with internal apostrophes.
-        action = r"(?:(?:theatrical|world|official|initial|wide|global) )?(?:release|premiere|launch|debut)(?: date)?"
-        subject = re.sub(r"^(?:the )?" + action + " of ", "", match[1])
-        subject = re.sub(r" s " + action + "$", "", subject)
-        subject = re.sub(r"^(?:the )?(?:film |movie )?", "", subject)
-        return re.sub(r" (?:film|movie)$", "", subject)
+        return _film_subject(match[1])
+    words = " ".join(re.findall(r"[^\W_]+|&", text))
     if kind == "engagements":
         match = re.match(
             r"^(?:will|can|have|do) (.+?) (?:get|become|be|gotten) engaged\b",
