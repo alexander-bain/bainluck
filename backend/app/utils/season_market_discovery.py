@@ -382,7 +382,8 @@ def write_series(
             try:
                 client.setex(stale_key, stale_ttl, val)
             except Exception:
-                pass
+                # Best-effort SWR mirror write; primary cache key is already persisted.
+                logger.debug("series-market discovery: stale mirror write failed for %s", sport_key, exc_info=True)
             return True
         except Exception:
             logger.warning("series-market discovery: write failed for %s", sport_key)
@@ -547,7 +548,8 @@ def _write_stale_redis(
         })
         client.setex(stale_key, stale_ttl, encoded)
     except Exception:
-        pass
+        # Best-effort SWR mirror write; primary discovery cache stays intact.
+        logger.debug("season-market discovery: stale mirror write failed for %s", sport_key, exc_info=True)
 
 
 def write(

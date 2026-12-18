@@ -32799,12 +32799,12 @@ async def _refresh_season_discovery(
     sport_key: str,
     event_is_finished: bool,
     base_season_filters: list[Any],
+    smd: Any,
 ) -> None:
     """Background SWR refresh for ``season_market_discovery`` (#14074)."""
     from app.services.database import async_session_maker
-    from app.utils import season_market_discovery as _smd
 
-    _ids, lease = await _smd.claim_or_await(
+    _ids, lease = await smd.claim_or_await(
         sport_key,
         event_is_finished,
         max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
@@ -32815,10 +32815,10 @@ async def _refresh_season_discovery(
         async with async_session_maker() as session:
             fresh_ids = await _query_season_market_ids(session, base_season_filters)
             await asyncio.to_thread(
-                _smd.write, sport_key, event_is_finished, fresh_ids
+                smd.write, sport_key, event_is_finished, fresh_ids
             )
     finally:
-        await asyncio.to_thread(_smd.release_build, lease)
+        await asyncio.to_thread(smd.release_build, lease)
 
 
 async def _refresh_series_discovery(
@@ -32827,12 +32827,12 @@ async def _refresh_series_discovery(
     compatible_sport_ids: tuple[int, ...],
     probe_filters: list[Any],
     bind_token: int,
+    smd: Any,
 ) -> None:
     """Background SWR refresh for series-market presence discovery (#14074)."""
     from app.services.database import async_session_maker
-    from app.utils import season_market_discovery as _smd
 
-    _cached, lease = await _smd.claim_or_await_series(
+    _cached, lease = await smd.claim_or_await_series(
         sport_key,
         event_is_finished,
         compatible_sport_ids,
@@ -32853,14 +32853,14 @@ async def _refresh_series_discovery(
                 time.monotonic(),
             )
             await asyncio.to_thread(
-                _smd.write_series,
+                smd.write_series,
                 sport_key,
                 event_is_finished,
                 has_series,
                 compatible_sport_ids,
             )
     finally:
-        await asyncio.to_thread(_smd.release_build, lease)
+        await asyncio.to_thread(smd.release_build, lease)
 
 
 async def _warm_sport_discovery_slots(
@@ -32871,7 +32871,9 @@ async def _warm_sport_discovery_slots(
     rc: Any = None,
 ) -> bool:
     """Pre-warm primary & SWR discovery slots for one `(sport, finishedness)` pair."""
-    from app.utils import season_market_discovery as _smd
+    import importlib
+
+    _smd = importlib.import_module("app.utils.season_market_discovery")
 
     if not sport_key:
         return False
@@ -33036,6 +33038,7 @@ async def _sport_has_open_series_markets(
                     compat_tuple,
                     probe_filters,
                     bind_token,
+                    _smd,
                 ),
             )
             return bool(stale_cached)
@@ -34223,7 +34226,7 @@ async def _build_related_futures(
         _serve_stale_and_refresh(
             f"season_disc:{event_sport_key}:{1 if event_is_finished else 0}",
             lambda: _refresh_season_discovery(
-                event_sport_key, event_is_finished, base_season_filters
+                event_sport_key, event_is_finished, base_season_filters, _smd
             ),
         )
     # #2316: one builder per slot. On a miss, a reader whose peer is already

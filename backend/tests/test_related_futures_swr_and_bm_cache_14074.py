@@ -246,3 +246,90 @@ async def test_warm_related_futures_warms_active_sport_discovery_slots(monkeypat
     assert summary["terminal"] == "complete"
     assert summary["discovery_warmed"] == 2
     assert warmed_pairs == [("icehockey_nhl", False), ("icehockey_nhl", True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sport_key", "expected_compat_like"),
+    [
+        ("basketball_wnba", False),  # women's-specific
+        ("basketball_nba", False),   # men's-specific
+        ("soccer_epl", True),        # generic prefix
+    ],
+)
+async def test_warm_slot_and_route_derive_identical_base_season_filters(
+    sport_key: str,
+    expected_compat_like: bool,
+):
+    from sqlalchemy.dialects import postgresql
+
+    class _CompatCaptureSession(AsyncSession):
+        def __init__(self, compat_ids: list[int], event_obj: object = None):
+            self.compat_ids = compat_ids
+            self.event_obj = event_obj
+            self.executed_sql: list[str] = []
+
+        def get_bind(self, *_a, **_kw):
+            return object()
+
+        async def execute(self, stmt, *_a, **_kw):
+            compiled = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+            self.executed_sql.append(compiled)
+            if "FROM events" in compiled:
+                return SimpleNamespace(scalar_one_or_none=lambda: self.event_obj)
+            if "FROM sports" in compiled:
+                return SimpleNamespace(all=lambda: [SimpleNamespace(id=sid) for sid in self.compat_ids])
+            return SimpleNamespace(all=lambda: [], scalars=lambda: SimpleNamespace(all=lambda: []))
+
+    captured_warm: list[list[str]] = []
+    captured_route: list[list[str]] = []
+
+    def _compile_filters(filters) -> list[str]:
+        return [
+            str(f.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+            for f in filters
+        ]
+
+    fake_rc = _FakeRedis()
+    ev = _event(sport_key, status="scheduled")
+    warm_db = _CompatCaptureSession([11, 12] if expected_compat_like else [7])
+    route_db = _CompatCaptureSession([11, 12] if expected_compat_like else [7], event_obj=ev)
+
+    async def _cap_warm(_session, filters):
+        captured_warm.append(_compile_filters(filters))
+        return []
+
+    async def _cap_route(_session, filters):
+        captured_route.append(_compile_filters(filters))
+        return []
+
+    with (
+        patch.object(smd, "_client", return_value=fake_rc),
+        patch.object(smd, "claim_or_await", AsyncMock(return_value=(None, SimpleNamespace()))),
+        patch.object(smd, "claim_or_await_series", AsyncMock(return_value=(None, SimpleNamespace()))),
+        patch.object(smd, "release_build"),
+        patch.object(events_route, "_query_season_market_ids", side_effect=_cap_warm),
+    ):
+        await events_route._warm_sport_discovery_slots(warm_db, sport_key, False, rc=fake_rc)
+
+    # Clear discovery cache so the route runs `_query_season_market_ids` fresh for the same sport.
+    fake_rc = _FakeRedis()
+    smd._L1_BY_CLIENT.clear()
+    events_route._SERIES_SPORTS_CACHE.clear()
+    events_route._SPORT_COMPAT_IDS_CACHE.clear()
+    with (
+        patch.object(smd, "_client", return_value=fake_rc),
+        patch.object(smd, "claim_or_await", AsyncMock(return_value=(None, SimpleNamespace()))),
+        patch.object(smd, "claim_or_await_series", AsyncMock(return_value=(None, SimpleNamespace()))),
+        patch.object(smd, "release_build"),
+        patch.object(events_route, "_query_season_market_ids", side_effect=_cap_route),
+    ):
+        await events_route._build_related_futures(ev.id, route_db, debug=False)
+
+    assert len(captured_warm) == 1
+    assert len(captured_route) == 1
+    assert captured_warm[0] == captured_route[0]
+    warm_sport_sql = next(s for s in warm_db.executed_sql if "FROM sports" in s)
+    route_sport_sql = next(s for s in route_db.executed_sql if "FROM sports" in s)
+    assert warm_sport_sql == route_sport_sql
+    assert ("LIKE" in warm_sport_sql) is expected_compat_like
