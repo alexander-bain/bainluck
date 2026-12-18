@@ -7,6 +7,7 @@ Only owners can change shared settings. No client supplies an earned balance.
 from __future__ import annotations
 
 import hmac
+from collections.abc import AsyncIterator
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
@@ -500,7 +501,8 @@ async def _hydrate_stored_grades(
     return changed
 
 
-async def helper_accounts(db: AsyncSession):
+async def helper_accounts(db: AsyncSession) -> AsyncIterator[tuple[int, str, bool]]:
+    """Include previous graders for history. Only current labelers can take new sets."""
     grader_rows = (
         await db.execute(
             select(RankingGrade.grader)
@@ -515,7 +517,7 @@ async def helper_accounts(db: AsyncSession):
         else User.access_level == "labeler"
     )
     stmt = (
-        select(User.id, User.display_name)
+        select(User.id, User.display_name, User.access_level)
         .where(
             User.deletion_retry_at.is_(None),
             User.access_level != "owner",
@@ -523,11 +525,12 @@ async def helper_accounts(db: AsyncSession):
         )
         .order_by(User.id)
     )
-    for uid, name in (await db.execute(stmt)).all():
+    for uid, name, role in (await db.execute(stmt)).all():
         label = (name or "").strip()
-        yield uid, (
+        display = (
             f"{label} · {uid}" if label and "@" not in label else f"Reviewer {uid}"
         )
+        yield uid, display, role == "labeler"
 
 
 async def report(
@@ -554,13 +557,14 @@ async def report(
     if role == "owner":
         plan, generation = await read_plan(db)
         extra["plan_editor"] = terms.plan_editor(generation, plan)
-        async for other, label in helper_accounts(db):
+        async for other, label, can_assign in helper_accounts(db):
             if other == uid:
                 continue
             book, version = await load(db, other)
             summary = inbox.progress(book, other, label, today, can_record=True)
             summary["terms_editor"] = terms.editor(other, label, book, version)
-            summary["guess_ideas"] = ideas_editor(other, label, book, version)
+            if can_assign:
+                summary["guess_ideas"] = ideas_editor(other, label, book, version)
             work_book = deepcopy(book)
             await _hydrate_stored_grades(db, other, work_book, plan, today)
             if work_book.get("work") or (
@@ -591,7 +595,7 @@ async def assign_ideas(
     db: AsyncSession, owner: int, revision: str, active: bool
 ) -> dict:
     """Only change the selected account's assignment. Preserve its history."""
-    async for uid, label in helper_accounts(db):
+    async for uid, label, _ in helper_accounts(db):
         if uid == owner:
             continue
         book, version = await load(db, uid)
@@ -623,7 +627,7 @@ async def save_terms(db: AsyncSession, request: Request, owner: int) -> dict:
     stale = HTTPException(
         409, "Settings changed. Refresh and try again.", headers=terms.PRIVATE_HEADERS
     )
-    async for uid, label in helper_accounts(db):
+    async for uid, label, _ in helper_accounts(db):
         if uid == owner:
             continue
         book, version = await load(db, uid)
@@ -662,7 +666,7 @@ async def record_paid(db: AsyncSession, owner: int, receipt: str) -> dict[str, s
     now = utc_now()
     today = now.astimezone(inbox.PT).date()
     plan, _ = await read_plan(db)
-    async for uid, label in helper_accounts(db):
+    async for uid, label, _ in helper_accounts(db):
         if uid == owner:
             continue
         book, version = await load(db, uid)
@@ -870,7 +874,7 @@ async def _pending_notes(db, uid, cards):
 
 
 async def confirm_catch(db: AsyncSession, owner: int, receipt: str) -> dict:
-    async for uid, _ in helper_accounts(db):
+    async for uid, _, _ in helper_accounts(db):
         if uid == owner:
             continue
         book, version = await load(db, uid)
