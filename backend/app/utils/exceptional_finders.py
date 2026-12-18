@@ -36,6 +36,30 @@ RECORD = re.compile(
     r"\b(?:first (?:ever|time|person|woman|man|team)|break (?:a |the )?(?:[\w-]+ ){0,3}record|all.time|milestone|unbeaten|longest|youngest|oldest|consecutive|surpass|streak)\b",
     re.I,
 )
+# A breakthrough need not contain the word "record". Require a concrete
+# achievement, not an ordinary game total, product launch or audience size.
+_ACHIEVEMENT = re.compile(
+    r"\b(?:"
+    r"(?:conjecture|theorem) (?:be )?(?:solved|proved|proven)"
+    r"|(?:solve|prove) (?:[\w'-]+ ){1,6}(?:conjecture|theorem)"
+    r"|first (?:human|clinical|cancer|vaccine|drug) trial (?:begin|start)s?"
+    r"|debut in the top (?:[1-9]|10|20) (?:of|on|in) (?:[\w'-]+ ){0,5}(?:chart|leaderboard)s?"
+    r"|(?:reach|hit|cross|pass) (?:[1-9]\d{0,2}(?:,\d{3}){2,3}|[1-9]\d* (?:million|billion)) "
+    r"(?:view|subscriber|follower|stream|listener|download|user)s"
+    r")\b",
+    re.I,
+)
+_AMBIGUOUS = re.compile(
+    r"\b(?:or|not|never|without|fail(?:s|ed)?|avoid)\b|n['’]t\b", re.I
+)
+
+
+def _milestone(title: str) -> bool:
+    return bool(RECORD.search(title)) or (
+        not _AMBIGUOUS.search(title) and bool(_ACHIEVEMENT.search(title))
+    )
+
+
 UNEXPECTED = re.compile(
     r"\b(?:return from retirement|retire|cameo|guest|host|perform|sing|appear on|reunite|run for|buy|launch|announc\w*|resign|marry|engaged|join|fight)\b",
     re.I,
@@ -212,7 +236,7 @@ def competing(
         # not proof of it. Avoid routine near-certainties.
         if m.topic in mid and 0.05 < p < 0.95 and abs(p - mid[m.topic]) >= 0.25:
             ranks["surprise"][m.key] = abs(p - mid[m.topic])
-        if RECORD.search(m.title) and 0.03 <= p < 0.40:
+        if 0.03 <= p < 0.40 and _milestone(m.title):
             ranks["milestone"][m.key] = 1 - abs(0.19 - p)
         if m.person and m.familiar and UNEXPECTED.search(m.title):
             ranks["unexpected"][m.key] = 1 - abs(0.3 - p)
