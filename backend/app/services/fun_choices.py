@@ -395,18 +395,27 @@ async def load(db: AsyncSession, uid: int) -> DailyDeck:
             deck = []
     else:
         order = await _uncertain(db, uid, day) if candidates else []
-        deck = choices.deck(day, candidates, used, order, previous_sets)
-        # For unpinned days only, recover the original pre-group or pre-order
-        # deal if the current generator no longer reproduces the saved keys.
-        if answered and not matches(deck):
+        if not answered:
+            deck = choices.deck(day, candidates, used, order, previous_sets)
+        else:
+            # Older saves pin positions but can leave the rest of the day
+            # ambiguous. A matching prefix alone cannot authorize a new tail.
             deck = []
-            for ranked, groups in [(order, False), ([], True), ([], False)]:
-                other = choices.deck(
-                    day, candidates, used, ranked, previous_sets, include_groups=groups
-                )
-                if matches(other):
+            for ranked in ([order, []] if order else [[]]):
+                for groups in (True, False):
+                    other = choices.deck(
+                        day,
+                        candidates,
+                        used,
+                        ranked,
+                        previous_sets,
+                        include_groups=groups,
+                    )
+                    if not matches(other):
+                        continue
+                    if deck and other != deck:
+                        return DailyDeck(day, choices.spec([]), [], today)
                     deck = other
-                    break
     items = [pair.item(day, idx) for idx, pair in enumerate(deck, start=1)]
     return DailyDeck(day, choices.spec(items), deck, today, pinned=plan is not None)
 

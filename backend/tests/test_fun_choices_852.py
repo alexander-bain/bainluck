@@ -728,3 +728,74 @@ def test_deal_cannot_change_words_positions_or_training_scope():
         else:
             rows[0]["prompts"][0] = "Changed"
         assert service._restore("today", candidates, plan) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("groups", [True, False])
+async def test_no_plan_never_chooses_between_different_matching_orders(
+    owner_db, monkeypatch, groups
+):
+    """A late ranking can change the tail even if all seven leading keys match."""
+    db, now = owner_db
+    keys = fixture_keys(160)
+    plants = ("Juniper", "Fern", "Birch", "Spruce", "Pine", "Palm", "Elm")
+    films = ("Jade", "Onyx", "Flint", "Marble")
+    markets = []
+    for i, k in enumerate(keys):
+        if i < 14:
+            title = f"Will {plants[i // 2]} bloom in garden {i}?"
+        elif i < 18 and groups:
+            title = f"Will {films[i - 14]} be delayed until June?"
+        else:
+            title = f"Will ship {i} arrive?"
+        grade = ("great", "keep")[i % 2] if i < 14 else "dull"
+        markets.append(fc.Market(k, title, "movies", grade))
+    ordering = AsyncMock(return_value=[])
+    monkeypatch.setattr(service, "_markets", AsyncMock(return_value=markets))
+    monkeypatch.setattr(service, "_uncertain", ordering)
+    async with client() as c:
+        with monkeypatch.context() as old:
+            old.setattr(fc, "lineups", lambda *args: [])
+            first = (await c.get(URL)).json()["items"]
+            for item in first[:4]:
+                assert (
+                    await c.post(ROOT + "/answers", json=answer(item, "left"))
+                ).status_code == 200
+        saved = db.query(RankingGrade).filter_by(surface=fc.SURFACE)
+        assert saved.count() == 4
+        for vote in saved:
+            vote.served_card_json = {
+                k: v for k, v in vote.served_card_json.items() if k != "comparison_deal"
+            }
+        db.commit()
+        ordering.return_value = [(keys[i], keys[i + 1]) for i in range(30, 54, 2)]
+        day = daily_label_set.today_daily_date_str()
+        alternate = fc.deck(
+            day, markets, set(), ordering.return_value, include_groups=False
+        )
+        other = [
+            choice.item(day, j)["item_key"] for j, choice in enumerate(alternate, 1)
+        ]
+        original = [row["item_key"] for row in first]
+        assert other[:7] == original[:7] and other[7] != original[7]
+        for url in [URL, SUMMARY]:
+            assert (await c.get(url)).status_code == 409
+        listed = (await c.get(WEB)).json()
+        option = next(x for x in listed["batches"] if x["batch_id"] == fc.BATCH)
+        assert "restore" in option["unavailable_reason"] and not option["start_here"]
+        assert (
+            await c.post(ROOT + "/answers", json=answer(first[4], "left"))
+        ).status_code == 409
+        assert saved.count() == 4 and (await c.get(EXPORT)).json()["count"] == 4
+        # Equivalent reconstructions are safe. A successful next save pins the order.
+        ordering.return_value = []
+        recovered = (await c.get(URL)).json()
+        assert recovered["already_completed"] == 4 and recovered["items"] == first[4:]
+        assert (
+            await c.post(ROOT + "/answers", json=answer(first[4], "right"))
+        ).status_code == 200
+        assert saved.count() == 5
+        ordering.side_effect = AssertionError(
+            "pinned day must not ask for another order"
+        )
+        assert (await c.get(URL)).json()["items"] == first[5:]
