@@ -2648,6 +2648,20 @@ _NON_RESULT_PRE_OUTCOME_WORDS: frozenset[str] = frozenset(
         "enter",
         "makes",
         "make",
+        "settles",
+        "settle",
+        "resolves",
+        "resolve",
+        "follows",
+        "follow",
+        "precedes",
+        "precede",
+        "covers",
+        "cover",
+        "spans",
+        "span",
+        "awaits",
+        "await",
     }
 )
 _OUTCOME_NOUN_OBJECT_RE = re.compile(
@@ -3104,11 +3118,30 @@ def _clause_grounding_gaps(
             for m in matches
         )
 
+    demo_anaphor_spans = [
+        (sm.start(), sm.end())
+        for sm in re.finditer(
+            r"\b(?:this|that|the\s+same)\s+(?:week|hour|minute|point|vote|seat|decade|century)(?:'s|’s)?\b",
+            src,
+            re.IGNORECASE,
+        )
+    ]
+
+    def _is_grounded_demonstrative_unit(tok: str) -> bool:
+        if not demo_anaphor_spans:
+            return False
+        matches = list(re.finditer(rf"\b{tok}\b", src, re.IGNORECASE))
+        return bool(matches) and all(
+            any(s <= m.start() and m.end() <= e for s, e in demo_anaphor_spans)
+            for m in matches
+        )
+
     for w in lower_words:
         if (
             w in _CLAIM_UNIT_TOKENS
             and not _token_in_corpus(w, corpus_tokens, entity_tokens)
             and not _is_grounded_weekly_unit(w)
+            and not _is_grounded_demonstrative_unit(w)
         ):
             _add_gap(w)
     for m in _QUANTIFIER_WITH_PERIOD_UNIT_RE.finditer(src):
@@ -3349,7 +3382,11 @@ def _check_ancillary_fact_grounding(
         for line in _context_lines(template):
             for clause_str in _split_grounding_clauses(line):
                 if re.search(
-                    r"\blast\s+(?:" + "|".join(sorted(_RESULT_CLAIM_VERBS)) + r")\b",
+                    r"\b(?:last|never|previously|formerly)\s+(?:"
+                    + "|".join(sorted(_RESULT_CLAIM_VERBS))
+                    + r")\b|\b(?:has|have|had)\s+(?:not|never)\s+(?:"
+                    + "|".join(sorted(_RESULT_CLAIM_VERBS))
+                    + r")\b",
                     clause_str,
                     re.I,
                 ):
