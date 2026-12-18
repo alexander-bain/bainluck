@@ -1,0 +1,210 @@
+"""Private discovery and assignment, invented markets."""
+
+from datetime import datetime, timedelta, timezone
+from collections import Counter
+from dataclasses import replace
+
+import pytest
+
+from app.utils.exceptional_finders import Candidate, competing, allocate, theme, SOURCES
+
+NOW = datetime(2025, 4, 10, tzinfo=timezone.utc)
+
+
+def make(i, p=0.31, topic="entertainment", title=None, **kw):
+    return Candidate(
+        str(i),
+        title or f"Will Picture {i} be delayed?",
+        topic,
+        f"s{i}",
+        p,
+        NOW,
+        NOW + timedelta(days=i + 1),
+        True,
+        **kw,
+    )
+
+
+def test_group_shared_idea_different_deadlines_and_rules():
+    items = [make(i, i / 10, rules=f"Venue decision {i}") for i in range(1, 10)]
+    items.extend(
+        [
+            make(10, 0.81, topic="politics"),
+            replace(make(11), subject="s1"),
+            make(12, 0.91, title="Will a museum open?"),
+        ]
+    )
+    sources, formats = competing(items, NOW, [], [])
+    g = next(x for x in formats if x.kind == "release_delays")
+    assert len(g.members) == 4
+    assert len({m.subject for m in items if m.key in g.members}) == 4
+    assert all(k not in g.members for k in ("10", "12"))
+    assert set(g.members) <= set(sources["comparisons"])
+    assert "highest chance" in g.prompt and "first" not in g.prompt
+    assert (sources, formats) == competing(reversed(items), NOW, [], [])
+    assert not competing([make(n) for n in range(20)], NOW, [], [])[1]
+
+
+def test_subjects_and_non_equivalent_math_rules():
+    assert (
+        theme(make(2, topic="tech", title="Will AI prove the Blossom conjecture?"))
+        == "ai_math"
+    )
+    assert (
+        theme(
+            make(2, topic="tech", title="Will the Kite theorem be proven without AI?")
+        )
+        == "math"
+    )
+    assert (
+        theme(make(2, topic="tech", title="Will the Kite conjecture be solved?"))
+        == "math"
+    )
+    assert theme(make(2, title="Do Rowan and Hazel get engaged?")) == "engagements"
+    assert not theme(make(1, topic="geopolitics", title="Will states engage in talks?"))
+    assert not theme(make(1, topic="politics", title="Will the vote be delayed?"))
+
+
+def test_candidates_stay_disjoint_from_seen_ineligible_and_ambiguous_rows():
+    rows = [
+        make(1, None),
+        make(2, 0),
+        make(3, 1),
+        make(4, float("nan")),
+        replace(make(5), observed=NOW + timedelta(seconds=1)),
+        replace(make(6), observed=NOW - timedelta(hours=49)),
+        replace(make(7), deadline=NOW),
+        replace(make(8), proposition=False),
+        make(9),
+        make(10, title="Point spread at Oak Park"),
+        make(11),
+    ]
+    pools, _ = competing(rows, NOW, ["9", "10"], ["11", "1"], previous=["9"])
+    assert set().union(*pools.values()) == {"11"}
+    with pytest.raises(ValueError):
+        competing([make(1), make(1)], NOW, [], [])
+
+
+def test_six_specialists_look_for_different_evidence():
+    rows = [make(n, 0.1) for n in range(10)]
+    rows += [
+        make(
+            12, 0.78, title="Will Iris host the festival?", familiar=True, person=True
+        ),
+        make(13, 0.77, "sports", title="Will Oak qualify?"),
+        make(14, 0.15, "sports", "Will Oak break the record?"),
+        make(15, 0.6, "civics", "Will the court strike down the ordinance?"),
+        make(16, 0.5, title="Will the red troupe reunite?", familiar=True),
+    ]
+    pools, groups = competing(rows, NOW, ["12"], ["14"])
+    assert all(pools.values())
+    assert "12" in pools["culture"] and set(pools["unexpected"]) == {"12"}
+    assert "12" in pools["surprise"] and "14" in pools["milestone"]
+    assert "15" in pools["decisions"]
+    assert any(set(x.members) == {"12", "13"} for x in groups)
+
+
+def test_feedback_reallocates_and_never_hides_a_source():
+    pools = {s: [s + str(i) for i in range(200)] for s in SOURCES}
+    previous = {"daily": (20, 30), "code": (0, 30)}
+    for n in (10, 11, 40, 100, 171):
+        picks = allocate(pools, previous, n, "d")
+        assert len(dict(picks)) == len(picks) == n
+        assert picks == allocate(pools, previous, n, "d")
+        c = Counter(name for k, name in picks)
+        assert set(c) == set(SOURCES)
+        assert c["random"] * 10 >= n
+        if n >= 40:
+            assert c["daily"] > c["code"]
+    for invalid in ({"daily": (3, 2)}, {"daily": (1, -1)}):
+        with pytest.raises(ValueError):
+            allocate(pools, invalid, 20, "d")
+    with pytest.raises(ValueError):
+        allocate(dict(pools, random=[]), {}, 20, "d")
+    with pytest.raises(ValueError):
+        allocate(dict(pools, daily=[]), {}, 20, "d")
+
+
+def test_scarce_ids_and_random_floor_are_joint_constraints():
+    queues = {s: [s] for s in SOURCES}
+    queues["culture"].append("extra")
+    # A matching exists only if the first queue moves off the shared key.
+    queues.update(
+        code=["a", "b"], daily=["c", "b"], surprise=["c", "a", "d"], random=["a", "e"]
+    )
+    out = dict(allocate(queues, {}, 11, "sample"))
+    assert (
+        out["a"] == "random"
+        and out["b"] == "code"
+        and out["c"] == "daily"
+        and out["d"] == "surprise"
+    )
+    assert len(out) == 11 and set(out.values()) == set(SOURCES)
+    with pytest.raises(ValueError):
+        allocate(dict(queues, code=["a"]), {}, 11, "sample")
+    with pytest.raises(ValueError):
+        allocate(dict(queues, code=[""]), {}, 11, "sample")
+    with pytest.raises(ValueError):
+        allocate(queues, {"other": (1, 1)}, 10, "sample")
+
+
+def test_no_tie_is_presented_as_a_winner_and_no_chance_in_prompt():
+    items = [make(i, p) for i, p in enumerate((0.56, 0.56, 0.3, 0.2))]
+    _, cards = competing(items, NOW, [], [])
+    g = cards[0]
+    assert len(g.members) == 3 and "%" not in g.prompt
+    assert len(set(g.members) & {"0", "1"}) == 1
+
+
+def test_nominations_and_private_provenance_do_not_mix():
+    from scripts.exceptional_inbox_852 import inventory, history
+    from dataclasses import asdict
+    from app.utils.fun_label_batch import FUN_SINGLES, fun_reserved
+
+    fixtures = [make(i, 0.09 + 0.01 * i) for i in range(18)]
+    fixtures += [
+        make(20, 0.71, title="Will Elm host a concert?", familiar=True, person=True),
+        make(21, 0.33, title="Will Cedar break a record?"),
+        make(22, 0.6, "politics", "Will the court repeal the ordinance?"),
+        make(23, 0.7, "art", "Can Fir hang an exhibit?"),
+    ]
+    fixtures.append(make(24, 0.74, title="Will the play return?"))
+    markets = [
+        dict(
+            asdict(x),
+            key="fun:sample:" + x.key,
+            market_id=j + 1,
+            observed=x.observed.isoformat(),
+            deadline=x.deadline.isoformat(),
+        )
+        for j, x in enumerate(fixtures)
+    ]
+    doc = dict(
+        as_of=NOW.isoformat(),
+        markets=markets,
+        code=["fun:sample:4"],
+        daily=["fun:sample:5"],
+        previous=[],
+        history=[],
+        slots=10,
+    )
+    evidence, ids = inventory(doc, assign=True)
+    assert len(ids) == 10 and len(evidence["attribution"]) == 10
+    assert all(len(row) == 3 and row[0] == "sample" for row in ids)
+    assert set(evidence["attribution"].values()) == set(SOURCES)
+    for row in markets:
+        row["observed"] = None
+    evidence, ids = inventory(doc, assign=False)
+    assert not ids and evidence["inventory"]["unknown_observation"] == len(markets)
+    with pytest.raises(ValueError):
+        inventory(doc, assign=True)
+    key = next(row["key"] for row in markets if fun_reserved(FUN_SINGLES, row["key"]))
+    with pytest.raises(ValueError):
+        history([dict(key=key, source="random", answer="great")])
+    key = next(
+        row["key"] for row in markets if not fun_reserved(FUN_SINGLES, row["key"])
+    )
+    row = dict(key=key, source="code", answer="great")
+    assert history([row])["code"] == (1, 1)
+    with pytest.raises(ValueError):
+        history([row, row])
