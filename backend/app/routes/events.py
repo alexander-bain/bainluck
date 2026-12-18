@@ -38885,6 +38885,7 @@ async def get_event_odds_history_cached(
                     lease,
                     allow_stale=allow_stale,
                     stale_grace=stale_grace,
+                    scheduled=not marks.finished,
                 )
         return body, cache_control, extra_headers
 

@@ -1113,3 +1113,103 @@ async def test_pre_kickoff_scheduled_route_loads_linked_futures_markets_once():
     )
     assert payload["event_id"] == 140744
     assert session.futures_market_queries == 1
+
+
+def test_live_finished_entries_survive_pregame_burst_and_expired_sweep(monkeypatch):
+    import hashlib
+
+    ehc._reset_for_tests()
+    monkeypatch.setattr(ehc, "_COMPRESS_THRESHOLD_BYTES", 10 * 1024 * 1024)
+
+    def _blob(tag: int, size: int) -> bytes:
+        seed = hashlib.sha256(f"ev-{tag}".encode()).digest()
+        return (seed * ((size // len(seed)) + 1))[:size]
+
+    # 1. Exact 32 MB scenario: 40 x 300 KB finished charts (12 MB) followed by
+    # 120 x 300 KB pre-game charts (36 MB) opened over 60 seconds.
+    finished_bodies = {i: _blob(i, 300_000) for i in range(40)}
+    for i, body in finished_bodies.items():
+        ehc.write(
+            ehc.finished_cache_key(1000 + i, "since_start"),
+            body,
+            "public, max-age=3600",
+            ehc.SETTLED_FINISHED_TTL,
+            now=0.0,
+            allow_stale=True,
+            stale_grace=ehc.FINISHED_STALE_GRACE,
+            scheduled=False,
+        )
+
+    for j in range(120):
+        ehc.write(
+            ehc.cache_key(2000 + j, 48, "since_start"),
+            _blob(2000 + j, 300_000),
+            "public, max-age=10",
+            ehc.SCHEDULED_TTL,
+            now=0.5 * (j + 1),
+            allow_stale=True,
+            stale_grace=ehc.SCHEDULED_STALE_GRACE,
+            scheduled=True,
+        )
+
+    for check_now in (59.0, 180.0):
+        fresh_hits = sum(
+            ehc.read(ehc.finished_cache_key(1000 + i, "since_start"), now=check_now) is not None
+            for i in range(40)
+        )
+        stale_hits = sum(
+            ehc.read_stale(ehc.finished_cache_key(1000 + i, "since_start"), now=check_now) is not None
+            for i in range(40)
+        )
+        assert fresh_hits == 40
+        assert stale_hits == 40
+
+    # 2. Pure expired-sweep guarantee even with no scheduled sub-budget difference:
+    # write a live finished entry, saturate with entries that expire at t=60, then
+    # write one more entry at t=180; expired entries must drop before live finished.
+    ehc._reset_for_tests()
+    monkeypatch.setattr(ehc, "MAX_BYTES", 100_000)
+    monkeypatch.setattr(ehc, "MAX_STALE_BYTES", 100_000)
+    monkeypatch.setattr(ehc, "MAX_SCHEDULED_BYTES", 100_000)
+    monkeypatch.setattr(ehc, "MAX_SCHEDULED_STALE_BYTES", 100_000)
+
+    keep_key = ehc.finished_cache_key(9999, "since_start")
+    keep_body = _blob(9999, 30_000)
+    ehc.write(
+        keep_key,
+        keep_body,
+        "public, max-age=3600",
+        300.0,
+        now=0.0,
+        allow_stale=True,
+        stale_grace=1500.0,
+        scheduled=False,
+    )
+    for k in range(3):
+        ehc.write(
+            ehc.cache_key(8000 + k, 48, "since_start"),
+            _blob(8000 + k, 20_000),
+            "public, max-age=10",
+            15.0,
+            now=1.0,
+            allow_stale=True,
+            stale_grace=45.0,
+            scheduled=True,
+        )
+
+    # At t=180 all three pre-game entries (fresh @16s, stale @61s) have expired.
+    # Writing another 30 KB entry exceeds 100 KB before sweep and must sweep the
+    # expired pre-game keys instead of evicting the still-live finished chart.
+    ehc.write(
+        ehc.cache_key(8999, 48, "since_start"),
+        _blob(8999, 30_000),
+        "public, max-age=10",
+        15.0,
+        now=180.0,
+        allow_stale=True,
+        stale_grace=45.0,
+        scheduled=True,
+    )
+    assert ehc.read(keep_key, now=180.0) == (keep_body, "public, max-age=3600")
+    assert ehc.read_stale(keep_key, now=180.0) == (keep_body, "public, max-age=3600")
+    ehc._reset_for_tests()

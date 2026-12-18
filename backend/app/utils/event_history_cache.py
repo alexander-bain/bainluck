@@ -51,6 +51,9 @@ RECENTLY_FINISHED_WINDOW = timedelta(minutes=30)
 #: Per-process ceiling on cached body bytes. Oldest entries go first.
 MAX_BYTES = 32 * 1024 * 1024
 MAX_STALE_BYTES = 32 * 1024 * 1024
+#: Pre-game entries share a bounded sub-budget so bursts never evict finished charts.
+MAX_SCHEDULED_BYTES = 8 * 1024 * 1024
+MAX_SCHEDULED_STALE_BYTES = 8 * 1024 * 1024
 #: A stored body larger than this is never cached (it would evict everything else).
 MAX_ENTRY_BYTES = 4 * 1024 * 1024
 MAX_RAW_ENTRY_BYTES = 16 * 1024 * 1024
@@ -67,14 +70,17 @@ class _StaleEntry:
     stored: bytes
     cache_control: Optional[str]
     refresh_after: float = 0.0
+    is_scheduled: bool = False
 
 
-# key → (stored_at, ttl, stored_bytes, cache_control)
-_entries: "OrderedDict[tuple, tuple[float, float, bytes, Optional[str]]]" = OrderedDict()
+# key → (stored_at, ttl, stored_bytes, cache_control, is_scheduled)
+_entries: "OrderedDict[tuple, tuple[float, float, bytes, Optional[str], bool]]" = OrderedDict()
 _total_bytes = 0
+_scheduled_bytes = 0
 
 _stale_entries: "OrderedDict[tuple, _StaleEntry]" = OrderedDict()
 _stale_total_bytes = 0
+_scheduled_stale_bytes = 0
 _refreshing: set[tuple] = set()
 
 
@@ -238,7 +244,7 @@ def read(key: tuple, now: Optional[float] = None) -> Optional[tuple[bytes, Optio
     entry = _entries.get(key)
     if entry is None:
         return None
-    stored_at, ttl, stored, cache_control = entry
+    stored_at, ttl, stored, cache_control, _is_scheduled = entry
     if (now if now is not None else time.time()) - stored_at >= ttl:
         _drop(key)
         return None
@@ -261,24 +267,66 @@ def read_stale(
     return _decode_stored(entry.stored), entry.cache_control
 
 
+def _sweep_expired(now: float) -> None:
+    expired = [
+        k
+        for k, (stored_at, ttl, _stored, _cc, _sched) in _entries.items()
+        if now - stored_at >= ttl
+    ]
+    for k in expired:
+        _drop(k)
+
+
+def _sweep_expired_stale(now: float) -> None:
+    expired = [
+        k for k, entry in _stale_entries.items() if now >= entry.serve_until
+    ]
+    for k in expired:
+        _drop_stale(k)
+
+
 def _write_stale(
     key: tuple,
     serve_until: float,
     stored: bytes,
     cache_control: Optional[str],
+    *,
+    now: Optional[float] = None,
+    scheduled: bool = False,
 ) -> None:
-    global _stale_total_bytes
+    global _stale_total_bytes, _scheduled_stale_bytes
     if len(stored) > MAX_ENTRY_BYTES:
         return
+    scheduled_cap = min(MAX_SCHEDULED_STALE_BYTES, MAX_STALE_BYTES)
+    if scheduled and len(stored) > scheduled_cap:
+        return
     _drop_stale(key)
+    current = now if now is not None else time.time()
     _stale_entries[key] = _StaleEntry(
         serve_until=serve_until,
         stored=stored,
         cache_control=cache_control,
+        is_scheduled=scheduled,
     )
     _stale_total_bytes += len(stored)
-    while _stale_total_bytes > MAX_STALE_BYTES and _stale_entries:
-        _drop_stale(next(iter(_stale_entries)))
+    if scheduled:
+        _scheduled_stale_bytes += len(stored)
+    if scheduled and _scheduled_stale_bytes > scheduled_cap:
+        _sweep_expired_stale(current)
+        if _scheduled_stale_bytes > scheduled_cap:
+            for victim in [k for k, e in _stale_entries.items() if e.is_scheduled]:
+                if _scheduled_stale_bytes <= scheduled_cap:
+                    break
+                _drop_stale(victim)
+    if _stale_total_bytes > MAX_STALE_BYTES:
+        _sweep_expired_stale(current)
+        if _stale_total_bytes > MAX_STALE_BYTES:
+            for victim in [k for k, e in _stale_entries.items() if e.is_scheduled]:
+                if _stale_total_bytes <= MAX_STALE_BYTES:
+                    break
+                _drop_stale(victim)
+        while _stale_total_bytes > MAX_STALE_BYTES and _stale_entries:
+            _drop_stale(next(iter(_stale_entries)))
 
 
 def write(
@@ -290,21 +338,49 @@ def write(
     *,
     allow_stale: bool = False,
     stale_grace: float = FINISHED_STALE_GRACE,
+    scheduled: Optional[bool] = None,
 ) -> None:
-    global _total_bytes
+    global _total_bytes, _scheduled_bytes
     if ttl <= 0 or len(body) > MAX_RAW_ENTRY_BYTES:
         return
     stored = _encode_stored(body)
     if len(stored) > MAX_ENTRY_BYTES:
         return
+    is_scheduled = (ttl <= SCHEDULED_TTL) if scheduled is None else bool(scheduled)
+    scheduled_cap = min(MAX_SCHEDULED_BYTES, MAX_BYTES)
+    if is_scheduled and len(stored) > scheduled_cap:
+        return
     _drop(key)
     current = now if now is not None else time.time()
-    _entries[key] = (current, ttl, stored, cache_control)
+    _entries[key] = (current, ttl, stored, cache_control, is_scheduled)
     _total_bytes += len(stored)
-    while _total_bytes > MAX_BYTES and _entries:
-        _drop(next(iter(_entries)))
+    if is_scheduled:
+        _scheduled_bytes += len(stored)
+    if is_scheduled and _scheduled_bytes > scheduled_cap:
+        _sweep_expired(current)
+        if _scheduled_bytes > scheduled_cap:
+            for victim in [k for k, e in _entries.items() if e[4]]:
+                if _scheduled_bytes <= scheduled_cap:
+                    break
+                _drop(victim)
+    if _total_bytes > MAX_BYTES:
+        _sweep_expired(current)
+        if _total_bytes > MAX_BYTES:
+            for victim in [k for k, e in _entries.items() if e[4]]:
+                if _total_bytes <= MAX_BYTES:
+                    break
+                _drop(victim)
+        while _total_bytes > MAX_BYTES and _entries:
+            _drop(next(iter(_entries)))
     if allow_stale and stale_grace > 0:
-        _write_stale(key, current + float(ttl) + float(stale_grace), stored, cache_control)
+        _write_stale(
+            key,
+            current + float(ttl) + float(stale_grace),
+            stored,
+            cache_control,
+            now=current,
+            scheduled=is_scheduled,
+        )
     else:
         _drop_stale(key)
 
@@ -345,17 +421,23 @@ def start_stale_refresh(
 
 
 def _drop(key: tuple) -> None:
-    global _total_bytes
+    global _total_bytes, _scheduled_bytes
     entry = _entries.pop(key, None)
     if entry is not None:
-        _total_bytes -= len(entry[2])
+        size = len(entry[2])
+        _total_bytes -= size
+        if entry[4]:
+            _scheduled_bytes -= size
 
 
 def _drop_stale(key: tuple) -> None:
-    global _stale_total_bytes
+    global _stale_total_bytes, _scheduled_stale_bytes
     entry = _stale_entries.pop(key, None)
     if entry is not None:
-        _stale_total_bytes -= len(entry.stored)
+        size = len(entry.stored)
+        _stale_total_bytes -= size
+        if entry.is_scheduled:
+            _scheduled_stale_bytes -= size
 
 
 drop_stale = _drop_stale
@@ -378,9 +460,11 @@ def total_bytes() -> int:
 
 
 def _reset_for_tests() -> None:
-    global _total_bytes, _stale_total_bytes
+    global _total_bytes, _scheduled_bytes, _stale_total_bytes, _scheduled_stale_bytes
     _entries.clear()
     _total_bytes = 0
+    _scheduled_bytes = 0
     _stale_entries.clear()
     _stale_total_bytes = 0
+    _scheduled_stale_bytes = 0
     _refreshing.clear()
