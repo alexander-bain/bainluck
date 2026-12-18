@@ -28,3 +28,9 @@ python3.12 tools/exceptional/cycle.py prepare PRIVATE_ROOT NEXT_INPUT
 6. On the next run omit `--reference`. The command checks earlier decisions before adding prior practice answers once and excluding the entire previous draw. Resolve an unfinished night before continuing the experiment. Never restart the experiment to discard an unfavorable result.
 
 A fictional two-night example, including a clock change, is in `backend/tests/test_fun_cycle_852.py`.
+
+### Comparing the full rankings
+
+A victory on the subset chosen by yesterday's model can reverse when the two complete top twenties are graded. The command freezes both orders over the full eligible practice pool. The inbox covers their union within its existing size. A separate deterministic draw replaces only non-leading practice picks. It preserves the random sample, every reserved item and each finder's last practice pick. If there is no room, preparation stops before grading.
+
+An added pick is attributed privately to `evaluation`. Its grade counts in the model test and the next training set. It earns no finder credit. Only the nine finder rows feed next night's allocation. At scoring and on each replay, both lists must match their frozen rankings through position twenty. Every grade must fall on the intended Pacific day, from midnight inclusive to the following midnight exclusive.
