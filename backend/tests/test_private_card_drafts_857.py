@@ -186,12 +186,16 @@ async def test_no_nonowner_card_or_grade_paths(setup, role):
     assert (await upload(invented(2))).status_code == 200
     async with client("o") as c:
         assert (await c.post(WRITE, json=vote())).status_code == 200
-    if role == "another_owner":
+    other_owner = role == "another_owner"
+    if other_owner:
         other.access_level = "owner"
         db.commit()
         role = "a"
     async with client(role) as c:
         listed = await c.get(LIST + "&grader=user:1")
+        if other_owner:
+            assert listed.status_code == 200
+            assert "batches" in listed.json()
         assert BATCH not in listed.text
         for url in (DETAIL + "?include_completed=1", SUMMARY):
             assert (await c.get(url)).status_code == 403
@@ -218,15 +222,22 @@ async def test_import_is_private_immutable_and_all_or_nothing(setup):
         assert (await c.post(IMPORT, json=data)).status_code == 403
     bad = deepcopy(data)
     bad["drafts"][1]["card"]["secret_field"] = "not displayed"
+    placeholder = invented(3)
+    placeholder["drafts"][1]["card"]["prompt_text"] = "<prompt>"
+    duplicate = invented(3)
+    preview = duplicate["drafts"][1]["card"]["preview_rows"]
+    preview[1]["label"] = preview[0]["label"]
     for invalid in (
         bad,
+        placeholder,
+        duplicate,
         dict(data, drafts=[]),
         dict(data, drafts=data["drafts"] * 2),
         dict(data, batch_id="label-game-cards-v1"),
     ):
         res = await upload(invalid)
         assert res.status_code == 422 and "pear tree" not in res.text
-    assert not state
+        assert not state
     assert (await upload(data)).status_code == 200
     changed = deepcopy(data)
     changed["drafts"][0]["card"]["prompt_text"] = "A different prompt"

@@ -4,9 +4,9 @@
 Reads the admin token from where it already lives (``ADMIN_TOKEN`` in the
 process environment, or Heroku app ``bainluck`` config vars via ``~/.netrc``),
 never prints, logs, or stores it, and allows ONLY ``GET`` on the short list of
-addresses in ``tools/admin/readonly_allowlist.json``. The comparison export
-requires the separately provisioned ``ADMIN_READONLY_TOKEN`` in the process
-environment. It never falls back to the normal machine token or Heroku.
+addresses in ``tools/admin/readonly_allowlist.json``. Comparison and private draft exports
+require the separately provisioned ``ADMIN_READONLY_TOKEN`` in the process
+environment. Neither falls back to the normal machine token or Heroku.
 
 Each use prints one audit line (time in PT, lane, address, issue) for the lane
 to post on the issue it serves.
@@ -301,17 +301,23 @@ def readonly_get(
     opener = urlopen or _default_no_redirect_urlopen
     if token_provider is not None:
         token = token_provider()
-    elif path == "/api/admin/ranking/label/comparisons-export":
-        # This route refuses the general machine credential. Match the
+    elif path == "/api/admin/ranking/label/comparisons-export" or (
+        path == "/api/admin/ranking/label/answers-export"
+        and any(
+            key == "batch_id" and value.startswith("label-drafts-")
+            for key, value in urllib.parse.parse_qsl(query, keep_blank_values=True)
+        )
+    ):
+        # These exports refuse the general machine credential. Match the
         # server's minimum length and never load this credential for localhost.
         if not is_prod:
             raise ReadOnlyRefusedError(
-                "Local comparison tests require a test provider."
+                "Local export tests require a test provider."
             )
         token = (os.environ.get("ADMIN_READONLY_TOKEN") or "").strip()
         if len(token) < 32:
             raise ReadOnlyRefusedError(
-                "Comparison export requires ADMIN_READONLY_TOKEN in the environment."
+                "Private export requires ADMIN_READONLY_TOKEN in the environment."
             )
     else:
         token = read_admin_token(allow_heroku=is_prod, urlopen=opener)
