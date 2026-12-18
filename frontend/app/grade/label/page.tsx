@@ -147,7 +147,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     email,
     fallbackName: "Helper",
   });
-  const [batches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
+  const [listedBatches, setBatches] = useState<UnifiedBatchSummaryOption[]>([]);
+  const heldComparison = listedBatches.find(b => b.batch_id === FUN_CHOICE && b.unavailable_reason);
+  const batches = listedBatches.filter(b => b !== heldComparison);
   const [inboxOrder, setInboxOrder] = useState<InboxSlot[]>();
   const [pickedBatch, setPickedBatch] = useState("");
   const explicitSelection = useRef("");
@@ -288,12 +290,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         ) {
           throw new Error("Unexpected inbox payload");
         }
-        const available = res.batches.filter((b) =>
-          b.total_items > 0 && (!local || b.batch_id.startsWith("label-cu-")) &&
+        const listed = res.batches.filter((b) =>
+          (b.total_items > 0 || (b.batch_id === FUN_CHOICE && b.unavailable_reason)) &&
+          (!local || b.batch_id.startsWith("label-cu-")) &&
           (b.batch_id === FUN_CHOICE ? canCompare && b.surface === FUN_SURFACE : b.surface !== FUN_SURFACE),
         );
         setInboxOrder(res.inbox_order);
-        setBatches(available);
+        setBatches(listed);
+        const available = listed.filter(b => !(b.batch_id === FUN_CHOICE && b.unavailable_reason));
         setChanges(res.flagged_changes ?? []);
         setDailyStatusMessage(res.daily_status_message ?? null);
         if (typeof res.daily_streak === "number") {
@@ -1056,7 +1060,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </p>
           <div className="mt-2 space-y-2" data-testid="label-inbox-waiting">
             {waitingRows.map(renderSlot)}
-            {!waitingRows.length && !batchesError && !error && otherGradingFailedCount === 0 && !searchEvalFailed && (
+            {heldComparison && (
+              <div role="status" data-testid="comparison-unavailable"
+                className="rounded-lg border border-surface-border bg-surface-deep p-3 text-sm text-text-primary">
+                <p className="font-semibold">Which would you guess?</p>
+                <p className="mt-1 text-text-secondary-strong">
+                  We couldn’t restore today’s comparisons. Your saved answers are safe.
+                </p>
+                <button type="button" onClick={() => void loadBatches(listGrader)}
+                  className="mt-1 min-h-[44px] font-semibold text-accent-brand">
+                  Try again
+                </button>
+              </div>
+            )}
+            {!heldComparison && !waitingRows.length && !batchesError && !error && otherGradingFailedCount === 0 && !searchEvalFailed && (
               <p
                 role="status"
                 data-testid="label-inbox-empty"

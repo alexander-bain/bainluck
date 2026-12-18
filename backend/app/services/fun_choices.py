@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -243,6 +243,14 @@ class DailyDeck:
         return {
             "day": self.day,
             "count": len(self.choices),
+            # Old grades can lack the displayed title. Freeze it once per
+            # dealt practice market so a catalog edit cannot end today's set.
+            "titles": {
+                m.key: m.title
+                for pair in self.choices
+                for side in (pair.left, pair.right)
+                for m in side.markets
+            },
             "rows": [
                 {
                     **pair.evidence(),
@@ -253,12 +261,15 @@ class DailyDeck:
             ],
         }
 
-    def require_available(self) -> None:
+    @property
+    def unavailable_reason(self) -> str | None:
         if (self.answers or self.pinned) and not self.choices:
-            raise HTTPException(
-                409,
-                "Could not restore today's comparisons. Your saved answers are safe.",
-            )
+            return "Could not restore today's comparisons. Your saved answers are safe."
+        return None
+
+    def require_available(self) -> None:
+        if reason := self.unavailable_reason:
+            raise HTTPException(409, reason)
 
     def completed(self) -> set[str]:
         return {row["item_key"] for row in self.answers}
@@ -302,7 +313,20 @@ def _restore(
         or manifest.get("count") != len(rows)
     ):
         return []
-    markets = {m.key: m for m in candidates if m.usable()}
+    titles = manifest.get("titles")
+    if not isinstance(titles, dict) or len(titles) > choices.COUNT * 5:
+        return []
+    # Revalidate practice membership and displayed text independently.
+    # Live wording can change. Removing the source vote still invalidates it.
+    eligible = {m.key: m for m in candidates if choices.practice_key(m.key)}
+    markets = {}
+    for key, title in titles.items():
+        if key not in eligible or not isinstance(title, str):
+            return []
+        market = replace(eligible[key], title=title)
+        if not market.usable():
+            return []
+        markets[key] = market
     restored: dict[str, choices.Choice] = {}
     for i, raw in enumerate(rows, 1):
         row = _evidence(raw)

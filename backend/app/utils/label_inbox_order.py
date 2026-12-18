@@ -54,7 +54,8 @@ def inbox_list(
     rows = {
         b["batch_id"]: b
         for b in batches
-        if b["total_items"] > 0 and b["batch_id"] != DISCOVER
+        if (b["total_items"] > 0 or (b["batch_id"] == FUN_CHOICE and b.get("unavailable_reason")))
+        and b["batch_id"] != DISCOVER
         and (
             owner
             or b["batch_id"]
