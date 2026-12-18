@@ -47,12 +47,20 @@ def _reset_caches():
 
 @pytest.mark.asyncio
 async def test_season_discovery_swr_serves_stale_mirror_with_zero_sync_db_calls():
-    rc = _FakeRedis()
-    with patch.object(smd, "_client", lambda: rc):
-        smd.write("icehockey_nhl", True, [11, 12], rc=rc)
-        assert rc.ttls[smd.stale_cache_key("icehockey_nhl", True)] == smd.STALE_TTL_FOUND
+    import time as _time
 
-        # Simulate primary 300s key + L1 expiring while the 1h stale mirror remains.
+    rc = _FakeRedis()
+    now_wall = _time.time()
+    with (
+        patch.object(smd, "_client", lambda: rc),
+        patch.object(smd.time, "time", return_value=now_wall),
+    ):
+        smd.write("icehockey_nhl", True, [11, 12], rc=rc)
+        assert rc.ttls[smd.stale_cache_key("icehockey_nhl", True)] == smd.STALE_FOUND_TTL
+        # Inside the 300s fresh window, read_stale does not shadow fresh/mutated reads.
+        assert smd.read_stale("icehockey_nhl", True, rc=rc) is None
+
+        # Simulate primary 300s key + L1 expiring past TTL_FOUND while the 1h stale mirror remains.
         rc.store.pop(smd.cache_key("icehockey_nhl", True), None)
         smd._L1_BY_CLIENT.clear()
 
@@ -64,7 +72,10 @@ async def test_season_discovery_swr_serves_stale_mirror_with_zero_sync_db_calls(
 
         sess = _RecordingSession(_event("icehockey_nhl", status="completed"), _tier_rows())
         sess.event.commence_time = datetime.now(timezone.utc) - timedelta(days=2)
-        with patch.object(events_route, "_serve_stale_and_refresh", side_effect=_fake_refresh):
+        with (
+            patch.object(smd.time, "time", return_value=now_wall + smd.TTL_FOUND + 1),
+            patch.object(events_route, "_serve_stale_and_refresh", side_effect=_fake_refresh),
+        ):
             await events_route._build_related_futures(sess.event.id, sess, debug=False)
 
         assert sess.discovery_calls == 0
@@ -74,8 +85,11 @@ async def test_season_discovery_swr_serves_stale_mirror_with_zero_sync_db_calls(
         scheduled.clear()
         dbg = _RecordingSession(_event("icehockey_nhl", status="completed"), _tier_rows())
         dbg.event.commence_time = datetime.now(timezone.utc) - timedelta(days=2)
-        with patch.object(events_route, "_serve_stale_and_refresh", side_effect=_fake_refresh):
-            resp, *_ = await events_route._build_related_futures(
+        with (
+            patch.object(smd.time, "time", return_value=now_wall + smd.TTL_FOUND + 1),
+            patch.object(events_route, "_serve_stale_and_refresh", side_effect=_fake_refresh),
+        ):
+            await events_route._build_related_futures(
                 dbg.event.id, dbg, debug=True
             )
         assert dbg.discovery_calls == 1
@@ -97,7 +111,7 @@ async def test_series_discovery_swr_serves_stale_mirror_and_triggers_refresh():
         smd.write_series("icehockey_nhl", True, False, (7,), rc=rc)
         assert (
             rc.ttls[smd.stale_series_cache_key("icehockey_nhl", True, (7,))]
-            == smd.STALE_TTL_SERIES_EMPTY
+            == smd.STALE_SERIES_EMPTY_TTL
         )
         rc.store.pop(smd.series_cache_key("icehockey_nhl", True, (7,)), None)
         events_route._SERIES_SPORTS_CACHE.clear()

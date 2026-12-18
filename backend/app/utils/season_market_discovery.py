@@ -182,10 +182,10 @@ TTL_SERIES_EMPTY = 180
 #: Bounded SWR stale mirrors (#14074): preserve the 1-5 min fresh clocks
 #: above while ensuring an expired discovery key serves immediately and
 #: refreshes in the background instead of stalling readers on cold 3-4 s scans.
-STALE_TTL_FOUND = 3600
-STALE_TTL_EMPTY = 600
-STALE_TTL_SERIES_FOUND = 3600
-STALE_TTL_SERIES_EMPTY = 1800
+STALE_FOUND_TTL = 3600
+STALE_EMPTY_TTL = 600
+STALE_SERIES_FOUND_TTL = 3600
+STALE_SERIES_EMPTY_TTL = 1800
 
 #: In-process L1 shield against Redis LRU evictions (`evicted-keys` on Heroku
 #: Redis) while staying strictly inside `TTL_FOUND`/`TTL_EMPTY` (and inside
@@ -375,7 +375,7 @@ def write_series(
         key = series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
         stale_key = stale_series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
         ttl = TTL_SERIES_FOUND if has_series else TTL_SERIES_EMPTY
-        stale_ttl = STALE_TTL_SERIES_FOUND if has_series else STALE_TTL_SERIES_EMPTY
+        stale_ttl = STALE_SERIES_FOUND_TTL if has_series else STALE_SERIES_EMPTY_TTL
         val = "1" if has_series else "0"
         try:
             client.setex(key, ttl, val)
@@ -404,6 +404,19 @@ def _client():
         return None
 
 
+def _coerce_int_list(value: object) -> list[int] | None:
+    """Validate and copy a JSON list of non-boolean ints, returning None otherwise."""
+    if not isinstance(value, list):
+        return None
+    out: list[int] = []
+    for item in value:
+        # `True` is an int in Python and would silently become market id 1.
+        if isinstance(item, bool) or not isinstance(item, int):
+            return None
+        out.append(item)
+    return out
+
+
 def decode(raw) -> list[int] | None:
     """Turn a stored slot back into a list of market ids, or None.
 
@@ -425,15 +438,7 @@ def decode(raw) -> list[int] | None:
         value = json.loads(raw)
     except Exception:
         return None
-    if not isinstance(value, list):
-        return None
-    out: list[int] = []
-    for item in value:
-        # `True` is an int in Python and would silently become market id 1.
-        if isinstance(item, bool) or not isinstance(item, int):
-            return None
-        out.append(item)
-    return out
+    return _coerce_int_list(value)
 
 
 def ttl_for(market_ids: list[int]) -> int:
@@ -467,8 +472,34 @@ def read(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
     return decoded
 
 
+def decode_stale(raw, *, now: float | None = None) -> list[int] | None:
+    """Decode a stale SWR mirror payload once its primary freshness window has elapsed."""
+    if raw is None:
+        return None
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8")
+        except Exception:
+            return None
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    stale_after = parsed.get("stale_after")
+    if isinstance(stale_after, bool) or not isinstance(stale_after, (int, float)):
+        return None
+    now_wall = time.time() if now is None else float(now)
+    if now_wall < float(stale_after):
+        return None
+    return _coerce_int_list(parsed.get("ids"))
+
+
 def read_stale(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
-    """Read the bounded stale SWR mirror for one `(sport, finishedness)` slot."""
+    """Read the bounded stale SWR mirror once the primary freshness window has elapsed."""
     client = rc if rc is not None else _client()
     if client is None:
         return None
@@ -480,9 +511,9 @@ def read_stale(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | 
         raw = client.get(key)
     except Exception:
         return None
-    decoded = decode(raw)
+    decoded = decode_stale(raw)
     if decoded is not None:
-        stale_ttl = STALE_TTL_FOUND if decoded else STALE_TTL_EMPTY
+        stale_ttl = STALE_FOUND_TTL if decoded else STALE_EMPTY_TTL
         _l1_write(client, key, decoded, _read_l1_ttl_s(client, key, stale_ttl))
     return decoded
 
@@ -490,26 +521,33 @@ def read_stale(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | 
 def _write_redis(
     client: object, sport_key: str, event_is_finished: bool, market_ids: list[int]
 ) -> bool:
-    encoded = json.dumps(list(market_ids))
-    stale_ttl = STALE_TTL_FOUND if market_ids else STALE_TTL_EMPTY
     try:
         client.setex(
             cache_key(sport_key, event_is_finished),
             ttl_for(market_ids),
-            encoded,
+            json.dumps(list(market_ids)),
         )
-        try:
-            stale_key = stale_cache_key(sport_key, event_is_finished)
-            client.setex(stale_key, stale_ttl, encoded)
-            _l1_write(client, stale_key, market_ids, stale_ttl)
-        except Exception:
-            pass
     except Exception:
         logger.warning(
             "season-market discovery: write failed for %s", sport_key
         )
         return False
     return True
+
+
+def _write_stale_redis(
+    client: object, sport_key: str, event_is_finished: bool, market_ids: list[int]
+) -> None:
+    stale_ttl = STALE_FOUND_TTL if market_ids else STALE_EMPTY_TTL
+    stale_key = stale_cache_key(sport_key, event_is_finished)
+    try:
+        encoded = json.dumps({
+            "ids": [int(mid) for mid in market_ids],
+            "stale_after": time.time() + ttl_for(market_ids),
+        })
+        client.setex(stale_key, stale_ttl, encoded)
+    except Exception:
+        pass
 
 
 def write(
@@ -528,6 +566,7 @@ def write(
         return False
     if not _write_redis(client, sport_key, event_is_finished, market_ids):
         return False
+    _write_stale_redis(client, sport_key, event_is_finished, market_ids)
     _l1_write(
         client,
         cache_key(sport_key, event_is_finished),
