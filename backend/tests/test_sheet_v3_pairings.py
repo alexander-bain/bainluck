@@ -348,31 +348,31 @@ def test_field_by_field_differences_and_r22_r23_gates():
         ),
         # "by YYYY" / "before YYYY" counts only for end of (YYYY-1), never YYYY itself
         PairingContext(
-            claim_a="Norr Harbor completes work by 2027",
-            claim_b="Kestrel Field completes work by 2027",
-            evidence="Both claim before 2027 yet Kestrel closes a year later.",
-            deadline_a="2026-12-31T23:59:00+00:00",
-            deadline_b="2027-12-31T23:59:00+00:00",
+            claim_a="Norr Harbor completes work by 2024",
+            claim_b="Kestrel Field completes work by 2024",
+            evidence="Both claim before 2024 yet Kestrel closes a year later.",
+            deadline_a="2023-12-31T23:59:00+00:00",
+            deadline_b="2024-12-31T23:59:00+00:00",
         ),
         PairingContext(
-            claim_a="Norr Harbor completes work before 2027",
-            claim_b="Kestrel Field completes work before 2027",
-            evidence="Both claim before 2027 yet Kestrel closes mid-2027.",
-            deadline_a="2026-12-31T23:59:00+00:00",
-            deadline_b="2027-06-30T23:59:00+00:00",
+            claim_a="Norr Harbor completes work before 2024",
+            claim_b="Kestrel Field completes work before 2024",
+            evidence="Both claim before 2024 yet Kestrel closes mid-2024.",
+            deadline_a="2023-12-31T23:59:00+00:00",
+            deadline_b="2024-06-30T23:59:00+00:00",
         ),
     ):
         assert "R01:pair_deadline_difference_hidden" in pairing_field_differences(hidden_ctx), hidden_ctx
 
-    # Distinct stated year-end cutoffs ("by 2026" -> 2025-12-31 vs "by 2027" -> 2026-12-31) remain allowed.
+    # Distinct stated year-end cutoffs ("by 2023" -> 2022-12-31 vs "by 2024" -> 2023-12-31) remain allowed.
     assert (
         pairing_field_differences(
             PairingContext(
-                claim_a="Norr Harbor completes work by 2026",
-                claim_b="Kestrel Field completes work by 2027",
+                claim_a="Norr Harbor completes work by 2023",
+                claim_b="Kestrel Field completes work by 2024",
                 evidence="Distinct target years for each side.",
-                deadline_a="2025-12-31T23:59:00+00:00",
-                deadline_b="2026-12-31T23:59:00+00:00",
+                deadline_a="2022-12-31T23:59:00+00:00",
+                deadline_b="2023-12-31T23:59:00+00:00",
             )
         )
         == []
