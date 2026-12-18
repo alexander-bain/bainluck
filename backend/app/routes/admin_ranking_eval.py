@@ -60,6 +60,13 @@ from app.services import guess_ideas
 from app.services import cu_label_search_local, discover_round, fun_choices as choice_service
 from app.utils import fun_choices
 from app.utils import cu_label_inbox as cu_inbox_types
+from app.utils.all_grades_export import (
+    DB_TO_GAME_NUGGET_GRADE as _DB_TO_GAME_NUGGET_GRADE,
+    DB_TO_GROUPING_GRADE as _DB_TO_GROUPING_GRADE,
+    DB_TO_PAIR_PICK as _DB_TO_PAIR_PICK,
+    DB_TO_SCREEN_GRADE as _DB_TO_SCREEN_GRADE,
+    DB_TO_SIZE_PAIR_PICK as _DB_TO_SIZE_PAIR_PICK,
+)
 from app.utils.game_nuggets import reader_league_name
 from app.utils.ranking_grade_card import build_ranking_grade
 from app.utils.sport_keys import SPORT_PREFIX_TO_LLM_CATEGORY
@@ -746,6 +753,38 @@ async def get_grades(
     return {"grades": grades, "tally": family_tally(grades, now)}
 
 
+@router.get("/all-grades")
+async def get_all_grades(
+    request: Request,
+    response: Response,
+    date: str | None = Query(None, max_length=16),
+    date_from: str | None = Query(None, max_length=40),
+    date_to: str | None = Query(None, max_length=40),
+    days: int | None = Query(None, ge=1, le=3650),
+    surface: str | None = Query(None, max_length=64),
+    include_shown: bool = Query(True),
+    limit: int = Query(500, ge=1, le=2000),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Read-only export of every grader's grades on every surface with ID-only graders (861: A)."""
+    from app.utils.all_grades_export import query_all_grades
+
+    _check_admin_secret(None, request=request, allow_readonly=True)
+    response.headers["Cache-Control"] = "private, no-store"
+    return await query_all_grades(
+        db,
+        day=date,
+        date_from=date_from,
+        date_to=date_to,
+        days=days,
+        surface=surface,
+        include_shown=include_shown,
+        limit=limit,
+        offset=offset,
+    )
+
+
 # ---------------------------------------------------------------------------
 # #12373 (Epic #12288, Plan #12221 row 6): private grading page for proposed
 # grouping cards shown beside their best single member.
@@ -766,14 +805,6 @@ _GROUPING_TO_DB_GRADE: dict[str, str] = {
     "amazing": "shareable",
     "fine": "interesting",
     "no": "neither",
-}
-_DB_TO_GROUPING_GRADE: dict[str, str] = {
-    "shareable": "amazing",
-    "interesting": "fine",
-    "neither": "no",
-    "amazing": "amazing",
-    "fine": "fine",
-    "no": "no",
 }
 _KID_PSEUDONYM_RE = re.compile(r"^kid[1-4]$", re.IGNORECASE)
 
@@ -1631,7 +1662,6 @@ def is_morning_pair_paused() -> bool:
 # Stored through ranking_grades' grade check (shareable/interesting/neither), as
 # the grouping grades are: what a pick MEANS, never which side it was on.
 _PAIR_TO_DB_GRADE: dict[str, str] = {"candidate": "shareable", "none": "interesting", "served": "neither"}
-_DB_TO_PAIR_PICK: dict[str, str] = {v: k for k, v in _PAIR_TO_DB_GRADE.items()}
 
 
 def _frozen_pair_rankers() -> dict[str, Any]:
@@ -1903,7 +1933,6 @@ _SIZE_PAIR_TO_DB_GRADE: dict[str, str] = {
     "same": "interesting",
     "b": "neither",
 }
-_DB_TO_SIZE_PAIR_PICK: dict[str, str] = {v: k for k, v in _SIZE_PAIR_TO_DB_GRADE.items()}
 _CATCHALL_SPORT_LABELS: dict[str, str] = {
     "basketball": "Basketball",
     "americanfootball": "Football",
@@ -2302,7 +2331,6 @@ SURFACE_SCREENS_UNDONE = "screens_undone"
 SCREENS_PATH = Path(__file__).resolve().parents[1] / "data" / "screen_samples.json"
 SCREEN_GRADES = ("fun", "fine", "wall")
 _SCREEN_TO_DB_GRADE: dict[str, str] = {"fun": "shareable", "fine": "interesting", "wall": "neither"}
-_DB_TO_SCREEN_GRADE: dict[str, str] = {v: k for k, v in _SCREEN_TO_DB_GRADE.items()}
 _WEEK_RE = re.compile(r"^[0-9]{4}-w[0-9]{2}$")
 
 
@@ -2500,12 +2528,6 @@ _GAME_NUGGET_GRADES = ("yes", "no")
 _GAME_NUGGET_TO_DB_GRADE: dict[str, str] = {
     "yes": "shareable",
     "no": "neither",
-}
-_DB_TO_GAME_NUGGET_GRADE: dict[str, str] = {
-    "shareable": "yes",
-    "neither": "no",
-    "yes": "yes",
-    "no": "no",
 }
 
 
