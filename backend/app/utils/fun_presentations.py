@@ -99,6 +99,7 @@ def _visible_text(value: str) -> str:
 _RELEASE = re.compile(
     r"\b(?:release|premiere|launch|debut|opening|rollout|screening)\b"
 )
+_BOUNDARY = re.compile(r" (?:in|on|at|by|before|after|during|from|for) ")
 
 
 def _film_subject(phrase: str) -> str:
@@ -116,11 +117,7 @@ def _film_subject(phrase: str) -> str:
         if owner and not subject:
             phrase = owner[1]
         elif subject and not owner:
-            phrase = re.split(
-                r" (?:in|on|at|by|before|after|during|from|for) ",
-                subject[1],
-                maxsplit=1,
-            )[0]
+            phrase = _BOUNDARY.split(subject[1], maxsplit=1)[0]
             # With no closing boundary, a longer object can include a
             # distribution area or region count. Never shorten a title to
             # invent a subject. Decline that form and keep plain titles.
@@ -224,6 +221,27 @@ def _engagement_headline(title: str) -> str:
     return _couple_key(" ".join(re.findall(r"[^\W_]+|&", _visible_text(match[1]))))
 
 
+def _possible_subjects(
+    m: Item, kind: str, sig: str
+) -> tuple[set[tuple[str, ...]], bool]:
+    """Conflict only when at least one candidate has an unclear name boundary."""
+    if kind == "engagements":
+        # A headline can put a modifier immediately after a one-word name.
+        # Test both partner orders, including against a complete sentence.
+        a, b = sig.split("|")
+        return {(a, b.split()[0]), (b, a.split()[0])}, not m.proposition()
+    if kind == "delays":
+        # The object of a release can end with a distribution modifier.
+        # A count after a preposition can likewise be part of the terms.
+        # Plain titles can share a first word or include a preposition.
+        prefix = re.split(
+            r"\b(?:delayed|postponed|pushed back)\b", _visible_text(m.title), 1
+        )[0]
+        count = any(re.match(r"\d+ ", sig[b.end() :]) for b in _BOUNDARY.finditer(sig))
+        return {(sig.split()[0],)}, bool(_RELEASE.search(prefix)) or count
+    return set(), False
+
+
 def lineups(
     day: str, rows: Sequence[T], previous: set[tuple[str, ...]], legacy: bool = False
 ) -> list[tuple[T, ...]]:
@@ -233,6 +251,8 @@ def lineups(
         return hashlib.sha256((day + "|set|" + k).encode()).digest()
 
     names: dict[str, list[frozenset[str]]] = defaultdict(list)
+    seen: set[tuple[str, ...]] = set()
+    ambiguous: set[tuple[str, ...]] = set()
     for m in sorted(rows, key=lambda x: rank(x.key)):
         f = family(m)
         if legacy:
@@ -251,6 +271,12 @@ def lineups(
             words = frozenset(sig.replace("|", " ").split())
             if any(words <= old or old <= words for old in names[f]):
                 continue
+            keys, uncertain = _possible_subjects(m, f, sig)
+            if keys & (seen if uncertain else ambiguous):
+                continue
+            seen.update(keys)
+            if uncertain:
+                ambiguous.update(keys)
             names[f].append(words)
         pools[f].setdefault(sig, m)
     out = []

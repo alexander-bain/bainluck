@@ -102,6 +102,38 @@ def test_ambiguous_third_word_is_skipped_instead_of_truncating_a_name():
     assert set(group) == set(rows[:3])
 
 
+@pytest.mark.parametrize("same_date", [True, False])
+def test_single_name_and_title_case_modifier_cannot_supply_extra_couples(same_date):
+    rows = markets(
+        *(
+            f"Fenn Vale and Rue {suffix} Engaged "
+            + ("This Year?" if same_date else f"Before {2040 + i}?")
+            for i, suffix in enumerate(("Secretly", "Publicly", "Soon"))
+        ),
+        *TITLES[1:],
+    )
+    for i in range(12):
+        day = str(i)
+        assert not lineups(day, rows[:3], set())
+        assert not lineups(day, rows[:4], set())
+        (group,) = lineups(day, rows, set())
+        assert len(group) == 3 and set(rows[-2:]) <= set(group)
+        assert lineups(day, rows[::-1], set()) == [group]
+
+
+def test_short_and_full_phrases_conflict_in_either_order_but_keep_distinct_names():
+    rows = markets(
+        "Fenn Vale and Rue Soon engaged in 2041?",
+        "Will Rue Finch and Fenn Vale get engaged in 2041?",
+        "Will Fenn Vale and Rue Lake get engaged in 2042?",
+        "Fenn Vale and Sol Finch engaged in 2043?",
+    )
+    for i in range(12):
+        assert not lineups(str(i), [rows[0], rows[1], rows[3]], set())
+        (group,) = lineups(str(i), rows[1:], set())
+        assert set(group) == set(rows[1:])
+
+
 def test_three_headlines_can_join_an_ordinary_proposition_in_the_dealt_card():
     fourth = "Will Piper Dew and Marlo Reed become engaged by 2041?"
     target = markets(*TITLES, fourth)

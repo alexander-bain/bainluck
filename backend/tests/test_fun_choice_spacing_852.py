@@ -477,3 +477,39 @@ def test_distribution_guard_keeps_distinct_titles_and_all_original_terms():
     for i in range(12):
         (members,) = lineups(str(i), rows, set())
         assert set(members) == set(rows)
+
+
+@pytest.mark.parametrize(
+    "pattern, suffixes",
+    [
+        ("the release of Pearl {}", ("globally", "abroad", "nationally")),
+        ("the premiere of Pearl {} in May", ("regionally", "stateside", "everywhere")),
+        ("the release date for Pearl {} in May", ("Here", "There", "Elsewhere")),
+        ("Pearl in {} regions", ("2", "6", "8")),
+    ],
+)
+def test_changing_only_an_ambiguous_distribution_tail_cannot_fill_a_slot(
+    pattern, suffixes
+):
+    names = [pattern.format(word) for word in suffixes] + ["Oak", "Jasper"]
+    rows = [
+        f.Market(r.key, f"Will {n} be delayed?", "film", "keep")
+        for r, n in zip(records(5), names, strict=True)
+    ]
+    for i in range(12):
+        day = str(i)
+        assert not lineups(day, rows[:3], set())
+        assert not lineups(day, rows[:4], set())
+        (group,) = lineups(day, rows, set())
+        assert len(group) == 3 and set(rows[-2:]) <= set(group)
+        assert lineups(day, rows[::-1], set()) == [group]
+
+
+def test_plain_titles_sharing_a_first_word_do_not_conflict_with_each_other():
+    names = ("Hill Town", "Hill in Winter", "Hill 2")
+    rows = [
+        f.Market(r.key, f"Will {name} be delayed?", "film", "keep")
+        for r, name in zip(records(3), names, strict=True)
+    ]
+    (group,) = lineups("one", rows, set())
+    assert set(group) == set(rows)
