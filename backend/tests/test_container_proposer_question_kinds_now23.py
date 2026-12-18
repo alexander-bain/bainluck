@@ -320,7 +320,7 @@ async def test_live_sets_route_distinguishes_none_missing_empty_and_stale(monkey
 
     import app.routes.containers as containers_route
     from app.routes.containers import get_live_kept_collections
-    from app.utils.container_proposer import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
+    from app.utils.container_cache_keys import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
     import app.tasks.redis_state as redis_state
 
     # 1. None Redis client -> 503 unavailable with no-store
@@ -397,7 +397,7 @@ async def test_live_sets_route_distinguishes_none_missing_empty_and_stale(monkey
 
 
 def test_question_kind_tightened_against_reviewer_misclassifications() -> None:
-    """Ask 4 + 5:34 PM Ask 1 — match winner/delay intent, keep both rounds of Reviewer 1 titles."""
+    """Ask 4 + 5:34 PM + 9:47 PM: match winner/delay intent across all 30+ Reviewer 1 titles."""
     from app.utils.container_proposer import classify_question_kind
 
     cases = [
@@ -412,7 +412,7 @@ def test_question_kind_tightened_against_reviewer_misclassifications() -> None:
         ("Will the Senate delay the confirmation hearing?", None),
         ("Who will host the Oscars?", None),
         ("Will the Oscars broadcast top 20 million viewers?", None),
-        # Round 2 (12+ titles from 5:34 PM review: 8 false positives refused + 2 dropped positives kept + canonical winners)
+        # Round 2 (12 titles)
         ("Will Taylor Swift attend the Super Bowl?", None),
         ("Will Messi play in the 2026 World Cup?", None),
         ("Will it snow during the Super Bowl?", None),
@@ -425,6 +425,35 @@ def test_question_kind_tightened_against_reviewer_misclassifications() -> None:
         ("Will Bill Gates' memoir release be delayed?", "release_delays"),
         ("Who will win the NBA Finals?", "league_champions"),
         ("Will Oppenheimer win Best Picture at the Oscars?", "award_winners"),
+        # Round 3 (9:47 PM fresh titles — 17 challenged + 13 canonical checks)
+        ("Will the Diddy trial be delayed?", None),
+        ("Will the Supreme Court decision be delayed?", None),
+        ("Will the FTX bankruptcy hearing be postponed?", None),
+        ("Will the spending bill be delayed?", None),
+        ("Will the government shutdown deadline be pushed back?", None),
+        ("Who will win the Super Bowl coin toss?", None),
+        ("Who will win the 2026 World Cup Golden Ball?", None),
+        ("Who will win the Stanley Cup Conn Smythe Trophy?", None),
+        ("Who will win the World Cup Group B?", None),
+        ("Will Travis Kelce propose if the Chiefs win the Super Bowl?", None),
+        ("Will the Super Bowl champions visit the White House?", None),
+        ("Will Ohio State win the College Football Playoff national championship?", "league_champions"),
+        ("Who will present Best Picture at the Oscars?", None),
+        ("Will Ariana Grande perform at the Oscars before Best Picture?", None),
+        ("Will the Oscar winner for Best Actor speak for over 2 minutes?", None),
+        ("Emmys: Outstanding Drama Series Winner", "award_winners"),
+        ("Tony Awards 2026: Best Musical Winner", "award_winners"),
+        ("Tony Awards 2026: Best Play Winner", "award_winners"),
+        ("Who will win Best New Artist at the Grammys?", "award_winners"),
+        ("Grammy Winner: Best New Artist", "award_winners"),
+        ("Oscars 2026: Best Picture Winner", "award_winners"),
+        ("NHL: 2026 Champion", "league_champions"),
+        ("Who will win the World Series?", "league_champions"),
+        ("Who will win the Champions League?", "league_champions"),
+        ("Who will win the WNBA championship?", "league_champions"),
+        ("Will the new phone launch be delayed?", "release_delays"),
+        ("Will the album release be postponed?", "release_delays"),
+        ("Will the new game be delayed?", "release_delays"),
     ]
     for title, expected_kind in cases:
         spec = classify_question_kind({"name": title})

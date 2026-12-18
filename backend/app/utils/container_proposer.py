@@ -29,7 +29,6 @@ from app.utils.kit_container_page_builder import (
     propose_container_page_for_family,
     resolve_kicker,
 )
-from app.utils.container_cache_keys import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
 from app.utils.market_interestingness import score_market_interestingness
 
 _CATEGORY_MIX_BONUS: dict[str, float] = {
@@ -225,6 +224,128 @@ class QuestionKindSpec:
     kicker: str
     include_re: re.Pattern[str]
     exclude_re: re.Pattern[str] | None = None
+    matcher: Any = None
+
+
+_DELAY_VERB_RE = re.compile(
+    r"\b(?:delay(?:ed|s)?|postpon(?:ed|e|es)|pushed\s+back)\b",
+    re.IGNORECASE,
+)
+_RELEASE_PRODUCT_RE = re.compile(
+    r"\b(?:release|launch|debut|premiere|rollout|memoir|book|novel|album|track|single|"
+    r"movie|film|sequel|episode|season|series|show|game|dlc|console|playstation|xbox|"
+    r"nintendo|iphone|ipad|mac|pixel|phone|device|hardware|software|app|update|patch|"
+    r"model|robotaxi|starship|rocket|mission|gta|zelda|hollow\s+knight|batman|dune|avengers)\b",
+    re.IGNORECASE,
+)
+_RELEASE_NON_MEDIA_RE = re.compile(
+    r"\b(?:trial|court|decision|ruling|verdict|hearing|bankruptcy|indictment|lawsuit|"
+    r"spending\s+bill|budget|government|shutdown|deadline|rate\s+cut|interest\s+rate|"
+    r"tariff|senate|congress|parliament|fed|federal\s+reserve|central\s+bank|"
+    r"weather|rain|flight|train|election|primary|vote|voting|ceasefire|treaty|sanction)\b",
+    re.IGNORECASE,
+)
+_RELEASE_MEDIA_CATEGORIES = frozenset({
+    "tech", "entertainment", "movies", "movie", "tv", "music", "gaming", "culture", "pop_culture", "science",
+})
+
+_CHAMPION_COMPETITIONS = (
+    r"super\s+bowl(?:\s+[lxvi0-9]+)?|world\s+series|stanley\s+cup|nba\s+finals|"
+    r"uefa\s+champions\s+league|champions\s+league|premier\s+league|epl|mls\s+cup|"
+    r"fifa\s+world\s+cup|world\s+cup|college\s+football\s+playoff(?:\s+national\s+championship)?|"
+    r"ncaa\s+tournament|wnba\s+championship|nba\s+championship|la\s+liga|serie\s+a|bundesliga|national\s+championship"
+)
+_CHAMPION_ABBRS = r"nba|nfl|mlb|nhl|mls|wnba|epl|ncaa|uefa"
+_CHAMPION_WHOLE_RE = re.compile(
+    rf"^(?:(?:{_CHAMPION_ABBRS})\s*:\s*)?(?:20\d{{2}}(?:[-/]\d{{2,4}})?\s+)?"
+    rf"(?:{_CHAMPION_COMPETITIONS}|{_CHAMPION_ABBRS})(?:\s*:\s*|\s+)"
+    rf"(?:20\d{{2}}(?:[-/]\d{{2,4}})?\s+)?(?:champions?|winners?)\s*\??$",
+    re.IGNORECASE,
+)
+_CHAMPION_WIN_RE = re.compile(
+    rf"^(?:(?:{_CHAMPION_COMPETITIONS}|{_CHAMPION_ABBRS})\s*:\s*)?"
+    rf"(?:who\s+will\s+win|which\s+(?:team|club|country|nation|school|college|side)\s+will\s+win|"
+    rf"will\s+(?:(?!\bif\b|\bwhen\b).)+?\s+win|(?:[a-z0-9'.&-]+\s+){{1,4}}to\s+win|winner\s+of)\s+"
+    rf"(?:the\s+)?(?:20\d{{2}}(?:[-/]\d{{2,4}})?\s+)?(?:{_CHAMPION_COMPETITIONS})"
+    rf"(?:\s+(?:national\s+championship|championship|finals|title))?"
+    rf"(?:\s+(?:this\s+(?:season|year)|in\s+20\d{{2}}))?\s*\??$",
+    re.IGNORECASE,
+)
+_CHAMPION_EXCLUDE_RE = re.compile(
+    r"\b(?:matchup|conference\s+to\s+win|seeded|seed|bracket|goalscorer|top\s+(?:goal)?scorer|golden\s+boot)\b",
+    re.IGNORECASE,
+)
+
+_AWARD_SHOWS = r"oscars?|academy\s+awards?|grammys?|emmys?|golden\s+globes?|tony\s+awards?|tonys?|baftas?"
+_AWARD_CATEGORIES = (
+    r"best\s+(?:picture|actor|actress|director|supporting\s+actor|supporting\s+actress|"
+    r"animated\s+feature|original\s+screenplay|adapted\s+screenplay|original\s+score|"
+    r"original\s+song|musical|play|new\s+artist|comedy(?:\s+series)?|drama(?:\s+series)?|"
+    r"limited\s+series|revival)|"
+    r"outstanding\s+[a-z0-9][a-z0-9\s-]{2,45}|"
+    r"album\s+of\s+the\s+year|song\s+of\s+the\s+year|record\s+of\s+the\s+year"
+)
+_AWARD_WHOLE_SHOW_CAT_RE = re.compile(
+    rf"^(?:{_AWARD_SHOWS})(?:\s+20\d{{2}})?\s*(?::\s*|\s+)(?:{_AWARD_CATEGORIES})\s+winners?\s*\??$",
+    re.IGNORECASE,
+)
+_AWARD_WHOLE_WINNER_FIRST_RE = re.compile(
+    rf"^(?:{_AWARD_SHOWS})(?:\s+20\d{{2}})?\s+winners?\s*:\s*(?:{_AWARD_CATEGORIES})(?:\s*\([^)]+\))?\s*\??$",
+    re.IGNORECASE,
+)
+_AWARD_WIN_QUESTION_RE = re.compile(
+    rf"^(?:(?:{_AWARD_SHOWS})(?:\s+20\d{{2}})?\s*:\s*)?"
+    rf"(?:who\s+will\s+win|which\s+.+?\s+will\s+win|will\s+(?:(?!\bif\b|\bwhen\b).)+?\s+win|winner\s+of)\s+"
+    rf"(?:an?\s+|the\s+)?(?:\d{{4}}\s+)?"
+    rf"(?:(?:{_AWARD_CATEGORIES})(?:\s+(?:at|for)\s+(?:the\s+)?(?:{_AWARD_SHOWS}))?|"
+    rf"(?:{_AWARD_SHOWS})(?:\s+(?:for|in)\s+(?:the\s+)?(?:{_AWARD_CATEGORIES}))?)"
+    rf"(?:\s+(?:in\s+20\d{{2}}|this\s+year))?\s*\??$",
+    re.IGNORECASE,
+)
+_AWARD_EXCLUDE_RE = re.compile(
+    r"\b(?:best\s+casting|nomination|nominations|nominees?)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_subordinate_condition(title: str) -> str:
+    """Return main clause by dropping trailing 'if ...' / 'when ...' conditions."""
+    cleaned = " ".join(title.strip().split())
+    cleaned = re.split(r"\s+(?:if|when)\b", cleaned, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+    return cleaned
+
+
+def _matches_release_delay(title: str, market: Mapping[str, Any]) -> bool:
+    if not _DELAY_VERB_RE.search(title):
+        return False
+    if _RELEASE_NON_MEDIA_RE.search(title):
+        return False
+    if _RELEASE_PRODUCT_RE.search(title):
+        return True
+    cat_vals = " ".join(
+        str(market.get(k) or "").strip().lower()
+        for k in ("category", "llm_sport_category")
+        if market.get(k)
+    )
+    return any(tok in cat_vals for tok in _RELEASE_MEDIA_CATEGORIES)
+
+
+def _matches_league_champions(title: str, _market: Mapping[str, Any]) -> bool:
+    main_clause = _strip_subordinate_condition(title)
+    if not main_clause or _CHAMPION_EXCLUDE_RE.search(main_clause):
+        return False
+    return bool(_CHAMPION_WHOLE_RE.match(main_clause) or _CHAMPION_WIN_RE.match(main_clause))
+
+
+def _matches_award_winners(title: str, _market: Mapping[str, Any]) -> bool:
+    main_clause = _strip_subordinate_condition(title)
+    if not main_clause or _AWARD_EXCLUDE_RE.search(main_clause):
+        return False
+    return bool(
+        _AWARD_WHOLE_SHOW_CAT_RE.match(main_clause)
+        or _AWARD_WHOLE_WINNER_FIRST_RE.match(main_clause)
+        or _AWARD_WIN_QUESTION_RE.match(main_clause)
+    )
 
 
 QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
@@ -233,16 +354,9 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         slug="release-delays",
         title="Release Delays",
         kicker="ENTERTAINMENT & TECH",
-        include_re=re.compile(
-            r"\b(?:delay(?:ed|s)?|postpon(?:ed|e|es)|pushed\s+back)\b",
-            re.IGNORECASE,
-        ),
-        exclude_re=re.compile(
-            r"\b(?:weather|rain|flight|train|election|primary|vote|voting|"
-            r"fed|federal\s+reserve|central\s+bank|rate\s+cut|interest\s+rate|tariff|"
-            r"senate|congress|parliament|confirmation\s+hearing|legislation|court\s+trial|sentencing|ceasefire|treaty|sanction)\b",
-            re.IGNORECASE,
-        ),
+        include_re=_DELAY_VERB_RE,
+        exclude_re=_RELEASE_NON_MEDIA_RE,
+        matcher=_matches_release_delay,
     ),
     QuestionKindSpec(
         kind="casting",
@@ -274,54 +388,18 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         slug="league-champions",
         title="League Champions",
         kicker="SPORTS",
-        include_re=re.compile(
-            r"(?:"
-            r"\b(?:who\s+will\s+win|which\s+(?:team|club|country|nation|school|college|side)\s+will\s+win|"
-            r"will\s+.+?\s+win|to\s+win|winner\s+of)\s+(?:the\s+)?(?:20\d{2}(?:[-/]\d{2,4})?\s+)?"
-            r"(?:super\s+bowl(?:\s+[lxvi0-9]+)?|world\s+series|stanley\s+cup|nba\s+finals|"
-            r"champions\s+league|premier\s+league|epl|mls\s+cup|world\s+cup|ncaa\s+tournament|"
-            r"(?:[a-z]+\s+)?championship|league\s+title|finals|cup)\b"
-            r"|"
-            r"\b(?:20\d{2}(?:[-/]\d{2,4})?\s+)?(?:super\s+bowl(?:\s+[lxvi0-9]+)?|world\s+series|stanley\s+cup|nba\s+finals|"
-            r"champions\s+league|premier\s+league|epl|mls\s+cup|world\s+cup|ncaa\s+tournament|"
-            r"nba|nfl|mlb|nhl|mls|wnba|ncaa)(?::\s*|\s+)(?:20\d{2}(?:[-/]\d{2,4})?\s+)?(?:champions?|winners?)\b"
-            r")",
-            re.IGNORECASE,
-        ),
-        exclude_re=re.compile(
-            r"\b(?:matchup|conference\s+to\s+win|exact|mvp|seeded|seed|bracket|"
-            r"goalscorer|top\s+(?:goal)?scorer|golden\s+boot)\b",
-            re.IGNORECASE,
-        ),
+        include_re=_CHAMPION_WIN_RE,
+        exclude_re=_CHAMPION_EXCLUDE_RE,
+        matcher=_matches_league_champions,
     ),
     QuestionKindSpec(
         kind="award_winners",
         slug="award-winners",
         title="Award Winners",
         kicker="ENTERTAINMENT",
-        include_re=re.compile(
-            r"(?:"
-            r"\b(?:who\s+will\s+win|will\s+.+?\s+win|to\s+win|winner\s+of)\s+(?:an?\s+|the\s+)?(?:\d{4}\s+)?"
-            r"(?:oscar(?:s)?|academy\s+award(?:s)?|grammy(?:s)?|emmy(?:s)?|golden\s+globe(?:s)?|"
-            r"tony\s+award(?:s)?|bafta|best\s+picture|best\s+actor|best\s+actress|best\s+director|"
-            r"album\s+of\s+the\s+year|song\s+of\s+the\s+year|record\s+of\s+the\s+year)\b"
-            r"|"
-            r"\b(?:oscar(?:s)?|academy\s+award(?:s)?|grammy(?:s)?|emmy(?:s)?|golden\s+globe(?:s)?|"
-            r"tony\s+award(?:s)?|bafta)\s+(?:\d{4}\s+)?(?:winner|winners|for\s+best)\b"
-            r"|"
-            r"\b(?:oscar(?:s)?|academy\s+award(?:s)?|grammy(?:s)?|emmy(?:s)?|golden\s+globe(?:s)?|"
-            r"tony\s+award(?:s)?|bafta)\b[^?:]{0,20}\b(?:best\s+(?:picture|actor|actress|director|supporting|animated|original|score|song)|"
-            r"album\s+of\s+the\s+year|song\s+of\s+the\s+year|record\s+of\s+the\s+year)\b"
-            r"|"
-            r"\b(?:best\s+picture|best\s+actor|best\s+actress|best\s+director|album\s+of\s+the\s+year)\s+"
-            r"(?:winner|at\s+(?:the\s+)?(?:oscars|grammys|emmys|golden\s+globes|baftas))\b"
-            r")",
-            re.IGNORECASE,
-        ),
-        exclude_re=re.compile(
-            r"\b(?:best\s+casting|nomination|nominations|nominees?)\b",
-            re.IGNORECASE,
-        ),
+        include_re=_AWARD_WIN_QUESTION_RE,
+        exclude_re=_AWARD_EXCLUDE_RE,
+        matcher=_matches_award_winners,
     ),
     QuestionKindSpec(
         kind="ipo_and_launches",
@@ -349,6 +427,10 @@ def classify_question_kind(market: Mapping[str, Any]) -> QuestionKindSpec | None
     if not title:
         return None
     for spec in QUESTION_KIND_SPECS:
+        if spec.matcher is not None:
+            if spec.matcher(title, market):
+                return spec
+            continue
         if not spec.include_re.search(title):
             continue
         if spec.exclude_re is not None and spec.exclude_re.search(title):
