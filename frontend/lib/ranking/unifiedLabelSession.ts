@@ -40,6 +40,8 @@ export interface ClaimTruthCardData {
 }
 
 export interface ComparePairSide {
+  prompt?: string;
+  titles?: string[];
   label: string;
   source?: string;
   category?: string;
@@ -54,7 +56,8 @@ export interface ComparePairSide {
 }
 
 export interface ComparePairCardData {
-  layout?: "fun_pair";
+  layout?: "fun_pair" | "fun_choice";
+  comparison_kind?: "market" | "presentation";
   context_line?: string;
   card_a: ComparePairSide;
   card_b: ComparePairSide;
@@ -277,6 +280,7 @@ export interface LabelerSummaryRow extends CheckPerformance {
 }
 
 export interface UnifiedLabelSummaryResponse {
+  consistency?: { matched: number; compared: number };
   answered_count?: number;
   skipped_count?: number;
   flagged_changes?: FlaggedChange[];
