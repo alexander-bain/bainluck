@@ -160,16 +160,16 @@ def _parse_bound(raw: str, *, end_of_day_if_date_only: bool) -> datetime:
     if _DATE_ONLY_RE.match(text):
         try:
             parsed_day = date.fromisoformat(text)
-        except ValueError as exc:
-            raise HTTPException(422, f"Invalid date: {raw!r}") from exc
+        except ValueError as bad_date:
+            raise HTTPException(422, f"Invalid date: {raw!r}") from bad_date
         if end_of_day_if_date_only:
             return datetime.combine(parsed_day + timedelta(days=1), time.min, tzinfo=timezone.utc)
         return datetime.combine(parsed_day, time.min, tzinfo=timezone.utc)
     normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
     try:
         parsed_dt = datetime.fromisoformat(normalized)
-    except ValueError as exc:
-        raise HTTPException(422, f"Invalid date/datetime: {raw!r}") from exc
+    except ValueError as bad_dt:
+        raise HTTPException(422, f"Invalid date/datetime: {raw!r}") from bad_dt
     if parsed_dt.tzinfo is None:
         parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
     else:
