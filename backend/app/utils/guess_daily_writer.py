@@ -286,6 +286,7 @@ _OPTION_GENERIC_TOKENS: frozenset[str] = frozenset(
         "division",
         "season",
         "main",
+        "prize",
     }
 )
 
@@ -851,7 +852,33 @@ def _context_lines(template: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bool:
+_SAFE_3CHAR_OPTION_TOKENS: frozenset[str] = frozenset(
+    {
+        "van",
+        "bus",
+        "car",
+        "jet",
+        "tax",
+        "fee",
+        "ipo",
+        "gdp",
+        "ceo",
+        "atp",
+        "wta",
+        "nfl",
+        "nba",
+        "nhl",
+        "mlb",
+        "pga",
+    }
+)
+
+
+def _context_names_partial_options(
+    template: Mapping[str, Any],
+    line: str,
+    market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
+) -> bool:
     """Return True on leader/versus when `line` names one/some options and omits others."""
     kind = str(template.get("kind") or "").strip()
     if kind not in ("leader", "versus"):
@@ -863,6 +890,17 @@ def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bo
     low_line = str(line or "").casefold()
     if not low_line.strip():
         return False
+
+    raw_line_words = set(re.findall(r"[a-z0-9]+", low_line))
+    line_words = set(raw_line_words)
+    for lw in raw_line_words:
+        # Match nominalized `-ing` (e.g. "landing" -> "land"/"lands") and `-e` -> `-ement` ("retire" -> "retirement")
+        # without folding `-s` on generic verbs ("lasts", "releases").
+        if len(lw) >= 6 and lw.endswith("ing"):
+            line_words.add(lw[:-3])
+            line_words.add(lw[:-3] + "s")
+        if lw.endswith("e"):
+            line_words.add(lw + "ment")
 
     option_phrases: list[list[str]] = []
     option_tokens: list[set[str]] = []
@@ -876,9 +914,21 @@ def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bo
             cleaned_phrase = " ".join(raw.casefold().split())
             if len(cleaned_phrase) >= 3 and cleaned_phrase not in _OPTION_GENERIC_TOKENS:
                 phrases.append(cleaned_phrase)
-            for tok in re.findall(r"[a-z0-9]{4,}", raw.casefold()):
+            for tok in re.findall(r"[a-z0-9]{3,}", raw.casefold()):
+                if len(tok) == 3 and tok not in _SAFE_3CHAR_OPTION_TOKENS:
+                    continue
                 if tok not in _STOP_WORDS and tok not in _OPTION_GENERIC_TOKENS:
                     toks.add(tok)
+        mid = opt.get("market_id")
+        if market_details and mid is not None:
+            detail = market_details.get(int(mid))
+            if isinstance(detail, Mapping):
+                rules_txt = _extract_market_rules_text(detail)
+                for pm in re.findall(
+                    r"\(([A-Z][A-Za-z0-9'’.-]+(?:\s+[A-Z][A-Za-z0-9'’.-]+){1,4})\)",
+                    rules_txt,
+                ):
+                    phrases.append(pm.casefold())
         option_phrases.append(phrases)
         option_tokens.append(toks)
 
@@ -896,7 +946,7 @@ def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bo
         unique_phrases = [p for p in set(option_phrases[idx]) if phrase_counts.get(p, 0) == 1]
         unique_tokens = [t for t in option_tokens[idx] if token_counts.get(t, 0) == 1]
         hit = any(re.search(rf"\b{re.escape(p)}\b", low_line) for p in unique_phrases) or any(
-            re.search(rf"\b{re.escape(t)}\b", low_line) for t in unique_tokens
+            t in line_words for t in unique_tokens
         )
         if hit:
             matched_options += 1
@@ -2523,12 +2573,13 @@ def _clause_grounding_gaps(
         if re.search(sym_pat, src) and not _token_in_corpus(required_tok, corpus_tokens, entity_tokens):
             _add_gap(label)
 
+    unit_corpus = corpus_tokens | ({"week", "weeks"} if "weekly" in corpus_tokens else set())
     for w in lower_words:
-        if w in _CLAIM_UNIT_TOKENS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+        if w in _CLAIM_UNIT_TOKENS and not _token_in_corpus(w, unit_corpus, entity_tokens):
             _add_gap(w)
     for m in _QUANTIFIER_WITH_PERIOD_UNIT_RE.finditer(src):
         unit_w = m.group(1).casefold()
-        if not _token_in_corpus(unit_w, corpus_tokens, entity_tokens):
+        if not _token_in_corpus(unit_w, unit_corpus, entity_tokens):
             _add_gap(unit_w)
     if _SECOND_TIME_UNIT_RE.search(src) and not _token_in_corpus("second", corpus_tokens, entity_tokens):
         _add_gap("second")
@@ -3005,7 +3056,7 @@ def validate_written_card(
             return _reject("context_date_only_fallback")
         if has_context_lean_language(line):
             return _reject("context_gives_away_lean")
-        if _context_names_partial_options(template, line):
+        if _context_names_partial_options(template, line, market_details=market_details):
             return _reject("context_names_partial_options")
 
     ref_mids = _referenced_market_ids(template)
