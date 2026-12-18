@@ -12,28 +12,29 @@ export type MaybeSearchApiError = {
 
 const SAFE_500_SEARCH_MESSAGE = "The server had a problem. Try again in a moment.";
 
-function describeSearchFailure(error: MaybeSearchApiError) {
+export function describeSearchFailure(error: MaybeSearchApiError, subject = "search") {
   const status = error?.status;
   const rawMsg = typeof error?.message === "string" ? error.message.trim() : "";
   const isKnownTransportWrapper =
     /^Request timeout:/i.test(rawMsg) ||
     /^Request failed after \d+ attempts:/i.test(rawMsg);
 
-  if (typeof status === "number" && status >= 500) {
-    if (isKnownTransportWrapper) {
-      return describeLoadFailure(error, "search");
-    }
+  if (isKnownTransportWrapper) {
+    return describeLoadFailure(error, subject);
+  }
+
+  if (typeof status === "number" && status >= 500 && subject === "search") {
     return {
-      ...describeLoadFailure({ status }, "search"),
+      ...describeLoadFailure({ status }, subject),
       message: SAFE_500_SEARCH_MESSAGE,
     };
   }
 
-  if (typeof status !== "number" && !isKnownTransportWrapper) {
-    return describeLoadFailure(undefined, "search");
+  if (typeof status === "number") {
+    return describeLoadFailure({ status }, subject);
   }
 
-  return describeLoadFailure(error, "search");
+  return describeLoadFailure(undefined, subject);
 }
 
 /**
