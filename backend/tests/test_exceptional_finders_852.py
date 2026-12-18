@@ -549,3 +549,57 @@ def test_indirect_or_unnamed_target_stays_out_of_milestones(title):
 )
 def test_direct_whole_targets_keep_their_deadlines(title):
     assert competing([make(1, title=title)], NOW, [], [])[0]["milestone"] == ["1"]
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "’"])
+@pytest.mark.parametrize(
+    "actor",
+    [
+        "No team",
+        "NO scientists",
+        "No AI",
+        "No Research Lab",
+        "No-one",
+        "Nobody",
+        "None",
+        "Neither Team",
+        "No One",
+        "Neither model",
+    ],
+)
+def test_negated_solver_cannot_crowd_out_a_direct_achievement(actor, apostrophe):
+    target = f"the Lark{apostrophe}s Conjecture"
+    trap = make(1, title=f"Will {actor} prove {target}?")
+    valid = make(2, title=f"Will North Lab prove {target}?")
+    assert not competing([trap], NOW, [], [])[0]["milestone"]
+    assert competing([valid], NOW, [], [])[0]["milestone"] == ["2"]
+    assert competing([trap, valid], NOW, [], [], limit=1)[0]["milestone"] == ["2"]
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "’"])
+@pytest.mark.parametrize("name", ["Fern{}s Last Theorem", "the Lark{}s Conjecture"])
+@pytest.mark.parametrize(
+    "actor",
+    [
+        "Zero researchers",
+        "Zero AI",
+        "Few Mathematicians",
+        "Nil Teams",
+        "Nary A Scientist",
+        "Naught Researchers",
+        "Nought Labs",
+        "Fewer Than Two",
+        "Hardly Any",
+        "Barely Any",
+        "Scarcely Any",
+        "Not One",
+        "NOUGHT AI",
+    ],
+)
+def test_downward_quantifiers_never_name_a_solver(apostrophe, name, actor):
+    target = name.format(apostrophe)
+    trap = make(1, title=f"Will {actor} prove {target}?")
+    assert not competing([trap], NOW, [], [])[0]["milestone"]
+    for direct in ["Nora", "Nobel Lab", "Noam", "AI", "North Lab"]:
+        valid = make(2, title=f"Will {direct} prove {target}?")
+        assert competing([trap, valid], NOW, [], [], limit=1)[0]["milestone"] == ["2"]

@@ -85,6 +85,13 @@ _WINDOW = re.compile(
 # type. In passive wording that same name must be the entire subject.
 _PROBLEM = re.compile(r"\b(?:conjecture|theorem)\b", re.I)
 _NAME_PART = re.compile(r"[A-Z][\w'’]*(?:-[A-Z][\w'’]*)*")
+# Quantifiers with negative or downward meaning are ambiguous in a
+# solver position, even when a headline uses title case.
+_NEGATIVE_SUBJECT = re.compile(
+    r"\b(?:no|none|nobody|nothing|neither|nor|never|nowhere|zero|nil|nary|naught|nought"
+    r"|few(?:er|est)?|little|less|least|hardly|barely|scarcely|rarely|seldom)\b",
+    re.I,
+)
 _SOLVER = re.compile(
     r"(?:(?:a|an|the|any) )?(?:"
     r"anyone|someone|(?:team|group) of (?:scientists|researchers|mathematicians)|"
@@ -128,6 +135,10 @@ def _milestone(title: str) -> bool:
     subject = text[: match.start()].split()
     if subject and subject[0].lower() in {"will", "does", "did", "is", "was"}:
         subject = subject[1:]
+    # A capitalized negative quantifier can otherwise pass as a proper
+    # name. Match whole words so real names beginning with No still work.
+    if _NEGATIVE_SUBJECT.search(" ".join(subject)):
+        return False
     if verb == 1 and not _named_problem(subject):
         return False
     if verb == 2:
