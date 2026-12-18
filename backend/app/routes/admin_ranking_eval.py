@@ -4143,6 +4143,7 @@ async def record_label_payment(
 
 
 class UnifiedLabelAnswerIn(BaseModel):
+    comparison_omit: int | None = Field(None, ge=1, le=5, strict=True)
     played_reason: str | None = Field(None, max_length=32)
     preview_receipt: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
     elapsed_ms: int | None = Field(None, ge=1, le=60000, strict=True)
@@ -4601,6 +4602,8 @@ async def post_unified_label_answer(
     if body.batch_id == fun_choices.BATCH:
         _label_owner(request)
         return await choice_service.submit(db, request, body)
+    if body.comparison_omit is not None:
+        raise HTTPException(422, "Only a group comparison accepts a marked member.")
     if body.batch_id.startswith(cu_inbox_types.PREFIX):
         return await cu_inbox_service.submit(db, request, body, allowed_categories)
     if body.played_reason is not None:

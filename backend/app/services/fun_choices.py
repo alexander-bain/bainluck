@@ -149,12 +149,20 @@ def _evidence(raw: Any) -> dict | None:
         single, group = sorted((left, right), key=len)
         if (
             len(single) != 1
-            or len(group) < 2
+            or not 2 <= len(group) <= 5
             or single[0] not in group
             or len(set(group)) != len(group)
         ):
             return None
     else:
+        return None
+    omit = raw.get("comparison_omit")
+    if omit is not None and (
+        kind != "presentation"
+        or type(omit) is not int
+        or not 3 <= len(group) <= 5
+        or not 1 <= omit <= len(group)
+    ):
         return None
     repeat = raw.get("repeat_of")
     if repeat is not None and (
@@ -166,6 +174,7 @@ def _evidence(raw: Any) -> dict | None:
         "left_keys": left,
         "right_keys": right,
         "repeat_of": repeat,
+        **({"comparison_omit": omit} if omit is not None else {}),
     }
 
 
@@ -242,6 +251,7 @@ async def load(db: AsyncSession, uid: int) -> DailyDeck:
     candidates = await _markets(db, grader, cutoff)
     rows = await _answers(db, grader)
     used = set()
+    previous_sets = set()
     today = []
     for row in rows:
         if datetime.fromisoformat(row["time"]) >= cutoff:
@@ -250,8 +260,10 @@ async def load(db: AsyncSession, uid: int) -> DailyDeck:
             keys = sorted(set(row["left_keys"] + row["right_keys"]))
             if len(keys) == 2:
                 used.add((row["kind"], keys[0], keys[1]))
+            elif len(keys) >= 3:
+                previous_sets.add(tuple(keys))
     order = await _uncertain(db, uid, day) if candidates else []
-    deck = choices.deck(day, candidates, used, order)
+    deck = choices.deck(day, candidates, used, order, previous_sets)
     items = [pair.item(day, idx) for idx, pair in enumerate(deck, start=1)]
     return DailyDeck(day, choices.spec(items), deck, today)
 
@@ -323,11 +335,15 @@ async def submit(db: AsyncSession, request: Request, body: Any) -> dict:
     if body.item_key != item["item_key"]:
         raise HTTPException(409, "This pair changed. Refresh the inbox.")
     selected = batch.choices[position - 1]
+    omit = body.comparison_omit
+    size = max(len(selected.left.markets), len(selected.right.markets))
+    if omit is not None and (size < 3 or omit > size):
+        raise HTTPException(422, "Select a member of the displayed group.")
     if selected.repeat_of and selected.repeat_of not in batch.completed():
         raise HTTPException(409, "Complete the earlier cards first.")
     previous = next((r for r in batch.answers if r["item_key"] == body.item_key), None)
     if previous:
-        if previous["answer"] != body.answer:
+        if previous["answer"] != body.answer or previous.get("comparison_omit") != omit:
             raise HTTPException(409, "This pair already has an answer.")
     else:
         now = daily_label_set.utc_now()
@@ -344,7 +360,7 @@ async def submit(db: AsyncSession, request: Request, body: Any) -> dict:
             graded_at=now,
             served_card={
                 **item,
-                "comparison": selected.evidence(),
+                "comparison": {**selected.evidence(), "comparison_omit": omit},
                 "choices": choices.CHOICES,
             },
         )
@@ -357,6 +373,7 @@ async def submit(db: AsyncSession, request: Request, body: Any) -> dict:
         "item_key": body.item_key,
         "position": position,
         "answer": body.answer,
+        **({"comparison_omit": omit} if omit is not None else {}),
         "grader": f"user:{uid}",
         "expert": True,
     }
