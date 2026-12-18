@@ -227,9 +227,24 @@ _USAGE_COUNTER_RE = re.compile(
     r"\bsubscribers?|\bdownloads?|\binstalls?|\buser\s+(?:count|base|milestone))\b",
     re.I,
 )
-_GAMING_SUBJECT_RE = re.compile(
-    r"\b(?:video\s+games?|racing\s+game|game\s+box|game\s+cover|video\s+game\s+final|"
+_GAMING_VIDEO_GAME_RE = re.compile(r"\bvideo\s+games?\b", re.I)
+_GAMING_HARD_SUBJECT_RE = re.compile(
+    r"\b(?:racing\s+game|game\s+box|game\s+cover|video\s+game\s+final|"
     r"esports?|e-sports?|playstation|xbox|nintendo\s+switch|steam\s+deck)\b",
+    re.I,
+)
+_GAMING_AWARD_CATEGORY_RE = re.compile(
+    r"\b(?:awards?|nominations?|nominees?|troph(?:y|ies)|prizes?|categor(?:y|ies)|"
+    r"honou?rs?|grammy|grammys|bafta|baftas|emmy|emmys|oscar|oscars|golden\s+globes?)\b",
+    re.I,
+)
+_GAMING_COMPETITION_OR_SALES_RE = re.compile(
+    r"\b(?:tournaments?|playoffs?|championships?|competitions?|multiplayer|"
+    r"sales|units?\s+sold|downloads?|players?|streamers?|streaming|console)\b",
+    re.I,
+)
+_GAMING_SUBJECT_RE = re.compile(
+    rf"{_GAMING_VIDEO_GAME_RE.pattern}|{_GAMING_HARD_SUBJECT_RE.pattern}",
     re.I,
 )
 _SOCCER_CLUB_SUFFIX_RESULT_RE = re.compile(
@@ -1087,7 +1102,12 @@ def _check_r11_usage(ctx: SheetV3Context) -> list[str]:
 
 
 def _check_r12_gaming(ctx: SheetV3Context) -> list[str]:
-    if _GAMING_SUBJECT_RE.search(f"{ctx.claim} {ctx.evidence}"):
+    text = f"{ctx.claim} {ctx.evidence}"
+    if _GAMING_HARD_SUBJECT_RE.search(text):
+        return ["R12:gaming"]
+    if _GAMING_VIDEO_GAME_RE.search(text):
+        if _GAMING_AWARD_CATEGORY_RE.search(text) and not _GAMING_COMPETITION_OR_SALES_RE.search(text):
+            return []
         return ["R12:gaming"]
     return []
 
