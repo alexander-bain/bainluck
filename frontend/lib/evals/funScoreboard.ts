@@ -1,3 +1,4 @@
+import { pacificCalendarDate } from "@/lib/evals/truth";
 import record from "@/lib/evals/fun852.json";
 import { calendarDay, count, exactFields } from "@/lib/ranking/funTotals";
 
@@ -42,6 +43,8 @@ export function loadFunBoard(value: unknown = record): FunBoard | null {
   if (baseline === null && current === null) return { baseline, current };
   if (!validTotals(baseline)) return null;
   if (current !== null && (!validTotals(current) || current.as_of < baseline.as_of)) return null;
+  // The latest completed review bounds both dates because they are ordered.
+  if ((current ?? baseline).as_of > pacificCalendarDate(new Date())) return null;
   return { baseline, current };
 }
 

@@ -92,3 +92,17 @@ test.each([
   expect(page.textContent).not.toContain("discarded");
   expect(page.querySelector('[data-truth="last_run"]')).toBeNull();
 });
+
+test("a blind review can appear only once its Pacific day has begun", () => {
+  jest.useFakeTimers();
+  try {
+    jest.setSystemTime(new Date("2024-03-02T07:59:59Z"));
+    expect(loadFunBoard({ baseline, current: null })).toEqual({ baseline, current: null });
+    expect(loadFunBoard({ baseline: current, current: null })).toBeNull();
+    expect(loadFunBoard({ baseline, current })).toBeNull();
+    jest.setSystemTime(new Date("2024-03-02T08:00:00Z"));
+    expect(loadFunBoard({ baseline, current })).toEqual({ baseline, current });
+  } finally {
+    jest.useRealTimers();
+  }
+});
