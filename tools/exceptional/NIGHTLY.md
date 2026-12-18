@@ -44,6 +44,48 @@ Missing or different wording stops both scoring and reuse on later nights.
 Keep the digest in private history only. Never fill gaps from the current
 catalog or use an older export without this evidence.
 
+### Prior groups with ungraded members
+
+The comparisons export records votes. It cannot prove who appeared in
+a group that the owner skipped. Keep the complete offline deal in the
+night's private `lineups.json`. Treat every member as exposed, even when
+there are no votes. A frozen proposal does not prove anyone opened it.
+
+The deal has three inputs before the freeze.
+
+- `offers` contains all 50 original receipts from `format_trial.offers`,
+  including the five swapped repeats. Capture them with the plan before
+  the Pacific grading day begins.
+- `members` contains each distinct presentation member once, including
+  previously graded markets. Supply the practice `key`, exact displayed
+  `title`, verified `subject` and `topic`. Use the optional `family` only
+  for a verified event ID. Never fill missing fields from the next catalog.
+- `filename` identifies the reviewed dated manifest.
+
+The `lineups` field of `cycle.json` commits to these three inputs with
+the cycle's canonical hash. The separate deal file adds `cycle`, the hash
+of the finished `cycle.json`. The score command checks both hashes before
+reading grades. Every later prepare rechecks them, replays presentation
+item IDs and matches each vote from that day to the exact offer. Earlier
+nights without either file or field retain their original behavior.
+
+Keep supplying the cumulative chronological comparisons export. Each
+freeze after the first locked deal saves the row count and a digest of
+those rows. Later exports may append votes. Dropping, changing or reordering
+an earlier vote stops preparation.
+
+The reader derives exposure from the locked decks. It excludes matching
+IDs, titles, subjects and known events from all nine queues. It compares
+titles both with and without invisible separators. Candidate events come
+from `features[key].event`, separate from the finder theme.
+
+Once a locked deal has any presentation members, later draws also exclude
+unverified candidate subjects from every queue. A blank, invisible or
+placeholder subject (`unknown`, `unverified`, `n/a` or `none`, ignoring
+case and outer spaces) cannot rule out a repeat. Before then, the usual
+finder rules apply. Only direct comparisons of individually graded markets
+can affect the individual model. No reserved answers are needed.
+
 ### Comparing the full rankings
 
 A victory on the subset chosen by yesterday's model can reverse when the two complete top twenties are graded. The command freezes both orders over the full eligible practice pool. The inbox covers their union within its existing size. A separate deterministic draw samples practice picks for replacement without looking at either rank. A leader drawn for replacement returns as an evaluation item without finder credit. Continue until all the missing leaders fit. It preserves the random sample, every reserved item and each finder's last practice pick. If there is no room, preparation stops before grading.
