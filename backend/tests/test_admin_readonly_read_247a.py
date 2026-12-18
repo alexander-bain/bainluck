@@ -463,8 +463,17 @@ def test_bug_report_detail_allows_single_report_and_refuses_list_screenshot_and_
 _COMPARISONS = "/api/admin/ranking/label/comparisons-export"
 
 
-def test_comparison_reader_uses_only_designated_read_grant(monkeypatch):
-    # The comparison route explicitly excludes the normal machine credential.
+_DRAFTS = "/api/admin/ranking/label/answers-export?batch_id=label-drafts-example"
+_PROTECTED = (
+    _COMPARISONS,
+    _DRAFTS,
+    "/api/admin/ranking/label/answers-export?batch%5Fid=label%2Ddrafts%2Dx",
+)
+
+
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_comparison_reader_uses_only_designated_read_grant(monkeypatch, address):
+    # These exports exclude the general machine credential.
     sentinel = "r" * 40
     monkeypatch.setenv("ADMIN_READONLY_TOKEN", sentinel)
     monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
@@ -475,19 +484,20 @@ def test_comparison_reader_uses_only_designated_read_grant(monkeypatch):
         return _FakeResponse(b'{"count": 0, "rows": []}')
 
     payload, line = rr.readonly_get(
-        _COMPARISONS, issue="14083", lane="test", urlopen=fake_open
+        address, issue="14083", lane="test", urlopen=fake_open
     )
     assert len(sent) == 1
-    assert sent[0].full_url == rr.DEFAULT_API + _COMPARISONS
+    assert sent[0].full_url == rr.DEFAULT_API + address
     assert sent[0].get_method() == "GET"
     assert sent[0].get_header("Authorization") == "Bearer " + sentinel
     assert payload == {"count": 0, "rows": []}
-    assert _COMPARISONS in line and sentinel not in line and SECRET_TOKEN not in line
+    assert address in line and sentinel not in line and SECRET_TOKEN not in line
 
 
 @pytest.mark.parametrize("configured", [None, "", " ", "r" * 31])
+@pytest.mark.parametrize("address", _PROTECTED)
 def test_comparisons_refuse_before_any_connection_without_read_grant(
-    monkeypatch, configured
+    monkeypatch, configured, address
 ):
     monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
     if configured is None:
@@ -496,14 +506,15 @@ def test_comparisons_refuse_before_any_connection_without_read_grant(
         monkeypatch.setenv("ADMIN_READONLY_TOKEN", configured)
     with pytest.raises(rr.ReadOnlyRefusedError, match="ADMIN_READONLY_TOKEN"):
         rr.readonly_get(
-            _COMPARISONS,
+            address,
             issue="14083",
             lane="test",
             urlopen=lambda *a, **kw: pytest.fail("unexpected connection"),
         )
 
 
-def test_read_grant_stays_off_other_routes_and_local_hosts(monkeypatch):
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_read_grant_stays_off_other_routes_and_local_hosts(monkeypatch, address):
     monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
     monkeypatch.setenv("ADMIN_READONLY_TOKEN", "r" * 40)
     sent = []
@@ -521,7 +532,7 @@ def test_read_grant_stays_off_other_routes_and_local_hosts(monkeypatch):
     assert sent[0].get_header("Authorization") == "Bearer " + SECRET_TOKEN
     with pytest.raises(rr.ReadOnlyRefusedError):
         rr.readonly_get(
-            _COMPARISONS,
+            address,
             issue="14083",
             lane="test",
             urlopen=fake_open,
@@ -530,8 +541,9 @@ def test_read_grant_stays_off_other_routes_and_local_hosts(monkeypatch):
     assert len(sent) == 1
 
 
+@pytest.mark.parametrize("address", _PROTECTED)
 def test_comparison_failure_never_retries_or_exposes_the_read_grant(
-    monkeypatch, capsys
+    monkeypatch, capsys, address
 ):
     sentinel = "r" * 40
     monkeypatch.setenv("ADMIN_READONLY_TOKEN", sentinel)
@@ -543,7 +555,7 @@ def test_comparison_failure_never_retries_or_exposes_the_read_grant(
         raise urllib.error.HTTPError(req.full_url, 403, sentinel, hdrs={}, fp=None)
 
     monkeypatch.setattr(rr, "_default_no_redirect_urlopen", fake_open)
-    assert rr.main(["--lane", "test", "--issue", "14083", _COMPARISONS]) == 2
+    assert rr.main(["--lane", "test", "--issue", "14083", address]) == 2
     out = capsys.readouterr()
     assert len(sent) == 1
     assert sentinel not in out.err + out.out
