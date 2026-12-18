@@ -9,6 +9,20 @@ from typing import Any
 import pytest
 
 
+class _FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz: Any = None) -> datetime:
+        base = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+        return base if tz is None else base.astimezone(tz)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.utils.kit_container_page_builder as kcpb
+
+    monkeypatch.setattr(kcpb, "datetime", _FrozenDateTime)
+
+
 def _make_market(
     mid: int,
     name: str,
@@ -530,14 +544,14 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
         _make_market(608, "Will Billie Eilish get engaged?", category="entertainment", prob=0.24, res_days=5, now=now),
         _make_market(609, "Will Olivia Rodrigo get engaged?", category="entertainment", prob=0.71, res_days=90, now=now),
         _make_market(610, "Will Emma Watson get engaged?", category="entertainment", prob=0.41, res_days=4, now=now),
-        # High-interest topic_stem cluster that should still rank AFTER question_kind proposals
-        _make_market(701, "Will Nvidia stock hit $200 in June?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.35, volume=90000.0, res_days=10, now=now),
-        _make_market(702, "Will Nvidia stock hit $220 in July?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.32, volume=90000.0, res_days=15, now=now),
-        _make_market(703, "Will Nvidia stock hit $240 in August?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.08, volume=90000.0, res_days=90, now=now),
-        _make_market(704, "Will Nvidia stock hit $260 in September?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.11, volume=90000.0, res_days=90, now=now),
-        _make_market(705, "Will Nvidia stock hit $280 in October?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.45, volume=90000.0, res_days=90, now=now),
-        _make_market(706, "Will Nvidia stock hit $300 in November?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.06, volume=90000.0, res_days=90, now=now),
-        _make_market(707, "Will Nvidia stock hit $320 in December?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.55, volume=90000.0, res_days=90, now=now),
+        # High-interest topic_stem cluster (3 distinct sections) that must still rank AFTER question_kind proposals
+        {**_make_market(701, "Nvidia ship chip Before Jun 18 2024", category="tech", event_title="Nvidia", prob=0.35, volume=90000.0, res_days=8, now=now), "external_id": "NVDA701-1"},
+        {**_make_market(702, "Nvidia ship chip Before Jul 02 2024", category="tech", event_title="Nvidia", prob=0.68, volume=90000.0, res_days=22, now=now), "external_id": "NVDA702-2"},
+        {**_make_market(703, "Nvidia pass audit by Jun 28", category="tech", event_title="Nvidia", prob=0.72, volume=90000.0, res_days=18, now=now), "external_id": "NVDA703-3"},
+        {**_make_market(704, "Nvidia launch hub by Jun 25", category="tech", event_title="Nvidia", prob=0.44, volume=90000.0, res_days=15, now=now), "external_id": "NVDA704-4"},
+        {**_make_market(705, "Nvidia acquire lab in 2027", category="tech", event_title="Nvidia", prob=0.14, volume=90000.0, res_days=80, now=now), "external_id": "NVDA705-5"},
+        {**_make_market(706, "Nvidia open Tokyo site in 2027", category="tech", event_title="Nvidia", prob=0.08, volume=90000.0, res_days=120, now=now), "external_id": "NVDA706-6"},
+        {**_make_market(707, "Nvidia split stock in 2027", category="tech", event_title="Nvidia", prob=0.06, volume=90000.0, res_days=130, now=now), "external_id": "NVDA707-7"},
     ]
 
     assert classify_question_kind({"name": "Will voter engagement rise in November?"}) is None
@@ -546,8 +560,35 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
     assert classify_question_kind({"name": "Will Russia be engaged in direct combat with NATO?"}) is None
     assert classify_question_kind({"name": "Will China be engaged by the UN in talks?"}) is None
     assert classify_question_kind({"name": "Will the Fed propose marriage tax changes?"}) is None
+    assert classify_question_kind({"name": "Will the Vatican get engaged with China on bishops?"}) is None
+    assert classify_question_kind({"name": "Will Taylor Swift and Travis Kelce get engaged?", "category": "politics"}) is None
     assert classify_question_kind({"name": "Will Person A propose marriage to Person B?"}).kind == "engagements"
+    assert classify_question_kind({"name": "Will Bill Belichick and Jordon Hudson get engaged?"}).kind == "engagements"
+    assert classify_question_kind({"name": "Will Travis Kelce propose to Taylor Swift?"}).kind == "engagements"
+    assert classify_question_kind({"name": "Will Selena Gomez announce her engagement?"}).kind == "engagements"
+    assert classify_question_kind({"name": "Will Zendaya be engaged before 2026?"}).kind == "engagements"
+    assert classify_question_kind({"name": "Will Taylor Swift be engaged by June 30?"}).kind == "engagements"
+    # Ask 1: ai_open_math requires AI mention and refuses without/no AI
+    assert classify_question_kind({"name": "Will the Riemann hypothesis be proven by 2030?"}) is None
+    assert classify_question_kind({"name": "Will Terence Tao prove the twin prime conjecture?"}) is None
+    assert classify_question_kind({"name": "Will a human prove Goldbach's conjecture without AI?"}) is None
+    assert classify_question_kind({"name": "Will the Collatz conjecture be solved before 2030?"}) is None
     assert classify_question_kind({"name": "Will Company X go public via IPO?"}).kind == "ipo_and_launches"
+    # Ask 2: match title first; description only when title names no problem
+    erdos_note = build_math_problem_sentence(
+        {
+            "name": "Will AI solve an Erdos problem by 2026?",
+            "description": "Unlike the twin prime conjecture, this problem stays combinatorial.",
+        }
+    )
+    assert erdos_note is not None and erdos_note["source_name"] == "Erdos Problems"
+    collatz_note = build_math_problem_sentence(
+        {
+            "name": "Will AI prove the Collatz conjecture by 2027?",
+            "description": "Unlike the Riemann hypothesis, the iteration is elementary.",
+        }
+    )
+    assert collatz_note is not None and collatz_note["source_name"] == "American Mathematical Society"
     assert build_math_problem_sentence({"name": "Will an AI solve a math conjecture?"}) is None
     desc_note = build_math_problem_sentence(
         {
@@ -561,24 +602,20 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
         "source_name": "Market description",
     }
     assert "(Source:" not in desc_note["sentence"]
-    assert (
-        build_math_problem_sentence(
-            {
-                "name": "Will an AI solve a math conjecture?",
-                "description": "This market resolves to Yes if Polymarket's resolution committee confirms a published proof.",
-            }
-        )
-        is None
-    )
-    assert (
-        build_math_problem_sentence(
-            {
-                "name": "Will an AI solve a math conjecture?",
-                "description": "Settled per Kalshi official rules at year end.",
-            }
-        )
-        is None
-    )
+    for rejected_desc in (
+        "This market resolves to Yes if Polymarket's resolution committee confirms a published proof.",
+        "Settled per Kalshi official rules at year end.",
+        "Resolves YES if a proof is accepted by the Annals of Mathematics.",
+        "The question will resolve Yes if a proof is published.",
+        "If an AI proves the abc conjecture before 2027, the market resolves Yes.",
+        "This will settle Yes once a proof is accepted.",
+    ):
+        assert (
+            build_math_problem_sentence(
+                {"name": "Will an AI solve a math conjecture?", "description": rejected_desc}
+            )
+            is None
+        ), rejected_desc
 
     res = propose_top_containers(markets, now=now, max_proposals=50, min_markets=5)
     slugs = [p["slug"] for p in res["pages"]]
@@ -587,8 +624,8 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
     # Kinds come first ahead of topic_stem Nvidia
     kind_indices = [slugs.index("ai-math-problems"), slugs.index("celebrity-engagements")]
     non_kind_indices = [i for i, p in enumerate(res["pages"]) if p["slug"] not in {"ai-math-problems", "celebrity-engagements"}]
-    if non_kind_indices:
-        assert max(kind_indices) < min(non_kind_indices)
+    assert non_kind_indices and any("nvidia" in p["slug"] for p in res["pages"])
+    assert max(kind_indices) < min(non_kind_indices)
 
     math_page = next(p for p in res["pages"] if p["slug"] == "ai-math-problems")
     assert "member_notes" in math_page

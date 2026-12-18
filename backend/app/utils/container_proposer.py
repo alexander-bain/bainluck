@@ -352,6 +352,66 @@ def _matches_league_champions(title: str, _market: Mapping[str, Any]) -> bool:
     return bool(_CHAMPION_WHOLE_RE.match(main_clause) or _CHAMPION_WIN_RE.match(main_clause))
 
 
+_AI_MATH_PROBLEM_RE = re.compile(
+    r"\b(?:millennium\s+prize|riemann\s+hypothesis|p\s*(?:vs\.?|versus)\s*np|"
+    r"navier[\s-]+stokes|yang[\s-]+mills|hodge\s+conjecture|birch\s+and\s+swinnerton[\s-]+dyer|"
+    r"collatz|goldbach|twin\s+prime|erd[oő]s|open\s+math(?:ematical)?\s+problem|"
+    r"math(?:ematical)?\s+conjecture)\b",
+    re.IGNORECASE,
+)
+_AI_MATH_MENTION_RE = re.compile(r"\b(?:ai|artificial\s+intelligence)\b", re.IGNORECASE)
+_AI_MATH_WITHOUT_RE = re.compile(
+    r"\b(?:without|excluding|no|not\s+using|non[- ]ai)\s+(?:an?\s+|using\s+)?(?:ai|artificial\s+intelligence)\b",
+    re.IGNORECASE,
+)
+_AI_MATH_EXCLUDE_RE = re.compile(r"\b(?:homework|sat|act|exam|quiz|grade)\b", re.IGNORECASE)
+
+_ENGAGEMENT_ALLOWED_CATEGORIES: frozenset[str] = frozenset(
+    {"entertainment", "people", "culture", "pop culture", "pop-culture", "pop_culture", "celebrity", "celebrities"}
+)
+_PERSON_NAME = (
+    r"[A-Z][A-Za-z'’.-]*"
+    r"(?:\s+(?:de|la|del|van|von|el|al|di|da|du|mc|mac|o'|[A-Z][A-Za-z'’.-]*)){0,4}"
+)
+_ONE_OR_TWO_PEOPLE = rf"{_PERSON_NAME}(?:\s+(?i:and|&)\s+{_PERSON_NAME})?"
+_ENGAGEMENT_DEADLINE = (
+    r"(?i:(?:before|by|during)\s+(?:20\d{2}|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b"
+    r"(?:\s+\d{1,2}(?:,\s*20\d{2})?)?|(?:the\s+)?end\s+of(?:\s+20\d{2}|\s+the\s+year)?|year\s+end\b)|"
+    r"in\s+20\d{2}|this\s+(?:year|month|week)|next\s+(?:year|month))"
+)
+_ENGAGEMENTS_SHAPE_RE = re.compile(
+    rf"^(?i:will\s+)?{_ONE_OR_TWO_PEOPLE}\s+"
+    rf"(?:"
+    rf"(?i:(?:get|gets|be)\s+engaged)(?:\s+(?i:to)\s+{_PERSON_NAME})?(?:\s+{_ENGAGEMENT_DEADLINE})?"
+    rf"|(?i:propose(?:\s+marriage)?\s+to)\s+{_PERSON_NAME}(?:\s+{_ENGAGEMENT_DEADLINE})?"
+    rf"|(?i:announce\s+(?:her|his|their)\s+engagement)(?:\s+(?i:to)\s+{_PERSON_NAME})?(?:\s+{_ENGAGEMENT_DEADLINE})?"
+    rf")\s*\??$"
+)
+
+
+def _matches_ai_open_math(title: str, _market: Mapping[str, Any]) -> bool:
+    if not _AI_MATH_PROBLEM_RE.search(title):
+        return False
+    if _AI_MATH_EXCLUDE_RE.search(title):
+        return False
+    if not _AI_MATH_MENTION_RE.search(title):
+        return False
+    return not _AI_MATH_WITHOUT_RE.search(title)
+
+
+def _matches_engagements(title: str, market: Mapping[str, Any]) -> bool:
+    cats = {
+        str(market.get(k) or "").strip().lower()
+        for k in ("category", "llm_sport_category")
+        if str(market.get(k) or "").strip()
+    }
+    if cats and not (cats & _ENGAGEMENT_ALLOWED_CATEGORIES):
+        return False
+    cleaned = " ".join(title.strip().split())
+    return bool(_ENGAGEMENTS_SHAPE_RE.match(cleaned))
+
+
 def _matches_award_winners(title: str, _market: Mapping[str, Any]) -> bool:
     main_clause = _strip_subordinate_condition(title)
     if not main_clause or _AWARD_EXCLUDE_RE.search(main_clause):
@@ -412,31 +472,17 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         slug="ai-math-problems",
         title="AI Math Problems",
         kicker="TECH & SCIENCE",
-        include_re=re.compile(
-            r"\b(?:millennium\s+prize|riemann\s+hypothesis|p\s*(?:vs\.?|versus)\s*np|"
-            r"navier[\s-]+stokes|yang[\s-]+mills|hodge\s+conjecture|birch\s+and\s+swinnerton[\s-]+dyer|"
-            r"collatz|goldbach|twin\s+prime|erd[oő]s|open\s+math(?:ematical)?\s+problem|"
-            r"math(?:ematical)?\s+conjecture)\b",
-            re.IGNORECASE,
-        ),
-        exclude_re=re.compile(r"\b(?:homework|sat|act|exam|quiz|grade)\b", re.IGNORECASE),
+        include_re=_AI_MATH_PROBLEM_RE,
+        exclude_re=_AI_MATH_EXCLUDE_RE,
+        matcher=_matches_ai_open_math,
     ),
     QuestionKindSpec(
         kind="engagements",
         slug="celebrity-engagements",
         title="Celebrity Engagements",
         kicker="ENTERTAINMENT",
-        include_re=re.compile(
-            r"\b(?:gets?\s+engaged|engaged\s+to|engagement\s+ring|"
-            r"announce\s+(?:their\s+)?engagement|propose\s+marriage\s+to)\b",
-            re.IGNORECASE,
-        ),
-        exclude_re=re.compile(
-            r"\b(?:voter\s+engagement|user\s+engagement|fan\s+engagement|audience\s+engagement|"
-            r"rules\s+of\s+engagement|military\s+engagement|civic\s+engagement|"
-            r"war|combat|talks|treaty|nato|tax|policy|bill|law)\b",
-            re.IGNORECASE,
-        ),
+        include_re=_ENGAGEMENTS_SHAPE_RE,
+        matcher=_matches_engagements,
     ),
     QuestionKindSpec(
         kind="award_winners",
@@ -522,8 +568,12 @@ _OPEN_MATH_SUMMARIES: tuple[tuple[re.Pattern[str], str, str], ...] = (
 
 
 _MATH_DESC_REJECT_RE = re.compile(
-    r"\b(?:kalshi|polymarket|metaculus|manifold|predictit|betfair|draftkings|fanduel)\b|"
-    r"\bthis\s+market\b.*\bresolv|\bresolves?\s+(?:to\s+(?:yes|no)|per|according\s+to)\b|\bsource\s*:",
+    r"\b(?:kalshi|polymarket|metaculus|manifold|predictit|betfair|draftkings|fanduel|"
+    r"resolv\w*|resolutions?|settl\w*|yes\s*/\s*no|"
+    r"yes|(?:\bno\s+(?:outcome|if|when|once|unless))|"
+    r"(?:outcome|answer|result|to|as|is|be|if|when|once|unless)\s+no|"
+    r"otherwise\s+(?:yes|no))\b|"
+    r":\s*(?:yes|no)\b|\bsource\s*:",
     re.IGNORECASE,
 )
 
@@ -532,11 +582,19 @@ def build_math_problem_sentence(market: Mapping[str, Any]) -> dict[str, str] | N
     """Return one plain sentence and source_name explaining an open math problem market."""
     title = str(market.get("name") or market.get("title") or "").strip()
     desc = str(market.get("description") or "").strip()
-    combined = f"{title} {desc}".strip()
     for pat, sentence, source_name in _OPEN_MATH_SUMMARIES:
-        if pat.search(combined):
+        if pat.search(title):
             return {"sentence": sentence, "source_name": source_name}
     if desc:
+        desc_matches = [
+            {"sentence": sentence, "source_name": source_name}
+            for pat, sentence, source_name in _OPEN_MATH_SUMMARIES
+            if pat.search(desc)
+        ]
+        if len(desc_matches) == 1:
+            return desc_matches[0]
+        if len(desc_matches) > 1:
+            return None
         first_sent = re.split(r"(?<=[.!?])\s+", desc, maxsplit=1)[0].strip()
         if first_sent and not _MATH_DESC_REJECT_RE.search(first_sent):
             return {"sentence": first_sent, "source_name": "Market description"}
