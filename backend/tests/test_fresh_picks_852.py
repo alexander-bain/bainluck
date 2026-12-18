@@ -1,5 +1,6 @@
 """A dated blind set is all or nothing. Synthetic identities and votes only."""
 
+import hashlib
 import json
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -126,11 +127,23 @@ async def test_fresh_singles_in_owner_web_only_and_never_in_live_flags(
         assert BATCH not in (await c.get(WEB)).text
         assert (await c.get(DETAIL)).status_code == 404
         assert (await c.post(ANSWER, json=vote(after["items"][0]))).status_code == 404
+        # The explicit export must identify what was graded even after a rename.
+        saved_title = practice["card"]["title"]
+        market = db.query(FuturesMarket).filter_by(name=saved_title).one()
+        market.name = "Will the plum trees bloom again?"
+        db.commit()
         for params in ({}, {"batch_id": BATCH}):
             export = (await c.get(EXPORT, params=params)).json()
-            assert [x["item_key"] for x in export["rows"] if x["set"] == BATCH] == [
-                practice["item_key"]
-            ]
+            rows = [x for x in export["rows"] if x["set"] == BATCH]
+            assert [x["item_key"] for x in rows] == [practice["item_key"]]
+            assert saved_title not in json.dumps(export)
+            if params:
+                assert (
+                    rows[0]["saved_title_sha256"]
+                    == hashlib.sha256(saved_title.encode("utf-8")).hexdigest()
+                )
+            else:
+                assert "saved_title_sha256" not in rows[0]
         assert db.query(RankingGrade).count() == 2
 
 

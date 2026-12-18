@@ -5858,7 +5858,10 @@ async def export_unified_label_answers_with_keys(
             "grader": str(r.grader or ""),
         }
         # Only explicit, practice-filtered single-market reads need a wording check.
-        if clean_batch == sid and (sid == FUN_BASELINE or sid.startswith(guess_ideas.IDEAS_PREFIX)):
+        if clean_batch == sid and (
+            sid == FUN_BASELINE
+            or sid.startswith((FRESH_PREFIX, guess_ideas.IDEAS_PREFIX))
+        ):
             entry["saved_title_sha256"] = saved_title_sha256(r)
         if item_kind:
             entry["kind"] = item_kind
