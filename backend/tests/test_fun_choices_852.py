@@ -731,3 +731,66 @@ def test_deal_cannot_change_words_positions_or_training_scope():
         else:
             rows[0]["prompts"][0] = "Changed"
         assert service._restore("today", candidates, plan) == []
+
+
+@pytest.mark.asyncio
+async def test_effective_owner_can_save_and_resume_comparisons(owner_db, monkeypatch):
+    from app.models.models import User
+    from app.routes import admin_utils
+
+    db, _ = owner_db
+    user = db.get(User, 1)
+    user.access_level = "reader"
+    db.commit()
+    monkeypatch.setattr(admin_utils, "_admin_user_ids", lambda: {user.id})
+    monkeypatch.setattr(admin_utils, "_admin_user_emails", set)
+
+    async def identity(request, db=None):
+        return user.id, user.email, admin_utils.effective_access_level(user), ""
+
+    monkeypatch.setattr(admin_utils, "_resolve_account_identity", identity)
+    async with client() as c:
+        data = (await c.get(URL)).json()
+        first, second = data["items"][:2]
+        for item in (first, first, second):
+            res = await c.post(ROOT + "/answers", json=answer(item, "right"))
+            assert res.status_code == 200, res.text
+            assert res.json()["item_key"] == item["item_key"]
+        assert (await c.get(URL)).json()["items"] == data["items"][2:]
+        assert (await c.get(EXPORT)).json()["count"] == 2
+    assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 2
+    assert user.access_level == "reader"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["lost_owner", "pending_deletion", "email_admin"])
+async def test_stale_owner_stamp_cannot_save_a_comparison(
+    owner_db, monkeypatch, change
+):
+    from app.models.models import User
+    from app.routes import admin_utils
+
+    db, now = owner_db
+    user = db.get(User, 1)
+    monkeypatch.setattr(admin_utils, "_admin_user_ids", set)
+    monkeypatch.setattr(admin_utils, "_admin_user_emails", set)
+    async with client() as c:
+        first = (await c.get(URL)).json()["items"][0]
+
+        async def stale(request, db=None):
+            return user.id, user.email, "owner", ""
+
+        monkeypatch.setattr(admin_utils, "_resolve_account_identity", stale)
+        if change == "pending_deletion":
+            user.deletion_retry_at = now[0]
+            monkeypatch.setattr(admin_utils, "_admin_user_ids", lambda: {user.id})
+        else:
+            user.access_level = "reader"
+            if change == "email_admin":
+                monkeypatch.setattr(
+                    admin_utils, "_admin_user_emails", lambda: {user.email}
+                )
+        db.commit()
+        res = await c.post(ROOT + "/answers", json=answer(first, "left"))
+        assert res.status_code == 403
+    assert not db.query(RankingGrade).filter_by(surface=fc.SURFACE).count()
