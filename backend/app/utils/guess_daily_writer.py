@@ -286,6 +286,7 @@ _OPTION_GENERIC_TOKENS: frozenset[str] = frozenset(
         "division",
         "season",
         "main",
+        "prize",
     }
 )
 
@@ -851,7 +852,11 @@ def _context_lines(template: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bool:
+def _context_names_partial_options(
+    template: Mapping[str, Any],
+    line: str,
+    market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
+) -> bool:
     """Return True on leader/versus when `line` names one/some options and omits others."""
     kind = str(template.get("kind") or "").strip()
     if kind not in ("leader", "versus"):
@@ -879,6 +884,16 @@ def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bo
             for tok in re.findall(r"[a-z0-9]{4,}", raw.casefold()):
                 if tok not in _STOP_WORDS and tok not in _OPTION_GENERIC_TOKENS:
                     toks.add(tok)
+        mid = opt.get("market_id")
+        if market_details and mid is not None:
+            detail = market_details.get(int(mid))
+            if isinstance(detail, Mapping):
+                rules_txt = _extract_market_rules_text(detail)
+                for pm in re.findall(
+                    r"\(([A-Z][A-Za-z0-9'’.-]+(?:\s+[A-Z][A-Za-z0-9'’.-]+){1,4})\)",
+                    rules_txt,
+                ):
+                    phrases.append(pm.casefold())
         option_phrases.append(phrases)
         option_tokens.append(toks)
 
@@ -2523,12 +2538,40 @@ def _clause_grounding_gaps(
         if re.search(sym_pat, src) and not _token_in_corpus(required_tok, corpus_tokens, entity_tokens):
             _add_gap(label)
 
+    weekly_ok_spans = (
+        [
+            (sm.start(), sm.end())
+            for sm in re.finditer(
+                r"\b(?:this|that|each|every|the\s+same)\s+week(?:'s|’s)?\b|"
+                r"\b(?:separate|different)\s+weeks\b[^.?!]*?\b"
+                r"(?:won['’]t\s+do|not\s+(?:count|enough)|doesn['’]t\s+count|miss(?:es)?)\b",
+                src,
+                re.IGNORECASE,
+            )
+        ]
+        if "weekly" in corpus_tokens
+        else []
+    )
+
+    def _is_grounded_weekly_unit(tok: str) -> bool:
+        if tok not in ("week", "weeks") or not weekly_ok_spans:
+            return False
+        matches = list(re.finditer(rf"\b{tok}\b", src, re.IGNORECASE))
+        return bool(matches) and all(
+            any(s <= m.start() and m.end() <= e for s, e in weekly_ok_spans)
+            for m in matches
+        )
+
     for w in lower_words:
-        if w in _CLAIM_UNIT_TOKENS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+        if (
+            w in _CLAIM_UNIT_TOKENS
+            and not _token_in_corpus(w, corpus_tokens, entity_tokens)
+            and not _is_grounded_weekly_unit(w)
+        ):
             _add_gap(w)
     for m in _QUANTIFIER_WITH_PERIOD_UNIT_RE.finditer(src):
         unit_w = m.group(1).casefold()
-        if not _token_in_corpus(unit_w, corpus_tokens, entity_tokens):
+        if not _token_in_corpus(unit_w, corpus_tokens, entity_tokens) and not _is_grounded_weekly_unit(unit_w):
             _add_gap(unit_w)
     if _SECOND_TIME_UNIT_RE.search(src) and not _token_in_corpus("second", corpus_tokens, entity_tokens):
         _add_gap("second")
@@ -3005,7 +3048,7 @@ def validate_written_card(
             return _reject("context_date_only_fallback")
         if has_context_lean_language(line):
             return _reject("context_gives_away_lean")
-        if _context_names_partial_options(template, line):
+        if _context_names_partial_options(template, line, market_details=market_details):
             return _reject("context_names_partial_options")
 
     ref_mids = _referenced_market_ids(template)
