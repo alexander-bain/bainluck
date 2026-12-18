@@ -11,6 +11,10 @@ export type MaybeSearchApiError = {
 } | null | undefined;
 
 const SAFE_500_SEARCH_MESSAGE = "The server had a problem. Try again in a moment.";
+const SAFE_4XX_SEARCH_MESSAGE =
+  "The search request could not be completed. Try again or browse Discover.";
+const SAFE_4XX_SUGGESTION_MESSAGE =
+  "Suggestions could not be loaded right now. Try again in a moment.";
 
 export function describeSearchFailure(error: MaybeSearchApiError, subject = "search") {
   const status = error?.status;
@@ -31,7 +35,15 @@ export function describeSearchFailure(error: MaybeSearchApiError, subject = "sea
   }
 
   if (typeof status === "number") {
-    return describeLoadFailure({ status }, subject);
+    const desc = describeLoadFailure({ status }, subject);
+    if (status >= 400 && status < 500 && status !== 404 && status !== 410 && status !== 429) {
+      return {
+        ...desc,
+        message:
+          subject === "suggestion list" ? SAFE_4XX_SUGGESTION_MESSAGE : SAFE_4XX_SEARCH_MESSAGE,
+      };
+    }
+    return desc;
   }
 
   return describeLoadFailure(undefined, subject);

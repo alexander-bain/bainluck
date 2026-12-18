@@ -171,4 +171,40 @@ describe("Search failure state (#15847)", () => {
     expect(suggest410.message).toBe("This suggestion list was removed from the site and is not coming back.");
     expect(suggest410.message).not.toContain(code);
   });
+
+  it("hides HTTP status numbers and internal codes on 400, 403, and 422 results (first load and refresh)", () => {
+    const cases: Array<[number, string]> = [
+      [422, '[{"loc":["query","q"],"msg":"field required"}]'],
+      [400, ""],
+      [403, '{"code":"ERR_BLOCKED"}'],
+      [400, "ERR_BAD_QUERY"],
+      [403, "ERR_FORBIDDEN_SEARCH"],
+      [422, "ERR_INVALID_FILTER"],
+    ];
+
+    for (const [status, detail] of cases) {
+      const initialHtml = renderToStaticMarkup(
+        <SearchErrorFallback error={apiError(status, detail)} onRetry={() => {}} />,
+      );
+      expect(initialHtml).toContain("Couldn&#x27;t load this search");
+      expect(initialHtml).toContain("Try again");
+      expect(initialHtml).toContain("Browse Discover");
+      expect(initialHtml).not.toContain(`(${status})`);
+      expect(initialHtml).not.toContain(String(status));
+      if (detail) expect(initialHtml).not.toContain("ERR_");
+
+      const refreshHtml = renderToStaticMarkup(
+        <SearchRefreshErrorBanner error={apiError(status, detail)} onRetry={() => {}} />,
+      );
+      expect(refreshHtml).toContain("Couldn&#x27;t load this search");
+      expect(refreshHtml).toContain("Try again");
+      expect(refreshHtml).not.toContain(`(${status})`);
+      expect(refreshHtml).not.toContain(String(status));
+      if (detail) expect(refreshHtml).not.toContain("ERR_");
+
+      const suggest = describeSearchFailure(apiError(status, detail), "suggestion list");
+      expect(suggest.message).not.toContain(String(status));
+      expect(suggest.message).not.toContain("ERR_");
+    }
+  });
 });
