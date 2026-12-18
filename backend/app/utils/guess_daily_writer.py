@@ -1938,7 +1938,7 @@ _QUANTITY_PAIRED_UNIT_WORDS = (
     "degree|degrees|percent|dollar|dollars|mile|miles"
 )
 _SECOND_TIME_UNIT_RE = re.compile(
-    r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second\b",
+    r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second(?!\s+tie\b)\b",
     re.IGNORECASE,
 )
 _ONE_WITH_UNIT_RE = re.compile(
@@ -2141,13 +2141,18 @@ def _augment_tokens_from_symbols_and_numbers(
     for pat, aliases in (
         (r"\bU\.S\.A\.?", ("usa", "us", "u.s.a", "u.s")),
         (r"\bU\.S\.?", ("us", "u.s")),
+        (r"\bUnited\s+States\b", ("us",)),
         (r"\bU\.K\.?", ("uk", "u.k")),
         (r"\bE\.U\.?", ("eu", "e.u")),
         (r"\bU\.N\.?", ("un", "u.n")),
         (r"\bD\.C\.?", ("dc", "d.c")),
     ):
-        if re.search(pat, src):
+        if re.search(pat, src, re.I if "United" in pat else 0):
             corpus_tokens.update(aliases)
+    if corpus_tokens & {"championship", "championships"}:
+        corpus_tokens.update({"trophy", "trophies"})
+    if re.search(r"\b(?:two[\s-]+legs?|first\s+leg|second\s+leg|return\s+leg|aggregate)\b", src, re.IGNORECASE):
+        corpus_tokens.add("_return_leg_context")
     for hyph in re.findall(r"\b[A-Za-z]+-[A-Za-z-]+\b", src):
         corpus_tokens.add(hyph.casefold())
     for apos in re.findall(r"\b[A-Za-z]+['’][A-Za-z]+\b", src):
@@ -2399,6 +2404,23 @@ def _clause_grounding_gaps(
         digit, suffix = m.group(1), m.group(2).lower()
         full_ord = f"{digit}{suffix}"
         ord_word = _ORDINAL_DIGIT_TO_WORD.get(full_ord, "")
+        try:
+            ord_int = int(digit)
+        except ValueError:
+            ord_int = None
+        after_ord = src[m.end() :]
+        is_hypothetical_boundary = bool(
+            ord_int is not None
+            and ord_int >= 2
+            and (str(ord_int - 1) in supported_numbers or str(ord_int - 1) in corpus_tokens)
+            and re.match(
+                r"^\s*(?:place|finish|spot|rank|seed)?\s*(?:would\s+(?:leave|miss)\b|is\s+on\s+the\s+outside\b)",
+                after_ord,
+                re.I,
+            )
+        )
+        if is_hypothetical_boundary:
+            continue
         if digit not in supported_numbers and not _token_in_corpus(full_ord, corpus_tokens, entity_tokens):
             _add_gap(full_ord)
         elif (
@@ -2407,9 +2429,21 @@ def _clause_grounding_gaps(
         ):
             _add_gap(full_ord)
 
-    lower_words = [w.casefold() for w in re.findall(r"[A-Za-z]+", src)]
-    for w in lower_words:
+    # Keep "won't" intact so it is not split into "won" (past result verb),
+    # while leaving possessives like "week's"/"month's" split as on master.
+    src_for_lower = re.sub(r"\bwon['’]t\b", "wont", src, flags=re.IGNORECASE)
+    lower_words = [w.casefold() for w in re.findall(r"[A-Za-z]+", src_for_lower)]
+    for idx_w, w in enumerate(lower_words):
         if w in _MULTIPLIER_OR_SCALE_NUMBER_WORDS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            if w == "half":
+                prev_hw = lower_words[idx_w - 1] if idx_w > 0 else ""
+                next_hw = lower_words[idx_w + 1] if idx_w + 1 < len(lower_words) else ""
+                if (
+                    prev_hw == "return"
+                    and next_hw not in {"percent", "a", "an"}
+                    and "_return_leg_context" in corpus_tokens
+                ):
+                    continue
             _add_gap(w)
     for m in _ONE_WITH_UNIT_RE.finditer(src):
         if "1" not in supported_numbers and not _token_in_corpus("one", corpus_tokens, entity_tokens):
@@ -2444,10 +2478,25 @@ def _clause_grounding_gaps(
         hyph = m.group(1).casefold()
         if hyph not in corpus_tokens and not all(p in corpus_tokens for p in hyph.split("-")):
             _add_gap(hyph)
-    for w in lower_words:
+    for idx_w, w in enumerate(lower_words):
+        prev_w = lower_words[idx_w - 1] if idx_w > 0 else ""
         if w in _CLAIM_RANKING_AND_QUALIFIER_WORDS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            if (
+                w in {"shared", "split", "tied"}
+                and ({"tie", "ties", "tied"} & corpus_tokens)
+                and re.search(
+                    r"\b(?:shared|split|tied)\s+(?:win|finish|title|crown|spot|seat|first|top|place)?\s*"
+                    r"(?:would\s+(?:miss|fail|not\s+(?:count|win|qualify))|won['’]t\s+(?:count|win|qualify)|"
+                    r"does\s+not\s+count|doesn['’]t\s+count)\b",
+                    src,
+                    re.I,
+                )
+            ):
+                continue
             _add_gap(w)
         if w in _RESULT_CLAIM_VERBS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+            if w == "beat" and prev_w == "could":
+                continue
             _add_gap(w)
     if not is_roast:
         for out_m in _OUTCOME_NOUN_OBJECT_RE.finditer(src):
@@ -2521,7 +2570,7 @@ def _clause_grounding_gaps(
         first_word_seen = True
         if "\x00" in raw_tok:
             continue
-        clean = re.sub(r"(?:'s|’s)$", "", raw_tok).strip(".")
+        clean = re.sub(r"(?:'s|’s|'re|’re)$", "", raw_tok).strip(".")
         if not clean or len(clean) < 2:
             continue
         low = clean.casefold()
