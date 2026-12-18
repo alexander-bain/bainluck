@@ -319,3 +319,90 @@ def test_short_form_cannot_be_counted_as_a_third_club():
     ]
     assert not lineups("one", rows, set())
     assert len(lineups("one", rows, set(), legacy=True)[0]) == 3
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        [
+            "the first local release of Plum",
+            "the streaming premiere of Plum",
+            "the regional debut of Plum",
+        ],
+        ["Plum's autumn release", "Plum’s domestic launch", "Plum's premiere in June"],
+        [
+            "Plum release in town",
+            "the release of Plum in town",
+            "Plum's limited release date",
+        ],
+        [
+            "the scheduled release date for Plum",
+            "Plum's public premiere",
+            "the debut of Fern",
+        ],
+        [
+            "the release of Plum in spring",
+            "the launch of Plum on video",
+            "the premiere of Plum at the festival",
+        ],
+    ],
+)
+def test_release_qualifiers_do_not_create_subjects(names):
+    rows = [
+        f.Market(r.key, f"Will {name} be delayed?", "film", "keep")
+        for r, name in zip(records(3), names)
+    ]
+    assert not lineups("day", rows, set())
+
+
+def test_release_terms_are_kept_on_the_card_not_in_the_identity():
+    names = [
+        "the fall premiere of Blue Bay",
+        "Blue Bay’s regional release date",
+        "the launch of Blue Bay in June",
+        "the release date of Big Bell",
+        "Bright Field's summer debut",
+    ]
+    rows = [
+        f.Market(r.key, f"Will {name} be delayed?", "film", "keep")
+        for r, name in zip(records(5), names)
+    ]
+    for day in ("morning", "evening", "noon"):
+        (group,) = lineups(day, rows, set())
+        assert len(group) == 3
+        assert set(rows[-2:]) <= set(group)
+        assert set(group) <= set(rows)
+
+
+def test_release_word_placement_does_not_distinguish_a_film():
+    # Mix an article, a noun after the name, and open-ended qualifiers.
+    names = [
+        "the Plum release",
+        "the Plum premiere",
+        "Plum's US release",
+        "Plum’s U.S. release",
+        "the U.S. release date of Plum",
+        "Plum's 2041 release",
+        "Plum's limited release",
+        "the theatrical Plum release",
+        "Plum's surprise regional streaming release",
+        "the advance screening of Plum",
+        "the Pine release",
+        "the Elm premiere",
+    ]
+    rows = [
+        f.Market(r.key, f"Will {name} be postponed?", "movies", "keep")
+        for r, name in zip(records(len(names)), names)
+    ]
+    for day in ("first", "second", "third", "fourth"):
+        assert not lineups(day, rows[:-1], set())
+        (group,) = lineups(day, rows, set())
+        assert len(group) == 3 and set(rows[-2:]) <= set(group)
+
+
+def test_prepositions_inside_distinct_plain_film_titles_are_kept():
+    rows = [
+        f.Market(r.key, f"Will Fog in {name} be delayed?", "film", "keep")
+        for r, name in zip(records(3), ("Spring", "Summer", "Autumn"))
+    ]
+    assert len(lineups("one", rows, set())[0]) == 3
