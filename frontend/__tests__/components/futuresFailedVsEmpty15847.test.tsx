@@ -51,6 +51,7 @@ jest.mock("@/lib/api", () => ({
 
 import FuturesDetailPage from "@/app/futures/[id]/page";
 import { fetchFuturesMarket, fetchFuturesHistory } from "@/lib/api";
+import { assignSeriesColors, conventionalSeriesColor } from "@/lib/seriesColors";
 
 interface FakeEl {
   nodeType?: number;
@@ -703,5 +704,141 @@ describe("Market page (/futures/[id]) — failed vs truly empty states", () => {
     expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
 
     await act(async () => root.unmount());
+  });
+
+  it("rejects history outcomes with missing, null, or object names without blanking the page or replacing good history", async () => {
+    // Direct colour-picker guard: non-string labels never throw.
+    expect(conventionalSeriesColor(null)).toBeNull();
+    expect(conventionalSeriesColor({})).toBeNull();
+    expect(assignSeriesColors([null, {}, "Maya United"], ["#111111", "#222222", "#333333"])).toEqual([
+      "#111111",
+      "#222222",
+      "#333333",
+    ]);
+
+    const validHistory = {
+      market_id: 9911,
+      market_name: "Harbor Cup Winner",
+      hours: 168,
+      actual_hours: 168,
+      sparse: false,
+      total_data_points: 12,
+      outcomes: [
+        {
+          outcome_id: 1,
+          name: "Maya United",
+          history: Array.from({ length: 6 }, (_, i) => ({
+            timestamp: `2025-11-15T0${i}:00:00+00:00`,
+            probability: 0.54,
+          })),
+        },
+        {
+          outcome_id: 2,
+          name: "Devon Athletic",
+          history: Array.from({ length: 6 }, (_, i) => ({
+            timestamp: `2025-11-15T0${i}:00:00+00:00`,
+            probability: 0.31,
+          })),
+        },
+      ],
+    };
+    const missingName = {
+      ...validHistory,
+      outcomes: [
+        validHistory.outcomes[0],
+        { outcome_id: 2, history: validHistory.outcomes[1].history },
+      ],
+    };
+    const nullName = {
+      ...validHistory,
+      outcomes: [
+        validHistory.outcomes[0],
+        { ...validHistory.outcomes[1], name: null },
+      ],
+    };
+    const objectName = {
+      ...validHistory,
+      outcomes: [
+        validHistory.outcomes[0],
+        { ...validHistory.outcomes[1], name: {} },
+      ],
+    };
+
+    mockMarket.mockResolvedValue(MARKET);
+    mockHistory
+      .mockResolvedValueOnce(validHistory)
+      .mockResolvedValueOnce(missingName)
+      .mockResolvedValueOnce(nullName)
+      .mockResolvedValueOnce(objectName)
+      .mockResolvedValueOnce(validHistory);
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <FuturesDetailPage params={{ id: "9911" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(
+      () => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "futures-chart").length > 0,
+      "initial chart before unusable outcome names",
+    );
+    const h = host as unknown as FakeEl;
+
+    const rangeBtn = findAll(
+      h,
+      (el) => el.tagName === "BUTTON" && el["aria-pressed"] === "false" && /^(1D|1W|1M|All)$/.test((el.textContent ?? "").trim()),
+    )[0];
+    await clickButton(rangeBtn);
+    await until(() => mockHistory.mock.calls.length >= 2, "refresh missing outcome name");
+    await until(
+      () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length > 0,
+      "retry shown after missing outcome name",
+    );
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+
+    for (const [step, label] of [
+      [3, "null outcome name"],
+      [4, "object outcome name"],
+    ] as const) {
+      const retry = findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))[0];
+      await clickButton(retry);
+      await until(() => mockHistory.mock.calls.length >= step, label);
+      await until(
+        () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length > 0,
+        `retry shown after ${label}`,
+      );
+      expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+    }
+
+    const recoveryRetry = findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))[0];
+    await clickButton(recoveryRetry);
+    await until(() => mockHistory.mock.calls.length >= 5, "recovery after valid names");
+    await until(
+      () => findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length === 0,
+      "retry cleared after valid names",
+    );
+    expect(findAll(h, (el) => el["data-testid"] === "futures-chart")[0].textContent).toBe("Maya United,Devon Athletic");
+    await act(async () => root.unmount());
+
+    for (const badInit of [missingName, nullName, objectName]) {
+      mockHistory.mockResolvedValueOnce(badInit);
+      const errHost = document.createElement("div");
+      const errRoot: Root = createRoot(errHost);
+      await act(async () => {
+        errRoot.render(
+          <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+            <FuturesDetailPage params={{ id: "9911" }} />
+          </SWRConfig>,
+        );
+      });
+      await until(
+        () => findAll(errHost as unknown as FakeEl, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again")).length > 0,
+        "initial unusable outcome name shows Retry instead of blanking",
+      );
+      await act(async () => errRoot.unmount());
+    }
   });
 });

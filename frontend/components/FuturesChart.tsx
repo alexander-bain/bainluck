@@ -351,8 +351,10 @@ export function FuturesChart({
   // board" means — `undefined`, `null`, `""` and `"   "` are one case, a page
   // with no question on screen, and not a board whose name is three spaces.
   const board = marketName?.trim();
-  const seriesLabel = (name: string): string =>
-    board ? withoutBoardNamePrefix(name, board) : name;
+  const seriesLabel = (name: unknown): string => {
+    const safeName = typeof name === "string" ? name : "";
+    return board ? withoutBoardNamePrefix(safeName, board) : safeName;
+  };
 
   // Filter to selected outcomes, or show top 5 if none selected.
   // #8016 — the rule moved to `visibleChartOutcomes` so the caption beneath this
@@ -384,7 +386,10 @@ export function FuturesChart({
   const indexColors = useMemo(
     () =>
       palette === DEFAULT_COLORS
-        ? assignSeriesColors(displayedOutcomes.map((o) => o.name), palette)
+        ? assignSeriesColors(
+            displayedOutcomes.map((o) => (typeof o?.name === "string" ? o.name : "")),
+            palette,
+          )
         : null,
     [displayedOutcomes, palette],
   );
