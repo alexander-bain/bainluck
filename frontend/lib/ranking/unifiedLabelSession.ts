@@ -196,6 +196,7 @@ export interface AnswerCheckFeedback {
 }
 
 export interface UnifiedLabelAnswerResponse {
+  comparison_omit?: number | null;
   earning_detail?: import("@/components/admin/LabelEarnings").EarningDetail | null;
   status: string;
   batch_id: string;

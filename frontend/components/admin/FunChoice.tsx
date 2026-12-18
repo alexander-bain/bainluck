@@ -42,7 +42,7 @@ function validItem(item: UnifiedLabelItem): boolean {
     left.titles[0] !== right.titles[0];
   if (kind !== "presentation") return false;
   const [single, group] = left.titles.length === 1 ? [left, right] : [right, left];
-  return single.titles.length === 1 && group.titles.length > 1 &&
+  return single.titles.length === 1 && group.titles.length > 1 && group.titles.length <= 5 &&
     group.titles.includes(single.titles[0]) && !!single.prompt && !!group.prompt;
 }
 
@@ -75,13 +75,19 @@ interface Props {
   saving: boolean;
   error: string | null;
   notice: string | null;
+  omitted: number | null;
+  chooseOmission: (position: number | null) => void;
   submit: (value: string) => void;
   close: () => void;
 }
 
-export function FunChoice({ item, completed, total, saving, error, notice, submit, close }: Props) {
+export function FunChoice({ item, completed, total, saving, error, notice, omitted, chooseOmission, submit, close }: Props) {
   if (!("card_a" in item.card)) return null;
   const sides = [item.card.card_a, item.card.card_b];
+  // Position is within the displayed group, including its shared market.
+  const group = item.card.comparison_kind === "presentation"
+    ? sides.find(side => side.titles && side.titles.length >= 3 && side.titles.length <= 5)
+    : undefined;
   return (
     <section className="sentry-block" data-testid="fun-comparison" aria-labelledby="compare-heading">
       <div className="mb-1 flex items-center justify-between gap-2 text-sm font-medium text-text-secondary-strong">
@@ -98,16 +104,34 @@ export function FunChoice({ item, completed, total, saving, error, notice, submi
       <h1 id="compare-heading" className="my-5 text-balance text-2xl font-bold leading-tight tracking-tight text-text-primary">
         {item.prompt}
       </h1>
+      {group && (
+        <p id="omit-instruction" className="-mt-2 mb-4 text-sm leading-relaxed text-text-secondary-strong">
+          Each market keeps its own dates and rules. If one spoils the group, tap it before answering.
+          Tap again to clear.
+        </p>
+      )}
       <div aria-live="polite" aria-atomic="true" className="grid grid-cols-2 gap-2 sm:gap-3">
         {sides.map((side, i) => (
           <div key={side.label} id={`compare-side-${i}`}
-            className="min-w-0 rounded-xl border border-surface-border bg-surface-card px-3 py-4 text-text-primary [overflow-wrap:anywhere]">
+            className={`min-w-0 rounded-xl border border-surface-border bg-surface-card px-3 py-4 text-text-primary [overflow-wrap:anywhere] ${group && side !== group ? "sticky top-20 self-start" : ""}`}>
             <span className="block text-xs font-bold uppercase tracking-wider text-kit-accent">{side.label}</span>
             {side.prompt && <h2 className="mt-2 whitespace-pre-line text-sm font-semibold leading-snug text-text-secondary-strong">{side.prompt}</h2>}
             <ul className="mt-2 divide-y divide-surface-border">
-              {side.titles?.map((title) => (
-                <li key={title} className="whitespace-pre-line py-3 text-base font-semibold leading-snug first:pt-0 last:pb-0">{title}</li>
-              ))}
+              {side.titles?.map((title, index) => {
+                const marked = omitted === index + 1;
+                return (
+                  <li key={title} className="whitespace-pre-line py-3 text-base font-semibold leading-snug first:pt-0 last:pb-0">
+                    {side !== group ? title : (
+                      <button type="button" disabled={saving} aria-pressed={marked} aria-describedby="omit-instruction"
+                        onClick={() => chooseOmission(marked ? null : index + 1)}
+                        className="min-h-11 w-full whitespace-pre-line rounded-md text-left outline-offset-4 hover:bg-surface-elevated focus-visible:outline-kit-accent disabled:opacity-60 aria-pressed:bg-surface-elevated aria-pressed:ring-2 aria-pressed:ring-kit-accent aria-pressed:ring-offset-4">
+                        {title}
+                        {marked && <span className="mt-1 block text-xs font-semibold text-kit-accent">Marked · tap to clear</span>}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </div>
         ))}
