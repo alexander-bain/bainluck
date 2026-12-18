@@ -179,6 +179,14 @@ TTL_EMPTY = 60
 TTL_SERIES_FOUND = 300
 TTL_SERIES_EMPTY = 180
 
+#: Bounded SWR stale mirrors (#14074): preserve the 1-5 min fresh clocks
+#: above while ensuring an expired discovery key serves immediately and
+#: refreshes in the background instead of stalling readers on cold 3-4 s scans.
+STALE_TTL_FOUND = 3600
+STALE_TTL_EMPTY = 600
+STALE_TTL_SERIES_FOUND = 3600
+STALE_TTL_SERIES_EMPTY = 1800
+
 #: In-process L1 shield against Redis LRU evictions (`evicted-keys` on Heroku
 #: Redis) while staying strictly inside `TTL_FOUND`/`TTL_EMPTY` (and inside
 #: Redis's remaining `PTTL` when seeding from `read`). Keyed per Redis client via
@@ -276,6 +284,12 @@ def cache_key(sport_key: str, event_is_finished: bool) -> str:
     return f"{CACHE_PREFIX}{sport_key}:{shape}"
 
 
+def stale_cache_key(sport_key: str, event_is_finished: bool) -> str:
+    """Stale SWR mirror key for one `(sport, finishedness)` discovery slot."""
+    shape = "final" if event_is_finished else "live"
+    return f"{CACHE_PREFIX}stale:{sport_key}:{shape}"
+
+
 def series_cache_key(
     sport_key: str,
     event_is_finished: bool,
@@ -285,6 +299,27 @@ def series_cache_key(
     shape = "final" if event_is_finished else "live"
     compat = ",".join(str(sid) for sid in sorted(compatible_sport_ids))
     return f"{SERIES_CACHE_PREFIX}{sport_key}:{shape}:{compat}"
+
+
+def stale_series_cache_key(
+    sport_key: str,
+    event_is_finished: bool,
+    compatible_sport_ids: tuple[int, ...] = (),
+) -> str:
+    """Stale SWR mirror key for one `(sport, finishedness, compatible_ids)` series check."""
+    shape = "final" if event_is_finished else "live"
+    compat = ",".join(str(sid) for sid in sorted(compatible_sport_ids))
+    return f"{SERIES_CACHE_PREFIX}stale:{sport_key}:{shape}:{compat}"
+
+
+def _decode_series_flag(raw) -> bool | None:
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="ignore")
+    if raw == "1":
+        return True
+    if raw == "0":
+        return False
+    return None
 
 
 def read_series(
@@ -306,13 +341,25 @@ def read_series(
             sport_key,
         )
         return None
-    if isinstance(raw, bytes):
-        raw = raw.decode("utf-8", errors="ignore")
-    if raw == "1":
-        return True
-    if raw == "0":
-        return False
-    return None
+    return _decode_series_flag(raw)
+
+
+def read_series_stale(
+    sport_key: str,
+    event_is_finished: bool,
+    compatible_sport_ids: tuple[int, ...] = (),
+    rc=None,
+) -> bool | None:
+    """Read stale SWR mirror for series-market presence, or `None` on miss."""
+    client = rc if rc is not None else _client()
+    if client is None:
+        return None
+    key = stale_series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
+    try:
+        raw = client.get(key)
+    except Exception:
+        return None
+    return _decode_series_flag(raw)
 
 
 def write_series(
@@ -322,13 +369,20 @@ def write_series(
     compatible_sport_ids: tuple[int, ...] = (),
     rc=None,
 ) -> bool:
-    """Persist series-market presence in Redis (`TTL_SERIES_FOUND`/`TTL_SERIES_EMPTY`)."""
+    """Persist series-market presence in Redis (`TTL_SERIES_FOUND`/`TTL_SERIES_EMPTY` + stale)."""
     client = rc if rc is not None else _client()
     if client is not None:
         key = series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
+        stale_key = stale_series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
         ttl = TTL_SERIES_FOUND if has_series else TTL_SERIES_EMPTY
+        stale_ttl = STALE_TTL_SERIES_FOUND if has_series else STALE_TTL_SERIES_EMPTY
+        val = "1" if has_series else "0"
         try:
-            client.setex(key, ttl, "1" if has_series else "0")
+            client.setex(key, ttl, val)
+            try:
+                client.setex(stale_key, stale_ttl, val)
+            except Exception:
+                pass
             return True
         except Exception:
             logger.warning("series-market discovery: write failed for %s", sport_key)
@@ -413,15 +467,43 @@ def read(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
     return decoded
 
 
+def read_stale(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
+    """Read the bounded stale SWR mirror for one `(sport, finishedness)` slot."""
+    client = rc if rc is not None else _client()
+    if client is None:
+        return None
+    key = stale_cache_key(sport_key, event_is_finished)
+    cached = _l1_read(client, key)
+    if cached is not None:
+        return cached
+    try:
+        raw = client.get(key)
+    except Exception:
+        return None
+    decoded = decode(raw)
+    if decoded is not None:
+        stale_ttl = STALE_TTL_FOUND if decoded else STALE_TTL_EMPTY
+        _l1_write(client, key, decoded, _read_l1_ttl_s(client, key, stale_ttl))
+    return decoded
+
+
 def _write_redis(
     client: object, sport_key: str, event_is_finished: bool, market_ids: list[int]
 ) -> bool:
+    encoded = json.dumps(list(market_ids))
+    stale_ttl = STALE_TTL_FOUND if market_ids else STALE_TTL_EMPTY
     try:
         client.setex(
             cache_key(sport_key, event_is_finished),
             ttl_for(market_ids),
-            json.dumps(list(market_ids)),
+            encoded,
         )
+        try:
+            stale_key = stale_cache_key(sport_key, event_is_finished)
+            client.setex(stale_key, stale_ttl, encoded)
+            _l1_write(client, stale_key, market_ids, stale_ttl)
+        except Exception:
+            pass
     except Exception:
         logger.warning(
             "season-market discovery: write failed for %s", sport_key
