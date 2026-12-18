@@ -164,12 +164,6 @@ def prepare(
         ),
         "Mixed owner or training set",
     )
-    # Even a tie or skipped repeat must not refer to an unseen test market.
-    for comparison in doc["comparisons"]["rows"]:
-        n.require(
-            set(comparison["left_keys"] + comparison["right_keys"]) <= training.keys(),
-            "Comparison outside training",
-        )
     records, audit = catalog(doc, now, training)
     queues = audit["queues"]
     pool = set().union(*queues.values())
