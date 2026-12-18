@@ -155,8 +155,13 @@ def test_night_frozen_and_previously_unused(monkeypatch):
     from datetime import datetime, timezone, timedelta
     from dataclasses import asdict
 
-    monkeypatch.syspath_prepend(str(file.parent))
-    import nightly as n
+    # Load both local modules by path. No dependency on a global package.
+    monkeypatch.setitem(sys.modules, "owner_rank", m)
+    script = importlib.util.spec_from_file_location(
+        "inbox_nightly", file.with_name("nightly.py")
+    )
+    n = importlib.util.module_from_spec(script)
+    script.loader.exec_module(n)
 
     now = datetime(2024, 8, 10, tzinfo=timezone.utc)
     rows = list(sample(140).values())
