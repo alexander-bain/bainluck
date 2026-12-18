@@ -534,6 +534,16 @@ def _cutoff_stated(
     return False
 
 
+_YEAR_PERIOD_RE = re.compile(r"\b(?:in|during|for|of)\s+(?:the\s+)?(20\d{2})\b", re.IGNORECASE)
+_EXPLICIT_MONTH_DAY_RE = re.compile(
+    r"\b(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?|"
+    r"\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))\b",
+    re.IGNORECASE,
+)
+
+
 def _explicit_time_limits_clear(
     d_a: date,
     d_b: date,
@@ -541,10 +551,11 @@ def _explicit_time_limits_clear(
     side_a_text: str,
     side_b_text: str,
 ) -> bool:
-    """Return True when both sides commit to the same `in/during/for YYYY` and close in Jan 1..Feb 15 of `YYYY+1`."""
-    year_period_pat = re.compile(r"\b(?:in|during|for|of)\s+(?:the\s+)?(20\d{2})\b", re.IGNORECASE)
-    yrs_a = {int(y) for y in year_period_pat.findall(side_a_text)}
-    yrs_b = {int(y) for y in year_period_pat.findall(side_b_text)}
+    """Return True when both sides commit to `in/during/for/of YYYY` without explicit month-day bounds and close in Jan 1..Feb 15 of `YYYY+1`."""
+    if _EXPLICIT_MONTH_DAY_RE.search(side_a_text) or _EXPLICIT_MONTH_DAY_RE.search(side_b_text):
+        return False
+    yrs_a = {int(y) for y in _YEAR_PERIOD_RE.findall(side_a_text)}
+    yrs_b = {int(y) for y in _YEAR_PERIOD_RE.findall(side_b_text)}
     for yr in (yrs_a & yrs_b):
         if date(yr, 12, 31) < d_a <= date(yr + 1, 2, 15) and date(yr, 12, 31) < d_b <= date(yr + 1, 2, 15):
             return True

@@ -55,6 +55,35 @@ def test_r01_in_year_settlement_buffer_clears_and_guards_drift():
     )
     assert faults_late_buf == ["R01:pair_deadline_difference_hidden"]
 
+    # 4. Regression guard: explicit month-day cutoffs on either side must STILL block
+    #    _explicit_time_limits_clear when cutoffs are not matched by both deadlines
+    #    (e.g., side A states Jan 10 while side B hides Feb 14 behind "of 2024", or side cutoff mismatches).
+    for ctx_md in (
+        PairingContext(
+            claim_a="Orion Harbor finishes top ten in 2024, by Jan 10 2025",
+            claim_b="Northbay Port clears two million units of 2024",
+            label_a="Orion Harbor",
+            label_b="Northbay Port",
+            evidence="Settlement dates differ even inside early 2025.",
+            rules_a="Settles by Jan 10 2025.",
+            rules_b="Settles on Feb 14 2025.",
+            deadline_a="2025-01-10T23:59:00+00:00",
+            deadline_b="2025-02-14T23:59:00+00:00",
+        ),
+        PairingContext(
+            claim_a="Orion Harbor finishes top ten in 2024, by Jan 10 2025",
+            claim_b="Northbay Port clears two million units of 2024, by Jan 25 2025",
+            label_a="Orion Harbor",
+            label_b="Northbay Port",
+            evidence="Stated cutoffs do not match actual deadlines.",
+            rules_a="Settles on Jan 20 2025.",
+            rules_b="Settles on Jan 28 2025.",
+            deadline_a="2025-01-20T23:59:00+00:00",
+            deadline_b="2025-01-28T23:59:00+00:00",
+        ),
+    ):
+        assert pairing_field_differences(ctx_md) == ["R01:pair_deadline_difference_hidden"]
+
 
 def test_r16_allows_music_chart_runner_up_and_keeps_contestant_placing_refused():
     assert (
