@@ -2449,7 +2449,7 @@ export default function DiscoverPage() {
           column at this width would take them back down to ~291px, narrower than the defect, so
           the column ladder is deliberately untouched. */}
       <DiscoverFeedbackAttemptContext.Provider value={handleFeedbackAttempt}>
-      <main className="max-w-content mx-auto px-4 py-4 overflow-x-clip">
+      <main className="max-w-content mx-auto px-4 py-4">
         {pinnedCollection && <div className="mb-4"><DiscoverCollectionCard entry={pinnedCollection} /></div>}
         {(isLoading || authLoading || (editionAwaitingOwnReply && !feedError)) && visibleItems.length === 0 && <DiscoverSkeletonGrid />}
         {savedDeckPreview && visibleItems.length > 0 && (
