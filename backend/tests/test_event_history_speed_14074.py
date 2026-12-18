@@ -1213,3 +1213,74 @@ def test_live_finished_entries_survive_pregame_burst_and_expired_sweep(monkeypat
     assert ehc.read(keep_key, now=180.0) == (keep_body, "public, max-age=3600")
     assert ehc.read_stale(keep_key, now=180.0) == (keep_body, "public, max-age=3600")
     ehc._reset_for_tests()
+
+
+def test_invalidate_event_and_disable_stale_maintain_scheduled_byte_counters():
+    ehc._reset_for_tests()
+    try:
+        k_sched = ehc.cache_key(501, 48, "since_start")
+        k_fin = ehc.finished_cache_key(502, "since_start")
+        b1 = b'{"event":501,"v":1}'
+        b2 = b'{"event":501,"v":2}'
+        bf = b'{"event":502,"v":1}'
+
+        ehc.write(
+            k_sched,
+            b1,
+            "public, max-age=10",
+            ehc.SCHEDULED_TTL,
+            now=100.0,
+            allow_stale=True,
+            stale_grace=ehc.SCHEDULED_STALE_GRACE,
+            scheduled=True,
+        )
+        ehc.write(
+            k_fin,
+            bf,
+            "public, max-age=3600",
+            ehc.SETTLED_FINISHED_TTL,
+            now=100.0,
+            allow_stale=True,
+            stale_grace=ehc.FINISHED_STALE_GRACE,
+            scheduled=False,
+        )
+        assert ehc._scheduled_bytes == len(b1)
+        assert ehc._scheduled_stale_bytes == len(b1)
+        assert ehc._total_bytes == len(b1) + len(bf)
+        assert ehc._stale_total_bytes == len(b1) + len(bf)
+
+        # Rewriting k_sched with allow_stale=False clears its scheduled stale entry & bytes.
+        ehc.write(
+            k_sched,
+            b2,
+            "public, max-age=10",
+            ehc.SCHEDULED_TTL,
+            now=105.0,
+            allow_stale=False,
+            stale_grace=0.0,
+            scheduled=True,
+        )
+        assert ehc._scheduled_bytes == len(b2)
+        assert ehc._scheduled_stale_bytes == 0
+        assert ehc._total_bytes == len(b2) + len(bf)
+        assert ehc._stale_total_bytes == len(bf)
+
+        # Re-add stale copy, then invalidate_event(501) clears fresh + stale scheduled bytes cleanly.
+        ehc.write(
+            k_sched,
+            b2,
+            "public, max-age=10",
+            ehc.SCHEDULED_TTL,
+            now=110.0,
+            allow_stale=True,
+            stale_grace=ehc.SCHEDULED_STALE_GRACE,
+            scheduled=True,
+        )
+        assert ehc.invalidate_event(501) == 1
+        assert ehc._scheduled_bytes == 0
+        assert ehc._scheduled_stale_bytes == 0
+        assert ehc._total_bytes == len(bf)
+        assert ehc._stale_total_bytes == len(bf)
+        assert ehc.read(k_fin, now=115.0) == (bf, "public, max-age=3600")
+    finally:
+        ehc._reset_for_tests()
