@@ -16,12 +16,13 @@ function apiError(status: number | undefined, message: string) {
 }
 
 describe("Search failure state (#15847)", () => {
-  it("renders status-aware heading, detail, retry button, and browse next steps on 500 and 429", () => {
+  it("renders status-aware heading, safe 500 copy, retry button, and browse next steps on 500 and 429", () => {
     const html500 = renderToStaticMarkup(
       <SearchErrorFallback error={apiError(500, "Server error")} onRetry={() => {}} />,
     );
     expect(html500).toContain("Couldn&#x27;t load this search");
-    expect(html500).toContain("Server error");
+    expect(html500).toContain("The server had a problem. Try again in a moment.");
+    expect(html500).not.toContain("Server error");
     expect(html500).toContain("Try again");
     expect(html500).toContain('href="/discover"');
     expect(html500).toContain("Browse Discover");
@@ -107,5 +108,23 @@ describe("Search failure state (#15847)", () => {
     expect(PAGE_CODE).toContain("SearchErrorFallback");
     expect(PAGE_CODE).not.toContain('message={error}');
     expect(PAGE_CODE).not.toContain("<ErrorState");
+  });
+
+  it("hides unrecognized 500 machine codes and exceptions on first load and refresh banner", () => {
+    for (const detail of ["ERR_SEARCH_UNAVAILABLE", "RuntimeError: backend worker failed"]) {
+      const initialHtml = renderToStaticMarkup(
+        <SearchErrorFallback error={apiError(500, detail)} onRetry={() => {}} />,
+      );
+      expect(initialHtml).toContain("Couldn&#x27;t load this search");
+      expect(initialHtml).toContain("The server had a problem. Try again in a moment.");
+      expect(initialHtml).not.toContain(detail);
+
+      const refreshHtml = renderToStaticMarkup(
+        <SearchRefreshErrorBanner error={apiError(500, detail)} onRetry={() => {}} />,
+      );
+      expect(refreshHtml).toContain("Couldn&#x27;t load this search");
+      expect(refreshHtml).toContain("The server had a problem. Try again in a moment.");
+      expect(refreshHtml).not.toContain(detail);
+    }
   });
 });

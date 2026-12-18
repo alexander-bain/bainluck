@@ -212,7 +212,7 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     const choicesFace = host.querySelector('[data-testid="choices"] [data-testid="pure-luck-face"]');
     expect(choicesFace?.getAttribute("data-pose")).toBe(pose);
 
-    // Results when player beats Pure Luck -> trophy (not wrong face) + Random pill idle face
+    // Results when player beats Pure Luck -> trophy + 56px grumpy face above totals, plus grumpy in StepTable & PublicBoard pill
     saveGame({
       packId: GUESS_PACK.id,
       phase: "results",
@@ -227,6 +227,7 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     await flushUi();
 
     expect(host.querySelector('[data-testid="results"]')?.textContent).toContain("🏆");
+    expect(host.querySelector('[data-testid="results-hero-summary"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("grumpy");
     expect(host.querySelector('[data-testid="results"] [data-testid="pure-luck-face"][data-pose="wrong"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-table"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("grumpy");
     const pill = host.querySelector('[data-testid="public-board-pure-luck-pill"]');
@@ -346,7 +347,7 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     expect(host.querySelector('[data-testid="results"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("idle");
     expect(host.querySelector('[data-testid="results-totals-line"]')?.textContent).toContain("You tied Pure Luck.");
 
-    // 3. Board leader ahead + player beats Pure Luck -> "You beat Pure Luck." stays visible, no PureLuckFace
+    // 3. Board leader ahead + player beats Pure Luck -> "You beat Pure Luck.", trophy and 56px grumpy face
     saveGame({
       packId: GUESS_PACK.id,
       phase: "results",
@@ -363,8 +364,8 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You beat Pure Luck.");
     expect(host.querySelector('[data-testid="results-totals-line"]')?.textContent).toContain("You beat Pure Luck by");
     expect(
-      host.querySelector('[data-testid="winner"]')?.parentElement?.querySelector('[data-testid="pure-luck-face"]'),
-    ).toBeNull();
+      host.querySelector('[data-testid="results-hero-summary"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose"),
+    ).toBe("grumpy");
   });
 
   it("845: A places grumpy/ooh/idle on Showdown final standings for players and keeps idle for unplayed spectators", async () => {

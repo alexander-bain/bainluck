@@ -3,6 +3,7 @@
 // and merges stored group entries with local and `#g=` link entries without duplicates.
 
 import { API_URL } from "../api";
+import { describeLoadFailure } from "../loadFailure";
 import type { GamePack, PlayerEntry } from "./types";
 
 export const GROUP_CODE_RE = /^[a-z0-9]{8,24}$/;
@@ -245,6 +246,13 @@ export function readerSafeBoardError(err: unknown, fallback: string): string {
     }
   }
   return fallback;
+}
+
+export function readerSafeRoundActionError(err: unknown, fallback: string): string {
+  if (err instanceof GuessApiError && (err.status === 404 || err.status === 410)) {
+    return describeLoadFailure({ status: err.status }, "Showdown round").message;
+  }
+  return readerSafeBoardError(err, fallback);
 }
 
 export function isValidGroupCode(raw: string | null | undefined): raw is string {

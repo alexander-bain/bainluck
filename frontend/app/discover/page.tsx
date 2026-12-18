@@ -644,11 +644,13 @@ export default function DiscoverPage() {
     setUnavailableReason(reason);
     setFeedUnavailable(true);
   }, []);
-  const reasonFromThrown = useCallback(
-    (err: unknown): FeedFailureReason =>
-      (err as { status?: number } | undefined)?.status === 429 ? "rate_limited" : "error",
-    [],
-  );
+  const reasonFromThrown = useCallback((err: unknown): FeedFailureReason => {
+    const status = (err as { status?: number } | undefined)?.status;
+    if (status === 404) return "not_found";
+    if (status === 410) return "removed";
+    if (status === 429) return "rate_limited";
+    return "error";
+  }, []);
   // #13643: background ticks and retired pagination never replace seated cards;
   // instead they surface the top "New cards available" pill and continue paging
   // from the newer edition strictly below held seats. Cards whose fresh body is
@@ -1533,7 +1535,9 @@ export default function DiscoverPage() {
    * the honest reading — we do not know which side failed.
    */
   const feedFailureReason: FeedFailureReason =
-    (feedError as { status?: number } | undefined)?.status === 429 ? "rate_limited" : "error";
+    (feedError as { status?: number } | undefined)?.status === 429
+      ? "rate_limited"
+      : reasonFromThrown(feedError);
 
   // Graceful end-of-feed refresh: scroll to top, fetch page 1, and open a new
   // edition with it. This is the web reload affordance (web has no

@@ -50,6 +50,7 @@ import { archiveWidenedRange, historyRangeDataAttributes, historyRangeOption, se
 import { renderedOutcomeRowPercents } from "@/lib/renderedPercent";
 import ErrorMessage from "@/components/ErrorMessage";
 import { FailedReadNotice } from "@/components/FailedReadNotice";
+import { describeLoadFailure } from "@/lib/loadFailure";
 import { resolveFuturesLoadError } from "@/lib/futures/loadError";
 import { usePinnedFutures } from "@/hooks";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
@@ -301,6 +302,52 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // under "Sportsbooks history" while the sportsbooks' own number was 11.2%.
   // The card says whose history it is (`verifiedHistoryLabel` below); the
   // geometry is the source page's, unchanged.
+  const isMalformedHistoryPoint = (pt: unknown): boolean => {
+    if (!pt || typeof pt !== "object" || Array.isArray(pt)) return true;
+    const point = pt as { timestamp?: unknown; probability?: unknown };
+    if (typeof point.timestamp !== "string" || point.timestamp.trim().length === 0) return true;
+    if (Number.isNaN(Date.parse(point.timestamp))) return true;
+    if (!("probability" in point)) return true;
+    if (
+      point.probability !== null &&
+      (typeof point.probability !== "number" ||
+        !Number.isFinite(point.probability) ||
+        point.probability < 0 ||
+        point.probability > 1)
+    ) {
+      return true;
+    }
+    return false;
+  };
+  const isMalformedHistoryOutcome = (entry: unknown): boolean => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
+    const candidate = entry as { outcome_id?: unknown; history?: unknown };
+    if (typeof candidate.outcome_id !== "number" || !Number.isInteger(candidate.outcome_id)) {
+      return true;
+    }
+    if (!Array.isArray(candidate.history)) return true;
+    return candidate.history.some(isMalformedHistoryPoint);
+  };
+  const isMalformedHistoryPayload = (payload: unknown): boolean => {
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      Array.isArray(payload) ||
+      !Array.isArray((payload as { outcomes?: unknown }).outcomes)
+    ) {
+      return true;
+    }
+    const outcomes = (payload as { outcomes: unknown[] }).outcomes;
+    const seenIds = new Set<number>();
+    for (const entry of outcomes) {
+      if (isMalformedHistoryOutcome(entry)) return true;
+      const outcomeId = (entry as { outcome_id: number }).outcome_id;
+      if (seenIds.has(outcomeId)) return true;
+      seenIds.add(outcomeId);
+    }
+    return false;
+  };
+
   const {
     data: historyData,
     error: historyError,
@@ -308,10 +355,16 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     mutate: refreshHistory,
   } = useSWR(
     market ? ["futures-history", marketId, historyHours, historyRange ?? ""] : null,
-    () => fetchFuturesHistory(
-      marketId, historyHours, undefined, undefined, undefined,
-      historyRange ? { range: historyRange } : undefined,
-    ),
+    async () => {
+      const res = await fetchFuturesHistory(
+        marketId, historyHours, undefined, undefined, undefined,
+        historyRange ? { range: historyRange } : undefined,
+      );
+      if (isMalformedHistoryPayload(res)) {
+        throw { status: 502, message: "Probability history returned an unreadable response." };
+      }
+      return res;
+    },
     // #7545 — hold the previous rung's chart on screen while the next one loads.
     // Without this the card unmounts on every chip tap, which takes the CHIPS
     // down with it: the reader's own tap removes the control they just used, and
@@ -321,21 +374,8 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     { keepPreviousData: true, revalidateOnFocus: false, revalidateOnReconnect: false }
   );
 
-  const isMalformedHistoryOutcome = (entry: unknown): boolean => {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
-    const candidate = entry as { history?: unknown };
-    if (!Array.isArray(candidate.history)) return true;
-    return candidate.history.some(
-      (pt) => !pt || typeof pt !== "object" || Array.isArray(pt),
-    );
-  };
   const historyMalformed =
-    historyData !== undefined &&
-    (!historyData ||
-      typeof historyData !== "object" ||
-      Array.isArray(historyData) ||
-      !Array.isArray(historyData.outcomes) ||
-      historyData.outcomes.some(isMalformedHistoryOutcome));
+    historyData !== undefined && isMalformedHistoryPayload(historyData);
 
   // #7547 — WHICH rung the history on screen was fetched for. The chip above
   // lights at the tap, but `keepPreviousData` keeps drawing the last rung that
@@ -676,7 +716,10 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   useFuturesDetailStream({
     marketId, market, history: historyData, historyHours, historyRange,
     setMarket: next => refreshMarket(next, { revalidate: false }),
-    setHistory: next => refreshHistory(next, { revalidate: false }),
+    setHistory: next =>
+      isMalformedHistoryPayload(next)
+        ? Promise.resolve(undefined)
+        : refreshHistory(next, { revalidate: false }),
     representation: VERIFIED_TITLE,
   });
   const historyLabel = verifiedHistoryLabel(market, historyData?.history_basis);
@@ -1663,26 +1706,57 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           <div className="h-[290px] w-full animate-pulse rounded-lg bg-surface-elevated" />
         </div>
       )}
-      {((historyError && !historyTimedOut) || historyMalformed) && !historyLoading && !trendCardShown && !trendEmptyShown && (
-        <div
-          data-testid="futures-history-error"
-          className="bg-surface-card rounded-card shadow-card p-6"
-        >
-          <h2 className="text-title-3 font-semibold text-text-primary flex items-center gap-2 mb-4">
-            <span>📈</span>
-            Probability Trend
-          </h2>
-          <FailedReadNotice
-            compact
-            message={
-              (historyError as { status?: number } | undefined)?.status === 429
-                ? "Rate limit exceeded while loading probability history."
-                : "Couldn't load probability history."
-            }
-            onRetry={() => void refreshHistory()}
-          />
-        </div>
-      )}
+      {((historyError && !historyTimedOut) || historyMalformed) && !historyLoading && !trendCardShown && !trendEmptyShown && (() => {
+        const histDesc = historyError
+          ? describeLoadFailure(
+              historyError as { status?: number; message?: string } | null | undefined,
+              "probability history",
+            )
+          : null;
+        if (histDesc && !histDesc.retryable) {
+          return (
+            <div
+              data-testid="futures-history-error"
+              className="bg-surface-card rounded-card shadow-card p-6"
+            >
+              <h2 className="text-title-3 font-semibold text-text-primary flex items-center gap-2 mb-4">
+                <span>📈</span>
+                Probability Trend
+              </h2>
+              <div role="status" className="text-sm text-text-secondary space-y-1">
+                <p className="font-medium text-text-primary">{histDesc.title}</p>
+                <p className="text-xs text-text-muted">{histDesc.message}</p>
+                <Link
+                  href="/discover"
+                  className="mt-2 inline-flex min-h-[44px] items-center text-xs font-medium text-accent-brand hover:underline"
+                >
+                  Browse Discover
+                </Link>
+              </div>
+            </div>
+          );
+        }
+        return (
+          <div
+            data-testid="futures-history-error"
+            className="bg-surface-card rounded-card shadow-card p-6"
+          >
+            <h2 className="text-title-3 font-semibold text-text-primary flex items-center gap-2 mb-4">
+              <span>📈</span>
+              Probability Trend
+            </h2>
+            <FailedReadNotice
+              compact
+              message={
+                (historyError as { status?: number } | undefined)?.status === 429
+                  ? "Rate limit exceeded while loading probability history."
+                  : "Couldn't load probability history."
+              }
+              onRetry={() => void refreshHistory()}
+            />
+          </div>
+        );
+      })()}
       {historyData && trendCardShown && (
         <div
           className="bg-surface-card rounded-card shadow-card p-6"
