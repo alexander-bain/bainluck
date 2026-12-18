@@ -486,6 +486,8 @@ def test_distribution_guard_keeps_distinct_titles_and_all_original_terms():
         ("the premiere of Pearl {} in May", ("regionally", "stateside", "everywhere")),
         ("the release date for Pearl {} in May", ("Here", "There", "Elsewhere")),
         ("Pearl in {} regions", ("2", "6", "8")),
+        ("Pearl in {} regions", ("two", "six", "eight")),
+        ("Pearl across {} regions", ("eleven", "9", "twenty-three")),
     ],
 )
 def test_changing_only_an_ambiguous_distribution_tail_cannot_fill_a_slot(

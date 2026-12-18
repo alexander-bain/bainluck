@@ -100,6 +100,13 @@ _RELEASE = re.compile(
     r"\b(?:release|premiere|launch|debut|opening|rollout|screening)\b"
 )
 _BOUNDARY = re.compile(r" (?:in|on|at|by|before|after|during|from|for) ")
+# Only the first token of a quantity is needed, even for "twenty-three".
+_DISTRIBUTION_COUNT = re.compile(
+    r"\b(?:in|on|at|by|before|after|during|from|for|across|throughout|over|to) "
+    r"(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|"
+    r"forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|dozen) "
+)
 
 
 def _film_subject(phrase: str) -> str:
@@ -221,6 +228,17 @@ def _engagement_headline(title: str) -> str:
     return _couple_key(" ".join(re.findall(r"[^\W_]+|&", _visible_text(match[1]))))
 
 
+def _clear_partner_boundary(title: str) -> bool:
+    # In a sentence, a name before a lowercase verb can be distinguished
+    # from a trailing lowercase modifier. In title case the boundary is
+    # uncertain. Never strip a token to manufacture a name.
+    text = " ".join(unicodedata.normalize("NFKC", _IGNORABLE.sub("", title)).split())
+    match = re.search(
+        r" (?:and|&) (\S+(?: \S+)?) (?:get|become|be|gotten) engaged\b", text
+    )
+    return bool(match and all(word[0].isupper() for word in match[1].split()))
+
+
 def _possible_subjects(
     m: Item, kind: str, sig: str
 ) -> tuple[set[tuple[str, ...]], bool]:
@@ -229,7 +247,8 @@ def _possible_subjects(
         # A headline can put a modifier immediately after a one-word name.
         # Test both partner orders, including against a complete sentence.
         a, b = sig.split("|")
-        return {(a, b.split()[0]), (b, a.split()[0])}, not m.proposition()
+        uncertain = not m.proposition() or not _clear_partner_boundary(m.title)
+        return {(a, b.split()[0]), (b, a.split()[0])}, uncertain
     if kind == "delays":
         # The object of a release can end with a distribution modifier.
         # A count after a preposition can likewise be part of the terms.
@@ -237,8 +256,9 @@ def _possible_subjects(
         prefix = re.split(
             r"\b(?:delayed|postponed|pushed back)\b", _visible_text(m.title), 1
         )[0]
-        count = any(re.match(r"\d+ ", sig[b.end() :]) for b in _BOUNDARY.finditer(sig))
-        return {(sig.split()[0],)}, bool(_RELEASE.search(prefix)) or count
+        return {(sig.split()[0],)}, bool(
+            _RELEASE.search(prefix) or _DISTRIBUTION_COUNT.search(sig)
+        )
     return set(), False
 
 

@@ -174,3 +174,29 @@ def test_short_headlines_accept_middle_names_and_distinct_visible_marks():
         ],
         set(),
     )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "Zed Moor and Abe {} Engaged This Year?",
+        "Will Fenn Vale and Rue Finch {} get engaged in 2041?",
+        "Will Fenn Vale and Rue {} get engaged in 2041?",
+        "Will Fenn Vale And Rue {} Get Engaged In 2041?",
+        "Will Zed Moor & Abe {} become engaged in 2041?",
+    ],
+)
+def test_a_modifier_at_either_partner_boundary_is_not_a_new_couple(pattern):
+    modifiers = (
+        ("Secretly", "Publicly", "Soon")
+        if " Engaged " in pattern
+        else ("secretly", "publicly", "finally")
+    )
+    rows = markets(*(pattern.format(word) for word in modifiers), *TITLES[1:])
+    for i in range(12):
+        day = str(i)
+        assert not lineups(day, rows[:3], set())
+        assert not lineups(day, rows[:4], set())
+        (group,) = lineups(day, rows, set())
+        assert len(group) == 3 and set(rows[-2:]) <= set(group)
+        assert lineups(day, rows[::-1], set()) == [group]
