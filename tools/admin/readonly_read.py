@@ -4,7 +4,9 @@
 Reads the admin token from where it already lives (``ADMIN_TOKEN`` in the
 process environment, or Heroku app ``bainluck`` config vars via ``~/.netrc``),
 never prints, logs, or stores it, and allows ONLY ``GET`` on the short list of
-addresses in ``tools/admin/readonly_allowlist.json``.
+addresses in ``tools/admin/readonly_allowlist.json``. The comparison export
+requires the separately provisioned ``ADMIN_READONLY_TOKEN`` in the process
+environment. It never falls back to the normal machine token or Heroku.
 
 Each use prints one audit line (time in PT, lane, address, issue) for the lane
 to post on the issue it serves.
@@ -293,12 +295,26 @@ def readonly_get(
     audit_line = format_audit_line(
         lane=lane, address=canonical_address, issue=issue, now=now
     )
-    base, is_prod = _validate_api_base(api_base or os.environ.get("BAINLUCK_API") or DEFAULT_API)
+    base, is_prod = _validate_api_base(
+        api_base or os.environ.get("BAINLUCK_API") or DEFAULT_API
+    )
     opener = urlopen or _default_no_redirect_urlopen
-    token = (
-        token_provider
-        or (lambda: read_admin_token(allow_heroku=is_prod, urlopen=opener))
-    )()
+    if token_provider is not None:
+        token = token_provider()
+    elif path == "/api/admin/ranking/label/comparisons-export":
+        # This route refuses the general machine credential. Match the
+        # server's minimum length and never load this credential for localhost.
+        if not is_prod:
+            raise ReadOnlyRefusedError(
+                "Local comparison tests require a test provider."
+            )
+        token = (os.environ.get("ADMIN_READONLY_TOKEN") or "").strip()
+        if len(token) < 32:
+            raise ReadOnlyRefusedError(
+                "Comparison export requires ADMIN_READONLY_TOKEN in the environment."
+            )
+    else:
+        token = read_admin_token(allow_heroku=is_prod, urlopen=opener)
 
     req = urllib.request.Request(
         f"{base}{canonical_address}",
