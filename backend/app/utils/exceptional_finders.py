@@ -41,23 +41,71 @@ RECORD = re.compile(
 # achievement, not an ordinary game total, product launch or audience size.
 _ACHIEVEMENT = re.compile(
     r"\b(?:"
-    r"(?:conjecture|theorem) (?:be )?(?:solved|proved|proven)"
-    r"|(?:solve|prove) (?:[\w'-]+ ){1,6}(?:conjecture|theorem)"
-    r"|first (?:human|clinical|cancer|vaccine|drug) trial (?:begin|start)s?"
-    r"|debut in the top (?:[1-9]|10|20) (?:of|on|in) (?:[\w'-]+ ){0,5}(?:chart|leaderboard)s?"
-    r"|(?:reach|hit|cross|pass) (?:[1-9]\d{0,2}(?:,\d{3}){2,3}|[1-9]\d* (?:million|billion)) "
+    r"(?:conjecture|theorem) (?:be )?(solved|proved|proven)"
+    r"|(solve|prove) (?:[\w'-]+ ){1,6}(?:conjecture|theorem)"
+    r"|first (?:human|clinical|cancer|vaccine|drug) trial (begins?|starts?)"
+    r"|(debut) in the top (?:[1-9]|10|20) (?:of|on|in) (?:[\w'-]+ ){0,5}(?:chart|leaderboard)s?"
+    r"|(reach|hit|cross|pass) (?:[1-9]\d{0,2}(?:,\d{3}){2,3}|[1-9]\d* (?:million|billion)) "
     r"(?:view|subscriber|follower|stream|listener|download|user)s"
     r")\b",
     re.I,
 )
 _AMBIGUOUS = re.compile(
-    r"\b(?:or|not|never|without|fail(?:s|ed)?|avoid)\b|n['’]t\b", re.I
+    r"\b(?:or|not|never|without|fail(?:s|ed)?|avoid|cannot|unable|could|to|that|if|whether"
+    r"|announce[sd]?|predict(?:s|ed)?|report(?:s|ed)?|says?|said|plans?|goals?)\b|n['’]t\b",
+    re.I,
+)
+# Only admit a direct predicate. The words before it must name the subject,
+# and only a time window may follow. Unknown constructions can still reach
+# the inbox through other finders. This is deliberately not a general parser.
+_CLAUSE_WORDS = frozenset(
+    "will would shall should can could may might must do does did am is are was were "
+    "be been being has have had ought need dare before after when while until unless "
+    "who what why where how nobody no".split()
+)
+_SUBJECT_WORD = re.compile(
+    r"[A-Z][\w'’.-]*|\(?\d+(?:\.\d+)*\+?\)?"
+    r"|(?:a|an|the|next|new|first|of|and|anyone|someone|any|model|computer|"
+    r"team|troupe|station|artist|band|song|album|record|label|channel|company|"
+    r"lab|researchers?|scientists?|mathematicians?|group|app|trailer|single|her|his|their)(?:['’]s)?"
+)
+_WINDOW = re.compile(
+    r"today|tomorrow|(?:this|next) (?:week|month|year|spring|summer|fall|winter)"
+    r"|(?:by|before|in|on|during) (?:(?:the )?end of )?(?:"
+    r"\d{4}(?:-\d\d-\d\d)?"
+    r"|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?: \d{1,2}(?:st|nd|rd|th)?,?)?(?: \d{4})?"
+    r"|(?:this|next) (?:week|month|year)|year[- ]end)",
+    re.I,
 )
 
 
 def _milestone(title: str) -> bool:
-    return bool(RECORD.search(title)) or (
-        not _AMBIGUOUS.search(title) and bool(_ACHIEVEMENT.search(title))
+    text = " ".join(title.split()).rstrip("?.")
+    match = _ACHIEVEMENT.search(text)
+    # A record phrase cannot rescue an embedded or negated achievement.
+    if not match:
+        return bool(RECORD.search(title))
+    # Each alternative captures only its verb. If that too is capitalized,
+    # case cannot distinguish names from the words of an embedded sentence.
+    verb = match.lastindex
+    if verb is None or not match.group(verb).islower() or _AMBIGUOUS.search(text):
+        return False
+    tail = text[match.end() :].strip()
+    tail = re.sub(r"^for the first time\b", "", tail, flags=re.I).strip()
+    if tail and not _WINDOW.fullmatch(tail):
+        return False
+    subject = text[: match.start()].split()
+    if subject and subject[0].lower() in {"will", "does", "did", "is", "was"}:
+        subject = subject[1:]
+    if not subject:
+        return match.group().lower().startswith("first ")
+    # Refuse a second clause or hypothetical even in a mixed-case title. Apply
+    # this to the subject only, so a deadline in May remains a valid date.
+    return all(
+        word.casefold() not in _CLAUSE_WORDS and _SUBJECT_WORD.fullmatch(word)
+        for word in subject
     )
 
 

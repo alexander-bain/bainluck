@@ -364,3 +364,113 @@ def test_new_milestones_respect_probability_history_and_one_place_per_subject():
     pools, _ = competing(rows, NOW, [], [], previous=["5"])
     assert pools["milestone"] == ["1", "6"]
     assert competing(reversed(rows), NOW, [], [], previous=["5"])[0] == pools
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Will Juniper be unable to prove the Orchard theorem?",
+        "Will anyone report the Quartz conjecture solved?",
+        "Will a team give up trying to solve the Blue Leaf conjecture?",
+        "Will the museum announce a plan to hit 3 million followers?",
+        "Will the band abandon its goal to reach 2 million streams?",
+        "Will the label predict a debut in the top 10 on a chart?",
+        "Will Bluebird be unlikely to debut in the top 5 of the leaderboard?",
+        "Will the lab announce its first clinical trial starts by May?",
+        "Could the first human trial begin by July?",
+        "Will the first human trial begin if the grant is approved?",
+        "Will the report say the Pine theorem is solved?",
+        "Will the Fir conjecture be proved to be impossible?",
+        "Will Elm reach 3 million views unless a rival launches?",
+        "Copper cannot reach 3 million views?",
+        "Has the plan to prove the Green theorem been abandoned?",
+        "Will the team announce that it can hit 1 million streams?",
+        "Will the group cease trying to cross 1 million users?",
+    ],
+)
+def test_milestone_requires_the_achievement_itself(title):
+    pools, _ = competing([make(1, 0.19, title=title)], NOW, [], [])
+    assert not pools["milestone"]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Will the Pine conjecture be solved by the end of 2025?",
+        "Will a computer prove the Gold Lake theorem before 2025?",
+        "River Bend theorem proven by end of 2025?",
+        "Will Windmill's first vaccine trial start by Mar 31, 2025?",
+        "First drug trial begins tomorrow?",
+        "Will the next Copper Finch model (3.5+) debut in the top 5 on the hillside leaderboard by June 1, 2025?",
+        "Will the station pass 1,500,000 listeners this year?",
+        "Will Maple hit 1 million streams?",
+        "Will Hazel cross 2 million views for the first time by March?",
+    ],
+)
+def test_direct_achievements_may_have_deadlines(title):
+    pools, _ = competing([make(1, 0.19, title=title)], NOW, [], [])
+    assert pools["milestone"] == ["1"]
+
+
+def test_planned_achievement_cannot_displace_a_real_milestone():
+    direct = make(1, 0.12, title="Will Hazel pass 5 million followers?")
+    intent = make(2, 0.19, title="Will Pine set a goal to pass 5 million followers?")
+    pools, _ = competing([direct, intent], NOW, [], [], limit=1)
+    assert pools["milestone"] == ["1"]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Will The Board Announce A First Human Trial Starting?",
+        "Will Harbor Predict Its First Human Trial Starts By May?",
+        "Will Copper Announce Its First Drug Trial Begins?",
+        "Will The Report Say The Grove Theorem Solved?",
+        "Will a plan to reach 1 million followers for the first time pass?",
+        "Will Elm fail to cross 2 million listeners for the first time?",
+    ],
+)
+def test_embedded_milestone_stays_out_with_title_case_or_record_words(title):
+    pools, _ = competing([make(1, 0.19, title=title)], NOW, [], [])
+    assert not pools["milestone"]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Will Experts Doubt AI Will Prove The Poppy Conjecture?",
+        "Will Researchers Give Up Before They Prove The Mint Theorem?",
+        "Will Experts Doubt AI Will prove the Poppy conjecture?",
+        "Will Researchers Give Up Before They prove the Mint theorem?",
+        "Will Nobody Solve The Mist Conjecture?",
+        "Will Experts Doubt AI Proves The Peak Theorem?",
+        "Will A Journalist Speculate The First Drug Trial Begins?",
+        "Will Listeners Bet Bluebird Will Hit 3 Million Streams?",
+        "Will The Band Expect A Debut in the Top 10 on a Chart?",
+        "Will The Larch Conjecture Be Proven False?",
+    ],
+)
+def test_capitalization_cannot_turn_a_clause_into_a_name(title):
+    assert competing([make(1, 0.19, title=title)], NOW, [], [])[0]["milestone"] == []
+
+
+@pytest.mark.parametrize(
+    "auxiliary", ["Would", "Should", "Might", "Can", "May", "Could", "Must", "Shall"]
+)
+def test_hypothetical_or_ability_is_not_an_achievement(auxiliary):
+    item = make(1, title=f"{auxiliary} AI prove the Sunrise conjecture?")
+    assert not competing([item], NOW, [], [])[0]["milestone"]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Will mathematicians prove the Sage conjecture by 2025?",
+        "Will her new single debut in the top 10 on the River 100 chart?",
+        "Will the trailer reach 2,000,000 views?",
+        "Will AI solve the Morning Dew Conjecture by May?",
+        "Will the Grove Theorem be proven by next year?",
+    ],
+)
+def test_direct_events_keep_named_subjects_plurals_and_dates(title):
+    assert competing([make(1, title=title)], NOW, [], [])[0]["milestone"] == ["1"]
