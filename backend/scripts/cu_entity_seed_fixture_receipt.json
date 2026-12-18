@@ -1,0 +1,24 @@
+{
+  "ambiguous": [
+    {
+      "candidate_ids": [
+        2,
+        3
+      ],
+      "reason": "multiple_registry_matches",
+      "wikidata_id": "Q103"
+    }
+  ],
+  "counts": {
+    "ambiguous": 1,
+    "linked": 2,
+    "matched": 1,
+    "new": 1
+  },
+  "input_sha256": {
+    "registry_snapshot": "de9016499de566e359138f51d283c7eeb09b8938a7049412f7fbc76ae8d05ce2",
+    "screened_seed": "e91ebfab5a6c36837826bd68d91404d23df5f9c3626e9ea853c4dfd6300d7235"
+  },
+  "mode": "dry_run",
+  "schema_version": 1
+}
