@@ -67,7 +67,14 @@ def example(c, size=460):
         )
         markets.append(row)
         opened.append(
-            dict(key=k, market_id=i + 1, title=title, status="open", observed=when)
+            dict(
+                key=k,
+                market_id=i + 1,
+                title=title,
+                status="open",
+                observed=when,
+                resolution_date=row["deadline"],
+            )
         )
         if c.practice_key(k):
             features[k] = dict(title_hash=c.r.fingerprint(title), traits={})
@@ -520,3 +527,48 @@ def test_favored_finder_gets_no_extra_credit_for_leaders(c):
                 wins[source] += k in great
     for source in sources:
         assert abs(wins[source] / judgments[source] - 4 / 15) < 0.015
+
+
+@pytest.mark.parametrize(
+    "before,hours",
+    [
+        (datetime(2025, 3, 9, 3, tzinfo=timezone.utc), 23),
+        (datetime(2025, 11, 2, 3, tzinfo=timezone.utc), 25),
+        (datetime(2025, 11, 9, 3, tzinfo=timezone.utc), 24),
+    ],
+)
+def test_both_deadlines_cover_every_instant_of_the_pacific_grading_day(
+    c, before, hours
+):
+    doc, model = example(c)
+    opens = (before.astimezone(c.PT) + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    close = opens.astimezone(timezone.utc) + timedelta(hours=hours)
+    too_soon = (close - timedelta(microseconds=1)).isoformat()
+    snap = doc["snapshot"]
+    snap["as_of"] = before.isoformat()
+    for source, check in zip(snap["markets"], doc["open_records"], strict=True):
+        source["observed"] = check["observed"] = before.isoformat()
+        source["deadline"] = close.isoformat()
+        check["resolution_date"] = close.astimezone(c.PT).isoformat()
+    doc["open_records"][0]["resolution_date"] = too_soon
+    snap["markets"][1]["deadline"] = too_soon
+    doc["open_records"][2].pop("resolution_date")
+    doc["open_records"][3]["resolution_date"] = None
+    snap["markets"][4]["deadline"] = (opens + timedelta(hours=15)).isoformat()
+    verified, audit = c.catalog(doc, before, {})
+    expected = {row["key"] for row in snap["markets"][5:]}
+    assert set(verified) == expected
+    assert set().union(*audit["queues"].values()) <= expected
+    frozen, ids, _ = c.prepare(doc, before, model)
+    assert len(ids) == 170 and all(mid > 5 for _, _, mid in ids)
+    assert set(frozen["old_catalog"]) | set(frozen["new_catalog"]) <= expected
+
+
+def test_incomplete_independent_times_cannot_make_a_draw(c):
+    doc, model = example(c)
+    for record in doc["open_records"]:
+        record.pop("resolution_date")
+    with pytest.raises(ValueError, match="nightly pool"):
+        c.prepare(doc, NOW, model)
