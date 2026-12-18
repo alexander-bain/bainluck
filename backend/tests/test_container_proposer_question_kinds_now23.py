@@ -4,9 +4,20 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import re
 from typing import Any
 
 import pytest
+from sqlalchemy import create_engine, event
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import sessionmaker
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(element: Any, compiler: Any, **kw: Any) -> str:
+    return "JSON"
 
 
 class _FrozenDateTime(datetime):
@@ -666,3 +677,261 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
     # Answered slug is never repeated
     res_excl = propose_top_containers(markets, now=now, max_proposals=50, min_markets=5, excluded_slugs={"celebrity-engagements"})
     assert "celebrity-engagements" not in [p["slug"] for p in res_excl["pages"]]
+
+
+@pytest.mark.asyncio
+async def test_now23_snapshot_real_sql_anti_crowding_and_word_boundaries() -> None:
+    """Real SQL test for load_open_markets_snapshot (#14353):
+    - Top-volume rows excluded BEFORE per-kind LIMIT so Batch 1 never starves supplemental reads.
+    - Each question_kind gets its own bounded query so broad or crowded kinds cannot crowd out others.
+    - Word-bounded patterns ignore unrelated substring hits ('deploy', 'replace', 'forecast',
+      'podcast', 'tipoff', 'leadership', 'propose a bill', generic 'winner').
+    - Postgres compilation emits `~*` with `\\m...\\M` boundaries.
+    """
+    from app.models.models import FuturesMarket, FuturesOutcome
+    from app.tasks.container_proposer import (
+        _QUESTION_KIND_SQL_PATTERNS,
+        _name_word_regex_clause,
+        load_open_markets_snapshot,
+    )
+
+    eng = create_engine("sqlite:///:memory:")
+
+    @event.listens_for(eng, "connect")
+    def _register_regexp(dbapi_conn: Any, _conn_record: Any) -> None:
+        dbapi_conn.create_function(
+            "REGEXP",
+            2,
+            lambda pat, val: bool(re.search(pat, val)) if val is not None else False,
+        )
+
+    FuturesMarket.__table__.create(eng)
+    FuturesOutcome.__table__.create(eng)
+    Session = sessionmaker(bind=eng, expire_on_commit=False)
+
+    class _AsyncSqlAdapter:
+        def __init__(self, sync_sess: Any) -> None:
+            self._s = sync_sess
+
+        async def execute(self, stmt: Any, *args: Any, **kwargs: Any) -> Any:
+            return self._s.execute(stmt, *args, **kwargs)
+
+        def get_bind(self) -> Any:
+            return self._s.get_bind()
+
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+
+    with Session() as sync_sess:
+        next_id = 10000
+
+        def _add_row(title: str, volume: float, *, category: str = "entertainment") -> int:
+            nonlocal next_id
+            mid = next_id
+            next_id += 1
+            m = FuturesMarket(
+                id=mid,
+                source="kalshi",
+                external_id=f"EXT-{mid}",
+                name=title,
+                category=category,
+                llm_sport_category=category,
+                status="open",
+                settled_at=None,
+                event_id=None,
+                mutually_exclusive=True,
+                volume_24h=volume,
+                resolution_date=now + timedelta(days=90),
+            )
+            sync_sess.add(m)
+            sync_sess.add(
+                FuturesOutcome(
+                    market_id=mid,
+                    external_id=f"OUT-{mid}",
+                    name="Yes",
+                    current_probability=0.45,
+                )
+            )
+            return mid
+
+        # Batch 1 top 10 (`limit=10`): 10 NBA champion rows at highest volume (>= 9500)
+        # MUST be excluded before the `league_champions` supplemental `LIMIT 10`.
+        batch1_top_ids = {
+            _add_row(f"Who will win NBA Finals Matchup {i}?", 9500.0 + i, category="sports")
+            for i in range(10)
+        }
+        # Extra high-volume generic & broad "winner" rows above narrow kinds
+        for i in range(25):
+            _add_row(f"Acme Corp tariff policy {i}?", 8000.0 + i, category="politics")
+        for i in range(40):
+            _add_row(f"Regional contest {i} winner?", 5000.0 + i, category="politics")
+        # Overflowing one single kind (`award_winners`) with > limit (`10`) rows
+        # MUST NOT starve any other kind.
+        overflow_award_ids = [
+            _add_row(f"Oscars 2026: Best Picture nominee slate {i} winner?", 4000.0 + i)
+            for i in range(15)
+        ]
+
+        # Word-boundary traps below top-volume cutoff (`volume=0.5`): NONE may enter snapshot
+        trap_ids = {
+            _add_row("Will RocketX deploy payload next month?", 0.5, category="tech"),
+            _add_row("Will GridCo replace aging transformers?", 0.5, category="economics"),
+            _add_row("Weather forecast heavy rain next week?", 0.5, category="weather"),
+            _add_row("Live podcast studio marathon in 2026?", 0.5, category="entertainment"),
+            _add_row("Opening night tipoff total over 215?", 0.5, category="sports"),
+            _add_row("Senate party leadership vote in 2026?", 0.5, category="politics"),
+            _add_row("Senators propose a bill on zoning?", 0.5, category="politics"),
+            _add_row("Generic city mayor winner in 2026?", 0.5, category="politics"),
+        }
+
+        # Low-volume narrow-kind markets below Batch 1 cutoff AND below generic/winner rows
+        # Plus 10 extra `league_champions` rows (volume 20..29) that only ALL fit in LIMIT 10
+        # if Batch 1's 10 `NBA Finals` rows were excluded BEFORE LIMIT!
+        extra_champ_ids = {
+            _add_row(f"Who will win the EPL {i}?", 20.0 + i, category="sports")
+            for i in range(10)
+        }
+        narrow_kind_ids = {
+            "delay": _add_row("Will Nebula Part II be delayed?", 5.0, category="entertainment"),
+            "postponement": _add_row("Will Orion III suffer a postponement?", 4.0, category="entertainment"),
+            "casting": _add_row("Who will be cast as the villain in Horizon?", 6.0, category="entertainment"),
+            "engagement": _add_row("Jordan Vale and Casey Brooks: Engaged in 2026?", 3.0, category="entertainment"),
+            "math": _add_row("Will an AI lab announce a Riemann hypothesis solution in 2026?", 2.0, category="tech"),
+            "ipo": _add_row("Will Acme Robotics IPO in 2026?", 1.0, category="tech"),
+            "stat_leader": _add_row("NBA Points Leader 2026?", 7.0, category="sports"),
+        }
+        sync_sess.commit()
+
+        loaded = await load_open_markets_snapshot(_AsyncSqlAdapter(sync_sess), limit=10)
+        loaded_ids = {int(r["id"]) for r in loaded}
+
+        assert batch1_top_ids <= loaded_ids
+        assert extra_champ_ids <= loaded_ids
+        for label, nid in narrow_kind_ids.items():
+            assert nid in loaded_ids, f"narrow kind {label} starved out of snapshot"
+        assert len(loaded_ids & trap_ids) == 0, loaded_ids & trap_ids
+        # Top-10 highest-volume award_winners loaded (`reversed` highest volume)
+        assert set(overflow_award_ids[-10:]) <= loaded_ids
+
+    # Postgres dialect compiles to native `~*` with `\m...\M` word boundaries
+    for kind, patterns in _QUESTION_KIND_SQL_PATTERNS:
+        for pat in patterns:
+            compiled = _name_word_regex_clause(FuturesMarket.name, pat, "postgresql").compile(
+                dialect=postgresql.dialect(),
+                compile_kwargs={"literal_binds": True},
+            )
+            sql_str = str(compiled)
+            assert "~*" in sql_str, (kind, sql_str)
+            assert r"\m" in sql_str and r"\M" in sql_str, (kind, sql_str)
+
+
+@pytest.mark.asyncio
+async def test_now23_snapshot_supplements_low_volume_kinds_and_classifies_live_shapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fix for #14353: live math/engagement shapes match, expired settled members don't
+    poison question_kinds, and multi-outcome kinds build >=3 sections.
+    """
+    from app.utils import kit_container_page_builder as builder_mod
+    from app.utils.container_proposer import (
+        build_math_problem_sentence,
+        classify_question_kind,
+        discover_candidate_families,
+        propose_top_containers,
+    )
+    from app.utils.kit_container_page_builder import audit_container_page_invariants
+    from app.utils.kit_v1_spec import ALLOWED_KIT_IMAGE_HOSTS, validate_kit_v1_card
+
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+
+    # 2. Live colon/uncontracted celebrity engagement and AI-lab math shapes + negative controls
+    assert classify_question_kind({"name": "Jordan Vale and Casey Brooks: Engaged in 2026?", "category": "entertainment"}).kind == "engagements"
+    assert classify_question_kind({"name": "Noémie Laurent and Devon Sato engaged by end of 2026?", "category": "entertainment"}).kind == "engagements"
+    assert classify_question_kind({"name": "StreamerNova: Engaged before 2027?", "category": "culture"}).kind == "engagements"
+    assert classify_question_kind({"name": "Region A x Region B military engagement by 2027?", "category": "politics"}) is None
+    assert classify_question_kind({"name": "Platform hours engaged in fiscal 2026", "category": "economics"}) is None
+
+    for math_title in (
+        "Next Millennium Prize Problem an AI lab announces solved?",
+        "AI lab announces another Millennium Prize solution by...?",
+        "How many Millennium solutions will AI labs announce in 2026?",
+        "Anthropic announces a Millennium Prize solution by December 31, 2026?",
+        "AI lab announces Hodge Conjecture solution in 2026?",
+    ):
+        spec = classify_question_kind({"name": math_title, "category": "tech"})
+        assert spec is not None and spec.kind == "ai_open_math", math_title
+        note = build_math_problem_sentence({"name": math_title})
+        assert note is not None and note["source_name"] == "Clay Mathematics Institute", math_title
+
+    for non_ai_title in (
+        "OpenAI retracts Navier-Stokes solution in 2026?",
+        "Will CMI declare the Riemann Hypothesis solved by December 31, 2026?",
+        "Will Marcus Halden retract his Riemann hypothesis proof?",
+    ):
+        assert classify_question_kind({"name": non_ai_title, "category": "tech"}) is None, non_ai_title
+
+    # 3. One expired/settled member in a question_kind never poisons the remaining >= 5 open markets
+    mixed_delay_markets = [
+        _make_market(9101, "Will Starlight Film be delayed?", category="entertainment", prob=0.002, res_days=-1, now=now),
+        _make_market(9102, "Will Nebula Sequel be delayed?", category="entertainment", prob=0.34, res_days=12, now=now),
+        _make_market(9103, "Will Horizon Game be delayed?", category="tech", prob=0.48, res_days=24, now=now),
+        _make_market(9104, "Will Orion Console be delayed?", category="tech", prob=0.09, res_days=90, now=now),
+        _make_market(9105, "Will Solstice Album be delayed?", category="music", prob=0.12, res_days=90, now=now),
+        _make_market(9106, "Will Solstice Movie be delayed?", category="entertainment", prob=0.61, res_days=90, now=now),
+        _make_market(9107, "Will Titan Patch be delayed?", category="tech", prob=0.22, res_days=90, now=now),
+    ]
+    fams, _ = discover_candidate_families(mixed_delay_markets, now=now, min_markets=5)
+    delay_fams = [f for f in fams if f.kind == "question_kind" and f.key == "release_delays"]
+    assert len(delay_fams) == 1
+    assert 9101 not in delay_fams[0].member_ids
+    res_delay = propose_top_containers(mixed_delay_markets, now=now, min_markets=5)
+    assert any(p["slug"] == "release-delays" for p in res_delay["pages"]), res_delay["ranked_audit"]
+
+    # 4. Multi-outcome-only award_winners with slugified art lookup + partial verified art (387: A)
+    img_host = sorted(ALLOWED_KIT_IMAGE_HOSTS)[0]
+    monkeypatch.setattr(
+        builder_mod,
+        "_verified_art_by_key",
+        lambda: {
+            "jordan-vale": {"url": f"https://{img_host}/verified/jordan-vale.png", "kind": "person"},
+        },
+    )
+
+    def _multi_award(mid: int, title: str, outcomes: list[tuple[int, str, float]], *, res_days: int = 90) -> dict[str, Any]:
+        return {
+            "id": mid,
+            "source": "kalshi" if mid % 2 == 0 else "polymarket",
+            "external_id": f"AWD-{mid}",
+            "group_id": f"awd-grp-{mid}",
+            "event_title": title,
+            "name": title,
+            "status": "open",
+            "category": "entertainment",
+            "llm_sport_category": "entertainment",
+            "volume_24h": 400.0 + mid,
+            "resolution_date": (now + timedelta(days=res_days)).isoformat(),
+            "created_at": (now - timedelta(days=3)).isoformat(),
+            "outcomes": [
+                {"id": oid, "name": oname, "current_probability": prob, "probability_change_24h": 0.02}
+                for oid, oname, prob in outcomes
+            ],
+        }
+
+    awards_only = [
+        _multi_award(9201, "Oscar Winner: Best Picture", [(92011, "Harbor Dawn", 0.52), (92012, "Paper Lantern", 0.31), (92013, "Red Cedar", 0.17)]),
+        _multi_award(9202, "Oscars 2027: Best Picture Winner", [(92021, "Harbor Dawn", 0.55), (92022, "Paper Lantern", 0.28), (92023, "Red Cedar", 0.17)]),
+        _multi_award(9203, "Oscar Winner: Best Actor", [(92031, "Jordan Vale", 0.61), (92032, "Devon Sato", 0.24), (92033, "Morgan Reed", 0.15)]),
+        _multi_award(9204, "Golden Globe Winner: Best Director", [(92041, "Helena Cruz", 0.29), (92042, "Arthur Lin", 0.22), (92043, "Sora Takahashi", 0.19)], res_days=20),
+        _multi_award(9205, "Grammy Winner: Best New Artist", [(92051, "Silver Choir", 0.41), (92052, "North Ave", 0.34), (92053, "Echo Fox", 0.25)], res_days=120),
+        _multi_award(9206, "Grammy Winner: Album of the Year", [(92061, "Midnight Atlas", 0.72), (92062, "Signal Fire", 0.18), (92063, "Static", 0.10)], res_days=120),
+    ]
+    res_awards = propose_top_containers(awards_only, now=now, min_markets=5)
+    assert any(p["slug"] == "award-winners" for p in res_awards["pages"]), res_awards["ranked_audit"]
+    awards_page = next(p for p in res_awards["pages"] if p["slug"] == "award-winners")
+    assert awards_page["section_count"] >= 3
+    assert "casting_sheet" in awards_page["variants"]
+    assert "shared_scale" in awards_page["variants"]
+    assert audit_container_page_invariants(awards_page, markets_by_id={m["id"]: m for m in awards_only}) == []
+    for sec in awards_page["sections"]:
+        ok, errs = validate_kit_v1_card(sec)
+        assert ok, errs
+

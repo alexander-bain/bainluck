@@ -15,7 +15,7 @@ import logging
 import time
 from typing import Any, Callable, Iterable, Mapping
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import selectinload
 
 from app.models.models import FuturesMarket
@@ -352,12 +352,92 @@ def merge_preview_store(
     }
 
 
+_QUESTION_KIND_SQL_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "release_delays",
+        (r"\m(?:delay(?:ed|s)?|postpon(?:ed|e|es|ement)|pushed\s+back)\M",),
+    ),
+    (
+        "casting",
+        (r"\m(?:cast\s+(?:as|in|for|to\s+play)|best\s+casting|casting|james\s+bond)\M",),
+    ),
+    (
+        "stat_leaders",
+        (
+            r"\m(?:(?:stat|points?|yards?|goals?|assists?|rebounds?|touchdowns?|home\s+runs?|"
+            r"scoring|rushing|passing|receiving)\s+leader|top\s+(?:goal)?scorer|golden\s+boot|"
+            r"most\s+(?:points|goals|assists|rebounds|yards|touchdowns|home\s+runs|strikeouts|"
+            r"sacks|steals|blocks))\M",
+        ),
+    ),
+    (
+        "league_champions",
+        (
+            r"\m(?:win|winner|winners|champion|champions)\M",
+            r"\m(?:super\s+bowl|world\s+series|stanley\s+cup|champions\s+league|premier\s+league|"
+            r"world\s+cup|college\s+football\s+playoff|national\s+championship|la\s+liga|"
+            r"serie\s+a|bundesliga|nba|nfl|mlb|nhl|mls|wnba|epl|ncaa|uefa)\M",
+        ),
+    ),
+    (
+        "ai_open_math",
+        (
+            r"\m(?:millennium(?:\s+(?:prize|solutions?))?|riemann|navier[\s-]+stokes|"
+            r"yang[\s-]+mills|hodge\s+conjecture|birch\s+and\s+swinnerton[\s-]+dyer|"
+            r"collatz|goldbach|twin\s+prime|erd[oő]s|open\s+math(?:ematical)?|"
+            r"math(?:ematical)?\s+conjecture|p\s*(?:vs\.?|versus)\s*np)\M",
+        ),
+    ),
+    (
+        "engagements",
+        (r"\m(?:engaged|engagement|propose(?:\s+marriage)?\s+to)\M",),
+    ),
+    (
+        "award_winners",
+        (
+            r"\m(?:oscars?|academy\s+awards?|grammys?|emmys?|golden\s+globes?|tony\s+awards?|"
+            r"tonys?|baftas?|best\s+(?:motion\s+picture|television\s+series|picture|actor|"
+            r"actress|director|supporting\s+actor|supporting\s+actress|animated\s+feature|"
+            r"original\s+screenplay|adapted\s+screenplay|original\s+score|original\s+song|"
+            r"musical|play|new\s+artist|comedy|drama|limited\s+series|revival)|"
+            r"outstanding\s+[a-z0-9]|album\s+of\s+the\s+year|song\s+of\s+the\s+year|"
+            r"record\s+of\s+the\s+year)\M",
+        ),
+    ),
+    (
+        "ipo_and_launches",
+        (r"\m(?:ipo|go\s+public|publicly\s+traded|initial\s+public\s+offering)\M",),
+    ),
+)
+
+
+def _session_dialect_name(session: Any) -> str:
+    bind = getattr(session, "bind", None)
+    if bind is None and hasattr(session, "get_bind"):
+        try:
+            bind = session.get_bind()
+        except Exception:
+            bind = None
+    dialect = getattr(bind, "dialect", None)
+    return str(getattr(dialect, "name", "") or "").lower()
+
+
+def _pg_pattern_to_python_regex(pattern: str) -> str:
+    return pattern.replace(r"\m", r"\b").replace(r"\M", r"\b")
+
+
+def _name_word_regex_clause(column: Any, pg_pattern: str, dialect_name: str) -> Any:
+    if dialect_name == "sqlite":
+        return column.op("REGEXP")(rf"(?i){_pg_pattern_to_python_regex(pg_pattern)}")
+    return column.op("~*")(pg_pattern)
+
+
 async def load_open_markets_snapshot(
     session: Any,
     *,
     limit: int = 2500,
 ) -> list[dict[str, Any]]:
-    """Bounded read of open FuturesMarket rows with outcomes for proposer runs."""
+    """Bounded read of top-volume open FuturesMarket rows plus per-kind candidates."""
     stmt = (
         select(FuturesMarket)
         .options(selectinload(FuturesMarket.outcomes))
@@ -368,7 +448,45 @@ async def load_open_markets_snapshot(
         .order_by(FuturesMarket.volume_24h.desc().nullslast(), FuturesMarket.id.desc())
         .limit(limit)
     )
-    rows = (await session.execute(stmt)).scalars().all()
+    rows = list((await session.execute(stmt)).scalars().all())
+    seen_ids: set[int] = set()
+    for r in rows:
+        rid = getattr(r, "id", None)
+        if rid is not None:
+            seen_ids.add(int(rid))
+
+    dialect_name = _session_dialect_name(session)
+    per_kind_limit = max(1, min(int(limit), 2500))
+    for _kind, patterns in _QUESTION_KIND_SQL_PATTERNS:
+        where_clauses: list[Any] = [
+            FuturesMarket.status == "open",
+            FuturesMarket.settled_at.is_(None),
+            FuturesMarket.event_id.is_(None),
+            or_(FuturesMarket.category.is_(None), FuturesMarket.category != "game_prop"),
+            *(
+                _name_word_regex_clause(FuturesMarket.name, pat, dialect_name)
+                for pat in patterns
+            ),
+        ]
+        if seen_ids:
+            where_clauses.append(~FuturesMarket.id.in_(sorted(seen_ids)))
+        kind_stmt = (
+            select(FuturesMarket)
+            .options(selectinload(FuturesMarket.outcomes))
+            .where(*where_clauses)
+            .order_by(FuturesMarket.volume_24h.desc().nullslast(), FuturesMarket.id.desc())
+            .limit(per_kind_limit)
+        )
+        kind_rows = (await session.execute(kind_stmt)).scalars().all()
+        for r in kind_rows:
+            rid = getattr(r, "id", None)
+            if rid is not None:
+                rid_int = int(rid)
+                if rid_int in seen_ids:
+                    continue
+                seen_ids.add(rid_int)
+            rows.append(r)
+
     normalize_market_record = _container_proposer_utils().normalize_market_record
     return [normalize_market_record(r) for r in rows]
 

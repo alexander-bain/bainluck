@@ -353,7 +353,7 @@ def _matches_league_champions(title: str, _market: Mapping[str, Any]) -> bool:
 
 
 _AI_MATH_PROBLEM_RE = re.compile(
-    r"\b(?:millennium\s+prize|riemann\s+hypothesis|p\s*(?:vs\.?|versus)\s*np|"
+    r"\b(?:millennium\s+(?:prize|solutions?)|riemann\s+hypothesis|p\s*(?:vs\.?|versus)\s*np|"
     r"navier[\s-]+stokes|yang[\s-]+mills|hodge\s+conjecture|birch\s+and\s+swinnerton[\s-]+dyer|"
     r"collatz|goldbach|twin\s+prime|erd[oő]s|open\s+math(?:ematical)?\s+problem|"
     r"math(?:ematical)?\s+conjecture)\b",
@@ -363,22 +363,31 @@ _AI_MATH_WITHOUT_RE = re.compile(
     r"\b(?:without|excluding|no|not|rather\s+than|instead\s+of)\s+(?:an?\s+|using\s+)?(?:ai|artificial\s+intelligence)\b",
     re.IGNORECASE,
 )
+_AI_MATH_SOLVER_ORG = (
+    r"(?:an?\s+)?(?:ai(?:\s+labs?)?|artificial\s+intelligence(?:\s+labs?)?|anthropic|openai|deepmind|google(?:\s+deepmind)?)"
+)
 _AI_SOLVING_SHAPE_RE = re.compile(
-    r"(?:^(?:will|can|could|would|does)\s+(?:an?\s+)?(?:ai|artificial\s+intelligence)"
-    r"(?:\s+(?:system|model|agent|tool))?\s+(?:prove|solve|resolve|find\s+a\s+proof)\b"
-    r"|\b(?:proven|solved|resolved)\b[^?!]{0,45}\bby\s+(?:an?\s+)?(?:ai|artificial\s+intelligence)\b"
-    r"|\b(?:use[sd]?|using)\s+(?:an?\s+)?(?:ai|artificial\s+intelligence)\s+to\s+(?:prove|solve|resolve)\b"
-    r"|\bai[- ](?:generated|assisted|discovered|authored)\s+proof\b)",
+    rf"(?:^(?:will|can|could|would|does)\s+(?:an?\s+)?(?:ai|artificial\s+intelligence)"
+    rf"(?:\s+(?:system|model|agent|tool|lab))?\s+(?:prove|solve|resolve|find\s+a\s+proof|announce)\b"
+    rf"|\b(?:proven|solved|resolved)\b[^?!]{{0,45}}\bby\s+(?:an?\s+)?(?:ai|artificial\s+intelligence)\b"
+    rf"|\b(?:use[sd]?|using)\s+(?:an?\s+)?(?:ai|artificial\s+intelligence)\s+to\s+(?:prove|solve|resolve)\b"
+    rf"|\bai[- ](?:generated|assisted|discovered|authored)\s+proof\b"
+    rf"|\b{_AI_MATH_SOLVER_ORG}\s+(?:announces?|solves?|proves?|resolves?|will\s+(?:announce|solve|prove|resolve))\b"
+    rf"|\bmillennium\s+solutions?\s+will\s+ai\s+labs?\s+announce\b"
+    rf"|\b(?:an\s+)?ai\s+lab\s+(?:announces?\s+solved|to\s+solve)\b)",
     re.IGNORECASE,
 )
-_AI_MATH_EXCLUDE_RE = re.compile(r"\b(?:homework|sat|act|exam|quiz|grade)\b", re.IGNORECASE)
+_AI_MATH_EXCLUDE_RE = re.compile(
+    r"\b(?:homework|sat|act|exam|quiz|grade|retract(?:s|ed|ing)?)\b",
+    re.IGNORECASE,
+)
 
 _ENGAGEMENT_ALLOWED_CATEGORIES: frozenset[str] = frozenset(
     {"entertainment", "people", "culture", "pop culture", "pop-culture", "pop_culture", "celebrity", "celebrities"}
 )
 _PERSON_NAME = (
-    r"[A-Z][A-Za-z'’.-]*"
-    r"(?:\s+(?:de|la|del|van|von|el|al|di|da|du|mc|mac|o'|[A-Z][A-Za-z'’.-]*)){0,4}"
+    r"[A-Z][A-Za-z\u00c0-\u024f'’.-]*"
+    r"(?:\s+(?:de|la|del|van|von|el|al|di|da|du|mc|mac|o'|[A-Z][A-Za-z\u00c0-\u024f'’.-]*)){0,4}"
 )
 _ONE_OR_TWO_PEOPLE = rf"{_PERSON_NAME}(?:\s+(?i:and|&)\s+{_PERSON_NAME})?"
 _ENGAGEMENT_DEADLINE = (
@@ -388,11 +397,12 @@ _ENGAGEMENT_DEADLINE = (
     r"in\s+20\d{2}|this\s+(?:year|month|week)|next\s+(?:year|month))"
 )
 _ENGAGEMENTS_SHAPE_RE = re.compile(
-    rf"^(?i:will\s+)?{_ONE_OR_TWO_PEOPLE}\s+"
+    rf"^(?i:will\s+)?{_ONE_OR_TWO_PEOPLE}"
     rf"(?:"
-    rf"(?i:(?:get|gets|be)\s+engaged)(?:\s+(?i:to)\s+{_PERSON_NAME})?(?:\s+{_ENGAGEMENT_DEADLINE})?"
-    rf"|(?i:propose(?:\s+marriage)?\s+to)\s+{_PERSON_NAME}(?:\s+{_ENGAGEMENT_DEADLINE})?"
-    rf"|(?i:announce\s+(?:her|his|their)\s+engagement)(?:\s+(?i:to)\s+{_PERSON_NAME})?(?:\s+{_ENGAGEMENT_DEADLINE})?"
+    rf"\s+(?i:(?:get|gets|be)\s+engaged)(?:\s+(?i:to)\s+{_PERSON_NAME})?(?:\s+{_ENGAGEMENT_DEADLINE})?"
+    rf"|(?:\s*:\s*|\s+)(?i:engaged)\s+{_ENGAGEMENT_DEADLINE}"
+    rf"|\s+(?i:propose(?:\s+marriage)?\s+to)\s+{_PERSON_NAME}(?:\s+{_ENGAGEMENT_DEADLINE})?"
+    rf"|\s+(?i:announce\s+(?:her|his|their)\s+engagement)(?:\s+(?i:to)\s+{_PERSON_NAME})?(?:\s+{_ENGAGEMENT_DEADLINE})?"
     rf")\s*\??$"
 )
 
@@ -576,7 +586,7 @@ _OPEN_MATH_SUMMARIES: tuple[tuple[re.Pattern[str], str, str], ...] = (
 
 _OPEN_MATH_CLASS_SUMMARIES: tuple[tuple[re.Pattern[str], str, str], ...] = (
     (
-        re.compile(r"\bmillennium\s+prize\b", re.IGNORECASE),
+        re.compile(r"\bmillennium\s+(?:prize|solutions?)\b", re.IGNORECASE),
         "Asks whether AI can solve one of the seven Millennium Prize Problems selected in 2000.",
         "Clay Mathematics Institute",
     ),
@@ -1033,6 +1043,8 @@ def discover_candidate_families(
         if mid_int in covered_ids:
             continue
         m = normalized[mid_int]
+        if is_settled_market(m, ref_now):
+            continue
         spec = classify_question_kind(m)
         if spec is not None:
             kind_buckets[spec.kind].append(m)
