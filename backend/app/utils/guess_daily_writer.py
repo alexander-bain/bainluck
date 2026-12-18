@@ -1731,15 +1731,19 @@ def _extract_bounded_date_anchors(
     consumed_spans: list[tuple[int, int]] = []
     for m in _BOUNDED_MONTH_DATE_RE.finditer(src):
         m_tok = m.group("month").casefold()
-        if m_tok == "may" and not m.group("day_first") and not m.group("day_second") and not m.group("year"):
-            if m.group("month") != "May" and not re.search(r"\b(?:month|end)\s+of\s+may\b", m.group(0), re.I):
+        day_str = m.group("day_first") or m.group("day_second")
+        day_num = int(day_str) if day_str and 1 <= int(day_str) <= 31 else None
+        yr_num = int(m.group("year")) if m.group("year") else None
+        if day_num is None and yr_num is None:
+            if m_tok == "may" and m.group("month") != "May" and not re.search(
+                r"\b(?:month|end)\s+of\s+may\b", m.group(0), re.I
+            ):
+                continue
+            if re.match(r"^\s+[A-Z]", src[m.end() :]):
                 continue
         m_num = 5 if m_tok == "may" else _MONTH_TOKEN_TO_NUM.get(m_tok)
         if not m_num:
             continue
-        day_str = m.group("day_first") or m.group("day_second")
-        day_num = int(day_str) if day_str and 1 <= int(day_str) <= 31 else None
-        yr_num = int(m.group("year")) if m.group("year") else None
         month_bounds.append(
             (_direction_label(m.group("dir")), m_num, day_num, yr_num, bool(m.group("end_of")))
         )

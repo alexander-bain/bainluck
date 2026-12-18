@@ -122,3 +122,77 @@ def test_deadline_direction_refuses_reversed_bounds_and_strict_before_end_of_yea
             played_fps=set(),
             reasons_out=reasons,
         ), (prompt, reasons)
+
+
+def test_deadline_direction_does_not_treat_month_first_names_as_dates():
+    now = datetime(2025, 1, 15, 9, 0, tzinfo=timezone.utc)
+    details = {
+        980705: _base_detail(
+            980705,
+            now,
+            name="April Lane Album",
+            resolution_date="2025-06-15T23:59:00+00:00",
+            rules="Resolves Yes if the new album by April Lane reaches No. 1 on the Pop Chart before June 15, 2025.",
+        ),
+        980706: _base_detail(
+            980706,
+            now,
+            name="June Okafor Deal",
+            resolution_date="2025-06-15T23:59:00+00:00",
+            rules="Resolves Yes if June Okafor signs with Orme Vale before June 15, 2025.",
+        ),
+        980707: _base_detail(
+            980707,
+            now,
+            name="May Tran Album",
+            resolution_date="2025-06-15T23:59:00+00:00",
+            rules="Resolves Yes if the new album by May Tran reaches No. 1 on the Pop Chart before June 15, 2025.",
+        ),
+    }
+
+    good_cases = [
+        (
+            "The new album from April Lane reaches No. 1 on the Pop Chart before June 15, 2025",
+            "April Lane hits No. 1 before June 15, 2025",
+            980705,
+        ),
+        (
+            "Orme Vale lands a deal with June Okafor before June 15, 2025",
+            "A signature from June Okafor for Orme Vale",
+            980706,
+        ),
+        (
+            "The new album from May Tran reaches No. 1 on the Pop Chart before June 15, 2025",
+            "May Tran hits No. 1 before June 15, 2025",
+            980707,
+        ),
+    ]
+    for prompt, short, mid in good_cases:
+        reasons: list[str] = []
+        assert validate_written_card(
+            _side_card(prompt, short, "Rules settle per official chart data.", market_id=mid),
+            expected_step="easy",
+            market_details=details,
+            reference_time=now,
+            day_seed="2025-01-15",
+            played_fps=set(),
+            reasons_out=reasons,
+        ), (prompt, reasons)
+
+    # Actual dated direction reversal ("from June 15, 2025") is still refused even with the name present.
+    reasons_bad: list[str] = []
+    assert not validate_written_card(
+        _side_card(
+            "June Okafor signs with Orme Vale from June 15, 2025",
+            "June Okafor signs after June 15, 2025",
+            "Rules settle per official announcements.",
+            market_id=980706,
+        ),
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2025-01-15",
+        played_fps=set(),
+        reasons_out=reasons_bad,
+    )
+    assert reasons_bad == ["deadline_mismatch_end_date"], reasons_bad
