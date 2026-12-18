@@ -27,9 +27,9 @@ import { admitSearchCollection } from "@/lib/discover/collectionFeed";
 import { familyShownIds } from "@/components/searchFamilyDisplay";
 import CategoryBrowser, { fetchValidatedFuturesCategories } from "@/components/CategoryBrowser";
 import { FailedReadNotice } from "@/components/FailedReadNotice";
-import { describeLoadFailure } from "@/lib/loadFailure";
 import LoadingState from "@/components/LoadingState";
 import SearchErrorFallback, {
+  describeSearchFailure,
   SearchRefreshErrorBanner,
   type MaybeSearchApiError,
 } from "@/components/SearchErrorFallback";
@@ -582,7 +582,7 @@ function SearchContent() {
         <NumberSearchShortcuts />
         {suggestionsError ? (
           (() => {
-            const desc = describeLoadFailure(suggestionsError, "suggestion list");
+            const desc = describeSearchFailure(suggestionsError, "suggestion list");
             if (!desc.retryable) {
               return (
                 <div className="pt-6" data-testid="search-suggestions-error">

@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import SearchErrorFallback, { SearchRefreshErrorBanner } from "@/components/SearchErrorFallback";
+import SearchErrorFallback, {
+  describeSearchFailure,
+  SearchRefreshErrorBanner,
+} from "@/components/SearchErrorFallback";
 
 const PAGE_CODE = readFileSync(
   path.join(process.cwd(), "app/search/page.tsx"),
@@ -35,7 +38,8 @@ describe("Search failure state (#15847)", () => {
       />,
     );
     expect(html429).toContain("Too many requests");
-    expect(html429).toContain("Rate limit exceeded: 60/minute");
+    expect(html429).toContain("We are being rate limited right now. Wait a moment and try again.");
+    expect(html429).not.toContain("Rate limit exceeded: 60/minute");
     expect(html429).toContain("Try again");
   });
 
@@ -126,5 +130,45 @@ describe("Search failure state (#15847)", () => {
       expect(refreshHtml).toContain("The server had a problem. Try again in a moment.");
       expect(refreshHtml).not.toContain(detail);
     }
+  });
+
+  it("uses safe status wording instead of unrecognized detail codes on 404, 410, and 429 results and 404/410 suggestions", () => {
+    const code = "ERR_SEARCH_UNAVAILABLE";
+    const expectedByStatus: Array<[number, string, string]> = [
+      [404, "Search not found", "This search does not exist, or it has been removed."],
+      [410, "This search is no longer listed", "This search was removed from the site and is not coming back."],
+      [429, "Too many requests", "We are being rate limited right now. Wait a moment and try again."],
+    ];
+    for (const [status, heading, body] of expectedByStatus) {
+      const initialHtml = renderToStaticMarkup(
+        <SearchErrorFallback error={apiError(status, code)} onRetry={() => {}} />,
+      );
+      expect(initialHtml).toContain(heading);
+      expect(initialHtml).toContain(body);
+      expect(initialHtml).not.toContain(code);
+
+      const refreshHtml = renderToStaticMarkup(
+        <SearchRefreshErrorBanner error={apiError(status, code)} onRetry={() => {}} />,
+      );
+      expect(refreshHtml).toContain(heading);
+      expect(refreshHtml).toContain(body);
+      expect(refreshHtml).not.toContain(code);
+    }
+
+    const suggest404 = describeSearchFailure(
+      apiError(404, code),
+      "suggestion list",
+    );
+    expect(suggest404.title).toBe("Suggestion list not found");
+    expect(suggest404.message).toBe("This suggestion list does not exist, or it has been removed.");
+    expect(suggest404.message).not.toContain(code);
+
+    const suggest410 = describeSearchFailure(
+      apiError(410, code),
+      "suggestion list",
+    );
+    expect(suggest410.title).toBe("This suggestion list is no longer listed");
+    expect(suggest410.message).toBe("This suggestion list was removed from the site and is not coming back.");
+    expect(suggest410.message).not.toContain(code);
   });
 });
