@@ -1,0 +1,395 @@
+"""Two private nights using invented facts and votes. No production requests."""
+
+import importlib
+from copy import deepcopy
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
+from itertools import count, islice
+from pathlib import Path
+import pytest
+
+NOW = datetime(2025, 3, 9, 3, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def c(monkeypatch):
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[2] / "tools/exceptional")
+    )
+    return importlib.import_module("cycle")
+
+
+def example(c, size=460):
+    keys = list(
+        islice((k for i in count() if c.practice_key(k := f"fun:paper:old-{i}")), 140)
+    )
+    old = {
+        k: c.r.Market(k, f"Will ferry {i} return?", f"ferry{i}", {})
+        for i, k in enumerate(keys)
+    }
+    grades = {k: "great" if i % 3 else "keep" for i, k in enumerate(keys)}
+    previous = c.n.serialize(c.r.fit(old, grades, variant="text"))
+    when = (NOW - timedelta(hours=2)).isoformat()
+    answers = [
+        dict(item_key=k, answer=a, time=when, grader="sample", set=c.FUN_SINGLES)
+        for k, a in grades.items()
+    ]
+    markets = []
+    features = {}
+    opened = []
+    for i in range(size):
+        k = f"fun:paper:new-{i}"
+        topic, title = [
+            ("film", f"Will Orchid {i} be delayed by March?"),
+            ("art", f"Will potter {i} break a record?"),
+            ("politics", f"Will village {i} approve the plan?"),
+            ("music", f"Will Lark {i} host a concert?"),
+            ("travel", f"Will train {i} reach the hill?"),
+            ("arts", f"Will studio {i} launch?"),
+            ("films", f"Will prize {i} reach the bay?"),
+        ][i % 7]
+        price = [0.71 if i % 3 == 0 else 0.20, 0.20, 0.22, 0.23, 0.19, 0.17, 0.22][
+            i % 7
+        ]
+        row = dict(
+            key=k,
+            market_id=i + 1,
+            title=title,
+            topic=topic,
+            subject=f"case{i}",
+            chance=price,
+            observed=when,
+            deadline=(NOW + timedelta(days=5)).isoformat(),
+            proposition=True,
+            familiar=True,
+            person=i % 7 == 3,
+        )
+        markets.append(row)
+        opened.append(
+            dict(key=k, market_id=i + 1, title=title, status="open", observed=when)
+        )
+        if c.practice_key(k):
+            features[k] = dict(title_hash=c.r.fingerprint(title), traits={})
+    snap = dict(
+        as_of=when,
+        markets=markets,
+        daily=[x["key"] for x in markets[::4]],
+        code=[x["key"] for x in markets[::3]],
+        previous=[],
+        history=[],
+        slots=170,
+    )
+    return (
+        dict(
+            snapshot=snap,
+            open_records=opened,
+            features=features,
+            training=[asdict(m) for m in old.values()],
+            answers=answers,
+            owner="sample",
+            comparisons={"count": 0, "rows": []},
+            batch_id="invented-set",
+        ),
+        previous,
+    )
+
+
+def votes(frozen):
+    rows = [
+        dict(
+            item_key=k,
+            answer="keep" if i % 3 else "great",
+            time=(NOW + timedelta(hours=1)).isoformat(),
+            set=frozen["batch_id"],
+            grader="sample",
+        )
+        for i, k in enumerate(frozen["trial"]["new"])
+    ]
+    return dict(rows=rows, count=len(rows), batch_id=frozen["batch_id"])
+
+
+def test_every_source_in_the_blind_set_and_one_selected_model(c):
+    doc, inc = example(c)
+    frozen, ids, pairs = c.prepare(doc, NOW, inc)
+    assert (frozen, ids, pairs) == c.prepare(doc, NOW, inc)
+    assert frozen["comparison_supply"] == dict(cards=50, reversals=5)
+    assert len(ids) == 170 and all(len(row) == 3 and row[0] == "paper" for row in ids)
+    assert set(frozen["all_sources"]) == set(c.SOURCES)
+    assert frozen["all_sources"]["random"] >= 17
+    assert pairs["day"] == "2025-03-09" and len(pairs["pairs"]) >= 50
+    assert set(frozen["attribution"]) == {
+        "fun:" + v + ":" + k for v, k, _ in ids if c.practice_key("fun:" + v + ":" + k)
+    }
+    assert 100 <= len(frozen["attribution"]) < len(ids)
+    assert len(frozen["old_catalog"]) > len(frozen["trial"]["old"])
+    assert set(frozen["new_catalog"]) == set(frozen["old_catalog"])
+    export = votes(frozen)
+    result, model, history = c.score(
+        frozen, export, c.fingerprint(frozen), NOW + timedelta(hours=2)
+    )
+    assert not result["promote"] and model == inc
+    assert (
+        sum(a["judgments"] for a in result["sources"].values())
+        == len(history)
+        == export["count"]
+    )
+    assert (
+        sum(a["great"] for a in result["sources"].values()) == result["after"]["great"]
+    )
+    assert "fun:paper:" not in c.n.canonical(result)
+    assert set(pairs) == {"day", "pairs"}
+    doc["snapshot"]["history"] = history
+    for row in doc["answers"]:
+        row["time"] = (NOW - timedelta(hours=1)).isoformat()
+    next_trial, _, _ = c.prepare(
+        doc, NOW + timedelta(days=1), model, frozen["trial"]["used"]
+    )
+    assert not (set(frozen["attribution"]) & set(next_trial["attribution"]))
+
+
+def test_no_missing_or_mismatched_input_can_become_a_score(c):
+    doc, inc = example(c)
+    frozen, ids, _ = c.prepare(doc, NOW, inc)
+    pin = c.fingerprint(frozen)
+    valid = votes(frozen)
+    hidden = next(
+        "fun:" + v + ":" + k
+        for v, k, _ in ids
+        if not c.practice_key("fun:" + v + ":" + k)
+    )
+    for delta in [
+        dict(grader="other"),
+        dict(set="other"),
+        dict(item_key=hidden),
+        dict(time=NOW.isoformat()),
+        dict(time=(NOW + timedelta(days=3)).isoformat()),
+    ]:
+        changed = deepcopy(valid)
+        changed["rows"][0].update(delta)
+        with pytest.raises(ValueError):
+            c.score(frozen, changed, pin, NOW + timedelta(hours=2))
+    for bad in [
+        dict(valid, count=0),
+        dict(valid, rows=valid["rows"][:-1], count=len(valid["rows"]) - 1),
+        dict(valid, batch_id="changed"),
+    ]:
+        with pytest.raises(ValueError):
+            c.score(frozen, bad, pin, NOW + timedelta(hours=2))
+    frozen["trial"]["margin"] = 0
+    with pytest.raises(ValueError):
+        c.score(frozen, valid, pin, NOW + timedelta(hours=2))
+
+
+def test_filter_before_allocating_and_refuse_an_underfilled_set(c):
+    doc, inc = example(c)
+    verified = doc["open_records"]
+    verified[0]["status"] = "closed"
+    verified[1]["title"] = "Changed"
+    verified[2]["market_id"] += 500
+    verified[3]["observed"] = None
+    doc["snapshot"]["markets"][4]["observed"] = None
+    doc["snapshot"]["markets"][5]["deadline"] = (NOW + timedelta(minutes=1)).isoformat()
+    verified[6]["title"] = None
+    doc["snapshot"]["markets"][7]["deadline"] = None
+    frozen, ids, _ = c.prepare(doc, NOW, inc)
+    assert not set(range(1, 9)) & {i for _, _, i in ids}
+    assert not {x["key"] for x in verified[:8]} & set(frozen["old_catalog"])
+    doc["snapshot"]["slots"] = 100
+    with pytest.raises(ValueError, match="practice coverage"):
+        c.prepare(doc, NOW, inc)
+    doc["snapshot"]["slots"] = 170
+    doc["answers"][0]["grader"] = "other"
+    with pytest.raises(ValueError, match="owner"):
+        c.prepare(doc, NOW, inc)
+
+
+def test_two_nights_carry_votes_and_block_all_prior_slots(c, tmp_path):
+    doc, model = example(c)
+    frozen, ids, pairs = c.prepare(doc, NOW, model)
+    outcome, chosen, feedback = c.score(
+        frozen, votes(frozen), c.fingerprint(frozen), NOW + timedelta(hours=3)
+    )
+    root = tmp_path / "2025-03-09"
+    root.mkdir()
+    for name, data in [
+        ("cycle", frozen),
+        ("history", feedback),
+        ("selected", chosen),
+        ("ids", ids),
+        ("pairs", pairs),
+        ("totals", outcome),
+    ]:
+        c.n.lock(root / (name + ".json"), data)
+    # The original pool exhausted one finder. Refuse to silently drop it.
+    depleted = dict(deepcopy(doc), batch_id="depleted-set")
+    previous, used = c.previous_cycles(tmp_path, depleted, None)
+    with pytest.raises(ValueError, match="No distinct proposal"):
+        c.prepare(depleted, NOW + timedelta(days=1), previous, used)
+    # Fresh nominations include old entries, which must never be seen twice.
+    tomorrow, _ = example(c, size=1050)
+    tomorrow["batch_id"] = "second-set"
+    next_doc = deepcopy(tomorrow)
+    previous, used = c.previous_cycles(tmp_path, next_doc, None)
+    assert c.n.canonical(previous) == c.n.canonical(chosen)
+    assert len(next_doc["answers"]) == len(doc["answers"]) + len(feedback)
+    assert len(next_doc["snapshot"]["history"]) == len(feedback)
+    assert all(c.practice_key(r["item_key"]) for r in next_doc["answers"])
+    plan, proposed, order = c.prepare(next_doc, NOW + timedelta(days=1), previous, used)
+    assert not set(map(tuple, ids)) & set(map(tuple, proposed))
+    assert plan["trial"]["candidate"]["seen"] != frozen["trial"]["candidate"]["seen"]
+    assert all(
+        k in {x["item_key"] for x in doc["answers"]}
+        for pair in order["pairs"]
+        for k in pair
+    )
+    assert sum(plan["all_sources"].values()) == 170
+    # New candidates affect tomorrow's model, but the live comparison
+    # picker only knows the original markets. Never strand its supply.
+    assert len(order["pairs"]) == len(doc["answers"]) // 2
+    with pytest.raises(ValueError, match="Wrong owner"):
+        c.previous_cycles(tmp_path, dict(tomorrow, owner="other"), None)
+    with pytest.raises(ValueError, match="reused set"):
+        c.previous_cycles(tmp_path, doc, None)
+    path = root / "history.json"
+    path.chmod(0o600)
+    path.write_text("[]")
+    with pytest.raises(ValueError, match="earlier cycle"):
+        c.previous_cycles(tmp_path, tomorrow, None)
+
+
+def test_complete_baseline_and_finder_learning(c):
+    doc, incumbent = example(c, size=1050)
+    initial, _, _ = c.prepare(doc, NOW, incumbent)
+    export = votes(initial)
+    for row in export["rows"]:
+        source = initial["attribution"][row["item_key"]]
+        row["answer"] = "great" if source == "decisions" else "dull"
+    totals, model, history = c.score(
+        initial, export, c.fingerprint(initial), NOW + timedelta(hours=2)
+    )
+    assert totals["after"]["great"] == totals["sources"]["decisions"]["judgments"] > 0
+    assert len(history) == len(initial["attribution"])
+    next_doc, _ = example(c, size=2100)
+    next_doc["batch_id"] = "second"
+    next_doc["snapshot"]["previous"] = list(initial["attribution"])
+    tomorrow = NOW + timedelta(days=1)
+    plain, _, _ = c.prepare(next_doc, tomorrow, model, initial["trial"]["used"])
+    next_doc["snapshot"]["history"] = history
+    learned, _, _ = c.prepare(next_doc, tomorrow, model, initial["trial"]["used"])
+    assert learned["all_sources"]["decisions"] > plain["all_sources"]["decisions"]
+    assert learned["all_sources"]["random"] >= 17
+    assert set(learned["all_sources"]) == set(c.SOURCES)
+    assert all(learned["all_sources"].values())
+
+
+def test_thin_export_closes_without_a_score(c):
+    doc, incumbent = example(c)
+    plan, _, _ = c.prepare(doc, NOW, incumbent)
+    export = votes(plan)
+    export.update(rows=export["rows"][:93], count=93)
+    with pytest.raises(ValueError, match="Not enough judgments"):
+        c.score(plan, export, c.fingerprint(plan), NOW + timedelta(hours=3))
+
+
+def test_comparison_inventory_respects_the_training_boundary(c):
+    doc, incumbent = example(c)
+    row = doc["answers"][0]
+    k = row["item_key"]
+    doc["comparisons"] = dict(
+        count=1,
+        rows=[
+            dict(
+                item_key="invented-comparison",
+                time=row["time"],
+                kind="market",
+                left_keys=[k],
+                right_keys=[doc["answers"][1]["item_key"]],
+                answer="neither",
+            )
+        ],
+    )
+    c.prepare(doc, NOW, incumbent)
+    doc["comparisons"]["rows"][0]["right_keys"] = [next(iter(doc["features"]))]
+    with pytest.raises(ValueError, match="outside training"):
+        c.prepare(doc, NOW, incumbent)
+
+
+def test_pairs_are_only_evidence_after_the_inbox_can_fill(c):
+    doc, incumbent = example(c)
+    for a in doc["answers"][8:]:
+        a["set"] = "later-private-set"
+    with pytest.raises(ValueError, match="Not enough comparisons"):
+        c.prepare(doc, NOW, incumbent)
+
+
+def test_cli_rehearses_both_nights_without_reopening_answers(
+    c, tmp_path, monkeypatch, capsys
+):
+    import sys
+
+    class Clock(datetime):
+        current = NOW
+
+        @classmethod
+        def now(cls, tz):
+            return cls.current.astimezone(tz)
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["cycle", *map(str, args)])
+        c.main()
+        return capsys.readouterr().out.strip()
+
+    monkeypatch.setattr(c, "datetime", Clock)
+    original, inc = example(c)
+    root = tmp_path / "nights"
+    start = tmp_path / "start.json"
+    c.n.lock(start, inc)
+    for i in range(2):
+        Clock.current = NOW + timedelta(days=i)
+        if i:
+            original, _ = example(c, size=1050)
+            original["batch_id"] = "next"
+        request = tmp_path / f"request{i}.json"
+        c.n.lock(request, original)
+        pin = run("prepare", root, request, *([] if i else ["--reference", start]))
+        day = root / ("2025-03-10" if i else "2025-03-09")
+        frozen = c.n.read(day / "cycle.json")
+        assert frozen["baseline"] is (i == 0)
+        assert c.fingerprint(frozen) == pin
+        assert len(c.n.read(day / "ids.json")) == 170
+        assert len(c.n.read(day / "pairs.json")["pairs"]) == 70
+        assert frozen["comparison_supply"] == {"cards": 50, "reversals": 5}
+        export = votes(frozen)
+        Clock.current += timedelta(hours=1)
+        for row in export["rows"]:
+            row["time"] = Clock.current.isoformat()
+        votes_path = tmp_path / f"votes{i}.json"
+        c.n.lock(votes_path, export)
+        with pytest.raises(ValueError, match="Check the plan"):
+            run("score", day, tmp_path / "absent", "--pin", "wrong")
+        printed = run("score", day, votes_path, "--pin", pin)
+        assert "fun:paper" not in printed
+        assert all(f.stat().st_mode & 0o377 == 0 for f in day.iterdir())
+        assert c.n.read(day / "totals.json")["after"]["judgments"] == len(
+            export["rows"]
+        )
+        with pytest.raises(ValueError, match="Already scored"):
+            run("score", day, votes_path, "--pin", pin)
+
+
+def test_first_complete_batch_sets_reference_even_if_the_challenger_would_win(c):
+    doc, model = example(c)
+    plan, _, _ = c.prepare(doc, NOW, model)
+    # Invent two disjoint leading twenties with a decisive win.
+    trial = plan["trial"]
+    trial["new"] = trial["old"][20:] + trial["old"][:20]
+    result = votes(plan)
+    for i, row in enumerate(result["rows"]):
+        row["answer"] = "great" if i < 10 else "keep"
+    now = NOW + timedelta(hours=2)
+    first, _, _ = c.score(plan, result, c.fingerprint(plan), now)
+    assert first["baseline"] and first["after"]["great_20"] == 10
+    assert first["before"]["great_20"] == 0 and not first["promote"]
+    plan["baseline"] = False
+    later, _, _ = c.score(plan, result, c.fingerprint(plan), now)
+    assert later["promote"]
