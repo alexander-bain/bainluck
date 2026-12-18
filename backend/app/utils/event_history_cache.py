@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 FINISHED_TTL = 45.0
 SETTLED_FINISHED_TTL = 300.0
 FINISHED_STALE_GRACE = 1500.0
+SCHEDULED_TTL = 15.0
+SCHEDULED_STALE_GRACE = 45.0
 RECENTLY_FINISHED_WINDOW = timedelta(minutes=30)
 
 #: Per-process ceiling on cached body bytes. Oldest entries go first.
@@ -166,6 +168,52 @@ def mark_skip_cache() -> None:
         marks.skip_cache = True
 
 
+def _parse_commence_utc(raw) -> Optional[datetime]:
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo is not None else raw.replace(tzinfo=timezone.utc)
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def lease_and_stale_grace_for(
+    marks: BuildMarks,
+    payload,
+    *,
+    now_utc: Optional[datetime] = None,
+) -> tuple[float, bool, float]:
+    """Return ``(ttl_seconds, allow_stale, stale_grace_seconds)``; ``(0.0, False, 0.0)`` means do not store."""
+    if not isinstance(payload, dict) or marks.partial or marks.skip_cache:
+        return 0.0, False, 0.0
+    refill = payload.get("on_demand_backfill")
+    if isinstance(refill, dict) and refill.get("enqueue"):
+        return 0.0, False, 0.0
+    current_utc = now_utc if now_utc is not None else datetime.now(timezone.utc)
+    if not marks.finished:
+        if payload.get("status") != "scheduled":
+            return 0.0, False, 0.0
+        kickoff = _parse_commence_utc(payload.get("commence_time"))
+        if kickoff is None:
+            return SCHEDULED_TTL, False, 0.0
+        remaining_to_kickoff = (kickoff - current_utc).total_seconds()
+        if remaining_to_kickoff <= 0.0:
+            return 0.0, False, 0.0
+        ttl = min(SCHEDULED_TTL, remaining_to_kickoff)
+        # Keep the combined fresh + stale window strictly before kickoff so a
+        # pregame frame never outlives the opening whistle.
+        stale_grace = max(0.0, min(SCHEDULED_STALE_GRACE, remaining_to_kickoff - ttl))
+        return ttl, stale_grace > 0.0, stale_grace
+    if marks.finished_at is None:
+        return FINISHED_TTL, False, 0.0
+    if (current_utc - marks.finished_at) < RECENTLY_FINISHED_WINDOW:
+        return FINISHED_TTL, False, 0.0
+    return SETTLED_FINISHED_TTL, True, FINISHED_STALE_GRACE
+
+
 def lease_and_stale_for(
     marks: BuildMarks,
     payload,
@@ -173,17 +221,10 @@ def lease_and_stale_for(
     now_utc: Optional[datetime] = None,
 ) -> tuple[float, bool]:
     """Return ``(ttl_seconds, allow_stale)``; ``(0.0, False)`` means do not store."""
-    if not isinstance(payload, dict) or not marks.finished or marks.partial or marks.skip_cache:
-        return 0.0, False
-    refill = payload.get("on_demand_backfill")
-    if isinstance(refill, dict) and refill.get("enqueue"):
-        return 0.0, False
-    if marks.finished_at is None:
-        return FINISHED_TTL, False
-    current_utc = now_utc if now_utc is not None else datetime.now(timezone.utc)
-    if (current_utc - marks.finished_at) < RECENTLY_FINISHED_WINDOW:
-        return FINISHED_TTL, False
-    return SETTLED_FINISHED_TTL, True
+    ttl, allow_stale, _stale_grace = lease_and_stale_grace_for(
+        marks, payload, now_utc=now_utc
+    )
+    return ttl, allow_stale
 
 
 def lease_for(marks: BuildMarks, payload) -> float:

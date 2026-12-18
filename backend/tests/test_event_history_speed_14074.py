@@ -845,3 +845,271 @@ async def test_durable_hit_fingerprint_failure_treats_store_as_unavailable_14074
         engine.dispose()
         ehc._reset_for_tests()
         feh._reset_claims_for_tests()
+
+
+def test_lease_and_stale_grace_scheduled_boundaries():
+    now = datetime(2026, 12, 18, 12, 0, 0, tzinfo=timezone.utc)
+    marks = ehc.BuildMarks()
+    marks.finished = False
+
+    far_kickoff = (now + timedelta(seconds=120)).isoformat()
+    assert ehc.lease_and_stale_grace_for(
+        marks, {"status": "scheduled", "commence_time": far_kickoff}, now_utc=now
+    ) == (ehc.SCHEDULED_TTL, True, ehc.SCHEDULED_STALE_GRACE)
+
+    twenty_left = (now + timedelta(seconds=20)).isoformat()
+    assert ehc.lease_and_stale_grace_for(
+        marks, {"status": "scheduled", "commence_time": twenty_left}, now_utc=now
+    ) == (15.0, True, 5.0)
+
+    eight_left = (now + timedelta(seconds=8)).isoformat()
+    assert ehc.lease_and_stale_grace_for(
+        marks, {"status": "scheduled", "commence_time": eight_left}, now_utc=now
+    ) == (8.0, False, 0.0)
+
+    at_kickoff = now.isoformat()
+    assert ehc.lease_and_stale_grace_for(
+        marks, {"status": "scheduled", "commence_time": at_kickoff}, now_utc=now
+    ) == (0.0, False, 0.0)
+
+    assert ehc.lease_and_stale_grace_for(
+        marks, {"status": "scheduled", "commence_time": None}, now_utc=now
+    ) == (ehc.SCHEDULED_TTL, False, 0.0)
+
+    assert ehc.lease_and_stale_grace_for(
+        marks, {"status": "live", "commence_time": far_kickoff}, now_utc=now
+    ) == (0.0, False, 0.0)
+
+    marks.partial = True
+    assert ehc.lease_and_stale_grace_for(
+        marks, {"status": "scheduled", "commence_time": far_kickoff}, now_utc=now
+    ) == (0.0, False, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_route_caches_scheduled_hit_and_stale_refresh_drops_at_live(monkeypatch):
+    ehc._reset_for_tests()
+    clock = [1_000.0]
+    monkeypatch.setattr(ehc.time, "time", lambda: clock[0])
+
+    calls = 0
+    mode = "scheduled"
+    future_kickoff = (datetime.now(timezone.utc) + timedelta(minutes=20)).isoformat()
+
+    async def fake_build(event_id, *, hours, chart_range, response, db, fresh):
+        nonlocal calls
+        calls += 1
+        ehc.mark_finished(False)
+        if response is not None:
+            response.headers["Cache-Control"] = "public, max-age=10"
+        return {
+            "event_id": event_id,
+            "status": mode,
+            "commence_time": future_kickoff,
+            "marker": calls,
+        }
+
+    class _DummySessionCtx:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(events_route, "get_event_odds_history", fake_build)
+    monkeypatch.setattr(
+        "app.services.database.async_session_maker",
+        lambda: _DummySessionCtx(),
+    )
+
+    # First read: miss, builds once and caches scheduled payload in memory.
+    resp1 = await events_route.get_event_odds_history_cached(
+        812, hours=48, chart_range="since_start", response=None, db=AsyncMock(), fresh=False
+    )
+    assert resp1.headers["x-feed-cache"] == "miss"
+    assert json.loads(resp1.body)["marker"] == 1
+    assert calls == 1
+
+    # Second read within SCHEDULED_TTL (15s): hit with 0 DB builds.
+    clock[0] = 1_005.0
+    resp2 = await events_route.get_event_odds_history_cached(
+        812, hours=48, chart_range="since_start", response=None, db=AsyncMock(), fresh=False
+    )
+    assert resp2.headers["x-feed-cache"] == "hit"
+    assert json.loads(resp2.body)["marker"] == 1
+    assert calls == 1
+
+    # After 15s fresh TTL, inside 45s stale grace: serves stale_hit immediately & refreshes async.
+    clock[0] = 1_025.0
+    resp3 = await events_route.get_event_odds_history_cached(
+        812, hours=48, chart_range="since_start", response=None, db=AsyncMock(), fresh=False
+    )
+    assert resp3.headers["x-feed-cache"] == "stale_hit"
+    assert json.loads(resp3.body)["marker"] == 1
+    await asyncio.sleep(0.05)
+    assert calls == 2
+
+    key = ehc.cache_key(812, 48, "since_start")
+    refreshed = ehc.read(key, now=clock[0])
+    assert refreshed is not None
+    assert json.loads(refreshed[0])["marker"] == 2
+
+    # Next expiry when status flips to live: stale refresh sees status="live" and drops stale copy.
+    mode = "live"
+    clock[0] = 1_045.0
+    resp4 = await events_route.get_event_odds_history_cached(
+        812, hours=48, chart_range="since_start", response=None, db=AsyncMock(), fresh=False
+    )
+    assert resp4.headers["x-feed-cache"] == "stale_hit"
+    await asyncio.sleep(0.05)
+    assert calls == 3
+    assert ehc.read(key, now=clock[0]) is None
+    assert ehc.read_stale(key, now=clock[0]) is None
+
+    # Subsequent read rebuilds live directly with no stale entry retained.
+    resp5 = await events_route.get_event_odds_history_cached(
+        812, hours=48, chart_range="since_start", response=None, db=AsyncMock(), fresh=False
+    )
+    assert resp5.headers["x-feed-cache"] == "miss"
+    assert json.loads(resp5.body)["status"] == "live"
+    assert calls == 4
+    ehc._reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_withhold_settled_market_series_reuses_prefetched_markets_and_falls_back_for_missing():
+    from types import SimpleNamespace
+
+    from app.utils.settled_chart import withhold_settled_market_series
+
+    class _CountingScalars:
+        def __init__(self, items):
+            self._items = items
+
+        def unique(self):
+            return self
+
+        def all(self):
+            return list(self._items)
+
+    class _CountingResult:
+        def __init__(self, items):
+            self._items = items
+
+        def scalars(self):
+            return _CountingScalars(self._items)
+
+    class _CountingDB:
+        def __init__(self, extra_rows):
+            self.queries = 0
+            self.extra_rows = extra_rows
+
+        async def execute(self, stmt):
+            self.queries += 1
+            return _CountingResult(self.extra_rows)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    settled_market = SimpleNamespace(
+        id=9001,
+        status="resolved",
+        settled_at=datetime.now(timezone.utc),
+        outcomes=[],
+    )
+    open_market = SimpleNamespace(
+        id=9002,
+        status="open",
+        settled_at=None,
+        outcomes=[],
+    )
+
+    history = {
+        "kalshi": [{"timestamp": now_iso, "home_probability": 0.99, "game_state": {"market_id": 9001}}],
+        "polymarket": [{"timestamp": now_iso, "home_probability": 0.55, "game_state": {"market_id": 9002}}],
+    }
+    meta = {"kalshi": {"snapshot_count": 1}, "polymarket": {"snapshot_count": 1}}
+    db = _CountingDB([])
+    dropped, withheld = await withhold_settled_market_series(
+        db, history, meta, prefetched_markets=[settled_market, open_market]
+    )
+    assert dropped == 1
+    assert withheld == {9001}
+    assert db.queries == 0
+
+    # Missing ID falls back to querying DB for the un-prefetched market only.
+    missing_settled = SimpleNamespace(
+        id=9003,
+        status="settled",
+        settled_at=None,
+        outcomes=[],
+    )
+    history2 = {
+        "kalshi": [{"timestamp": now_iso, "home_probability": 0.98, "game_state": {"market_id": 9003}}],
+    }
+    meta2 = {"kalshi": {"snapshot_count": 1}}
+    db2 = _CountingDB([missing_settled])
+    dropped2, withheld2 = await withhold_settled_market_series(
+        db2, history2, meta2, prefetched_markets=[open_market]
+    )
+    assert dropped2 == 1
+    assert withheld2 == {9003}
+    assert db2.queries == 1
+
+
+@pytest.mark.asyncio
+async def test_pre_kickoff_scheduled_route_loads_linked_futures_markets_once():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from tests.test_history_play_end_not_result_write_1833 import (
+        _Session,
+        _books,
+    )
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    tip = now + timedelta(hours=3)
+    event = SimpleNamespace(
+        id=140744,
+        status="scheduled",
+        commence_time=tip,
+        completed_at=None,
+        home_team_name="Harbor Hawks",
+        away_team_name="Cedar Owls",
+        home_team_id=101,
+        away_team_id=102,
+        home_score=None,
+        away_score=None,
+        sport=SimpleNamespace(key="basketball_nba"),
+        sport_id=2,
+        box_score_data=None,
+        win_probability_sources={"kalshi": {"value": 0.55}},
+    )
+    kalshi_with_market = [
+        SimpleNamespace(
+            source="kalshi",
+            captured_at=now - timedelta(minutes=15),
+            home_probability=0.55,
+            away_probability=0.45,
+            game_state={"market_id": 77101},
+        )
+    ]
+
+    class _CountingPreKickoffSession(_Session):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.futures_market_queries = 0
+
+        async def execute(self, stmt, *args, **kwargs):
+            sql = str(stmt)
+            if "FROM futures_markets" in sql:
+                self.futures_market_queries += 1
+            return await super().execute(stmt, *args, **kwargs)
+
+    session = _CountingPreKickoffSession(event, _books(now - timedelta(minutes=30)), kalshi_with_market, [])
+    payload = await events_route.get_event_odds_history(
+        event_id=140744,
+        hours=24,
+        response=MagicMock(headers={}),
+        db=session,
+    )
+    assert payload["event_id"] == 140744
+    assert session.futures_market_queries == 1
