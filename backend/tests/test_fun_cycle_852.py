@@ -1,6 +1,7 @@
 """Two private nights using invented facts and votes. No production requests."""
 
 import importlib
+from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -443,9 +444,12 @@ def test_measure_both_catalog_leaders_even_when_the_deal_would_hide_them(
         frozen, export, c.fingerprint(frozen), NOW + timedelta(hours=12)
     )
     added = after - before.keys()
-    assert {x["key"] for x in history if x["source"] == "evaluation"} == added
-    assert result["sources"]["evaluation"]["judgments"] == len(added)
-    assert all(x["source"] == before[x["key"]] for x in history if x["key"] in before)
+    evaluation = {x["key"] for x in history if x["source"] == "evaluation"}
+    assert added <= evaluation <= required
+    assert result["sources"]["evaluation"]["judgments"] == len(evaluation)
+    assert all(
+        x["source"] == before[x["key"]] for x in history if x["key"] not in evaluation
+    )
 
 
 def test_refuse_an_incomplete_top_twenty_even_under_a_new_pin(c):
@@ -487,5 +491,32 @@ def test_never_spend_random_reserved_or_last_finder_slot_on_leaders(c):
     assert c.include_leaders(draw, {first}, "day") == draw
     with pytest.raises(ValueError, match="both top 20"):
         c.include_leaders(draw, {third}, "day")
-    covered = c.include_leaders(draw + [(fourth, "daily")], {third, second}, "day")
-    assert dict(covered) == dict(draw + [(third, "evaluation")])
+    covered = c.include_leaders(draw + [(fourth, "daily")], {third}, "day")
+    assert dict(covered)[third] == "evaluation"
+    assert dict(covered)[first] == "random"
+    assert dict(covered)[reserved] == "daily"
+    assert sum(k in dict(covered) for k in (second, fourth)) == 1
+
+
+def test_favored_finder_gets_no_extra_credit_for_leaders(c):
+    # Each finder originally drew 15 practice cards, four Great. The two
+    # models favor the first finder and agree on fewer of the others' Greats.
+    keys = list(
+        islice((k for i in count() if c.practice_key(k := f"fun:paper:vote-{i}")), 400)
+    )
+    sources = c.SOURCES[:-1]
+    draw = [(key, sources[i // 15]) for i, key in enumerate(keys[:120])]
+    great = {k for i, (k, _) in enumerate(draw) if i % 15 < 4}
+    known = {k for i, (k, _) in enumerate(draw) if i % 15 < (4 if i < 15 else 1)}
+    leaders = known | set(keys[120 : 120 + 40 - len(known)])
+    judgments = Counter()
+    wins = Counter()
+    for night in range(300):
+        result = dict(c.include_leaders(draw, leaders, f"day-{night}"))
+        assert len(result) == 120 and leaders <= result.keys()
+        for k, source in result.items():
+            if source != "evaluation":
+                judgments[source] += 1
+                wins[source] += k in great
+    for source in sources:
+        assert abs(wins[source] / judgments[source] - 4 / 15) < 0.015

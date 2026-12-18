@@ -125,7 +125,8 @@ def include_leaders(
 
     Choose replacements by a separate hash from the final display order.
     Preserve all random and reserved picks, plus each finder's last slot.
-    No finder earns credit for additional items picked solely for evaluation.
+    Select from all eligible slots, including leaders. If a selected slot
+    was a leader it must come back, but without credit to its finder.
     """
     missing = leaders - dict(draw).keys()
     if not missing:
@@ -133,14 +134,11 @@ def include_leaders(
     left = Counter(source for key, source in draw if practice_key(key))
     remove = set()
     for key, source in sorted(draw, key=lambda pair: digest(day, "replace", pair[0])):
-        if (
-            source != "random"
-            and left[source] > 1
-            and practice_key(key)
-            and key not in leaders
-        ):
+        if source != "random" and left[source] > 1 and practice_key(key):
             left[source] -= 1
             remove.add(key)
+            if key in leaders:
+                missing.add(key)
             if len(remove) == len(missing):
                 break
     n.require(len(remove) == len(missing), "Cannot cover both top 20 lists")
