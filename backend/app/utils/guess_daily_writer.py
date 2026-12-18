@@ -1306,6 +1306,10 @@ _YES_CLAUSE_NEGATION_OR_EXCLUSION_RE = re.compile(
 _YES_CLAUSE_POSSESSIVE_ROLE_RE = re.compile(
     r"(?:'s|’s|’)\s+[a-z]",
 )
+_YES_CLAUSE_NAME_PARTICLE_PATTERN = r"(?:of|the|de|van|von|la|el)"
+_BARE_MONTH_NAME_CONTINUATION_RE = re.compile(
+    rf"^\s+(?:{_YES_CLAUSE_NAME_PARTICLE_PATTERN}\s+)?[A-Z]",
+)
 _YES_CLAUSE_JOINT_SUBJECT_RE = re.compile(
     r"\b(?:and|both)\b|&",
     re.IGNORECASE,
@@ -1534,7 +1538,7 @@ def _extract_yes_clause_grounding_clauses(
             is_joint = bool(_YES_CLAUSE_JOINT_SUBJECT_RE.search(subj_span))
             if not is_joint:
                 lead_m = re.match(
-                    r"^(?:the|an|a)?\s*([A-Z][A-Za-z'’.-]+(?:\s+(?:(?:of|the|de|van|von|la|el)\s+)?[A-Z][A-Za-z'’.-]+)*)\b(?:\s+([a-z][a-z'’-]*))?",
+                    rf"^(?:the|an|a)?\s*([A-Z][A-Za-z'’.-]+(?:\s+(?:{_YES_CLAUSE_NAME_PARTICLE_PATTERN}\s+)?[A-Z][A-Za-z'’.-]+)*)\b(?:\s+([a-z][a-z'’-]*))?",
                     subj_span,
                 )
                 if lead_m and lead_m.group(2) and lead_m.group(2) not in {"of", "the", "for", "by", "from", "in", "on", "at"}:
@@ -1547,7 +1551,7 @@ def _extract_yes_clause_grounding_clauses(
 
             clause_subj_tuples: list[tuple[str, ...]] = []
             for cand_m in re.finditer(
-                r"\b[A-Z][A-Za-z'’.-]+(?:\s+(?:(?:of|the|de|van|von|la|el)\s+)?[A-Z][A-Za-z'’.-]+)*\b",
+                rf"\b[A-Z][A-Za-z'’.-]+(?:\s+(?:{_YES_CLAUSE_NAME_PARTICLE_PATTERN}\s+)?[A-Z][A-Za-z'’.-]+)*\b",
                 subj_span,
             ):
                 phrase = cand_m.group(0).strip()
@@ -1739,7 +1743,7 @@ def _extract_bounded_date_anchors(
                 r"\b(?:month|end)\s+of\s+may\b", m.group(0), re.I
             ):
                 continue
-            if re.match(r"^\s+[A-Z]", src[m.end() :]):
+            if _BARE_MONTH_NAME_CONTINUATION_RE.match(src[m.end() :]):
                 continue
         m_num = 5 if m_tok == "may" else _MONTH_TOKEN_TO_NUM.get(m_tok)
         if not m_num:

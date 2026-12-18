@@ -148,6 +148,20 @@ def test_deadline_direction_does_not_treat_month_first_names_as_dates():
             resolution_date="2025-06-15T23:59:00+00:00",
             rules="Resolves Yes if the new album by May Tran reaches No. 1 on the Pop Chart before June 15, 2025.",
         ),
+        980708: _base_detail(
+            980708,
+            now,
+            name="April de Vries Album",
+            resolution_date="2025-06-15T23:59:00+00:00",
+            rules="Resolves Yes if the new album by April de Vries reaches No. 1 on the Pop Chart before June 15, 2025.",
+        ),
+        980709: _base_detail(
+            980709,
+            now,
+            name="June van Dijk Album",
+            resolution_date="2025-06-15T23:59:00+00:00",
+            rules="Resolves Yes if the new album by June van Dijk reaches No. 1 on the Pop Chart before June 15, 2025.",
+        ),
     }
 
     good_cases = [
@@ -165,6 +179,16 @@ def test_deadline_direction_does_not_treat_month_first_names_as_dates():
             "The new album from May Tran reaches No. 1 on the Pop Chart before June 15, 2025",
             "May Tran hits No. 1 before June 15, 2025",
             980707,
+        ),
+        (
+            "The new album from April de Vries reaches No. 1 on the Pop Chart before June 15, 2025",
+            "April de Vries hits No. 1 before June 15, 2025",
+            980708,
+        ),
+        (
+            "The new album from June van Dijk reaches No. 1 on the Pop Chart before June 15, 2025",
+            "June van Dijk hits No. 1 before June 15, 2025",
+            980709,
         ),
     ]
     for prompt, short, mid in good_cases:
