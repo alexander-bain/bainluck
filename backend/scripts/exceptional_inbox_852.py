@@ -32,7 +32,7 @@ def history(records: list[dict]) -> dict[str, tuple[int, int]]:
             or key in seen
             or fun_reserved(FUN_SINGLES, key)
             or source not in SOURCES
-            or row["answer"] not in {"great", "keep", "dull", "fix"}
+            or row["answer"] not in {"great", "keep", "dull", "fix", "drop"}
         ):
             raise ValueError("Invalid practice attribution")
         seen.add(key)
