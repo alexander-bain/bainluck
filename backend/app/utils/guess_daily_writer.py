@@ -1938,8 +1938,7 @@ _QUANTITY_PAIRED_UNIT_WORDS = (
     "degree|degrees|percent|dollar|dollars|mile|miles"
 )
 _SECOND_TIME_UNIT_RE = re.compile(
-    r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second"
-    r"(?!\s+(?:tie|time|round|game|half|quarter|place|chance|attempt|try)\b)\b",
+    r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second(?!\s+tie\b)\b",
     re.IGNORECASE,
 )
 _ONE_WITH_UNIT_RE = re.compile(
@@ -2413,15 +2412,9 @@ def _clause_grounding_gaps(
         is_hypothetical_boundary = bool(
             ord_int is not None
             and ord_int >= 2
-            and (
-                str(ord_int - 1) in supported_numbers
-                or str(ord_int + 1) in supported_numbers
-                or str(ord_int - 1) in corpus_tokens
-                or str(ord_int + 1) in corpus_tokens
-            )
+            and (str(ord_int - 1) in supported_numbers or str(ord_int - 1) in corpus_tokens)
             and re.search(
-                r"\b(?:would\s+(?:leave|miss|fall|put|keep|rule)|won['’]t\s+(?:count|qualify|do)|"
-                r"does\s+not\s+count|doesn['’]t\s+count|on\s+the\s+outside)\b",
+                r"\b(?:would\s+(?:leave|miss)|on\s+the\s+outside)\b",
                 src,
                 re.I,
             )
@@ -2436,18 +2429,13 @@ def _clause_grounding_gaps(
         ):
             _add_gap(full_ord)
 
-    _structural_half_prefixes = {
-        "first", "second", "opening", "closing", "back", "front", "return",
-        "other", "top", "bottom", "upper", "lower", "former", "latter",
-        "final", "last", "early", "late",
-    }
     lower_words = [w.casefold() for w in re.findall(r"[A-Za-z]+(?:['’][A-Za-z]+)*", src)]
     for idx_w, w in enumerate(lower_words):
         if w in _MULTIPLIER_OR_SCALE_NUMBER_WORDS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
             if w == "half":
                 prev_hw = lower_words[idx_w - 1] if idx_w > 0 else ""
                 next_hw = lower_words[idx_w + 1] if idx_w + 1 < len(lower_words) else ""
-                if prev_hw in _structural_half_prefixes and next_hw not in {"percent", "a", "an"}:
+                if prev_hw == "return" and next_hw not in {"percent", "a", "an"}:
                     continue
             _add_gap(w)
     for m in _ONE_WITH_UNIT_RE.finditer(src):
@@ -2503,10 +2491,7 @@ def _clause_grounding_gaps(
                 continue
             _add_gap(w)
         if w in _RESULT_CLAIM_VERBS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
-            if prev_w in {
-                "could", "cannot", "can't", "can’t",
-                "won't", "won’t", "couldn't", "couldn’t",
-            }:
+            if w == "beat" and prev_w == "could":
                 continue
             _add_gap(w)
     if not is_roast:
@@ -2581,11 +2566,7 @@ def _clause_grounding_gaps(
         first_word_seen = True
         if "\x00" in raw_tok:
             continue
-        clean = re.sub(
-            r"(?:'s|’s|'re|’re|'ve|’ve|'ll|’ll|'d|’d|'m|’m|n't|n’t)$",
-            "",
-            raw_tok,
-        ).strip(".")
+        clean = re.sub(r"(?:'s|’s|'re|’re)$", "", raw_tok).strip(".")
         if not clean or len(clean) < 2:
             continue
         low = clean.casefold()
