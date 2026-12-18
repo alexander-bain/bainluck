@@ -1,6 +1,9 @@
 import Combine
 import Network
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 import UserNotifications
 
 /// #12619 PR 1 — Playable iPhone 15-card daily game (`GET /api/guess/today`).
@@ -458,16 +461,20 @@ struct DailyGameView12619: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                vm.flushPendingBackTomorrowIfNeeded(isSignedIn: isSignedIn)
-                if isSignedIn {
-                    accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
-                }
+                handleForegroundActivationTrack3()
             }
         }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in
+            handleForegroundActivationTrack3()
+        }
+        #endif
         .onChange(of: isSignedIn) { _, signedIn in
             guard signedIn else { return }
             vm.flushPendingBackTomorrowIfNeeded(isSignedIn: true)
-            guard vm.phase == .finished, !vm.isPracticeReplay, vm.restoredAccountGame == nil, let pack = vm.pack else { return }
+            guard vm.phase == .finished, !vm.isPracticeReplay,
+                  vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil,
+                  let pack = vm.pack else { return }
             let uid = resolvedAccountUserId
             accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
             let payload = buildFinishedSyncPayload(pack: pack, source: "device")
@@ -488,6 +495,14 @@ struct DailyGameView12619: View {
                 return
             }
             await monitorAccountSyncReconnect15290()
+        }
+        .task(id: "\(vm.phase == .finished)-\(boardPostError != nil)") {
+            guard vm.phase == .finished,
+                  boardPostError != nil,
+                  let pack = vm.pack else {
+                return
+            }
+            await monitorBoardPostReconnectTrack3(pack: pack)
         }
         .sheet(
             item: $boardNamePromptPurpose,
@@ -3267,7 +3282,8 @@ struct DailyGameView12619: View {
         groupCode: String,
         entryId: Int?
     ) {
-        guard isSignedIn, !vm.isPracticeReplay, vm.restoredAccountGame == nil else { return }
+        guard isSignedIn, !vm.isPracticeReplay,
+              vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
         let resolvedEntryId = entryId
             ?? groupStore.submittedEntryId(groupCode: groupCode, dayPT: vm.edition?.day ?? pack.id)
             ?? currentPlayerPublicBoardEntryId
@@ -3284,9 +3300,20 @@ struct DailyGameView12619: View {
     }
 
     @MainActor
-    private func monitorAccountSyncReconnect15290() async {
+    private func handleForegroundActivationTrack3() {
+        vm.flushPendingBackTomorrowIfNeeded(isSignedIn: isSignedIn)
+        if isSignedIn {
+            accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
+        }
+        if vm.phase == .finished, boardPostError != nil, let pack = vm.pack {
+            Task { await autoSyncFinishedBoard(pack: pack) }
+        }
+    }
+
+    @MainActor
+    private func waitForNetworkReconnect(label: String) async -> Bool {
         let monitor = NWPathMonitor()
-        let queue = DispatchQueue(label: "com.bainluck.daily-sync-reconnect")
+        let queue = DispatchQueue(label: label)
         var sawOffline = false
         let stream = AsyncStream<NWPath.Status> { continuation in
             monitor.pathUpdateHandler = { path in
@@ -3302,11 +3329,28 @@ struct DailyGameView12619: View {
             if status != .satisfied {
                 sawOffline = true
             } else if sawOffline {
-                accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
-                break
+                monitor.cancel()
+                return true
             }
         }
         monitor.cancel()
+        return false
+    }
+
+    @MainActor
+    private func monitorAccountSyncReconnect15290() async {
+        guard await waitForNetworkReconnect(label: "com.bainluck.daily-sync-reconnect") else { return }
+        accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
+    }
+
+    @MainActor
+    private func monitorBoardPostReconnectTrack3(pack: DailyGamePack12619) async {
+        guard await waitForNetworkReconnect(label: "com.bainluck.daily-board-post-reconnect"),
+              vm.phase == .finished,
+              boardPostError != nil else {
+            return
+        }
+        await autoSyncFinishedBoard(pack: pack)
     }
 
     @ViewBuilder
@@ -4107,13 +4151,18 @@ struct DailyGameView12619: View {
 
     @MainActor
     func autoSyncFinishedBoard(pack: DailyGamePack12619) async {
-        guard vm.restoredAccountGame == nil else { return }
+        guard vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
         guard !vm.isPracticeReplay, !isPostingFinishedScore else { return }
         isPostingFinishedScore = true
         defer { isPostingFinishedScore = false }
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
-        let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
+        let restoredGroupCode = DailyGameGroupBoardLogic12619.isValidGroupCode(vm.restoredAccountGame?.metaJson?.groupCode)
+            ? vm.restoredAccountGame?.metaJson?.groupCode
+            : nil
+        let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode)
+            ? groupCode
+            : (keptGroupCodeState ?? restoredGroupCode)
         let outcome = await boardAutoSender.sendFinishedGame(
             dayPT: dayPT,
             answers: cleanAnswers,
