@@ -18,9 +18,14 @@ def test_disallowed_subject_category_uses_word_boundaries() -> None:
     assert gdw.is_disallowed_daily_subject("Regional treaty status", category="World,Geopolitics")
     assert gdw.is_disallowed_daily_subject("Autumn ballot race", category="Elections")
     assert gdw.is_disallowed_daily_subject("Arena finals series", category="Esports")
+    assert gdw.is_disallowed_daily_subject("Quiet title", category="foreign_election")
+    assert gdw.is_disallowed_daily_subject("Quiet title", category="esports_lol")
+    assert gdw.is_disallowed_daily_subject("Quiet title", category="Elections2026")
+    assert gdw.is_disallowed_daily_subject("Quiet title", category="politics_world")
+    assert gdw.is_disallowed_daily_subject("Quiet title", category="us-elections")
 
 
-def test_yes_no_outcome_grounding_checks_supplied_description_and_group_title() -> None:
+def test_yes_no_outcome_grounding_uses_subject_entities_not_generic_description_words() -> None:
     ref = datetime(2024, 6, 1, 12, 0, tzinfo=timezone.utc)
     detail = {
         "id": 9101,
@@ -58,9 +63,9 @@ def test_yes_no_outcome_grounding_checks_supplied_description_and_group_title() 
 
     bad_card = dict(
         good_card,
-        prompt="Kestrel Bay wins the autumn regatta",
-        short="Kestrel Bay regatta",
-        context="Resolves before December 31, 2024.",
+        prompt="Kestrel Bay puts out a new studio album",
+        short="Kestrel Bay studio album",
+        context="Kestrel Bay has until December 31, 2024 to finish it.",
     )
     bad_reasons: list[str] = []
     with patch.object(gdw, "resolve_card_from_markets", return_value=object()):
@@ -75,6 +80,29 @@ def test_yes_no_outcome_grounding_checks_supplied_description_and_group_title() 
         )
     assert not ok_bad
     assert "outcome_not_grounded" in bad_reasons
+
+    # Generic description words (official, weekly, singles, chart, Tuesday) must not ground another artist.
+    detail_chart = {
+        "id": 9102,
+        "name": "Will Mireya Sol hit No. 1?",
+        "description": "Will Mireya Sol top the official weekly singles chart published Tuesday in 2025?",
+        "group_title": "Official Weekly Singles Chart",
+        "rules": "Resolves Yes if Mireya Sol reaches No. 1 on the official weekly singles chart published Tuesday.",
+        "end_date": "2024-12-31T23:59:00+00:00",
+        "resolution_date": "2024-12-31T23:59:00+00:00",
+        "outcomes": [{"name": "Yes"}, {"name": "No"}],
+    }
+    for line in (
+        "Caleb Vance stays on the weekly list published Tuesday",
+        "Caleb Vance leads the official singles race",
+        "Caleb Vance will top the week",
+    ):
+        assert not gdw._text_grounds_target(
+            line,
+            outcome_name="Yes",
+            market_name=detail_chart["name"],
+            extra_entity_tokens=gdw._market_target_entity_tokens(detail_chart),
+        )
 
 
 def test_r18_allows_singular_project_and_no_estimated_clause_while_refusing_forecasts() -> None:

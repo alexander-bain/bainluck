@@ -725,12 +725,14 @@ def is_disallowed_daily_subject(*texts: str, category: str = "") -> bool:
             if any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports")):
                 return False
         return True
-    if cat_low and re.search(
-        r"\b(?:(?:geo)?politic\w*|elections?|electoral|esports?)\b",
-        cat_low,
-        re.IGNORECASE,
-    ):
-        return True
+    if cat_low:
+        cat_tokens = [tok for tok in re.split(r"[^a-z]+", cat_low) if tok]
+        if any(
+            tok in {"election", "elections", "electoral", "esport", "esports"}
+            or tok.startswith(("politic", "geopolitic"))
+            for tok in cat_tokens
+        ):
+            return True
     if _DISALLOWED_ESPORTS_RE.search(combined) or _DISALLOWED_CONTESTANT_PLACE_RE.search(combined):
         return True
     return False
@@ -1238,19 +1240,106 @@ def _is_count_or_threshold_outcome(outcome_name: str) -> bool:
     return bool(_THRESHOLD_MARKER_RE.search(outcome_name) or _COUNT_OR_THRESHOLD_OUTCOME_RE.search(outcome_name))
 
 
-def _market_target_context_text(detail: Mapping[str, Any]) -> str:
-    """Collect supplied title/description descriptors for Yes/No outcome grounding."""
-    parts: list[str] = []
-    for key in ("name", "description", "group_title"):
+def _market_target_entity_tokens(detail: Mapping[str, Any]) -> set[str]:
+    """Recover proper-noun / entity tokens from supplied description/title fields without generic words."""
+    extra_fields: list[str] = []
+    for key in ("description", "group_title"):
         val = str(detail.get(key) or "").strip()
         if val:
-            parts.append(val)
+            extra_fields.append(val)
     meta = detail.get("market_metadata")
     if isinstance(meta, Mapping):
         et = str(meta.get("event_title") or "").strip()
         if et:
-            parts.append(et)
-    return " ".join(parts)
+            extra_fields.append(et)
+    if not extra_fields:
+        return set()
+
+    lowercase_prose: set[str] = set()
+    for txt in (detail.get("name"), detail.get("description"), detail.get("rules")):
+        for tok in re.findall(r"\b[a-z][a-z'’-]{2,}\b", str(txt or "")):
+            lowercase_prose.add(re.sub(r"(?:'s|’s)$", "", tok).casefold())
+
+    month_names_low = {m.lower() for m in calendar.month_name if m} | {
+        m.lower() for m in calendar.month_abbr if m
+    }
+    ignored = (
+        _STOP_WORDS
+        | _FACTUAL_STOP_WORDS
+        | _NON_ENTITY_TITLE_WORDS
+        | _CONTEXT_FRAMING_STOP_WORDS
+        | _WEEKDAY_NAMES
+        | month_names_low
+        | _OPTION_GENERIC_TOKENS
+        | lowercase_prose
+        | {
+            "will",
+            "yes",
+            "no",
+            "the",
+            "and",
+            "for",
+            "with",
+            "who",
+            "what",
+            "when",
+            "where",
+            "which",
+            "how",
+            "next",
+            "official",
+            "weekly",
+            "monthly",
+            "annual",
+            "daily",
+            "chart",
+            "charts",
+            "list",
+            "lists",
+            "ranking",
+            "rankings",
+            "race",
+            "races",
+            "singles",
+            "album",
+            "albums",
+            "song",
+            "songs",
+            "film",
+            "films",
+            "movie",
+            "movies",
+            "series",
+            "tour",
+            "release",
+            "releases",
+            "winner",
+            "winners",
+            "award",
+            "awards",
+        }
+    )
+
+    tokens: set[str] = set()
+    for field in extra_fields:
+        first_seen = False
+        for m in re.finditer(r"\b([A-Za-z][A-Za-z'’.-]*)", field):
+            raw = m.group(1)
+            is_first = not first_seen
+            first_seen = True
+            clean = re.sub(r"(?:'s|’s|'re|’re)$", "", raw).strip(".")
+            if not clean:
+                continue
+            low = clean.casefold()
+            if low in ignored or (len(low) < 3 and not clean.isupper()):
+                continue
+            if (not is_first and clean[0].isupper()) or (clean.isupper() and len(clean) >= 2):
+                tokens.add(low)
+            elif is_first and clean[0].isupper() and low not in _COMMON_NON_NAME_STARTERS:
+                after = field[m.end() :]
+                if re.match(r"^\s+[A-Z][a-z'’-]+", after):
+                    tokens.add(low)
+    return tokens
 
 
 def _text_grounds_target(
@@ -1258,7 +1347,7 @@ def _text_grounds_target(
     *,
     outcome_name: str,
     market_name: str,
-    market_context: str = "",
+    extra_entity_tokens: frozenset[str] | set[str] = frozenset(),
 ) -> bool:
     low_text = str(text or "").casefold()
     oname = str(outcome_name or "").strip()
@@ -1272,9 +1361,10 @@ def _text_grounds_target(
             return any(w in text_words for w in out_words)
         return oname.casefold() in low_text
 
-    # Binary Yes/No and count/threshold outcomes: ground against market words (+ count noun if any).
-    source_name = (market_context or market_name) if is_yes_no else market_name
-    target_words = _distinctive_words(source_name)
+    # Binary Yes/No and count/threshold outcomes: ground against market words (+ recovered subject entities for Yes/No).
+    target_words = _distinctive_words(market_name)
+    if is_yes_no and extra_entity_tokens:
+        target_words = target_words | set(extra_entity_tokens)
     if not is_yes_no:
         target_words = target_words | _distinctive_words(oname)
     target_words = _fold_plural_variants(target_words)
@@ -1466,7 +1556,7 @@ def _check_truth_grounding(
                 combined_copy,
                 outcome_name=str(src.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
-                market_context=_market_target_context_text(detail),
+                extra_entity_tokens=_market_target_entity_tokens(detail),
             ):
                 return "outcome_not_grounded"
     elif kind == "versus":
@@ -1480,7 +1570,7 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
-                market_context=_market_target_context_text(detail),
+                extra_entity_tokens=_market_target_entity_tokens(detail),
             ):
                 return "outcome_not_grounded"
     elif kind == "leader":
@@ -1498,7 +1588,7 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=market_name,
-                market_context=_market_target_context_text(detail),
+                extra_entity_tokens=_market_target_entity_tokens(detail),
             ):
                 return "outcome_not_grounded"
 
