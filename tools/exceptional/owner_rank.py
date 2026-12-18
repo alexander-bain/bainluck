@@ -303,10 +303,15 @@ def totals(
     ):
         raise ValueError("Incomplete or unsafe evaluation")
     top = ordered[:20]
+    distinct_subjects = {
+        subject.strip()
+        for k in top
+        if isinstance(subject := subjects.get(k), str) and subject.strip()
+    }
     return dict(
         great_20=sum(grades[k] == "great" for k in top),
         great_or_keep_20=sum(grades[k] in {"great", "keep"} for k in top),
-        subjects_20=len({subjects[k] for k in top if subjects.get(k)}),
+        subjects_20=len(distinct_subjects),
         great=sum(v == "great" for v in grades.values()),
         judgments=len(grades),
     )

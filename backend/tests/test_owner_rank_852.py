@@ -206,3 +206,26 @@ def test_night_frozen_and_previously_unused(monkeypatch):
     overlap = m.fit({rows[30].key: rows[30]}, {rows[30].key: "great"})
     with pytest.raises(ValueError):
         n.plan(data, n.serialize(overlap), now)
+
+
+@pytest.mark.parametrize(
+    ("extra", "distinct"),
+    [
+        ("", 15),
+        (" ", 15),
+        (" \t\u2003", 15),
+        ("id0", 15),
+        ("  id0\n", 15),
+        ("id1\u00a0", 15),
+        (" id15 ", 16),
+    ],
+)
+def test_promotion_counts_trimmed_distinct_subjects(extra, distinct):
+    ids = keys(100)
+    subjects = {k: f"id{i}" for i, k in enumerate(ids[:15])}
+    subjects[ids[15]] = extra
+    votes = dict.fromkeys(ids, "keep") | dict.fromkeys(ids[:3], "great")
+    totals = m.totals(ids, votes, subjects)
+    assert totals["subjects_20"] == distinct
+    prior = dict(totals, subjects_20=15, great_20=1)
+    assert m.wins(prior, totals) == (distinct == 16)
