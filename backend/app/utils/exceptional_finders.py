@@ -1,0 +1,364 @@
+"""Private inbox proposals. All sources compete for judgments, never player slots.
+
+The group has a common idea. Each claim retains its own proposition and window.
+Comparing probabilities is not a prediction of which event happens first.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from statistics import median
+from typing import Iterable, Mapping, Sequence
+
+SOURCES = (
+    "daily",
+    "code",
+    "surprise",
+    "milestone",
+    "unexpected",
+    "decisions",
+    "culture",
+    "comparisons",
+    "random",
+)
+LINE = re.compile(
+    r"\b(?:point spread|moneyline|over/under|total points|receiving yards|strikeouts?|handicap|first quarter|puck line|passing yards)\b",
+    re.I,
+)
+RECORD = re.compile(
+    r"\b(?:first (?:ever|time|person|woman|man|team)|break (?:a |the )?(?:[\w-]+ ){0,3}record|all.time|milestone|unbeaten|longest|youngest|oldest|consecutive|surpass|streak)\b",
+    re.I,
+)
+UNEXPECTED = re.compile(
+    r"\b(?:return from retirement|retire|cameo|guest|host|perform|sing|appear on|reunite|run for|buy|launch|announc\w*|resign|marry|engaged|join|fight)\b",
+    re.I,
+)
+CONSEQUENCE = re.compile(
+    r"\b(?:veto|resign|approve[sd]?|ratify|ban(?:ned)?|court|ruling|sanction\w*|treaty|peace|ceasefire|sign(?:ed)? into law|interest rates?|election|acquire|go public|step down|repeal|strike down)\b",
+    re.I,
+)
+CULTURE = re.compile(
+    r"\b(?:oscar\w*|award\w*|album|sequel|movie|series finale|festival|box office|premiere|trailer|delay\w*|engaged|casting|concert|grammy\w*|charts?|streaming|song|tour|perform\w*)\b",
+    re.I,
+)
+ENGAGEMENT = re.compile(
+    r"\b.{1,80}\band\b.{1,80}\b(?:get |become |be )?engaged\b", re.I
+)
+DELAY = re.compile(
+    r"\b(?:delayed|postponed|push(?:ed)? back|release date (?:change|move))\b", re.I
+)
+MATH = re.compile(
+    r"\b(?:conjecture|hypothesis|theorem|math(?:ematical)? problem)\b", re.I
+)
+AI = re.compile(
+    r"\b(?:AI|artificial intelligence|language model|machine learning|automated prover)\b",
+    re.I,
+)
+
+
+def digest(*parts: str) -> str:
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Candidate:
+    key: str
+    title: str
+    topic: str
+    subject: str
+    chance: float | None
+    observed: datetime
+    deadline: datetime
+    # An affirmative probability already resolved to one proposition by the caller.
+    proposition: bool
+    familiar: bool = False
+    person: bool = False
+    # A verified group supplied by the catalog proposer, independent of the deadline.
+    family: str = ""
+    rules: str = ""
+
+    def eligible(self, now: datetime) -> bool:
+        return bool(
+            self.key
+            and self.title.strip()
+            and self.subject
+            and self.topic
+            and not LINE.search(self.title)
+            and "%" not in self.title
+            and self.proposition
+            and type(self.chance) in (float, int)
+            and 0 < self.chance < 1
+            and self.observed.tzinfo
+            and self.deadline.tzinfo
+            and now.tzinfo
+            and self.observed <= now < self.deadline
+            and now - self.observed <= timedelta(days=2)
+        )
+
+
+def theme(m: Candidate) -> str:
+    """A high-precision seed for the local set miner, extensible by verified families."""
+    if m.topic in {"entertainment", "movies", "film"} and DELAY.search(m.title):
+        return "release_delays"
+    if m.topic in {"entertainment", "culture", "people"} and ENGAGEMENT.search(m.title):
+        return "engagements"
+    if MATH.search(m.title) and re.search(
+        r"\b(?:solv\w*|prov\w*|proof|resolv\w*)\b", m.title, re.I
+    ):
+        if AI.search(m.title) and not re.search(
+            r"\b(?:without|excluding|no)\s+(?:an? )?AI\b", m.title, re.I
+        ):
+            return "ai_math"
+        return "math"
+    return m.family
+
+
+@dataclass(frozen=True)
+class Format:
+    kind: str
+    prompt: str
+    members: tuple[str, ...]
+
+
+def packages(rows: Sequence[Candidate], day: str, limit: int = 4) -> list[Format]:
+    """Select several different ways to play the same material.
+
+    Only call with eligible records. The roster is shuffled independently of chances.
+    Include exact titles at rendering. Neither shared deadlines nor interchangeable
+    resolutions are presumed. Never include the answer or a rank in the display.
+    """
+    if not 3 <= limit <= 10:
+        raise ValueError("Group size must be 3 to 10")
+    pools: dict[str, list[Candidate]] = defaultdict(list)
+    for m in rows:
+        name = theme(m)
+        if name and m.proposition and m.chance is not None:
+            pools[name].append(m)
+    result = []
+    for name, group in sorted(pools.items()):
+        picked: dict[str, Candidate] = {}
+        for m in sorted(group, key=lambda m: digest(day, name, m.key)):
+            picked.setdefault(m.subject, m)
+        pool = list(picked.values())
+        if len(pool) < 3:
+            continue
+        # A display tie is not a playable "highest". Seek another lineup instead.
+        pool.sort(key=lambda m: -float(m.chance))
+        top = pool[0]
+        options = [
+            m
+            for m in pool[1:]
+            if round(100 * float(m.chance)) < round(100 * float(top.chance))
+        ]
+        if len(options) < 2:
+            continue
+        options.sort(key=lambda m: digest(day, "challenger", m.key))
+        lineup = [top, *options[: limit - 1]]
+        keys = tuple(
+            sorted((m.key for m in lineup), key=lambda k: digest(day, "order", k))
+        )
+        result.append(
+            Format(
+                name, "Which of these has the highest chance under its own terms?", keys
+            )
+        )
+    return result
+
+
+def competing(
+    rows: Iterable[Candidate],
+    now: datetime,
+    daily: Sequence[str],
+    code: Sequence[str],
+    *,
+    limit: int = 5000,
+    previous: Iterable[str] = (),
+) -> tuple[dict[str, list[str]], list[Format]]:
+    """Use one fresh market universe for the six rules and both pre-existing lists."""
+    if limit < 1:
+        raise ValueError("limit")
+    blocked = set(previous)
+    items = {}
+    for row in rows:
+        if row.key in blocked or not row.eligible(now):
+            continue
+        if row.key in items:
+            raise ValueError("Duplicate identity")
+        items[row.key] = row
+    day = now.date().isoformat()
+    ranks: dict[str, dict[str, float]] = {name: {} for name in SOURCES}
+    for name, keys in (("daily", daily), ("code", code)):
+        for j, k in enumerate(keys):
+            if k in items:
+                ranks[name].setdefault(k, -float(j))
+    prices: dict[str, list[float]] = defaultdict(list)
+    for m in items.values():
+        prices[m.topic].append(float(m.chance))
+    mid = {t: median(v) for t, v in prices.items() if len(v) >= 8}
+    buckets: dict[int, dict[str, list[Candidate]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for m in sorted(items.values(), key=lambda x: digest(day, x.key)):
+        p = float(m.chance)
+        # A price far from the topic median is a candidate for human surprise,
+        # not proof of it. Avoid routine near-certainties.
+        if m.topic in mid and 0.05 < p < 0.95 and abs(p - mid[m.topic]) >= 0.25:
+            ranks["surprise"][m.key] = abs(p - mid[m.topic])
+        if RECORD.search(m.title) and 0.03 <= p < 0.40:
+            ranks["milestone"][m.key] = 1 - abs(0.19 - p)
+        if m.person and m.familiar and UNEXPECTED.search(m.title):
+            ranks["unexpected"][m.key] = 1 - abs(0.3 - p)
+        if CONSEQUENCE.search(m.title):
+            ranks["decisions"][m.key] = min(p, 1 - p)
+        if CULTURE.search(m.title) and m.topic in {
+            "entertainment",
+            "movies",
+            "film",
+            "music",
+            "culture",
+            "people",
+            "arts",
+        }:
+            ranks["culture"][m.key] = int(m.familiar) + min(p, 1 - p)
+        # Stable small buckets avoid comparing every pair in a large catalog.
+        buckets[round(100 * p)][m.topic].append(m)
+        ranks["random"][m.key] = 0
+    pairings = []
+    paired = set()
+    for point, by_topic in sorted(buckets.items()):
+        if not 5 <= point <= 95:
+            continue
+        for topic, group in sorted(by_topic.items()):
+            for m in group:
+                if m.key in paired:
+                    continue
+                other = next(
+                    (
+                        b
+                        for delta in (1, -1, 2, -2, 3, -3)
+                        for t, peers in sorted(buckets.get(point + delta, {}).items())
+                        if t != topic
+                        for b in peers[:10]
+                        if 5 <= point + delta <= 95
+                        and b.subject != m.subject
+                        and b.key not in paired
+                        and (m.familiar or b.familiar)
+                    ),
+                    None,
+                )
+                if other is None:
+                    continue
+                pairings.append(
+                    Format(
+                        "cross_topic",
+                        "Which is more likely?",
+                        tuple(
+                            sorted(
+                                (m.key, other.key), key=lambda k: digest(day, "side", k)
+                            )
+                        ),
+                    )
+                )
+                paired.update((m.key, other.key))
+                for r in (other, m):
+                    ranks["comparisons"][r.key] = 1 - abs(
+                        float(other.chance) - float(m.chance)
+                    )
+    sets = packages(list(items.values()), day)
+    for group in sets:
+        for k in group.members:
+            ranks["comparisons"][k] = 2
+    ordered = {}
+    for src, scores in ranks.items():
+        # Do not let one subject or a ladder occupy an entire queue.
+        ordered[src] = []
+        seen = set()
+        for k in sorted(scores, key=lambda k: (-scores[k], digest(day, src, k))):
+            if src != "random" and items[k].subject in seen:
+                continue
+            seen.add(items[k].subject)
+            ordered[src].append(k)
+            if len(ordered[src]) == limit:
+                break
+    return ordered, sets + pairings
+
+
+def allocate(
+    queues: Mapping[str, Sequence[str]],
+    history: Mapping[str, tuple[int, int]],
+    slots: int,
+    day: str,
+) -> list[tuple[str, str]]:
+    """Smoothed Great rates, one floor per source, ten percent exploration.
+
+    Returns a private attribution key. Only the shuffled market IDs go to the inbox.
+    Sparse queues yield explicit short batches, never a silently lower random floor.
+    """
+    if (
+        set(queues) != set(SOURCES)
+        or not day
+        or type(slots) is not int
+        or slots < 10
+        or set(history) - set(SOURCES)
+    ):
+        raise ValueError("Incomplete draw")
+    weights = {}
+    for name in SOURCES:
+        good, n = history.get(name, (0, 0))
+        if not (type(good) is int and type(n) is int and 0 <= good <= n):
+            raise ValueError("Invalid history")
+        weights[name] = (good + 1) / (n + 10)
+    needed = math.ceil(slots / 10)
+    choices = {s: tuple(dict.fromkeys(queues[s])) for s in SOURCES}
+    if any(
+        not isinstance(k, str) or not k.strip() for q in choices.values() for k in q
+    ):
+        raise ValueError("Invalid candidate")
+    if len(choices["random"]) < needed:
+        raise ValueError("Insufficient random inventory")
+    taken: dict[str, str] = {}
+
+    def place(source: str, trail: set[str]) -> bool:
+        # An overlap must not steal the only viable item from another queue.
+        # Reroute a previous assignment only when all free choices are exhausted.
+        if source in trail:
+            return False
+        trail.add(source)
+        for key in choices[source]:
+            if key not in taken:
+                taken[key] = source
+                return True
+        for key in choices[source]:
+            if place(taken[key], trail):
+                taken[key] = source
+                return True
+        return False
+
+    for source in sorted(SOURCES[:-1], key=lambda v: (len(choices[v]), v)):
+        if not place(source, set()):
+            raise ValueError("No distinct proposal from " + source)
+    for _ in range(needed):
+        if not place("random", set()):
+            raise ValueError("Cannot fill exploration slots")
+    counts = Counter(taken.values())
+    pending = {s: iter(q) for s, q in choices.items()}
+
+    def add(s: str) -> bool:
+        for k in pending[s]:
+            if k not in taken:
+                taken[k] = s
+                counts[s] += 1
+                return True
+        return False
+
+    while len(taken) < slots:
+        priority = sorted(SOURCES[:-1], key=lambda s: ((counts[s] + 1) / weights[s], s))
+        if not any(add(s) for s in priority):
+            if not add("random"):
+                raise ValueError("Not enough distinct candidates")
+    return sorted(taken.items(), key=lambda pair: digest(day, "blind", pair[0]))
