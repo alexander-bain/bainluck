@@ -747,3 +747,35 @@ def test_r08_ignores_market_rules_boilerplate_triplets_and_r16_ignores_non_conte
             ev_placing,
             refusal_ids=("R16",),
         ) == ["R16:contestant_placing"]
+
+    for ev_r07_ok in (
+        "Missing entries are not treated as zero.",
+        "Blank reports do not count as 0 in the final tally.",
+        "Unreported days are never scored as zero.",
+        "Empty filings aren't read as nil.",
+        "Unrated items are treated as non-zero in the ledger.",
+        "Absent records do not register as 0.",
+    ):
+        assert (
+            sheet_v3_refusal_faults(
+                "Oak Hall vs Pine Hall gate attendance",
+                ev_r07_ok,
+                refusal_ids=("R07",),
+            )
+            == []
+        ), ev_r07_ok
+
+    for ev_r07_bad in (
+        "Missing entries are not counted, wait; unreported rows are treated as zero.",
+        "Blank entries are not counted; missing ones become zero.",
+        "Where the feed shows no entry, we read it as nil.",
+        "Blank entries aren't counted as 0; no report means nothing.",
+    ):
+        assert (
+            sheet_v3_refusal_faults(
+                "Oak Hall vs Pine Hall gate attendance",
+                ev_r07_bad,
+                refusal_ids=("R07",),
+            )
+            == ["R07:both_readings_missing_side"]
+        ), ev_r07_bad
