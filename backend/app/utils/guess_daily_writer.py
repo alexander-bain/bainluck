@@ -1306,6 +1306,10 @@ _YES_CLAUSE_NEGATION_OR_EXCLUSION_RE = re.compile(
 _YES_CLAUSE_POSSESSIVE_ROLE_RE = re.compile(
     r"(?:'s|’s|’)\s+[a-z]",
 )
+_YES_CLAUSE_NAME_PARTICLE_PATTERN = r"(?:of|the|de|van|von|la|el)"
+_BARE_MONTH_NAME_CONTINUATION_RE = re.compile(
+    rf"^\s+(?:{_YES_CLAUSE_NAME_PARTICLE_PATTERN}\s+)?[A-Z]",
+)
 _YES_CLAUSE_JOINT_SUBJECT_RE = re.compile(
     r"\b(?:and|both)\b|&",
     re.IGNORECASE,
@@ -1534,7 +1538,7 @@ def _extract_yes_clause_grounding_clauses(
             is_joint = bool(_YES_CLAUSE_JOINT_SUBJECT_RE.search(subj_span))
             if not is_joint:
                 lead_m = re.match(
-                    r"^(?:the|an|a)?\s*([A-Z][A-Za-z'’.-]+(?:\s+(?:(?:of|the|de|van|von|la|el)\s+)?[A-Z][A-Za-z'’.-]+)*)\b(?:\s+([a-z][a-z'’-]*))?",
+                    rf"^(?:the|an|a)?\s*([A-Z][A-Za-z'’.-]+(?:\s+(?:{_YES_CLAUSE_NAME_PARTICLE_PATTERN}\s+)?[A-Z][A-Za-z'’.-]+)*)\b(?:\s+([a-z][a-z'’-]*))?",
                     subj_span,
                 )
                 if lead_m and lead_m.group(2) and lead_m.group(2) not in {"of", "the", "for", "by", "from", "in", "on", "at"}:
@@ -1547,7 +1551,7 @@ def _extract_yes_clause_grounding_clauses(
 
             clause_subj_tuples: list[tuple[str, ...]] = []
             for cand_m in re.finditer(
-                r"\b[A-Z][A-Za-z'’.-]+(?:\s+(?:(?:of|the|de|van|von|la|el)\s+)?[A-Z][A-Za-z'’.-]+)*\b",
+                rf"\b[A-Z][A-Za-z'’.-]+(?:\s+(?:{_YES_CLAUSE_NAME_PARTICLE_PATTERN}\s+)?[A-Z][A-Za-z'’.-]+)*\b",
                 subj_span,
             ):
                 phrase = cand_m.group(0).strip()
@@ -1675,6 +1679,138 @@ def _text_grounds_target(
     return True
 
 
+_MONTH_TOKEN_PATTERN = (
+    r"(?:january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|"
+    r"august|aug|september|sept|sep|october|oct|november|nov|december|dec)"
+)
+_DIR_BEFORE_PATTERN = r"(?:on\s+or\s+before|before|prior\s+to|no\s+later\s+than|by|until|through)"
+_DIR_AFTER_PATTERN = r"(?:on\s+or\s+after|after|since|starting(?:\s+on)?|beginning(?:\s+on)?|from)"
+_BOUNDED_MONTH_DATE_RE = re.compile(
+    rf"\b(?P<dir>{_DIR_AFTER_PATTERN}|{_DIR_BEFORE_PATTERN})\s+"
+    rf"(?:(?P<end_of>the\s+end\s+of)\s+)?"
+    rf"(?:(?P<day_first>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?)?"
+    rf"(?P<month>{_MONTH_TOKEN_PATTERN})\.?"
+    rf"(?:\s+(?P<day_second>\d{{1,2}})(?:st|nd|rd|th)?)?"
+    rf"(?:,?\s+(?P<year>20\d{{2}}))?\b",
+    re.IGNORECASE,
+)
+_BOUNDED_YEAR_ONLY_RE = re.compile(
+    rf"\b(?P<dir>{_DIR_AFTER_PATTERN}|{_DIR_BEFORE_PATTERN})\s+"
+    rf"(?:(?P<end_of>the\s+end\s+of)\s+|the\s+start\s+of\s+)?"
+    rf"(?P<year>20\d{{2}})\b",
+    re.IGNORECASE,
+)
+_STRICT_BEFORE_YEAR_RE = re.compile(
+    r"\b(?:before|prior\s+to)\s+(?:the\s+start\s+of\s+)?(20\d{2})\b",
+    re.IGNORECASE,
+)
+_END_OF_YEAR_BOUND_RE = re.compile(
+    r"\b(?:by|before|until|through|at)\s+the\s+end\s+of\s+(20\d{2})\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_resolves_no_sentences(text: str) -> str:
+    return re.sub(
+        r'\bresolves?\s+(?:to\s+)?["“\']?no["”\']?\s+(?:if|when)\b[^.;\n]*[.;\n]?',
+        " ",
+        str(text or ""),
+        flags=re.IGNORECASE,
+    )
+
+
+def _direction_label(raw_dir: str) -> str:
+    low = " ".join(raw_dir.casefold().split())
+    if low.startswith(("on or after", "after", "since", "starting", "beginning", "from")):
+        return "after"
+    return "before"
+
+
+def _extract_bounded_date_anchors(
+    text: str,
+) -> tuple[list[tuple[str, int, Optional[int], Optional[int], bool]], list[tuple[str, int, bool]]]:
+    """Return month-level `(dir, month, day, year, end_of)` and year-only `(dir, year, end_of)` bounds."""
+    src = str(text or "")
+    month_bounds: list[tuple[str, int, Optional[int], Optional[int], bool]] = []
+    consumed_spans: list[tuple[int, int]] = []
+    for m in _BOUNDED_MONTH_DATE_RE.finditer(src):
+        m_tok = m.group("month").casefold()
+        day_str = m.group("day_first") or m.group("day_second")
+        day_num = int(day_str) if day_str and 1 <= int(day_str) <= 31 else None
+        yr_num = int(m.group("year")) if m.group("year") else None
+        if day_num is None and yr_num is None:
+            if m_tok == "may" and m.group("month") != "May" and not re.search(
+                r"\b(?:month|end)\s+of\s+may\b", m.group(0), re.I
+            ):
+                continue
+            if _BARE_MONTH_NAME_CONTINUATION_RE.match(src[m.end() :]):
+                continue
+        m_num = 5 if m_tok == "may" else _MONTH_TOKEN_TO_NUM.get(m_tok)
+        if not m_num:
+            continue
+        month_bounds.append(
+            (_direction_label(m.group("dir")), m_num, day_num, yr_num, bool(m.group("end_of")))
+        )
+        consumed_spans.append((m.start(), m.end()))
+
+    year_bounds: list[tuple[str, int, bool]] = []
+    for m in _BOUNDED_YEAR_ONLY_RE.finditer(src):
+        if any(s <= m.start() and m.end() <= e for s, e in consumed_spans):
+            continue
+        year_bounds.append((_direction_label(m.group("dir")), int(m.group("year")), bool(m.group("end_of"))))
+    return month_bounds, year_bounds
+
+
+def _has_deadline_direction_mismatch(
+    card_text: str,
+    *,
+    positive_market_text: str,
+    end_d: Optional[date],
+) -> bool:
+    """Return True iff `card_text` reverses a directional deadline stated in `positive_market_text`."""
+    c_months, c_years = _extract_bounded_date_anchors(card_text)
+    m_months, m_years = _extract_bounded_date_anchors(positive_market_text)
+
+    for c_dir, cm, cd, cy, c_end_of in c_months:
+        matching_dirs = {
+            m_dir
+            for m_dir, mm, md, my, m_end_of in m_months
+            if mm == cm
+            and (cd is None or md is None or cd == md)
+            and (cy is None or my is None or cy == my)
+        }
+        if matching_dirs and c_dir not in matching_dirs:
+            return True
+        if c_dir == "before" and not c_end_of:
+            has_end_of_month = any(
+                mm == cm and m_end_of and (cy is None or my is None or cy == my)
+                for _, mm, _, my, m_end_of in m_months
+            )
+            has_same_strict = any(
+                m_dir == "before" and not m_end_of and mm == cm and (cy is None or my is None or cy == my)
+                for m_dir, mm, _, my, m_end_of in m_months
+            )
+            if has_end_of_month and not has_same_strict and cd is None:
+                return True
+
+    for c_dir, cy, _ in c_years:
+        matching_y_dirs = {m_dir for m_dir, my, _ in m_years if my == cy}
+        if matching_y_dirs and c_dir not in matching_y_dirs:
+            return True
+
+    # Strictly "< YYYY-01-01" (`before 2025` / `prior to 2025`) conflicts with `by the end of 2025`.
+    mkt_strict_before_years = {int(y) for y in _STRICT_BEFORE_YEAR_RE.findall(positive_market_text)}
+    mkt_end_of_years = {int(y) for y in _END_OF_YEAR_BOUND_RE.findall(positive_market_text)}
+    for by_str in _STRICT_BEFORE_YEAR_RE.findall(card_text):
+        by = int(by_str)
+        if by in mkt_end_of_years and by not in mkt_strict_before_years:
+            prev_end = (end_d - timedelta(days=1)) if end_d is not None else None
+            if end_d is None or (end_d > date(by - 1, 12, 31) and (prev_end is None or prev_end > date(by - 1, 12, 31))):
+                return True
+
+    return False
+
+
 def _check_date_grounding_for_text(
     text: str,
     *,
@@ -1707,6 +1843,22 @@ def _check_date_grounding_for_text(
     else:
         if any(y not in supported_years_for_text for y in years) or any(m not in supported_months for m in months):
             return "deadline_mismatch_end_date"
+
+    meta = detail.get("market_metadata")
+    positive_market_text = " ".join(
+        str(x or "")
+        for x in (
+            detail.get("name"),
+            _strip_resolves_no_sentences(str(detail.get("description") or "")),
+            _strip_resolves_no_sentences(_extract_market_rules_text(detail)),
+            detail.get("group_title"),
+            outcome_name,
+            (meta or {}).get("event_title") if isinstance(meta, Mapping) else "",
+        )
+        if x
+    )
+    if _has_deadline_direction_mismatch(text, positive_market_text=positive_market_text, end_d=end_d):
+        return "deadline_mismatch_end_date" if end_d is not None else "deadline_unverified_no_end_date"
 
     prev_d = (end_d - timedelta(days=1)) if end_d is not None else None
     text_only_months, _ = _extract_mentioned_months_and_years(

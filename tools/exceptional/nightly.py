@@ -86,7 +86,7 @@ def instant(s):
     return t.astimezone(timezone.utc)
 
 
-def plan(packet, previous, now: datetime, consumed=()):
+def plan(packet, previous, now: datetime, consumed=(), *, pair_keys=None):
     """Make two predictions on one unlabeled inventory before loading its answers."""
     require(now.tzinfo and date.fromisoformat(packet["day"]))
     day = packet["day"]
@@ -143,7 +143,11 @@ def plan(packet, previous, now: datetime, consumed=()):
             answered.setdefault(b, set()).add(a)
     # The nearest-neighbor pass can strand two non-adjacent markets.
     # Reconsider unused keys until the next pass has no compatible pair.
-    remaining = dict(history)
+    # Reserve the eligible inventory before matching. Filtering finished pairs
+    # would strand valid partners on days with grades from newer sources.
+    remaining = {
+        k: v for k, v in history.items() if pair_keys is None or k in pair_keys
+    }
     pairs = []
     while len(pairs) < 2500 and len(remaining) >= 2:
         extra = r.uncertain(

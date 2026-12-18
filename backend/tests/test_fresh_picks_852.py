@@ -274,15 +274,16 @@ async def test_dated_set_waits_for_pacific_midnight_and_refuses_mixer_loss(
 
 def test_dated_picks_and_practice_keep_distinct_priority_and_reservation():
     from app.utils.fun_label_batch import IDEAS_PREFIX, fun_reserved
-    from app.utils.label_inbox_order import FUN_CHOICE, PAIR, inbox_list
+    from app.utils.label_inbox_order import DRAFTS, FUN_CHOICE, PAIR, inbox_list
 
     practice = IDEAS_PREFIX + "01"
-    order = [FUN_CHOICE, BATCH, practice, PAIR]
+    order = [DRAFTS + "sample", FUN_CHOICE, BATCH, practice, PAIR]
     batches = [
         dict(batch_id=k, total_items=2, completed_count=0) for k in reversed(order)
     ]
     slots = inbox_list(batches, "owner")["inbox_order"]
     assert [slot["id"] for slot in slots] == order
+    assert [slot["id"] for slot in slots if slot["start_here"]] == order[:1]
     splits = {
         (fun_reserved(BATCH, str(i)), fun_reserved(practice, str(i))) for i in range(30)
     }
