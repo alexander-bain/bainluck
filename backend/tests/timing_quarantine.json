@@ -12,5 +12,12 @@
     "added": "2026-12-14",
     "expires": "2026-12-21",
     "reason": "Call 338 / Ruling 241: A \u2014 failed on 6f1d59db25 master run 49198289268 after full 5.01s timeout without preview arriving, passed on automatic attempt-2 re-run; Speed investigating rig vs hub by Monday."
+  },
+  {
+    "nodeid": "tests/test_guess_showdown_rounds_15350.py::test_showdown_rate_limits_15350",
+    "issue": 16240,
+    "added": "2026-12-18",
+    "expires": "2026-12-25",
+    "reason": "Ruling 241: A \u2014 failed on master run 50339866674 attempt 1 at 16:45:15Z across fixed wall-clock rate-limit window boundary, passed on automatic attempt-2 re-run, untouched by batch; pin time.time() or delete by 2026-12-25."
   }
 ]
