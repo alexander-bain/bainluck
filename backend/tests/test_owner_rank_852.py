@@ -151,10 +151,8 @@ def test_quota_recommendation_and_margin():
         m.totals(ids[:-1], dict.fromkeys(ids, "keep"), {})
 
 
-def test_night_frozen_and_previously_unused(monkeypatch):
-    from datetime import datetime, timezone, timedelta
-    from dataclasses import asdict
-
+@pytest.fixture
+def planner(monkeypatch):
     # Load both local modules by path. No dependency on a global package.
     monkeypatch.setitem(sys.modules, "owner_rank", m)
     script = importlib.util.spec_from_file_location(
@@ -162,7 +160,14 @@ def test_night_frozen_and_previously_unused(monkeypatch):
     )
     n = importlib.util.module_from_spec(script)
     script.loader.exec_module(n)
+    return n
 
+
+def test_night_frozen_and_previously_unused(planner):
+    from datetime import datetime, timezone, timedelta
+    from dataclasses import asdict
+
+    n = planner
     now = datetime(2024, 8, 10, tzinfo=timezone.utc)
     rows = list(sample(140).values())
 
@@ -308,3 +313,68 @@ def test_subjects_keep_meaningful_marks():
     assert m._subject_key("Zoe\u0308") == m._subject_key("Zoë")
     assert m._subject_key("  \u0301  ") == ""
     assert m._subject_key("東京") != m._subject_key("京都")
+
+
+def test_next_night_replaces_answered_pairs_before_committing_partners(planner):
+    from datetime import datetime, timezone
+    from dataclasses import asdict
+
+    n = planner
+
+    now = datetime(2025, 1, 8, tzinfo=timezone.utc)
+    before = "2025-01-07T02:00:00Z"
+    markets = list(sample(22).values())
+    packet = dict(
+        day=now.date().isoformat(),
+        training=[asdict(market) for market in markets[:-2]],
+        answers=[
+            dict(item_key=market.key, answer="keep", time=before)
+            for market in markets[:-2]
+        ],
+        candidates=[asdict(market) for market in markets[-2:]],
+        variant="text",
+    )
+
+    def staged(answers, previous):
+        _, order = n.plan(
+            dict(packet, comparisons=dict(count=len(answers), rows=answers)),
+            previous,
+            now,
+        )
+        return order["pairs"]
+
+    previous = n.serialize(
+        n.r.fit(
+            {x.key: x for x in markets[:-2]},
+            {x.key: "keep" for x in markets[:-2]},
+            variant="text",
+        )
+    )
+    first = staged([], previous)
+    a, b = first[0]
+    presentation = answer(a, b, kind="presentation", right_keys=[a, b], time=before)
+    assert staged([presentation], previous) == first
+    for pick in ("both", "neither", "left", "right"):
+        rows = [
+            answer(y, x, pick, time=before, item_key=str(i))
+            for i, (x, y) in enumerate(first)
+        ]
+        second = staged(rows, previous)
+        assert len(second) >= 9
+        assert len({k for pair in second for k in pair}) == 2 * len(second)
+        assert not set(map(frozenset, first)) & set(map(frozenset, second))
+        assert staged(rows[::-1], previous) == second
+
+
+def test_several_nights_of_history_do_not_hide_the_next_available_neighbor():
+    catalog = sample(12)
+    model = m.fit(catalog, dict.fromkeys(catalog, "keep"), variant="traits")
+    ordered = sorted(catalog.values(), key=lambda r: (model.score(r), r.key))
+    a, b = ordered[0], ordered[-1]
+    blocked = {x.key: set(catalog) - {x.key} for x in ordered}
+    blocked[a.key].remove(b.key)
+    blocked[b.key].remove(a.key)
+    assert m.uncertain(model, ordered, answered=blocked) == [[a.key, b.key]]
+    blocked[a.key].add(b.key)
+    blocked[b.key].add(a.key)
+    assert m.uncertain(model, ordered, answered=blocked) == []

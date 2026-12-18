@@ -260,7 +260,13 @@ def fit(
     return Model(variant, fields, w, seen)
 
 
-def uncertain(model: Model, rows: Iterable[Market], limit: int = 60) -> list[list[str]]:
+def uncertain(
+    model: Model,
+    rows: Iterable[Market],
+    limit: int = 60,
+    *,
+    answered: Mapping[str, set[str]] | None = None,
+) -> list[list[str]]:
     """Find distinct pairs nearest a fifty-fifty preference without all-pairs search."""
     if limit < 1:
         raise ValueError("Invalid pair budget")
@@ -274,7 +280,17 @@ def uncertain(model: Model, rows: Iterable[Market], limit: int = 60) -> list[lis
     subjects = {key: _subject_key(row.subject) for _, key, row in values}
     candidates = []
     for j, (score, a, r) in enumerate(values):
-        for other, b, s in values[j + 1 : j + 7]:
+        # Keep six fresh neighbors in view. Scanning past answered partners
+        # adds at most one visit per previous pair, without a full cross join.
+        blocked = answered.get(a) if answered else None
+        remaining = 6
+        for i in range(j + 1, len(values)):
+            if remaining == 0:
+                break
+            other, b, s = values[i]
+            if blocked and b in blocked:
+                continue
+            remaining -= 1
             if r.identities() & s.identities() or (
                 subjects[a] and subjects[a] == subjects[b]
             ):
