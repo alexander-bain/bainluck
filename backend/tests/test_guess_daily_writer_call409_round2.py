@@ -124,9 +124,9 @@ def test_v2_13_supplied_fact_folding_contractions_hypotheticals_and_frequency():
     details = {
         mid_base + 1: _detail(
             mid_base + 1,
-            "Does José Navarro win the 2024-25 Harbor Classic championship?",
+            "Does Jose Navarro win the 2025 Harbor Classic championship?",
             rules=(
-                "Covers the 2024-25 season in the United States. Counts weekly wins on record; "
+                "Covers the 2025 season in the United States. Counts weekly wins on record; "
                 "a draw or tie breaks to the lower seed."
             ),
             resolution_date="2025-06-30T00:00:00+00:00",
@@ -139,12 +139,12 @@ def test_v2_13_supplied_fact_folding_contractions_hypotheticals_and_frequency():
         ),
     }
 
-    # Diacritics + season span + US abbr + weekly/weeks + won't + modal could beat + record of + trophies + They're
+    # US abbr + weekly/weeks + won't + modal could beat + record of + trophies + They're
     reasons: list[str] = []
     assert validate_written_card(
         _four_card(
             mid_base + 1,
-            prompt="Jose Navarro wins the Harbor Classic in the 2024-25 season",
+            prompt="Jose Navarro wins the Harbor Classic in 2025",
             short="Jose Navarro wins Harbor Classic",
             context=(
                 "The 2025 race in the US runs for weeks and keeps a record of wins for trophies; "

@@ -24,7 +24,6 @@ import json
 import logging
 import re
 import time
-import unicodedata
 from datetime import date, datetime, timedelta, timezone
 import importlib
 from pathlib import Path
@@ -494,29 +493,6 @@ _STOP_WORDS = frozenset(
         "years",
     }
 )
-
-
-_ASCII_TRANS = str.maketrans(
-    {
-        "ø": "o",
-        "Ø": "O",
-        "ł": "l",
-        "Ł": "L",
-        "đ": "d",
-        "Đ": "D",
-        "ß": "ss",
-        "æ": "ae",
-        "Æ": "AE",
-        "œ": "oe",
-        "Œ": "OE",
-    }
-)
-
-
-def _fold_ascii(text: str) -> str:
-    """Fold Unicode diacritics and common Latin ligatures into plain ASCII."""
-    raw = str(text or "").translate(_ASCII_TRANS)
-    return "".join(ch for ch in unicodedata.normalize("NFKD", raw) if not unicodedata.combining(ch))
 
 
 def _norm_text(value: Any) -> str:
@@ -1069,9 +1045,6 @@ _YEAR_MENTION_RE = re.compile(r"\b(20\d{2})\b")
 _YES_NO_OUTCOMES: frozenset[str] = frozenset({"yes", "no"})
 
 
-_SEASON_SPAN_YEAR_RE = re.compile(r"\b(20\d{2})[-–/](?:(\d{2})|(20\d{2}))\b")
-
-
 def _extract_mentioned_months_and_years(text: str) -> tuple[set[int], set[int]]:
     src = str(text or "")
     months: set[int] = set()
@@ -1086,17 +1059,6 @@ def _extract_mentioned_months_and_years(text: str) -> tuple[set[int], set[int]]:
     ):
         months.add(5)
     years = {int(y) for y in _YEAR_MENTION_RE.findall(src)}
-    for y1_s, y2_short, y2_full in _SEASON_SPAN_YEAR_RE.findall(src):
-        y1 = int(y1_s)
-        if y2_full:
-            y2 = int(y2_full)
-        else:
-            century = (y1 // 100) * 100
-            y2 = century + int(y2_short)
-            if y2 < y1:
-                y2 += 100
-        if y1 <= y2 <= y1 + 5:
-            years.update((y1, y2))
     return months, years
 
 
@@ -1977,10 +1939,7 @@ _QUANTITY_PAIRED_UNIT_WORDS = (
 )
 _SECOND_TIME_UNIT_RE = re.compile(
     r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second"
-    r"(?!\s+(?:tie|time|round|game|match|season|year|half|quarter|vote|chance|"
-    r"place|winner|award|title|term|run|film|song|album|show|person|team|"
-    r"player|act|draft|attempt|try|stage|step|day|week|month|set|leg|shot|"
-    r"goal|point|strike|goalie|nominee|seat|candidate)\b)\b",
+    r"(?!\s+(?:tie|time|round|game|half|quarter|place|chance|attempt|try)\b)\b",
     re.IGNORECASE,
 )
 _ONE_WITH_UNIT_RE = re.compile(
@@ -2181,25 +2140,21 @@ def _augment_tokens_from_symbols_and_numbers(
     if "£" in src:
         corpus_tokens.update({"pound", "pounds"})
     for pat, aliases in (
-        (r"\bU\.S\.A\.?|\bUnited\s+States\b|\bUSA\b", ("usa", "us", "u.s.a", "u.s", "united", "states")),
-        (r"\bU\.S\.?|\bUS\b", ("us", "u.s", "united", "states")),
-        (r"\bU\.K\.?|\bUnited\s+Kingdom\b|\bUK\b", ("uk", "u.k", "united", "kingdom")),
-        (r"\bE\.U\.?|\bEuropean\s+Union\b|\bEU\b", ("eu", "e.u", "european", "union")),
-        (r"\bU\.N\.?|\bUnited\s+Nations\b|\bUN\b", ("un", "u.n", "united", "nations")),
-        (r"\bD\.C\.?|\bDistrict\s+of\s+Columbia\b", ("dc", "d.c", "district", "columbia")),
+        (r"\bU\.S\.A\.?", ("usa", "us", "u.s.a", "u.s")),
+        (r"\bU\.S\.?|\bUnited\s+States\b", ("us", "u.s", "united", "states")),
+        (r"\bU\.K\.?", ("uk", "u.k")),
+        (r"\bE\.U\.?", ("eu", "e.u")),
+        (r"\bU\.N\.?", ("un", "u.n")),
+        (r"\bD\.C\.?", ("dc", "d.c")),
     ):
-        if re.search(pat, src, re.I if ("United" in pat or "European" in pat or "District" in pat) else 0):
+        if re.search(pat, src, re.I if "United" in pat else 0):
             corpus_tokens.update(aliases)
-    for freq_group in (
+    for eq_group in (
         ("weekly", "week", "weeks"),
-        ("monthly", "month", "months"),
-        ("daily", "day", "days"),
-        ("yearly", "annual", "year", "years"),
-        ("hourly", "hour", "hours"),
         ("championship", "championships", "trophy", "trophies"),
     ):
-        if corpus_tokens & set(freq_group):
-            corpus_tokens.update(freq_group)
+        if corpus_tokens & set(eq_group):
+            corpus_tokens.update(eq_group)
     for hyph in re.findall(r"\b[A-Za-z]+-[A-Za-z-]+\b", src):
         corpus_tokens.add(hyph.casefold())
     for apos in re.findall(r"\b[A-Za-z]+['’][A-Za-z]+\b", src):
@@ -2254,14 +2209,8 @@ def _card_entity_tokens(
         detail = market_details.get(mid)
         if not isinstance(detail, Mapping):
             continue
-        for key in ("name", "subtitle", "group_title", "event_title", "title"):
-            if detail.get(key):
-                texts.append(str(detail[key]))
-        meta = detail.get("market_metadata")
-        if isinstance(meta, Mapping):
-            for key in ("event_title", "title", "subtitle", "group_title"):
-                if meta.get(key):
-                    texts.append(str(meta[key]))
+        if detail.get("name"):
+            texts.append(str(detail["name"]))
         for out in detail.get("outcomes") or ():
             if isinstance(out, Mapping) and out.get("name"):
                 oname = str(out["name"]).strip()
@@ -2269,13 +2218,11 @@ def _card_entity_tokens(
                     texts.append(oname)
 
     for txt in texts:
-        folded_txt = _fold_ascii(txt)
-        for cand in (txt, folded_txt):
-            for phrase in re.findall(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b", cand):
-                for tok in re.findall(r"[A-Za-z]+", phrase):
-                    low = tok.casefold()
-                    if len(low) >= 3 and low not in _NON_ENTITY_TITLE_WORDS:
-                        raw_tokens.add(low)
+        for phrase in re.findall(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b", txt):
+            for tok in re.findall(r"[A-Za-z]+", phrase):
+                low = tok.casefold()
+                if len(low) >= 3 and low not in _NON_ENTITY_TITLE_WORDS:
+                    raw_tokens.add(low)
     return _fold_plural_variants(raw_tokens)
 
 
@@ -2294,7 +2241,7 @@ def _card_supplied_fact_corpus(
         detail = market_details.get(mid)
         if not isinstance(detail, Mapping):
             continue
-        for key in ("name", "description", "group_title", "subtitle", "yes_sub_title", "no_sub_title", "event_title", "title"):
+        for key in ("name", "description", "group_title"):
             if detail.get(key):
                 text_blobs.append(str(detail[key]))
         rules_text = _extract_market_rules_text(detail)
@@ -2308,23 +2255,20 @@ def _card_supplied_fact_corpus(
 
         meta = detail.get("market_metadata")
         if isinstance(meta, Mapping):
-            for key in ("event_title", "title", "subtitle", "description", "yes_sub_title", "no_sub_title", "group_title"):
+            for key in ("event_title", "title", "subtitle", "description"):
                 if meta.get(key):
                     text_blobs.append(str(meta[key]))
             text_blobs.extend(_extract_fact_text_entries(meta.get("facts")))
             text_blobs.extend(_extract_fact_text_entries(meta.get("source_spans")))
 
         for out in detail.get("outcomes") or ():
-            if isinstance(out, Mapping):
-                for ok_key in ("name", "title", "label", "subtitle", "description", "rules", "yes_sub_title", "no_sub_title"):
-                    if out.get(ok_key):
-                        text_blobs.append(str(out[ok_key]))
-                if out.get("name"):
-                    oname = str(out["name"])
-                    m, y, md, _ = _market_supported_dates(detail, outcome_name=oname)
-                    supported_months.update(m)
-                    supported_years.update(y)
-                    supported_month_days.update(md)
+            if isinstance(out, Mapping) and out.get("name"):
+                oname = str(out["name"])
+                text_blobs.append(oname)
+                m, y, md, _ = _market_supported_dates(detail, outcome_name=oname)
+                supported_months.update(m)
+                supported_years.update(y)
+                supported_month_days.update(md)
 
         m, y, md, _ = _market_supported_dates(detail, outcome_name="")
         supported_months.update(m)
@@ -2332,7 +2276,6 @@ def _card_supplied_fact_corpus(
         supported_month_days.update(md)
 
     combined = " ".join(text_blobs)
-    combined_ascii = _fold_ascii(combined)
     months_from_text, years_from_text = _extract_mentioned_months_and_years(combined)
     supported_months.update(months_from_text)
     supported_years.update(years_from_text)
@@ -2348,9 +2291,8 @@ def _card_supplied_fact_corpus(
 
     corpus_tokens = _fold_plural_variants(
         {tok.casefold() for tok in re.findall(r"[A-Za-z0-9]+", combined)}
-        | {tok.casefold() for tok in re.findall(r"[A-Za-z0-9]+", combined_ascii)}
     )
-    _augment_tokens_from_symbols_and_numbers(combined_ascii, corpus_tokens, supported_numbers)
+    _augment_tokens_from_symbols_and_numbers(combined, corpus_tokens, supported_numbers)
     for m in supported_months:
         if 1 <= m <= 12:
             corpus_tokens.add(calendar.month_name[m].lower())
@@ -2405,7 +2347,7 @@ def _clause_states_external_fact(
 
 
 def _token_in_corpus(tok: str, corpus_tokens: set[str], entity_tokens: set[str]) -> bool:
-    low = _fold_ascii(tok).casefold()
+    low = tok.casefold()
     no_apos = low.replace("'", "").replace("’", "")
     if low in entity_tokens or low in corpus_tokens or no_apos in entity_tokens or no_apos in corpus_tokens:
         return True
@@ -2562,8 +2504,8 @@ def _clause_grounding_gaps(
             _add_gap(w)
         if w in _RESULT_CLAIM_VERBS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
             if prev_w in {
-                "could", "would", "might", "may", "cannot", "can't", "can’t",
-                "won't", "won’t", "wouldn't", "wouldn’t", "couldn't", "couldn’t",
+                "could", "cannot", "can't", "can’t",
+                "won't", "won’t", "couldn't", "couldn’t",
             }:
                 continue
             _add_gap(w)
@@ -2635,8 +2577,7 @@ def _clause_grounding_gaps(
     first_word_seen = False
     for w_m in re.finditer(r"\b([A-Za-z][A-Za-z'’.-]*)", masked):
         raw_tok = w_m.group(1)
-        preceding = masked[max(0, w_m.start() - 4) : w_m.start()]
-        is_first = (not first_word_seen) or bool(re.search(r"[:;\u2014\u2013]\s*$", preceding))
+        is_first = not first_word_seen
         first_word_seen = True
         if "\x00" in raw_tok:
             continue
