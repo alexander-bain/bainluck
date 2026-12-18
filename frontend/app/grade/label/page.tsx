@@ -153,6 +153,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [inboxOrder, setInboxOrder] = useState<InboxSlot[]>();
   const [pickedBatch, setPickedBatch] = useState("");
   const explicitSelection = useRef("");
+  const primaryAction = useRef<HTMLButtonElement>(null);
   function pickBatch(id: string) {
     explicitSelection.current = id;
     setPickedBatch(id);
@@ -902,7 +903,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         <button
           key={b.batch_id}
           type="button"
-          onClick={() => pickBatch(b.batch_id)}
+          onClick={() => {
+            pickBatch(b.batch_id);
+            if (remaining || !b.total_items) return;
+            // The action sits above Past sets. Follow a deliberate selection,
+            // including a second tap on the same row, after React commits it.
+            requestAnimationFrame(() => {
+              const action = primaryAction.current;
+              if (!action || action.dataset.summaryFor !== b.batch_id) return;
+              action.focus({ preventScroll: true });
+              action.scrollIntoView?.({ block: "center" });
+            });
+          }}
           className={`w-full rounded-lg border p-3 text-left transition-colors ${
             active
               ? "border-accent-brand bg-accent-brand/5"
@@ -1182,6 +1194,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   <button
                     type="button"
                     disabled={!cleanName || loading}
+                    ref={primaryAction}
+                    data-summary-for={batchIsDone ? selectedBatchMeta.batch_id : undefined}
                     onClick={() => void startBatch("batch")}
                     className="mt-5 w-full min-h-[52px] rounded-xl bg-kit-accent px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
                   >
