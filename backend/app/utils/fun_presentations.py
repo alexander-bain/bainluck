@@ -77,10 +77,28 @@ def _legacy_signature(title: str) -> str:
     return " ".join(re.findall(r"[^\W\d_]+", stem))
 
 
+# Unicode DerivedCoreProperties.txt, Default_Ignorable_Code_Point, plus
+# BRAILLE PATTERN BLANK. Remove before composing so marks still attach.
+_IGNORABLE = re.compile(
+    r"[\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f"
+    r"\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164"
+    r"\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3"
+    r"\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
+
+
+def _visible_text(value: str) -> str:
+    visible = "".join(
+        ch
+        for ch in _IGNORABLE.sub("", value)
+        if ch.isspace() or unicodedata.category(ch) not in {"Cf", "Cc"}
+    )
+    return " ".join(unicodedata.normalize("NFKC", visible).casefold().split())
+
+
 def _subject(title: str, kind: str) -> str:
     """Extract a subject, never a residual title. Decline ambiguous frames."""
-    normalized = unicodedata.normalize("NFKC", title).casefold()
-    text = "".join(c for c in normalized if unicodedata.category(c) != "Cf")
+    text = _visible_text(title)
     words = " ".join(re.findall(r"[^\W_]+|&", text))
     if kind == "delays":
         match = re.match(
@@ -90,7 +108,11 @@ def _subject(title: str, kind: str) -> str:
         )
         if not match:
             return ""
-        subject = re.sub(r"^(?:the )?release(?: date)? of ", "", match[1])
+        # The release and the film itself identify one subject. Collapse
+        # trailing possessives without splitting names with internal apostrophes.
+        action = r"(?:(?:theatrical|world|official|initial|wide|global) )?(?:release|premiere|launch|debut)(?: date)?"
+        subject = re.sub(r"^(?:the )?" + action + " of ", "", match[1])
+        subject = re.sub(r" s " + action + "$", "", subject)
         subject = re.sub(r"^(?:the )?(?:film |movie )?", "", subject)
         return re.sub(r" (?:film|movie)$", "", subject)
     if kind == "engagements":
@@ -128,13 +150,22 @@ def lineups(
     def rank(k: str) -> bytes:
         return hashlib.sha256((day + "|set|" + k).encode()).digest()
 
+    names: dict[str, list[frozenset[str]]] = defaultdict(list)
     for m in sorted(rows, key=lambda x: rank(x.key)):
         if not legacy and (not m.proposition() or len(m.title.split()) < 3):
             continue
         f = family(m)
         sig = _legacy_signature(m.title) if legacy else _subject(m.title, f)
-        if f and sig:
-            pools[f].setdefault(sig, m)
+        if not f or not sig:
+            continue
+        if not legacy:
+            # A short form can be the same subject. A shared word alone
+            # cannot merge two different longer names. Keep the first draw.
+            words = frozenset(sig.replace("|", " ").split())
+            if any(words <= old or old <= words for old in names[f]):
+                continue
+            names[f].append(words)
+        pools[f].setdefault(sig, m)
     out = []
     for f in sorted(pools, key=rank):
         ordered = list(pools[f].values())

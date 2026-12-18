@@ -269,3 +269,53 @@ def test_existing_days_still_reproduce_the_old_signature():
     ]
     assert len(lineups("old", variants, set(), legacy=True)[0]) == 3
     assert not lineups("new", variants, set())
+
+
+@pytest.mark.parametrize(
+    "titles",
+    [
+        ["Elm's release", "Elm's premiere", "Elm"],
+        ["Elm's release", "the release of Elm", "Elm's launch"],
+        ["Elm’s debut", "Elm's theatrical release date", "the premiere of Elm"],
+        ["Elm", "Elm\u3164", "\u3164Elm"],
+        ["Elm", "E\u115flm", "\uffa0Elm"],
+        ["Elm", "E\ufe0flm", "El\u034fm"],
+        ["Elm", "E\u2800lm", "El\U000e0100m"],
+    ],
+)
+def test_possessives_and_invisible_characters_are_not_different_films(titles):
+    rows = [
+        f.Market(m.key, f"Will {name} be delayed again?", "film", "great")
+        for m, name in zip(records(3), titles)
+    ]
+    assert not lineups("set", rows, set())
+
+
+def test_subject_containment_is_symmetric_and_does_not_merge_unrelated_names():
+    names = ["Bay City", "City", "Bay City Club", "Elm", "Oak"]
+    rows = [
+        f.Market(m.key, f"Will {name} win the annual cup?", "sport", "great")
+        for m, name in zip(records(5), names)
+    ]
+    for day in ("one", "two", "three", "four", "five"):
+        assert not lineups(day, rows[:3], set())
+        (group,) = lineups(day, rows, set())
+        assert len(group) == 3 and set(rows[-2:]) <= set(group)
+        assert lineups(day, rows[::-1], set()) == [group]
+    # A word shared between genuinely different names does not suffice.
+    names = ["Bay City", "North City", "Oak City"]
+    others = [
+        f.Market(m.key, f"Will {name} win the annual cup?", "sport", "great")
+        for m, name in zip(records(3), names)
+    ]
+    assert len(lineups("one", others, set())[0]) == 3
+
+
+def test_short_form_cannot_be_counted_as_a_third_club():
+    names = ["Real Madrid", "Madrid", "Real Madrid CF"]
+    rows = [
+        f.Market(m.key, f"Will {name} win the winter tournament?", "sport", "great")
+        for m, name in zip(records(3), names)
+    ]
+    assert not lineups("one", rows, set())
+    assert len(lineups("one", rows, set(), legacy=True)[0]) == 3
