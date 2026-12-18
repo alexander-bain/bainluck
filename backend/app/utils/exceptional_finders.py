@@ -9,11 +9,12 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import chain
 from statistics import median
-from typing import Iterable, Mapping, Sequence
+from typing import Iterable, Iterator, Mapping, Sequence
 
 from app.utils.daily_label_set import is_placeholder_card_text
 
@@ -197,6 +198,50 @@ def packages(rows: Sequence[Candidate], day: str, limit: int = 4) -> list[Format
     return result
 
 
+def _cross_topic(rows: Sequence[Candidate]) -> Iterator[tuple[Candidate, Candidate]]:
+    """Start with one recognizable anchor per pair. Preserve the seeded order."""
+    buckets: dict[tuple[int, bool], OrderedDict[str, Candidate]] = defaultdict(
+        OrderedDict
+    )
+    for row in rows:
+        point = round(100 * float(row.chance))
+        if 5 <= point <= 95:
+            buckets[point, row.familiar][row.key] = row
+
+    anchors = [
+        (point, row)
+        for (point, familiar), group in sorted(buckets.items())
+        if familiar
+        for row in group.values()
+    ]
+    seen = set()
+    # Spend the recognizable subjects across different pairs before pairing
+    # them together. Finish each gap across the entire catalog before widening.
+    for familiar in (False, True):
+        for gap in (1, 2, 3):
+            for point, anchor in anchors:
+                if anchor.key not in buckets[point, True]:
+                    continue
+                partner = None
+                for row in chain(
+                    buckets[point + gap, familiar].values(),
+                    buckets[point - gap, familiar].values(),
+                ):
+                    if anchor.topic == row.topic or anchor.subject == row.subject:
+                        continue
+                    if row.subject not in seen:
+                        partner = row
+                        break
+                    if partner is None:
+                        partner = row
+                if partner is None:
+                    continue
+                del buckets[point, True][anchor.key]
+                del buckets[round(100 * float(partner.chance)), familiar][partner.key]
+                seen.update((anchor.subject, partner.subject))
+                yield anchor, partner
+
+
 def competing(
     rows: Iterable[Candidate],
     now: datetime,
@@ -227,10 +272,8 @@ def competing(
     for m in items.values():
         prices[m.topic].append(float(m.chance))
     mid = {t: median(v) for t, v in prices.items() if len(v) >= 8}
-    buckets: dict[int, dict[str, list[Candidate]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
-    for m in sorted(items.values(), key=lambda x: digest(day, x.key)):
+    shuffled = sorted(items.values(), key=lambda x: digest(day, x.key))
+    for m in shuffled:
         p = float(m.chance)
         # A price far from the topic median is a candidate for human surprise,
         # not proof of it. Avoid routine near-certainties.
@@ -252,50 +295,13 @@ def competing(
             "arts",
         }:
             ranks["culture"][m.key] = int(m.familiar) + min(p, 1 - p)
-        # Stable small buckets avoid comparing every pair in a large catalog.
-        buckets[round(100 * p)][m.topic].append(m)
         ranks["random"][m.key] = 0
     pairings = []
-    paired = set()
-    for point, by_topic in sorted(buckets.items()):
-        if not 5 <= point <= 95:
-            continue
-        for topic, group in sorted(by_topic.items()):
-            for m in group:
-                if m.key in paired:
-                    continue
-                other = next(
-                    (
-                        b
-                        for delta in (1, -1, 2, -2, 3, -3)
-                        for t, peers in sorted(buckets.get(point + delta, {}).items())
-                        if t != topic
-                        for b in peers[:10]
-                        if 5 <= point + delta <= 95
-                        and b.subject != m.subject
-                        and b.key not in paired
-                        and (m.familiar or b.familiar)
-                    ),
-                    None,
-                )
-                if other is None:
-                    continue
-                pairings.append(
-                    Format(
-                        "cross_topic",
-                        "Which is more likely?",
-                        tuple(
-                            sorted(
-                                (m.key, other.key), key=lambda k: digest(day, "side", k)
-                            )
-                        ),
-                    )
-                )
-                paired.update((m.key, other.key))
-                for r in (other, m):
-                    ranks["comparisons"][r.key] = 1 - abs(
-                        float(other.chance) - float(m.chance)
-                    )
+    for m, other in _cross_topic(shuffled):
+        keys = tuple(sorted((m.key, other.key), key=lambda k: digest(day, "side", k)))
+        pairings.append(Format("cross_topic", "Which is more likely?", keys))
+        score = 1 - abs(float(other.chance) - float(m.chance))
+        ranks["comparisons"][m.key] = ranks["comparisons"][other.key] = score
     sets = packages(list(items.values()), day)
     for group in sets:
         for k in group.members:
