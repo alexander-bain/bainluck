@@ -623,6 +623,12 @@ def test_reviewer2_s09_level_reads_r01_open_close_first_case_and_r05_enforcement
         ("R18", "Harbor gauge clears 12 feet", "Settles on the forecast once the evening log is read.", False),
         ("R18", "Harbor gauge clears 12 feet", "Uses the official reading, except estimates substitute if closed.", False),
         ("R18", "Harbor gauge clears 12 feet", "When no final tally exists, a preliminary projection decides it.", False),
+        ("R18", "Harbor gauge clears 12 feet", "Settles using non-preliminary official count.", True),
+        ("R18", "Harbor gauge clears 12 feet", "Uses non-provisional count for settlement.", True),
+        ("R18", "Harbor gauge clears 12 feet", "Settles on non-midday closing count.", True),
+        ("R18", "Harbor gauge clears 12 feet", "Non-preliminary tally decides the winner.", True),
+        ("R18", "Harbor gauge clears 12 feet", "Settles using preliminary count.", False),
+        ("R18", "Harbor gauge clears 12 feet", "Preliminary tally decides the winner.", False),
         # R19: fresh paraphrased fails & near-miss pass
         ("R19", "Zera passes 386 entries", "Clerks count each household once at the gate.", False),
         ("R19", "Gate admissions top 386", "The organisers count each household once.", False),

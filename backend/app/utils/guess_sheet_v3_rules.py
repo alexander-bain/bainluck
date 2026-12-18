@@ -1190,7 +1190,7 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
     )
     if not has_final_close_override and re.search(
         r"\b(?:uses?|settles?\s+(?:on|from|at|using|with|by)|relies?\s+on|treated\s+as\s+final|taken\s+as\s+final)\b"
-        r"[^.?!]{0,55}\b(?:lunch\s+count|noon\s+count|midday|preliminary|provisional|unrevised|incomplete|partial\s+day)\b|"
+        r"[^.?!]{0,55}(?<!\bnon-)(?<!\bnon\s)\b(?:lunch\s+count|noon\s+count|midday|preliminary|provisional|unrevised|incomplete|partial\s+day)\b|"
         r"\bpartial\s+day\s+(?:is\s+)?treated\s+as\s+final\b",
         ev,
         re.I,
@@ -1232,7 +1232,7 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
         r"\b(?:projects?|projected|forecast(?:s|ed|ing)?|estimat\w*|maker\s+predicts?|predict\w*\s+roughly|estimate\s+substituted|"
         r"(?:uses?|relies?\s+on|based\s+on|settles?\s+(?:on|from|using))\s+(?:a|an|the)\s+(?:(?:\w+\s+)?(?:forecast|projection|estimate)|projected\s+\w+|estimated\s+\w+)|"
         r"(?:forecast|projection|estimate)\s+(?:decides?|determines?|resolves?|settles?|counts?|applies?|qualifies?|is\s+used)|"
-        r"(?:preliminary|provisional|unrevised|incomplete)\s+(?:\w+\s+){0,2}(?:decides?|determines?|resolves?|settles?))\b",
+        r"(?<!\bnon-)(?<!\bnon\s)(?:preliminary|provisional|unrevised|incomplete)\s+(?:\w+\s+){0,2}(?:decides?|determines?|resolves?|settles?))\b",
         cleaned_est,
         re.I,
     ):
