@@ -22,15 +22,23 @@ from app.utils.fun_label_batch import IDEAS_PREFIX, fun_item_key
 from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INSTRUCTIONS
 from app.utils.unified_labeling import SURFACE_LABEL_TRIAGE, _triage_card
 
+EXTRA = IDEAS_PREFIX + "extra-01"
 PATH = Path(__file__).resolve().parents[2] / "data/labeling/guess_ideas_852.json"
 
 
 @lru_cache(maxsize=1)
 def groups() -> dict[str, tuple]:
-    return {
-        f"{IDEAS_PREFIX}{i:02d}": tuple(map(tuple, rows))
-        for i, rows in enumerate(json.loads(PATH.read_text()), 1)
-    }
+    # Keep the original sets and all existing answer keys stable. The
+    # independent sample follows the first five-set checkpoint.
+    result = {}
+    for i, rows in enumerate(json.loads(PATH.read_text()), 1):
+        result[f"{IDEAS_PREFIX}{i:02d}"] = tuple(map(tuple, rows))
+        if i == 5:
+            sample = json.loads(
+                PATH.with_name("guess_ideas_extra_852.json").read_text()
+            )
+            result[EXTRA] = tuple(map(tuple, sample))
+    return result
 
 
 async def assigned(db: AsyncSession, request: Request) -> bool:
@@ -91,9 +99,15 @@ async def specs(
             )
             item["prompt"] = "Would you want to guess the chance?"
             items.append(item)
-        if not items:
+        # A shortened sample could favor either method. Never fill a gap
+        # with a different identity or count a partial sample as complete.
+        if not items or (batch == EXTRA and len(items) != len(identities)):
             continue
-        label = f"Would you play? · Set {int(batch.removeprefix(IDEAS_PREFIX))}"
+        label = (
+            "Would you play? · Extra set"
+            if batch == EXTRA
+            else f"Would you play? · Set {int(batch.removeprefix(IDEAS_PREFIX))}"
+        )
         out.append(
             dict(
                 batch_id=batch,
