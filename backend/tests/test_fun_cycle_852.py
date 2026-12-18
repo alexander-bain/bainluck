@@ -5,6 +5,7 @@ from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from itertools import count, islice
 from pathlib import Path
 import pytest
@@ -111,9 +112,11 @@ def opening(frozen):
 
 
 def votes(frozen):
+    titles = {m["key"]: m["title"].strip() for m in frozen["training_next"]}
     rows = [
         dict(
             item_key=k,
+            saved_title_sha256=sha256(titles[k].encode()).hexdigest(),
             answer="keep" if i % 3 else "great",
             time=(opening(frozen) + timedelta(hours=1)).isoformat(),
             set=frozen["batch_id"],
@@ -122,6 +125,43 @@ def votes(frozen):
         for i, k in enumerate(frozen["trial"]["new"])
     ]
     return dict(rows=rows, count=len(rows), batch_id=frozen["batch_id"])
+
+
+def test_winning_votes_require_the_titles_that_were_graded(c):
+    doc, inc = example(c)
+    frozen, _, _ = c.prepare(doc, NOW, inc)
+    # Give the challenger three exclusive winners among twenty. All other
+    # grades are Keep, so this clears both the margin and exact test.
+    frozen["baseline"] = False
+    trial = frozen["trial"]
+    old = trial["old"]
+    new = old[:17] + old[20:23] + old[17:20] + old[23:]
+    trial["new"] = new
+    frozen["new_catalog"] = new + frozen["old_catalog"][len(new) :]
+    winner = new[17]
+    entry = next(m for m in frozen["training_next"] if m["key"] == winner)
+    entry["title"] = "  " + entry["title"] + "  "
+    export = votes(frozen)
+    for row in export["rows"]:
+        row["answer"] = "great" if row["item_key"] in new[17:20] else "keep"
+    pin = c.fingerprint(frozen)
+    now = NOW + timedelta(hours=10)
+    result, _, history = c.score(frozen, export, pin, now)
+    assert result["promote"]
+    assert result["before"]["great_20"] == 0 and result["after"]["great_20"] == 3
+    assert result["evidence"] == dict(exclusive_per_side=3, favorable=1, possible=20)
+    assert "saved_title_sha256" not in c.n.canonical(result)
+    for index in (17, 99):
+        for invalid in (None, "missing", sha256(b"Different subject").hexdigest()):
+            bad = deepcopy(export)
+            row = bad["rows"][index]
+            if invalid == "missing":
+                del row["saved_title_sha256"]
+            else:
+                row["saved_title_sha256"] = invalid
+            with pytest.raises(ValueError, match="title"):
+                c.score(frozen, bad, pin, now)
+    assert history[17]["saved_title_sha256"] == export["rows"][17]["saved_title_sha256"]
 
 
 def test_every_source_in_the_blind_set_and_one_selected_model(c):
@@ -273,6 +313,15 @@ def test_two_nights_carry_votes_and_block_all_prior_slots(c, tmp_path):
     path.write_text("[]")
     with pytest.raises(ValueError, match="earlier cycle"):
         c.previous_cycles(tmp_path, tomorrow, None)
+    # Even internally consistent local files must still match the original titles.
+    feedback[0]["saved_title_sha256"] = feedback[1]["saved_title_sha256"]
+    outcome["feedback"] = c.fingerprint(feedback)
+    path.write_text(c.n.canonical(feedback))
+    totals_path = root / "totals.json"
+    totals_path.chmod(0o600)
+    totals_path.write_text(c.n.canonical(outcome))
+    with pytest.raises(ValueError, match="title"):
+        c.previous_cycles(tmp_path, deepcopy(tomorrow), None)
 
 
 def test_complete_baseline_and_finder_learning(c):

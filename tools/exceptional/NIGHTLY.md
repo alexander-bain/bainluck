@@ -37,6 +37,13 @@ python3.12 tools/exceptional/cycle.py prepare PRIVATE_ROOT NEXT_INPUT
 
 A fictional two-night example, including a clock change, is in `backend/tests/test_fun_cycle_852.py`.
 
+Use the explicit single-batch practice export. The grader's saved card supplies
+`saved_title_sha256`. The scorer checks it against the frozen title for that
+market after trimming outer whitespace, exactly as the dated inbox does.
+Missing or different wording stops both scoring and reuse on later nights.
+Keep the digest in private history only. Never fill gaps from the current
+catalog or use an older export without this evidence.
+
 ### Comparing the full rankings
 
 A victory on the subset chosen by yesterday's model can reverse when the two complete top twenties are graded. The command freezes both orders over the full eligible practice pool. The inbox covers their union within its existing size. A separate deterministic draw samples practice picks for replacement without looking at either rank. A leader drawn for replacement returns as an evaluation item without finder credit. Continue until all the missing leaders fit. It preserves the random sample, every reserved item and each finder's last practice pick. If there is no room, preparation stops before grading.

@@ -278,6 +278,18 @@ def prepare(
 
 def decision(frozen: dict, rows: list, expected: str) -> tuple[dict, dict]:
     trial = frozen["trial"]
+    # The dated inbox trims outer whitespace before it saves each served card.
+    # A stable market ID alone does not prove the grader saw this wording.
+    markets = n.markets(frozen["training_next"])
+    n.require(markets.keys() == frozen["attribution"].keys(), "Missing frozen title")
+    for row in rows:
+        item = markets.get(row["item_key"])
+        n.require(
+            item is not None
+            and item.title.strip()
+            and row.get("saved_title_sha256") == r.fingerprint(item.title.strip()),
+            "Missing or changed saved title",
+        )
     for order in ("old", "new"):
         n.require(
             trial[order][:20] == frozen[order + "_catalog"][:20],
@@ -328,7 +340,15 @@ def score(
         counts["judgments"] += 1
         counts["great"] += int(answer == "great")
         counts["great_or_keep"] += int(answer in ("great", "keep"))
-        feedback.append(dict(key=key, source=source, answer=answer, time=row["time"]))
+        feedback.append(
+            dict(
+                key=key,
+                source=source,
+                answer=answer,
+                time=row["time"],
+                saved_title_sha256=row["saved_title_sha256"],
+            )
+        )
     return (
         dict(
             **result,
@@ -387,7 +407,12 @@ def previous_cycles(root: Path, doc: dict, reference: Path | None) -> tuple[dict
         expected = old["trial"]["candidate" if result["promote"] else "incumbent"]
         n.require(model == expected, "Wrong selected model")
         rows = [
-            dict(item_key=x["key"], answer=x["answer"], time=x["time"])
+            dict(
+                item_key=x["key"],
+                answer=x["answer"],
+                time=x["time"],
+                saved_title_sha256=x.get("saved_title_sha256"),
+            )
             for x in feedback
         ]
         verified, _ = decision(old, rows, result["freeze"])
