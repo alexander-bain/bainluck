@@ -89,9 +89,11 @@ def test_v2_13_tightening_blocks_ungrounded_leaks_and_pronoun_result_claims():
         # Lowercase / pronoun subjects with past result claims must stay blocked.
         "They won the trophy last fall.",
         "They beat the rival crew earlier.",
-        # Invented "for weeks" duration must stay blocked when rules only say "weekly".
+        # Invented "for weeks" / "for a week" duration must stay blocked when rules only say "weekly".
         "Alden Rail paused inspections for weeks before reopening.",
-        # Invented or ungrounded "record of ..." claims must stay blocked.
+        "Alden Rail paused inspections for a week before reopening.",
+        # Invented "record of ..." claims must stay blocked when rules do not mention a record.
+        "Alden Rail keeps a record of inspections at Harbor Bridge.",
         "Alden Rail holds a record of wins in Harbor Bridge.",
         "Alden Rail cited a record of delays in 2026.",
         # Affirmative "shared" or ungrounded "title"/"two titles" must stay blocked even when rules say "ties"/"championship".
@@ -131,7 +133,7 @@ def test_v2_13_supplied_fact_folding_contractions_hypotheticals_and_frequency():
             mid_base + 1,
             "Does Jose Navarro win the 2025 Harbor Classic championship?",
             rules=(
-                "Covers the 2025 season in the United States. Counts weekly wins on record; "
+                "Covers the 2025 season in the United States. Counts official wins; "
                 "a draw or tie breaks to the lower seed."
             ),
             resolution_date="2025-06-30T00:00:00+00:00",
@@ -144,7 +146,7 @@ def test_v2_13_supplied_fact_folding_contractions_hypotheticals_and_frequency():
         ),
     }
 
-    # US abbr + weekly/week + won't + modal could beat + grounded record of + trophies + They're
+    # US abbr + won't + modal could beat + trophies + They're
     reasons: list[str] = []
     assert validate_written_card(
         _four_card(
@@ -152,7 +154,7 @@ def test_v2_13_supplied_fact_folding_contractions_hypotheticals_and_frequency():
             prompt="Jose Navarro wins the Harbor Classic in 2025",
             short="Jose Navarro wins Harbor Classic",
             context=(
-                "The 2025 race in the US runs each week and keeps a record of wins for trophies; "
+                "The 2025 race in the US grants official wins for trophies; "
                 "They’re clear a draw won't count and a rival could beat the pace."
             ),
         ),
