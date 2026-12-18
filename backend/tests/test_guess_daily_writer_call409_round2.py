@@ -89,6 +89,11 @@ def test_v2_13_tightening_blocks_ungrounded_leaks_and_pronoun_result_claims():
         # Lowercase / pronoun subjects with past result claims must stay blocked.
         "They won the trophy last fall.",
         "They beat the rival crew earlier.",
+        # Invented "for weeks" duration must stay blocked when rules only say "weekly".
+        "Alden Rail paused inspections for weeks before reopening.",
+        # Invented or ungrounded "record of ..." claims must stay blocked.
+        "Alden Rail holds a record of wins in Harbor Bridge.",
+        "Alden Rail cited a record of delays in 2026.",
         # Affirmative "shared" or ungrounded "title"/"two titles" must stay blocked even when rules say "ties"/"championship".
         "Two crews shared that award this cycle.",
         "Alden Rail counts two titles this cycle.",
@@ -139,7 +144,7 @@ def test_v2_13_supplied_fact_folding_contractions_hypotheticals_and_frequency():
         ),
     }
 
-    # US abbr + weekly/weeks + won't + modal could beat + record of + trophies + They're
+    # US abbr + weekly/week + won't + modal could beat + grounded record of + trophies + They're
     reasons: list[str] = []
     assert validate_written_card(
         _four_card(
@@ -147,7 +152,7 @@ def test_v2_13_supplied_fact_folding_contractions_hypotheticals_and_frequency():
             prompt="Jose Navarro wins the Harbor Classic in 2025",
             short="Jose Navarro wins Harbor Classic",
             context=(
-                "The 2025 race in the US runs for weeks and keeps a record of wins for trophies; "
+                "The 2025 race in the US runs each week and keeps a record of wins for trophies; "
                 "They’re clear a draw won't count and a rival could beat the pace."
             ),
         ),
@@ -158,6 +163,28 @@ def test_v2_13_supplied_fact_folding_contractions_hypotheticals_and_frequency():
         played_fps=set(),
         reasons_out=reasons,
     ), reasons
+
+    # Boundary ordinal ("4th would miss") passes on top 3; clause-wide unrelated "would leave" / "on the outside" stays blocked.
+    for bad_ord_ctx in (
+        "Northbay placed 4th last fall, and rain would leave the track wet.",
+        "Northbay took 4th while reserves waited on the outside.",
+    ):
+        bad_ord_reasons: list[str] = []
+        assert not validate_written_card(
+            _four_card(
+                mid_base + 2,
+                prompt="Northbay finishes top 3 in the return half",
+                short="Northbay finishes top 3",
+                context=bad_ord_ctx,
+            ),
+            expected_step="medium",
+            market_details=details,
+            reference_time=now,
+            day_seed=day_seed,
+            played_fps=set(),
+            reasons_out=bad_ord_reasons,
+        ), bad_ord_ctx
+        assert bad_ord_reasons == ["context_ungrounded_fact"], (bad_ord_ctx, bad_ord_reasons)
 
     # Structural return half + boundary ordinal hypothetical (4th vs top 3) + tie-loss negative hypothetical + "second tie"
     reasons2: list[str] = []

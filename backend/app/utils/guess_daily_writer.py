@@ -2150,7 +2150,7 @@ def _augment_tokens_from_symbols_and_numbers(
         if re.search(pat, src, re.I if "United" in pat else 0):
             corpus_tokens.update(aliases)
     if "weekly" in corpus_tokens:
-        corpus_tokens.update({"week", "weeks"})
+        corpus_tokens.add("week")
     if corpus_tokens & {"championship", "championships"}:
         corpus_tokens.update({"trophy", "trophies"})
     for hyph in re.findall(r"\b[A-Za-z]+-[A-Za-z-]+\b", src):
@@ -2408,13 +2408,14 @@ def _clause_grounding_gaps(
             ord_int = int(digit)
         except ValueError:
             ord_int = None
+        after_ord = src[m.end() :]
         is_hypothetical_boundary = bool(
             ord_int is not None
             and ord_int >= 2
             and (str(ord_int - 1) in supported_numbers or str(ord_int - 1) in corpus_tokens)
-            and re.search(
-                r"\b(?:would\s+(?:leave|miss)|on\s+the\s+outside)\b",
-                src,
+            and re.match(
+                r"^\s*(?:place|finish|spot|rank|seed)?\s*(?:would\s+(?:leave|miss)\b|is\s+on\s+the\s+outside\b)",
+                after_ord,
                 re.I,
             )
         )
@@ -2431,7 +2432,8 @@ def _clause_grounding_gaps(
     # Keep "won't" intact so it is not split into "won" (past result verb),
     # while leaving possessives like "week's"/"month's" split as on master.
     src_for_lower = re.sub(r"\bwon['’]t\b", "wont", src, flags=re.IGNORECASE)
-    lower_words = [w.casefold() for w in re.findall(r"[A-Za-z]+", src_for_lower)]
+    lower_word_spans = [(m_w.group(0).casefold(), m_w.start(), m_w.end()) for m_w in re.finditer(r"[A-Za-z]+", src_for_lower)]
+    lower_words = [w for w, _, _ in lower_word_spans]
     for idx_w, w in enumerate(lower_words):
         if w in _MULTIPLIER_OR_SCALE_NUMBER_WORDS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
             if w == "half":
@@ -2477,8 +2479,33 @@ def _clause_grounding_gaps(
         prev_w = lower_words[idx_w - 1] if idx_w > 0 else ""
         next_w = lower_words[idx_w + 1] if idx_w + 1 < len(lower_words) else ""
         if w in _CLAIM_RANKING_AND_QUALIFIER_WORDS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
-            if w == "record" and next_w == "of" and prev_w not in {"all-time", "world", "new", "set", "sets", "broke", "broken", "holds", "held"}:
-                continue
+            if (
+                w == "record"
+                and next_w == "of"
+                and idx_w + 1 < len(lower_word_spans)
+                and prev_w
+                not in {
+                    "all-time", "world", "new", "set", "sets", "broke", "broken",
+                    "holds", "held", "hold", "keeps", "kept", "owns", "own",
+                    "has", "had", "posts", "posted",
+                }
+            ):
+                after_rec = src_for_lower[lower_word_spans[idx_w + 1][2] :]
+                rec_m = re.match(r"^\s+([^.!?;,]{1,50})", after_rec)
+                rec_span = rec_m.group(1) if rec_m else ""
+                rec_nums = re.findall(r"\d+(?:\.\d+)?", rec_span)
+                rec_words = [
+                    rw.casefold()
+                    for rw in re.findall(r"[A-Za-z]+", rec_span)
+                    if rw.casefold()
+                    not in (_FACTUAL_STOP_WORDS | _CONTEXT_FRAMING_STOP_WORDS | {"a", "an", "the", "of", "in", "on", "for", "at", "by", "with"})
+                ]
+                if (
+                    (rec_nums or rec_words)
+                    and all(n in supported_numbers for n in rec_nums)
+                    and all(_token_in_corpus(rw, corpus_tokens, entity_tokens) for rw in rec_words)
+                ):
+                    continue
             if (
                 w in {"shared", "split", "tied"}
                 and ({"tie", "ties", "tied"} & corpus_tokens)
