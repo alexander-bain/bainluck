@@ -503,3 +503,237 @@ def test_readonly_allowlist_and_reader_include_all_grades() -> None:
     path, query = mod.validate_request("/api/admin/ranking/all-grades?surface=scout_deck&date=2024-06-11")
     assert path == "/api/admin/ranking/all-grades"
     assert query == "surface=scout_deck&date=2024-06-11"
+
+
+@pytest.mark.asyncio
+async def test_all_grades_email_redaction_paths_newest_order_and_pacific_dst_861(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pin Reviewer asks: separate email redactions, exclusive end, newest-first order, Pacific DST."""
+    engine = create_engine("sqlite:///:memory:")
+    for tbl in (
+        User.__table__,
+        RankingSlateSnapshot.__table__,
+        RankingGrade.__table__,
+        RankingJudgment.__table__,
+    ):
+        tbl.create(engine, checkfirst=True)
+    Session = sessionmaker(bind=engine)
+    session = Session()
+
+    # T1: 2024-06-10 17:00 PDT == 2024-06-11 00:00 UTC (must map to Pacific 2024-06-10)
+    pt_5pm = datetime(2024, 6, 11, 0, 0, 0, tzinfo=timezone.utc)
+    # T2: exact exclusive end of Pacific 2024-06-10 == 2024-06-11 00:00 PDT == 2024-06-11 07:00 UTC
+    pt_end = datetime(2024, 6, 11, 7, 0, 0, tzinfo=timezone.utc)
+    # T3/T4: tie at 2024-06-11 12:00 UTC across two RankingGrade IDs and one RankingJudgment
+    tie_ts = datetime(2024, 6, 11, 12, 0, 0, tzinfo=timezone.utc)
+    # DST 23h spring-forward (2024-03-10): start 08:00Z, end 2024-03-11 07:00Z
+    before_spring = datetime(2024, 3, 10, 7, 30, 0, tzinfo=timezone.utc)
+    inside_spring = datetime(2024, 3, 11, 6, 45, 0, tzinfo=timezone.utc)
+    # DST 25h fall-back (2024-11-03): start 07:00Z, end 2024-11-04 08:00Z
+    inside_fall_extra_hr = datetime(2024, 11, 4, 7, 30, 0, tzinfo=timezone.utc)
+
+    for gid, kwargs in (
+        (
+            1,
+            {
+                "slate_id": "s-red",
+                "surface": "label_triage",
+                # Domain has no dot so _EMAIL_RE cannot match it; must still redact via forbidden_literals
+                "grader": "reviewer_nondot@intranet",
+                "expert": False,
+                "position": 1,
+                "item_key": "k-nondot",
+                "grade": "great",
+                "note": "assigned by reviewer_nondot@intranet and notify unlisted.contact@example.test",
+                "graded_at": pt_5pm,
+                "served_card": {
+                    "title": "Contact unlisted.contact@example.test or reviewer_nondot@intranet",
+                },
+            },
+        ),
+        (
+            2,
+            {
+                "slate_id": "s-end",
+                "surface": "label_triage",
+                "grader": "user:1",
+                "expert": False,
+                "position": 2,
+                "item_key": "k-end",
+                "grade": "interesting",
+                "note": "at exclusive boundary",
+                "graded_at": pt_end,
+                "served_card": {"title": "Boundary Card"},
+            },
+        ),
+        (
+            3,
+            {
+                "slate_id": "s-tie",
+                "surface": "label_triage",
+                "grader": "user:1",
+                "expert": False,
+                "position": 1,
+                "item_key": "k-tie-g3",
+                "grade": "great",
+                "note": "tie lower grade id",
+                "graded_at": tie_ts,
+                "served_card": {"title": "Tie Grade 3"},
+            },
+        ),
+        (
+            4,
+            {
+                "slate_id": "s-tie",
+                "surface": "label_triage",
+                "grader": "user:1",
+                "expert": False,
+                "position": 2,
+                "item_key": "k-tie-g4",
+                "grade": "great",
+                "note": "tie higher grade id",
+                "graded_at": tie_ts,
+                "served_card": {"title": "Tie Grade 4"},
+            },
+        ),
+        (
+            5,
+            {
+                "slate_id": "s-dst",
+                "surface": "label_triage",
+                "grader": "user:1",
+                "expert": False,
+                "position": 1,
+                "item_key": "k-before-spring",
+                "grade": "interesting",
+                "note": None,
+                "graded_at": before_spring,
+                "served_card": {"title": "Before Spring"},
+            },
+        ),
+        (
+            6,
+            {
+                "slate_id": "s-dst",
+                "surface": "label_triage",
+                "grader": "user:1",
+                "expert": False,
+                "position": 2,
+                "item_key": "k-inside-spring",
+                "grade": "interesting",
+                "note": None,
+                "graded_at": inside_spring,
+                "served_card": {"title": "Inside Spring"},
+            },
+        ),
+        (
+            7,
+            {
+                "slate_id": "s-dst",
+                "surface": "label_triage",
+                "grader": "user:1",
+                "expert": False,
+                "position": 3,
+                "item_key": "k-inside-fall",
+                "grade": "interesting",
+                "note": None,
+                "graded_at": inside_fall_extra_hr,
+                "served_card": {"title": "Inside Fall 25h"},
+            },
+        ),
+    ):
+        row = build_ranking_grade(**kwargs)
+        row.id = gid
+        session.add(row)
+
+    session.execute(
+        RankingJudgment.__table__.insert().values(
+            id=801,
+            date=tie_ts.date(),
+            surface="discover",
+            item_type="futures",
+            market_id=801,
+            market_name="Tie Judgment Card",
+            label="love",
+            reason_tags=None,
+            fixable_interesting=False,
+            reviewer="user:1",
+            created_at=tie_ts,
+        )
+    )
+    session.commit()
+
+    async def _fake_db():
+        yield _AsyncSessionShim(session)
+
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", READONLY_TOKEN)
+    app.dependency_overrides[get_db] = _fake_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            headers = {"Authorization": f"Bearer {READONLY_TOKEN}"}
+
+            # 1a & 1b. Non-grader email (_EMAIL_RE) and non-dot grader identity (forbidden_literals)
+            r_jun10 = await client.get("/api/admin/ranking/all-grades?date=2024-06-10", headers=headers)
+            assert r_jun10.status_code == 200
+            b_jun10 = r_jun10.json()
+            # 5 PM PT (2024-06-11T00:00Z) included; exclusive end (2024-06-11T07:00Z) excluded
+            assert [g["item_key"] for g in b_jun10["grades"]] == ["k-nondot"]
+            row_red = b_jun10["grades"][0]
+            assert row_red["grader_id"].startswith("grader:")
+            assert "reviewer_nondot@intranet" not in row_red["note"]
+            assert "unlisted.contact@example.test" not in row_red["note"]
+            assert "[redacted]" in row_red["note"]
+            assert "[redacted-email]" in row_red["note"]
+            assert "reviewer_nondot@intranet" not in row_red["shown"]["title"]
+            assert "unlisted.contact@example.test" not in row_red["shown"]["title"]
+            assert "[redacted]" in row_red["shown"]["title"]
+            assert "[redacted-email]" in row_red["shown"]["title"]
+
+            # 2. Exclusive window end with date_to also stays out
+            r_to10 = await client.get(
+                "/api/admin/ranking/all-grades?date_from=2024-06-10&date_to=2024-06-10",
+                headers=headers,
+            )
+            assert [g["item_key"] for g in r_to10.json()["grades"]] == ["k-nondot"]
+
+            # Boundary row appears on 2024-06-11 PT; 5 PM PT row does NOT
+            r_jun11 = await client.get("/api/admin/ranking/all-grades?date=2024-06-11", headers=headers)
+            b_jun11 = r_jun11.json()
+            assert [g["item_key"] for g in b_jun11["grades"]] == [
+                "market:801",
+                "k-tie-g4",
+                "k-tie-g3",
+                "k-end",
+            ]
+
+            # 3. Full newest-first order + tie-break across all 8 rows
+            r_all = await client.get("/api/admin/ranking/all-grades", headers=headers)
+            assert [g["item_key"] for g in r_all.json()["grades"]] == [
+                "k-inside-fall",
+                "market:801",
+                "k-tie-g4",
+                "k-tie-g3",
+                "k-end",
+                "k-nondot",
+                "k-inside-spring",
+                "k-before-spring",
+            ]
+
+            # 4. Pacific 23-hour spring-forward DST day (2024-03-10)
+            r_spring = await client.get("/api/admin/ranking/all-grades?date=2024-03-10", headers=headers)
+            b_spring = r_spring.json()
+            assert b_spring["filters"]["date_from"] == "2024-03-10T08:00:00+00:00"
+            assert b_spring["filters"]["date_to"] == "2024-03-11T07:00:00+00:00"
+            assert [g["item_key"] for g in b_spring["grades"]] == ["k-inside-spring"]
+
+            # 4. Pacific 25-hour fall-back DST day (2024-11-03)
+            r_fall = await client.get("/api/admin/ranking/all-grades?date=2024-11-03", headers=headers)
+            b_fall = r_fall.json()
+            assert b_fall["filters"]["date_from"] == "2024-11-03T07:00:00+00:00"
+            assert b_fall["filters"]["date_to"] == "2024-11-04T08:00:00+00:00"
+            assert [g["item_key"] for g in b_fall["grades"]] == ["k-inside-fall"]
+            r_nov4 = await client.get("/api/admin/ranking/all-grades?date=2024-11-04", headers=headers)
+            assert r_nov4.json()["grades"] == []
+    finally:
+        app.dependency_overrides.clear()

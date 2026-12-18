@@ -7,6 +7,7 @@ from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import re
 from typing import Any, Iterable, Mapping
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
@@ -118,6 +119,7 @@ _LOGICAL_SURFACE_ALIASES: dict[str, str] = {
 
 _USER_ID_RE = re.compile(r"^user:(\d+)$")
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _GRADER_HASH_SALT = "bainluck-grader-id-v1"
 
@@ -162,9 +164,8 @@ def _parse_bound(raw: str, *, end_of_day_if_date_only: bool) -> datetime:
             parsed_day = date.fromisoformat(text)
         except ValueError as bad_date:
             raise HTTPException(422, f"Invalid date: {raw!r}") from bad_date
-        if end_of_day_if_date_only:
-            return datetime.combine(parsed_day + timedelta(days=1), time.min, tzinfo=timezone.utc)
-        return datetime.combine(parsed_day, time.min, tzinfo=timezone.utc)
+        target_day = parsed_day + timedelta(days=1) if end_of_day_if_date_only else parsed_day
+        return datetime.combine(target_day, time.min, tzinfo=_PACIFIC_TZ).astimezone(timezone.utc)
     normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
     try:
         parsed_dt = datetime.fromisoformat(normalized)
@@ -185,7 +186,7 @@ def parse_date_window(
     days: int | None = None,
     now: datetime | None = None,
 ) -> tuple[datetime | None, datetime | None]:
-    """Return ``(start_utc_inclusive, end_utc_exclusive)`` from date query params."""
+    """Return ``(start_utc_inclusive, end_utc_exclusive)`` (plain dates are Pacific days)."""
     clean_day = day.strip() if isinstance(day, str) and day.strip() else None
     clean_from = date_from.strip() if isinstance(date_from, str) and date_from.strip() else None
     clean_to = date_to.strip() if isinstance(date_to, str) and date_to.strip() else None
