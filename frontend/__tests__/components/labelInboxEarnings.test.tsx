@@ -435,3 +435,35 @@ test("Call 407: owner helper card separates from Your progress and shows Pay not
   expect(personalCard?.textContent).toContain("9 of 10 facts correct");
   expect(personalCard?.textContent).not.toContain("Maya");
 });
+
+test.each([true, false])("assigning or pausing practice is scoped to one revision (%s)", async (active) => {
+  const revision = "b".repeat(64);
+  read.mockResolvedValue({ ...ownerData, helpers: [{ ...account, guess_ideas: { active, revision } }] });
+  write.mockResolvedValue(response({ status: "ok" }));
+  await mount();
+  await click(active ? "Pause practice sets" : "Assign practice sets");
+  expect(write).toHaveBeenCalledTimes(1);
+  const [url, , options] = write.mock.calls[0];
+  expect(url).toBe("/api/admin/ranking/label/guess-ideas");
+  expect(JSON.parse(String(options?.body))).toEqual({ active: !active, revision });
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+test("a changed assignment needs fresh data and never claims success", async () => {
+  const revision = "c".repeat(64);
+  read.mockResolvedValue({ ...ownerData, helpers: [{ ...account, guess_ideas: { active: false, revision } }] });
+  write.mockResolvedValue(response({}, 409));
+  await mount();
+  await click("Assign practice sets");
+  expect(host.textContent).toContain("The assignment changed");
+  expect(host.textContent).not.toContain("Practice sets assigned.");
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+test("older or malformed responses never offer assignment", async () => {
+  read.mockResolvedValue({ ...ownerData, helpers: [account, { ...account, guess_ideas: { active: false, revision: "?" } }] });
+  await mount();
+  expect(host.textContent).not.toContain("Assign practice sets");
+  expect(host.textContent).not.toContain("Pause practice sets");
+});
