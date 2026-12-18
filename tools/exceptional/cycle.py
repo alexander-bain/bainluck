@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 from zoneinfo import ZoneInfo
 
 import nightly as n
@@ -127,8 +127,18 @@ def comparison_supply(doc: dict, training: dict, pairs: dict, allowed: set) -> d
     return dict(cards=len(deck), reversals=swaps)
 
 
+def random_shortfall(counts: Counter[str]) -> int:
+    """How many more practice slots are needed for a tenth to be exploratory?"""
+    target = (sum(counts.values()) + 9) // 10
+    return max(0, target - counts["random"] - counts["exploration"])
+
+
 def include_leaders(
-    draw: list[tuple[str, str]], leaders: set[str], day: str
+    draw: list[tuple[str, str]],
+    leaders: set[str],
+    day: str,
+    *,
+    random_queue: Sequence[str] = (),
 ) -> list[tuple[str, str]]:
     """Cover both rankings without asking for additional grades.
 
@@ -137,10 +147,23 @@ def include_leaders(
     Select from all eligible slots, including leaders. If a selected slot
     was a leader it must come back, but without credit to its finder.
     """
-    missing = leaders - dict(draw).keys()
+    left = Counter(source for key, source in draw if practice_key(key))
+    # The full draw has a random floor. Reserved picks can leave the smaller
+    # practice portion short. Use only previously unselected practice markets
+    # in the original random order, before choosing any slot to replace.
+    assigned = dict(draw).keys()
+    short = random_shortfall(left)
+    extra = set()
+    for key in random_queue:
+        if len(extra) >= short:
+            break
+        if key not in assigned and key not in leaders and practice_key(key):
+            extra.add(key)
+    if len(extra) < short:
+        extra.clear()
+    missing = (leaders - assigned) | extra
     if not missing:
         return draw
-    left = Counter(source for key, source in draw if practice_key(key))
     remove = set()
     for key, source in sorted(draw, key=lambda pair: digest(day, "replace", pair[0])):
         if source != "random" and left[source] > 1 and practice_key(key):
@@ -150,9 +173,15 @@ def include_leaders(
                 missing.add(key)
             if len(remove) == len(missing):
                 break
+    if len(remove) != len(missing) and extra:
+        # The extra practice slots are optional. Never sacrifice either
+        # ranking or a finder's last practice example to make room.
+        return include_leaders(draw, leaders, day)
     n.require(len(remove) == len(missing), "Cannot cover both top 20 lists")
     result = [(k, s) for k, s in draw if k not in remove]
-    result.extend((k, "evaluation") for k in sorted(missing))
+    result.extend(
+        (k, "exploration" if k in extra else "evaluation") for k in sorted(missing)
+    )
     return sorted(result, key=lambda pair: digest(day, "blind", pair[0]))
 
 
@@ -244,7 +273,12 @@ def prepare(
     # the evaluation to exactly the practice items the owner will see.
     proposed = trial["new"]
     n.require(trial["old"] == incumbent_order)
-    draw = include_leaders(draw, set(proposed[:20] + incumbent_order[:20]), day)
+    draw = include_leaders(
+        draw,
+        set(proposed[:20] + incumbent_order[:20]),
+        day,
+        random_queue=queues["random"],
+    )
     active = {k: src for k, src in draw if k in candidates}
     n.require(
         len(active) >= r.MIN_EVALUATION, "Insufficient eligible practice coverage"
@@ -268,6 +302,7 @@ def prepare(
         comparison_supply=comparison_supply(doc, training, pairs, allowed),
         inventory=fingerprint(ids),
         all_sources=dict(Counter(s for _, s in draw)),
+        practice_random_shortfall=random_shortfall(Counter(active.values())),
         old_catalog=incumbent_order,
         new_catalog=proposed,
         inputs=fingerprint(doc),
@@ -330,8 +365,9 @@ def score(
     trial = frozen["trial"]
     result, selected = decision(frozen, rows, fingerprint(trial))
     totals = {s: dict(judgments=0, great=0, great_or_keep=0) for s in SOURCES}
-    if "evaluation" in frozen["all_sources"]:
-        totals["evaluation"] = dict(judgments=0, great=0, great_or_keep=0)
+    for source in ("evaluation", "exploration"):
+        if source in frozen["all_sources"]:
+            totals[source] = dict(judgments=0, great=0, great_or_keep=0)
     feedback = []
     for row in rows:
         key, answer = row["item_key"], row["answer"]
@@ -424,7 +460,7 @@ def previous_cycles(root: Path, doc: dict, reference: Path | None) -> tuple[dict
             "Invalid earlier source",
         )
         doc["snapshot"]["history"].extend(
-            x for x in feedback if x["source"] != "evaluation"
+            x for x in feedback if x["source"] not in ("evaluation", "exploration")
         )
         doc["training"].extend(old["training_next"])
         doc["answers"].extend(

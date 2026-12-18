@@ -537,6 +537,155 @@ def test_wrong_pacific_day_does_not_score_even_when_after_freeze(c):
     c.score(frozen, export, pin, end + timedelta(hours=1))
 
 
+def test_fill_practice_random_slots_only_with_unused_eligible_keys(c):
+    keys = list(
+        islice((k for i in count() if c.practice_key(k := f"fun:paper:p-{i}")), 25)
+    )
+    reserved = next(k for i in count() if not c.practice_key(k := f"fun:paper:q-{i}"))
+    draw = [(k, "daily") for k in keys[:18]] + [
+        (keys[18], "code"),
+        (keys[19], "random"),
+        (reserved, "random"),
+    ]
+    leaders = {keys[0], keys[20]}
+    queue = [reserved, keys[19], keys[2], keys[20], keys[21], keys[22]]
+    original = deepcopy(draw)
+    assert c.random_shortfall(Counter(daily=19, random=1)) == 1
+    assert c.random_shortfall(Counter(daily=19, random=2)) == 1
+    assert c.random_shortfall(Counter(daily=18, random=1, exploration=1)) == 0
+    result = c.include_leaders(draw, leaders, "test", random_queue=queue)
+    after = dict(result)
+    assert len(after) == len(result) == len(draw)
+    assert after[keys[18]] == "code" and after[reserved] == after[keys[19]] == "random"
+    assert after[keys[20]] == "evaluation" and after[keys[21]] == "exploration"
+    assert set(after) - dict(draw).keys() == {keys[20], keys[21]}
+    assert leaders <= after.keys() and draw == original
+    assert c.include_leaders(draw[::-1], leaders, "test", random_queue=queue) == result
+    assert result == [
+        (k, "exploration" if k == keys[21] else s)
+        for k, s in c.include_leaders(draw, leaders | {keys[21]}, "test")
+    ]
+    # Too little eligible supply, or too little space, keeps the original draw.
+    assert c.include_leaders(
+        draw, leaders, "test", random_queue=queue[:4]
+    ) == c.include_leaders(draw, leaders, "test")
+    assert c.include_leaders(draw, set(keys[:20]), "test", random_queue=queue) == draw
+
+
+def test_exploration_uses_queue_order_even_when_identifiers_sort_differently(c):
+    keys = sorted(
+        islice((k for i in count() if c.practice_key(k := f"fun:paper:q-{i}")), 36)
+    )
+    draw = [(k, "daily") for k in keys[:29]] + [(keys[29], "random")]
+    leaders = {keys[0], keys[30]}
+    queue = [keys[29], keys[30], keys[35], keys[34], keys[31], keys[32]]
+    filled = c.include_leaders(draw, leaders, "test", random_queue=queue)
+    assert {k for k, source in filled if source == "exploration"} == {
+        keys[35],
+        keys[34],
+    }
+    assert dict(filled)[keys[30]] == "evaluation"
+
+
+def test_partial_supply_keeps_ordinary_draw_and_reports_entire_gap(c, monkeypatch):
+    doc, inc = example(c, 750)
+    original = c.allocate
+    draws = []
+
+    def seeded(queues, history, slots, day):
+        queues["random"].sort(key=lambda key: c.digest("2", key))
+        chosen = original(queues, history, slots, day)
+        draws.append((chosen, day))
+        return chosen
+
+    monkeypatch.setattr(c, "allocate", seeded)
+    full, _, _ = c.prepare(doc, NOW, inc)
+    leaders = set(full["old_catalog"][:20] + full["new_catalog"][:20])
+    draw, day = draws[0]
+    extras = [k for k, s in full["attribution"].items() if s == "exploration"]
+    assert len(extras) == 3
+    ordinary = c.include_leaders(draw, leaders, day)
+
+    def limited(queues, history, slots, day):
+        chosen = seeded(queues, history, slots, day)
+        # Only one of three needed extras remains available after allocation.
+        queues["random"] = extras[:1]
+        return chosen
+
+    monkeypatch.setattr(c, "allocate", limited)
+    frozen, ids, _ = c.prepare(doc, NOW, inc)
+    assert draws[0] == draws[1]
+    assert [f"fun:{v}:{k}" for v, k, _ in ids] == [k for k, _ in ordinary]
+    assert frozen["attribution"] == {k: s for k, s in ordinary if c.practice_key(k)}
+    assert frozen["practice_random_shortfall"] == 3
+
+
+@pytest.mark.parametrize("seed,extra", [("0", 0), ("2", 3)])
+def test_practice_exploration_survives_scoring_without_finder_credit(
+    c, monkeypatch, tmp_path, seed, extra
+):
+    doc, inc = example(c, 750)
+    earlier = []
+    original = c.allocate
+
+    def seeded(queues, history, slots, day):
+        queues["random"].sort(key=lambda key: c.digest(seed, key))
+        chosen = original(queues, history, slots, day)
+        earlier.append(dict(chosen))
+        return chosen
+
+    monkeypatch.setattr(c, "allocate", seeded)
+    frozen, ids, pairs = c.prepare(doc, NOW, inc)
+    assignment = frozen["attribution"]
+    assert frozen["practice_random_shortfall"] == 0
+    initial = earlier[0]
+    extra_keys = {k for k, s in assignment.items() if s == "exploration"}
+    assert len(extra_keys) == extra and not extra_keys.intersection(initial)
+    assert not extra_keys.intersection(
+        frozen["old_catalog"][:20] + frozen["new_catalog"][:20]
+    )
+    assert 10 * sum(s in ("random", "exploration") for s in assignment.values()) >= len(
+        assignment
+    )
+    assert {k for k, s in initial.items() if s == "random" and c.practice_key(k)} == {
+        k for k, s in assignment.items() if s == "random"
+    }
+    assert {k for k in initial if not c.practice_key(k)} == {
+        f"fun:{v}:{k}" for v, k, _ in ids if not c.practice_key(f"fun:{v}:{k}")
+    }
+    assert all(
+        frozen["trial"][name][:20] == frozen[name + "_catalog"][:20]
+        for name in ("old", "new")
+    )
+    answer = votes(frozen)
+    for row in answer["rows"]:
+        row["answer"] = "great" if row["item_key"] in extra_keys else "keep"
+    outcome, chosen, feedback = c.score(
+        frozen, answer, c.fingerprint(frozen), NOW + timedelta(hours=11)
+    )
+    assert outcome["after"]["great"] == extra
+    assert sum(outcome["sources"][name]["great"] for name in c.SOURCES) == 0
+    assert outcome["sources"].get("exploration", {}).get("great", 0) == extra
+    folder = tmp_path / frozen["trial"]["day"]
+    folder.mkdir()
+    for name, data in [
+        ("cycle", frozen),
+        ("ids", ids),
+        ("pairs", pairs),
+        ("selected", chosen),
+        ("totals", outcome),
+        ("history", feedback),
+    ]:
+        c.n.lock(folder / (name + ".json"), data)
+    tomorrow = dict(deepcopy(doc), batch_id="next")
+    c.previous_cycles(tmp_path, tomorrow, None)
+    assert extra_keys <= {r["item_key"] for r in tomorrow["answers"]}
+    assert not extra_keys.intersection(
+        r["key"] for r in tomorrow["snapshot"]["history"]
+    )
+    assert all(r["source"] in c.SOURCES for r in tomorrow["snapshot"]["history"])
+
+
 def test_never_spend_random_reserved_or_last_finder_slot_on_leaders(c):
     doc, _ = example(c)
     first, second, third, fourth = list(doc["features"])[:4]
