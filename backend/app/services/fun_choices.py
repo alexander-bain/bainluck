@@ -236,9 +236,104 @@ class DailyDeck:
     spec: dict
     choices: list[choices.Choice]
     answers: list[dict]
+    pinned: bool = False
+
+    def manifest(self) -> dict[str, Any]:
+        # One snapshot on the first save, never on a GET. No votes or model scores.
+        return {
+            "day": self.day,
+            "count": len(self.choices),
+            "rows": [
+                {
+                    **pair.evidence(),
+                    "prompts": [pair.left.prompt, pair.right.prompt],
+                    "key": pair.item(self.day, i)["item_key"],
+                }
+                for i, pair in enumerate(self.choices, 1)
+            ],
+        }
+
+    def require_available(self) -> None:
+        if self.answers and not self.choices:
+            raise HTTPException(
+                409,
+                "Could not restore today's comparisons. Your saved answers are safe.",
+            )
 
     def completed(self) -> set[str]:
         return {row["item_key"] for row in self.answers}
+
+
+async def _saved_deal(db: AsyncSession, grader: str, answered: set[str]) -> object:
+    # A pre-rollout answer may precede the first snapshot. Read only today's
+    # matched owner rows, never plans from another date or another account.
+    plans = (
+        (
+            await db.execute(
+                select(Grade.served_card_json["comparison_deal"]).where(
+                    Grade.surface == choices.SURFACE,
+                    Grade.slate_id == choices.BATCH,
+                    Grade.grader == grader,
+                    Grade.expert.is_(True),
+                    Grade.item_key.in_(answered),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    present = [p for p in plans if p is not None]
+    if not present:
+        return None
+    return present[0] if len(present) == 1 else {}
+
+
+def _restore(
+    day: str, candidates: list[choices.Market], manifest: object
+) -> list[choices.Choice]:
+    # Resolve only eligible practice IDs. The item digest covers exact titles,
+    # prompts, side order, prior pair, position and day. Never silently substitute.
+    if not isinstance(manifest, dict) or manifest.get("day") != day:
+        return []
+    rows = manifest.get("rows")
+    if (
+        not isinstance(rows, list)
+        or not 1 <= len(rows) <= choices.COUNT
+        or manifest.get("count") != len(rows)
+    ):
+        return []
+    markets = {m.key: m for m in candidates if m.usable()}
+    restored: dict[str, choices.Choice] = {}
+    for i, raw in enumerate(rows, 1):
+        row = _evidence(raw)
+        if row is None or "comparison_omit" in row:
+            return []
+        prompts = raw.get("prompts")
+        if (
+            not isinstance(prompts, list)
+            or len(prompts) != 2
+            or not all(isinstance(t, str) for t in prompts)
+        ):
+            return []
+        left, right = row["left_keys"], row["right_keys"]
+        if any(k not in markets for k in left + right):
+            return []
+        pair = choices.Choice(
+            row["kind"],
+            choices.Side(prompts[0], tuple(markets[k] for k in left)),
+            choices.Side(prompts[1], tuple(markets[k] for k in right)),
+            row["repeat_of"],
+        )
+        if pair.repeat_of and (
+            pair.repeat_of not in restored
+            or pair != restored[pair.repeat_of].swap(pair.repeat_of)
+        ):
+            return []
+        key = pair.item(day, i)["item_key"]
+        if key != raw.get("key") or key in restored:
+            return []
+        restored[key] = pair
+    return list(restored.values())
 
 
 async def load(db: AsyncSession, uid: int) -> DailyDeck:
@@ -262,10 +357,34 @@ async def load(db: AsyncSession, uid: int) -> DailyDeck:
                 used.add((row["kind"], keys[0], keys[1]))
             elif len(keys) >= 3:
                 previous_sets.add(tuple(keys))
-    order = await _uncertain(db, uid, day) if candidates else []
-    deck = choices.deck(day, candidates, used, order, previous_sets)
+    answered = {row["item_key"] for row in today}
+    plan = await _saved_deal(db, grader, answered) if answered else None
+
+    def matches(deck: list[choices.Choice]) -> bool:
+        return answered.issubset(
+            pair.item(day, i)["item_key"] for i, pair in enumerate(deck, 1)
+        )
+
+    if plan is not None:
+        deck = _restore(day, candidates, plan)
+        if not matches(deck):
+            deck = []
+    else:
+        order = await _uncertain(db, uid, day) if candidates else []
+        deck = choices.deck(day, candidates, used, order, previous_sets)
+        # For unpinned days only, recover the original pre-group or pre-order
+        # deal if the current generator no longer reproduces the saved keys.
+        if answered and not matches(deck):
+            deck = []
+            for ranked, groups in [(order, False), ([], True), ([], False)]:
+                other = choices.deck(
+                    day, candidates, used, ranked, previous_sets, include_groups=groups
+                )
+                if matches(other):
+                    deck = other
+                    break
     items = [pair.item(day, idx) for idx, pair in enumerate(deck, start=1)]
-    return DailyDeck(day, choices.spec(items), deck, today)
+    return DailyDeck(day, choices.spec(items), deck, today, pinned=plan is not None)
 
 
 async def detail(
@@ -276,6 +395,7 @@ async def detail(
     include_completed: bool = False,
 ) -> dict:
     batch = await load(db, uid)
+    batch.require_available()
     if summary:
         rows = [
             {
@@ -328,6 +448,7 @@ async def submit(db: AsyncSession, request: Request, body: Any) -> dict:
     if owner is None:
         raise HTTPException(403, "Owner access required.")
     batch = await load(db, uid)
+    batch.require_available()
     position = body.position
     if not 1 <= position <= len(batch.choices):
         raise HTTPException(422, "Invalid comparison position.")
@@ -362,6 +483,7 @@ async def submit(db: AsyncSession, request: Request, body: Any) -> dict:
                 **item,
                 "comparison": {**selected.evidence(), "comparison_omit": omit},
                 "choices": choices.CHOICES,
+                **({} if batch.pinned else {"comparison_deal": batch.manifest()}),
             },
         )
         db.add(grade)
