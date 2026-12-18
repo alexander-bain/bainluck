@@ -399,6 +399,16 @@ def test_field_by_field_differences_and_r22_r23_gates():
             deadline_b="2024-06-30T23:59:00+00:00",
         )
     )
+    # Non-span spaced hyphen + single digit ("by 2023 - 5 entries") must still be stripped and refused.
+    assert "R01:pair_deadline_difference_hidden" in pairings.pairing_field_differences(
+        PairingContext(
+            claim_a="Norr Harbor ships by 2023 - 5 entries",
+            claim_b="Kestrel Field ships by 2023 - 5 entries",
+            evidence="Compare the submission totals side by side.",
+            deadline_a="2022-12-31T23:59:00+00:00",
+            deadline_b="2023-12-31T23:59:00+00:00",
+        )
+    )
 
     from app.utils.guess_daily_writer import validate_written_card
     from datetime import datetime, timezone
