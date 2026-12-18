@@ -1720,6 +1720,11 @@ actor APIClient {
         try await fetch("/api/containers/sets", query: ["limit": "\(limit)"], requiresNetwork: true)
     }
 
+    /// NOW 2.3 (#16165) — live owner-kept question-kind collections (`GET /api/containers/live-sets`).
+    func fetchLiveKeptCollections() async throws -> LiveSetsEnvelope16165 {
+        try await fetch("/api/containers/live-sets", requiresNetwork: true)
+    }
+
     // MARK: - Paired-Metric Award & Stage Cards (#12577 / #12849)
 
     private nonisolated struct PairedMetricByMarketEnvelope: Decodable {

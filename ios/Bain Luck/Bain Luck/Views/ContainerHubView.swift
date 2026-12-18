@@ -29,6 +29,7 @@ struct ContainerHubView: View {
 
     let displayName: String
     @StateObject private var vm: ContainerHubViewModel
+    @State private var kitRouteDestination: Route?
     @Environment(\.firstRunChecklistStore364A) private var checklistStore
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -58,6 +59,8 @@ struct ContainerHubView: View {
                 } else {
                     hub(presentation)
                 }
+            case .liveCollection(let collection):
+                liveCollectionHub(collection)
             case .unavailable:
                 status(Self.unavailableMessage, retry: false)
             case .error(let message):
@@ -66,6 +69,9 @@ struct ContainerHubView: View {
         }
         .background(hubSurface)
         .navigationTitle(effectiveNavigationTitle)
+        .navigationDestination(item: $kitRouteDestination) { route in
+            RouteDestination(route: route)
+        }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -102,11 +108,17 @@ struct ContainerHubView: View {
     }
 
     private var shareURL: URL {
-        Self.shareLinkURL(slug: vm.slug)
+        switch vm.state {
+        case .liveCollection(let collection):
+            return Self.shareLinkURL(slug: collection.slug)
+        default:
+            return Self.shareLinkURL(slug: vm.slug)
+        }
     }
 
     private var effectiveShareTitle: String {
-        if case .loaded(let presentation) = vm.state {
+        switch vm.state {
+        case .loaded(let presentation):
             if let short = presentation.response.container?.shortName?.trimmingCharacters(in: .whitespacesAndNewlines),
                !short.isEmpty {
                 return short
@@ -115,22 +127,41 @@ struct ContainerHubView: View {
                !title.isEmpty {
                 return title
             }
+        case .liveCollection(let collection):
+            return collection.title
+        case .loading, .unavailable, .error:
+            break
         }
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "Bain Luck" : trimmed
     }
 
     private var effectiveShareSentence: String {
-        if case .loaded(let presentation) = vm.state {
+        switch vm.state {
+        case .loaded(let presentation):
             return presentation.shareSentence
+        case .liveCollection(let collection):
+            return buildCollectionPageShareSentence656A(
+                title: collection.title,
+                isTheme: true,
+                members: []
+            )
+        case .loading, .unavailable, .error:
+            return formatMarketShareFallback656A(effectiveShareTitle)
         }
-        return formatMarketShareFallback656A(effectiveShareTitle)
     }
 
     private func recordShareOpened() {
+        let itemId: String
+        switch vm.state {
+        case .liveCollection(let collection):
+            itemId = collection.slug
+        default:
+            itemId = vm.slug
+        }
         ShareInstrumentation.recordShareOpened(
             itemType: "collection",
-            itemId: vm.slug,
+            itemId: itemId,
             itemName: effectiveShareTitle,
             category: nil,
             surface: .collectionDetail
@@ -138,11 +169,14 @@ struct ContainerHubView: View {
     }
 
     private var isPubliclyShareable: Bool {
-        guard case .loaded(let presentation) = vm.state,
-              presentation.response.state == .published else {
+        switch vm.state {
+        case .loaded(let presentation):
+            return presentation.response.state == .published
+        case .liveCollection:
+            return true
+        case .loading, .unavailable, .error:
             return false
         }
-        return true
     }
 
     static func resolvedNavigationTitle(displayName: String, slug: String, loadedTitle: String?) -> String {
@@ -164,9 +198,12 @@ struct ContainerHubView: View {
 
     private var effectiveNavigationTitle: String {
         let loadedTitle: String?
-        if case .loaded(let presentation) = vm.state {
+        switch vm.state {
+        case .loaded(let presentation):
             loadedTitle = presentation.title
-        } else {
+        case .liveCollection(let collection):
+            loadedTitle = collection.title
+        case .loading, .unavailable, .error:
             loadedTitle = nil
         }
         return Self.resolvedNavigationTitle(displayName: displayName, slug: vm.slug, loadedTitle: loadedTitle)
@@ -519,6 +556,141 @@ struct ContainerHubView: View {
             AnalyticsService.trackCollectionHubAction(slug: vm.slug, actionKind: "open_market", itemType: "market")
             vm.opened(member)
         })
+    }
+
+    private func liveCollectionHub(_ collection: LiveKeptCollection16165) -> some View {
+        GeometryReader { proxy in
+            let innerWidth = ContainerHubGridLayout13417.innerContentWidth(
+                containerWidth: proxy.size.width
+            )
+            let hubColumnCount = ContainerHubGridLayout13417.columnCount(
+                horizontalSizeClass: horizontalSizeClass,
+                dynamicTypeSize: dynamicTypeSize,
+                availableWidth: innerWidth
+            )
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !collection.kicker.isEmpty {
+                            Text(collection.kicker.uppercased())
+                                .font(.caption.weight(.bold))
+                                .tracking(0.8)
+                                .foregroundStyle(KitTones366B.brandAccent(for: colorScheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("liveCollection.kicker")
+                        }
+                        Text(collection.title)
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(hubTextPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("liveCollection.title")
+                        if let caption = collection.caption {
+                            Text(caption)
+                                .font(.subheadline)
+                                .foregroundStyle(hubTextSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("liveCollection.caption")
+                        }
+                    }
+
+                    if vm.refreshError != nil {
+                        Text("Couldn’t refresh. Showing the last loaded collection.")
+                            .font(.subheadline)
+                            .foregroundStyle(hubTextSecondary)
+                        Button("Try refresh again") {
+                            AnalyticsService.trackCollectionHubAction(slug: vm.slug, actionKind: "refresh", itemType: "collection")
+                            Task { await vm.load() }
+                        }
+                    }
+
+                    if !collection.sections.isEmpty {
+                        ForEach(collection.sections, id: \.id) { section in
+                            if let kitCard = KitCardView366B(
+                                spec: section,
+                                onRoute: { kitRoute in
+                                    guard let dest = KitCardStandInSwitch366B.resolveRoute(
+                                        kitRoute,
+                                        fallbackCollectionRef: nil,
+                                        fallbackTitle: collection.title,
+                                        kitCardHeadline: section.commonHeadline
+                                    ) else {
+                                        return
+                                    }
+                                    kitRouteDestination = dest
+                                }
+                            ) {
+                                kitCard
+                            }
+                        }
+                    }
+
+                    if !collection.members.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Markets in this collection")
+                                .font(.headline)
+                                .foregroundStyle(hubTextPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityAddTraits(.isHeader)
+                            cardColumns(collection.members, columnCount: hubColumnCount, spacing: 10) { member in
+                                NavigationLink(value: Route.futuresDetail(id: member.id)) {
+                                    Group {
+                                        if dynamicTypeSize.isAccessibilitySize {
+                                            VStack(alignment: .leading, spacing: 6) {
+                                                Text(member.name)
+                                                    .font(.subheadline.weight(.medium))
+                                                    .foregroundStyle(hubTextPrimary)
+                                                    .multilineTextAlignment(.leading)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                                Text(member.priceLabel)
+                                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                                    .foregroundStyle(
+                                                        member.priceLabel == LiveCollectionPriceFormatter16165.noReading
+                                                            ? hubTextSecondary
+                                                            : hubTextPrimary
+                                                    )
+                                            }
+                                        } else {
+                                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                                Text(member.name)
+                                                    .font(.subheadline.weight(.medium))
+                                                    .foregroundStyle(hubTextPrimary)
+                                                    .multilineTextAlignment(.leading)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                                Spacer(minLength: 8)
+                                                Text(member.priceLabel)
+                                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                                    .foregroundStyle(
+                                                        member.priceLabel == LiveCollectionPriceFormatter16165.noReading
+                                                            ? hubTextSecondary
+                                                            : hubTextPrimary
+                                                    )
+                                                    .fixedSize(horizontal: true, vertical: false)
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(hubCardBg, in: RoundedRectangle(cornerRadius: 12))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(hubBorder, lineWidth: 0.5))
+                                }
+                                .buttonStyle(.plain)
+                                .simultaneousGesture(TapGesture().onEnded {
+                                    AnalyticsService.trackCollectionHubAction(slug: vm.slug, actionKind: "open_market", itemType: "market")
+                                })
+                                .accessibilityIdentifier("liveCollection.member.\(member.id)")
+                            }
+                        }
+                    }
+                }
+                .padding(ContainerHubGridLayout13417.contentHorizontalPadding)
+                .frame(maxWidth: ContainerHubGridLayout13417.maxContentWidth, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .refreshable { await vm.load() }
+        }
     }
 
     private func isEmptyHub(_ presentation: ContainerHubPresentation) -> Bool {

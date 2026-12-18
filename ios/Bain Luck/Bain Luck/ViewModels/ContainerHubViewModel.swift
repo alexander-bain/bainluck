@@ -5,9 +5,12 @@ final class ContainerHubViewModel: ObservableObject {
     enum State {
         case loading
         case loaded(ContainerHubPresentation)
+        case liveCollection(LiveKeptCollection16165)
         case unavailable
         case error(String)
     }
+
+    static let liveCollectionsLoadErrorMessage = "Couldn't load this collection. Please try again."
 
     @Published private(set) var state: State = .loading
     @Published private(set) var isRefreshing = false
@@ -101,20 +104,50 @@ final class ContainerHubViewModel: ObservableObject {
                     }
                     replacePage(page, cursor: cursor)
                 }
+            } else if response.state == .unavailable {
+                if let live = try await loadLiveCollectionIfAvailable(version: version, ticket: ticket) {
+                    guard version == refreshVersion, admitted(ticket), !Task.isCancelled else { return }
+                    acceptLiveCollection(live)
+                } else {
+                    guard version == refreshVersion, admitted(ticket), !Task.isCancelled else { return }
+                    accept(response)
+                }
             } else {
                 accept(response)
             }
         } catch {
             guard version == refreshVersion, admitted(ticket), !Task.isCancelled, !isCancellation(error) else { return }
             if isMissing(error) {
-                closeReads()
-                context = ContainerHubReadingContext()
-                heldPages = []
-                state = .unavailable
+                do {
+                    if let live = try await loadLiveCollectionIfAvailable(version: version, ticket: ticket) {
+                        guard version == refreshVersion, admitted(ticket), !Task.isCancelled else { return }
+                        acceptLiveCollection(live)
+                        return
+                    }
+                    guard version == refreshVersion, admitted(ticket), !Task.isCancelled else { return }
+                    closeReads()
+                    context = ContainerHubReadingContext()
+                    heldPages = []
+                    pairedMetricSets = []
+                    state = .unavailable
+                } catch {
+                    guard version == refreshVersion, admitted(ticket), !Task.isCancelled, !isCancellation(error) else { return }
+                    if case .liveCollection(let current) = state, current.matches(slug: slug) {
+                        refreshError = Self.liveCollectionsLoadErrorMessage
+                    } else {
+                        closeReads()
+                        context = ContainerHubReadingContext()
+                        heldPages = []
+                        pairedMetricSets = []
+                        state = .error(Self.liveCollectionsLoadErrorMessage)
+                    }
+                }
             } else if case .loaded(let current) = state, current.response.state == .published {
                 // Last-good cards remain readable, explicitly marked as a failed
                 // refresh. A failure is never accepted as an empty publication.
                 refreshError = error.localizedDescription
+            } else if case .liveCollection(let current) = state, current.matches(slug: slug) {
+                refreshError = Self.liveCollectionsLoadErrorMessage
             } else {
                 state = .error(error.localizedDescription)
             }
@@ -290,6 +323,41 @@ final class ContainerHubViewModel: ObservableObject {
                 throw CancellationError()
             }
             return try await service.load(slug: slug)
+        }
+    }
+
+    @MainActor
+    private func acceptLiveCollection(_ live: LiveKeptCollection16165) {
+        closeReads()
+        context = ContainerHubReadingContext()
+        heldPages = []
+        pairedMetricSets = []
+        highestRevision = nil
+        state = .liveCollection(live)
+    }
+
+    @MainActor
+    private func loadLiveCollectionIfAvailable(
+        version: Int,
+        ticket: Int
+    ) async throws -> LiveKeptCollection16165? {
+        do {
+            let envelope = try await service.loadLiveCollections()
+            guard version == refreshVersion, admitted(ticket), !Task.isCancelled else {
+                throw CancellationError()
+            }
+            if envelope.status == .unavailable {
+                throw APIError.httpError(statusCode: 503, body: nil)
+            }
+            guard envelope.status == .live else {
+                return nil
+            }
+            return envelope.findCollection(matchingSlug: slug)
+        } catch {
+            if isMissing(error) {
+                return nil
+            }
+            throw error
         }
     }
 
