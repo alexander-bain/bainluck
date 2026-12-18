@@ -568,13 +568,18 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
     assert classify_question_kind({"name": "Will Selena Gomez announce her engagement?"}).kind == "engagements"
     assert classify_question_kind({"name": "Will Zendaya be engaged before 2026?"}).kind == "engagements"
     assert classify_question_kind({"name": "Will Taylor Swift be engaged by June 30?"}).kind == "engagements"
-    # Ask 1: ai_open_math requires AI mention and refuses without/no AI
+    # Ask 1 (rounds 1 & 2): ai_open_math requires AI as solver by shape and refuses negations
     assert classify_question_kind({"name": "Will the Riemann hypothesis be proven by 2030?"}) is None
     assert classify_question_kind({"name": "Will Terence Tao prove the twin prime conjecture?"}) is None
     assert classify_question_kind({"name": "Will a human prove Goldbach's conjecture without AI?"}) is None
     assert classify_question_kind({"name": "Will the Collatz conjecture be solved before 2030?"}) is None
+    assert classify_question_kind({"name": "Will a human, not an AI, prove the Riemann hypothesis first?"}) is None
+    assert classify_question_kind({"name": "Will humans rather than AI solve the Collatz conjecture?"}) is None
+    assert classify_question_kind({"name": "Will the Collatz conjecture be solved by an AI before 2030?"}).kind == "ai_open_math"
+    assert classify_question_kind({"name": "Will mathematicians use AI to solve Goldbach's conjecture?"}).kind == "ai_open_math"
+    assert classify_question_kind({"name": "Will an AI-generated proof of Goldbach's conjecture be accepted?"}).kind == "ai_open_math"
     assert classify_question_kind({"name": "Will Company X go public via IPO?"}).kind == "ipo_and_launches"
-    # Ask 2: match title first; description only when title names no problem
+    # Ask 2 (rounds 1 & 2): curated sentence only when title names exactly one problem, never from description alone
     erdos_note = build_math_problem_sentence(
         {
             "name": "Will AI solve an Erdos problem by 2026?",
@@ -589,6 +594,19 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
         }
     )
     assert collatz_note is not None and collatz_note["source_name"] == "American Mathematical Society"
+    millennium_note = build_math_problem_sentence(
+        {
+            "name": "Will AI solve a Millennium Prize problem by 2030?",
+            "description": "For example, the Riemann hypothesis remains open.",
+        }
+    )
+    assert millennium_note is None or millennium_note["source_name"] != "Clay Mathematics Institute"
+    assert (
+        build_math_problem_sentence(
+            {"name": "Will AI prove the Riemann hypothesis or Goldbach's conjecture first?"}
+        )
+        is None
+    )
     assert build_math_problem_sentence({"name": "Will an AI solve a math conjecture?"}) is None
     desc_note = build_math_problem_sentence(
         {
@@ -601,6 +619,16 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
         "sentence": "Tests automated proof discovery on an open number-theory conjecture.",
         "source_name": "Market description",
     }
+    abc_clean = build_math_problem_sentence(
+        {
+            "name": "Will an AI solve a math conjecture?",
+            "description": "The abc conjecture links the prime factors of a, b and a+b.",
+        }
+    )
+    assert abc_clean == {
+        "sentence": "The abc conjecture links the prime factors of a, b and a+b.",
+        "source_name": "Market description",
+    }
     assert "(Source:" not in desc_note["sentence"]
     for rejected_desc in (
         "This market resolves to Yes if Polymarket's resolution committee confirms a published proof.",
@@ -609,6 +637,9 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
         "The question will resolve Yes if a proof is published.",
         "If an AI proves the abc conjecture before 2027, the market resolves Yes.",
         "This will settle Yes once a proof is accepted.",
+        "Pays out if an AI proves the abc conjecture before 2027.",
+        "Counts only if a peer-reviewed proof appears by 2027.",
+        "Trading closes when a proof is accepted.",
     ):
         assert (
             build_math_problem_sentence(

@@ -359,9 +359,16 @@ _AI_MATH_PROBLEM_RE = re.compile(
     r"math(?:ematical)?\s+conjecture)\b",
     re.IGNORECASE,
 )
-_AI_MATH_MENTION_RE = re.compile(r"\b(?:ai|artificial\s+intelligence)\b", re.IGNORECASE)
 _AI_MATH_WITHOUT_RE = re.compile(
-    r"\b(?:without|excluding|no|not\s+using|non[- ]ai)\s+(?:an?\s+|using\s+)?(?:ai|artificial\s+intelligence)\b",
+    r"\b(?:without|excluding|no|not|rather\s+than|instead\s+of)\s+(?:an?\s+|using\s+)?(?:ai|artificial\s+intelligence)\b",
+    re.IGNORECASE,
+)
+_AI_SOLVING_SHAPE_RE = re.compile(
+    r"(?:^(?:will|can|could|would|does)\s+(?:an?\s+)?(?:ai|artificial\s+intelligence)"
+    r"(?:\s+(?:system|model|agent|tool))?\s+(?:prove|solve|resolve|find\s+a\s+proof)\b"
+    r"|\b(?:proven|solved|resolved)\b[^?!]{0,45}\bby\s+(?:an?\s+)?(?:ai|artificial\s+intelligence)\b"
+    r"|\b(?:use[sd]?|using)\s+(?:an?\s+)?(?:ai|artificial\s+intelligence)\s+to\s+(?:prove|solve|resolve)\b"
+    r"|\bai[- ](?:generated|assisted|discovered|authored)\s+proof\b)",
     re.IGNORECASE,
 )
 _AI_MATH_EXCLUDE_RE = re.compile(r"\b(?:homework|sat|act|exam|quiz|grade)\b", re.IGNORECASE)
@@ -395,9 +402,9 @@ def _matches_ai_open_math(title: str, _market: Mapping[str, Any]) -> bool:
         return False
     if _AI_MATH_EXCLUDE_RE.search(title):
         return False
-    if not _AI_MATH_MENTION_RE.search(title):
+    if _AI_MATH_WITHOUT_RE.search(title):
         return False
-    return not _AI_MATH_WITHOUT_RE.search(title)
+    return bool(_AI_SOLVING_SHAPE_RE.search(" ".join(title.strip().split())))
 
 
 def _matches_engagements(title: str, market: Mapping[str, Any]) -> bool:
@@ -570,8 +577,9 @@ _OPEN_MATH_SUMMARIES: tuple[tuple[re.Pattern[str], str, str], ...] = (
 _MATH_DESC_REJECT_RE = re.compile(
     r"\b(?:kalshi|polymarket|metaculus|manifold|predictit|betfair|draftkings|fanduel|"
     r"resolv\w*|resolutions?|settl\w*|yes\s*/\s*no|"
+    r"if|when|once|unless|"
     r"yes|(?:\bno\s+(?:outcome|if|when|once|unless))|"
-    r"(?:outcome|answer|result|to|as|is|be|if|when|once|unless)\s+no|"
+    r"(?:outcome|answer|result|to|as|is|be)\s+no|"
     r"otherwise\s+(?:yes|no))\b|"
     r":\s*(?:yes|no)\b|\bsource\s*:",
     re.IGNORECASE,
@@ -582,19 +590,14 @@ def build_math_problem_sentence(market: Mapping[str, Any]) -> dict[str, str] | N
     """Return one plain sentence and source_name explaining an open math problem market."""
     title = str(market.get("name") or market.get("title") or "").strip()
     desc = str(market.get("description") or "").strip()
-    for pat, sentence, source_name in _OPEN_MATH_SUMMARIES:
-        if pat.search(title):
-            return {"sentence": sentence, "source_name": source_name}
+    title_matches = [
+        {"sentence": sentence, "source_name": source_name}
+        for pat, sentence, source_name in _OPEN_MATH_SUMMARIES
+        if pat.search(title)
+    ]
+    if len(title_matches) == 1:
+        return title_matches[0]
     if desc:
-        desc_matches = [
-            {"sentence": sentence, "source_name": source_name}
-            for pat, sentence, source_name in _OPEN_MATH_SUMMARIES
-            if pat.search(desc)
-        ]
-        if len(desc_matches) == 1:
-            return desc_matches[0]
-        if len(desc_matches) > 1:
-            return None
         first_sent = re.split(r"(?<=[.!?])\s+", desc, maxsplit=1)[0].strip()
         if first_sent and not _MATH_DESC_REJECT_RE.search(first_sent):
             return {"sentence": first_sent, "source_name": "Market description"}
