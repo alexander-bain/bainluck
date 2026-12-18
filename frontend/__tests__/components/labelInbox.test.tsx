@@ -451,7 +451,7 @@ test.each([
       if (path === searches) return { total: 3, graded };
       const suffix = access !== "owner" || graded === null || !Number.isInteger(graded) || graded < 0
         ? "" : graded === 3 ? "&finished_links=searches" : "&waiting_links=searches";
-      if (path === batchesPath(true) + suffix) return { batches: waiting ? [current, extra] : [current] };
+      if (path === batchesPath(true) + (access === "owner" ? "&fun_compare=1" : "") + suffix) return { batches: waiting ? [current, extra] : [current] };
       if (path.includes("/batch/")) return { ...batch, ...current, items: batch.items.slice(0, 1) };
       if (path.includes("/summary")) return {
         ...current, done_count: 1, answered_count: 0, skipped_count: 1,
@@ -1120,7 +1120,7 @@ test.each([
   ];
   read.mockImplementation(async (path: string) => {
     if (path === "/api/admin/ranking/search-eval") return { total: 3, graded: 1, items };
-    if (path === batchesPath(true) + (held ? "" : "&waiting_links=searches")) return { batches: [current] };
+    if (path === batchesPath(true) + "&fun_compare=1" + (held ? "" : "&waiting_links=searches")) return { batches: [current] };
     if (path.includes("/batch/")) return { ...batch, ...current, items: batch.items.slice(0, 1) };
     if (path.includes("/summary")) return { ...current, done_count: 1, answered_count: 0, skipped_count: 1 };
     if (path.endsWith("/progress")) return { personal: review, helpers: [] };
@@ -1151,7 +1151,7 @@ test("an inbox with only withheld searches has no empty set to start", async () 
     if (path === "/api/admin/ranking/search-eval") {
       return { total: 2, graded: 1, items: [{ item_key: "one", query: "<empty>", cards: [] }] };
     }
-    if (path === batchesPath(true)) return { batches: [] };
+    if (path === batchesPath(true) + "&fun_compare=1") return { batches: [] };
     if (path.endsWith("/progress")) return { personal: review, helpers: [] };
     return {};
   });
@@ -1193,7 +1193,7 @@ test("a linked Search set stays between ordinary sets in the order the server se
   }));
   read.mockImplementation(async (path: string) => {
     if (path === "/api/admin/ranking/search-eval") return { total: 3, graded: 2, items: [] };
-    if (path === batchesPath(true) + "&waiting_links=searches") return {
+    if (path === batchesPath(true) + "&fun_compare=1&waiting_links=searches") return {
       batches,
       inbox_order: ["second", "searches", "discover", "first"].map((id, i) => ({
         id, place: i + 1, start_here: i === 0, record_only: false,
