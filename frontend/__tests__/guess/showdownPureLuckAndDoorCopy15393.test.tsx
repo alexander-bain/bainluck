@@ -128,7 +128,47 @@ describe("#15393 & #15394 row 2 — hidden Pure Luck guess and Showdown door rul
 
     const boardText = host.querySelector('[data-testid="showdown-board"]')?.textContent ?? "";
     expect(boardText).toContain("73%off by 23");
+    // Player default guess 50 matched answer 50 (miss 0) while Pure Luck drew 73 (miss 23) -> wrong pose
+    expect(
+      host.querySelector('[data-testid="showdown-board"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose"),
+    ).toBe("wrong");
     spy.mockRestore();
+  });
+
+  it("#16085 follow-up: sets Pure Luck face to right on reveal when Pure Luck has the card's closest miss", async () => {
+    const servedCards = Array.from({ length: 24 }, (_, idx) => ({
+      id: `srv-win-${idx}`,
+      topic: "Sports",
+      prompt: `Sample card ${idx + 1}`,
+      sub: "Settled sample card",
+      answer: 50,
+    }));
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        cards: servedCards,
+        read_at: new Date(Date.now() - 86_400_000).toISOString(),
+      }),
+    })) as unknown as typeof fetch;
+
+    const winSpy = jest.spyOn(Math, "random").mockImplementation(() => 0.50);
+    await act(async () => {
+      root?.render(<ShowdownPage />);
+    });
+    await flushUi();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="showdown-start"]')?.click();
+    });
+    await flushUi();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="showdown-show"]')?.click();
+    });
+    await flushUi();
+    expect(
+      host.querySelector('[data-testid="showdown-board"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose"),
+    ).toBe("right");
+    winSpy.mockRestore();
   });
 
   it("#15394 row 2: Play door and Showdown metadata match standingsByCards (most cards won)", () => {

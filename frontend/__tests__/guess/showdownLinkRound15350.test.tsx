@@ -1275,4 +1275,132 @@ describe("#15350 Step 4 website Showdown by link", () => {
       root.unmount();
     });
   });
+
+  test("rejects submitted 200 replies when viewer_seat is absent from seats or cards lack answers (#16089 Checker follow-up)", async () => {
+    window.localStorage.setItem(
+      "bainluck:guess:showdown-seat-token:v2:guest:badfinal123",
+      "tok-maya-badfinal-123",
+    );
+    const fullView = makeSubmittedView({
+      roundCode: "badfinal123",
+      viewerSeat: 1,
+      seats: [
+        { seat_number: 1, nickname: "Maya", guesses: Array(10).fill(50), submitted_at: "2024-11-15T10:02:00Z" },
+      ],
+    });
+    let mode:
+      | "full"
+      | "missing_viewer_in_seats"
+      | "missing_answers"
+      | "duplicate_seat_number"
+      | "answer_out_of_range" = "missing_viewer_in_seats";
+    global.fetch = jest.fn(async () => {
+      if (mode === "missing_viewer_in_seats") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...fullView,
+            viewer_seat: 2,
+          }),
+        } as Response;
+      }
+      if (mode === "missing_answers") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...fullView,
+            cards: ANSWERED_CARDS.map(({ answer: _a, ...cardOnly }) => cardOnly),
+          }),
+        } as Response;
+      }
+      if (mode === "duplicate_seat_number") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...fullView,
+            seats: [
+              { seat_number: 1, nickname: "Devon", guesses: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], submitted_at: "2024-11-15T10:02:00Z" },
+              { seat_number: 1, nickname: "Maya", guesses: Array(10).fill(50), submitted_at: "2024-11-15T10:03:00Z" },
+            ],
+          }),
+        } as Response;
+      }
+      if (mode === "answer_out_of_range") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...fullView,
+            cards: ANSWERED_CARDS.map((c, idx) => (idx === 0 ? { ...c, answer: 120 } : c)),
+          }),
+        } as Response;
+      }
+      return { ok: true, status: 200, json: async () => fullView } as Response;
+    }) as jest.Mock;
+
+    // 1) Initial load with malformed payloads -> error, never displays corrupted winner or impossible answer.
+    for (const initialBadMode of [
+      "missing_viewer_in_seats",
+      "missing_answers",
+      "duplicate_seat_number",
+      "answer_out_of_range",
+    ] as const) {
+      mode = initialBadMode;
+      const rootBad = createRoot(host);
+      await act(async () => {
+        rootBad.render(<ShowdownLinkRound initialRoundCode="badfinal123" />);
+      });
+      await flushMicrotasks();
+      expect(host.querySelector('[data-testid="showdown-link-error"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="showdown-final"]')).toBeNull();
+      expect(host.querySelector('[data-testid="showdown-link-error-detail"]')?.textContent).toBe(
+        "Could not open this Showdown round right now.",
+      );
+      await act(async () => {
+        rootBad.unmount();
+      });
+    }
+
+    // 2) Quiet refresh returning any malformed reply preserves the good final result + shows retry error,
+    //    and a subsequent good refresh restores cleanly.
+    mode = "full";
+    const root3 = createRoot(host);
+    await act(async () => {
+      root3.render(<ShowdownLinkRound initialRoundCode="badfinal123" />);
+    });
+    await flushMicrotasks();
+    expect(host.querySelector('[data-testid="showdown-final"]')?.textContent).toContain("Maya wins");
+
+    for (const badMode of [
+      "missing_viewer_in_seats",
+      "missing_answers",
+      "duplicate_seat_number",
+      "answer_out_of_range",
+    ] as const) {
+      mode = badMode;
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-check-friend"]') as HTMLButtonElement).click();
+      });
+      await flushMicrotasks();
+      expect(host.querySelector('[data-testid="showdown-final"]')?.textContent).toContain("Maya wins");
+      expect(host.querySelector('[data-testid="showdown-check-error"]')?.textContent).toBe(
+        "Could not refresh these Showdown results right now. Try again.",
+      );
+    }
+
+    mode = "full";
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-check-friend"]') as HTMLButtonElement).click();
+    });
+    await flushMicrotasks();
+    expect(host.querySelector('[data-testid="showdown-final"]')?.textContent).toContain("Maya wins");
+    expect(host.querySelector('[data-testid="showdown-check-error"]')).toBeNull();
+
+    await act(async () => {
+      root3.unmount();
+    });
+  });
 });

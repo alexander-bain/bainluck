@@ -90,6 +90,12 @@
       "description": "Read-only single app bug report: words, screenshot, app_state; zero writes (820: A)."
     },
     {
+      "name": "ranking_label_comparisons_export",
+      "path": "/api/admin/ranking/label/comparisons-export",
+      "templates": [],
+      "description": "Owner comparison answers, practice market IDs only, read through get_db (852 B, #14083)."
+    },
+    {
       "name": "ranking_label_answers_export",
       "path": "/api/admin/ranking/label/answers-export",
       "templates": [],

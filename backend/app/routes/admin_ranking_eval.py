@@ -55,7 +55,8 @@ from app.models.models import Event, FuturesMarket, RankingGrade, RankingSlateSn
 from app.routes.admin_utils import _check_admin_secret
 from app.services.database import get_db, get_db_rw
 from app.services import cu_label_inbox as cu_inbox_service
-from app.services import cu_label_search_local, discover_round
+from app.services import cu_label_search_local, discover_round, fun_choices as choice_service
+from app.utils import fun_choices
 from app.utils import cu_label_inbox as cu_inbox_types
 from app.utils.game_nuggets import reader_league_name
 from app.utils.ranking_grade_card import build_ranking_grade
@@ -721,6 +722,7 @@ async def get_grades(
         # #11996 (506: A): unified phone labeling rows stay on /label/* and never mix into /grade card tallies.
         RankingGrade.surface.notin_((*LABEL_SURFACES, cu_inbox_types.SURFACE, cu_inbox_types.PASS, cu_inbox_types.PLAYED_UP, cu_inbox_types.PLAYED_DOWN)),
         RankingGrade.surface != "label_search",
+        RankingGrade.surface != fun_choices.SURFACE,
     )
     if slate_id:
         stmt = stmt.where(RankingGrade.slate_id == slate_id)
@@ -3995,7 +3997,7 @@ async def _load_cached_game_cards_triage_spec(
 
 
 OWNER_LABEL_BATCHES = (
-    "search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR, *FUN_BATCHES,
+    "search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR, *FUN_BATCHES, fun_choices.BATCH,
 )
 
 
@@ -4141,6 +4143,7 @@ async def record_label_payment(
 
 
 class UnifiedLabelAnswerIn(BaseModel):
+    comparison_omit: int | None = Field(None, ge=1, le=5, strict=True)
     played_reason: str | None = Field(None, max_length=32)
     preview_receipt: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
     elapsed_ms: int | None = Field(None, ge=1, le=60000, strict=True)
@@ -4254,6 +4257,7 @@ async def list_unified_label_batches(
     response: Response = None,
     waiting_links: str = Query("", max_length=256),
     finished_links: str = Query("", max_length=256),
+    fun_compare: bool = Query(False),
 ) -> dict[str, Any]:
     """List the daily Discover card set (when captured) plus static 506: A sets (#11996, #14562)."""
     _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4375,6 +4379,12 @@ async def list_unified_label_batches(
     extra_specs: list[dict[str, Any]] = []
     access = account_access_level(request)
     if access == "owner":
+        if cu_inbox is True and fun_compare is True:
+            uid = _label_owner(request)
+            comparisons = await choice_service.load(db, uid)
+            if comparisons.spec["real_items"]:
+                completed[fun_choices.SURFACE, fun_choices.BATCH] = comparisons.completed()
+                extra_specs.append(comparisons.spec)
         fun = await load_fun_specs(db, owner_grader=clean_grader)
         second = fun[FUN_SECOND_LOOK]
         if second["real_items"]:
@@ -4475,6 +4485,10 @@ async def get_unified_label_batch(
 
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
+    if batch_id == fun_choices.BATCH:
+        return await choice_service.detail(
+            db, _label_owner(request), include_completed=include_completed is True
+        )
     if batch_id.startswith(cu_inbox_types.PREFIX):
         return await cu_inbox_service.detail(db, request, batch_id, allowed_categories)
     slate_cache: dict[str, dict[str, Any] | None] = {}
@@ -4585,6 +4599,11 @@ async def post_unified_label_answer(
         raise HTTPException(status_code=422, detail="grader needs a name")
 
     allowed_categories = await _caller_allowed_categories(db, request)
+    if body.batch_id == fun_choices.BATCH:
+        _label_owner(request)
+        return await choice_service.submit(db, request, body)
+    if body.comparison_omit is not None:
+        raise HTTPException(422, "Only a group comparison accepts a marked member.")
     if body.batch_id.startswith(cu_inbox_types.PREFIX):
         return await cu_inbox_service.submit(db, request, body, allowed_categories)
     if body.played_reason is not None:
@@ -4724,6 +4743,8 @@ async def get_unified_label_summary(
         response.headers["Cache-Control"] = "private, no-store"
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
+    if batch_id == fun_choices.BATCH:
+        return await choice_service.detail(db, _label_owner(request), summary=True)
     if batch_id.startswith(cu_inbox_types.PREFIX):
         return await cu_inbox_service.detail(db, request, batch_id, allowed_categories, summary=True)
     slate_cache: dict[str, dict[str, Any] | None] = {}
@@ -5669,6 +5690,29 @@ def _parse_game_card_answer_meta(slate_id: str, item_key: str) -> dict[str, Any]
         "card_or_roast": card_or_roast,
         "served_or_draft": served_or_draft,
     }
+
+
+@router.get("/label/comparisons-export")
+async def export_fun_comparisons(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Read-only comparison evidence. No titles, account identifiers or single grades."""
+    from app.routes import admin_utils
+
+    response.headers["Cache-Control"] = "private, no-store"
+    if admin_utils.account_access_level(request) is not None:
+        uid = _label_owner(request)
+    else:
+        # Only the designated read-only credential may replace an owner session.
+        if not admin_utils._tokens_match(
+            admin_utils.bearer_credentials(request), admin_utils._valid_readonly_token()
+        ):
+            raise HTTPException(403, "Owner access required.")
+        _check_admin_secret(request=request, allow_account=False, allow_readonly=True)
+        uid = None
+    return await choice_service.export(db, uid)
 
 
 @router.get("/label/answers-export")

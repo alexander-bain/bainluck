@@ -6,12 +6,16 @@
  * Reuses existing `ranking_grades` storage (no new table, no auth changes).
  */
 
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import FunProgressPanel from "@/components/admin/FunProgressPanel";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import UnifiedLabelCard, { formatLabelCardEyebrowDate } from "@/components/admin/UnifiedLabelCard";
+import {
+  FunChoice, FUN_CHOICE, FUN_SURFACE, validFunChoiceBatch, choiceConsistency,
+} from "@/components/admin/FunChoice";
 import DiscoverRound, { DiscoverRow } from "@/components/admin/DiscoverRound";
 import PlayedCardTask, { isPlayedCard, pastPlay } from "@/components/admin/PlayedCardTask";
 import SearchLabelTask, { type SearchPreview } from "@/components/admin/SearchLabelTask";
@@ -20,7 +24,8 @@ import { EarningsStrip, useCardEarnings, validEarning, type EarningsView } from 
 import LabelProgress, { FlagUpdates, LocalLabelProgress } from "@/components/admin/LabelProgress";
 import { useVisibleLabelTime } from "@/lib/ranking/useVisibleLabelTime";
 import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
-import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
+import { adminFetch, adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
+import { describeLoadFailure } from "@/lib/loadFailure";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
 import {
@@ -116,9 +121,24 @@ const LOCAL_HELPER = {
 } as const;
 
 function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdminAuth>; local?: LocalInbox }) {
-  const { secret, mode, email, displayName, accessLevel, clearSecret } = auth;
+  const { secret, mode, email, displayName, accessLevel, clearSecret: clearAccess } = auth;
+  // An earlier request may be rejected after the account has renewed access.
+  // Only the credential that made the request can be rejected by its response.
+  const activeSecret = useRef<string | null>(secret);
+  const listRequest = useRef(0);
+  useLayoutEffect(() => {
+    activeSecret.current = secret;
+    return () => {
+      activeSecret.current = null;
+      listRequest.current += 1;
+    };
+  }, [secret]);
+  const clearSecret = useCallback<typeof clearAccess>((opts) => {
+    if (activeSecret.current === secret) clearAccess(opts);
+  }, [clearAccess, secret]);
   const read = local ? local.read : adminFetchJSON;
   const isAccountLabeler = mode === "account";
+  const canCompare = !local && isAccountLabeler && accessLevel === "owner";
   const showEarnings = !local && isAccountLabeler && accessLevel === "labeler";
   const [earnings, setEarnings] = useState<EarningsView>();
   const accountDisplayName = resolveWhoIsGrading({
@@ -157,11 +177,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [guideNextStage, setGuideNextStage] = useState<"examples" | "batch">("batch");
   const [guideFromCard, setGuideFromCard] = useState(false);
   const [itemIdx, setItemIdx] = useState(0);
+  const [comparisonOmit, setComparisonOmit] = useState<number | null>(null);
   const [note, setNote] = useState("");
   const [fixNote, setFixNote] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
   const [pendingFix, setPendingFix] = useState(false);
   const fixNoteInputRef = useRef<HTMLInputElement | null>(null);
+  const comparing = batchDetail?.batch_id === FUN_CHOICE;
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
   const visibleItem = stage === "batch" ? batchDetail?.items[itemIdx] : undefined;
   const balance = showEarnings
@@ -188,6 +210,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [batchesError, setBatchesError] = useState(false);
+  const [batchesErrorStatus, setBatchesErrorStatus] = useState<number | null>(null);
   const [probeAttempt, setProbeAttempt] = useState(0);
   const [searchEvalCounts, setSearchEvalCounts] = useState<{
     total: number;
@@ -234,6 +257,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const query = new URLSearchParams();
   const waiting = links.filter(row => row.remaining !== 0).map(row => row.id);
   const finished = links.filter(row => row.remaining === 0).map(row => row.id);
+  if (canCompare) query.set("fun_compare", "1");
   if (waiting.length) query.set("waiting_links", waiting.join(","));
   if (finished.length) query.set("finished_links", finished.join(","));
   const listPath = batchesPath(isAccountLabeler) + (isAccountLabeler && query.size ? `&${query}` : "");
@@ -241,6 +265,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   const loadBatches = useCallback(
     async (graderName: string | null) => {
+      if (activeSecret.current !== secret) return;
+      const request = ++listRequest.current;
       setLoading(true);
       try {
         const res = await read<UnifiedBatchListResponse>(
@@ -248,11 +274,23 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           labelRequestInit(isAccountLabeler ? null : graderName),
         );
-        if (!res || !Array.isArray(res.batches)) {
+        if (request !== listRequest.current) return;
+        if (
+          !res ||
+          !Array.isArray(res.batches) ||
+          res.batches.some(
+            (b) =>
+              !b ||
+              typeof b !== "object" ||
+              typeof b.batch_id !== "string" ||
+              typeof b.total_items !== "number",
+          )
+        ) {
           throw new Error("Unexpected inbox payload");
         }
         const available = res.batches.filter((b) =>
-          b.total_items > 0 && (!local || b.batch_id.startsWith("label-cu-")),
+          b.total_items > 0 && (!local || b.batch_id.startsWith("label-cu-")) &&
+          (b.batch_id === FUN_CHOICE ? canCompare && b.surface === FUN_SURFACE : b.surface !== FUN_SURFACE),
         );
         setInboxOrder(res.inbox_order);
         setBatches(available);
@@ -280,18 +318,31 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         });
         setError(null);
         setBatchesError(false);
+        setBatchesErrorStatus(null);
       } catch (e: unknown) {
+        if (request !== listRequest.current) return;
         setBatchesError(true);
-        handleGradeDeckReadError(e, "Could not load labeling batches", {
-          clearSecret,
-          setError,
-        });
+        if (isAdminAuthError(e)) {
+          setBatchesErrorStatus(null);
+          clearSecret({ rejected: true });
+        } else {
+          const status = (e as { status?: number } | null | undefined)?.status;
+          setBatchesErrorStatus(typeof status === "number" ? status : null);
+          if (status === 404 || status === 410) {
+            const desc = describeLoadFailure({ status }, "labeling set");
+            setError(`${desc.title}. ${desc.message}`);
+          } else {
+            setError("Could not load labeling sets right now.");
+          }
+        }
       } finally {
-        setLoading(false);
-        setInitialBatchesLoaded(true);
+        if (request === listRequest.current) {
+          setLoading(false);
+          setInitialBatchesLoaded(true);
+        }
       }
     },
-    [secret, clearSecret, isAccountLabeler, local, read, listPath],
+    [secret, clearSecret, isAccountLabeler, local, read, listPath, canCompare],
   );
 
   // Entering a signed-in set changes the display name only. A second list read
@@ -403,9 +454,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         const res = await read<UnifiedLabelSummaryResponse>(
           batchSummaryPath(batchId),
           secret,
-          labelRequestInit(isAccountLabeler ? null : graderName),
+          batchId === FUN_CHOICE ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : graderName),
         );
         if (request !== summaryRequest.current) return;
+        if (batchId === FUN_CHOICE) {
+          if (res?.batch_id !== batchId || res.surface !== FUN_SURFACE ||
+              res.total_items !== detail.total_items || res.done_count !== detail.total_items) {
+            setError("Could not verify these totals. Reopen this set to check your progress.");
+            return;
+          }
+          setSummary(res);
+          return;
+        }
         if (batchId.startsWith("label-cu-") && (res?.batch_id !== batchId ||
             res.total_items !== detail.total_items || res.done_count !== detail.total_items ||
             !assignedBreakdown(res, res.done_count, res.total_items))) {
@@ -425,6 +485,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
       } catch (e: unknown) {
         if (request !== summaryRequest.current) return;
+        if (batchId === FUN_CHOICE && !isAdminAuthError(e)) {
+          setError("Could not load your totals. Reopen this set to try again.");
+          return;
+        }
         handleGradeDeckReadError(e, "Could not load batch summary", {
           clearSecret,
           setError,
@@ -441,6 +505,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         : normalizeLabelerName(nameInput);
       if (!cleanName) return;
       const targetBatchId = overrideBatchId ?? selectedBatchId;
+      const isComparison = targetBatchId === FUN_CHOICE;
+      if (isComparison && !canCompare) return;
       if (overrideBatchId) {
         setSelectedBatchId(overrideBatchId);
       }
@@ -456,6 +522,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setGrader(cleanName);
       setSessionSaved(0);
       setSessionSkipped(0);
+      setComparisonOmit(null);
       summaryRequest.current += 1;
       setSummary(null);
       setLastCheckFeedback(null);
@@ -464,9 +531,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         const detail = await read<UnifiedBatchDetailResponse>(
           batchDetailPath(targetBatchId),
           secret,
-          labelRequestInit(isAccountLabeler ? null : cleanName),
+          isComparison ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : cleanName),
         );
-        if (detail.batch_id !== targetBatchId || (local && !targetBatchId.startsWith("label-cu-"))) {
+        if (detail?.batch_id !== targetBatchId || (local && !targetBatchId.startsWith("label-cu-")) ||
+            (isComparison ? !validFunChoiceBatch(detail) : detail.surface === FUN_SURFACE)) {
           setError("Could not verify this set. Reopen the inbox and try again.");
           return;
         }
@@ -488,7 +556,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setPendingFix(false);
         setGuideFromCard(false);
         const guideKey = guideSeenStorageKey(detail.batch_id, cleanName);
-        const alreadySawGuide = Boolean(guideSeenMap[guideKey] || (!local && readSeenGuideMap()[guideKey]));
+        const alreadySawGuide = isComparison || Boolean(guideSeenMap[guideKey] || (!local && readSeenGuideMap()[guideKey]));
         const hasPracticeExamples = Boolean(detail.examples && detail.examples.length > 0);
         if (detail.total_items <= 0) {
           setStage("intro");
@@ -522,6 +590,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setStage("batch");
         }
       } catch (e: unknown) {
+        if (isComparison && !isAdminAuthError(e)) {
+          setError("Could not load these comparisons. Reopen this set to try again.");
+          return;
+        }
         handleGradeDeckReadError(e, "Could not load this batch", {
           clearSecret,
           setError,
@@ -531,7 +603,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setInitialBatchesLoaded(true);
       }
     },
-    [isAccountLabeler, accountDisplayName, nameInput, selectedBatchId, secret, clearSecret, guideSeenMap, loadSummary, read, local],
+    [isAccountLabeler, accountDisplayName, nameInput, selectedBatchId, secret, clearSecret, guideSeenMap, loadSummary, read, local, canCompare],
   );
 
   const finishExamples = () => {
@@ -582,7 +654,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           position: item.position,
           item_key: item.item_key,
           answer,
-          note: inInbox || answer === "skip" ? null : outgoingNote || null,
+          note: inInbox || comparing || answer === "skip" ? null : outgoingNote || null,
+          ...(comparing && comparisonOmit !== null ? { comparison_omit: comparisonOmit } : {}),
           ...(played && playedReason ? { played_reason: playedReason } : {}),
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
           ...(inInbox || showEarnings ? { elapsed_ms: elapsed() } : {}),
@@ -607,17 +680,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         clearNotice();
         if (!res.ok) {
-          const text = inInbox ? "" : await res.text().catch(() => "");
+          const text = inInbox || comparing ? "" : await res.text().catch(() => "");
           if (!local && (res.status === 401 || res.status === 403)) {
             clearSecret({ rejected: true });
             return;
           }
           if (preview && (res.status === 409 || res.status === 422)) return "expired" as const;
+          if (comparing && res.status === 409) {
+            setError("This pair changed. Return to your inbox and reopen the set.");
+            return;
+          }
           setError(text || `Could not save (${res.status})`);
           return;
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
-        if (inInbox && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
+        if ((inInbox || comparing) && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
+            (comparing && (answerPayload.surface !== FUN_SURFACE || (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
             answerPayload.item_key !== item.item_key || answerPayload.position !== item.position ||
             answerPayload.answer !== answer)) {
           setError("Could not verify this answer. Try again or reload the inbox.");
@@ -647,6 +725,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setFixNote("");
         setNoteOpen(false);
         setPendingFix(false);
+        if (comparing) setComparisonOmit(null);
         if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
         else setSessionSaved((s) => s + 1);
         const nextIdx = itemIdx + 1;
@@ -665,12 +744,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
       } catch (e: unknown) {
         clearNotice();
-        setError(!inInbox && e instanceof Error ? e.message : "Could not save answer");
+        setError(!inInbox && !comparing && e instanceof Error ? e.message : "Could not save answer");
       } finally {
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
   );
 
   const handleChoiceTrigger = useCallback(
@@ -760,14 +839,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     setDiscoverOpen(false);
     void loadBatches(listGrader);
   }} />;
+  // A token refresh briefly replaces the list. Keep these siblings mounted
+  // in the same order until the signed-in account or its role changes.
+  const inboxTools = (
+    <>
+      {progress}
+      {!local && isAccountLabeler && accessLevel === "owner" && <FunProgressPanel />}
+      {discover}
+    </>
+  );
   if (
     stage === "intro" &&
     (!initialBatchesLoaded || !otherGradingSettled || !searchEvalSettled)
   ) {
     return (
       <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink}>
-        {progress}
-        {discover}
+        {inboxTools}
         <p className="text-sm text-text-secondary-strong">Loading labeling set…</p>
       </Shell>
     );
@@ -884,8 +971,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
     return (
       <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink}>
-        {progress}
-        {discover}
+        {inboxTools}
         <div className="rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
             Labeling
@@ -980,23 +1066,37 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               </p>
             )}
           </div>
-          {batchesError && (
-            <div
-              role="alert"
-              data-testid="label-inbox-error"
-              className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-loss/40 bg-surface-elevated p-3 text-xs text-text-primary"
-            >
-              <span>{error || "Could not load labeling sets right now."}</span>
-              <button
-                type="button"
-                onClick={() => void loadBatches(listGrader)}
-                data-testid="label-inbox-retry"
-                className="min-h-[44px] rounded-lg border border-surface-border bg-surface-card px-3 font-semibold text-accent-brand"
+          {batchesError && (() => {
+            const isMissingOrGone = batchesErrorStatus === 404 || batchesErrorStatus === 410;
+            return (
+              <div
+                role={isMissingOrGone ? "status" : "alert"}
+                data-testid="label-inbox-error"
+                className={`mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-xs text-text-primary ${
+                  isMissingOrGone ? "border-surface-border bg-surface-deep" : "border-status-loss/40 bg-surface-elevated"
+                }`}
               >
-                Try again
-              </button>
-            </div>
-          )}
+                <span>{error || "Could not load labeling sets right now."}</span>
+                {isMissingOrGone ? (
+                  <Link
+                    href="/grade"
+                    className="inline-flex min-h-[44px] items-center rounded-lg border border-surface-border bg-surface-card px-3 font-semibold text-accent-brand"
+                  >
+                    Back to grading
+                  </Link>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void loadBatches(listGrader)}
+                    data-testid="label-inbox-retry"
+                    className="min-h-[44px] rounded-lg border border-surface-border bg-surface-card px-3 font-semibold text-accent-brand"
+                  >
+                    Try again
+                  </button>
+                )}
+              </div>
+            );
+          })()}
           {(otherGradingFailedCount > 0 || searchEvalFailed) && (() => {
             const totalProbeFailures = otherGradingFailedCount + (searchEvalFailed ? 1 : 0);
             return (
@@ -1334,6 +1434,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       );
     }
 
+    if (comparing) {
+      return (
+        <Shell>
+          <FunChoice item={item} completed={batchDetail.already_completed + itemIdx}
+            total={batchDetail.total_items} submit={handleChoiceTrigger}
+            omitted={comparisonOmit} chooseOmission={setComparisonOmit}
+            saving={saving} notice={notice} error={error}
+            close={() => {
+              summaryRequest.current += 1;
+              setBatchDetail(null);
+              setComparisonOmit(null);
+              setStage("intro");
+              void loadBatches(listGrader);
+            }}
+          />
+        </Shell>
+      );
+    }
     const choices = inInbox ? (item.choices ?? []).filter((c) => c.value !== "typed") : item.choices ?? batchDetail.choices;
     if ((played && (!local || !pastPlay(item))) || (inInbox && choices.length === 0) ||
         (searchTask && (!local || !choices.some((c) => c.value === "skip")))) {
@@ -1598,6 +1716,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     ? "This set tests how people ask for a market." +
       (summary?.answered_count === 0 ? " No wording was submitted." : "")
     : purpose;
+  const consistency = comparing && summary ? choiceConsistency(summary) : null;
+  const showPeerResults = summary && !inInbox && !comparing;
   const searchesNext = !nextWaitingBatch && secret ? searchRemaining ?? 0 : 0;
 
   return (
@@ -1607,14 +1727,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           Finished
         </p>
         <h1 className="mt-1 text-xl font-semibold text-text-primary">
-          {summary
+          {comparing
+            ? summary ? `${summary.done_count} choice${summary.done_count === 1 ? "" : "s"} saved` : "Choices saved"
+            : summary
             ? inInbox && summary.answered_count !== undefined && summary.skipped_count !== undefined
               ? `${summary.answered_count} answered · ${summary.skipped_count} skipped`
               : `${summary.done_count} of ${finishTotalItems} cards finished, ${grader}.`
             : inInbox ? "Set complete" : `All saved, ${grader}.`}
         </h1>
 
-        {summary && !inInbox && ((checkScore && checkScore.checks_total > 0) || dailyStreak > 0) ? (
+        {consistency && <p className="mt-3 text-sm text-text-primary">{consistency}</p>}
+        {showPeerResults && ((checkScore && checkScore.checks_total > 0) || dailyStreak > 0) ? (
           <div className="mt-4 rounded-lg border border-surface-border bg-surface-deep p-3">
             <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
               Hidden test cards &amp; streak
@@ -1637,7 +1760,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         {inInbox && checkScore && checkScore.checks_total > 0 && (
           <p className="mt-3 font-semibold">Fact checks · {checkScore.checks_correct} of {checkScore.checks_total} right</p>
         )}
-        {lastCheckFeedback?.is_check && lastCheckFeedback.line && (
+        {!comparing && lastCheckFeedback?.is_check && lastCheckFeedback.line && (
           <div
             role="status"
             className={`mt-3 rounded-lg border px-3 py-2 text-xs font-medium text-text-primary ${
@@ -1650,7 +1773,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </div>
         )}
 
-        {summary && !inInbox && (() => {
+        {showPeerResults && (() => {
           const checkLines = formatPlainCheckResultLines(summary.check_performance);
           if (checkLines.length === 0) return null;
           return (
@@ -1669,20 +1792,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           );
         })()}
 
-        {updates ?? (flaggedResolvedMessage && (
+        {!comparing && (updates ?? (flaggedResolvedMessage && (
           <div
             data-testid="flagged-resolved-banner"
             className="mt-3 rounded-lg border border-accent-success/40 bg-accent-success/10 px-3 py-2 text-xs font-medium text-text-primary"
           >
             {flaggedResolvedMessage}
           </div>
-        ))}
+        )))}
 
         {inInbox && summary?.answered_count === undefined && <p role="status" className="mt-2 text-sm text-text-secondary-strong">
           This session · {sessionTally}.
         </p>}
         {isAccountLabeler && inInbox && <div className="mt-4">{progress}</div>}
-        {summary && !inInbox && (
+        {showPeerResults && (
           <div className="mt-3 rounded-lg border border-surface-border bg-surface-deep p-3">
             <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
               How your answers compare

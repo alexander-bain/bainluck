@@ -96,8 +96,10 @@ const PARTY_SERIES_COLORS: ReadonlyArray<[RegExp, string]> = [
 ];
 
 /** The conventional colour for a series label, or null when it has none. */
-export function conventionalSeriesColor(name: string): string | null {
+export function conventionalSeriesColor(name: unknown): string | null {
+  if (typeof name !== "string") return null;
   const label = name.trim();
+  if (!label) return null;
   for (const [pattern, color] of PARTY_SERIES_COLORS) {
     if (pattern.test(label)) return color;
   }
@@ -111,7 +113,7 @@ export function conventionalSeriesColor(name: string): string | null {
  * palette skipping the hues already taken, so no two lines share a colour.
  */
 export function assignSeriesColors(
-  names: readonly string[],
+  names: readonly unknown[],
   palette: readonly string[],
 ): string[] {
   const conventional = names.map(conventionalSeriesColor);

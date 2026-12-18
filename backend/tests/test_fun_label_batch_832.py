@@ -93,6 +93,26 @@ def catalog(tmp_path, monkeypatch):
     next_path = tmp_path / "second.json"
     next_path.write_text(json.dumps([*new, new[0], left, missing, placeholder]))
     monkeypatch.setattr(fun, "ROUND_TWO_MANIFEST", next_path)
+    blind = tmp_path / "baseline.json"
+    for i in range(12):
+        db.add(
+            FuturesMarket(
+                id=80 + i, source="kalshi", external_id=f"grove-{i}", name=f"Grove {i}"
+            )
+        )
+    db.commit()
+    blind.write_text(
+        json.dumps(
+            [
+                *[["kalshi", f"grove-{i}", 80 + i] for i in range(11)],
+                ["kalshi", "grove-11", 999],
+                [*left, 1],
+                [*new[0], 40],
+                [*missing, 98],
+            ]
+        )
+    )
+    monkeypatch.setattr(fun, "BASELINE_MANIFEST", blind)
     routes._reset_label_l1_caches_for_tests()
     _install_auth_and_db(monkeypatch, db, {"o": owner, "h": helper, "a": admin})
     try:
@@ -115,7 +135,7 @@ async def test_stable_identity_and_blind_title_only_cards(catalog):
     assert fun.fun_item_key(a) == "fun:kalshi:orchard"
     assert fun.fun_item_key(a, b) == fun.fun_item_key(b, a)
     specs = await fun.load_fun_specs(db)
-    for bid, n in zip(fun.FUN_BATCHES, (12, 1, 12, 0), strict=True):
+    for bid, n in zip(fun.FUN_BATCHES, (12, 1, 12, 0, 11), strict=True):
         payload = build_batch_payload(bid, spec_override=specs[bid])
         assert payload["total_items"] == n
         assert payload["examples"] == []
@@ -145,6 +165,11 @@ async def test_stable_identity_and_blind_title_only_cards(catalog):
             else:
                 assert not card["preview_rows"] and not card["probability_text"]
                 assert not row.get("source") and not card.get("source")
+    fresh = specs[fun.FUN_BASELINE]
+    assert {it["card"]["title"] for it in fresh["real_items"]} == {
+        f"Grove {i}" for i in range(11)
+    }
+    assert "rank" not in json.dumps(fresh["real_items"]).lower()
     second = specs[fun.FUN_ROUND_TWO]
     assert second["title"] == second["short_label"] == "Fun or not · round 2"
     for field in ("intro", "choices", "surface", "question_kind", "instructions"):
@@ -261,7 +286,7 @@ async def test_owner_only_resume_and_training_export(catalog):
                     if hashlib.sha256(r["item_key"].encode()).hexdigest()[0]
                     not in "0123"
                 }
-                if bid in (fun.FUN_SINGLES, fun.FUN_ROUND_TWO):
+                if bid in (fun.FUN_SINGLES, fun.FUN_ROUND_TWO, fun.FUN_BASELINE):
                     assert 0 < len(practice) < len(rows)
                 for params in ({}, {"batch_id": bid}):
                     exported = await client.get(ROOT + "/answers-export", params=params)
@@ -370,3 +395,46 @@ async def test_second_look_exact_keeps_owner_only_and_aggregate_after_completion
             ).json()
             actual = {r["item_key"] for r in exported["rows"] if r["set"] == batch}
             assert actual == {k for k in expected if not fun.fun_reserved(batch, k)}
+
+
+def test_blind_baseline_is_disjoint_ids_only_and_outside_product_flags():
+    from app.utils.fun_flag import FUN_OR_NOT_SLATE_PREFIX
+
+    assert not fun.FUN_BASELINE.startswith(
+        (FUN_OR_NOT_SLATE_PREFIX, fun.FUN_PAIRS.removesuffix("-v1"))
+    )
+    singles, pairs = fun.fun_manifest()
+    used = set(singles).union(
+        *pairs, map(tuple, json.loads(fun.ROUND_TWO_MANIFEST.read_text()))
+    )
+    entries = json.loads(fun.BASELINE_MANIFEST.read_text())
+    assert (
+        len(entries)
+        == len({(v, k) for v, k, i in entries})
+        == len({i for v, k, i in entries})
+        == 150
+    )
+    for venue, k, i in entries:
+        assert (venue, k) not in used
+        assert type(i) is int and i > 0
+        assert venue in {"kalshi", "polymarket", "odds_api"}
+        assert re.fullmatch("[A-Za-z0-9_.:-]+", k)
+        assert len(fun.fun_item_key((venue, k))) <= 120
+    assert (
+        sum(
+            not fun.fun_reserved(fun.FUN_BASELINE, fun.fun_item_key((v, k)))
+            for v, k, i in entries
+        )
+        >= 100
+    )
+
+
+@pytest.mark.asyncio
+async def test_baseline_omits_resolved_and_percent_titles(catalog):
+    catalog.get(FuturesMarket, 80).status = "resolved"
+    catalog.get(FuturesMarket, 81).name = "Grove 1 at 70%"
+    catalog.commit()
+    spec = (await fun.load_fun_specs(_AsyncSessionAdapter(catalog)))[fun.FUN_BASELINE]
+    assert {it["card"]["title"] for it in spec["real_items"]} == {
+        f"Grove {i}" for i in range(2, 11)
+    }

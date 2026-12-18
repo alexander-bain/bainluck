@@ -12,47 +12,67 @@ struct OwnerDiscoverSheet: View {
         _review = StateObject(wrappedValue: OwnerDiscoverReview(skips: skips))
     }
 
+    #if DEBUG
+    init(reviewForTest: OwnerDiscoverReview) {
+        _review = StateObject(wrappedValue: reviewForTest)
+    }
+    #endif
+
     private var owner: Bool {
         auth.user?.id != nil && auth.accessLevel == "owner" && auth.isListedLabeler && review.currentSession
     }
 
+    private var stepScrollToken: String {
+        "\(review.index)-\(review.current?.id ?? 0)-\(review.stopped)"
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                if owner && phase == .active {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if let notice = review.notice, review.error == nil {
-                            Label(notice, systemImage: "checkmark.circle")
-                                .font(.subheadline.weight(.medium))
-                        }
-                        if let error = review.error {
-                            Label(error, systemImage: "exclamationmark.triangle")
-                                .noteReviewPromptTrouble12304()
-                        }
-                        if let card = review.current, let round = review.round {
-                            OwnerDiscoverCard(card: card, position: review.index + 1, total: round.items.count,
-                                              choices: round.choices, skip: { review.skip(marketId: card.id, owner: owner) }) { verdict in
-                                Task { await review.answer(verdict, marketId: card.id, owner: owner) }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("owner-discover-top")
+                        if owner && phase == .active {
+                            VStack(alignment: .leading, spacing: 16) {
+                                if let notice = review.notice, review.error == nil {
+                                    Label(notice, systemImage: "checkmark.circle")
+                                        .font(.subheadline.weight(.medium))
+                                }
+                                if let error = review.error {
+                                    Label(error, systemImage: "exclamationmark.triangle")
+                                        .noteReviewPromptTrouble12304()
+                                }
+                                if let card = review.current, let round = review.round {
+                                    OwnerDiscoverCard(card: card, position: review.index + 1, total: round.items.count,
+                                                      choices: round.choices, skip: { review.skip(marketId: card.id, owner: owner) }) { verdict in
+                                        Task { await review.answer(verdict, marketId: card.id, owner: owner) }
+                                    }
+                                } else if let round = review.round {
+                                    OwnerDiscoverSummary(empty: round.items.isEmpty, answered: review.answered,
+                                                         skipped: review.index - review.answered,
+                                                         counts: review.counts)
+                                    if review.counts == nil {
+                                        Button("Refresh totals") { Task { await review.refreshCounts(owner: owner) } }
+                                    }
+                                    startButton("Start a new round")
+                                } else {
+                                    OwnerDiscoverGuide()
+                                    startButton("Start round")
+                                }
                             }
-                        } else if let round = review.round {
-                            OwnerDiscoverSummary(empty: round.items.isEmpty, answered: review.answered,
-                                                 skipped: review.index - review.answered,
-                                                 counts: review.counts)
-                            if review.counts == nil {
-                                Button("Refresh totals") { Task { await review.refreshCounts(owner: owner) } }
-                            }
-                            startButton("Start a new round")
-                        } else {
-                            OwnerDiscoverGuide()
-                            startButton("Start round")
+                            .disabled(review.busy)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                            .privacySensitive()
                         }
                     }
-                    .disabled(review.busy)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
+                }
+                .onChange(of: stepScrollToken) { _, _ in
+                    proxy.scrollTo("owner-discover-top", anchor: .top)
                 }
             }
-            .id("\(review.index)-\(review.current?.id ?? 0)-\(review.stopped)")
             .navigationTitle("Discover cards")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -67,7 +87,6 @@ struct OwnerDiscoverSheet: View {
             }
             .overlay { if review.busy { ProgressView().padding().background(.regularMaterial, in: Capsule()) } }
         }
-        .privacySensitive()
         .interactiveDismissDisabled(review.busy || review.current != nil)
         .onAppear {
             guard owner, !tracked else { return }

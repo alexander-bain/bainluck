@@ -4049,10 +4049,26 @@ export default function ChanceGame({
     setPublicBoardError(null);
     fetchPublicBoard(pack.id, publicPage, 20, publicBoardRequestEntryId)
       .then((res) => {
+        const hasBadEntry =
+          Array.isArray(res?.entries) &&
+          res.entries.some((entry) => {
+            if (!entry || typeof entry !== "object") return true;
+            return typeof (entry as { nickname?: unknown }).nickname !== "string";
+          });
+        const countZeroMismatch =
+          publicPage === 1 &&
+          typeof res?.total_count === "number" &&
+          res.total_count > 0 &&
+          Array.isArray(res.entries) &&
+          res.entries.length === 0 &&
+          !res.pure_luck &&
+          !res.me;
         if (
           !res ||
           typeof res.total_count !== "number" ||
-          !Array.isArray(res.entries)
+          !Array.isArray(res.entries) ||
+          hasBadEntry ||
+          countZeroMismatch
         ) {
           throw new Error("Unreadable public board response.");
         }
@@ -6028,11 +6044,14 @@ export default function ChanceGame({
             return (
               <div className="min-h-[176px] text-center" data-testid="results-hero-summary">
                 {myTotal > coinPoints ? (
-                  <div className="text-5xl" aria-hidden="true">
-                    🏆
+                  <div className="flex h-[56px] items-center justify-center gap-3">
+                    <span className="text-5xl leading-none" aria-hidden="true">
+                      🏆
+                    </span>
+                    <PureLuckFace pose="grumpy" size={56} />
                   </div>
                 ) : (
-                  <div className="flex justify-center">
+                  <div className="flex h-[56px] items-center justify-center">
                     <PureLuckFace
                       pose={myTotal < coinPoints ? "ooh" : "idle"}
                       size={56}
@@ -6054,14 +6073,14 @@ export default function ChanceGame({
           return (
             <div className="min-h-[176px] text-center" data-testid="results-hero-summary">
               {firstPlaceEntries.some((e) => e.from === "house") ? (
-                <div className="flex justify-center">
+                <div className="flex h-[56px] items-center justify-center">
                   <PureLuckFace
                     pose={firstPlaceEntries.length === 1 && firstPlaceEntries[0].from === "house" ? "ooh" : "idle"}
                     size={56}
                   />
                 </div>
               ) : (
-                <div className="text-5xl" aria-hidden="true">
+                <div className="flex h-[56px] items-center justify-center text-5xl leading-none" aria-hidden="true">
                   🏆
                 </div>
               )}
