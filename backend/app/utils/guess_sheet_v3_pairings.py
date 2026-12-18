@@ -534,6 +534,35 @@ def _cutoff_stated(
     return False
 
 
+_YEAR_PERIOD_RE = re.compile(r"\b(?:in|during|for|of)\s+(?:the\s+)?(20\d{2})\b", re.IGNORECASE)
+_EXPLICIT_MONTH_DAY_RE = re.compile(
+    r"\b(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?|"
+    r"\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))\b",
+    re.IGNORECASE,
+)
+
+
+def _explicit_time_limits_clear(
+    d_a: date,
+    d_b: date,
+    *,
+    side_a_text: str,
+    side_b_text: str,
+) -> bool:
+    """Return True when both sides commit to `in/during/for/of YYYY` without explicit month-day bounds and close in Jan 1..Feb 15 of `YYYY+1`."""
+    if _EXPLICIT_MONTH_DAY_RE.search(side_a_text) or _EXPLICIT_MONTH_DAY_RE.search(side_b_text):
+        return False
+    yrs_a = {int(y) for y in _YEAR_PERIOD_RE.findall(side_a_text)}
+    yrs_b = {int(y) for y in _YEAR_PERIOD_RE.findall(side_b_text)}
+    for yr in (yrs_a & yrs_b):
+        if date(yr, 12, 31) < d_a <= date(yr + 1, 2, 15) and date(yr, 12, 31) < d_b <= date(yr + 1, 2, 15):
+            return True
+
+    return False
+
+
 def pairing_field_differences(ctx: PairingContext) -> list[str]:
     """Compare the two markets field by field and report hidden deadline/tie/proof asymmetries."""
     faults: list[str] = []
@@ -561,7 +590,13 @@ def pairing_field_differences(ctx: PairingContext) -> list[str]:
         cb = _deadline_date_candidates(d_b, dt_b)
         a_shown = _cutoff_stated(d_a, dt_a, cb, side_text=side_a_text or clue_and_labels, shared_text=clue_and_labels)
         b_shown = _cutoff_stated(d_b, dt_b, ca, side_text=side_b_text or clue_and_labels, shared_text=clue_and_labels)
-        if not (same_day_skew or (a_shown and b_shown)):
+        limits_clear = _explicit_time_limits_clear(
+            d_a,
+            d_b,
+            side_a_text=side_a_text,
+            side_b_text=side_b_text,
+        )
+        if not (same_day_skew or limits_clear or (a_shown and b_shown)):
             faults.append("R01:pair_deadline_difference_hidden")
 
     if ctx.tie_rule_a and ctx.tie_rule_b:

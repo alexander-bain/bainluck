@@ -1097,10 +1097,12 @@ _SPORTS_PLACING_CONTEXT_RE = re.compile(
     r"\b(?:league|cup|division|tournament|championship|match(?:es)?|standings|"
     r"finals?|playoffs?|postseason|regular\s+season|pennant|seeded|seedings?|"
     r"world\s+series|super\s+bowl|stanley\s+cup|premier\s+league|champions\s+league|"
-    r"la\s+liga|serie\s+a|bundesliga|ligue\s+1|nfl|nba|nhl|mlb|mls|wnba|ncaa|fifa|uefa|pga|atp|wta|f1|formula\s+1)\b",
+    r"la\s+liga|serie\s+a|bundesliga|ligue\s+1|nfl|nba|nhl|mlb|mls|wnba|ncaa|fifa|uefa|pga|atp|wta|f1|formula\s+1|"
+    r"hot\s+100|top\s+(?:100|40)\s+charts?|music\s+charts?|box\s+office)\b",
     re.I,
 )
 _CAPITALIZED_SPORTS_OPEN_RE = re.compile(r"\b[A-Z][A-Za-z'’.-]+\s+Open\b")
+_CAPITALIZED_BILLBOARD_RE = re.compile(r"\bBillboard\b")
 _PLACING_SIDE_CLUB_OR_TEAM_RE = re.compile(
     r"(?<!fan\s)(?<!book\s)(?<!glee\s)(?<!drama\s)(?<!comedy\s)(?<!night\s)(?<!old\s)(?<!former\s)(?<!past\s)"
     r"\b(?:(?:[A-Z][A-Za-z'’.-]+\s+)?(?:club|team))\b"
@@ -1139,6 +1141,7 @@ def _check_r16_placing(ctx: SheetV3Context) -> list[str]:
         has_sport_context = bool(
             _SPORTS_PLACING_CONTEXT_RE.search(local_clause)
             or _CAPITALIZED_SPORTS_OPEN_RE.search(local_clause)
+            or _CAPITALIZED_BILLBOARD_RE.search(local_clause)
             or _PLACING_SIDE_CLUB_OR_TEAM_RE.search(local_clause)
         )
         if not has_sport_context or _EXPLICIT_CONTESTANT_SHOW_RE.search(combined):
