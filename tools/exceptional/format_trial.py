@@ -17,9 +17,9 @@ import re
 from app.utils import fun_choices as choices
 from app.utils.fun_presentations import family
 import nightly as n
-from nightly import require
 import owner_rank as r
 
+require = n.require
 POLICY = dict(version=3, minimum=20, omission_minimum=10, shrinkage=8)
 EVIDENCE = {"kind", "left_keys", "right_keys", "item_key", "repeat_of"}
 
