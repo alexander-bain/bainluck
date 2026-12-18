@@ -29,6 +29,7 @@ FUN_ROUND_TWO = "label-fun-or-not-v2"
 FUN_SECOND_LOOK = "label-fun-or-not-second-look-v1"
 # Outside both live flag prefixes. This deck measures the existing finder.
 FUN_BASELINE = "label-exceptional-baseline-v1"
+FRESH_PREFIX = "label-exceptional-picks-"
 FUN_BATCHES = (FUN_SINGLES, FUN_PAIRS, FUN_ROUND_TWO, FUN_SECOND_LOOK, FUN_BASELINE)
 MANIFEST = Path(__file__).resolve().parents[2] / "data/labeling/fun_markets_832.json"
 ROUND_TWO_MANIFEST = MANIFEST.with_name("fun_markets_round_2.json")
@@ -49,9 +50,8 @@ def fun_item_key(*markets: Market) -> str:
 def fun_reserved(batch_id: str, item_key: str) -> bool:
     """Call 362 split. Only practice readers filter. Product flags use all grades."""
     return (
-        batch_id in FUN_BATCHES
-        and hashlib.sha256(item_key.encode()).hexdigest()[0] in "0123"
-    )
+        batch_id in FUN_BATCHES or batch_id.startswith(FRESH_PREFIX)
+    ) and hashlib.sha256(item_key.encode()).hexdigest()[0] in "0123"
 
 
 def fun_manifest() -> tuple[dict[Market, set[str]], dict[tuple[Market, Market], str]]:
@@ -159,6 +159,29 @@ def second_look_receipt(
     )
 
 
+def single_items(
+    titles: dict[Market, str], markets: Iterable[Market], *, reminder: str | None = None
+) -> list[dict[str, Any]]:
+    items = []
+    for market in markets:
+        if market not in titles:
+            continue
+        item = _triage_card(
+            item_key=fun_item_key(market),
+            title=titles[market],
+            headline=None,
+            category="",
+            date_line="",
+            layout="bare",
+            preview_rows=[],
+            what_to_check=[],
+            footer_note=reminder,
+        )
+        item["prompt"] = "Would this be fun to play?"
+        items.append(item)
+    return items
+
+
 async def load_fun_specs(
     db: AsyncSession, *, owner_grader: str | None = None
 ) -> dict[str, dict[str, Any]]:
@@ -198,28 +221,6 @@ async def load_fun_specs(
         )
     }
 
-    def single_items(
-        markets: Iterable[Market], *, reminder: str | None = None
-    ) -> list[dict[str, Any]]:
-        items = []
-        for market in markets:
-            if market not in titles:
-                continue
-            item = _triage_card(
-                item_key=fun_item_key(market),
-                title=titles[market],
-                headline=None,
-                category="",
-                date_line="",
-                layout="bare",
-                preview_rows=[],
-                what_to_check=[],
-                footer_note=reminder,
-            )
-            item["prompt"] = "Would this be fun to play?"
-            items.append(item)
-        return items
-
     def side(label: str, market: Market) -> dict[str, Any]:
         return _reader_card_side(
             label=label,
@@ -248,13 +249,14 @@ async def load_fun_specs(
     # out of this set or shift the positions of the remaining cards.
     kept = await _round_one_keeps(db, owner_grader) if owner_grader else set()
     second_look = single_items(
+        titles,
         (market for market in singles if fun_item_key(market) in kept),
         reminder="You answered Keep in round 1.",
     )
     return {
-        FUN_BASELINE: _spec(FUN_BASELINE, single_items(baseline)),
-        FUN_SINGLES: _spec(FUN_SINGLES, single_items(singles)),
+        FUN_BASELINE: _spec(FUN_BASELINE, single_items(titles, baseline)),
+        FUN_SINGLES: _spec(FUN_SINGLES, single_items(titles, singles)),
         FUN_PAIRS: _spec(FUN_PAIRS, pair_items),
-        FUN_ROUND_TWO: _spec(FUN_ROUND_TWO, single_items(round_two)),
+        FUN_ROUND_TWO: _spec(FUN_ROUND_TWO, single_items(titles, round_two)),
         FUN_SECOND_LOOK: _spec(FUN_SECOND_LOOK, second_look),
     }

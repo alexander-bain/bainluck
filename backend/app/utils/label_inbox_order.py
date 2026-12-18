@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.utils.daily_label_set import DAILY_TRIAGE_PREFIX
-from app.utils.fun_label_batch import FUN_BATCHES
+from app.utils.fun_label_batch import FRESH_PREFIX, FUN_BATCHES
 from app.utils.fun_choices import BATCH as FUN_CHOICE
 from app.utils.game_cards_label_batch import BATCH_GAME_CARDS_TRIAGE as GAME
 from app.utils.rodeo_in_play_label_batch import BATCH_RODEO_IN_PLAY as IN_PLAY
@@ -17,7 +17,7 @@ DISCOVER = "discover"
 ASSIGNED = "label-cu-"
 
 # Only this table sets priorities. Static sets are registered oldest first.
-OWNER = (PAIR, IN_PLAY, SEARCHES, DISCOVER, *FUN_BATCHES, FUN_CHOICE, GAME, DAILY_TRIAGE_PREFIX, ASSIGNED)
+OWNER = (PAIR, IN_PLAY, SEARCHES, DISCOVER, *FUN_BATCHES, FRESH_PREFIX, FUN_CHOICE, GAME, DAILY_TRIAGE_PREFIX, ASSIGNED)
 HELPER = (GAME, DAILY_TRIAGE_PREFIX, PAIR)
 RECORD_ONLY = ("containers", "containers-v2", "forms", "game-nuggets", "screens")
 ADMIN_LINKS = (
@@ -58,15 +58,17 @@ def inbox_list(
         and b["batch_id"] != DISCOVER
         and (
             owner
-            or b["batch_id"]
-            not in (IN_PLAY, *FUN_BATCHES, FUN_CHOICE, SEARCH_EVAL_SLATE_ID, SEARCHES, *ADMIN_LINKS)
+            or (
+                not b["batch_id"].startswith(FRESH_PREFIX)
+                and b["batch_id"] not in (IN_PLAY, *FUN_BATCHES, FUN_CHOICE, SEARCH_EVAL_SLATE_ID, SEARCHES, *ADMIN_LINKS)
+            )
         )
     }
 
     def priority(key: str) -> int:
         for rank, name in enumerate(priorities):
             if key == name or (
-                name in (DAILY_TRIAGE_PREFIX, ASSIGNED) and key.startswith(name)
+                name in (DAILY_TRIAGE_PREFIX, ASSIGNED, FRESH_PREFIX) and key.startswith(name)
             ):
                 return rank
         return len(priorities)

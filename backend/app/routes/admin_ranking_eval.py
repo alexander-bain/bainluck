@@ -35,6 +35,7 @@ from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -103,7 +104,9 @@ from app.utils.unified_labeling import (
     score_labeler_checks,
     summarize_batch_rows,
 )
+from app.utils import fresh_picks
 from app.utils.fun_label_batch import (
+    FRESH_PREFIX,
     FUN_BATCHES,
     FUN_SECOND_LOOK,
     fun_reserved,
@@ -4013,6 +4016,18 @@ async def _resolve_label_batch_spec(
     owner: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
+    if batch_id.startswith(FRESH_PREFIX):
+        if not owner:
+            raise HTTPException(403, "Owner access required.")
+        if batch_id != FRESH_PREFIX + today_daily_date_str():
+            raise HTTPException(404, "no such labeling batch")
+        try:
+            spec = await fresh_picks.load(db)
+        except fresh_picks.Incomplete:
+            raise HTTPException(409, "This set is unavailable. Your saved choices are safe.") from None
+        if not spec or spec["batch_id"] != batch_id:
+            raise HTTPException(404, "no such labeling batch")
+        return spec, spec
     if batch_id in FUN_BATCHES:
         owner_grader = clean_grader if owner and batch_id == FUN_SECOND_LOOK else None
         spec = (await load_fun_specs(db, owner_grader=owner_grader))[batch_id]
@@ -4381,6 +4396,13 @@ async def list_unified_label_batches(
     if access == "owner":
         if cu_inbox is True and fun_compare is True:
             uid = _label_owner(request)
+            try:
+                picks = await fresh_picks.load(db)
+            except fresh_picks.Incomplete:
+                logging.getLogger(__name__).warning("Withheld an incomplete New picks set")
+            else:
+                if picks:
+                    extra_specs.append(picks)
             comparisons = await choice_service.load(db, uid)
             if comparisons.unavailable_reason:
                 comparisons.spec["unavailable_reason"] = comparisons.unavailable_reason
@@ -4480,7 +4502,9 @@ async def get_unified_label_batch(
     response: Response = None,
 ) -> dict[str, Any]:
     """Return instructions, 5 worked examples, and check-mixed cards for one 506: A or daily batch."""
-    if batch_id in OWNER_LABEL_BATCHES:
+    if batch_id.startswith(FRESH_PREFIX):
+        _label_owner(request)
+    elif batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4595,7 +4619,9 @@ async def post_unified_label_answer(
     """Save one unified 506: A or daily #14562 labeling answer to ``ranking_grades``."""
     from app.routes.admin_utils import account_access_level
 
-    if body.batch_id in OWNER_LABEL_BATCHES:
+    if body.batch_id.startswith(FRESH_PREFIX):
+        _label_owner(request)
+    elif body.batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4740,7 +4766,9 @@ async def get_unified_label_summary(
     """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
     from app.routes.admin_utils import account_access_level
 
-    if batch_id in OWNER_LABEL_BATCHES:
+    if batch_id.startswith(FRESH_PREFIX):
+        _label_owner(request)
+    elif batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
