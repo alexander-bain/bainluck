@@ -414,4 +414,102 @@ describe("NOW 2.3 live kept-kind collections website reader", () => {
     expect(h.textContent).not.toContain("Nothing on this list right now.");
     await act(async () => root.unmount());
   });
+
+  it("picks the unit:'%' mark (ignoring leading days or one_in_n marks) across items, rows, and series", () => {
+    const parsed = parseLiveSetsEnvelope({
+      kit_page_version: 1,
+      status: "live",
+      refilled_at: "2026-12-18T07:00:00Z",
+      count: 1,
+      collections: [
+        {
+          slug: "release-delays",
+          title: "Release Delays",
+          subtitle: "Dates shifting across entertainment and launches.",
+          kind: "release_delay",
+          sections: [
+            {
+              id: "sec-items",
+              spec_version: "1",
+              pattern: "compact_list",
+              body: {
+                items: [
+                  {
+                    id: "item-with-days",
+                    route: { kind: "market", id: 8101, slug: null },
+                    provenance: { market_id: 8101 },
+                    marks: [
+                      { mark: "word", text: "Harbor Cut", width: "flex" },
+                      { mark: "number", value: 10, display: "10d", unit: "days" },
+                      { mark: "number", value: 35, display: "35%", unit: "%" },
+                    ],
+                  },
+                  {
+                    id: "item-only-days",
+                    route: { kind: "market", id: 8102, slug: null },
+                    provenance: { market_id: 8102 },
+                    marks: [
+                      { mark: "word", text: "Missing Percent", width: "flex" },
+                      { mark: "number", value: 15, display: "15d", unit: "days" },
+                    ],
+                  },
+                ],
+              },
+            },
+            {
+              id: "sec-rows",
+              spec_version: "1",
+              pattern: "ranked_table",
+              body: {
+                rows: [
+                  {
+                    id: "row-with-one-in-n",
+                    leading: [{ mark: "word", text: "North Star Prize" }],
+                    cells: [
+                      {
+                        provenance: { market_id: 8103 },
+                        marks: [
+                          { mark: "number", value: 9, display: "1 in 9", unit: "one_in_n" },
+                          { mark: "number", value: 11, display: "11%", unit: "%" },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+            {
+              id: "sec-series",
+              spec_version: "1",
+              pattern: "timeline",
+              body: {
+                series: [
+                  {
+                    id: "series-with-one-in-n",
+                    leading: [{ mark: "word", text: "Cedar Festival Award" }],
+                    marks: [
+                      {
+                        mark: "word",
+                        text: "dot",
+                        provenance: { market_id: 8104 },
+                      },
+                      { mark: "number", value: 12, display: "1 in 12", unit: "one_in_n" },
+                      { mark: "number", value: 8, display: "8%", unit: "%" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(parsed.collections[0].members).toEqual([
+      { id: 8101, name: "Harbor Cut", href: "/futures/8101", priceLabel: "35%" },
+      { id: 8102, name: "Missing Percent", href: "/futures/8102", priceLabel: "—" },
+      { id: 8103, name: "North Star Prize", href: "/futures/8103", priceLabel: "11%" },
+      { id: 8104, name: "Cedar Festival Award", href: "/futures/8104", priceLabel: "8%" },
+    ]);
+  });
 });

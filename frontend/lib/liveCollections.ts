@@ -185,6 +185,12 @@ function parseExplicitMembers(rawMembers: unknown): LiveCollectionMember[] | und
   return out.length > 0 ? out : undefined;
 }
 
+function findPercentNumberMark(marks: unknown[]): Record<string, unknown> | undefined {
+  return marks.find(
+    (m) => isObject(m) && m.mark === "number" && m.unit === "%",
+  ) as Record<string, unknown> | undefined;
+}
+
 function extractMembersFromSections(sections: KitV1CardSpec[]): LiveCollectionMember[] {
   const byId = new Map<number, LiveCollectionMember>();
 
@@ -228,9 +234,7 @@ function extractMembersFromSections(sections: KitV1CardSpec[]): LiveCollectionMe
         const word = marks.find((m) => isObject(m) && m.mark === "word" && nonEmptyText(m.text)) as
           | Record<string, unknown>
           | undefined;
-        const num = marks.find((m) => isObject(m) && m.mark === "number") as
-          | Record<string, unknown>
-          | undefined;
+        const num = findPercentNumberMark(marks);
         consider(word?.text, marketId, num ?? null);
       }
     }
@@ -252,9 +256,7 @@ function extractMembersFromSections(sections: KitV1CardSpec[]): LiveCollectionMe
             marketId = cProv.market_id;
           }
           if (!num && Array.isArray(cell.marks)) {
-            num = cell.marks.find((m) => isObject(m) && m.mark === "number") as
-              | Record<string, unknown>
-              | undefined;
+            num = findPercentNumberMark(cell.marks);
           }
         }
         consider(word?.text, marketId, num ?? null);
@@ -273,9 +275,7 @@ function extractMembersFromSections(sections: KitV1CardSpec[]): LiveCollectionMe
           | Record<string, unknown>
           | undefined;
         const dotProv = dot && isObject(dot.provenance) ? dot.provenance : null;
-        const num = marks.find((m) => isObject(m) && m.mark === "number") as
-          | Record<string, unknown>
-          | undefined;
+        const num = findPercentNumberMark(marks);
         consider(word?.text, dotProv?.market_id, num ?? null);
       }
     }
