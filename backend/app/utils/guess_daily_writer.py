@@ -2657,10 +2657,30 @@ _NON_RESULT_PRE_OUTCOME_WORDS: frozenset[str] = frozenset(
     }
 )
 _OUTCOME_NOUN_OBJECT_RE = re.compile(
-    r"\b([A-Za-z]+)\s+(?:(?:the|a|an|this|that|its|their|his|her)\s+|(?=(?:19|20)\d{2}\b))"
+    r"(?<![A-Za-z'’])\b([A-Za-z]+)\s+(?:(?:the|a|an|this|that|its|their|his|her)\s+|(?=(?:19|20)\d{2}\b))"
     r"(?:(?:[A-Z0-9][A-Za-z0-9'’-]*|last|first|next|annual|opening|closing)\s+){0,3}"
     r"(?:final|finals|cup|title|trophy|crown|championship|series)\b",
 )
+_NEGATED_SUFFICIENCY_PREDICATE_RE = re.compile(
+    r"^\s*(?:(?:alone|by\s+itself|on\s+its\s+own|either\s+way|"
+    r"(?:in|on|during|before|after)\s+(?:regulation|qualifying|semifinals?|heats?|group\s+play|overtime|extra\s+time))\s+)*"
+    r"(?:"
+    r"(?:is|are|isn['’]t|aren['’]t)\s+(?:not\s+(?:enough|sufficient|decisive|a\s+win)|insufficient)|"
+    r"(?:does|do|will|can)\s+not\s+(?:count|qualify|suffice|settle|decide|determine|win)|"
+    r"(?:doesn['’]t|don['’]t|won['’]t|cannot|can['’]t|never)\s+(?:counts?|qualif(?:y|ies)|suffices?|settles?|decides?|determines?|wins?)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _is_gerund_negated_sufficiency_clause(src: str, out_m: re.Match[str]) -> bool:
+    """Return True when a clause-start `-ing` phrase states a present negated sufficiency rule."""
+    if src[: out_m.start()].strip():
+        return False
+    verb_tok = out_m.group(1).casefold()
+    if len(verb_tok) < 5 or not verb_tok.endswith("ing"):
+        return False
+    return bool(_NEGATED_SUFFICIENCY_PREDICATE_RE.match(src[out_m.end() :]))
 _COMPLETED_OUTCOME_CLAIM_RE = re.compile(
     r"\b(?:went\s+to|(?:are|were|is|already)\s+champions?|(?:were|are|was|is)\s+crowned)\b",
     re.IGNORECASE,
@@ -3196,6 +3216,8 @@ def _clause_grounding_gaps(
             verb_tok = out_m.group(1).casefold()
             if verb_tok in _NON_RESULT_PRE_OUTCOME_WORDS:
                 continue
+            if _is_gerund_negated_sufficiency_clause(src, out_m):
+                continue
             if not _token_in_corpus(verb_tok, corpus_tokens, entity_tokens):
                 _add_gap(verb_tok)
         if _COMPLETED_OUTCOME_CLAIM_RE.search(src):
@@ -3411,6 +3433,7 @@ def _check_ancillary_fact_grounding(
                 }
                 outcome_verb_hit = any(
                     m.group(1).casefold() not in _NON_RESULT_PRE_OUTCOME_WORDS
+                    and not _is_gerund_negated_sufficiency_clause(spoiler_clause_str, m)
                     for m in _OUTCOME_NOUN_OBJECT_RE.finditer(spoiler_clause_str)
                 )
                 outcome_claim_m = (
