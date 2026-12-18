@@ -2467,11 +2467,16 @@ export function computeLastChartPoint(
   // timestamp so an out-of-order plays array can't surface a stale play.
   const plays = historyData.scoring_plays;
   let latestPlay: ScoringPlay | null = null;
-  if (plays && plays.length > 0) {
+  let latestPlayMs = -Infinity;
+  if (Array.isArray(plays) && plays.length > 0) {
     for (const play of plays) {
-      if (!play?.timestamp) continue;
-      if (!latestPlay || play.timestamp > latestPlay.timestamp) {
+      if (!play || typeof play !== "object") continue;
+      if (typeof play.timestamp !== "string" || !play.timestamp) continue;
+      const playMs = Date.parse(play.timestamp);
+      if (!Number.isFinite(playMs)) continue;
+      if (!latestPlay || playMs > latestPlayMs) {
         latestPlay = play;
+        latestPlayMs = playMs;
       }
     }
   }

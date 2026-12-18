@@ -321,8 +321,11 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   };
   const isMalformedHistoryOutcome = (entry: unknown): boolean => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
-    const candidate = entry as { outcome_id?: unknown; history?: unknown };
+    const candidate = entry as { outcome_id?: unknown; name?: unknown; history?: unknown };
     if (typeof candidate.outcome_id !== "number" || !Number.isInteger(candidate.outcome_id)) {
+      return true;
+    }
+    if (typeof candidate.name !== "string" || candidate.name.trim().length === 0) {
       return true;
     }
     if (!Array.isArray(candidate.history)) return true;

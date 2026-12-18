@@ -1825,18 +1825,32 @@ export default function EventPage({ params }: EventPageProps) {
   // more than 3 minutes after the nominal start?" test was answered by a market
   // price and always said no. It is removed; every marker now stands at its own
   // evidenced time. See `derivePeriodBoundaries`.
+  const safeScoringPlays = useMemo(() => {
+    const rawPlays = historyData?.scoring_plays;
+    if (!Array.isArray(rawPlays)) return undefined;
+    return rawPlays.filter(
+      (play): play is NonNullable<typeof rawPlays>[number] =>
+        Boolean(play) &&
+        typeof play === "object" &&
+        !Array.isArray(play) &&
+        typeof (play as { timestamp?: unknown }).timestamp === "string" &&
+        (play as { timestamp: string }).timestamp.trim().length > 0 &&
+        Number.isFinite(Date.parse((play as { timestamp: string }).timestamp)),
+    );
+  }, [historyData?.scoring_plays]);
+
   const periodBoundaries = useMemo(() => {
     return derivePeriodBoundaries(
       historyData?.espn_history,
       historyData?.win_prob_history,
-      historyData?.scoring_plays,
+      safeScoringPlays,
       historyData?.period_markers,
       // #4888: ESPN's box-score fallback serves bare digits ("3"), which the
       // chart drew as an unlabelled dashed rule. The sport is what turns that
       // into "Q3" — see BARE_PERIOD_UNIT in lib/periodMarkers.ts.
       event?.sport,
     );
-  }, [historyData?.espn_history, historyData?.win_prob_history, historyData?.scoring_plays, historyData?.period_markers, event?.sport]);
+  }, [historyData?.espn_history, historyData?.win_prob_history, safeScoringPlays, historyData?.period_markers, event?.sport]);
 
   // #10539: the ONE projected-final-points decision. The module draws it and the
   // Score Differential card steps aside on it — never two answers to one question.
@@ -3596,7 +3610,7 @@ export default function EventPage({ params }: EventPageProps) {
               espnHistory={historyData?.espn_history}
               winProbHistory={historyData?.win_prob_history}
               winProbSources={historyData?.win_prob_sources}
-              scoringPlays={historyData?.scoring_plays}
+              scoringPlays={safeScoringPlays}
               scoreHistory={historyData?.score_history}
               aggregateLine={previewChartLine}
               aggregateEndpointIdentity={chartEndpoint}
@@ -4375,7 +4389,7 @@ export default function EventPage({ params }: EventPageProps) {
               espnHistory={historyData?.espn_history}
               winProbHistory={historyData?.win_prob_history}
               winProbSources={historyData?.win_prob_sources}
-              scoringPlays={historyData?.scoring_plays}
+              scoringPlays={safeScoringPlays}
               scoreHistory={historyData?.score_history}
               aggregateLine={previewChartLine}
               aggregateEndpointIdentity={chartEndpoint}

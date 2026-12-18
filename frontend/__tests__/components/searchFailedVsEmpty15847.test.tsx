@@ -539,4 +539,31 @@ describe("Search — failed vs truly empty states (#16117 v2)", () => {
 
     await act(async () => root.unmount());
   });
+
+  it("SearchPage suggestions: hides unrecognized detail codes behind safe 404/410 copy", async () => {
+    mockParams = new URLSearchParams("");
+
+    for (const [status, expectedMsg] of [
+      [404, "This suggestion list does not exist, or it has been removed."],
+      [410, "This suggestion list was removed from the site and is not coming back."],
+    ] as const) {
+      mockSuggest.mockRejectedValueOnce(Object.assign(new Error("ERR_SEARCH_UNAVAILABLE"), { status }));
+      const host = document.createElement("div");
+      const root: Root = createRoot(host);
+      await act(async () => {
+        root.render(
+          <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+            <SearchPage />
+          </SWRConfig>,
+        );
+      });
+      await flush();
+
+      const h = host as unknown as FakeEl;
+      expect(h.textContent).toContain(expectedMsg);
+      expect(h.textContent).not.toContain("ERR_SEARCH_UNAVAILABLE");
+      expect(findAll(h, (el) => el.tagName === "BUTTON" && (el.textContent ?? "").includes("Try again"))).toHaveLength(0);
+      await act(async () => root.unmount());
+    }
+  });
 });
