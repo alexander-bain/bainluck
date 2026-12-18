@@ -61,7 +61,9 @@ test("a baseline alone never claims a gain, and the full batch has its own denom
   expect(page.textContent).toContain("First blind review");
   expect(page.textContent).not.toContain("Latest review");
   expect(page.textContent).toContain("20 per 100");
-  expect(page.textContent).toContain("22 of 110 grades were Great");
+  expect(page.textContent).toContain("22 of 110 eligible grades were Great");
+  expect(page.textContent).not.toContain("whole batch");
+  expect(page.textContent).not.toContain("Great across all grades");
 });
 
 test("the two readings retain their own stamps and totals even for a decline", () => {
@@ -114,6 +116,8 @@ test("a finished batch below the scoring minimum reports coverage only", () => {
   const page = render({ ...incomplete, unscored: shortReview });
   expect(page.textContent).toContain("Review complete");
   expect(page.textContent).toContain("81 eligible grades");
+  expect(page.textContent).toContain("set aside for future tests");
+  expect(page.textContent).not.toContain("whole batch");
   expect(page.textContent).toContain("100 to score a batch");
   expect(page.textContent).not.toContain("Waiting for the first");
   expect(page.textContent).not.toContain("First blind review");
