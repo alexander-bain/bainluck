@@ -28,7 +28,7 @@ function Change({ previous_great_20: before, current_great_20: now }: NonNullabl
       <p className="text-base font-semibold text-text-primary">
         {difference === 0 ? "No change" : `${Math.abs(difference)} ${difference > 0 ? "more" : "fewer"} Great ${Math.abs(difference) === 1 ? "pick" : "picks"}`}
       </p>
-      <p>The new top 20 had {now} Great picks. The previous top 20 had {before}.</p>
+      <p>Both rankings used the same set of markets. The new top 20 had {now} Great {now === 1 ? "pick" : "picks"}. The previous top 20 had {before}.</p>
     </>
   );
 }
@@ -39,10 +39,11 @@ function FunProgressReading({ report }: { report: FunProgress }) {
       <div className="rounded-lg bg-surface-deep p-3">
         <p className="text-xs font-medium">{date(report.week_start)} through {date(report.as_of)}</p>
         <p className="mt-1 text-2xl font-bold tabular-nums text-text-primary">{report.great} Great {report.great === 1 ? "pick" : "picks"}</p>
-        <p>You graded {report.judgments} {report.judgments === 1 ? "market" : "markets"} that week.</p>
+        <p>This report covers {report.judgments} {report.judgments === 1 ? "market" : "markets"}.</p>
+        <p>Grades set aside for testing still count as finished. We leave them out of this report.</p>
       </div>
       <section>
-        <h3 className="mb-1 font-semibold text-text-primary">How your recommendations changed</h3>
+        <h3 className="mb-1 font-semibold text-text-primary">How the two rankings compared</h3>
         {report.comparison ? <Change {...report.comparison} /> : <p>Waiting for two comparable sets of fresh picks.</p>}
       </section>
       <section>

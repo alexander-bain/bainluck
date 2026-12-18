@@ -588,6 +588,9 @@ async def test_started_day_survives_new_order_and_group_rollout(
     monkeypatch.setattr(service, "_uncertain", ordering)
     with monkeypatch.context() as old:
         old.setattr(fc, "lineups", lambda *args: [])
+        if legacy:
+            # Generate the original unspaced order exactly as it was served.
+            old.setattr(fc, "_spaced", lambda day, rows, proposed, used: proposed)
         async with client() as c:
             first = (await c.get(URL)).json()["items"]
             assert len(first) == 50
@@ -728,3 +731,149 @@ def test_deal_cannot_change_words_positions_or_training_scope():
         else:
             rows[0]["prompts"][0] = "Changed"
         assert service._restore("today", candidates, plan) == []
+
+
+@pytest.mark.asyncio
+async def test_effective_owner_can_save_and_resume_comparisons(owner_db, monkeypatch):
+    from app.models.models import User
+    from app.routes import admin_utils
+
+    db, _ = owner_db
+    user = db.get(User, 1)
+    user.access_level = "reader"
+    db.commit()
+    monkeypatch.setattr(admin_utils, "_admin_user_ids", lambda: {user.id})
+    monkeypatch.setattr(admin_utils, "_admin_user_emails", set)
+
+    async def identity(request, db=None):
+        return user.id, user.email, admin_utils.effective_access_level(user), ""
+
+    monkeypatch.setattr(admin_utils, "_resolve_account_identity", identity)
+    async with client() as c:
+        data = (await c.get(URL)).json()
+        first, second = data["items"][:2]
+        for item in (first, first, second):
+            res = await c.post(ROOT + "/answers", json=answer(item, "right"))
+            assert res.status_code == 200, res.text
+            assert res.json()["item_key"] == item["item_key"]
+        assert (await c.get(URL)).json()["items"] == data["items"][2:]
+        assert (await c.get(EXPORT)).json()["count"] == 2
+    assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 2
+    assert user.access_level == "reader"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["lost_owner", "pending_deletion", "email_admin"])
+async def test_stale_owner_stamp_cannot_save_a_comparison(
+    owner_db, monkeypatch, change
+):
+    from app.models.models import User
+    from app.routes import admin_utils
+
+    db, now = owner_db
+    user = db.get(User, 1)
+    monkeypatch.setattr(admin_utils, "_admin_user_ids", set)
+    monkeypatch.setattr(admin_utils, "_admin_user_emails", set)
+    async with client() as c:
+        first = (await c.get(URL)).json()["items"][0]
+
+        async def stale(request, db=None):
+            return user.id, user.email, "owner", ""
+
+        monkeypatch.setattr(admin_utils, "_resolve_account_identity", stale)
+        if change == "pending_deletion":
+            user.deletion_retry_at = now[0]
+            monkeypatch.setattr(admin_utils, "_admin_user_ids", lambda: {user.id})
+        else:
+            user.access_level = "reader"
+            if change == "email_admin":
+                monkeypatch.setattr(
+                    admin_utils, "_admin_user_emails", lambda: {user.email}
+                )
+        db.commit()
+        res = await c.post(ROOT + "/answers", json=answer(first, "left"))
+        assert res.status_code == 403
+    assert not db.query(RankingGrade).filter_by(surface=fc.SURFACE).count()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("groups", [True, False])
+async def test_no_plan_never_chooses_between_different_matching_orders(
+    owner_db, monkeypatch, groups
+):
+    """A late ranking can change the tail even if all seven leading keys match."""
+    db, now = owner_db
+    keys = fixture_keys(160)
+    plants = ("Juniper", "Fern", "Birch", "Spruce", "Pine", "Palm", "Elm")
+    films = ("Jade", "Onyx", "Flint", "Marble")
+    markets = []
+    for i, k in enumerate(keys):
+        if i < 14:
+            title = f"Will {plants[i // 2]} bloom in garden {i}?"
+        elif i < 18 and groups:
+            title = f"Will {films[i - 14]} be delayed until June?"
+        else:
+            title = f"Will ship {i} arrive?"
+        grade = ("great", "keep")[i % 2] if i < 14 else "dull"
+        markets.append(fc.Market(k, title, "movies", grade))
+    ordering = AsyncMock(return_value=[])
+    monkeypatch.setattr(service, "_markets", AsyncMock(return_value=markets))
+    monkeypatch.setattr(service, "_uncertain", ordering)
+    async with client() as c:
+        with monkeypatch.context() as old:
+            old.setattr(fc, "lineups", lambda *args: [])
+            old.setattr(fc, "_spaced", lambda day, rows, proposed, used: proposed)
+            first = (await c.get(URL)).json()["items"]
+            for item in first[:4]:
+                assert (
+                    await c.post(ROOT + "/answers", json=answer(item, "left"))
+                ).status_code == 200
+        saved = db.query(RankingGrade).filter_by(surface=fc.SURFACE)
+        assert saved.count() == 4
+        for vote in saved:
+            vote.served_card_json = {
+                k: v for k, v in vote.served_card_json.items() if k != "comparison_deal"
+            }
+        db.commit()
+
+        # Recovery must compare only schedules available before plans existed.
+        def unexpected_spacing(*args):
+            raise AssertionError("reconstructed an old day with the new scheduler")
+
+        monkeypatch.setattr(fc, "_spaced", unexpected_spacing)
+        ordering.return_value = [(keys[i], keys[i + 1]) for i in range(30, 54, 2)]
+        day = daily_label_set.today_daily_date_str()
+        alternate = fc.deck(
+            day,
+            markets,
+            set(),
+            ordering.return_value,
+            include_groups=False,
+            legacy=True,
+        )
+        other = [
+            choice.item(day, j)["item_key"] for j, choice in enumerate(alternate, 1)
+        ]
+        original = [row["item_key"] for row in first]
+        assert other[:7] == original[:7] and other[7] != original[7]
+        for url in [URL, SUMMARY]:
+            assert (await c.get(url)).status_code == 409
+        listed = (await c.get(WEB)).json()
+        option = next(x for x in listed["batches"] if x["batch_id"] == fc.BATCH)
+        assert "restore" in option["unavailable_reason"] and not option["start_here"]
+        assert (
+            await c.post(ROOT + "/answers", json=answer(first[4], "left"))
+        ).status_code == 409
+        assert saved.count() == 4 and (await c.get(EXPORT)).json()["count"] == 4
+        # Equivalent reconstructions are safe. A successful next save pins the order.
+        ordering.return_value = []
+        recovered = (await c.get(URL)).json()
+        assert recovered["already_completed"] == 4 and recovered["items"] == first[4:]
+        assert (
+            await c.post(ROOT + "/answers", json=answer(first[4], "right"))
+        ).status_code == 200
+        assert saved.count() == 5
+        ordering.side_effect = AssertionError(
+            "pinned day must not ask for another order"
+        )
+        assert (await c.get(URL)).json()["items"] == first[5:]

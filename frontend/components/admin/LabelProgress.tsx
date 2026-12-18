@@ -52,7 +52,13 @@ interface Earnings {
   by_kind: { kind: string; count: number; useful: number; amount: Amount }[];
 }
 
+interface IdeasSetting {
+  active: boolean;
+  revision: string;
+}
+
 export interface ReviewSummary {
+  guess_ideas?: IdeasSetting;
   label: string;
   facts: Score;
   fact_windows?: { recent: number; previous: number } | null;
@@ -286,6 +292,56 @@ function Review({ review, helper = false, owner = false, practice = false, payNo
   );
 }
 
+function AssignIdeas({ setting, blocked, onStart, onRefresh }: {
+  setting?: IdeasSetting;
+  blocked: boolean;
+  onStart: () => void;
+  onRefresh: (message: string) => void;
+}) {
+  const { accessLevel, mode, secret } = useAdminAuth();
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+  if (accessLevel !== "owner" || mode !== "account" || !setting ||
+      typeof setting.active !== "boolean" || !/^[0-9a-f]{64}$/.test(setting.revision)) return null;
+  const { active, revision } = setting;
+  async function change() {
+    if (blocked || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    onStart();
+    let message = "Couldn’t confirm this assignment. Check the current setting.";
+    try {
+      const response = await adminFetch("/api/admin/ranking/label/guess-ideas", secret, {
+        method: "POST", cache: "no-store", signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revision, active: !active }),
+      });
+      if (response.status === 409) {
+        message = "The assignment changed. Check the current setting before trying again.";
+      } else if (response.ok && (await response.json()).status === "ok") {
+        message = active ? "Practice sets paused. Answers are saved." : "Practice sets assigned.";
+      }
+    } catch {
+      // A response can be lost after a successful save. Read back before retrying.
+    } finally {
+      pending.current = null;
+      if (!controller.signal.aborted) onRefresh(message);
+    }
+  }
+  return (
+    <section aria-label="Would you play?" className="my-2 rounded-lg border border-surface-border p-3">
+      <h3 className="font-semibold">Would you play?</h3>
+      <p className="mt-1 text-sm text-text-secondary-strong">
+        Short sets of past markets help us learn which picks people enjoy. New sets appear as these are finished.
+      </p>
+      <button type="button" disabled={blocked} onClick={() => void change()}
+        className="mt-2 min-h-11 w-full rounded-lg border border-surface-border text-sm font-semibold disabled:opacity-50">
+        {active ? "Pause practice sets" : "Assign practice sets"}
+      </button>
+    </section>
+  );
+}
+
 function RecordPayment({ helper, confirm, blocked, onConfirm, onRefresh }: {
   helper: ReviewSummary;
   confirm: boolean;
@@ -414,7 +470,7 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
   // A save refreshes every balance. Allow one unfinished action on this
   // snapshot, including during a token renewal for the same signed-in owner.
   const [action, setAction] = useState<{
-    row: number; kind: "settings" | "payment" | "catch"; uid?: string; read: typeof latestRead;
+    row: number; kind: "settings" | "payment" | "catch" | "ideas"; uid?: string; read: typeof latestRead;
   }>();
   const read = owner && uid && action?.uid === uid ? action.read : latestRead;
   const [result, setResult] = useState<{ read: typeof read; revision: number; data: Progress | null }>();
@@ -461,7 +517,7 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
 
   if (!eligible) return null;
   const current = result?.read === read && result.revision === revision ? result.data : undefined;
-  const begin = (row: number, kind: "settings" | "payment" | "catch", active: boolean) => {
+  const begin = (row: number, kind: "settings" | "payment" | "catch" | "ideas", active: boolean) => {
     setNotice("");
     setAction(active ? { row, kind, uid, read } : undefined);
   };
@@ -482,7 +538,7 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
     <>
       {notice && <p role="status" className="pt-3 text-sm font-semibold">{notice}</p>}
       {current && action && <p role="status" className="pt-3 text-sm font-semibold">
-        {action.kind === "settings"
+        {action.kind === "ideas" ? "Updating the assignment…" : action.kind === "settings"
           ? "Save or discard your changes before refreshing or updating another balance."
           : action.kind === "catch" ? "Confirming a catch. Please wait before making other changes."
           : "Confirm or cancel the payment record before making other changes."}
@@ -507,9 +563,11 @@ export default function LabelProgress({ expanded = false, onEarnings }: {
                 payNotSetUp ? "Pay not set up yet" : "Balance unavailable"}
             </span>
             {action?.row === i && <span className="ml-2 text-xs font-semibold">
-              {action.kind === "settings" ? "Unsaved changes" : action.kind === "catch" ? "Confirming catch" : "Awaiting confirmation"}
+              {action.kind === "ideas" ? "Updating" : action.kind === "settings" ? "Unsaved changes" : action.kind === "catch" ? "Confirming catch" : "Awaiting confirmation"}
             </span>}
           </summary>
+          <AssignIdeas setting={helper.guess_ideas} blocked={!!action}
+            onStart={() => begin(i, "ideas", true)} onRefresh={refresh} />
           {helper.earning_detail && <OwnerBreakdown detail={helper.earning_detail} hourly={helper.hourly} />}
           {helper.catches && <ReviewCatches catches={helper.catches} blocked={!!action}
             onStart={() => begin(i, "catch", true)} onRefresh={refresh} />}

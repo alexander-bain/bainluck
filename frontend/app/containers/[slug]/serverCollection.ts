@@ -7,6 +7,10 @@ import {
   type CollectionHub,
   type CollectionWeekNavigation,
 } from "@/lib/collections";
+import {
+  fetchLiveKeptCollection,
+  type LiveKeptCollectionSpec,
+} from "@/lib/liveCollections";
 
 type CacheFn = <T extends (...args: never[]) => unknown>(fn: T) => T;
 const reactCache = (React as unknown as { cache?: CacheFn }).cache;
@@ -21,6 +25,21 @@ export const loadServerCollection = withRequestCache(
     if (!containerPath(slug)) return null;
     try {
       return await fetchCollection(slug, AbortSignal.timeout(2500));
+    } catch {
+      return null;
+    }
+  },
+);
+
+/**
+ * NOW 2.3: Resolve an owner-kept question-kind collection from `GET /api/containers/live-sets`
+ * when no legacy published container holds `slug`.
+ */
+export const loadServerLiveCollection = withRequestCache(
+  async (slug: string): Promise<LiveKeptCollectionSpec | null> => {
+    if (!containerPath(slug)) return null;
+    try {
+      return await fetchLiveKeptCollection(slug, AbortSignal.timeout(2500));
     } catch {
       return null;
     }

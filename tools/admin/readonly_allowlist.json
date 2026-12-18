@@ -126,6 +126,12 @@
       "path": "/api/admin/ranking/size-pairs-picks",
       "templates": [],
       "description": "Read-only blind size-pairs picks and scores; confirmed DB read-only via get_db (848: A, #11937)."
+    },
+    {
+      "name": "containers_preview_kit_pages",
+      "path": "/api/containers/preview/kit-pages",
+      "templates": [],
+      "description": "Read-only admin preview of dynamic Kit container pages from Redis cache; confirmed read-only via get_db and rc.get (856: A, #14353)."
     }
   ]
 }

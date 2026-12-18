@@ -530,12 +530,19 @@ def _cutoff_stated(
                 return True
         if d in (date(d.year, 1, 1), date(d.year, 12, 31)):
             target_by = d.year if d.month == 1 else d.year + 1
-            if re.search(rf"\b(?:before|by|until|prior\s+to)\s+(?:the\s+)?{target_by}\b", side_text):
+            if re.search(
+                rf"\b(?:before|by|until|prior\s+to)\s+(?:the\s+)?{target_by}\b{_SEASON_SPAN_LOOKAHEAD}",
+                side_text,
+            ):
                 return True
     return False
 
 
-_PRIOR_YEAR_CUTOFF_RE = re.compile(r"\b(?:before|by|prior\s+to)\s+(?:the\s+)?20\d{2}\b", re.IGNORECASE)
+_SEASON_SPAN_LOOKAHEAD = r"(?![-–/](?:\d{2}|20\d{2})\b)"
+_PRIOR_YEAR_CUTOFF_RE = re.compile(
+    rf"\b(?:before|by|prior\s+to)\s+(?:the\s+)?20\d{{2}}\b{_SEASON_SPAN_LOOKAHEAD}",
+    re.IGNORECASE,
+)
 _YEAR_PERIOD_RE = re.compile(r"\b(?:in|during|for|of)\s+(?:the\s+)?(20\d{2})\b", re.IGNORECASE)
 _EXPLICIT_MONTH_DAY_RE = re.compile(
     r"\b(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"

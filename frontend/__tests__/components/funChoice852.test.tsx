@@ -125,6 +125,7 @@ test("preserves both snapshots, all four choices, and the shared anchor even wit
   expect(host.querySelector("input, textarea")).toBeNull();
   expect(host.querySelector(".sentry-block")).not.toBeNull();
   expect(host.textContent).not.toMatch(/hidden|47|%|repeat|check card/i);
+  expect(host.textContent).toContain("A market can come back. Choose what you’d rather play each time.");
   expect(choices().map(button => button.firstChild?.textContent)).toEqual(labels);
   expect(choices().every(button => button.className.includes("min-h-[52px]"))).toBe(true);
   const titles = (i: number) => Array.from(host.querySelectorAll(`#compare-side-${i} li`), li => li.textContent);
@@ -132,6 +133,7 @@ test("preserves both snapshots, all four choices, and the shared anchor even wit
   expect(titles(1)).toEqual([companion]);
   await tap("Left");
   expect(host.textContent).toContain("1 of 4 saved");
+  expect(host.textContent).not.toContain("A market can come back.");
   expect(host.textContent).toContain("How likely is this?");
   expect(host.textContent).toContain("Which is more likely?");
   expect(titles(0)).toEqual([anchor]);
@@ -360,5 +362,54 @@ test.each([
   expect(host.textContent).toContain("Could not verify this set");
   expect(host.textContent).not.toMatch(/％|third pier/);
   expect(members()).toHaveLength(0);
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("returning after the last comparison recommends the next experiment, not the old summary", async () => {
+  const idea = { ...meta, batch_id: "label-guess-ideas-v1-01", title: "Would you play?", surface: "label_triage",
+    question_kind: "keep_fix_drop", completed_count: 2, total_items: 40 };
+  const old = { ...idea, batch_id: "label-outside-test-100-v1", title: "Older sample", start_here: false };
+  let done = false;
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      const batches = [{ ...meta, completed_count: done ? 4 : 0, start_here: !done }, { ...idea, start_here: done }, old];
+      return { batches, inbox_order: batches.map(b => ({ id: b.batch_id, start_here: b.start_here })) };
+    }
+    if (path === batchDetailPath(batch_id)) return batch;
+    if (path === batchSummaryPath(batch_id)) {
+      done = true;
+      return { ...meta, done_count: 4 };
+    }
+    throw Error("Unexpected request");
+  });
+  await render();
+  await tap("Start here");
+  await tap("Start cards");
+  for (let i = 0; i < 4; i++) await press("1");
+  await tap("Back to Labeling");
+  expect(host.textContent).toContain("Continue (38 left)");
+  expect(host.textContent).not.toContain("View summary");
+  const waiting = host.querySelector('[data-testid="label-inbox-waiting"]')!;
+  expect(waiting.textContent).toContain("Start hereWould you play?");
+  expect(waiting.textContent).not.toContain("Older sample");
+  expect(host.querySelector('[data-testid="label-inbox-optional"]')?.textContent).toContain("Older sample");
+  expect(host.querySelector('[data-testid="label-inbox-archive"]')?.textContent).toContain(meta.title);
+});
+
+test("secondary owner work remains selectable without an automatic assignment", async () => {
+  const batches = ["label-game-cards-v1", "label-triage-daily-dated", "label-outside-test-100-v1"].map((id, i) => ({
+    ...meta, batch_id: id, title: "Sample " + i, surface: "label_triage", question_kind: "keep_fix_drop",
+    start_here: i === 0, completed_count: i,
+  }));
+  read.mockResolvedValue({ batches, inbox_order: batches.map(b => ({ id: b.batch_id, start_here: b.start_here })) });
+  await render();
+  expect(host.textContent).not.toContain("Start here");
+  expect(host.textContent).not.toContain("Start cards");
+  const optional = host.querySelector<HTMLDetailsElement>('[data-testid="label-inbox-optional"]')!;
+  expect(optional.open).toBe(false);
+  expect(optional.querySelectorAll("button")).toHaveLength(3);
+  await act(async () => optional.querySelector("summary")!.click());
+  await tap("Sample 1");
+  expect(host.textContent).toContain("Continue (3 left)");
   expect(write).not.toHaveBeenCalled();
 });

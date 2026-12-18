@@ -23,6 +23,7 @@ from app.utils.unified_labeling import (
     encode_label_grade,
 )
 
+IDEAS_PREFIX = "label-guess-ideas-v1-"
 FUN_SINGLES = "label-fun-or-not-v1"
 FUN_PAIRS = "label-fun-pairs-v1"
 FUN_ROUND_TWO = "label-fun-or-not-v2"
@@ -49,9 +50,8 @@ def fun_item_key(*markets: Market) -> str:
 def fun_reserved(batch_id: str, item_key: str) -> bool:
     """Call 362 split. Only practice readers filter. Product flags use all grades."""
     return (
-        batch_id in FUN_BATCHES
-        and hashlib.sha256(item_key.encode()).hexdigest()[0] in "0123"
-    )
+        batch_id in FUN_BATCHES or batch_id.startswith(IDEAS_PREFIX)
+    ) and hashlib.sha256(item_key.encode()).hexdigest()[0] in "0123"
 
 
 def fun_manifest() -> tuple[dict[Market, set[str]], dict[tuple[Market, Market], str]]:

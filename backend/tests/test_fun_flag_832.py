@@ -1084,3 +1084,402 @@ async def test_call399_why_not_card_matches_writer_pool_on_late_and_limit_cutoff
             only_market_ids={910},
         )
         assert unflagged_late_cands == []
+
+
+@pytest.mark.asyncio
+async def test_849a_owner_great_skips_category_label_only(monkeypatch) -> None:
+    """849: A — owner Great skips only category-label check; market word checks & ungraded stay enforced."""
+    from datetime import date
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.models import (
+        Base,
+        FuturesMarket,
+        FuturesOutcome,
+        GuessDailyEdition,
+        GuessRodeoCard,
+        RankingGrade,
+    )
+    from app.utils import guess_daily, guess_daily_writer, guess_why_not_card
+
+    # 1. Direct unit check on is_disallowed_daily_subject
+    assert guess_daily_writer.is_disallowed_daily_subject(
+        "Will the city council approve the bridge budget?",
+        category="politics",
+        skip_category_label=True,
+    ) is False
+    assert guess_daily_writer.is_disallowed_daily_subject(
+        "Will the primary election turnout exceed 60%?",
+        category="politics",
+        skip_category_label=True,
+    ) is True
+    assert guess_daily_writer.is_disallowed_daily_subject(
+        "Will the city council approve the bridge budget?",
+        category="politics",
+        skip_category_label=False,
+    ) is True
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            FuturesMarket.__table__,
+            FuturesOutcome.__table__,
+            GuessDailyEdition.__table__,
+            GuessRodeoCard.__table__,
+            RankingGrade.__table__,
+        ],
+    )
+    Session = sessionmaker(bind=engine)
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+    res_dt = datetime(2024, 6, 15, 12, 0, tzinfo=timezone.utc)
+
+    with Session() as s:
+        markets = [
+            FuturesMarket(
+                id=1201,
+                source="kalshi",
+                external_id="KX-POL-1201",
+                name="Will the city council approve the bridge budget?",
+                status="open",
+                volume_24h=900.0,
+                llm_sport_category="economics",
+                category="politics",
+                market_type="binary",
+                resolution_date=res_dt,
+            ),
+            FuturesMarket(
+                id=1202,
+                source="kalshi",
+                external_id="KX-POL-1202",
+                name="Will the primary election turnout exceed 60%?",
+                status="open",
+                volume_24h=950.0,
+                llm_sport_category="economics",
+                category="politics",
+                market_type="binary",
+                resolution_date=res_dt,
+            ),
+            FuturesMarket(
+                id=1203,
+                source="kalshi",
+                external_id="KX-POL-1203",
+                name="Will the city council approve the park budget?",
+                status="open",
+                volume_24h=980.0,
+                llm_sport_category="economics",
+                category="politics",
+                market_type="binary",
+                resolution_date=res_dt,
+            ),
+        ]
+        for m in markets:
+            s.add(m)
+            s.add(
+                FuturesOutcome(
+                    market_id=m.id,
+                    external_id=f"{m.external_id}-yes",
+                    name="Yes",
+                    current_probability=0.52,
+                    last_updated=now,
+                )
+            )
+            s.add(
+                FuturesOutcome(
+                    market_id=m.id,
+                    external_id=f"{m.external_id}-no",
+                    name="No",
+                    current_probability=0.48,
+                    last_updated=now,
+                )
+            )
+        for mid, ext in ((1201, "KX-POL-1201"), (1202, "KX-POL-1202")):
+            s.add(
+                RankingGrade(
+                    id=mid,
+                    slate_id="label-fun-or-not-v1",
+                    surface="label_triage",
+                    grader="owner",
+                    expert=True,
+                    position=mid,
+                    item_key=f"fun:kalshi:{ext}",
+                    grade="great",
+                    graded_at=now,
+                )
+            )
+        s.commit()
+
+        class _AsyncSessionShim:
+            def get_bind(self):
+                return engine
+
+            async def execute(self, stmt):
+                return s.execute(stmt)
+
+            async def scalars(self, stmt):
+                return s.scalars(stmt)
+
+        async def _fake_details(_db, mids):
+            return {
+                int(mid): {
+                    "id": int(mid),
+                    "name": next(m.name for m in markets if m.id == int(mid)),
+                    "status": "open",
+                    "category": "politics",
+                    "llm_sport_category": "economics",
+                    "resolution_date": res_dt.isoformat(),
+                    "outcomes": [
+                        {
+                            "id": int(mid) * 10 + 1,
+                            "name": "Yes",
+                            "probability": 0.52,
+                            "current_probability": 0.52,
+                            "last_updated": now.isoformat(),
+                        },
+                        {
+                            "id": int(mid) * 10 + 2,
+                            "name": "No",
+                            "probability": 0.48,
+                            "current_probability": 0.48,
+                            "last_updated": now.isoformat(),
+                        },
+                    ],
+                }
+                for mid in mids
+            }
+
+        monkeypatch.setattr(guess_daily, "load_site_market_details", _fake_details)
+
+        cands, _ = await guess_daily_writer.load_candidate_markets_for_writer(
+            _AsyncSessionShim(), reference_time=now, target_day=date(2024, 6, 11)
+        )
+        kept_ids = {int(c["id"]) for c in cands}
+        assert 1201 in kept_ids
+        assert 1202 not in kept_ids
+        assert 1203 not in kept_ids
+
+        r1201 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 1201, now_utc=now)
+        r1202 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 1202, now_utc=now)
+        r1203 = await guess_why_not_card.diagnose_market_why_not_card(_AsyncSessionShim(), 1203, now_utc=now)
+        assert r1201["daily"]["eligible"] is True
+        assert r1201["daily"]["steps"]["content_rules"]["status"] == "passed"
+        assert r1202["daily"]["eligible"] is False
+        assert r1202["daily"]["steps"]["content_rules"]["reason"] == "disallowed_daily_subject"
+        assert r1203["daily"]["eligible"] is False
+        assert r1203["daily"]["steps"]["content_rules"]["reason"] == "disallowed_daily_subject"
+
+
+def test_849a_validate_written_card_subject_step() -> None:
+    """849: A — validate_written_card skips category label only for owner-Great, never copy/ungraded."""
+    from app.utils.guess_daily_writer import validate_written_card
+
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+    res_iso = datetime(2024, 6, 20, 12, 0, tzinfo=timezone.utc).isoformat()
+    base_detail = {
+        "id": 1201,
+        "name": "Will the city council approve the bridge budget?",
+        "status": "open",
+        "category": "politics",
+        "llm_sport_category": "economics",
+        "resolution_date": res_iso,
+        "outcomes": [
+            {"id": 12011, "name": "Yes", "probability": 0.55, "current_probability": 0.55, "last_updated": now.isoformat()},
+            {"id": 12012, "name": "No", "probability": 0.45, "current_probability": 0.45, "last_updated": now.isoformat()},
+        ],
+    }
+
+    def _card(prompt: str) -> dict:
+        return {
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🏛️",
+            "prompt": prompt,
+            "short": "Bridge budget",
+            "context": "Council members review the capital spending plan this month.",
+            "roastHigh": "{n} saw {g}% for {o}.",
+            "roastLow": "{n} saw {g}% for {o}.",
+            "source": {"market_id": 1201, "outcome_name": "Yes"},
+        }
+
+    # 1. Great politics-category market with plain words gets past the subject step
+    reasons_great: list[str] = []
+    validate_written_card(
+        _card("City council approves the bridge budget."),
+        expected_step="hard",
+        market_details={1201: {**base_detail, "owner_great": True}},
+        reference_time=now,
+        day_seed="2024-06-11",
+        played_fps=set(),
+        reasons_out=reasons_great,
+    )
+    assert "disallowed_subject" not in reasons_great
+
+    # 2. Same Great politics-category market with an election word in card text -> refused disallowed_subject
+    reasons_election: list[str] = []
+    ok_election = validate_written_card(
+        _card("Primary election turnout exceeds expectations."),
+        expected_step="hard",
+        market_details={1201: {**base_detail, "owner_great": True}},
+        reference_time=now,
+        day_seed="2024-06-11",
+        played_fps=set(),
+        reasons_out=reasons_election,
+    )
+    assert ok_election is False
+    assert reasons_election == ["disallowed_subject"]
+
+    # 3. Ungraded politics-category market with plain words -> refused disallowed_subject
+    reasons_ungraded: list[str] = []
+    ok_ungraded = validate_written_card(
+        _card("City council approves the bridge budget."),
+        expected_step="hard",
+        market_details={1201: dict(base_detail)},
+        reference_time=now,
+        day_seed="2024-06-11",
+        played_fps=set(),
+        reasons_out=reasons_ungraded,
+    )
+    assert ok_ungraded is False
+    assert reasons_ungraded == ["disallowed_subject"]
+
+    # 4. Two-market card: Great politics market + ungraded sports market -> passes subject step
+    sports_detail = {
+        **base_detail,
+        "id": 1202,
+        "name": "Will the local team win on Sunday?",
+        "category": "sports",
+        "llm_sport_category": "basketball",
+        "outcomes": [
+            {"id": 2201, "name": "Yes", "probability": 0.45},
+            {"id": 2202, "name": "No", "probability": 0.55},
+        ],
+    }
+    pair_card = {
+        "kind": "versus",
+        "topic": "Odd stuff",
+        "emoji": "🏛️",
+        "prompt": "Which is more likely?",
+        "short": "Budget vs game",
+        "context": "Both items close later this month.",
+        "roastHigh": "{n} saw {g}% for {o}.",
+        "roastLow": "{n} saw {g}% for {o}.",
+        "options": [
+            {"market_id": 1201, "outcome_name": "Yes", "label": "Bridge budget", "short": "Bridge budget", "emoji": "🏛️"},
+            {"market_id": 1202, "outcome_name": "Yes", "label": "Sunday win", "short": "Sunday win", "emoji": "🏀"},
+        ],
+    }
+    reasons_pair_ok: list[str] = []
+    validate_written_card(
+        pair_card,
+        expected_step="easy",
+        market_details={1201: {**base_detail, "owner_great": True}, 1202: sports_detail},
+        reference_time=now,
+        day_seed="2024-06-11",
+        played_fps=set(),
+        reasons_out=reasons_pair_ok,
+    )
+    assert "disallowed_subject" not in reasons_pair_ok
+    assert "wrong_step_kind" not in reasons_pair_ok
+    assert "versus_prompt_wrong_form" not in reasons_pair_ok
+
+    # 5. Two-market card: Great politics market + ungraded politics market -> ungraded still refused
+    ungraded_pol_detail = {**base_detail, "id": 1203, "name": "Will the mayor sign the ordinance?"}
+    pair_card_pol = {
+        **pair_card,
+        "options": [
+            {"market_id": 1201, "outcome_name": "Yes", "label": "Bridge budget", "short": "Bridge budget", "emoji": "🏛️"},
+            {"market_id": 1203, "outcome_name": "Yes", "label": "Ordinance", "short": "Ordinance", "emoji": "🏛️"},
+        ],
+    }
+    reasons_pair_pol: list[str] = []
+    ok_pair_pol = validate_written_card(
+        pair_card_pol,
+        expected_step="easy",
+        market_details={1201: {**base_detail, "owner_great": True}, 1203: ungraded_pol_detail},
+        reference_time=now,
+        day_seed="2024-06-11",
+        played_fps=set(),
+        reasons_out=reasons_pair_pol,
+    )
+    assert ok_pair_pol is False
+    assert reasons_pair_pol == ["disallowed_subject"]
+
+    # 6. Reviewer 1 Ask (5:25 PM): Great sports markets preserve category for team-name exceptions
+    senators_detail = {
+        **base_detail,
+        "id": 1204,
+        "name": "Will the Senators win tonight?",
+        "category": "sports",
+        "llm_sport_category": "hockey",
+    }
+    senators_card = {
+        **_card("Senators win tonight."),
+        "short": "Senators win",
+        "context": "Hockey game faces off tonight.",
+        "source": {"market_id": 1204, "outcome_name": "Yes"},
+    }
+    for is_great in (False, True):
+        reasons_sen: list[str] = []
+        validate_written_card(
+            senators_card,
+            expected_step="hard",
+            market_details={1204: {**senators_detail, "owner_great": is_great}},
+            reference_time=now,
+            day_seed="2024-06-11",
+            played_fps=set(),
+            reasons_out=reasons_sen,
+        )
+        assert "disallowed_subject" not in reasons_sen
+
+    hurricanes_detail = {
+        **base_detail,
+        "id": 1205,
+        "name": "Will the Hurricanes beat the Rangers?",
+        "category": "nhl",
+        "llm_sport_category": "hockey",
+    }
+    hurricanes_card = {
+        **_card("Hurricanes beat the Rangers tonight."),
+        "short": "Hurricanes win",
+        "context": "NHL teams meet tonight.",
+        "source": {"market_id": 1205, "outcome_name": "Yes"},
+    }
+    for is_great in (False, True):
+        reasons_hur: list[str] = []
+        validate_written_card(
+            hurricanes_card,
+            expected_step="hard",
+            market_details={1205: {**hurricanes_detail, "owner_great": is_great}},
+            reference_time=now,
+            day_seed="2024-06-11",
+            played_fps=set(),
+            reasons_out=reasons_hur,
+        )
+        assert "disallowed_subject" not in reasons_hur
+
+    # 7. Fable 6:36 PM guard: Great flag never relaxes context_ungrounded_fact
+    ungrounded_card = {
+        **_card("City council approves the bridge budget."),
+        "context": "Tickets sold out in twelve minutes after the engineer resigned yesterday.",
+    }
+    for is_great in (False, True):
+        reasons_ground: list[str] = []
+        ok_ground = validate_written_card(
+            ungrounded_card,
+            expected_step="hard",
+            market_details={
+                1201: {
+                    **base_detail,
+                    "category": "economics" if not is_great else "politics",
+                    "owner_great": is_great,
+                }
+            },
+            reference_time=now,
+            day_seed="2024-06-11",
+            played_fps=set(),
+            reasons_out=reasons_ground,
+        )
+        assert ok_ground is False
+        assert "context_ungrounded_fact" in reasons_ground
+
+

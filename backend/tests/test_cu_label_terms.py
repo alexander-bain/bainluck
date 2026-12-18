@@ -60,7 +60,7 @@ def records(monkeypatch):
 
     async def roster(_):
         for uid in (OWNER, *books):
-            yield uid, LABEL
+            yield uid, LABEL, uid != OWNER
 
     async def load(_, uid):
         return deepcopy(books[uid]), versions[uid]

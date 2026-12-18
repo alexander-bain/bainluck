@@ -104,6 +104,11 @@ export function FunChoice({ item, completed, total, saving, error, notice, omitt
       <h1 id="compare-heading" className="my-5 text-balance text-2xl font-bold leading-tight tracking-tight text-text-primary">
         {item.prompt}
       </h1>
+      {completed === 0 && (
+        <p className="-mt-2 mb-4 text-sm leading-relaxed text-text-secondary-strong">
+          A market can come back. Choose what you’d rather play each time.
+        </p>
+      )}
       {group && (
         <p id="omit-instruction" className="-mt-2 mb-4 text-sm leading-relaxed text-text-secondary-strong">
           Each market keeps its own dates and rules. If one spoils the group, tap it before answering.
