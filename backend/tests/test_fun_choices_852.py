@@ -1028,3 +1028,80 @@ async def test_new_practice_needs_exact_source_vote_card_and_open_day(new_picks)
         _AsyncSessionAdapter(db), "user:1", cutoff, restoring=False
     )
     assert {m.key: m.grade for m in actual} == {keys[0]: "keep", keys[20]: "great"}
+
+
+def prior_pick(db, now, key, mid, answer="keep", *, invalid=False):
+    title = db.get(FuturesMarket, mid).name
+    item = dict(item_key=key, position=1, kind="keep_fix_drop", card={"title": title})
+    db.add(
+        RankingGrade(
+            slate_id=service.FUN_BASELINE,
+            surface=SURFACE_LABEL_TRIAGE,
+            grader="user:1",
+            expert=True,
+            position=1,
+            item_key=key,
+            grade=encode_label_grade(SURFACE_LABEL_TRIAGE, answer),
+            graded_at=now[0] - timedelta(days=1),
+            served_card_json={"snapshot": "missing"} if invalid else item,
+        )
+    )
+    db.flush()
+
+
+@pytest.mark.asyncio
+async def test_latest_vote_including_broken_snapshot_wins(new_picks):
+    from tests.test_daily_real_card_label_set_14562 import _AsyncSessionAdapter
+
+    db, now, keys = new_picks
+    for i, key in enumerate(keys[:2]):
+        prior_pick(db, now, key, 1001 + i)
+        prior_pick(db, now, key, 1001 + i, "great", invalid=bool(i))
+    db.commit()
+    rows = await service._new_picks(
+        _AsyncSessionAdapter(db), "user:1", now[0], restoring=True
+    )
+    assert [(m.key, m.grade) for m in rows] == [(keys[0], "great")]
+
+
+@pytest.mark.asyncio
+async def test_old_day_without_a_plan_cannot_use_an_additional_source(new_picks):
+    db, now, keys = new_picks
+    async with client() as c:
+        deck = (await c.get(URL)).json()["items"]
+        assert (
+            await c.post(ROOT + "/answers", json=answer(deck[0], "left"))
+        ).status_code == 200
+        saved = db.query(RankingGrade).filter_by(surface=fc.SURFACE).one()
+        saved.served_card_json = {
+            k: v for k, v in saved.served_card_json.items() if k != "comparison_deal"
+        }
+        db.commit()
+        expected = (await c.get(URL)).json()["items"]
+        assert expected == deck[1:]
+        for i, key in enumerate(keys[:-1]):
+            prior_pick(db, now, key, 1001 + i, "great" if i % 2 else "keep")
+        db.commit()
+        assert (await c.get(URL)).json()["items"] == expected
+
+
+@pytest.mark.asyncio
+async def test_restoring_does_not_accept_a_pair_of_swapped_catalog_ids(new_picks):
+    from tests.test_daily_real_card_label_set_14562 import _AsyncSessionAdapter
+
+    db, now, keys = new_picks
+    for i, key in enumerate(keys[:3]):
+        prior_pick(db, now, key, 1001 + i)
+    db.commit()
+    first, second = [db.get(FuturesMarket, mid) for mid in (1001, 1002)]
+    # Both external IDs are valid and both have practice votes.
+    first.external_id = "temporary"
+    db.flush()
+    second.external_id = keys[0].split(":", 2)[2]
+    db.flush()
+    first.external_id = keys[1].split(":", 2)[2]
+    db.commit()
+    rows = await service._new_picks(
+        _AsyncSessionAdapter(db), "user:1", now[0], restoring=True
+    )
+    assert [m.key for m in rows] == [keys[2]]
