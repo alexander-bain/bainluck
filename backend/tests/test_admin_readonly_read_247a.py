@@ -69,6 +69,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "guess_why_not_card",
         "ranking_label_batch",
         "ranking_size_pairs_picks",
+        "containers_preview_kit_pages",
     ]
     assert paths == [
         "/api/admin/ranking/grades",
@@ -90,6 +91,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "/api/guess/admin/why-not-card",
         None,
         "/api/admin/ranking/size-pairs-picks",
+        "/api/containers/preview/kit-pages",
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
     assert entries[7]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]
