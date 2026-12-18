@@ -156,6 +156,26 @@ def test_yes_no_outcome_grounding_uses_subject_entities_not_generic_description_
             extra_entity_phrases=gdw._market_target_entity_phrases(detail_source),
         )
 
+    # Matchup event titles ("A vs B", "A @ B", "A at B", "A v B") must not ground the opponent side.
+    for sep in ("vs", "v", "@", "at"):
+        detail_matchup = {
+            "id": 9105,
+            "name": "Will they win?",
+            "description": "Resolves Yes if Tarn Rovers win the Holm Cup.",
+            "group_title": f"Tarn Rovers {sep} Pike Albion",
+            "market_metadata": {"event_title": f"Tarn Rovers {sep} Pike Albion"},
+            "rules": "Resolves Yes if Tarn Rovers win the Holm Cup.",
+            "end_date": "2024-12-31T23:59:00+00:00",
+            "resolution_date": "2024-12-31T23:59:00+00:00",
+            "outcomes": [{"name": "Yes"}, {"name": "No"}],
+        }
+        assert not gdw._text_grounds_target(
+            "Will Pike Albion lift the Holm Cup?",
+            outcome_name="Yes",
+            market_name=detail_matchup["name"],
+            extra_entity_phrases=gdw._market_target_entity_phrases(detail_matchup),
+        )
+
 
 def test_r18_allows_singular_project_and_no_estimated_clause_while_refusing_forecasts() -> None:
     ctx_ok = SheetV3Context(

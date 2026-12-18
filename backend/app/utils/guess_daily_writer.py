@@ -1257,6 +1257,7 @@ _ATTRIBUTION_TAIL_RE = re.compile(
     r"\b(?:according\s+to|per|source|via|reported\s+by|based\s+on)\b.*$",
     re.IGNORECASE,
 )
+_MATCHUP_TITLE_RE = re.compile(r"\s+(?:vs\.?|v\.?|versus|@|at)\s+", re.IGNORECASE)
 
 
 def _market_target_entity_phrases(detail: Mapping[str, Any]) -> tuple[tuple[str, ...], ...]:
@@ -1356,7 +1357,7 @@ def _market_target_entity_phrases(detail: Mapping[str, Any]) -> tuple[tuple[str,
     seen_phrases: set[tuple[str, ...]] = set()
     for raw_field in subject_fields:
         cleaned_field = _ATTRIBUTION_TAIL_RE.sub("", raw_field).strip()
-        if not cleaned_field:
+        if not cleaned_field or _MATCHUP_TITLE_RE.search(cleaned_field):
             continue
         for span_m in re.finditer(
             r"\b[A-Z][A-Za-z'’.-]*(?:\s+(?:(?:of|the|and|de|van|von)\s+)?[A-Z][A-Za-z'’.-]*)*\b",
