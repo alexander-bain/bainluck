@@ -104,6 +104,7 @@ from app.utils.unified_labeling import (
     score_labeler_checks,
     summarize_batch_rows,
 )
+from app.services import private_card_drafts as drafts
 from app.utils.fun_label_batch import (
     FUN_BATCHES,
     FUN_SECOND_LOOK,
@@ -724,6 +725,7 @@ async def get_grades(
         RankingGrade.surface.notin_((*LABEL_SURFACES, cu_inbox_types.SURFACE, cu_inbox_types.PASS, cu_inbox_types.PLAYED_UP, cu_inbox_types.PLAYED_DOWN)),
         RankingGrade.surface != "label_search",
         RankingGrade.surface != fun_choices.SURFACE,
+        RankingGrade.surface != drafts.SURFACE,
     )
     if slate_id:
         stmt = stmt.where(RankingGrade.slate_id == slate_id)
@@ -4114,6 +4116,16 @@ class IdeasAssignment(BaseModel):
     active: bool
 
 
+@router.post("/label/drafts/import")
+async def import_private_drafts(
+    request: Request, response: Response, db: AsyncSession = Depends(get_db_rw),
+) -> dict:
+    """Machine-admin write only. The signed-in owner reads through the inbox."""
+    _check_admin_secret(request=request, allow_account=False)
+    response.headers.update(drafts.PRIVATE)
+    return await drafts.import_batch(db, request)
+
+
 @router.post("/label/guess-ideas")
 async def assign_guess_ideas(
     request: Request,
@@ -4405,6 +4417,7 @@ async def list_unified_label_batches(
     if access == "owner":
         if cu_inbox is True and fun_compare is True:
             uid = _label_owner(request)
+            extra_specs.extend(await drafts.listing(db, uid, completed))
             comparisons = await choice_service.load(db, uid)
             if comparisons.unavailable_reason:
                 comparisons.spec["unavailable_reason"] = comparisons.unavailable_reason
@@ -4519,6 +4532,10 @@ async def get_unified_label_batch(
         return await choice_service.detail(
             db, _label_owner(request), include_completed=include_completed is True
         )
+    if batch_id.startswith(drafts.PREFIX):
+        return await drafts.detail(
+            db, _label_owner(request), batch_id, include_completed=include_completed is True
+        )
     if batch_id.startswith(cu_inbox_types.PREFIX):
         return await cu_inbox_service.detail(db, request, batch_id, allowed_categories)
     slate_cache: dict[str, dict[str, Any] | None] = {}
@@ -4621,6 +4638,8 @@ async def post_unified_label_answer(
     """Save one unified 506: A or daily #14562 labeling answer to ``ranking_grades``."""
     from app.routes.admin_utils import account_access_level
 
+    if body.batch_id.startswith(drafts.PREFIX):
+        return await drafts.submit(db, _label_owner(request), body)
     if body.batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
@@ -4777,6 +4796,8 @@ async def get_unified_label_summary(
     allowed_categories = await _caller_allowed_categories(db, request)
     if batch_id == fun_choices.BATCH:
         return await choice_service.detail(db, _label_owner(request), summary=True)
+    if batch_id.startswith(drafts.PREFIX):
+        return await drafts.detail(db, _label_owner(request), batch_id, summary=True)
     if batch_id.startswith(cu_inbox_types.PREFIX):
         return await cu_inbox_service.detail(db, request, batch_id, allowed_categories, summary=True)
     slate_cache: dict[str, dict[str, Any] | None] = {}
@@ -5754,6 +5775,7 @@ async def export_unified_label_answers_with_keys(
     grader: str | None = Query(None, max_length=120),
     batch_id: str | None = Query(None, max_length=120),
     db: AsyncSession = Depends(get_db),
+    response: Response = None,
 ) -> dict[str, Any]:
     """Owner-only, read-only export of unified labeling answers with stable item keys (Call 379 #5)."""
     from app.routes.admin_utils import account_access_level, require_owner_account
@@ -5763,6 +5785,10 @@ async def export_unified_label_answers_with_keys(
     else:
         _check_admin_secret(None, request=request, allow_readonly=True)
 
+    if response is not None:
+        response.headers.update(drafts.PRIVATE)
+    if isinstance(batch_id, str) and batch_id.startswith(drafts.PREFIX):
+        return await drafts.export(db, request, batch_id)
     stmt = select(RankingGrade).where(RankingGrade.surface.in_(LABEL_SURFACES))
     clean_grader = str(grader or "").strip() or None
     clean_batch = str(batch_id or "").strip() or None
