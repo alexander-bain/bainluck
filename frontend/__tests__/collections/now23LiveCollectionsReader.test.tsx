@@ -59,7 +59,7 @@ function makeLivePayload() {
   return {
     kit_page_version: 1,
     status: "live",
-    refilled_at: "2026-12-18T00:30:00+00:00",
+    refilled_at: "2025-11-15T00:30:00+00:00",
     count: 1,
     collections: [
       {

@@ -15,7 +15,7 @@ export interface LiveCollectionMember {
   id: number;
   name: string;
   href: string;
-  /** Formatted percentage string (e.g. "64%", "<1%", or "—"). Never "0%" when price is missing. */
+  /** Formatted percentage string (e.g. "64%" or "—"). Never "0%" when price is missing. */
   priceLabel: string;
 }
 
