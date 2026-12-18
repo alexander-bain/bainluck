@@ -3,7 +3,7 @@
 import EvalsSection from "@/components/evals/EvalsSection";
 import Figure from "@/components/evals/Figure";
 import TruthChip from "@/components/evals/TruthChip";
-import { FUN_TARGETS, funMeasures, type FunBoard, type FunTotals } from "@/lib/evals/funScoreboard";
+import { FUN_TARGETS, funMeasures, type FunBoard, type FunTotals, type ShortReview } from "@/lib/evals/funScoreboard";
 import { FUN_TOTALS_SOURCE, sourceLink } from "@/lib/evals/sources";
 import type { FigureTruth } from "@/lib/evals/truth";
 
@@ -45,6 +45,24 @@ function ScoreRow({ heading, totals, target = false }: {
   );
 }
 
+function UnscoredReview({ review }: { review: ShortReview }) {
+  const truth: FigureTruth = { kind: "last_run", asOf: review.as_of, source: FUN_TOTALS_SOURCE };
+  return (
+    <div data-truth-scope={truth.kind} className="space-y-2 border-l-2 border-kit-accent pl-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-caption-strong text-text-primary">Review complete</h3>
+        <TruthChip truth={truth} />
+      </div>
+      <p className="text-sm text-text-primary">
+        This batch had <Figure truth={truth}>{String(review.judgments)}</Figure>{" "}
+        {review.judgments === 1 ? "eligible grade" : "eligible grades"}. We need at least{" "}
+        <Figure truth={truth}>{String(review.minimum)}</Figure> to score a batch.
+        We’ll use a fresh batch for the first score.
+      </p>
+    </div>
+  );
+}
+
 export default function FunScoreboard({ board }: { board: FunBoard | null }) {
   return (
     <EvalsSection id="fun-picks" title={FUN_TITLE}
@@ -52,6 +70,8 @@ export default function FunScoreboard({ board }: { board: FunBoard | null }) {
       <div className="space-y-5">
         {!board ? (
           <p role="status" className="text-sm text-text-primary">The review totals are unavailable.</p>
+        ) : board.unscored ? (
+          <UnscoredReview review={board.unscored} />
         ) : !board.baseline ? (
           <p className="border-l-2 border-kit-accent pl-3 text-sm text-text-primary">
             Waiting for the first blind review of at least a hundred new markets. Earlier practice grades don’t count.
