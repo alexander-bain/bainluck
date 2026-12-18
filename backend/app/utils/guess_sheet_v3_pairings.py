@@ -523,8 +523,9 @@ def _cutoff_stated(
             if any(re.search(rf"\b{re.escape(mf)}\b", side_text or shared_text) for mf in month_forms):
                 return True
         if all(d.year != o.year for o in other_candidates):
-            if re.search(rf"\b{d.year}\b", side_text) or re.search(
-                rf"\b(?:before|by|until|through|in)\s+(?:the\s+)?{d.year}\b", shared_text
+            side_non_by = _PRIOR_YEAR_CUTOFF_RE.sub(" ", side_text)
+            if re.search(rf"\b{d.year}\b", side_non_by) or re.search(
+                rf"\b(?:until|through|in)\s+(?:the\s+)?{d.year}\b", shared_text
             ):
                 return True
         if d in (date(d.year, 1, 1), date(d.year, 12, 31)):
@@ -534,6 +535,7 @@ def _cutoff_stated(
     return False
 
 
+_PRIOR_YEAR_CUTOFF_RE = re.compile(r"\b(?:before|by|prior\s+to)\s+(?:the\s+)?20\d{2}\b", re.IGNORECASE)
 _YEAR_PERIOD_RE = re.compile(r"\b(?:in|during|for|of)\s+(?:the\s+)?(20\d{2})\b", re.IGNORECASE)
 _EXPLICIT_MONTH_DAY_RE = re.compile(
     r"\b(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
