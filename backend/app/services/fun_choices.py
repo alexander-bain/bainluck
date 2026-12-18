@@ -371,14 +371,28 @@ async def load(db: AsyncSession, uid: int) -> DailyDeck:
             deck = []
     else:
         order = await _uncertain(db, uid, day) if candidates else []
-        deck = choices.deck(day, candidates, used, order, previous_sets)
+        # An answered day without a manifest necessarily started on the
+        # original scheduler. A shared prefix cannot identify a new tail.
+        deck = choices.deck(
+            day, candidates, used, order, previous_sets, legacy=bool(answered)
+        )
         # For unpinned days only, recover the original pre-group or pre-order
         # deal if the current generator no longer reproduces the saved keys.
         if answered and not matches(deck):
             deck = []
-            for ranked, groups in [(order, False), ([], True), ([], False)]:
+            for ranked, groups in [
+                (order, False),
+                ([], True),
+                ([], False),
+            ]:
                 other = choices.deck(
-                    day, candidates, used, ranked, previous_sets, include_groups=groups
+                    day,
+                    candidates,
+                    used,
+                    ranked,
+                    previous_sets,
+                    include_groups=groups,
+                    legacy=True,
                 )
                 if matches(other):
                     deck = other

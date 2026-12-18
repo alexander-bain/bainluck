@@ -1,0 +1,144 @@
+"""Calendar days and markets invented for the comparison queue."""
+
+from itertools import count, islice
+from collections import Counter
+import pytest
+from app.utils import fun_choices as f
+from app.utils.fun_presentations import lineups
+
+
+def records(n):
+    keys = islice((k for i in count() if f.practice_key(k := f"fun:sample:elm{i}")), n)
+    names = [
+        "Birch",
+        "Aspen",
+        "Moss",
+        "Copper",
+        "Pebble",
+        "Opal",
+        "Lime",
+        "Maple",
+        "Larch",
+        "Rose",
+        "Ash",
+        "Elm",
+        "Pine",
+        "Stone",
+        "Aloe",
+        "Sky",
+    ]
+    rows = []
+    for i, k in enumerate(keys):
+        if i < len(names):
+            title = (
+                "Will "
+                + names[i]
+                + " "
+                + [
+                    "be delayed beyond June?",
+                    "release a new novel?",
+                    "launch a weather balloon?",
+                    "join the lake club?",
+                ][i // 4]
+            )
+            topic = "movies"
+        else:
+            title = f"Will ship {i} reach the island?"
+            topic = "art" if i % 2 else "science"
+        rows.append(f.Market(k, title, topic, "great" if i % 5 == 0 else "keep"))
+    return rows
+
+
+@pytest.mark.parametrize("n", [20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 160])
+def test_spacing_keeps_the_full_set_and_the_five_swaps(n):
+    rows = records(n)
+    for day in ("day-a", "day-b", "day-c"):
+        output = f.deck(day, rows, set(), [])
+        assert output == f.deck(day, rows[::-1], set(), [])
+        assert len(output) == 50
+        last = {}
+        by_key = {}
+        repeats = 0
+        matchups = set()
+        for index, choice in enumerate(output, 1):
+            keys = frozenset(choice.left.keys() + choice.right.keys())
+            if choice.repeat_of:
+                repeats += 1
+                j, original = by_key[choice.repeat_of]
+                assert index - j >= 12 and choice == original.swap(choice.repeat_of)
+            else:
+                assert keys not in matchups
+                matchups.add(keys)
+            for key in keys:
+                assert index - last.get(key, -99) >= min(12, (n - 8) // 2)
+                last[key] = index
+            by_key[choice.item(day, index)["item_key"]] = (index, choice)
+        assert repeats == 5
+        if n >= 38:
+            assert any(len(keys) > 2 for keys in matchups)
+            assert (
+                Counter(c.kind for c in output if not c.repeat_of)["presentation"] == 10
+            )
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "Will Elm be delayed beyond {}?",
+        "Will Elm be delayed until {}?",
+        "Will Elm be delayed in {}?",
+        "Will Elm be delayed past {}?",
+        "Will Elm be delayed {}?",
+        "Will Elm be delayed through {}?",
+        "Will Elm be delayed before {}?",
+        "Will Elm be delayed by {}?",
+        "Will Elm be delayed as of {}?",
+        "Will Elm be delayed no later than {}?",
+        "{} delayed",
+    ],
+)
+def test_named_deadlines_or_fragments_are_not_distinct_subjects(template):
+    variants = [
+        f.Market(m.key, template.format(month), "movies", "keep")
+        for m, month in zip(records(3), ["April", "June", "September"])
+    ]
+    assert not lineups("day", variants, set())
+
+
+def test_month_words_in_distinct_film_names_survive():
+    rows = [
+        f.Market(m.key, f"Will {name} be delayed beyond Christmas?", "movies", "keep")
+        for m, name in zip(records(3), ["May Hill", "June Bay", "August Sky"])
+    ]
+    assert len(lineups("day", rows, set())[0]) == 3
+
+
+def test_groups_do_not_combine_two_questions_as_a_single_proposition():
+    rows = [
+        f.Market(m.key, f"Will {name} be delayed? Is it ready?", "movies", "keep")
+        for m, name in zip(records(3), ["Fir", "Quill", "Nova"])
+    ]
+    assert not lineups("day", rows, set())
+
+
+def test_next_day_cannot_reuse_an_answered_pair_or_group_to_fill_gaps():
+    rows = records(38)
+    used = set()
+    groups = set()
+    for day in ("first", "second", "third"):
+        deck = f.deck(day, rows, used, [], groups)
+        assert len(deck) == 50
+        previous = {}
+        for i, pair in enumerate(deck):
+            keys = tuple(sorted(set(pair.left.keys() + pair.right.keys())))
+            for k in keys:
+                assert i - previous.get(k, -99) >= 12
+                previous[k] = i
+            if pair.repeat_of:
+                continue
+            if len(keys) > 2:
+                assert keys not in groups
+                groups.add(keys)
+            else:
+                assert (pair.kind, *keys) not in used
+                used.add((pair.kind, *keys))

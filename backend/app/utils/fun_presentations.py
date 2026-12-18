@@ -20,6 +20,9 @@ class Item(Protocol):
     def topic(self) -> str:
         """Catalog topic, or an empty string if unknown."""
 
+    def proposition(self) -> bool:
+        """True if one proposition could have a single chance."""
+
     @property
     def title(self) -> str:
         """Full proposition with its own terms and dates."""
@@ -63,16 +66,27 @@ def family(m: Item) -> str:
     return m.topic + ":" + " ".join(words) if len(words) >= 2 else ""
 
 
-def _signature(t: str) -> str:
+def _signature(t: str, legacy: bool = False) -> str:
     # Multiple deadlines and numeric ladders for one proposition are not a lineup.
     stem = re.split(
         r"\b(?:by|before|during|after|in\s+\d{4})\b", t.lower(), maxsplit=1
     )[0]
+    if not legacy:
+        # Preserve names like "June Bay". A month standing alone is a
+        # deadline only at the end, not in the middle of a subject.
+        stem = re.split(
+            r"\b(?:until|beyond|past|through|no later than|as of|prior to)\b|"
+            r"\b(?:in\s+)?(?:january|february|march|april|may|june|july|august|"
+            r"september|october|november|december|spring|summer|fall|autumn|winter)"
+            r"\b(?:\s+\d{1,4})?[?.!\s]*$",
+            stem,
+            maxsplit=1,
+        )[0]
     return " ".join(re.findall(r"[^\W\d_]+", stem))
 
 
 def lineups(
-    day: str, rows: Sequence[T], previous: set[tuple[str, ...]]
+    day: str, rows: Sequence[T], previous: set[tuple[str, ...]], legacy: bool = False
 ) -> list[tuple[T, ...]]:
     pools: dict[str, dict[str, T]] = defaultdict(dict)
 
@@ -80,8 +94,10 @@ def lineups(
         return hashlib.sha256((day + "|set|" + k).encode()).digest()
 
     for m in sorted(rows, key=lambda x: rank(x.key)):
+        if not legacy and (not m.proposition() or len(m.title.split()) < 3):
+            continue
         f = family(m)
-        sig = _signature(m.title)
+        sig = _signature(m.title, legacy)
         if f and sig:
             pools[f].setdefault(sig, m)
     out = []
