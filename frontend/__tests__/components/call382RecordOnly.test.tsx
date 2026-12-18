@@ -173,6 +173,13 @@ describe("Call 382 item 1 (#14562): record-only sets sit apart between Waiting a
     expect(waitingEl?.textContent).toContain("Nothing waiting right now.");
     expect(finishedEl?.textContent).toContain("Daily Discover");
     expect(recordOnlyEl).not.toBeNull();
+    const past = recordOnlyEl?.closest("details");
+    expect(past).toBeTruthy();
+    expect(past?.open).toBe(false);
+    expect(finishedEl?.closest("details")).toBe(past);
+    expect(waitingEl?.closest("details")).toBeNull();
+    past?.querySelector("summary")?.click();
+    expect(past?.open).toBe(true);
     expect(container.textContent).toContain("Nothing reads these yet");
 
     expect(container.textContent).not.toContain("Start here");

@@ -1143,28 +1143,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               Searches · {searchHeld} on hold because wording is missing.
             </p>
           )}
-          {recordRows.length > 0 && (
-            <>
-              <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-                Nothing reads these yet
-              </p>
-              <div className="mt-2 space-y-2" data-testid="label-inbox-record-only">
-                {recordRows.map(renderSlot)}
-              </div>
-            </>
-          )}
-
-          {finishedRows.length > 0 && (
-            <>
-              <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-                Finished
-              </p>
-              <div className="mt-2 space-y-2" data-testid="label-inbox-finished">
-                {finishedRows.map(renderSlot)}
-              </div>
-            </>
-          )}
-
           {(() => {
             if (linkedStart) {
               const style = "mt-5 flex min-h-[52px] w-full items-center justify-center rounded-xl bg-kit-accent px-4 py-3 font-semibold text-text-inverse";
@@ -1190,6 +1168,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 alreadyDidExamples ||
                 (selectedBatchMeta && selectedBatchMeta.completed_count > 0),
             );
+            if (selectedBatchMeta.record_only && pickedBatch !== selectedBatchMeta.batch_id) return null;
             if (directStart || skipExamplesFirst) {
               const primaryLabel = batchIsDone
                 ? "View summary"
@@ -1232,6 +1211,35 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               </button>
             );
           })()}
+
+          {(recordRows.length > 0 || finishedRows.length > 0) && (
+            <details className="mt-4 border-t border-surface-border" data-testid="label-inbox-archive">
+              <summary className="cursor-pointer py-3 text-sm font-semibold text-text-secondary-strong">
+                Past sets ({recordRows.length + finishedRows.length})
+              </summary>
+              {recordRows.length > 0 && (
+                <>
+                  <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                    Nothing reads these yet
+                  </p>
+                  <div className="mt-2 space-y-2" data-testid="label-inbox-record-only">
+                    {recordRows.map(renderSlot)}
+                  </div>
+                </>
+              )}
+
+              {finishedRows.length > 0 && (
+                <>
+                  <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                    Finished
+                  </p>
+                  <div className="mt-2 space-y-2" data-testid="label-inbox-finished">
+                    {finishedRows.map(renderSlot)}
+                  </div>
+                </>
+              )}
+            </details>
+          )}
 
           {error && !batchesError && <p className="mt-3 text-sm text-accent-danger">{error}</p>}
         </div>
@@ -1721,7 +1729,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const nextWaitingBatch =
     batches.find(
       (b) =>
-        b.batch_id !== finishedBatchId &&
+        !b.record_only && !b.unavailable_reason && b.batch_id !== finishedBatchId &&
         b.total_items > b.completed_count,
     ) ?? null;
   const wording = inInbox && (batchDetail?.title ?? selectedBatchMeta?.title) === "Search wording";
