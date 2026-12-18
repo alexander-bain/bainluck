@@ -42,7 +42,7 @@ RECORD = re.compile(
 _ACHIEVEMENT = re.compile(
     r"\b(?:"
     r"(?:conjecture|theorem) (?:be )?(solved|proved|proven)"
-    r"|(solve|prove) (?:[\w'-]+ ){1,6}(?:conjecture|theorem)"
+    r"|(solve|prove) (?:[\w'’-]+ ){1,6}(?:conjecture|theorem)"
     r"|first (?:human|clinical|cancer|vaccine|drug) trial (begins?|starts?)"
     r"|(debut) in the top (?:[1-9]|10|20) (?:of|on|in) (?:[\w'-]+ ){0,5}(?:chart|leaderboard)s?"
     r"|(reach|hit|cross|pass) (?:[1-9]\d{0,2}(?:,\d{3}){2,3}|[1-9]\d* (?:million|billion)) "
@@ -81,12 +81,41 @@ _WINDOW = re.compile(
 )
 
 
+# For a proof, identify the entire object between the verb and the problem
+# type. In passive wording that same name must be the entire subject.
+_PROBLEM = re.compile(r"\b(?:conjecture|theorem)\b", re.I)
+_NAME_PART = re.compile(r"[A-Z][\w'’]*(?:-[A-Z][\w'’]*)*")
+_SOLVER = re.compile(
+    r"(?:(?:a|an|the|any) )?(?:"
+    r"anyone|someone|(?:team|group) of (?:scientists|researchers|mathematicians)|"
+    r"(?:[A-Z][\w'’.-]* ){0,2}(?:team|lab|model|group|computer|scientists?|researchers?|mathematicians?)|"
+    r"[A-Z][\w'’.-]*(?: [A-Z][\w'’.-]*)?)"
+)
+_QUALIFIER = _CLAUSE_WORDS | frozenset(
+    "a an the of for on in about toward towards from under with and by "
+    "partial prior previous existing old earlier known published special "
+    "simplified restricted weaker stronger related similar alternate modified "
+    "case cases part version variant form proof evidence step lemma corollary "
+    "result results extension claim assumption".split()
+)
+
+
+def _named_problem(words: list[str]) -> bool:
+    if words and words[0].casefold() == "the":
+        words = words[1:]
+    return 1 <= len(words) <= 3 and all(
+        _NAME_PART.fullmatch(word)
+        and all(part.casefold() not in _QUALIFIER for part in word.split("-"))
+        for word in words
+    )
+
+
 def _milestone(title: str) -> bool:
     text = " ".join(title.split()).rstrip("?.")
     match = _ACHIEVEMENT.search(text)
     # A record phrase cannot rescue an embedded or negated achievement.
     if not match:
-        return bool(RECORD.search(title))
+        return not _PROBLEM.search(text) and bool(RECORD.search(title))
     # Each alternative captures only its verb. If that too is capitalized,
     # case cannot distinguish names from the words of an embedded sentence.
     verb = match.lastindex
@@ -99,6 +128,15 @@ def _milestone(title: str) -> bool:
     subject = text[: match.start()].split()
     if subject and subject[0].lower() in {"will", "does", "did", "is", "was"}:
         subject = subject[1:]
+    if verb == 1 and not _named_problem(subject):
+        return False
+    if verb == 2:
+        if not _named_problem(match.group().split()[1:-1]):
+            return False
+        # Require a single solver. A role followed by another actor could
+        # be asking whether the first one observed the second at work.
+        if not _SOLVER.fullmatch(" ".join(subject)):
+            return False
     if not subject:
         return match.group().lower().startswith("first ")
     # Refuse a second clause or hypothetical even in a mixed-case title. Apply
