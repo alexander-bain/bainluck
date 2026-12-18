@@ -635,7 +635,10 @@ async def test_started_day_survives_new_order_and_group_rollout(
 
 
 @pytest.mark.asyncio
-async def test_corrupt_deal_never_restarts_the_day_or_blocks_other_sets(owner_db):
+@pytest.mark.parametrize("damage", ["manifest", "evidence"])
+async def test_corrupt_deal_never_restarts_the_day_or_blocks_other_sets(
+    owner_db, damage
+):
     db, _ = owner_db
     async with client() as c:
         card = (await c.get(URL)).json()["items"][0]
@@ -643,16 +646,22 @@ async def test_corrupt_deal_never_restarts_the_day_or_blocks_other_sets(owner_db
             await c.post(ROOT + "/answers", json=answer(card, "left"))
         ).status_code == 200
         saved = db.query(RankingGrade).filter_by(surface=fc.SURFACE).one()
-        saved.served_card_json = dict(
-            saved.served_card_json, comparison_deal={"day": "invalid"}
-        )
+        if damage == "manifest":
+            saved.served_card_json = dict(
+                saved.served_card_json, comparison_deal={"day": "invalid"}
+            )
+        else:
+            saved.served_card_json = dict(saved.served_card_json, comparison={})
         db.commit()
         assert (await c.get(URL)).status_code == 409
         assert (await c.get(WEB)).status_code == 200
-        assert (await c.get(EXPORT)).json()["count"] == 1
+        assert (await c.get(EXPORT)).json()["count"] == (
+            1 if damage == "manifest" else 0
+        )
         assert (
             await c.post(ROOT + "/answers", json=answer(card, "left"))
         ).status_code == 409
+        assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 1
 
 
 def test_deal_cannot_change_words_positions_or_training_scope():

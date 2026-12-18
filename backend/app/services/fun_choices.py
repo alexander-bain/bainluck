@@ -254,7 +254,7 @@ class DailyDeck:
         }
 
     def require_available(self) -> None:
-        if self.answers and not self.choices:
+        if (self.answers or self.pinned) and not self.choices:
             raise HTTPException(
                 409,
                 "Could not restore today's comparisons. Your saved answers are safe.",
@@ -264,25 +264,25 @@ class DailyDeck:
         return {row["item_key"] for row in self.answers}
 
 
-async def _saved_deal(db: AsyncSession, grader: str, answered: set[str]) -> object:
-    # A pre-rollout answer may precede the first snapshot. Read only today's
-    # matched owner rows, never plans from another date or another account.
-    plans = (
-        (
-            await db.execute(
-                select(Grade.served_card_json["comparison_deal"]).where(
-                    Grade.surface == choices.SURFACE,
-                    Grade.slate_id == choices.BATCH,
-                    Grade.grader == grader,
-                    Grade.expert.is_(True),
-                    Grade.item_key.in_(answered),
-                )
+async def _saved_deal(
+    db: AsyncSession, grader: str, cutoff: datetime, answered: set[str]
+) -> object:
+    # Compare raw keys to decoded answers. A malformed first answer must not
+    # make a started day appear brand new or allow a second first save.
+    saved = (
+        await db.execute(
+            select(Grade.item_key, Grade.served_card_json["comparison_deal"]).where(
+                Grade.surface == choices.SURFACE,
+                Grade.slate_id == choices.BATCH,
+                Grade.grader == grader,
+                Grade.expert.is_(True),
+                Grade.graded_at >= cutoff,
             )
         )
-        .scalars()
-        .all()
-    )
-    present = [p for p in plans if p is not None]
+    ).all()
+    if len(saved) != len(answered) or {key for key, _ in saved} != answered:
+        return {}
+    present = [plan for _, plan in saved if plan is not None]
     if not present:
         return None
     return present[0] if len(present) == 1 else {}
@@ -358,7 +358,7 @@ async def load(db: AsyncSession, uid: int) -> DailyDeck:
             elif len(keys) >= 3:
                 previous_sets.add(tuple(keys))
     answered = {row["item_key"] for row in today}
-    plan = await _saved_deal(db, grader, answered) if answered else None
+    plan = await _saved_deal(db, grader, cutoff, answered)
 
     def matches(deck: list[choices.Choice]) -> bool:
         return answered.issubset(
