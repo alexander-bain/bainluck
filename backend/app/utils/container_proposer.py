@@ -574,22 +574,18 @@ _OPEN_MATH_SUMMARIES: tuple[tuple[re.Pattern[str], str, str], ...] = (
 )
 
 
-_MATH_DESC_REJECT_RE = re.compile(
-    r"\b(?:kalshi|polymarket|metaculus|manifold|predictit|betfair|draftkings|fanduel|"
-    r"resolv\w*|resolutions?|settl\w*|yes\s*/\s*no|"
-    r"if|when|once|unless|"
-    r"yes|(?:\bno\s+(?:outcome|if|when|once|unless))|"
-    r"(?:outcome|answer|result|to|as|is|be)\s+no|"
-    r"otherwise\s+(?:yes|no))\b|"
-    r":\s*(?:yes|no)\b|\bsource\s*:",
-    re.IGNORECASE,
+_OPEN_MATH_CLASS_SUMMARIES: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (
+        re.compile(r"\bmillennium\s+prize\b", re.IGNORECASE),
+        "Asks whether AI can solve one of the seven Millennium Prize Problems selected in 2000.",
+        "Clay Mathematics Institute",
+    ),
 )
 
 
 def build_math_problem_sentence(market: Mapping[str, Any]) -> dict[str, str] | None:
-    """Return one plain sentence and source_name explaining an open math problem market."""
+    """Return one curated plain sentence and source_name iff the title names one problem or class."""
     title = str(market.get("name") or market.get("title") or "").strip()
-    desc = str(market.get("description") or "").strip()
     title_matches = [
         {"sentence": sentence, "source_name": source_name}
         for pat, sentence, source_name in _OPEN_MATH_SUMMARIES
@@ -597,10 +593,11 @@ def build_math_problem_sentence(market: Mapping[str, Any]) -> dict[str, str] | N
     ]
     if len(title_matches) == 1:
         return title_matches[0]
-    if desc:
-        first_sent = re.split(r"(?<=[.!?])\s+", desc, maxsplit=1)[0].strip()
-        if first_sent and not _MATH_DESC_REJECT_RE.search(first_sent):
-            return {"sentence": first_sent, "source_name": "Market description"}
+    if len(title_matches) > 1:
+        return None
+    for pat, sentence, source_name in _OPEN_MATH_CLASS_SUMMARIES:
+        if pat.search(title):
+            return {"sentence": sentence, "source_name": source_name}
     return None
 
 

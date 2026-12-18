@@ -600,7 +600,10 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
             "description": "For example, the Riemann hypothesis remains open.",
         }
     )
-    assert millennium_note is None or millennium_note["source_name"] != "Clay Mathematics Institute"
+    assert millennium_note == {
+        "sentence": "Asks whether AI can solve one of the seven Millennium Prize Problems selected in 2000.",
+        "source_name": "Clay Mathematics Institute",
+    }
     assert (
         build_math_problem_sentence(
             {"name": "Will AI prove the Riemann hypothesis or Goldbach's conjecture first?"}
@@ -608,29 +611,9 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
         is None
     )
     assert build_math_problem_sentence({"name": "Will an AI solve a math conjecture?"}) is None
-    desc_note = build_math_problem_sentence(
-        {
-            "name": "Will an AI solve a math conjecture?",
-            "description": "Tests automated proof discovery on an open number-theory conjecture.",
-            "source": "kalshi",
-        }
-    )
-    assert desc_note == {
-        "sentence": "Tests automated proof discovery on an open number-theory conjecture.",
-        "source_name": "Market description",
-    }
-    abc_clean = build_math_problem_sentence(
-        {
-            "name": "Will an AI solve a math conjecture?",
-            "description": "The abc conjecture links the prime factors of a, b and a+b.",
-        }
-    )
-    assert abc_clean == {
-        "sentence": "The abc conjecture links the prime factors of a, b and a+b.",
-        "source_name": "Market description",
-    }
-    assert "(Source:" not in desc_note["sentence"]
-    for rejected_desc in (
+    for ignored_desc in (
+        "Tests automated proof discovery on an open number-theory conjecture.",
+        "The abc conjecture links the prime factors of a, b and a+b.",
         "This market resolves to Yes if Polymarket's resolution committee confirms a published proof.",
         "Settled per Kalshi official rules at year end.",
         "Resolves YES if a proof is accepted by the Annals of Mathematics.",
@@ -640,13 +623,18 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
         "Pays out if an AI proves the abc conjecture before 2027.",
         "Counts only if a peer-reviewed proof appears by 2027.",
         "Trading closes when a proof is accepted.",
+        "This contract expires on December 31, 2027.",
+        "Trading in this market ends at noon ET on the last day.",
+        "Should an AI publish a proof, the contract pays $1.",
+        "Provided a proof is accepted, the market pays out.",
+        "In the event of an accepted proof, the market closes early.",
     ):
         assert (
             build_math_problem_sentence(
-                {"name": "Will an AI solve a math conjecture?", "description": rejected_desc}
+                {"name": "Will an AI solve a math conjecture?", "description": ignored_desc, "source": "kalshi"}
             )
             is None
-        ), rejected_desc
+        ), ignored_desc
 
     res = propose_top_containers(markets, now=now, max_proposals=50, min_markets=5)
     slugs = [p["slug"] for p in res["pages"]]
