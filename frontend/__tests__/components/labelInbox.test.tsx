@@ -1265,7 +1265,7 @@ test("a linked recommendation takes precedence over default cards until the revi
   expect(button("Start labeling")).toBeTruthy();
 });
 
-test("weekly reports stay on the signed-in owner's device and close on an account switch", async () => {
+test("weekly reports survive a session renewal and close on an account switch", async () => {
   mockAccess = "owner";
   read.mockImplementation(async (path: string) => path.includes("/batches") ? { batches: [] } : progress);
   await act(async () => root.render(<LabelPage />));
@@ -1279,6 +1279,10 @@ test("weekly reports stay on the signed-in owner's device and close on an accoun
   await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
   expect(host.textContent).toContain("21 Great");
   expect(read.mock.calls).toHaveLength(requests);
+  mockSession = "renewed-fixture";
+  await act(async () => root.render(<LabelPage />));
+  expect(host.textContent).toContain("21 Great");
+  expect(host.querySelector('input[type="file"]')).toBe(input);
   expect(write).not.toHaveBeenCalled();
   mockUid = "second";
   await act(async () => root.render(<LabelPage />));
