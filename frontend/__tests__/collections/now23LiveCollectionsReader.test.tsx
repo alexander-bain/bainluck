@@ -115,7 +115,8 @@ function makeLivePayload() {
                   provenance: { market_id: 7103 },
                   marks: [
                     { mark: "word", text: "Beacon Quest", width: "flex" },
-                    { mark: "number", value: 0, display: "0%", unit: "%" },
+                    // Out-of-range percent mark must sanitize to no reading ("—")
+                    { mark: "number", value: 140, display: "140%", unit: "%" },
                   ],
                 },
               ],
@@ -139,26 +140,75 @@ describe("NOW 2.3 live kept-kind collections website reader", () => {
     global.fetch = realFetch;
   });
 
-  it("never formats missing, null, or unpriced member prices as 0 or 0%", () => {
+  it("formats missing/invalid prices as '—' while keeping real 0% and disambiguating outcomes", () => {
     expect(formatLiveMemberPrice({ probability: null })).toBe("—");
     expect(formatLiveMemberPrice({ probability: undefined })).toBe("—");
-    expect(formatLiveMemberPrice({ probability: 0, rendered_percent: null })).toBe("—");
-    expect(formatLiveMemberPrice({ outcomes: [{ name: "Yes", current_probability: null }] })).toBe("—");
+    expect(formatLiveMemberPrice({ probability: Number.NaN })).toBe("—");
+    expect(formatLiveMemberPrice({ probability: 1.4 })).toBe("—");
+    expect(formatLiveMemberPrice({ probability: -0.1 })).toBe("—");
+    expect(formatLiveMemberPrice({ probability: 0 })).toBe("0%");
+    expect(formatLiveMemberPrice({ probability: 0, rendered_percent: null })).toBe("0%");
+    expect(formatLiveMemberPrice({ probability: 0, rendered_percent: 0 })).toBe("0%");
     expect(formatLiveMemberPrice({ probability: 0.44 })).toBe("44%");
 
-    // Direct KitCardRenderer guard on null numeric value
+    // Outcomes fallback: only Yes on a binary or matching outcome_id / primary_outcome_id
+    expect(
+      formatLiveMemberPrice({
+        outcomes: [
+          { name: "No", current_probability: 0.8 },
+          { name: "Yes", current_probability: 0.2 },
+        ],
+      }),
+    ).toBe("20%");
+    expect(
+      formatLiveMemberPrice({
+        outcomes: [
+          { name: "No", current_probability: 0.8 },
+          { name: "Yes", current_probability: null },
+        ],
+      }),
+    ).toBe("—");
+    expect(formatLiveMemberPrice({ outcomes: [{ name: "No", current_probability: 0.8 }] })).toBe("—");
+    expect(
+      formatLiveMemberPrice({
+        outcomes: [
+          { id: 11, name: "Harbor", current_probability: 0.6 },
+          { id: 12, name: "Beacon", current_probability: 0.4 },
+        ],
+      }),
+    ).toBe("—");
+    expect(
+      formatLiveMemberPrice({
+        outcome_id: 12,
+        outcomes: [
+          { id: 11, name: "Harbor", current_probability: 0.6 },
+          { id: 12, name: "Beacon", current_probability: 0.4 },
+        ],
+      }),
+    ).toBe("40%");
+    expect(
+      formatLiveMemberPrice({
+        primary_outcome_id: 11,
+        outcomes: [
+          { id: 11, name: "Harbor", current_probability: 0.6 },
+          { id: 12, name: "Beacon", current_probability: 0.4 },
+        ],
+      }),
+    ).toBe("60%");
+
+    // Direct KitCardRenderer preserves real 0% and rejects null or out-of-range %
     const kitHtml = renderToStaticMarkup(
       <KitCardRenderer
         spec={{
           kit_version: 1,
-          id: "direct-null-price",
+          id: "direct-price-guards",
           layout: "stack",
           variant: null,
           refusal_reason: null,
           body: {
             items: [
               {
-                id: "item-1",
+                id: "item-null",
                 marks: [
                   { mark: "word", text: "Harbor Signal" },
                   {
@@ -169,15 +219,84 @@ describe("NOW 2.3 live kept-kind collections website reader", () => {
                   },
                 ],
               },
+              {
+                id: "item-zero",
+                marks: [
+                  { mark: "word", text: "Lopsided Side" },
+                  { mark: "number", value: 0, display: "0%", unit: "%" },
+                ],
+              },
+              {
+                id: "item-over-100",
+                marks: [
+                  { mark: "word", text: "Overheated Reading" },
+                  { mark: "number", value: 140, display: "140%", unit: "%" },
+                ],
+              },
+              {
+                id: "item-non-percent",
+                marks: [
+                  { mark: "word", text: "Days Reading" },
+                  { mark: "number", value: 140, display: "140d", unit: "days" },
+                ],
+              },
             ],
           },
         }}
       />,
     );
     expect(kitHtml).toContain("Harbor Signal");
-    expect(kitHtml).not.toContain(">0%<");
-    expect(kitHtml).not.toContain(">0<");
+    expect(kitHtml).toContain("Lopsided Side");
+    expect(kitHtml).toContain(">0%<");
+    expect(kitHtml).not.toContain("140%");
+    expect(kitHtml).toContain("Days Reading");
+    expect(kitHtml).toContain(">140d<");
     expect(kitHtml).toContain("—");
+  });
+
+  it("sanitizes out-of-range percent marks while keeping real 0% in section payloads", () => {
+    const payload = makeLivePayload();
+    const zeroPayload = {
+      ...payload,
+      collections: [
+        {
+          ...payload.collections[0],
+          members: undefined,
+          sections: [
+            {
+              ...payload.collections[0].sections[0],
+              body: {
+                items: [
+                  {
+                    id: "row-real-zero",
+                    route: { kind: "market", id: 7104, slug: null },
+                    provenance: { market_id: 7104 },
+                    marks: [
+                      { mark: "word", text: "True Zero Line", width: "flex" },
+                      { mark: "number", value: 0, display: "0%", unit: "%" },
+                    ],
+                  },
+                  {
+                    id: "row-negative-pct",
+                    route: { kind: "market", id: 7105, slug: null },
+                    provenance: { market_id: 7105 },
+                    marks: [
+                      { mark: "word", text: "Negative Reading", width: "flex" },
+                      { mark: "number", value: -5, display: "-5%", unit: "%" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const parsed = parseLiveSetsEnvelope(zeroPayload);
+    expect(parsed.collections[0].members).toEqual([
+      { id: 7104, name: "True Zero Line", href: "/futures/7104", priceLabel: "0%" },
+      { id: 7105, name: "Negative Reading", href: "/futures/7105", priceLabel: "—" },
+    ]);
   });
 
   it("distinguishes empty/not_available/stale from unavailable (503) in live-sets envelope", () => {

@@ -56,10 +56,24 @@ function isUsablePercentPrice(value: unknown): value is number {
  * Resolve a collection member's probability display without ever inventing `0` / `0%`
  * for an absent, null, or non-finite price.
  */
+function resolveOutcomeProb(entry: Record<string, unknown>): string {
+  const prob = entry.current_probability ?? entry.probability;
+  if (!isUsablePercentPrice(prob)) {
+    return NO_READING;
+  }
+  const rendered =
+    typeof entry.rendered_percent === "number" && Number.isFinite(entry.rendered_percent)
+      ? entry.rendered_percent
+      : null;
+  return formatProbabilityPercent(prob, { rendered });
+}
+
 export function formatLiveMemberPrice(raw: {
   probability?: unknown;
   rendered_percent?: unknown;
   unfloored_percent?: unknown;
+  outcome_id?: unknown;
+  primary_outcome_id?: unknown;
   outcomes?: unknown;
 }): string {
   if (isUsablePercentPrice(raw.probability)) {
@@ -67,25 +81,33 @@ export function formatLiveMemberPrice(raw: {
       typeof raw.rendered_percent === "number" && Number.isFinite(raw.rendered_percent)
         ? raw.rendered_percent
         : null;
-    if (raw.probability === 0 && (rendered === null || rendered === 0)) {
-      return NO_READING;
-    }
     return formatProbabilityPercent(raw.probability, { rendered });
   }
   if (Array.isArray(raw.outcomes)) {
-    for (const entry of raw.outcomes) {
-      if (!isObject(entry)) continue;
-      const prob = entry.current_probability ?? entry.probability;
-      if (isUsablePercentPrice(prob)) {
-        const rendered =
-          typeof entry.rendered_percent === "number" && Number.isFinite(entry.rendered_percent)
-            ? entry.rendered_percent
-            : null;
-        if (prob === 0 && (rendered === null || rendered === 0)) {
-          return NO_READING;
-        }
-        return formatProbabilityPercent(prob, { rendered });
-      }
+    const entries = raw.outcomes.filter(isObject);
+    const targetId = raw.outcome_id ?? raw.primary_outcome_id;
+    if (targetId !== undefined && targetId !== null) {
+      const matched = entries.find(
+        (entry) => (entry.id ?? entry.outcome_id) === targetId,
+      );
+      return matched ? resolveOutcomeProb(matched) : NO_READING;
+    }
+    const named = entries.map((entry) => ({
+      entry,
+      label: typeof entry.name === "string"
+        ? entry.name.trim().toLowerCase()
+        : typeof entry.label === "string"
+          ? entry.label.trim().toLowerCase()
+          : "",
+    }));
+    const yesEntries = named.filter((item) => item.label === "yes");
+    const isBinaryYesNo =
+      named.length >= 1 &&
+      named.length <= 2 &&
+      yesEntries.length === 1 &&
+      named.every((item) => item.label === "yes" || item.label === "no");
+    if (isBinaryYesNo) {
+      return resolveOutcomeProb(yesEntries[0].entry);
     }
   }
   return NO_READING;
@@ -97,7 +119,7 @@ function sanitizeNumberMark(mark: Record<string, unknown>): KitV1NumberMark {
   const hasFiniteValue = typeof rawValue === "number" && Number.isFinite(rawValue);
   const rawDisplay = typeof mark.display === "string" ? mark.display.trim() : "";
 
-  // Missing price / numeric reading must never render as "0" or "0%".
+  // Missing or non-finite numeric readings must never render as "0" or "0%".
   if (!hasFiniteValue) {
     return {
       ...(mark as unknown as KitV1NumberMark),
@@ -107,9 +129,11 @@ function sanitizeNumberMark(mark: Record<string, unknown>): KitV1NumberMark {
     };
   }
 
-  if ((unit === "%" || unit === undefined) && (rawDisplay === "" || rawDisplay === "0%" || rawDisplay === "0") && rawValue === 0) {
+  // Out-of-range percentage marks must render as no reading rather than e.g. "140%" or "-5%".
+  if (unit === "%" && (rawValue < 0 || rawValue > 100)) {
     return {
       ...(mark as unknown as KitV1NumberMark),
+      value: Number.NaN,
       display: NO_READING,
       tone: "muted",
     };
