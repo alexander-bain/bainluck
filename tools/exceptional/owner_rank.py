@@ -277,24 +277,36 @@ def uncertain(
     if len({k for _, k, _ in values}) != len(values):
         raise ValueError("Duplicate key")
     values.sort(key=lambda v: (v[0], v[1]))
-    subjects = {key: _subject_key(row.subject) for _, key, row in values}
+    # Index the sorted positions by exclusion reason. A long run of variants
+    # must not consume all six neighbors or require a full scan per market.
+    positions = {key: i for i, (_, key, _) in enumerate(values)}
+    tokens = []
+    excluded: dict[str, int] = defaultdict(int)
+    for i, (_, _, row) in enumerate(values):
+        identities = row.identities()
+        if subject := _subject_key(row.subject):
+            identities.add("subject:" + subject)
+        tokens.append(identities)
+        for identity in identities:
+            excluded[identity] |= 1 << i
+
     candidates = []
-    for j, (score, a, r) in enumerate(values):
-        # Keep six fresh neighbors in view. Scanning past answered partners
-        # adds at most one visit per previous pair, without a full cross join.
-        blocked = answered.get(a) if answered else None
-        remaining = 6
-        for i in range(j + 1, len(values)):
-            if remaining == 0:
+    later = (1 << len(values)) - 1
+    for j, (score, a, _) in enumerate(values):
+        later &= ~(1 << j)
+        eligible = later
+        for identity in tokens[j]:
+            eligible &= ~excluded[identity]
+        for key in answered.get(a, ()) if answered else ():
+            if key in positions:
+                eligible &= ~(1 << positions[key])
+        for _ in range(6):
+            if not eligible:
                 break
-            other, b, s = values[i]
-            if blocked and b in blocked:
-                continue
-            remaining -= 1
-            if r.identities() & s.identities() or (
-                subjects[a] and subjects[a] == subjects[b]
-            ):
-                continue
+            # The lowest remaining bit is the nearest eligible higher index.
+            bit = eligible & -eligible
+            eligible ^= bit
+            other, b, _ = values[bit.bit_length() - 1]
             candidates.append((other - score, a, b))
     taken = set()
     result = []

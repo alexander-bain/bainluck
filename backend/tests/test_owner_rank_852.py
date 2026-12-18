@@ -378,3 +378,27 @@ def test_several_nights_of_history_do_not_hide_the_next_available_neighbor():
     blocked[a.key].add(b.key)
     blocked[b.key].add(a.key)
     assert m.uncertain(model, ordered, answered=blocked) == []
+
+
+@pytest.mark.parametrize("reason", ["subject", "title", "event"])
+def test_invalid_neighbors_cannot_hide_the_only_fresh_comparison(reason):
+    model = m.Model("text", (), {"intercept": 0.0}, frozenset())
+    rows = sorted(sample(12).values(), key=lambda row: row.key)
+    first, last = rows[0], rows[-1]
+    common = {
+        "subject": dict(subject=first.subject),
+        "title": dict(title=first.title),
+        "event": dict(family="parade"),
+    }[reason]
+    # All intervening rows have already met the last market. They cannot
+    # face the first one or each other, even though their scores are tied.
+    before = [replace(row, **common) for row in rows[:-1]]
+    blocked = {row.key: {last.key} for row in before[1:]}
+    blocked[last.key] = {row.key for row in before[1:]}
+    tied = [*before, last]
+    assert m.uncertain(model, reversed(tied), answered=blocked) == [
+        [first.key, last.key]
+    ]
+    blocked[first.key] = {last.key}
+    blocked[last.key].add(first.key)
+    assert m.uncertain(model, tied, answered=blocked) == []
