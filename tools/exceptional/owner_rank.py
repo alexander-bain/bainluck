@@ -26,7 +26,7 @@ FIELDS = (
     "curiosity",
     "specificity",
 )
-GRADES = {"great", "keep", "dull", "fix"}
+GRADES = {"great", "keep", "dull", "fix", "drop"}
 VARIANTS = ("text", "traits", "joint", "context", "chance")
 MIN_EVALUATION = 100
 MARGIN = 2

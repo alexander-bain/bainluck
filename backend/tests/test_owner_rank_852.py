@@ -44,6 +44,48 @@ def answer(a, b, pick="left", **kw):
     }
 
 
+def _single_votes():
+    from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES
+    from app.utils.unified_labeling import (
+        SURFACE_LABEL_TRIAGE,
+        decode_label_grade,
+        encode_label_grade,
+    )
+
+    values = [choice["value"] for choice in KEEP_FIX_DROP_CHOICES]
+    assert set(values) == {"great", "keep", "fix", "dull", "drop"}
+    grades = {}
+    for key, answer in zip(keys(100), values * 20, strict=True):
+        stored = encode_label_grade(SURFACE_LABEL_TRIAGE, answer)
+        grades[key] = decode_label_grade(SURFACE_LABEL_TRIAGE, stored)
+        assert grades[key] == answer
+    return grades
+
+
+def test_all_exported_single_choices_reach_training_and_the_scoreboard():
+    grades = _single_votes()
+    model = m.fit(sample(100), grades, variant="text")
+    assert all("key:" + key in model.seen for key in grades)
+    totals = m.totals(list(grades), grades, {})
+    assert totals == dict(
+        judgments=100, great=20, great_20=4, great_or_keep_20=8, subjects_20=0
+    )
+    invalid = {**grades, next(iter(grades)): "neither"}
+    with pytest.raises(ValueError):
+        m.fit(sample(100), invalid, variant="text")
+    with pytest.raises(ValueError):
+        m.totals(list(grades), invalid, {})
+
+
+def test_finder_denominator_includes_every_exported_single_choice():
+    from scripts.exceptional_inbox_852 import history
+
+    rows = [dict(key=k, source="code", answer=v) for k, v in _single_votes().items()]
+    assert history(rows)["code"] == (20, 100)
+    with pytest.raises(ValueError):
+        history([dict(rows[0], answer="neither")])
+
+
 def test_train_order_and_previously_seen():
     catalog = sample(50)
     grades = {k: "great" if i % 2 else "keep" for i, k in enumerate(keys(28))}
