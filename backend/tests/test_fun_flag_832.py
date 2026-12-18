@@ -1342,4 +1342,66 @@ def test_849a_validate_written_card_subject_step() -> None:
     assert ok_ungraded is False
     assert reasons_ungraded == ["disallowed_subject"]
 
+    # 4. Two-market card: Great politics market + ungraded sports market -> passes subject step
+    sports_detail = {
+        **base_detail,
+        "id": 1202,
+        "name": "Will the local team win on Sunday?",
+        "category": "sports",
+        "llm_sport_category": "basketball",
+        "outcomes": [
+            {"id": 2201, "name": "Yes", "probability": 0.45},
+            {"id": 2202, "name": "No", "probability": 0.55},
+        ],
+    }
+    pair_card = {
+        "kind": "versus",
+        "topic": "Odd stuff",
+        "emoji": "🏛️",
+        "prompt": "Which is more likely?",
+        "short": "Budget vs game",
+        "context": "Both items close later this month.",
+        "roastHigh": "{n} saw {g}% for {o}.",
+        "roastLow": "{n} saw {g}% for {o}.",
+        "options": [
+            {"market_id": 1201, "outcome_name": "Yes", "label": "Bridge budget", "short": "Bridge budget", "emoji": "🏛️"},
+            {"market_id": 1202, "outcome_name": "Yes", "label": "Sunday win", "short": "Sunday win", "emoji": "🏀"},
+        ],
+    }
+    reasons_pair_ok: list[str] = []
+    validate_written_card(
+        pair_card,
+        expected_step="easy",
+        market_details={1201: {**base_detail, "owner_great": True}, 1202: sports_detail},
+        reference_time=now,
+        day_seed="2024-06-11",
+        played_fps=set(),
+        reasons_out=reasons_pair_ok,
+    )
+    assert "disallowed_subject" not in reasons_pair_ok
+    assert "wrong_step_kind" not in reasons_pair_ok
+    assert "versus_prompt_wrong_form" not in reasons_pair_ok
+
+    # 5. Two-market card: Great politics market + ungraded politics market -> ungraded still refused
+    ungraded_pol_detail = {**base_detail, "id": 1203, "name": "Will the mayor sign the ordinance?"}
+    pair_card_pol = {
+        **pair_card,
+        "options": [
+            {"market_id": 1201, "outcome_name": "Yes", "label": "Bridge budget", "short": "Bridge budget", "emoji": "🏛️"},
+            {"market_id": 1203, "outcome_name": "Yes", "label": "Ordinance", "short": "Ordinance", "emoji": "🏛️"},
+        ],
+    }
+    reasons_pair_pol: list[str] = []
+    ok_pair_pol = validate_written_card(
+        pair_card_pol,
+        expected_step="easy",
+        market_details={1201: {**base_detail, "owner_great": True}, 1203: ungraded_pol_detail},
+        reference_time=now,
+        day_seed="2024-06-11",
+        played_fps=set(),
+        reasons_out=reasons_pair_pol,
+    )
+    assert ok_pair_pol is False
+    assert reasons_pair_pol == ["disallowed_subject"]
+
 

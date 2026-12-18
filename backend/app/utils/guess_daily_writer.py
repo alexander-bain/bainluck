@@ -3253,21 +3253,18 @@ def validate_written_card(
         if isinstance(detail, Mapping):
             if detail.get("name"):
                 subject_texts.append(str(detail["name"]))
-            cat = " ".join(
-                str(detail.get(k) or "").strip()
-                for k in ("llm_sport_category", "sport_category", "category")
-                if detail.get(k)
-            )
-            if cat:
-                subject_cats.append(cat)
-    skip_cat_label = bool(ref_mids) and all(
-        isinstance(market_details.get(mid), Mapping) and bool(market_details[mid].get("owner_great"))
-        for mid in ref_mids
-    )
+            if not bool(detail.get("owner_great")):
+                cat = " ".join(
+                    str(detail.get(k) or "").strip()
+                    for k in ("llm_sport_category", "sport_category", "category")
+                    if detail.get(k)
+                )
+                if cat:
+                    subject_cats.append(cat)
     if is_disallowed_daily_subject(
         *subject_texts,
         category=" ".join(subject_cats),
-        skip_category_label=skip_cat_label,
+        skip_category_label=False,
     ):
         return _reject("disallowed_subject")
     if reserved_stories is not None:
