@@ -37,7 +37,7 @@ export interface EvalsSource {
 }
 
 const fun = loadFunBoard();
-const funDate = fun?.current?.as_of ?? fun?.baseline?.as_of;
+const funDate = fun?.current?.as_of ?? fun?.baseline?.as_of ?? fun?.unscored?.as_of;
 export const FUN_TOTALS_SOURCE = {
   label: "Blind reviews of our picks, totals",
   href: `${REPO}/blob/master/frontend/lib/evals/fun852.json`,

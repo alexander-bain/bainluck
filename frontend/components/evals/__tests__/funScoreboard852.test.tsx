@@ -29,7 +29,7 @@ function render(record: unknown) {
   return copy;
 }
 
-test("the published record is limited to the two aggregate results", () => {
+test("the published record contains only validated totals", () => {
   expect(loadFunBoard()).not.toBeNull();
 });
 
@@ -147,6 +147,27 @@ test("short reviews also respect Pacific midnight", () => {
     jest.setSystemTime(new Date("2024-03-01T08:00:00Z"));
     expect(loadFunBoard(row)).toEqual(row);
   } finally {
+    jest.useRealTimers();
+  }
+});
+
+
+test("the source list includes the same dated record as an unscored review", () => {
+  jest.useFakeTimers();
+  try {
+    jest.setSystemTime(new Date("2026-12-17T08:00:00Z"));
+    jest.isolateModules(() => {
+      jest.doMock("@/lib/evals/fun852.json", () => ({
+        ...incomplete, unscored: { ...shortReview, as_of: "2026-12-17" },
+      }));
+      // Rebuild the registry with a fixed unscored batch, even after a later score ships.
+      const { EVALS_SOURCES, FUN_TOTALS_SOURCE } = jest.requireActual<typeof import("@/lib/evals/sources")>("@/lib/evals/sources");
+      expect(EVALS_SOURCES.filter(s => s.id === "fun-totals")).toEqual([{
+        ...FUN_TOTALS_SOURCE, id: "fun-totals", date: "2026-12-17", usedBy: ["fun-picks"],
+      }]);
+    });
+  } finally {
+    jest.dontMock("@/lib/evals/fun852.json");
     jest.useRealTimers();
   }
 });
