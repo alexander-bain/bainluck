@@ -1030,16 +1030,18 @@ async def test_new_practice_needs_exact_source_vote_card_and_open_day(new_picks)
     assert {m.key: m.grade for m in actual} == {keys[0]: "keep", keys[20]: "great"}
 
 
-def prior_pick(db, now, key, mid, answer="keep", *, invalid=False):
+def prior_pick(db, now, key, mid, answer="keep", *, invalid=False, position=1, saved=1):
     title = db.get(FuturesMarket, mid).name
-    item = dict(item_key=key, position=1, kind="keep_fix_drop", card={"title": title})
+    item = dict(
+        item_key=key, position=saved, kind="keep_fix_drop", card={"title": title}
+    )
     db.add(
         RankingGrade(
             slate_id=service.FUN_BASELINE,
             surface=SURFACE_LABEL_TRIAGE,
             grader="user:1",
             expert=True,
-            position=1,
+            position=position,
             item_key=key,
             grade=encode_label_grade(SURFACE_LABEL_TRIAGE, answer),
             graded_at=now[0] - timedelta(days=1),
@@ -1047,6 +1049,74 @@ def prior_pick(db, now, key, mid, answer="keep", *, invalid=False):
         )
     )
     db.flush()
+
+
+@pytest.mark.asyncio
+async def test_new_picks_position_bounds_for_dealing_resuming_and_export(new_picks):
+    import hashlib
+    from tests.test_daily_real_card_label_set_14562 import _AsyncSessionAdapter
+
+    db, now, keys = new_picks
+    cases = [
+        (1, 1),
+        (500, 500),
+        (1, True),
+        (1, 1.0),
+        (0, 0),
+        (-1, -1),
+        (501, 501),
+        (1, 2),
+    ]
+    expected = {}
+    for i, (position, saved) in enumerate(cases):
+        key = keys[i]
+        title = db.get(FuturesMarket, 1001 + i).name
+        prior_pick(db, now, key, 1001 + i, position=position, saved=saved)
+        expected[key] = hashlib.sha256(title.encode()).hexdigest() if i < 2 else None
+    db.commit()
+    async with client() as c:
+        response = await c.get(
+            ROOT + "/answers-export", params={"batch_id": service.FUN_BASELINE}
+        )
+        assert response.status_code == 200
+        rows = response.json()["rows"]
+        assert {r["item_key"]: r["saved_title_sha256"] for r in rows} == expected
+    for restoring in (False, True):
+        markets = await service._new_picks(
+            _AsyncSessionAdapter(db), "user:1", now[0], restoring=restoring
+        )
+        assert {m.key for m in markets} == set(keys[:2])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "position,saved", [(True, 1), (1.0, 1), ("1", "1"), (None, None)]
+)
+async def test_bad_new_pick_row_position_before_database_coercion(
+    new_picks, position, saved
+):
+    from app.utils.fun_label_batch import saved_title_sha256
+
+    db, now, keys = new_picks
+    key = keys[0]
+    m = db.get(FuturesMarket, 1001)
+    item = dict(
+        item_key=key, position=saved, kind="keep_fix_drop", card={"title": m.name}
+    )
+    # SQLite stores True and 1.0 as integers. Inject the original types directly.
+    votes = SimpleNamespace(all=lambda: [(key, "great", position, item)])
+    records = SimpleNamespace(
+        all=lambda: [(m.source, m.external_id, m.id, m.name, m.llm_sport_category)]
+    )
+    adapter = SimpleNamespace(execute=AsyncMock(side_effect=[votes, records]))
+    assert not await service._new_picks(adapter, "user:1", now[0], restoring=False)
+    grade = RankingGrade(
+        surface=SURFACE_LABEL_TRIAGE,
+        item_key=key,
+        position=position,
+        served_card_json=item,
+    )
+    assert saved_title_sha256(grade) is None
 
 
 @pytest.mark.asyncio
