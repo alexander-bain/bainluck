@@ -96,6 +96,8 @@ def test_v2_13_tightening_blocks_ungrounded_leaks_and_pronoun_result_claims():
         "Alden Rail keeps a record of inspections at Harbor Bridge.",
         "Alden Rail holds a record of wins in Harbor Bridge.",
         "Alden Rail cited a record of delays in 2026.",
+        # Invented "return half" on a market whose supplied facts lack return/leg/aggregate must stay blocked.
+        "Alden Rail runs the Harbor Bridge inspection in the return half.",
         # Affirmative "shared" or ungrounded "title"/"two titles" must stay blocked even when rules say "ties"/"championship".
         "Two crews shared that award this cycle.",
         "Alden Rail counts two titles this cycle.",

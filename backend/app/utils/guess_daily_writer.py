@@ -2436,7 +2436,11 @@ def _clause_grounding_gaps(
             if w == "half":
                 prev_hw = lower_words[idx_w - 1] if idx_w > 0 else ""
                 next_hw = lower_words[idx_w + 1] if idx_w + 1 < len(lower_words) else ""
-                if prev_hw == "return" and next_hw not in {"percent", "a", "an"}:
+                if (
+                    prev_hw == "return"
+                    and next_hw not in {"percent", "a", "an"}
+                    and ({"return", "leg", "legs", "aggregate"} & corpus_tokens)
+                ):
                     continue
             _add_gap(w)
     for m in _ONE_WITH_UNIT_RE.finditer(src):
