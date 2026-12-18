@@ -1265,7 +1265,8 @@ def _fold_plural_variants(words: set[str]) -> set[str]:
 
 
 _YES_RESOLUTION_CLAUSE_RE = re.compile(
-    r'(?:resolves?|will\s+resolve)\s+(?:to\s+)?["“\']?yes["”\']?\s+(?:if|when)\s+(.+?)(?=(?:\.(?=\s|$)|[;\n]|$))',
+    r'(?:resolves?|will\s+resolve)\s+(?:to\s+)?["“\']?yes["”\']?\s+(?:if|when)\s+'
+    r'(.+?)(?=(?:(?<!\b(?:No|Dr|Mr|Ms|St))\.(?=\s+(?:[A-Z]|$)|$)|[;\n]|$))',
     re.IGNORECASE,
 )
 _YES_CLAUSE_SOURCE_LEAD_RE = re.compile(
@@ -1294,6 +1295,19 @@ _YES_CLAUSE_PREDICATE_RE = re.compile(
 )
 _YES_CLAUSE_MULTISIDE_RE = re.compile(
     r"\bvs\.?\b|\bversus\b|\s/\s|\s[–—]\s|\bor\b",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_NEGATION_OR_EXCLUSION_RE = re.compile(
+    r"\b(?:not|no(?!\.\s*\d)|neither|nor|other\s+than|except|excluding|besides|fails?\s+to|unable\s+to|"
+    r"loses?|lost|falls?\s+to|behind|misses?|missed|forfeits?|forfeited|withdraws?|withdrew|"
+    r"defaults?|defaulted|never|without|unless|doesn['’]t|don['’]t|won['’]t|cannot|can['’]t)\b",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_POSSESSIVE_ROLE_RE = re.compile(
+    r"(?:'s|’s|’)\s+[a-z]",
+)
+_YES_CLAUSE_JOINT_SUBJECT_RE = re.compile(
+    r"\b(?:and|both)\b|&",
     re.IGNORECASE,
 )
 _YES_CLAUSE_EVENT_OR_GENERIC_NOUNS: frozenset[str] = frozenset(
@@ -1367,15 +1381,24 @@ def _extract_yes_clause_subject_token_groups(
             clause = re.sub(r"\([^)]*\)", " ", match.group(1))
             clause = _YES_CLAUSE_SOURCE_LEAD_RE.sub("", clause)
             clause = _YES_CLAUSE_TRAILING_CUT_RE.split(clause, maxsplit=1)[0]
-            subj_span = _YES_CLAUSE_PREDICATE_RE.split(clause, maxsplit=1)[0].strip()
-            if not subj_span or _YES_CLAUSE_MULTISIDE_RE.search(subj_span):
+            if _YES_CLAUSE_NEGATION_OR_EXCLUSION_RE.search(clause):
                 continue
-            lead_m = re.match(
-                r"^(?:the|an|a)?\s*([A-Z][A-Za-z'’.-]+(?:\s+(?:(?:of|the|de|van|von|la|el)\s+)?[A-Z][A-Za-z'’.-]+)*)\b(?:\s+([a-z][a-z'’-]*))?",
-                subj_span,
-            )
-            if lead_m and lead_m.group(2) and lead_m.group(2) not in {"of", "the", "and", "for", "by", "from", "in", "on", "at"}:
-                subj_span = subj_span[: lead_m.end(1)]
+            subj_span = _YES_CLAUSE_PREDICATE_RE.split(clause, maxsplit=1)[0].strip()
+            if (
+                not subj_span
+                or _YES_CLAUSE_MULTISIDE_RE.search(subj_span)
+                or _YES_CLAUSE_POSSESSIVE_ROLE_RE.search(subj_span)
+            ):
+                continue
+            is_joint = bool(_YES_CLAUSE_JOINT_SUBJECT_RE.search(subj_span))
+            if not is_joint:
+                lead_m = re.match(
+                    r"^(?:the|an|a)?\s*([A-Z][A-Za-z'’.-]+(?:\s+(?:(?:of|the|de|van|von|la|el)\s+)?[A-Z][A-Za-z'’.-]+)*)\b(?:\s+([a-z][a-z'’-]*))?",
+                    subj_span,
+                )
+                if lead_m and lead_m.group(2) and lead_m.group(2) not in {"of", "the", "for", "by", "from", "in", "on", "at"}:
+                    subj_span = subj_span[: lead_m.end(1)]
+            clause_groups: list[frozenset[str]] = []
             for cand_m in re.finditer(
                 r"\b[A-Z][A-Za-z'’.-]+(?:\s+(?:(?:of|the|de|van|von|la|el)\s+)?[A-Z][A-Za-z'’.-]+)*\b",
                 subj_span,
@@ -1387,10 +1410,19 @@ def _extract_yes_clause_subject_token_groups(
                     continue
                 if words & _YES_CLAUSE_EVENT_OR_GENERIC_NOUNS:
                     continue
-                grp = frozenset(words)
-                if grp not in seen:
-                    seen.add(grp)
-                    groups.append(grp)
+                clause_groups.append(frozenset(words))
+            if is_joint:
+                if len(clause_groups) < 2:
+                    continue
+                merged = frozenset().union(*clause_groups)
+                if merged not in seen:
+                    seen.add(merged)
+                    groups.append(merged)
+            else:
+                for grp in clause_groups:
+                    if grp not in seen:
+                        seen.add(grp)
+                        groups.append(grp)
     return groups
 
 
