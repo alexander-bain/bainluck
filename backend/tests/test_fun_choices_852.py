@@ -588,6 +588,9 @@ async def test_started_day_survives_new_order_and_group_rollout(
     monkeypatch.setattr(service, "_uncertain", ordering)
     with monkeypatch.context() as old:
         old.setattr(fc, "lineups", lambda *args: [])
+        if legacy:
+            # Generate the original unspaced order exactly as it was served.
+            old.setattr(fc, "_spaced", lambda day, rows, proposed, used: proposed)
         async with client() as c:
             first = (await c.get(URL)).json()["items"]
             assert len(first) == 50
