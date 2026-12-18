@@ -96,8 +96,8 @@ def test_yes_clause_subject_grounds_when_market_name_is_generic():
             market_id=980605,
         ),
         _side_card(
-            "Kessa Dyne is eliminated early before June 15, 2025",
-            "Kessa Dyne is eliminated early",
+            "Kessa Dyne is eliminated before June 15, 2025",
+            "Kessa Dyne is eliminated",
             "Market settles by June 15, 2025.",
             market_id=980606,
         ),
@@ -306,6 +306,30 @@ def test_yes_clause_rejects_negated_inverted_swapped_negated_card_and_changed_ob
             name="Category A Nominee",
             rules="Resolves Yes if Kessa Dyne wins by more than 5 points before June 15, 2025.",
         ),
+        980627: _base_detail(
+            980627,
+            now,
+            name="Category A Nominee",
+            rules="Resolves Yes if Kessa Dyne scores before halftime in the final before June 15, 2025.",
+        ),
+        980628: _base_detail(
+            980628,
+            now,
+            name="Category A Nominee",
+            rules="Resolves Yes if Kessa Dyne signs before the deadline before June 15, 2025.",
+        ),
+        980629: _base_detail(
+            980629,
+            now,
+            name="Category A Nominee",
+            rules="Resolves Yes if Kessa Dyne is eliminated early before June 15, 2025.",
+        ),
+        980630: _base_detail(
+            980630,
+            now,
+            name="Category A Nominee",
+            rules="Resolves Yes if Kessa Dyne wins at least 3 races before June 15, 2025.",
+        ),
     }
 
     refused_cases = [
@@ -332,6 +356,14 @@ def test_yes_clause_rejects_negated_inverted_swapped_negated_card_and_changed_ob
         ("Kessa Dyne wins the whole title before June 15, 2025", "Kessa Dyne wins whole title", 980624),
         ("Kessa Dyne finishes outside the top 3 before June 15, 2025", "Kessa Dyne finishes outside top 3", 980625),
         ("Kessa Dyne wins by fewer than 5 points before June 15, 2025", "Kessa Dyne wins by fewer than 5 points", 980626),
+        # Timing-word flips ("before/after/early/late") and qualifier-dropping short lines:
+        ("Kessa Dyne scores after halftime in the final before June 15, 2025", "Kessa Dyne scores after halftime in the final", 980627),
+        ("Kessa Dyne signs after the deadline before June 15, 2025", "Kessa Dyne signs after the deadline", 980628),
+        ("Kessa Dyne is eliminated late before June 15, 2025", "Kessa Dyne is eliminated late", 980629),
+        ("Kessa Dyne wins by more than 5 points before June 15, 2025", "Kessa Dyne wins by 5 points", 980626),
+        ("Kessa Dyne wins at least 3 races before June 15, 2025", "Kessa Dyne wins 3 races", 980630),
+        ("Kessa Dyne finishes in the top 3 before June 15, 2025", "Kessa Dyne finishes in the top", 980625),
+        ("Kessa Dyne wins the semifinal before June 15, 2025", "Kessa Dyne wins", 980624),
     ]
     for prompt, short, mid in refused_cases:
         reasons: list[str] = []

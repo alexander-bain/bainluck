@@ -1416,8 +1416,6 @@ _YES_CLAUSE_PREDICATE_FILLERS: frozenset[str] = _YES_CLAUSE_AUX_OR_PREP_WORDS | 
         "with",
         "into",
         "onto",
-        "before",
-        "after",
         "until",
         "through",
         "during",
@@ -1426,17 +1424,17 @@ _YES_CLAUSE_PREDICATE_FILLERS: frozenset[str] = _YES_CLAUSE_AUX_OR_PREP_WORDS | 
         "that",
         "this",
         "it",
-        "early",
-        "late",
     }
 )
 _YES_CLAUSE_DATE_SPAN_RE = re.compile(
-    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"(?:\b(?:(?:on\s+or\s+)?(?:before|after|by|until|prior\s+to|in|on))\s+)?"
+    r"(?:the\s+end\s+of\s+)?"
+    r"(?:\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
     r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
     r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*20\d{2})?|"
     r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|"
     r"may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
-    r"(?:\s*,?\s*20\d{2})?|\b20\d{2}\b",
+    r"(?:\s*,?\s*20\d{2})?|\b20\d{2}\b)",
     re.IGNORECASE,
 )
 _YES_CLAUSE_ORDINAL_EQUIVS: dict[str, frozenset[str]] = {
@@ -1606,43 +1604,28 @@ def _yes_clause_matches_card(
     texts = [str(t or "").strip() for t in candidate_texts if str(t or "").strip()]
     if not texts:
         return False
-    primary = texts[0]
-    extras = texts[1:]
     for subj_groups, clause_verb, clause_content in clauses:
-        primary_pred = _card_predicate_after_subject(primary, subj_groups)
-        if primary_pred is None:
-            continue
-        primary_sig = _yes_clause_pred_signature(primary_pred, aux_words=_YES_CLAUSE_CARD_AUX_WORDS)
-        if primary_sig is None:
-            continue
-        p_verb, p_content = primary_sig
-        if not (_fold_plural_variants({p_verb}) & _fold_plural_variants({clause_verb})):
-            continue
-        # Exact bidirectional predicate content equivalence (only dates and filler words may differ).
-        if not (
-            all(any(ca & pa for pa in p_content) for ca in clause_content)
-            and all(any(pa & ca for ca in clause_content) for pa in p_content)
-        ):
-            continue
-        # Secondary abbreviated lines (e.g. `short`) must keep the same subject+verb and add no new content.
-        extras_ok = True
-        for ex in extras:
-            ex_pred = _card_predicate_after_subject(ex, subj_groups)
-            if ex_pred is None:
-                extras_ok = False
+        all_ok = True
+        for txt in texts:
+            pred = _card_predicate_after_subject(txt, subj_groups)
+            if pred is None:
+                all_ok = False
                 break
-            ex_sig = _yes_clause_pred_signature(ex_pred, aux_words=_YES_CLAUSE_CARD_AUX_WORDS)
-            if ex_sig is None:
-                extras_ok = False
+            sig = _yes_clause_pred_signature(pred, aux_words=_YES_CLAUSE_CARD_AUX_WORDS)
+            if sig is None:
+                all_ok = False
                 break
-            ex_verb, ex_content = ex_sig
-            if not (_fold_plural_variants({ex_verb}) & _fold_plural_variants({clause_verb})):
-                extras_ok = False
+            c_verb, c_content = sig
+            if not (_fold_plural_variants({c_verb}) & _fold_plural_variants({clause_verb})):
+                all_ok = False
                 break
-            if not all(any(ea & ca for ca in clause_content) for ea in ex_content):
-                extras_ok = False
+            if not (
+                all(any(ca & ta for ta in c_content) for ca in clause_content)
+                and all(any(ta & ca for ca in clause_content) for ta in c_content)
+            ):
+                all_ok = False
                 break
-        if extras_ok:
+        if all_ok:
             return True
     return False
 
