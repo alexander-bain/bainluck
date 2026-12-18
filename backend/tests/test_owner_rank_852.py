@@ -206,3 +206,53 @@ def test_night_frozen_and_previously_unused(monkeypatch):
     overlap = m.fit({rows[30].key: rows[30]}, {rows[30].key: "great"})
     with pytest.raises(ValueError):
         n.plan(data, n.serialize(overlap), now)
+
+
+@pytest.mark.parametrize(
+    ("extra", "distinct"),
+    [
+        ("", 15),
+        (" ", 15),
+        (" \t\u2003", 15),
+        ("id0", 15),
+        ("  id0\n", 15),
+        ("id1\u00a0", 15),
+        ("ID0", 15),
+        ("Ｉｄ０", 15),
+        ("\u200b", 15),
+        ("id0\u200b", 15),
+        ("\ufeffid0", 15),
+        ("i\u2060D0", 15),
+        ("Maple  Hill", 15),
+        ("Maple\tHill", 15),
+        ("Maple\nHill", 15),
+        (" id15 ", 16),
+        ("\u200bＩＤ１５ ", 16),
+    ],
+)
+def test_promotion_counts_normalized_distinct_subjects(extra, distinct):
+    ids = keys(100)
+    subjects = {k: f"id{i}" for i, k in enumerate(ids[:15])}
+    subjects[ids[14]] = "Maple Hill"
+    subjects[ids[15]] = extra
+    votes = dict.fromkeys(ids, "keep") | dict.fromkeys(ids[:3], "great")
+    totals = m.totals(ids, votes, subjects)
+    assert totals["subjects_20"] == distinct
+    prior = dict(totals, subjects_20=15, great_20=1)
+    assert m.wins(prior, totals) == (distinct == 16)
+
+
+@pytest.mark.parametrize(
+    "second", ["comet vale ", "Comet Vale ", "\ufeffComet Vale", "COMET\t VALE"]
+)
+def test_pairing_uses_the_same_nonblank_subject_as_the_scoreboard(second):
+    catalog = sample(2)
+    model = m.fit(catalog, dict.fromkeys(catalog, "keep"))
+    a, b = catalog.values()
+
+    def pair(x, y):
+        return m.uncertain(model, [replace(a, subject=x), replace(b, subject=y)])
+
+    assert pair("Comet Vale", second) == []
+    assert len(pair("Comet Vale", "Ridge Town")) == 1
+    assert len(pair("", " \u200b")) == 1

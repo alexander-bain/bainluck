@@ -271,11 +271,12 @@ def uncertain(model: Model, rows: Iterable[Market], limit: int = 60) -> list[lis
     if len({k for _, k, _ in values}) != len(values):
         raise ValueError("Duplicate key")
     values.sort(key=lambda v: (v[0], v[1]))
+    subjects = {key: _subject_key(row.subject) for _, key, row in values}
     candidates = []
     for j, (score, a, r) in enumerate(values):
         for other, b, s in values[j + 1 : j + 7]:
             if r.identities() & s.identities() or (
-                r.subject and r.subject == s.subject
+                subjects[a] and subjects[a] == subjects[b]
             ):
                 continue
             candidates.append((other - score, a, b))
@@ -291,6 +292,15 @@ def uncertain(model: Model, rows: Iterable[Market], limit: int = 60) -> list[lis
     return result
 
 
+def _subject_key(value: object) -> str:
+    """Count visible subject identities without changing the source records."""
+    if not isinstance(value, str):
+        return ""
+    normal = unicodedata.normalize("NFKC", value)
+    visible = "".join(ch for ch in normal if unicodedata.category(ch) != "Cf")
+    return " ".join(visible.split()).casefold()
+
+
 def totals(
     ordered: Sequence[str], grades: Mapping[str, str], subjects: Mapping[str, str]
 ) -> dict[str, int]:
@@ -303,10 +313,11 @@ def totals(
     ):
         raise ValueError("Incomplete or unsafe evaluation")
     top = ordered[:20]
+    distinct_subjects = {name for k in top if (name := _subject_key(subjects.get(k)))}
     return dict(
         great_20=sum(grades[k] == "great" for k in top),
         great_or_keep_20=sum(grades[k] in {"great", "keep"} for k in top),
-        subjects_20=len({subjects[k] for k in top if subjects.get(k)}),
+        subjects_20=len(distinct_subjects),
         great=sum(v == "great" for v in grades.values()),
         judgments=len(grades),
     )
