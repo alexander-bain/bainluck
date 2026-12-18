@@ -15,6 +15,8 @@ from datetime import datetime, timedelta
 from statistics import median
 from typing import Iterable, Mapping, Sequence
 
+from app.utils.daily_label_set import is_placeholder_card_text
+
 SOURCES = (
     "daily",
     "code",
@@ -85,7 +87,8 @@ class Candidate:
     def eligible(self, now: datetime) -> bool:
         return bool(
             self.key
-            and self.title.strip()
+            and isinstance(self.title, str)
+            and not is_placeholder_card_text(self.title)
             and self.subject
             and self.topic
             and not LINE.search(self.title)
