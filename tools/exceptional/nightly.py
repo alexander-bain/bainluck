@@ -8,10 +8,13 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 import argparse
 import json
+from math import comb
 from pathlib import Path
 import os
 
 import owner_rank as r
+
+PROMOTION_TEST = "exclusive-greats-exact-1-in-20-v1"
 
 
 def require(value, msg="Invalid packet"):
@@ -121,6 +124,7 @@ def plan(packet, previous, now: datetime, consumed=()):
         minimum=r.MIN_EVALUATION,
         margin=r.MARGIN,
         minimum_subjects=r.MIN_SUBJECTS,
+        promotion_test=PROMOTION_TEST,
         used=sorted(test_tokens),
         old=incumbent,
         new=candidate,
@@ -159,6 +163,23 @@ def plan(packet, previous, now: datetime, consumed=()):
     return result, choices
 
 
+def _evidence(old: list[str], new: list[str], grades: dict[str, str]) -> dict[str, int]:
+    """One-sided exact test on the two top twenties' non-overlapping items.
+
+    Both lists were frozen before any votes. Under exchangeability, conditional
+    on the total Greats in their difference, every placement is equally likely.
+    Shared items cancel. Count placements at least as favorable to the challenger.
+    """
+    a, b = set(old[:20]), set(new[:20])
+    n = len(b - a)
+    hits = sum(grades[key] == "great" for key in b - a)
+    total = hits + sum(grades[key] == "great" for key in a - b)
+    favorable = sum(
+        comb(n, k) * comb(n, total - k) for k in range(hits, min(n, total) + 1)
+    )
+    return dict(exclusive_per_side=n, favorable=favorable, possible=comb(2 * n, total))
+
+
 def decide(frozen, rows, expected):
     """Grade only an intact slate with new answers. Never infer unobserved labels."""
     require(r.fingerprint(canonical(frozen)) == expected, "Wrong freeze")
@@ -177,10 +198,15 @@ def decide(frozen, rows, expected):
     before = r.totals(frozen["old"], grades, frozen["subjects"])
     after = r.totals(frozen["new"], grades, frozen["subjects"])
     advance = r.wins(before, after)
-    return (
-        dict(before=before, after=after, promote=advance, freeze=expected),
-        frozen["candidate" if advance else "incumbent"],
-    )
+    result = dict(before=before, after=after, freeze=expected)
+    # Old pinned nights must replay with their exact original decision and shape.
+    if "promotion_test" in frozen:
+        require(frozen["promotion_test"] == PROMOTION_TEST, "Unknown promotion test")
+        evidence = _evidence(frozen["old"], frozen["new"], grades)
+        result["evidence"] = evidence
+        advance = advance and 20 * evidence["favorable"] <= evidence["possible"]
+    result["promote"] = advance
+    return result, frozen["candidate" if advance else "incumbent"]
 
 
 def main():
