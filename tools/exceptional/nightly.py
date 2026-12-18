@@ -129,12 +129,22 @@ def plan(packet, previous, now: datetime, consumed=()):
         incumbent=previous,
     )
     active = restore(previous, history) if previous else next_model
+    # Match the dealer's history by unordered market pair. Both and neither
+    # also use up a pair. A comparison with a lineup is a different choice.
+    answered: dict[str, set[str]] = {}
+    for row in comparison["rows"]:
+        if row["kind"] == "market":
+            a, b = row["left_keys"][0], row["right_keys"][0]
+            answered.setdefault(a, set()).add(b)
+            answered.setdefault(b, set()).add(a)
     # The nearest-neighbor pass can strand two non-adjacent markets.
     # Reconsider unused keys until the next pass has no compatible pair.
     remaining = dict(history)
     pairs = []
     while len(pairs) < 2500 and len(remaining) >= 2:
-        extra = r.uncertain(active, remaining.values(), 2500 - len(pairs))
+        extra = r.uncertain(
+            active, remaining.values(), 2500 - len(pairs), answered=answered
+        )
         if not extra:
             break
         pairs.extend(extra)
