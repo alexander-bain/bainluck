@@ -38,13 +38,17 @@ describe("FuturesChart legend wraps unbroken labels inside 390px viewport (#1616
     expect(legendClasses).toContain("min-w-0");
     expect(legendClasses).toContain("max-w-full");
 
-    const hexButtonMatch = html.match(
-      /<button[^>]*class="([^"]+)"[^>]*>[\s\S]*?a1b2c3d4e5f60718293a4b5c6d7e8f90/,
-    );
-    expect(hexButtonMatch).not.toBeNull();
-    const buttonClasses = hexButtonMatch?.[1] ?? "";
-    expect(buttonClasses).toContain("min-w-0");
-    expect(buttonClasses).toContain("max-w-full");
+    const buttonParts = html.split("<button").slice(1);
+    expect(buttonParts.length).toBeGreaterThanOrEqual(3);
+    for (const label of ["Short label", hex64, hex112]) {
+      const part = buttonParts.find((p) => p.includes(label));
+      expect(part).toBeDefined();
+      const classMatch = part?.match(/class="([^"]+)"/);
+      expect(classMatch).not.toBeNull();
+      const buttonClasses = classMatch?.[1] ?? "";
+      expect(buttonClasses).toContain("min-w-0");
+      expect(buttonClasses).toContain("max-w-full");
+    }
 
     expect(html).toContain("shrink-0");
     expect(html).toContain("[overflow-wrap:anywhere]");
