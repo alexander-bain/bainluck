@@ -38867,15 +38867,26 @@ async def get_event_odds_history_cached(
             for name in ("X-History-Served-Range", "X-History-Range-Fallback")
             if (val := sub.headers.get(name))
         }
-        lease, allow_stale = ehc.lease_and_stale_for(marks, payload)
+        lease, allow_stale, stale_grace = ehc.lease_and_stale_grace_for(marks, payload)
         if publish:
             target_key = finished_key if marks.finished else key
             if not marks.finished or lease <= 0:
                 # Never keep a stale finished copy alive once the game is no
                 # longer finished or no fresh lease may be written.
                 ehc.drop_stale(finished_key)
+            if marks.finished or lease <= 0:
+                # Drop any stale scheduled copy once the game settles or approaches kickoff.
+                ehc.drop_stale(key)
             if lease > 0:
-                ehc.write(target_key, body, cache_control, lease, allow_stale=allow_stale)
+                ehc.write(
+                    target_key,
+                    body,
+                    cache_control,
+                    lease,
+                    allow_stale=allow_stale,
+                    stale_grace=stale_grace,
+                    scheduled=not marks.finished,
+                )
         return body, cache_control, extra_headers
 
     async def _refresh_finished() -> tuple[bytes, Optional[str], dict[str, str]]:
@@ -38904,6 +38915,11 @@ async def get_event_odds_history_cached(
         if stale_finished is not None:
             ehc.start_stale_refresh(finished_key, _refresh_finished)
             return _respond(stale_finished[0], stale_finished[1], "stale_hit")
+
+        stale_scheduled = ehc.read_stale(key)
+        if stale_scheduled is not None:
+            ehc.start_stale_refresh(key, _refresh_finished)
+            return _respond(stale_scheduled[0], stale_scheduled[1], "stale_hit")
 
         leader, fut = _rc.begin_build(flight_key)
         if not leader:
@@ -40042,11 +40058,34 @@ async def get_event_odds_history(
     # population (22 markets on 21 events; 643 markets on 455 unstarted events
     # untouched), and for why truncating at `settled_at` would have moved 0-2
     # points per event and fixed nothing.
+    linked_markets = None
     if _event_has_not_kicked_off(event, now):
-        from app.utils.settled_chart import withhold_settled_market_series
+        from app.utils.settled_chart import (
+            market_ids_in_series,
+            withhold_settled_market_series,
+        )
+
+        if market_ids_in_series(win_prob_history):
+            try:
+                fm_result = await db.execute(
+                    select(FuturesMarket)
+                    .options(selectinload(FuturesMarket.outcomes))
+                    .where(FuturesMarket.event_id == event_id)
+                )
+                linked_markets = fm_result.scalars().all()
+            except Exception:
+                _history_mark_partial()
+                linked_markets = None
 
         _dropped_settled, _settled_ids = await withhold_settled_market_series(
-            db, win_prob_history, win_prob_sources_meta
+            db,
+            win_prob_history,
+            win_prob_sources_meta,
+            **(
+                {"prefetched_markets": linked_markets}
+                if linked_markets is not None
+                else {}
+            ),
         )
         if _settled_ids:
             # `event.id` and not the `event_id` path parameter: same number, and
@@ -40312,13 +40351,14 @@ async def get_event_odds_history(
         from app.utils.live_line_clock import event_state_clock as _pm_event_state_clock
         from app.models.models import FuturesOddsSnapshot
 
-        # Get all futures markets linked to this event
-        fm_result = await db.execute(
-            select(FuturesMarket)
-            .options(selectinload(FuturesMarket.outcomes))
-            .where(FuturesMarket.event_id == event_id)
-        )
-        linked_markets = fm_result.scalars().all()
+        # Get all futures markets linked to this event (reuse pre-kickoff read if already fetched)
+        if linked_markets is None:
+            fm_result = await db.execute(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.event_id == event_id)
+            )
+            linked_markets = fm_result.scalars().all()
         _venue_markets = [
             m
             for m in linked_markets
