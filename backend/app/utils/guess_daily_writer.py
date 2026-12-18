@@ -2681,8 +2681,14 @@ def _is_gerund_negated_sufficiency_clause(src: str, out_m: re.Match[str]) -> boo
     if len(verb_tok) < 5 or not verb_tok.endswith("ing"):
         return False
     return bool(_NEGATED_SUFFICIENCY_PREDICATE_RE.match(src[out_m.end() :]))
+_COPULA_RESULT_ROLE_RE = re.compile(
+    r"(?:['’]s|\b(?:is|are|was|were))\s+the\s+(?:\S+\s+){0,3}"
+    r"(?:title|cup|crown|trophy|championship|final)\s+(?:holder|winner|defender)s?\b",
+    re.IGNORECASE,
+)
 _COMPLETED_OUTCOME_CLAIM_RE = re.compile(
-    r"\b(?:went\s+to|(?:are|were|is|already)\s+champions?|(?:were|are|was|is)\s+crowned)\b",
+    rf"\b(?:went\s+to|(?:are|were|is|already)\s+champions?|(?:were|are|was|is)\s+crowned)\b"
+    rf"|{_COPULA_RESULT_ROLE_RE.pattern}",
     re.IGNORECASE,
 )
 _SENTENCE_LEAD_ENTITY_PREDICATE_RE = re.compile(
@@ -3227,6 +3233,19 @@ def _clause_grounding_gaps(
                 _add_gap("champions")
             if re.search(r"\bcrowned\b", src, re.I) and not _token_in_corpus("crowned", corpus_tokens, entity_tokens):
                 _add_gap("crowned")
+            copula_role_m = _COPULA_RESULT_ROLE_RE.search(src)
+            if copula_role_m is not None:
+                prefix_toks = re.findall(r"[A-Za-z]+", src[: copula_role_m.start()].casefold())
+                last_prefix = prefix_toks[-1] if prefix_toks else ""
+                if (
+                    last_prefix not in {"that", "who", "which", "whoever", "whichever", "what"}
+                    and not re.search(
+                        r"\b(?:if|whether|when|unless|until|not|never)\b",
+                        src[: copula_role_m.start()],
+                        re.I,
+                    )
+                ):
+                    _add_gap(copula_role_m.group(0).casefold())
     for lim_m in _QUALIFIED_LIMITER_RE.finditer(src):
         phrase_toks = [t.casefold() for t in re.findall(r"[A-Za-z]+", lim_m.group(0))]
         lead_tok = phrase_toks[0] if phrase_toks else ""

@@ -135,19 +135,60 @@ def test_contraction_suffix_and_gerund_negated_sufficiency_pass_while_result_cla
             reasons_out=reasons,
         ) is True, (good_ctx, reasons)
 
-    # Real completed claim on four card must still fail.
-    bad_four_reasons: list[str] = []
-    assert validate_written_card(
-        _four_card("Northfield took the 2025 Orion Crown earlier.", market_id=981001),
-        expected_step="medium",
-        market_details=details,
-        reference_time=now,
-        day_seed="2025-01-15",
-        played_fps=set(),
-        enforce_pairing_groups=True,
-        reasons_out=bad_four_reasons,
-    ) is False
-    assert "context_ungrounded_fact" in bad_four_reasons
+    # Real completed claim and copula + result-role claims on four/side cards must fail.
+    details[981004] = _detail(
+        981004,
+        now,
+        name="Maya Lin Nomination 2025",
+        description="Maya Lin enters for the 2025 Orion Crown.",
+        rules="Resolves Yes if Maya Lin wins the 2025 Orion Crown.",
+    )
+    for bad_four_ctx in (
+        "Northfield took the 2025 Orion Crown earlier.",
+        "Bramble's the title holder.",
+        "Harborview's the cup winner already.",
+        "Harborview is the reigning cup winner.",
+    ):
+        bad_four_reasons: list[str] = []
+        assert validate_written_card(
+            _four_card(bad_four_ctx, market_id=981001),
+            expected_step="medium",
+            market_details=details,
+            reference_time=now,
+            day_seed="2025-01-15",
+            played_fps=set(),
+            enforce_pairing_groups=True,
+            reasons_out=bad_four_reasons,
+        ) is False, bad_four_ctx
+        assert "context_ungrounded_fact" in bad_four_reasons
+
+    for bad_side_ctx in (
+        "Maya Lin's the title holder.",
+        "Maya Lin's the reigning title holder.",
+    ):
+        bad_side_reasons: list[str] = []
+        side_card = {
+            "id": "e2",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🎬",
+            "extras": ["🌟", "🏆"],
+            "prompt": "Maya Lin wins the 2025 Orion Crown",
+            "short": "Maya Lin wins the 2025 Orion Crown",
+            "context": bad_side_ctx,
+            "source": {"market_id": 981004, "outcome_name": "Yes"},
+        }
+        assert validate_written_card(
+            side_card,
+            expected_step="easy",
+            market_details=details,
+            reference_time=now,
+            day_seed="2025-01-15",
+            played_fps=set(),
+            enforce_pairing_groups=True,
+            reasons_out=bad_side_reasons,
+        ) is False, bad_side_ctx
+        assert "context_ungrounded_fact" in bad_side_reasons
 
     # Clause-start gerund + negated sufficiency predicate passes on versus card.
     for good_versus_ctx in (
