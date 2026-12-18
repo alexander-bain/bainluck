@@ -738,8 +738,14 @@ def is_disallowed_daily_subject(
             pass
         else:
             return True
-    if not skip_category_label and label_cat_low and any(tok in label_cat_low for tok in ("politic", "election", "esport")):
-        return True
+    if not skip_category_label and label_cat_low:
+        cat_tokens = [tok for tok in re.split(r"[^a-z]+", label_cat_low) if tok]
+        if any(
+            tok in {"election", "elections", "electoral", "esport", "esports"}
+            or tok.startswith(("politic", "geopolitic"))
+            for tok in cat_tokens
+        ):
+            return True
     if _DISALLOWED_ESPORTS_RE.search(combined) or _DISALLOWED_CONTESTANT_PLACE_RE.search(combined):
         return True
     return False
