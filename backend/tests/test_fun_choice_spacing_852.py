@@ -142,3 +142,130 @@ def test_next_day_cannot_reuse_an_answered_pair_or_group_to_fill_gaps():
             else:
                 assert (pair.kind, *keys) not in used
                 used.add((pair.kind, *keys))
+
+
+@pytest.mark.parametrize(
+    ("topic", "titles"),
+    [
+        (
+            "movies",
+            [
+                "Will Elm be delayed again?",
+                "Will Elm be delayed to next year?",
+                "Will Elm be delayed this spring?",
+            ],
+        ),
+        (
+            "movies",
+            [
+                "Will Elm be delayed before the Oscars?",
+                "Will Elm be delayed at Cannes?",
+                "Will Elm be delayed this spring?",
+            ],
+        ),
+        (
+            "culture",
+            [
+                "Will Ana and Ben get engaged this year?",
+                "Will Ana and Ben get engaged at Christmas?",
+                "Will Ana and Ben get engaged on vacation?",
+            ],
+        ),
+        (
+            "film",
+            [
+                "Will Elm be delayed?",
+                "Will Elm be delayed again soon?",
+                "Will the Elm film be delayed?",
+            ],
+        ),
+        (
+            "film",
+            [
+                "Will Elm be postponed?",
+                "Will the movie Elm be pushed back?",
+                "Will the release date of Ｅlm be delayed at sea?",
+            ],
+        ),
+        (
+            "people",
+            [
+                "Will Ben & Ana get engaged?",
+                "Will Ana and Ben become engaged on land?",
+                "Will Ben and Ana get engaged by sea?",
+            ],
+        ),
+        (
+            "math",
+            [
+                "Will AI prove the Reef theorem at camp?",
+                "Will the Reef theorem be solved by AI?",
+                "Will an AI resolve Reef theorem tomorrow?",
+            ],
+        ),
+        (
+            "arts",
+            [
+                "Will Elm launch a rocket on Earth?",
+                "Will Elm launch a rocket on Mars?",
+                "Will Elm launch a rocket on Venus?",
+            ],
+        ),
+    ],
+)
+def test_member_is_a_subject_not_the_terms_of_the_action(topic, titles):
+    rows = [f.Market(m.key, t, topic, "keep") for m, t in zip(records(3), titles)]
+    assert not lineups("day", rows, set())
+
+
+@pytest.mark.parametrize(
+    ("topic", "titles"),
+    [
+        (
+            "film",
+            [
+                "Will Elm be delayed again?",
+                "Will Bay be delayed at Cannes?",
+                "Will Leaf be delayed on vacation?",
+                "Will Elm be delayed after filming?",
+            ],
+        ),
+        (
+            "culture",
+            [
+                "Will Ana and Ben get engaged this year?",
+                "Will Ba and Cy get engaged at Christmas?",
+                "Will Lin and Ray get engaged on vacation?",
+                "Will Ben & Ana get engaged at sea?",
+            ],
+        ),
+        (
+            "math",
+            [
+                "Will AI prove the Reef theorem at camp?",
+                "Will AI prove Hill conjecture?",
+                "Will the Bay hypothesis be resolved by AI?",
+                "Will the Reef theorem be solved by AI?",
+            ],
+        ),
+    ],
+)
+def test_three_distinct_subjects_with_different_terms_and_a_duplicate(topic, titles):
+    rows = [f.Market(m.key, t, topic, "keep") for m, t in zip(records(4), titles)]
+    groups = lineups("day", rows, set())
+    assert groups == lineups("day", rows[::-1], set())
+    assert len(groups) == 1 and len(groups[0]) == 3
+    assert len(set(groups[0]) & {rows[0], rows[3]}) == 1
+
+
+def test_existing_days_still_reproduce_the_old_signature():
+    titles = [
+        "Will Elm be delayed again?",
+        "Will Elm be delayed to next year?",
+        "Will Elm be delayed this spring?",
+    ]
+    variants = [
+        f.Market(m.key, t, "movies", "keep") for m, t in zip(records(3), titles)
+    ]
+    assert len(lineups("old", variants, set(), legacy=True)[0]) == 3
+    assert not lineups("new", variants, set())

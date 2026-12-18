@@ -7,6 +7,7 @@ all options. It does not infer which event will occur first from marginal chance
 from __future__ import annotations
 import hashlib
 import re
+import unicodedata
 from collections import defaultdict
 from typing import Sequence, Protocol, TypeVar
 
@@ -29,6 +30,11 @@ class Item(Protocol):
 
 
 T = TypeVar("T", bound=Item)
+
+
+_ACTION = re.compile(
+    r"^will (.{2,85}?) ((?:win|break|release|become|reach|join|launch|pass|appear in|be nominated for)\s+.{4,90})"
+)
 
 
 # A family describes the shared event. Its members may have different terms.
@@ -55,10 +61,7 @@ def family(m: Item) -> str:
             return "ai_math"
         return "math"
     # Discover other repeated action templates across distinct subjects.
-    match = re.search(
-        r"^will (.{2,85}?) ((?:win|break|release|become|reach|join|launch|pass|appear in|be nominated for)\s+.{4,90})",
-        t,
-    )
+    match = _ACTION.match(t)
     if not match or not m.topic:
         return ""
     action = re.split(r"\b(?:by|before|during|after)\b", match[2], maxsplit=1)[0]
@@ -66,23 +69,55 @@ def family(m: Item) -> str:
     return m.topic + ":" + " ".join(words) if len(words) >= 2 else ""
 
 
-def _signature(t: str, legacy: bool = False) -> str:
-    # Multiple deadlines and numeric ladders for one proposition are not a lineup.
+def _legacy_signature(title: str) -> str:
+    # Previously started days depend on this exact treatment of deadlines.
     stem = re.split(
-        r"\b(?:by|before|during|after|in\s+\d{4})\b", t.lower(), maxsplit=1
+        r"\b(?:by|before|during|after|in\s+\d{4})\b", title.lower(), maxsplit=1
     )[0]
-    if not legacy:
-        # Preserve names like "June Bay". A month standing alone is a
-        # deadline only at the end, not in the middle of a subject.
-        stem = re.split(
-            r"\b(?:until|beyond|past|through|no later than|as of|prior to)\b|"
-            r"\b(?:in\s+)?(?:january|february|march|april|may|june|july|august|"
-            r"september|october|november|december|spring|summer|fall|autumn|winter)"
-            r"\b(?:\s+\d{1,4})?[?.!\s]*$",
-            stem,
-            maxsplit=1,
-        )[0]
     return " ".join(re.findall(r"[^\W\d_]+", stem))
+
+
+def _subject(title: str, kind: str) -> str:
+    """Extract a subject, never a residual title. Decline ambiguous frames."""
+    normalized = unicodedata.normalize("NFKC", title).casefold()
+    text = "".join(c for c in normalized if unicodedata.category(c) != "Cf")
+    words = " ".join(re.findall(r"[^\W_]+|&", text))
+    if kind == "delays":
+        match = re.match(
+            r"^(?:will|can|has|is) (.+?) (?:be|been|get|become|being) "
+            r"(?:delayed|postponed|pushed back)\b",
+            words,
+        )
+        if not match:
+            return ""
+        subject = re.sub(r"^(?:the )?release(?: date)? of ", "", match[1])
+        subject = re.sub(r"^(?:the )?(?:film |movie )?", "", subject)
+        return re.sub(r" (?:film|movie)$", "", subject)
+    if kind == "engagements":
+        match = re.match(
+            r"^(?:will|can|have|do) (.+?) (?:get|become|be|gotten) engaged\b",
+            words,
+        )
+        if not match:
+            return ""
+        names = re.split(r" (?:and|&) ", match[1])
+        return "|".join(sorted(names)) if len(set(names)) == len(names) == 2 else ""
+    if kind in {"math", "ai_math"}:
+        # In active phrasing the object is the problem. In passive phrasing
+        # the problem comes first. Keep the problem type in either case.
+        match = re.match(
+            r"^(?:will|can|has|is) (?:(?:(?:an?|the) )?(?:ai|artificial intelligence) (?:prove|solve|resolve|proven|solved|resolved) )?"
+            r"(?:the )?(.+? (?:conjecture|theorem|hypothesis))\b",
+            words,
+        )
+        if not match or re.search(
+            r"\b(?:prove|solve|resolve|proven|solved|resolved)\b", match[1]
+        ):
+            return ""
+        return match[1]
+    match = _ACTION.match(words)
+    # Treat generic numeric ladders conservatively, as the original deal did.
+    return " ".join(re.findall(r"[^\W\d_]+", match[1])) if match else ""
 
 
 def lineups(
@@ -97,7 +132,7 @@ def lineups(
         if not legacy and (not m.proposition() or len(m.title.split()) < 3):
             continue
         f = family(m)
-        sig = _signature(m.title, legacy)
+        sig = _legacy_signature(m.title) if legacy else _subject(m.title, f)
         if f and sig:
             pools[f].setdefault(sig, m)
     out = []
