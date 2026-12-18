@@ -588,6 +588,9 @@ async def test_started_day_survives_new_order_and_group_rollout(
     monkeypatch.setattr(service, "_uncertain", ordering)
     with monkeypatch.context() as old:
         old.setattr(fc, "lineups", lambda *args: [])
+        if legacy:
+            # Generate the original unspaced order exactly as it was served.
+            old.setattr(fc, "_spaced", lambda day, rows, proposed, used: proposed)
         async with client() as c:
             first = (await c.get(URL)).json()["items"]
             assert len(first) == 50
@@ -756,6 +759,7 @@ async def test_no_plan_never_chooses_between_different_matching_orders(
     async with client() as c:
         with monkeypatch.context() as old:
             old.setattr(fc, "lineups", lambda *args: [])
+            old.setattr(fc, "_spaced", lambda day, rows, proposed, used: proposed)
             first = (await c.get(URL)).json()["items"]
             for item in first[:4]:
                 assert (
@@ -768,10 +772,21 @@ async def test_no_plan_never_chooses_between_different_matching_orders(
                 k: v for k, v in vote.served_card_json.items() if k != "comparison_deal"
             }
         db.commit()
+
+        # Recovery must compare only schedules available before plans existed.
+        def unexpected_spacing(*args):
+            raise AssertionError("reconstructed an old day with the new scheduler")
+
+        monkeypatch.setattr(fc, "_spaced", unexpected_spacing)
         ordering.return_value = [(keys[i], keys[i + 1]) for i in range(30, 54, 2)]
         day = daily_label_set.today_daily_date_str()
         alternate = fc.deck(
-            day, markets, set(), ordering.return_value, include_groups=False
+            day,
+            markets,
+            set(),
+            ordering.return_value,
+            include_groups=False,
+            legacy=True,
         )
         other = [
             choice.item(day, j)["item_key"] for j, choice in enumerate(alternate, 1)

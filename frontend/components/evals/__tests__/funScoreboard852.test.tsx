@@ -29,7 +29,7 @@ function render(record: unknown) {
   return copy;
 }
 
-test("the published record is limited to the two aggregate results", () => {
+test("the published record contains only validated totals", () => {
   expect(loadFunBoard()).not.toBeNull();
 });
 
@@ -103,6 +103,71 @@ test("a blind review can appear only once its Pacific day has begun", () => {
     jest.setSystemTime(new Date("2024-03-02T08:00:00Z"));
     expect(loadFunBoard({ baseline, current })).toEqual({ baseline, current });
   } finally {
+    jest.useRealTimers();
+  }
+});
+
+const incomplete = { baseline: null, current: null };
+const shortReview = { as_of: "2024-03-01", judgments: 81, minimum: 100 };
+
+test("a finished batch below the scoring minimum reports coverage only", () => {
+  const page = render({ ...incomplete, unscored: shortReview });
+  expect(page.textContent).toContain("Review complete");
+  expect(page.textContent).toContain("81 eligible grades");
+  expect(page.textContent).toContain("100 to score a batch");
+  expect(page.textContent).not.toContain("Waiting for the first");
+  expect(page.textContent).not.toContain("First blind review");
+  expect(page.querySelectorAll('[data-evals-figure][data-truth="last_run"]')).toHaveLength(2);
+  expect(page.querySelector('[data-evals-figure][data-truth="last_run"]')?.getAttribute("data-as-of")).toBe("2024-03-01");
+});
+
+test.each([
+  { ...incomplete, unscored: { ...shortReview, rows: ["discarded"] } },
+  { ...incomplete, unscored: { ...shortReview, great: 2 } },
+  { ...incomplete, unscored: { ...shortReview, minimum: 50 } },
+  { ...incomplete, unscored: { ...shortReview, judgments: 100 } },
+  { ...incomplete, unscored: { ...shortReview, judgments: 0 } },
+  { ...incomplete, unscored: { ...shortReview, judgments: 8.5 } },
+  { ...incomplete, unscored: { ...shortReview, as_of: "2024-02-30" } },
+  { baseline, current: null, unscored: shortReview },
+  { baseline: null, current, unscored: shortReview },
+  { ...incomplete, unscored: shortReview, extra: "discarded" },
+])("a short review cannot disclose rows or masquerade as a score %#", record => {
+  const page = render(record);
+  expect(page.textContent).toContain("totals are unavailable");
+  expect(page.textContent).not.toContain("discarded");
+});
+
+test("short reviews also respect Pacific midnight", () => {
+  jest.useFakeTimers();
+  try {
+    jest.setSystemTime(new Date("2024-03-01T07:59:59Z"));
+    const row = { ...incomplete, unscored: shortReview };
+    expect(loadFunBoard(row)).toBeNull();
+    jest.setSystemTime(new Date("2024-03-01T08:00:00Z"));
+    expect(loadFunBoard(row)).toEqual(row);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+
+test("the source list includes the same dated record as an unscored review", () => {
+  jest.useFakeTimers();
+  try {
+    jest.setSystemTime(new Date("2026-12-17T08:00:00Z"));
+    jest.isolateModules(() => {
+      jest.doMock("@/lib/evals/fun852.json", () => ({
+        ...incomplete, unscored: { ...shortReview, as_of: "2026-12-17" },
+      }));
+      // Rebuild the registry with a fixed unscored batch, even after a later score ships.
+      const { EVALS_SOURCES, FUN_TOTALS_SOURCE } = jest.requireActual<typeof import("@/lib/evals/sources")>("@/lib/evals/sources");
+      expect(EVALS_SOURCES.filter(s => s.id === "fun-totals")).toEqual([{
+        ...FUN_TOTALS_SOURCE, id: "fun-totals", date: "2026-12-17", usedBy: ["fun-picks"],
+      }]);
+    });
+  } finally {
+    jest.dontMock("@/lib/evals/fun852.json");
     jest.useRealTimers();
   }
 });

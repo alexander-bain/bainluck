@@ -410,6 +410,7 @@ async def load(db: AsyncSession, uid: int) -> DailyDeck:
                         ranked,
                         previous_sets,
                         include_groups=groups,
+                        legacy=True,
                     )
                     if not matches(other):
                         continue

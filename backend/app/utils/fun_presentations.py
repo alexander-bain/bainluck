@@ -7,6 +7,7 @@ all options. It does not infer which event will occur first from marginal chance
 from __future__ import annotations
 import hashlib
 import re
+import unicodedata
 from collections import defaultdict
 from typing import Sequence, Protocol, TypeVar
 
@@ -20,12 +21,20 @@ class Item(Protocol):
     def topic(self) -> str:
         """Catalog topic, or an empty string if unknown."""
 
+    def proposition(self) -> bool:
+        """True if one proposition could have a single chance."""
+
     @property
     def title(self) -> str:
         """Full proposition with its own terms and dates."""
 
 
 T = TypeVar("T", bound=Item)
+
+
+_ACTION = re.compile(
+    r"^will (.{2,85}?) ((?:win|break|release|become|reach|join|launch|pass|appear in|be nominated for)\s+.{4,90})"
+)
 
 
 # A family describes the shared event. Its members may have different terms.
@@ -52,10 +61,7 @@ def family(m: Item) -> str:
             return "ai_math"
         return "math"
     # Discover other repeated action templates across distinct subjects.
-    match = re.search(
-        r"^will (.{2,85}?) ((?:win|break|release|become|reach|join|launch|pass|appear in|be nominated for)\s+.{4,90})",
-        t,
-    )
+    match = _ACTION.match(t)
     if not match or not m.topic:
         return ""
     action = re.split(r"\b(?:by|before|during|after)\b", match[2], maxsplit=1)[0]
@@ -63,27 +69,103 @@ def family(m: Item) -> str:
     return m.topic + ":" + " ".join(words) if len(words) >= 2 else ""
 
 
-def _signature(t: str) -> str:
-    # Multiple deadlines and numeric ladders for one proposition are not a lineup.
+def _legacy_signature(title: str) -> str:
+    # Previously started days depend on this exact treatment of deadlines.
     stem = re.split(
-        r"\b(?:by|before|during|after|in\s+\d{4})\b", t.lower(), maxsplit=1
+        r"\b(?:by|before|during|after|in\s+\d{4})\b", title.lower(), maxsplit=1
     )[0]
     return " ".join(re.findall(r"[^\W\d_]+", stem))
 
 
+# Unicode DerivedCoreProperties.txt, Default_Ignorable_Code_Point, plus
+# BRAILLE PATTERN BLANK. Remove before composing so marks still attach.
+_IGNORABLE = re.compile(
+    r"[\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f"
+    r"\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164"
+    r"\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3"
+    r"\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
+
+
+def _visible_text(value: str) -> str:
+    visible = "".join(
+        ch
+        for ch in _IGNORABLE.sub("", value)
+        if ch.isspace() or unicodedata.category(ch) not in {"Cf", "Cc"}
+    )
+    return " ".join(unicodedata.normalize("NFKC", visible).casefold().split())
+
+
+def _subject(title: str, kind: str) -> str:
+    """Extract a subject, never a residual title. Decline ambiguous frames."""
+    text = _visible_text(title)
+    words = " ".join(re.findall(r"[^\W_]+|&", text))
+    if kind == "delays":
+        match = re.match(
+            r"^(?:will|can|has|is) (.+?) (?:be|been|get|become|being) "
+            r"(?:delayed|postponed|pushed back)\b",
+            words,
+        )
+        if not match:
+            return ""
+        # The release and the film itself identify one subject. Collapse
+        # trailing possessives without splitting names with internal apostrophes.
+        action = r"(?:(?:theatrical|world|official|initial|wide|global) )?(?:release|premiere|launch|debut)(?: date)?"
+        subject = re.sub(r"^(?:the )?" + action + " of ", "", match[1])
+        subject = re.sub(r" s " + action + "$", "", subject)
+        subject = re.sub(r"^(?:the )?(?:film |movie )?", "", subject)
+        return re.sub(r" (?:film|movie)$", "", subject)
+    if kind == "engagements":
+        match = re.match(
+            r"^(?:will|can|have|do) (.+?) (?:get|become|be|gotten) engaged\b",
+            words,
+        )
+        if not match:
+            return ""
+        names = re.split(r" (?:and|&) ", match[1])
+        return "|".join(sorted(names)) if len(set(names)) == len(names) == 2 else ""
+    if kind in {"math", "ai_math"}:
+        # In active phrasing the object is the problem. In passive phrasing
+        # the problem comes first. Keep the problem type in either case.
+        match = re.match(
+            r"^(?:will|can|has|is) (?:(?:(?:an?|the) )?(?:ai|artificial intelligence) (?:prove|solve|resolve|proven|solved|resolved) )?"
+            r"(?:the )?(.+? (?:conjecture|theorem|hypothesis))\b",
+            words,
+        )
+        if not match or re.search(
+            r"\b(?:prove|solve|resolve|proven|solved|resolved)\b", match[1]
+        ):
+            return ""
+        return match[1]
+    match = _ACTION.match(words)
+    # Treat generic numeric ladders conservatively, as the original deal did.
+    return " ".join(re.findall(r"[^\W\d_]+", match[1])) if match else ""
+
+
 def lineups(
-    day: str, rows: Sequence[T], previous: set[tuple[str, ...]]
+    day: str, rows: Sequence[T], previous: set[tuple[str, ...]], legacy: bool = False
 ) -> list[tuple[T, ...]]:
     pools: dict[str, dict[str, T]] = defaultdict(dict)
 
     def rank(k: str) -> bytes:
         return hashlib.sha256((day + "|set|" + k).encode()).digest()
 
+    names: dict[str, list[frozenset[str]]] = defaultdict(list)
     for m in sorted(rows, key=lambda x: rank(x.key)):
+        if not legacy and (not m.proposition() or len(m.title.split()) < 3):
+            continue
         f = family(m)
-        sig = _signature(m.title)
-        if f and sig:
-            pools[f].setdefault(sig, m)
+        sig = _legacy_signature(m.title) if legacy else _subject(m.title, f)
+        if not f or not sig:
+            continue
+        if not legacy:
+            # A short form can be the same subject. A shared word alone
+            # cannot merge two different longer names. Keep the first draw.
+            words = frozenset(sig.replace("|", " ").split())
+            if any(words <= old or old <= words for old in names[f]):
+                continue
+            names[f].append(words)
+        pools[f].setdefault(sig, m)
     out = []
     for f in sorted(pools, key=rank):
         ordered = list(pools[f].values())
