@@ -229,3 +229,67 @@ def test_no_placeholder_can_fill_a_source_minimum(title):
     picks = dict(allocate(pools, {}, 20, "day"))
     assert len(picks) == 20 and picks["5"] == "daily" and "25" not in picks
     assert set(picks.values()) == set(SOURCES)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Is the Copper Lake conjecture solved by April?",
+        "Will someone prove the Violet Steps theorem?",
+        "Will the first human trial begin next spring?",
+        "First clinical trial starts by June?",
+        "Will the new record label's song debut in the top 10 on a chart?",
+        "Will Bluebird debut in the top 3 of the regional leaderboard?",
+        "Will the station reach 2 million listeners?",
+        "Will Elm cross 10,000,000 subscribers?",
+    ],
+)
+def test_rare_achievements_can_supply_the_milestone_finder(title):
+    pools, _ = competing([make(1, 0.2, title=title)], NOW, [], [])
+    assert pools["milestone"] == ["1"]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Will the first trial date be announced?",
+        "Will the first clinical trial be delayed?",
+        "Will the Copper Lake conjecture remain unsolved?",
+        "Will anyone fail to prove the Triangle theorem?",
+        "Will the New Moon team not reach 2 million subscribers?",
+        "Will Dune debut in the top 10 on a calendar?",
+        "Will the first cancer trial announcement appear in May?",
+        "Will Bluebird debut outside the top 10?",
+        "Will Bluebird debut in the top 5 of the leaderboard or drop out?",
+        "Will Bluebird debut in the top 1000 by March?",
+        "Will the station fall below 2 million listeners?",
+        "Will Elm lose 10,000,000 subscribers?",
+        "Will Elm reach 10 subscribers?",
+        "Will Elm reach 10 million in revenue?",
+        "Will the Lynx record two goals in a match?",
+        "Will a song called First Light be released?",
+    ],
+)
+def test_milestone_requires_an_achievement_not_just_a_number_or_a_name(title):
+    pools, _ = competing([make(1, 0.2, title=title)], NOW, [], [])
+    assert not pools["milestone"]
+
+
+def test_new_milestones_respect_probability_history_and_one_place_per_subject():
+    base = make(1, 0.19, title="Will the troupe reach 1 million listeners?")
+    rows = [
+        base,
+        replace(
+            base,
+            key="2",
+            chance=0.22,
+            title="Will the troupe reach 2 million listeners?",
+        ),
+        make(3, 0.029, title="Will Fir reach 3 million views?"),
+        make(4, 0.4, title="Will Bay reach 4 million views?"),
+        make(5, 0.15, title="Will Elm reach 5 million views?"),
+        make(6, 0.03, title="Will Oak reach 6 million views?"),
+    ]
+    pools, _ = competing(rows, NOW, [], [], previous=["5"])
+    assert pools["milestone"] == ["1", "6"]
+    assert competing(reversed(rows), NOW, [], [], previous=["5"])[0] == pools
