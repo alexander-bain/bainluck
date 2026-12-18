@@ -206,6 +206,7 @@ _REFUSAL_CASES: list[tuple[str, dict[str, Any], bool]] = [
     ("R12", {"claim": "Bramble earns a nomination", "evidence": "Eligible under the video games prize rules."}, True),
     ("R12", {"claim": "Lemi wins the trophy", "evidence": "First prize at a video game tournament."}, False),
     ("R12", {"claim": "Venn tops the sales list", "evidence": "Ranks a video game release by download volume."}, False),
+    ("R12", {"claim": "Will Orme Quest sell 5 million units?", "evidence": "video game category"}, False),
     ("R12", {"claim": "Tovi wins the esports award", "evidence": "Honors the top esports nomination."}, False),
     # R13 team-result
     ("R13", {"claim": "Ari accepts a coaching job by July 2025", "evidence": ""}, True),

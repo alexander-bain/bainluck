@@ -240,7 +240,7 @@ _GAMING_AWARD_CATEGORY_RE = re.compile(
 )
 _GAMING_COMPETITION_OR_SALES_RE = re.compile(
     r"\b(?:tournaments?|playoffs?|championships?|competitions?|multiplayer|"
-    r"sales|units?\s+sold|downloads?|players?|streamers?|streaming|console)\b",
+    r"sales|sell(?:s|ing)?|sold|units?|cop(?:y|ies)|downloads?|players?|streamers?|streaming|console)\b",
     re.I,
 )
 _GAMING_SUBJECT_RE = re.compile(
