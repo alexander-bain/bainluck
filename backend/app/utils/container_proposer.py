@@ -427,13 +427,14 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         title="Celebrity Engagements",
         kicker="ENTERTAINMENT",
         include_re=re.compile(
-            r"\b(?:get\s+engaged|gets\s+engaged|engaged\s+to|engaged\s+in|engaged\s+before|engaged\s+by|"
-            r"engagement\s+ring|announce\s+(?:their\s+)?engagement|propose\s+marriage)\b",
+            r"\b(?:gets?\s+engaged|engaged\s+to|engagement\s+ring|"
+            r"announce\s+(?:their\s+)?engagement|propose\s+marriage\s+to)\b",
             re.IGNORECASE,
         ),
         exclude_re=re.compile(
             r"\b(?:voter\s+engagement|user\s+engagement|fan\s+engagement|audience\s+engagement|"
-            r"rules\s+of\s+engagement|military\s+engagement|civic\s+engagement)\b",
+            r"rules\s+of\s+engagement|military\s+engagement|civic\s+engagement|"
+            r"war|combat|talks|treaty|nato|tax|policy|bill|law)\b",
             re.IGNORECASE,
         ),
     ),
@@ -445,6 +446,16 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         include_re=_AWARD_WIN_QUESTION_RE,
         exclude_re=_AWARD_EXCLUDE_RE,
         matcher=_matches_award_winners,
+    ),
+    QuestionKindSpec(
+        kind="ipo_and_launches",
+        slug="public-offerings",
+        title="Public Offerings",
+        kicker="TECH",
+        include_re=re.compile(
+            r"\b(?:ipo|go\s+public|publicly\s+traded|initial\s+public\s+offering)\b",
+            re.IGNORECASE,
+        ),
     ),
 )
 
@@ -511,18 +522,17 @@ _OPEN_MATH_SUMMARIES: tuple[tuple[re.Pattern[str], str, str], ...] = (
 
 
 def build_math_problem_sentence(market: Mapping[str, Any]) -> dict[str, str] | None:
-    """Return one plain sentence from a named source explaining an open math problem market."""
+    """Return one plain sentence and source_name explaining an open math problem market."""
     title = str(market.get("name") or market.get("title") or "").strip()
     desc = str(market.get("description") or "").strip()
     combined = f"{title} {desc}".strip()
     for pat, sentence, source_name in _OPEN_MATH_SUMMARIES:
         if pat.search(combined):
-            return {"sentence": f"{sentence} (Source: {source_name})", "source_name": source_name}
+            return {"sentence": sentence, "source_name": source_name}
     if desc:
         first_sent = re.split(r"(?<=[.!?])\s+", desc, maxsplit=1)[0].strip()
         if first_sent:
-            source_name = str(market.get("source") or "Market description").strip() or "Market description"
-            return {"sentence": f"{first_sent} (Source: {source_name})", "source_name": source_name}
+            return {"sentence": first_sent, "source_name": "Market description"}
     return None
 
 

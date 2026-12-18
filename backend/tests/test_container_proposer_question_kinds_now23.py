@@ -491,6 +491,7 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
     from app.utils.container_proposer import (
         QUESTION_KIND_SPECS,
         build_live_kept_collections,
+        build_math_problem_sentence,
         classify_question_kind,
         propose_top_containers,
     )
@@ -541,6 +542,24 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
 
     assert classify_question_kind({"name": "Will voter engagement rise in November?"}) is None
     assert classify_question_kind({"name": "Will user engagement drop on app?"}) is None
+    assert classify_question_kind({"name": "Will the US be engaged in a war with Iran before 2027?"}) is None
+    assert classify_question_kind({"name": "Will Russia be engaged in direct combat with NATO?"}) is None
+    assert classify_question_kind({"name": "Will China be engaged by the UN in talks?"}) is None
+    assert classify_question_kind({"name": "Will the Fed propose marriage tax changes?"}) is None
+    assert classify_question_kind({"name": "Will Person A propose marriage to Person B?"}).kind == "engagements"
+    assert classify_question_kind({"name": "Will Company X go public via IPO?"}).kind == "ipo_and_launches"
+    assert build_math_problem_sentence({"name": "Will an AI solve a math conjecture?"}) is None
+    desc_note = build_math_problem_sentence(
+        {
+            "name": "Will an AI solve a math conjecture?",
+            "description": "Tests automated proof discovery on an open number-theory conjecture.",
+            "source": "kalshi",
+        }
+    )
+    assert desc_note == {
+        "sentence": "Tests automated proof discovery on an open number-theory conjecture.",
+        "source_name": "Market description",
+    }
 
     res = propose_top_containers(markets, now=now, max_proposals=50, min_markets=5)
     slugs = [p["slug"] for p in res["pages"]]
@@ -555,14 +574,15 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
     math_page = next(p for p in res["pages"] if p["slug"] == "ai-math-problems")
     assert "member_notes" in math_page
     assert "501" in math_page["member_notes"]
-    assert "Clay Mathematics Institute" in math_page["member_notes"]["501"]["sentence"]
+    assert math_page["member_notes"]["501"]["source_name"] == "Clay Mathematics Institute"
+    assert "(Source:" not in math_page["member_notes"]["501"]["sentence"]
     items = [
         item
         for sec in math_page["sections"]
         for key in ("items", "rows", "cells")
         for item in (sec["body"].get(key) or [])
     ]
-    assert any(item.get("note") and item.get("source_name") for item in items)
+    assert items and all(item.get("note") and item.get("source_name") for item in items)
 
     live_math = build_live_kept_collections(markets, kept_keys={"ai-math-problems"}, now=now)
     assert live_math["status"] == "live"
