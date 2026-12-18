@@ -336,6 +336,7 @@ async def diagnose_market_why_not_card(
     ).scalars().all()
 
     # ---------------- DAILY ----------------
+    fun_ids = await load_fun_flagged_market_ids(db)
     daily_steps: dict[str, dict[str, Any]] = {}
     if not is_open:
         daily_steps["open_in_catalog"] = {"status": "dropped", "reason": "not_open_in_catalog"}
@@ -343,7 +344,11 @@ async def diagnose_market_why_not_card(
         daily_steps["open_in_catalog"] = {"status": "passed"}
 
         daily_cat = f"{getattr(market, 'llm_sport_category', '') or ''} {getattr(market, 'category', '') or ''}"
-        if is_disallowed_daily_subject(str(market.name or ""), category=daily_cat) or _is_numeric_middle_bracket(
+        if is_disallowed_daily_subject(
+            str(market.name or ""),
+            category=daily_cat,
+            skip_category_label=(int(market.id) in fun_ids),
+        ) or _is_numeric_middle_bracket(
             str(market.name or "")
         ):
             daily_steps["content_rules"] = {"status": "dropped", "reason": "disallowed_daily_subject"}
@@ -373,7 +378,6 @@ async def diagnose_market_why_not_card(
                 )
                 daily_steps["topic"] = {"status": "passed", "topic": d_topic}
 
-                fun_ids = await load_fun_flagged_market_ids(db)
                 past_played = await _past_daily_market_ids(db, before_day_pt=cur_day_pt)
                 place, cut = await _daily_volume_rank(db, market, per_kind_cut=daily_per_kind_limit)
                 fun_cap_reason = (
