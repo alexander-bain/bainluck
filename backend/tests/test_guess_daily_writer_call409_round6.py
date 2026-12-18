@@ -75,56 +75,49 @@ def test_yes_clause_subject_grounds_when_market_name_is_generic():
             name="Category A Nominee",
             rules="Resolves Yes if Kessa Dyne is eliminated before June 15, 2025.",
         ),
+        980607: _base_detail(
+            980607,
+            now,
+            name="Category A Nominee",
+            rules="Resolves Yes if Kessa Dyne finishes in the top 3 before June 15, 2025.",
+        ),
     }
-    card = _side_card(
-        "Maya Lin signs onto a new studio project before June 15, 2025",
-        "Maya Lin signs a new studio project",
-        "Resolves based on studio project filings by June 15, 2025.",
-    )
-    reasons: list[str] = []
-    assert validate_written_card(
-        card,
-        expected_step="easy",
-        market_details=details,
-        reference_time=now,
-        day_seed="2025-01-15",
-        played_fps=set(),
-        reasons_out=reasons,
-    ), reasons
-
-    card_yes_only = _side_card(
-        "Maya Lin releases a new studio record before June 15, 2025",
-        "Maya Lin releases a new album",
-        "Resolves before June 15, 2025.",
-        market_id=980605,
-    )
-    reasons_yes: list[str] = []
-    assert validate_written_card(
-        card_yes_only,
-        expected_step="easy",
-        market_details=details,
-        reference_time=now,
-        day_seed="2025-01-15",
-        played_fps=set(),
-        reasons_out=reasons_yes,
-    ), reasons_yes
-
-    card_eliminated = _side_card(
-        "Kessa Dyne is eliminated early before June 15, 2025",
-        "Kessa Dyne is eliminated early",
-        "Market settles by June 15, 2025.",
-        market_id=980606,
-    )
-    reasons_elim: list[str] = []
-    assert validate_written_card(
-        card_eliminated,
-        expected_step="easy",
-        market_details=details,
-        reference_time=now,
-        day_seed="2025-01-15",
-        played_fps=set(),
-        reasons_out=reasons_elim,
-    ), reasons_elim
+    for card in (
+        _side_card(
+            "Maya Lin signs a new studio film before June 15, 2025",
+            "Maya Lin signs a new studio film",
+            "Resolves based on studio project filings by June 15, 2025.",
+            market_id=980601,
+        ),
+        _side_card(
+            "Maya Lin releases a new album before June 15, 2025",
+            "Maya Lin releases a new album",
+            "Resolves before June 15, 2025.",
+            market_id=980605,
+        ),
+        _side_card(
+            "Kessa Dyne is eliminated early before June 15, 2025",
+            "Kessa Dyne is eliminated early",
+            "Market settles by June 15, 2025.",
+            market_id=980606,
+        ),
+        _side_card(
+            "Kessa Dyne finishes in the top 3 before June 15, 2025",
+            "Kessa Dyne finishes in the top 3",
+            "Market settles by June 15, 2025.",
+            market_id=980607,
+        ),
+    ):
+        reasons: list[str] = []
+        assert validate_written_card(
+            card,
+            expected_step="easy",
+            market_details=details,
+            reference_time=now,
+            day_seed="2025-01-15",
+            played_fps=set(),
+            reasons_out=reasons,
+        ), (card["prompt"], reasons)
 
 
 def test_yes_clause_rejects_counterparty_competition_source_partial_and_multiside():
@@ -169,7 +162,7 @@ def test_yes_clause_rejects_counterparty_competition_source_partial_and_multisid
         ("Studio announces a slate before June 15, 2025", "Studio slate", 980601),
         ("Northgate advance before June 15, 2025", "Northgate advance", 980602),
         ("Holm Cup wraps up before June 15, 2025", "Holm Cup finishes", 980603),
-        ("Northgate outpaces rivals before June 15, 2025", "Northgate outpaces", 980604),
+        ("Northgate outpaces Tarn Studio before June 15, 2025", "Northgate outpaces Tarn Studio", 980604),
     ]
     for prompt, short, mid in bad_prompts:
         reasons: list[str] = []
@@ -195,7 +188,7 @@ def test_yes_clause_rejects_counterparty_competition_source_partial_and_multisid
         market_detail=no_only_detail,
     )
     assert _text_grounds_target(
-        "Tarn Studio outpaces rivals",
+        "Tarn Studio outpaces Northgate before June 15, 2025",
         outcome_name="Yes",
         market_name="Yes",
         market_detail=details[980604],
@@ -208,7 +201,7 @@ def test_yes_clause_rejects_counterparty_competition_source_partial_and_multisid
     )
 
 
-def test_yes_clause_rejects_negated_excluding_possessive_role_joint_and_inverted_verbs():
+def test_yes_clause_rejects_negated_inverted_swapped_negated_card_and_changed_object():
     now = datetime(2025, 1, 15, 9, 0, tzinfo=timezone.utc)
     details = {
         980610: _base_detail(
@@ -283,6 +276,36 @@ def test_yes_clause_rejects_negated_excluding_possessive_role_joint_and_inverted
             name="Category A Nominee",
             rules="Resolves Yes if Kessa Dyne finishes second before June 15, 2025.",
         ),
+        980622: _base_detail(
+            980622,
+            now,
+            name="Category A Nominee",
+            rules="Resolves Yes if Kessa Dyne beats Pell Arden in the final before June 15, 2025.",
+        ),
+        980623: _base_detail(
+            980623,
+            now,
+            name="Category A Nominee",
+            rules="Resolves Yes if Kessa Dyne wins before June 15, 2025.",
+        ),
+        980624: _base_detail(
+            980624,
+            now,
+            name="Category A Nominee",
+            rules="Resolves Yes if Kessa Dyne wins the semifinal before June 15, 2025.",
+        ),
+        980625: _base_detail(
+            980625,
+            now,
+            name="Category A Nominee",
+            rules="Resolves Yes if Kessa Dyne finishes in the top 3 before June 15, 2025.",
+        ),
+        980626: _base_detail(
+            980626,
+            now,
+            name="Category A Nominee",
+            rules="Resolves Yes if Kessa Dyne wins by more than 5 points before June 15, 2025.",
+        ),
     }
 
     refused_cases = [
@@ -299,6 +322,16 @@ def test_yes_clause_rejects_negated_excluding_possessive_role_joint_and_inverted
         ("Kessa Dyne takes the race before June 15, 2025", "Kessa Dyne takes race", 980619),
         ("Tarn Rovers stay up before June 15, 2025", "Tarn Rovers stay up", 980620),
         ("Kessa Dyne finishes first before June 15, 2025", "Kessa Dyne finishes first", 980621),
+        # Card-side swaps, negated card verbs, and changed objects:
+        ("Pell Arden beats Kessa Dyne in the final before June 15, 2025", "Pell Arden beats Kessa Dyne", 980622),
+        ("Kessa Dyne is not eliminated before June 15, 2025", "Kessa Dyne is not eliminated", 980616),
+        ("Kessa Dyne avoids getting eliminated before June 15, 2025", "Kessa Dyne avoids getting eliminated", 980616),
+        ("Kessa Dyne survives being eliminated before June 15, 2025", "Kessa Dyne survives being eliminated", 980616),
+        ("Kessa Dyne never wins before June 15, 2025", "Kessa Dyne never wins", 980623),
+        ("Kessa Dyne wins nothing before June 15, 2025", "Kessa Dyne wins nothing", 980623),
+        ("Kessa Dyne wins the whole title before June 15, 2025", "Kessa Dyne wins whole title", 980624),
+        ("Kessa Dyne finishes outside the top 3 before June 15, 2025", "Kessa Dyne finishes outside top 3", 980625),
+        ("Kessa Dyne wins by fewer than 5 points before June 15, 2025", "Kessa Dyne wins by fewer than 5 points", 980626),
     ]
     for prompt, short, mid in refused_cases:
         reasons: list[str] = []
