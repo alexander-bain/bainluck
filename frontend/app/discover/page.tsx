@@ -2354,7 +2354,7 @@ export default function DiscoverPage() {
 
   return (
     <ErrorBoundary fallback={<div className="p-8 text-center"><h2>Something went wrong</h2><button onClick={() => window.location.reload()} className="mt-2 text-sm text-accent-brand hover:underline">Reload page</button></div>}>
-    <div className="min-h-screen bg-surface-deep">
+    <div className="min-h-screen bg-surface-deep overflow-x-clip">
       {/* LAT-P184 (D-C, staged loading). FIRST node in the Discover tree so the
           parser reaches it — and puts the first screen's request on the wire —
           before the header, the skeleton grid and the footer are even parsed,
@@ -2449,7 +2449,7 @@ export default function DiscoverPage() {
           column at this width would take them back down to ~291px, narrower than the defect, so
           the column ladder is deliberately untouched. */}
       <DiscoverFeedbackAttemptContext.Provider value={handleFeedbackAttempt}>
-      <main className="max-w-content mx-auto px-4 py-4">
+      <main className="max-w-content mx-auto px-4 py-4 overflow-x-clip">
         {pinnedCollection && <div className="mb-4"><DiscoverCollectionCard entry={pinnedCollection} /></div>}
         {(isLoading || authLoading || (editionAwaitingOwnReply && !feedError)) && visibleItems.length === 0 && <DiscoverSkeletonGrid />}
         {savedDeckPreview && visibleItems.length > 0 && (
