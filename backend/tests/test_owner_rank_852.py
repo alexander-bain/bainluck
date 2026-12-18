@@ -217,10 +217,17 @@ def test_night_frozen_and_previously_unused(monkeypatch):
         ("id0", 15),
         ("  id0\n", 15),
         ("id1\u00a0", 15),
+        ("ID0", 15),
+        ("Ｉｄ０", 15),
+        ("\u200b", 15),
+        ("id0\u200b", 15),
+        ("\ufeffid0", 15),
+        ("i\u2060D0", 15),
         (" id15 ", 16),
+        ("\u200bＩＤ１５ ", 16),
     ],
 )
-def test_promotion_counts_trimmed_distinct_subjects(extra, distinct):
+def test_promotion_counts_normalized_distinct_subjects(extra, distinct):
     ids = keys(100)
     subjects = {k: f"id{i}" for i, k in enumerate(ids[:15])}
     subjects[ids[15]] = extra

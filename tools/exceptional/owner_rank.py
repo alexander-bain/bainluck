@@ -291,6 +291,15 @@ def uncertain(model: Model, rows: Iterable[Market], limit: int = 60) -> list[lis
     return result
 
 
+def _subject_key(value: object) -> str:
+    """Count visible subject identities without changing the source records."""
+    if not isinstance(value, str):
+        return ""
+    normal = unicodedata.normalize("NFKC", value)
+    visible = "".join(ch for ch in normal if unicodedata.category(ch) != "Cf")
+    return visible.strip().casefold()
+
+
 def totals(
     ordered: Sequence[str], grades: Mapping[str, str], subjects: Mapping[str, str]
 ) -> dict[str, int]:
@@ -303,11 +312,7 @@ def totals(
     ):
         raise ValueError("Incomplete or unsafe evaluation")
     top = ordered[:20]
-    distinct_subjects = {
-        subject.strip()
-        for k in top
-        if isinstance(subject := subjects.get(k), str) and subject.strip()
-    }
+    distinct_subjects = {name for k in top if (name := _subject_key(subjects.get(k)))}
     return dict(
         great_20=sum(grades[k] == "great" for k in top),
         great_or_keep_20=sum(grades[k] in {"great", "keep"} for k in top),
