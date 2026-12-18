@@ -54,6 +54,16 @@ def fun_reserved(batch_id: str, item_key: str) -> bool:
     ) and hashlib.sha256(item_key.encode()).hexdigest()[0] in "0123"
 
 
+def matching_card_position(position: object, saved_position: object) -> bool:
+    """Both positions must be integers within the inbox answer limits."""
+    return (
+        type(position) is int
+        and type(saved_position) is int
+        and 1 <= position <= 500
+        and saved_position == position
+    )
+
+
 def saved_title_sha256(row: RankingGrade) -> str | None:
     """Identify the stored single-card wording. Never reconstruct a missing title."""
     saved = row.served_card_json
@@ -63,8 +73,7 @@ def saved_title_sha256(row: RankingGrade) -> str | None:
         or "snapshot" in saved
         or saved.get("item_key") != row.item_key
         or saved.get("kind") != "keep_fix_drop"
-        or type(saved.get("position")) is not int
-        or saved["position"] != row.position
+        or not matching_card_position(row.position, saved.get("position"))
     ):
         return None
     card = saved.get("card")

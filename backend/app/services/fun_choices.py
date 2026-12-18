@@ -25,6 +25,7 @@ from app.utils.fun_label_batch import (
     FUN_SECOND_LOOK,
     FUN_SINGLES,
     fun_item_key,
+    matching_card_position,
 )
 from app.utils.ranking_grade_card import build_ranking_grade
 from app.utils.unified_labeling import (
@@ -171,7 +172,7 @@ async def _new_picks(
             or "snapshot" in item
             or item.get("kind") != "keep_fix_drop"
             or item.get("item_key") != key
-            or item.get("position") != position
+            or not matching_card_position(position, item.get("position"))
             or not isinstance(item.get("card"), dict)
         ):
             continue
