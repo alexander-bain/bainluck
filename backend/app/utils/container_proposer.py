@@ -10,6 +10,7 @@ trail of evaluated top candidates and refusals (Condition 2).
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
 from typing import Any, Iterable, Mapping, Sequence
@@ -211,6 +212,260 @@ def normalize_market_record(row: Any) -> dict[str, Any]:
             data["max_movement_24h"] = max(moves)
 
     return data
+
+
+@dataclass(frozen=True)
+class QuestionKindSpec:
+    """Declarative specification for a cross-event question-kind collection."""
+
+    kind: str
+    slug: str
+    title: str
+    kicker: str
+    include_re: re.Pattern[str]
+    exclude_re: re.Pattern[str] | None = None
+    matcher: Any = None
+
+
+_DELAY_VERB_RE = re.compile(
+    r"\b(?:delay(?:ed|s)?|postpon(?:ed|e|es)|pushed\s+back)\b",
+    re.IGNORECASE,
+)
+_RELEASE_PRODUCT_RE = re.compile(
+    r"\b(?:release|launch|debut|premiere|rollout|memoir|book|novel|album|track|single|"
+    r"movie|film|sequel|episode|season\s+\d+|(?:tv|new|next|anime)\s+(?:show|series|season)|"
+    r"(?:video|new|upcoming|indie|pc|console|mobile)\s+game|gta|zelda|hollow\s+knight|batman|dune|avengers|"
+    r"dlc|console|playstation|xbox|nintendo|switch|iphone|ipad|mac|pixel|phone|device|"
+    r"hardware|software|app|update|patch|model|robotaxi|starship(?:\s+flight(?:\s+\d+)?)?|rocket|mission)\b",
+    re.IGNORECASE,
+)
+_RELEASE_NON_MEDIA_RE = re.compile(
+    r"\b(?:trial|court|decision|ruling|verdict|hearing|bankruptcy|indictment|lawsuit|"
+    r"spending\s+bill|budget|government|shutdown|deadline|rate\s+cut|interest\s+rate|"
+    r"tariff|senate|congress|parliament|fed|federal\s+reserve|central\s+bank|"
+    r"weather|rain|lightning|commercial\s+flight|airline\s+flight|train|election|primary|vote|voting|ceasefire|treaty|sanction|"
+    r"halftime|super\s+bowl|world\s+series|stanley\s+cup|nfl|nba|mlb|nhl|mls|ncaa|wnba)\b|"
+    r"\b[a-z]+-[a-z]+\s+(?:game|match)\b",
+    re.IGNORECASE,
+)
+_RELEASE_MEDIA_CATEGORIES = frozenset({
+    "tech", "entertainment", "movies", "movie", "tv", "music", "gaming", "culture", "pop_culture", "science",
+})
+_RELEASE_SPORTS_CATEGORIES = frozenset({
+    "sports", "basketball", "football", "baseball", "hockey", "soccer", "tennis", "golf",
+    "mma", "boxing", "racing", "motorsport", "f1", "olympics", "cricket", "nfl", "nba",
+    "mlb", "nhl", "mls", "ncaa", "wnba", "game_prop",
+})
+
+_CHAMPION_COMPETITIONS = (
+    r"super\s+bowl(?:\s+[lxvi0-9]+)?|world\s+series|stanley\s+cup(?:\s+finals?)?|nba\s+finals?|"
+    r"uefa\s+champions\s+league(?:\s+finals?)?|champions\s+league(?:\s+finals?)?|premier\s+league|"
+    r"epl|mls\s+cup|fifa\s+world\s+cup|world\s+cup(?:\s+finals?)?|"
+    r"college\s+football\s+playoff(?:\s+national\s+championship)?|ncaa\s+tournament|"
+    r"(?:nba|nfl|mlb|nhl|mls|wnba|epl|ncaa)\s+(?:championship|title)|la\s+liga|serie\s+a|bundesliga|national\s+championship"
+)
+_CHAMPION_ABBRS = r"nba|nfl|mlb|nhl|mls|wnba|epl|ncaa|uefa"
+_CHAMPION_WHOLE_RE = re.compile(
+    rf"^(?:(?:{_CHAMPION_ABBRS})\s*:\s*)?(?:20\d{{2}}(?:[-/]\d{{2,4}})?\s+)?"
+    rf"(?:{_CHAMPION_COMPETITIONS}|{_CHAMPION_ABBRS})(?:\s*:\s*|\s+)"
+    rf"(?:20\d{{2}}(?:[-/]\d{{2,4}})?\s+)?(?:champions?|winners?)"
+    rf"(?:\s+(?:in\s+)?20\d{{2}}(?:[-/]\d{{2,4}})?)?\s*\??$",
+    re.IGNORECASE,
+)
+_CHAMPION_WIN_RE = re.compile(
+    rf"^(?:(?:{_CHAMPION_COMPETITIONS}|{_CHAMPION_ABBRS})\s*:\s*)?"
+    rf"(?:who\s+will\s+win|which\s+(?:team|club|country|nation|school|college|side)\s+will\s+win|"
+    rf"will\s+(?:(?!\bif\b|\bwhen\b).)+?\s+win|(?:[a-z0-9'.&-]+\s+){{1,4}}to\s+win|winner\s+of)\s+"
+    rf"(?:the\s+)?(?:20\d{{2}}(?:[-/]\d{{2,4}})?\s+)?(?:{_CHAMPION_COMPETITIONS})"
+    rf"(?:\s+(?:national\s+championship|championship|finals?|title))?"
+    rf"(?:\s+(?:this\s+(?:season|year)|in\s+20\d{{2}}))?\s*\??$",
+    re.IGNORECASE,
+)
+_CHAMPION_EXCLUDE_RE = re.compile(
+    r"\b(?:matchup|conference\s+to\s+win|seeded|seed|bracket|goalscorer|top\s+(?:goal)?scorer|golden\s+boot)\b",
+    re.IGNORECASE,
+)
+
+_AWARD_SHOWS = r"oscars?|academy\s+awards?|grammys?|emmys?|golden\s+globes?|tony\s+awards?|tonys?|baftas?"
+_AWARD_CATEGORIES = (
+    r"best\s+(?:motion\s+picture|television\s+series)(?:\s*[-–—]\s*[a-z][a-z\s]{1,30})?|"
+    r"best\s+(?:picture|actor|actress|director|supporting\s+actor|supporting\s+actress|"
+    r"animated\s+feature|original\s+screenplay|adapted\s+screenplay|original\s+score|"
+    r"original\s+song|musical|play|new\s+artist|comedy(?:\s+series)?|drama(?:\s+series)?|"
+    r"limited\s+series|revival)|"
+    r"outstanding\s+[a-z0-9][a-z0-9\s-]{2,45}|"
+    r"album\s+of\s+the\s+year|song\s+of\s+the\s+year|record\s+of\s+the\s+year"
+)
+_AWARD_WHOLE_SHOW_CAT_RE = re.compile(
+    rf"^(?:{_AWARD_SHOWS})(?:\s+20\d{{2}})?\s*(?::\s*|\s+)(?:{_AWARD_CATEGORIES})\s+winners?"
+    rf"(?:\s+(?:in\s+)?20\d{{2}})?\s*\??$",
+    re.IGNORECASE,
+)
+_AWARD_WHOLE_WINNER_FIRST_RE = re.compile(
+    rf"^(?:{_AWARD_SHOWS})(?:\s+20\d{{2}})?\s+winners?\s*:\s*(?:{_AWARD_CATEGORIES})(?:\s*\([^)]+\))?\s*\??$",
+    re.IGNORECASE,
+)
+_AWARD_WIN_QUESTION_RE = re.compile(
+    rf"^(?:(?:{_AWARD_SHOWS})(?:\s+20\d{{2}})?\s*:\s*)?"
+    rf"(?:who\s+will\s+win|which\s+.+?\s+will\s+win|will\s+(?:(?!\bif\b|\bwhen\b).)+?\s+win|winner\s+of)\s+"
+    rf"(?:an?\s+|the\s+)?(?:\d{{4}}\s+)?"
+    rf"(?:(?:{_AWARD_CATEGORIES})(?:\s+(?:at|for)\s+(?:the\s+)?(?:\d{{4}}\s+)?(?:{_AWARD_SHOWS}))?|"
+    rf"(?:{_AWARD_SHOWS})(?:\s+(?:for|in)\s+(?:the\s+)?(?:{_AWARD_CATEGORIES}))?)"
+    rf"(?:\s+(?:in\s+20\d{{2}}|this\s+year))?\s*\??$",
+    re.IGNORECASE,
+)
+_AWARD_EXCLUDE_RE = re.compile(
+    r"\b(?:best\s+casting|nomination|nominations|nominees?)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_subordinate_condition(title: str) -> str:
+    """Return main clause by dropping trailing 'if ...' / 'when ...' conditions."""
+    cleaned = " ".join(title.strip().split())
+    cleaned = re.split(r"\s+(?:if|when)\b", cleaned, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+    return cleaned
+
+
+def _matches_release_delay(title: str, market: Mapping[str, Any]) -> bool:
+    if not _DELAY_VERB_RE.search(title):
+        return False
+    cat_tokens = {
+        tok
+        for k in ("category", "llm_sport_category")
+        for tok in re.findall(r"[a-z0-9_]+", str(market.get(k) or "").strip().lower())
+        if tok
+    }
+    if cat_tokens & _RELEASE_SPORTS_CATEGORIES:
+        return False
+    if _RELEASE_NON_MEDIA_RE.search(title):
+        return False
+    if _RELEASE_PRODUCT_RE.search(title):
+        return True
+    return bool(cat_tokens & _RELEASE_MEDIA_CATEGORIES)
+
+
+def _matches_league_champions(title: str, _market: Mapping[str, Any]) -> bool:
+    main_clause = _strip_subordinate_condition(title)
+    if not main_clause or _CHAMPION_EXCLUDE_RE.search(main_clause):
+        return False
+    return bool(_CHAMPION_WHOLE_RE.match(main_clause) or _CHAMPION_WIN_RE.match(main_clause))
+
+
+def _matches_award_winners(title: str, _market: Mapping[str, Any]) -> bool:
+    main_clause = _strip_subordinate_condition(title)
+    if not main_clause or _AWARD_EXCLUDE_RE.search(main_clause):
+        return False
+    return bool(
+        _AWARD_WHOLE_SHOW_CAT_RE.match(main_clause)
+        or _AWARD_WHOLE_WINNER_FIRST_RE.match(main_clause)
+        or _AWARD_WIN_QUESTION_RE.match(main_clause)
+    )
+
+
+QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
+    QuestionKindSpec(
+        kind="release_delays",
+        slug="release-delays",
+        title="Release Delays",
+        kicker="ENTERTAINMENT & TECH",
+        include_re=_DELAY_VERB_RE,
+        exclude_re=_RELEASE_NON_MEDIA_RE,
+        matcher=_matches_release_delay,
+    ),
+    QuestionKindSpec(
+        kind="casting",
+        slug="casting-outlook",
+        title="Casting",
+        kicker="ENTERTAINMENT",
+        include_re=re.compile(
+            r"\b(?:cast\s+(?:as|in|for|to\s+play)|best\s+casting|play\s+(?:the\s+next\s+)?james\s+bond|next\s+james\s+bond)\b",
+            re.IGNORECASE,
+        ),
+        exclude_re=re.compile(r"\b(?:forecast|weather|vote|ballot)\b", re.IGNORECASE),
+    ),
+    QuestionKindSpec(
+        kind="stat_leaders",
+        slug="stat-leaders",
+        title="Stat Leaders",
+        kicker="SPORTS",
+        include_re=re.compile(
+            r"\b(?:stat\s+leader|points?\s+leader|yards?\s+leader|goals?\s+leader|assists?\s+leader|"
+            r"rebounds?\s+leader|touchdowns?\s+leader|home\s+runs?\s+leader|scoring\s+leader|"
+            r"rushing\s+leader|passing\s+leader|receiving\s+leader|"
+            r"top\s+(?:goal)?scorer|golden\s+boot|"
+            r"most\s+(?:points|goals|assists|rebounds|yards|touchdowns|home\s+runs|strikeouts|sacks|steals|blocks))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    QuestionKindSpec(
+        kind="league_champions",
+        slug="league-champions",
+        title="League Champions",
+        kicker="SPORTS",
+        include_re=_CHAMPION_WIN_RE,
+        exclude_re=_CHAMPION_EXCLUDE_RE,
+        matcher=_matches_league_champions,
+    ),
+    QuestionKindSpec(
+        kind="award_winners",
+        slug="award-winners",
+        title="Award Winners",
+        kicker="ENTERTAINMENT",
+        include_re=_AWARD_WIN_QUESTION_RE,
+        exclude_re=_AWARD_EXCLUDE_RE,
+        matcher=_matches_award_winners,
+    ),
+    QuestionKindSpec(
+        kind="ipo_and_launches",
+        slug="public-offerings",
+        title="Public Offerings",
+        kicker="TECH",
+        include_re=re.compile(
+            r"\b(?:ipo|go\s+public|publicly\s+traded|initial\s+public\s+offering)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+QUESTION_KIND_BY_KEY: dict[str, QuestionKindSpec] = {
+    spec.kind: spec for spec in QUESTION_KIND_SPECS
+}
+QUESTION_KIND_BY_SLUG: dict[str, QuestionKindSpec] = {
+    spec.slug: spec for spec in QUESTION_KIND_SPECS
+}
+
+
+def classify_question_kind(market: Mapping[str, Any]) -> QuestionKindSpec | None:
+    """Return the first matching cross-event QuestionKindSpec for `market`, or None."""
+    title = str(market.get("name") or market.get("title") or "").strip()
+    if not title:
+        return None
+    for spec in QUESTION_KIND_SPECS:
+        if spec.matcher is not None:
+            if spec.matcher(title, market):
+                return spec
+            continue
+        if not spec.include_re.search(title):
+            continue
+        if spec.exclude_re is not None and spec.exclude_re.search(title):
+            continue
+        return spec
+    return None
+
+
+def _distinct_event_key(market: Mapping[str, Any]) -> str:
+    """Return a coarse event/subject key to verify a question-kind spans multiple events."""
+    gid = str(market.get("group_id") or "").strip()
+    if gid:
+        return gid
+    ev = str(market.get("event_title") or "").strip().lower()
+    if ev:
+        return ev
+    stem = _generic_stem_key(market)
+    if stem is not None:
+        return f"stem:{stem[0]}"
+    return f"market:{market.get('id')}"
 
 
 def _generic_stem_key(market: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -572,6 +827,37 @@ def discover_candidate_families(
             first_created_at=first_dt,
         ))
 
+    # Third pass: cross-event question-kind families (e.g. release_delays, casting,
+    # stat_leaders, league_champions) across uncovered eligible markets spanning >= 3 events.
+    kind_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for mid_int in sorted(eligible_ids):
+        if mid_int in covered_ids:
+            continue
+        m = normalized[mid_int]
+        spec = classify_question_kind(m)
+        if spec is not None:
+            kind_buckets[spec.kind].append(m)
+
+    min_distinct_events = min(3, max(1, int(min_markets)))
+    for kind_key, rows in sorted(kind_buckets.items()):
+        if len(rows) < min_markets:
+            continue
+        distinct_events = {_distinct_event_key(r) for r in rows}
+        if len(distinct_events) < min_distinct_events:
+            continue
+        spec = QUESTION_KIND_BY_KEY[kind_key]
+        members = tuple(sorted(int(r["id"]) for r in rows))
+        first_dt = min((_parse_iso_dt(r.get("created_at")) or ref_now) for r in rows)
+        candidates.append(
+            Family(
+                kind="question_kind",
+                key=spec.kind,
+                label=spec.title,
+                member_ids=members,
+                first_created_at=first_dt,
+            )
+        )
+
     return candidates, normalized
 
 
@@ -618,6 +904,7 @@ def score_family_interest(
 
     kicker_low = resolve_kicker(members, default="markets").lower()
     mix_bonus = _CATEGORY_MIX_BONUS.get(kicker_low, 4.0)
+    cross_event_bonus = 18.0 if family.kind == "question_kind" else 0.0
 
     dismissed = {str(k).strip().lower() for k in dismissed_keys if k}
     dismiss_penalty = (
@@ -626,7 +913,15 @@ def score_family_interest(
         else 0.0
     )
 
-    total = base_mean + cross_venue_bonus + move_bonus + catalyst_bonus + mix_bonus + dismiss_penalty
+    total = (
+        base_mean
+        + cross_venue_bonus
+        + move_bonus
+        + catalyst_bonus
+        + mix_bonus
+        + cross_event_bonus
+        + dismiss_penalty
+    )
     return round(max(0.0, total), 2)
 
 
@@ -785,3 +1080,117 @@ def propose_top_containers(
         "ranked_audit": audit,
         "unlinked_twins": unlinked_twins,
     }
+
+
+def _market_has_price(market: Mapping[str, Any]) -> bool:
+    """Return True iff the normalized market has at least one priced outcome."""
+    outcomes = market.get("outcomes")
+    if isinstance(outcomes, Sequence) and not isinstance(outcomes, (str, bytes)):
+        for outcome in outcomes:
+            if isinstance(outcome, Mapping) and outcome.get("current_probability") is not None:
+                return True
+    return market.get("probability") is not None or market.get("yes_probability") is not None
+
+
+def build_live_kept_collections(
+    markets: Iterable[Any],
+    *,
+    kept_keys: Iterable[str] = (),
+    now: datetime | None = None,
+    min_markets: int = 5,
+) -> dict[str, Any]:
+    """Refill every owner-kept question-kind collection from tonight's open markets."""
+    ref_now = _parse_iso_dt(now) or datetime.now(timezone.utc)
+    kept_set = {str(k).strip().lower() for k in kept_keys if str(k).strip()}
+    if not kept_set:
+        return {
+            "kit_page_version": 1,
+            "status": "empty",
+            "refilled_at": ref_now.isoformat(),
+            "count": 0,
+            "collections": [],
+        }
+
+    # Match kept specs by kind, slug, or roundup:machinery-{slug}
+    active_specs = [
+        spec
+        for spec in QUESTION_KIND_SPECS
+        if spec.kind.lower() in kept_set
+        or spec.slug.lower() in kept_set
+        or f"roundup:machinery-{spec.slug.lower()}" in kept_set
+    ]
+    if not active_specs:
+        return {
+            "kit_page_version": 1,
+            "status": "empty",
+            "refilled_at": ref_now.isoformat(),
+            "count": 0,
+            "collections": [],
+        }
+
+    by_kind: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    active_kinds = {s.kind for s in active_specs}
+    for raw in markets:
+        m = normalize_market_record(raw)
+        if m.get("id") is None:
+            continue
+        title_str = str(m.get("name") or m.get("title") or "")
+        desc_str = str(m.get("description") or "") if m.get("description") else None
+        if not _passes_scout_taste_and_harm(title_str, desc_str):
+            continue
+        if (
+            str(m.get("category") or "").lower() == "game_prop"
+            or m.get("event_id") is not None
+            or re.search(r"\bvs\.?\s+", title_str, re.IGNORECASE)
+        ):
+            continue
+        if is_settled_market(m, ref_now):
+            continue
+        if not _market_has_price(m):
+            continue
+        spec = classify_question_kind(m)
+        if spec is not None and spec.kind in active_kinds:
+            by_kind[spec.kind].append(m)
+
+    collections: list[dict[str, Any]] = []
+    for spec in active_specs:
+        members = by_kind.get(spec.kind, [])
+        if len(members) < min_markets:
+            continue
+        fam = Family(
+            kind="question_kind",
+            key=spec.kind,
+            label=spec.title,
+            member_ids=tuple(sorted(int(m["id"]) for m in members)),
+            first_created_at=ref_now,
+        )
+        outcome = propose_container_page_for_family(
+            spec.title,
+            members,
+            now=ref_now,
+            kicker=spec.kicker,
+            family_fingerprint=fam.fingerprint,
+        )
+        if not outcome.get("accepted"):
+            continue
+        page = dict(outcome["page"])
+        page["state"] = "live"
+        page["kind"] = "question_kind"
+        page["question_kind"] = spec.kind
+        page["refilled_at"] = ref_now.isoformat()
+        page["interest_score"] = score_family_interest(
+            fam,
+            {int(m["id"]): m for m in members},
+            now=ref_now,
+        )
+        collections.append(page)
+
+    collections.sort(key=lambda p: (-float(p.get("interest_score") or 0.0), str(p.get("slug") or "")))
+    return {
+        "kit_page_version": 1,
+        "status": "live" if collections else "empty",
+        "refilled_at": ref_now.isoformat(),
+        "count": len(collections),
+        "collections": collections,
+    }
+
