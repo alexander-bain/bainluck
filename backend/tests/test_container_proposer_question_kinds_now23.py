@@ -4,9 +4,20 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import re
 from typing import Any
 
 import pytest
+from sqlalchemy import create_engine, event
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import sessionmaker
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(element: Any, compiler: Any, **kw: Any) -> str:
+    return "JSON"
 
 
 class _FrozenDateTime(datetime):
@@ -669,13 +680,157 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
 
 
 @pytest.mark.asyncio
+async def test_now23_snapshot_real_sql_anti_crowding_and_word_boundaries() -> None:
+    """Real SQL test for load_open_markets_snapshot (#14353):
+    - Top-volume rows excluded BEFORE per-kind LIMIT so Batch 1 never starves supplemental reads.
+    - Each question_kind gets its own bounded query so broad or crowded kinds cannot crowd out others.
+    - Word-bounded patterns ignore unrelated substring hits ('deploy', 'replace', 'forecast',
+      'podcast', 'tipoff', 'leadership', 'propose a bill', generic 'winner').
+    - Postgres compilation emits `~*` with `\\m...\\M` boundaries.
+    """
+    from app.models.models import FuturesMarket, FuturesOutcome
+    from app.tasks.container_proposer import (
+        _QUESTION_KIND_SQL_PATTERNS,
+        _name_word_regex_clause,
+        load_open_markets_snapshot,
+    )
+
+    eng = create_engine("sqlite:///:memory:")
+
+    @event.listens_for(eng, "connect")
+    def _register_regexp(dbapi_conn: Any, _conn_record: Any) -> None:
+        dbapi_conn.create_function(
+            "REGEXP",
+            2,
+            lambda pat, val: bool(re.search(pat, val)) if val is not None else False,
+        )
+
+    FuturesMarket.__table__.create(eng)
+    FuturesOutcome.__table__.create(eng)
+    Session = sessionmaker(bind=eng, expire_on_commit=False)
+
+    class _AsyncSqlAdapter:
+        def __init__(self, sync_sess: Any) -> None:
+            self._s = sync_sess
+
+        async def execute(self, stmt: Any, *args: Any, **kwargs: Any) -> Any:
+            return self._s.execute(stmt, *args, **kwargs)
+
+        def get_bind(self) -> Any:
+            return self._s.get_bind()
+
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+
+    with Session() as sync_sess:
+        next_id = 10000
+
+        def _add_row(title: str, volume: float, *, category: str = "entertainment") -> int:
+            nonlocal next_id
+            mid = next_id
+            next_id += 1
+            m = FuturesMarket(
+                id=mid,
+                source="kalshi",
+                external_id=f"EXT-{mid}",
+                name=title,
+                category=category,
+                llm_sport_category=category,
+                status="open",
+                settled_at=None,
+                event_id=None,
+                mutually_exclusive=True,
+                volume_24h=volume,
+                resolution_date=now + timedelta(days=90),
+            )
+            sync_sess.add(m)
+            sync_sess.add(
+                FuturesOutcome(
+                    market_id=mid,
+                    external_id=f"OUT-{mid}",
+                    name="Yes",
+                    current_probability=0.45,
+                )
+            )
+            return mid
+
+        # Batch 1 top 10 (`limit=10`): 10 NBA champion rows at highest volume (>= 9500)
+        # MUST be excluded before the `league_champions` supplemental `LIMIT 10`.
+        batch1_top_ids = {
+            _add_row(f"Who will win NBA Finals Matchup {i}?", 9500.0 + i, category="sports")
+            for i in range(10)
+        }
+        # Extra high-volume generic & broad "winner" rows above narrow kinds
+        for i in range(25):
+            _add_row(f"Acme Corp tariff policy {i}?", 8000.0 + i, category="politics")
+        for i in range(40):
+            _add_row(f"Regional contest {i} winner?", 5000.0 + i, category="politics")
+        # Overflowing one single kind (`award_winners`) with > limit (`10`) rows
+        # MUST NOT starve any other kind.
+        overflow_award_ids = [
+            _add_row(f"Oscars 2026: Best Picture nominee slate {i} winner?", 4000.0 + i)
+            for i in range(15)
+        ]
+
+        # Word-boundary traps below top-volume cutoff (`volume=0.5`): NONE may enter snapshot
+        trap_ids = {
+            _add_row("Will RocketX deploy payload next month?", 0.5, category="tech"),
+            _add_row("Will GridCo replace aging transformers?", 0.5, category="economics"),
+            _add_row("Weather forecast heavy rain next week?", 0.5, category="weather"),
+            _add_row("Live podcast studio marathon in 2026?", 0.5, category="entertainment"),
+            _add_row("Opening night tipoff total over 215?", 0.5, category="sports"),
+            _add_row("Senate party leadership vote in 2026?", 0.5, category="politics"),
+            _add_row("Senators propose a bill on zoning?", 0.5, category="politics"),
+            _add_row("Generic city mayor winner in 2026?", 0.5, category="politics"),
+        }
+
+        # Low-volume narrow-kind markets below Batch 1 cutoff AND below generic/winner rows
+        # Plus 10 extra `league_champions` rows (volume 20..29) that only ALL fit in LIMIT 10
+        # if Batch 1's 10 `NBA Finals` rows were excluded BEFORE LIMIT!
+        extra_champ_ids = {
+            _add_row(f"Who will win the EPL {i}?", 20.0 + i, category="sports")
+            for i in range(10)
+        }
+        narrow_kind_ids = {
+            "delay": _add_row("Will Nebula Part II be delayed?", 5.0, category="entertainment"),
+            "postponement": _add_row("Will Orion III suffer a postponement?", 4.0, category="entertainment"),
+            "casting": _add_row("Who will be cast as the villain in Horizon?", 6.0, category="entertainment"),
+            "engagement": _add_row("Jordan Vale and Casey Brooks: Engaged in 2026?", 3.0, category="entertainment"),
+            "math": _add_row("Will an AI lab announce a Riemann hypothesis solution in 2026?", 2.0, category="tech"),
+            "ipo": _add_row("Will Acme Robotics IPO in 2026?", 1.0, category="tech"),
+            "stat_leader": _add_row("NBA Points Leader 2026?", 7.0, category="sports"),
+        }
+        sync_sess.commit()
+
+        loaded = await load_open_markets_snapshot(_AsyncSqlAdapter(sync_sess), limit=10)
+        loaded_ids = {int(r["id"]) for r in loaded}
+
+        assert batch1_top_ids <= loaded_ids
+        assert extra_champ_ids <= loaded_ids
+        for label, nid in narrow_kind_ids.items():
+            assert nid in loaded_ids, f"narrow kind {label} starved out of snapshot"
+        assert len(loaded_ids & trap_ids) == 0, loaded_ids & trap_ids
+        # Top-10 highest-volume award_winners loaded (`reversed` highest volume)
+        assert set(overflow_award_ids[-10:]) <= loaded_ids
+
+    # Postgres dialect compiles to native `~*` with `\m...\M` word boundaries
+    for kind, patterns in _QUESTION_KIND_SQL_PATTERNS:
+        for pat in patterns:
+            compiled = _name_word_regex_clause(FuturesMarket.name, pat, "postgresql").compile(
+                dialect=postgresql.dialect(),
+                compile_kwargs={"literal_binds": True},
+            )
+            sql_str = str(compiled)
+            assert "~*" in sql_str, (kind, sql_str)
+            assert r"\m" in sql_str and r"\M" in sql_str, (kind, sql_str)
+
+
+@pytest.mark.asyncio
 async def test_now23_snapshot_supplements_low_volume_kinds_and_classifies_live_shapes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fix for #14353: low-volume kinds enter snapshot, live math/engagement shapes match,
-    expired settled members don't poison question_kinds, and multi-outcome kinds build >=3 sections.
+    """Fix for #14353: live math/engagement shapes match, expired settled members don't
+    poison question_kinds, and multi-outcome kinds build >=3 sections.
     """
-    from app.tasks.container_proposer import load_open_markets_snapshot
     from app.utils import kit_container_page_builder as builder_mod
     from app.utils.container_proposer import (
         build_math_problem_sentence,
@@ -686,62 +841,7 @@ async def test_now23_snapshot_supplements_low_volume_kinds_and_classifies_live_s
     from app.utils.kit_container_page_builder import audit_container_page_invariants
     from app.utils.kit_v1_spec import ALLOWED_KIT_IMAGE_HOSTS, validate_kit_v1_card
 
-    # 1. load_open_markets_snapshot runs supplemental kind query beyond top-volume limit
-    class _FakeScalarResult:
-        def __init__(self, items: list[Any]) -> None:
-            self._items = items
-
-        def all(self) -> list[Any]:
-            return self._items
-
-    class _FakeExecResult:
-        def __init__(self, items: list[Any]) -> None:
-            self._items = items
-
-        def scalars(self) -> _FakeScalarResult:
-            return _FakeScalarResult(self._items)
-
-    class _TwoQuerySession:
-        def __init__(self, batches: list[list[Any]]) -> None:
-            self._batches = list(batches)
-            self.calls = 0
-
-        async def execute(self, _stmt: Any) -> _FakeExecResult:
-            batch = self._batches[self.calls] if self.calls < len(self._batches) else []
-            self.calls += 1
-            return _FakeExecResult(batch)
-
     now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
-    top_vol_row = _make_market(9001, "Acme Corp tariff policy in 2026?", category="politics", now=now)
-    low_vol_kind_row = _make_market(9002, "Will Nebula Part II be delayed?", category="entertainment", volume=10.0, now=now)
-    # Minimal attribute wrapper to exercise ORM normalization branch too
-    from types import SimpleNamespace
-
-    def _to_ns(d: dict[str, Any]) -> SimpleNamespace:
-        return SimpleNamespace(
-            id=d["id"],
-            source=d["source"],
-            external_id=d["external_id"],
-            group_id=d["group_id"],
-            name=d["name"],
-            description=None,
-            category=d["category"],
-            llm_sport_category=d["llm_sport_category"],
-            resolution_date=d["resolution_date"],
-            created_at=d["created_at"],
-            status="open",
-            settled_at=None,
-            mutually_exclusive=True,
-            volume_24h=d["volume_24h"],
-            max_movement_24h=0.02,
-            market_metadata={"event_title": d["event_title"]},
-            outcomes=[SimpleNamespace(id=o["id"], name=o["name"], current_probability=o["current_probability"], probability_change_24h=0.01) for o in d["outcomes"]],
-        )
-
-    fake_sess = _TwoQuerySession([[_to_ns(top_vol_row)], [_to_ns(top_vol_row), _to_ns(low_vol_kind_row)]])
-    loaded = await load_open_markets_snapshot(fake_sess, limit=1)
-    assert fake_sess.calls == 2
-    assert [int(r["id"]) for r in loaded] == [9001, 9002]
 
     # 2. Live colon/uncontracted celebrity engagement and AI-lab math shapes + negative controls
     assert classify_question_kind({"name": "Jordan Vale and Casey Brooks: Engaged in 2026?", "category": "entertainment"}).kind == "engagements"
