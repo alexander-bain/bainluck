@@ -121,6 +121,15 @@ def _film_subject(phrase: str) -> str:
                 subject[1],
                 maxsplit=1,
             )[0]
+            # With no closing boundary, a longer object can include a
+            # distribution area or region count. Never shorten a title to
+            # invent a subject. Decline that form and keep plain titles.
+            core = phrase.removeprefix("the ")
+            if len(core.split()) > 2 or re.search(
+                r"\b(?:across|throughout|covering|reaching|to|worldwide|nationwide|overseas|internationally|domestically)\b",
+                core,
+            ):
+                return ""
         elif re.fullmatch(r"(?:the )?\w+", before) and before != "the" and not after:
             phrase = before
         else:
@@ -197,10 +206,13 @@ def _engagement_headline(title: str) -> str:
     partners = re.split(r" (?:and|&) ", match[1], flags=re.I)
     if len(partners) != 2:
         return ""
-    for name in partners:
-        parts = name.split()
-        if not 2 <= len(parts) <= 3:
-            return ""
+    first, second = (name.split() for name in partners)
+    # Only the first name has an explicit boundary ("and" or "&"). A third
+    # word before "engaged" could modify the action even in title case.
+    # Skip that headline rather than guessing where the second name ends.
+    if len(first) not in (2, 3) or len(second) != 2:
+        return ""
+    for parts in (first, second):
         for word in parts:
             if (
                 not word[0].isupper()

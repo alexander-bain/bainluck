@@ -77,6 +77,31 @@ def test_malformed_or_ambiguous_headline_cannot_fill_the_third_place(bad):
     assert not lineups("two", rows, set())
 
 
+@pytest.mark.parametrize("second_couple", [False, True])
+def test_modifiers_cannot_turn_one_or_two_couples_into_a_lineup(second_couple):
+    titles = [
+        f"Fenn Vale and Rue Finch {word} Engaged This Year?"
+        for word in ("Secretly", "Publicly", "Soon")
+    ]
+    if second_couple:
+        titles[-1] = TITLES[1]
+    rows = markets(*titles, *(f"Will pond {i} freeze?" for i in range(110)))
+    for day in range(12):
+        deck = fc.deck(str(day), rows, set(), [])
+        assert len(deck) == 50
+        assert all(len(side.markets) < 3 for x in deck for side in (x.left, x.right))
+
+
+def test_ambiguous_third_word_is_skipped_instead_of_truncating_a_name():
+    rows = markets(
+        *TITLES,
+        "Moon Bay and Pine Hill Soon Engaged This Year?",
+        "Moon Bay and Pine Hill West Engaged This Year?",
+    )
+    (group,) = lineups("one", rows, set())
+    assert set(group) == set(rows[:3])
+
+
 def test_three_headlines_can_join_an_ordinary_proposition_in_the_dealt_card():
     fourth = "Will Piper Dew and Marlo Reed become engaged by 2041?"
     target = markets(*TITLES, fourth)
