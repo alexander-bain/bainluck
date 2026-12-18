@@ -1188,6 +1188,63 @@ test("the first marked set leads even when an assignment is waiting", async () =
   expect(host.textContent).not.toContain("Rodeo cards in play");
 });
 
+function ownerQueue(ids: string[]) {
+  mockAccess = "owner";
+  mockSession = ids.includes("searches") ? "signed-in-fixture" : "";
+  const optional = { ...meta, batch_id: "label-game-cards-v1", title: "Extra cards", completed_count: 1, start_here: true };
+  const past = { ...meta, batch_id: "completed", title: "Old cards", completed_count: 3 };
+  const ordinary = { ...meta, batch_id: "label-guess-ideas-v1-01", title: "Fresh cards" };
+  // The order also includes links, and can differ from the list of batches.
+  const batches = [optional, past, meta, ordinary].filter(b => ids.includes(b.batch_id));
+  read.mockImplementation(async (path: string) => {
+    if (path === "/api/admin/ranking/search-eval") return { total: 2, graded: 1, items: [] };
+    if (path.includes("/batches")) return {
+      batches,
+      inbox_order: ids.map((id, i) => ({ id, place: i + 1, start_here: i === 0, record_only: false })),
+    };
+    if (path.includes("/batch/")) return { ...batch, batch_id: path.split("/").pop() };
+    return path.endsWith("/progress") ? progress : {};
+  });
+  return { optional, past };
+}
+
+test.each([
+  ["label-cu-example", "Review", "Start labeling"],
+  ["label-guess-ideas-v1-01", "Fresh cards", "Start cards"],
+])("an optional first row passes its marker and action to %s", async (id, title, action) => {
+  ownerQueue(["label-game-cards-v1", "completed", id, "searches"]);
+  await act(async () => root.render(<LabelPage />));
+  expect(host.querySelector('[data-testid="label-inbox-waiting"]')?.textContent).toContain("Start here" + title);
+  expect(host.textContent?.match(/Start here/g)).toHaveLength(1);
+  await click(action);
+  expect(read.mock.calls.filter(([path]) => path.includes("/batch/")).map(([path]) => path))
+    .toEqual(["/api/admin/ranking/label/batch/" + id]);
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("an optional first row can yield to a link and still be selected deliberately", async () => {
+  const { optional, past } = ownerQueue(["label-game-cards-v1", "searches", "label-cu-example", "completed"]);
+  await act(async () => root.render(<LabelPage />));
+  expect(host.querySelector('[data-testid="label-inbox-searches-row"]')?.textContent).toContain("Start hereSearches");
+  expect(host.querySelector('[data-testid="label-linked-start"]')?.getAttribute("href")).toBe("/grade/search");
+  await click(optional.title);
+  expect(host.querySelector('[data-testid="label-linked-start"]')).toBeNull();
+  expect(button("Continue (2 left)")).toBeTruthy();
+  await click(past.title);
+  expect(button("View summary").dataset.summaryFor).toBe(past.batch_id);
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("when only optional work and past summaries remain there is no assignment", async () => {
+  const { past } = ownerQueue(["label-game-cards-v1", "completed"]);
+  await act(async () => root.render(<LabelPage />));
+  expect(host.textContent).toContain("Extra grading is optional.");
+  expect(host.textContent).not.toMatch(/Start here|Continue \(|Start cards|View summary/);
+  await click(past.title);
+  expect(button("View summary").dataset.summaryFor).toBe(past.batch_id);
+  expect(write).not.toHaveBeenCalled();
+});
+
 test("a linked Search set stays between ordinary sets in the order the server sent", async () => {
   mockAccess = "owner";
   mockSession = "signed-in-fixture";

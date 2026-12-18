@@ -806,16 +806,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     ? accountDisplayName
     : normalizeLabelerName(nameInput);
   const showOwnerResultsLink = accessLevel === "owner";
-  const selectedBatchMeta =
+  const currentBatch =
     batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
   const updates = isAccountLabeler && !local && changes.length > 0
     ? <FlagUpdates changes={changes} /> : null;
-  const directStart = selectedBatchMeta?.batch_id.startsWith("label-cu-") && selectedBatchMeta.example_count === 0;
-  const alreadyDidExamples = Boolean(
-    selectedBatchMeta && examplesDoneMap[selectedBatchMeta.batch_id],
-  );
-
-  const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
 
   // A resumed inbox may have crossed midnight or been answered on another device.
   // The clock only prompts a refresh. The server decides which section to show.
@@ -894,7 +888,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const recordRows = visible.filter(slot => slot.record_only);
     const finishedRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) === 0);
     const first = waitingRows[0];
-    const startId = first?.start_here ? first.id : undefined;
+    // The server may have marked a row now folded into Optional grading.
+    // Use the first remaining row in its order for both the mark and the action.
+    const startId = (canCompare && inboxOrder) || first?.start_here ? first?.id : undefined;
+    const selectedBatchMeta = byId.get(pickedBatch) ?? (startId ? byId.get(startId) : currentBatch);
+    const directStart = selectedBatchMeta != null &&
+      selectedBatchMeta.batch_id.startsWith("label-cu-") && selectedBatchMeta.example_count === 0;
+    const alreadyDidExamples = Boolean(selectedBatchMeta && examplesDoneMap[selectedBatchMeta.batch_id]);
+    const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
     const optionalSelection = selectedBatchMeta && secondary(selectedBatchMeta.batch_id)
       && pickedBatch !== selectedBatchMeta.batch_id;
     const linkedStart = startId && !byId.has(startId) && !byId.has(pickedBatch) ? startId : undefined;
@@ -1214,7 +1215,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     disabled={!cleanName || loading}
                     ref={primaryAction}
                     data-summary-for={batchIsDone ? selectedBatchMeta.batch_id : undefined}
-                    onClick={() => void startBatch("batch")}
+                    onClick={() => void startBatch("batch", selectedBatchMeta.batch_id)}
                     className="mt-5 w-full min-h-[52px] rounded-xl bg-kit-accent px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
                   >
                     {primaryLabel}
@@ -1223,7 +1224,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     <button
                       type="button"
                       disabled={!cleanName || loading}
-                      onClick={() => void startBatch("examples")}
+                      onClick={() => void startBatch("examples", selectedBatchMeta.batch_id)}
                       className="mt-2.5 w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-xs font-semibold text-text-secondary-strong disabled:opacity-50"
                     >
                       Review {selectedBatchMeta?.example_count ?? 5} practice examples
@@ -1236,7 +1237,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               <button
                 type="button"
                 disabled={!cleanName || loading}
-                onClick={() => void startBatch("examples")}
+                onClick={() => void startBatch("examples", selectedBatchMeta.batch_id)}
                 className="mt-5 w-full min-h-[52px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
               >
                 Start {selectedBatchMeta?.example_count ?? 5} practice examples
@@ -1764,10 +1765,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         !b.record_only && !b.unavailable_reason && !secondary(b.batch_id) && b.batch_id !== finishedBatchId &&
         b.total_items > b.completed_count,
     ) ?? null;
-  const wording = inInbox && (batchDetail?.title ?? selectedBatchMeta?.title) === "Search wording";
+  const wording = inInbox && (batchDetail?.title ?? currentBatch?.title) === "Search wording";
   const purpose =
-    (summary?.used_for || batchDetail?.used_for || selectedBatchMeta?.used_for || "").trim() ||
-    purposeFor(batchDetail?.question_kind ?? selectedBatchMeta?.question_kind, selectedBatchMeta?.short_label) +
+    (summary?.used_for || batchDetail?.used_for || currentBatch?.used_for || "").trim() ||
+    purposeFor(batchDetail?.question_kind ?? currentBatch?.question_kind, currentBatch?.short_label) +
       " What this set is used for is not listed yet.";
   const usedForText = wording && !summary?.answered_count
     ? "This set tests how people ask for a market." +
