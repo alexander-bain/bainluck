@@ -409,6 +409,16 @@ def test_field_by_field_differences_and_r22_r23_gates():
             deadline_b="2023-12-31T23:59:00+00:00",
         )
     )
+    # Identical season-span phrasing on both sides ("by 2023/24") with Dec 31 closes a year apart must still refuse.
+    assert "R01:pair_deadline_difference_hidden" in pairings.pairing_field_differences(
+        PairingContext(
+            claim_a="Norr Harbor clears hurdles by 2023/24",
+            claim_b="Kestrel Field clears hurdles by 2023/24",
+            evidence="Compare the season-span submission windows directly.",
+            deadline_a="2022-12-31T23:59:00+00:00",
+            deadline_b="2023-12-31T23:59:00+00:00",
+        )
+    )
 
     from app.utils.guess_daily_writer import validate_written_card
     from datetime import datetime, timezone
