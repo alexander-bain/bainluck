@@ -122,6 +122,8 @@ def test_contraction_suffix_and_gerund_negated_sufficiency_pass_while_result_cla
     for good_ctx in (
         "Northfield’s a film nominee for the 2025 Orion Crown.",
         "Northfield's the studio for the 2025 Orion Crown.",
+        "Whoever is the title holder enters.",
+        "The studio decides whether Northfield is the title holder.",
     ):
         reasons: list[str] = []
         assert validate_written_card(
@@ -148,6 +150,11 @@ def test_contraction_suffix_and_gerund_negated_sufficiency_pass_while_result_cla
         "Bramble's the title holder.",
         "Harborview's the cup winner already.",
         "Harborview is the reigning cup winner.",
+        "When asked, Bramble's the cup winner.",
+        "If you ask fans, Bramble's the title holder.",
+        "Not surprisingly, Bramble is the title holder.",
+        "Bramble, never shy, is the title holder.",
+        "Until Friday, Harborview is the cup winner.",
     ):
         bad_four_reasons: list[str] = []
         assert validate_written_card(

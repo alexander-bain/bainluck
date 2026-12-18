@@ -3235,13 +3235,14 @@ def _clause_grounding_gaps(
                 _add_gap("crowned")
             copula_role_m = _COPULA_RESULT_ROLE_RE.search(src)
             if copula_role_m is not None:
-                prefix_toks = re.findall(r"[A-Za-z]+", src[: copula_role_m.start()].casefold())
+                local_prefix = re.split(r"[,;:]", src[: copula_role_m.start()])[-1]
+                prefix_toks = re.findall(r"[A-Za-z]+", local_prefix.casefold())
                 last_prefix = prefix_toks[-1] if prefix_toks else ""
                 if (
                     last_prefix not in {"that", "who", "which", "whoever", "whichever", "what"}
                     and not re.search(
                         r"\b(?:if|whether|when|unless|until|not|never)\b",
-                        src[: copula_role_m.start()],
+                        local_prefix,
                         re.I,
                     )
                 ):
