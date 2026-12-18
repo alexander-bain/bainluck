@@ -158,11 +158,65 @@ async def _warm_related_futures(
                 "warm_related_futures: failed for event %s", event_id, exc_info=True
             )
 
+    discovery_warmed = 0
+    if not budget_exhausted:
+        remaining = deadline_s - (time.monotonic() - started)
+        if remaining >= 3.0:
+            try:
+                from app.models.models import Sport
+
+                async with get_task_session() as sport_db:
+                    sport_rows = (
+                        await sport_db.execute(
+                            select(Sport.key)
+                            .join(Event, Event.sport_id == Sport.id)
+                            .where(
+                                Event.commence_time >= now - timedelta(days=14),
+                                Event.commence_time <= now + timedelta(days=14),
+                            )
+                            .distinct()
+                            .limit(25)
+                        )
+                    ).all()
+                    sport_keys = [
+                        row.key
+                        for row in sport_rows
+                        if isinstance(getattr(row, "key", None), str) and row.key
+                    ]
+                for sport_key in sport_keys:
+                    for is_finished in (False, True):
+                        remaining = deadline_s - (time.monotonic() - started)
+                        if remaining < 2.0:
+                            budget_exhausted = True
+                            break
+                        try:
+                            async with get_task_session() as disc_db:
+                                async with asyncio.timeout(min(PER_EVENT_TIMEOUT_SECONDS, remaining)):
+                                    if await events_route._warm_sport_discovery_slots(
+                                        disc_db, sport_key, is_finished, rc=sync_rc
+                                    ):
+                                        discovery_warmed += 1
+                        except Exception:
+                            logger.warning(
+                                "warm_related_futures: discovery warm failed for %s (finished=%s)",
+                                sport_key,
+                                is_finished,
+                                exc_info=True,
+                            )
+                    if budget_exhausted:
+                        break
+            except Exception:
+                logger.warning(
+                    "warm_related_futures: active sport discovery lookup failed",
+                    exc_info=True,
+                )
+
     terminal = "partial" if budget_exhausted or failed else "complete"
     return {
         "terminal": terminal,
         "candidates": len(candidates),
         "warmed": warmed,
+        "discovery_warmed": discovery_warmed,
         "skipped_fresh": skipped_fresh,
         "skipped_uncacheable": skipped_uncacheable,
         "failed": failed,

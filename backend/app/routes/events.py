@@ -32688,6 +32688,289 @@ _RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES = 64
 _SPORT_PLAYER_META_CACHE: dict[tuple[int, int], tuple[float, dict[str, dict]]] = {}
 _SPORT_FAMILY_ROWS_CACHE: dict[tuple[int, int, str], tuple[float, list[SimpleNamespace]]] = {}
 _SERIES_SPORTS_CACHE: dict[tuple[int, str, bool, tuple[int, ...]], tuple[float, bool]] = {}
+_SPORT_COMPAT_IDS_CACHE: dict[tuple[int, str], tuple[float, list[int]]] = {}
+
+
+_SPORT_TO_KALSHI_ROOTS: dict[str, list[str]] = {
+    "basketball": ["KXNBA", "KXWNBA", "KXNCAAMB", "KXNCAAB", "KXNCAAWB"],
+    "americanfootball": ["KXNFL", "KXNCAAF"],
+    "baseball": ["KXMLB", "KXLEADERMLB", "KXNEXTTEAMMLB", "KXCITYMLBEXPAND"],
+    "icehockey": ["KXNHL"],
+    "soccer": ["KXMLS", "KXSOCCER"],
+    "golf": [],  # Golf uses DataGolf, not Kalshi futures
+    "mma": ["KXUFC"],
+    "boxing": ["KXBOXING"],
+    "tennis": ["KXATP", "KXWTA"],
+}
+
+
+def _build_sport_discovery_filters(
+    *,
+    event_sport_key: str,
+    sport_prefix: str,
+    llm_category: str,
+    ext_id_patterns: list[str],
+    compatible_sport_ids: list[int],
+    event_is_finished: bool,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Build shared season & series discovery SQL predicates for a sport + finishedness."""
+    from app.utils import league_scope as _league_scope
+    from app.utils.serie_a_femminile_context import admission_condition
+    from app.utils.sport_keys import KALSHI_FUTURES_TICKER_TO_SPORT_KEY
+
+    now_dt = now_utc or datetime.now(timezone.utc)
+    sport_filters: list[Any] = [
+        FuturesMarket.external_id.like(pat) for pat in ext_id_patterns
+    ]
+    sport_filters.append(FuturesMarket.llm_sport_category == llm_category)
+    if compatible_sport_ids:
+        sport_filters.append(FuturesMarket.sport_id.in_(compatible_sport_ids))
+    for root in _SPORT_TO_KALSHI_ROOTS.get(sport_prefix, []):
+        sport_filters.append(FuturesMarket.external_id.ilike(f"{root}%"))
+
+    rf_status_filter = (
+        or_(
+            FuturesMarket.status.in_(("open", "resolved", "closed")),
+            FuturesMarket.status.is_(None),
+        )
+        if event_is_finished
+        else or_(FuturesMarket.status == "open", FuturesMarket.status.is_(None))
+    )
+    base_season_filters: list[Any] = [rf_status_filter, or_(*sport_filters)]
+    _league_exclusion = _league_scope.exclusion_condition(
+        event_sport_key, FuturesMarket.name, FuturesMarket.external_id
+    )
+    if _league_exclusion is not None:
+        base_season_filters.append(_league_exclusion)
+    _competition_scope = admission_condition(event_sport_key)
+    _competition_filters = [] if _competition_scope is None else [_competition_scope]
+    base_season_filters.extend(_competition_filters)
+    recency_cutoff = (
+        now_dt - timedelta(days=90) if event_is_finished else None
+    )
+    if recency_cutoff is not None:
+        base_season_filters.append(FuturesMarket.updated_at >= recency_cutoff)
+
+    series_ticker_conditions = [
+        FuturesMarket.external_id.ilike(f"{prefix}%")
+        for prefix, sk in KALSHI_FUTURES_TICKER_TO_SPORT_KEY.items()
+        if "series" in prefix and sk == event_sport_key
+    ]
+    series_detection = series_ticker_conditions + [
+        FuturesMarket.name.ilike("%series%")
+    ]
+    return {
+        "sport_filters": sport_filters,
+        "rf_status_filter": rf_status_filter,
+        "base_season_filters": base_season_filters,
+        "competition_scope": _competition_scope,
+        "competition_filters": _competition_filters,
+        "recency_cutoff": recency_cutoff,
+        "series_detection": series_detection,
+    }
+
+
+async def _query_season_market_ids(
+    db: AsyncSession, base_season_filters: list[Any]
+) -> list[int]:
+    """Query tier 1-4 season market IDs capped per tier at ``SEASON_TIER_CAP``."""
+    _tier_query = await db.execute(
+        select(FuturesMarket.id, FuturesMarket.market_tier)
+        .where(
+            *base_season_filters,
+            FuturesMarket.market_tier.in_([1, 2, 3, 4]),
+        )
+        .order_by(FuturesMarket.market_tier, FuturesMarket.id)
+        .limit(400)
+    )
+    _tier_rows = _tier_query.all()
+    _tier_counts: dict[int, int] = {}
+    season_market_ids: list[int] = []
+    for row in _tier_rows:
+        tier = row.market_tier or 4
+        _tier_counts[tier] = _tier_counts.get(tier, 0) + 1
+        if _tier_counts[tier] <= SEASON_TIER_CAP:
+            season_market_ids.append(row.id)
+    return season_market_ids
+
+
+async def _refresh_season_discovery(
+    sport_key: str,
+    event_is_finished: bool,
+    base_season_filters: list[Any],
+    smd: Any,
+) -> None:
+    """Background SWR refresh for ``season_market_discovery`` (#14074)."""
+    from app.services.database import async_session_maker
+
+    _ids, lease = await smd.claim_or_await(
+        sport_key,
+        event_is_finished,
+        max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
+    )
+    if lease is None:
+        return
+    try:
+        async with async_session_maker() as session:
+            fresh_ids = await _query_season_market_ids(session, base_season_filters)
+            await asyncio.to_thread(
+                smd.write, sport_key, event_is_finished, fresh_ids
+            )
+    finally:
+        await asyncio.to_thread(smd.release_build, lease)
+
+
+async def _refresh_series_discovery(
+    sport_key: str,
+    event_is_finished: bool,
+    compatible_sport_ids: tuple[int, ...],
+    probe_filters: list[Any],
+    bind_token: int,
+    smd: Any,
+) -> None:
+    """Background SWR refresh for series-market presence discovery (#14074)."""
+    from app.services.database import async_session_maker
+
+    _cached, lease = await smd.claim_or_await_series(
+        sport_key,
+        event_is_finished,
+        compatible_sport_ids,
+        max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
+    )
+    if lease is None:
+        return
+    try:
+        async with async_session_maker() as session:
+            probe_result = await session.execute(
+                select(FuturesMarket.id).where(*probe_filters).limit(1)
+            )
+            has_series = bool(probe_result.all())
+            _rf_cache_set(
+                _SERIES_SPORTS_CACHE,
+                (bind_token, sport_key, bool(event_is_finished), compatible_sport_ids),
+                has_series,
+                time.monotonic(),
+            )
+            await asyncio.to_thread(
+                smd.write_series,
+                sport_key,
+                event_is_finished,
+                has_series,
+                compatible_sport_ids,
+            )
+    finally:
+        await asyncio.to_thread(smd.release_build, lease)
+
+
+async def _warm_sport_discovery_slots(
+    db: AsyncSession,
+    sport_key: str,
+    event_is_finished: bool,
+    *,
+    rc: Any = None,
+) -> bool:
+    """Pre-warm primary & SWR discovery slots for one `(sport, finishedness)` pair."""
+    import importlib
+
+    _smd = importlib.import_module("app.utils.season_market_discovery")
+
+    if not sport_key:
+        return False
+    need_season = await asyncio.to_thread(
+        _smd.read, sport_key, event_is_finished, rc=rc
+    ) is None
+    sport_prefix = sport_key.split("_")[0]
+    llm_category = _SPORT_PREFIX_TO_LLM_CATEGORY.get(sport_prefix, sport_prefix)
+    is_womens = (
+        sport_key in ("basketball_wnba", "basketball_wncaab")
+        or "_women" in sport_key
+    )
+    is_mens_specific = sport_key in (
+        "basketball_nba",
+        "basketball_ncaab",
+        "americanfootball_nfl",
+        "americanfootball_ncaaf",
+    )
+    ext_id_patterns = (
+        [sport_key + "%"] if (is_womens or is_mens_specific) else [sport_prefix + "%"]
+    )
+    if is_womens or is_mens_specific:
+        prefix_result = await db.execute(select(Sport.id).where(Sport.key == sport_key))
+    else:
+        prefix_result = await db.execute(
+            select(Sport.id).where(Sport.key.like(f"{sport_prefix}%"))
+        )
+    compatible_sport_ids = [row.id for row in prefix_result.all()]
+    compat_tuple = tuple(sorted(compatible_sport_ids))
+    need_series = await asyncio.to_thread(
+        _smd.read_series, sport_key, event_is_finished, compat_tuple, rc=rc
+    ) is None
+    if not need_season and not need_series:
+        return False
+
+    ctx = _build_sport_discovery_filters(
+        event_sport_key=sport_key,
+        sport_prefix=sport_prefix,
+        llm_category=llm_category,
+        ext_id_patterns=ext_id_patterns,
+        compatible_sport_ids=compatible_sport_ids,
+        event_is_finished=event_is_finished,
+    )
+    warmed_any = False
+    if need_season:
+        _ids, lease = await _smd.claim_or_await(
+            sport_key,
+            event_is_finished,
+            max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
+            rc=rc,
+        )
+        if lease is not None:
+            try:
+                ids = await _query_season_market_ids(db, ctx["base_season_filters"])
+                await asyncio.to_thread(
+                    _smd.write, sport_key, event_is_finished, ids, rc=rc
+                )
+                warmed_any = True
+            finally:
+                await asyncio.to_thread(_smd.release_build, lease, rc=rc)
+    if need_series:
+        _has, s_lease = await _smd.claim_or_await_series(
+            sport_key,
+            event_is_finished,
+            compat_tuple,
+            max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
+            rc=rc,
+        )
+        if s_lease is not None:
+            try:
+                probe_filters = [
+                    ctx["rf_status_filter"],
+                    FuturesMarket.event_id.is_(None),
+                    or_(*ctx["sport_filters"]),
+                    or_(*ctx["series_detection"]),
+                    *ctx["competition_filters"],
+                ]
+                if event_is_finished and ctx["recency_cutoff"] is not None:
+                    probe_filters.append(
+                        FuturesMarket.updated_at >= ctx["recency_cutoff"]
+                    )
+                probe_res = await db.execute(
+                    select(FuturesMarket.id).where(*probe_filters).limit(1)
+                )
+                has_series = bool(probe_res.all())
+                await asyncio.to_thread(
+                    _smd.write_series,
+                    sport_key,
+                    event_is_finished,
+                    has_series,
+                    compat_tuple,
+                    rc=rc,
+                )
+                warmed_any = True
+            finally:
+                await asyncio.to_thread(_smd.release_build, s_lease, rc=rc)
+    return warmed_any
 
 
 async def _sport_has_open_series_markets(
@@ -32732,17 +33015,6 @@ async def _sport_has_open_series_markets(
             _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, bool(shared_cached), mono_now)
             return bool(shared_cached)
 
-        leased_val, lease = await _smd.claim_or_await_series(
-            sport_key,
-            event_is_finished,
-            compat_tuple,
-            max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
-        )
-        if leased_val is not None:
-            _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, bool(leased_val), time.monotonic())
-            return bool(leased_val)
-
-    try:
         probe_filters = [
             rf_status_filter,
             FuturesMarket.event_id.is_(None),
@@ -32752,6 +33024,46 @@ async def _sport_has_open_series_markets(
         ]
         if event_is_finished and recency_cutoff is not None:
             probe_filters.append(FuturesMarket.updated_at >= recency_cutoff)
+
+        stale_cached = await asyncio.to_thread(
+            _smd.read_series_stale, sport_key, event_is_finished, compat_tuple
+        )
+        if stale_cached is not None:
+            _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, bool(stale_cached), mono_now)
+            _serve_stale_and_refresh(
+                f"series_disc:{sport_key}:{1 if event_is_finished else 0}:{compat_tuple}",
+                lambda: _refresh_series_discovery(
+                    sport_key,
+                    event_is_finished,
+                    compat_tuple,
+                    probe_filters,
+                    bind_token,
+                    _smd,
+                ),
+            )
+            return bool(stale_cached)
+
+        leased_val, lease = await _smd.claim_or_await_series(
+            sport_key,
+            event_is_finished,
+            compat_tuple,
+            max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
+        )
+        if leased_val is not None:
+            _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, bool(leased_val), time.monotonic())
+            return bool(leased_val)
+    else:
+        probe_filters = [
+            rf_status_filter,
+            FuturesMarket.event_id.is_(None),
+            or_(*sport_filters),
+            or_(*series_detection),
+            *competition_filters,
+        ]
+        if event_is_finished and recency_cutoff is not None:
+            probe_filters.append(FuturesMarket.updated_at >= recency_cutoff)
+
+    try:
         probe_result = await db.execute(
             select(FuturesMarket.id).where(*probe_filters).limit(1)
         )
@@ -33201,6 +33513,43 @@ async def _count_bookmakers_per_outcome(
         _BOOKMAKER_COUNT_SQL, {"outcome_ids": list(outcome_ids)}
     )
     return {row.outcome_id: row.bm_count for row in result.all()}
+
+
+async def _cached_bookmakers_per_outcome(
+    db: AsyncSession, outcome_ids: list[int], *, use_cache: bool = True
+) -> dict[int, int]:
+    """L1 + Redis L2 cached wrapper around ``_count_bookmakers_per_outcome`` (#14074)."""
+    if not outcome_ids:
+        return {}
+    from app.utils.unified_game_read import _session_bind_token
+    from app.utils.withheld_trades_cache import (
+        resolve_cached_bookmaker_counts,
+        store_cached_bookmaker_counts,
+        withheld_trades_cache_enabled,
+    )
+
+    bind_token = _session_bind_token(db) if use_cache else 0
+    cache_active = (
+        use_cache
+        and bind_token != 0
+        and isinstance(db, AsyncSession)
+        and withheld_trades_cache_enabled()
+    )
+    if not cache_active:
+        return await _count_bookmakers_per_outcome(db, outcome_ids)
+
+    cached_hits, missed_ids = await resolve_cached_bookmaker_counts(
+        outcome_ids, engine_key=bind_token
+    )
+    if not missed_ids:
+        return cached_hits
+    fresh = await _count_bookmakers_per_outcome(db, missed_ids)
+    await store_cached_bookmaker_counts(missed_ids, fresh, engine_key=bind_token)
+    if not cached_hits:
+        return fresh
+    merged = dict(cached_hits)
+    merged.update(fresh)
+    return merged
 
 
 # What disqualifies a moneyline is a colon AFTER the matchup, not a colon anywhere:
@@ -33706,16 +34055,34 @@ async def _build_related_futures(
         ext_id_patterns = [sport_prefix + "%"]
 
     # Find compatible sport IDs (for markets that have sport_id populated)
-    if is_womens or is_mens_specific:
-        # Narrow to exact sport key
-        prefix_result = await db.execute(
-            select(Sport.id).where(Sport.key == event_sport_key)
-        )
-    else:
-        prefix_result = await db.execute(
-            select(Sport.id).where(Sport.key.like(f"{sport_prefix}%"))
-        )
-    compatible_sport_ids = [row.id for row in prefix_result.all()]
+    _sport_compat_scope = (
+        event_sport_key if (is_womens or is_mens_specific) else f"{sport_prefix}*"
+    )
+    _sport_compat_key = (_bind_token, _sport_compat_scope)
+    _compat_now = time.monotonic()
+    compatible_sport_ids = (
+        _rf_cache_get(_SPORT_COMPAT_IDS_CACHE, _sport_compat_key, _compat_now)
+        if _bind_token != 0 and not debug
+        else None
+    )
+    if compatible_sport_ids is None:
+        if is_womens or is_mens_specific:
+            # Narrow to exact sport key
+            prefix_result = await db.execute(
+                select(Sport.id).where(Sport.key == event_sport_key)
+            )
+        else:
+            prefix_result = await db.execute(
+                select(Sport.id).where(Sport.key.like(f"{sport_prefix}%"))
+            )
+        compatible_sport_ids = [row.id for row in prefix_result.all()]
+        if _bind_token != 0 and not debug:
+            _rf_cache_set(
+                _SPORT_COMPAT_IDS_CACHE,
+                _sport_compat_key,
+                compatible_sport_ids,
+                _compat_now,
+            )
 
     # #8060 — THE GENDER FILTER WAS NEVER MISSING HERE, IT WAS UNREACHABLE.
     #
@@ -33795,77 +34162,21 @@ async def _build_related_futures(
     #    - external_id LIKE 'KXMLB%' (Kalshi futures tickers — championship, awards, etc.)
     #    - llm_sport_category = 'baseball' (LLM-classified markets)
     #    - sport_id IN (...) (directly linked markets)
-    sport_filters = []
-    for pat in ext_id_patterns:
-        sport_filters.append(FuturesMarket.external_id.like(pat))
-    sport_filters.append(FuturesMarket.llm_sport_category == llm_category)
-    if compatible_sport_ids:
-        sport_filters.append(FuturesMarket.sport_id.in_(compatible_sport_ids))
-
-    # Also match Kalshi futures ticker prefixes (e.g., KXNBA%, KXMLB%, KXNFL%)
-    # These don't start with the Odds API sport key but belong to the same sport.
-    # Use a compact set of root prefixes to avoid generating 30+ ILIKE patterns.
-    _SPORT_TO_KALSHI_ROOTS: dict[str, list[str]] = {
-        "basketball": ["KXNBA", "KXWNBA", "KXNCAAMB", "KXNCAAB", "KXNCAAWB"],
-        "americanfootball": ["KXNFL", "KXNCAAF"],
-        "baseball": ["KXMLB", "KXLEADERMLB", "KXNEXTTEAMMLB", "KXCITYMLBEXPAND"],
-        "icehockey": ["KXNHL"],
-        "soccer": ["KXMLS", "KXSOCCER"],
-        "golf": [],  # Golf uses DataGolf, not Kalshi futures
-        "mma": ["KXUFC"],
-        "boxing": ["KXBOXING"],
-        "tennis": ["KXATP", "KXWTA"],
-    }
-    kalshi_roots = _SPORT_TO_KALSHI_ROOTS.get(sport_prefix, [])
-    for root in kalshi_roots:
-        sport_filters.append(FuturesMarket.external_id.ilike(f"{root}%"))
-
-    # Include markets regardless of status — many Kalshi markets have status=NULL
-    # (never explicitly set). For completed events, also include resolved/closed.
     event_is_finished = _event_is_really_finished(event, datetime.now(timezone.utc))
-    rf_status_filter = (
-        or_(
-            FuturesMarket.status.in_(("open", "resolved", "closed")),
-            FuturesMarket.status.is_(None),
-        )
-        if event_is_finished
-        else or_(FuturesMarket.status == "open", FuturesMarket.status.is_(None))
+    _disc_ctx = _build_sport_discovery_filters(
+        event_sport_key=event_sport_key,
+        sport_prefix=sport_prefix,
+        llm_category=llm_category,
+        ext_id_patterns=ext_id_patterns,
+        compatible_sport_ids=compatible_sport_ids,
+        event_is_finished=event_is_finished,
     )
-    # Tier-aware market discovery:
-    # Pass 1: Season-long markets (tiers 1-4: championship, conference, awards, division)
-    #         These are relevant to any event in the sport. Relatively small set.
-    # Pass 2: Game-specific props (tier 5) — only for THIS event via event_id FK.
-    #         Avoids loading props from every other game in the sport.
-    base_season_filters = [
-        rf_status_filter,
-        or_(*sport_filters),
-    ]
-    # #5798: the five arms above are OR'd, and the two that ARE narrowed to this
-    # exact league constrain nothing because the two wide ones re-admit the same
-    # rows — so an NFL future reaches a college game's pool and
-    # `_team_name_patterns` then picks Jacksonville out of it for South Alabama's
-    # Jaguars. This refuses a market that carries the SIBLING league's mark and
-    # not this league's own. It belongs here, in the query rather than as a
-    # post-filter, because the per-tier cap of 100 below is already cutting 38
-    # markets and most of them are the college rows a college reader wants.
-    # Why the obvious alternatives are inert or harmful: `utils/league_scope.py`.
-    from app.utils import league_scope as _league_scope
-
-    _league_exclusion = _league_scope.exclusion_condition(
-        event_sport_key, FuturesMarket.name, FuturesMarket.external_id
-    )
-    if _league_exclusion is not None:
-        base_season_filters.append(_league_exclusion)
-    # #10319: this exact women's league needs positive competition evidence;
-    # the broad soccer arm and same club names cannot establish that identity.
-    from app.utils.serie_a_femminile_context import admission_condition
-
-    _competition_scope = admission_condition(event_sport_key)
-    _competition_filters = [] if _competition_scope is None else [_competition_scope]
-    base_season_filters.extend(_competition_filters)
-    if event_is_finished:
-        recency_cutoff = datetime.now(timezone.utc) - timedelta(days=90)
-        base_season_filters.append(FuturesMarket.updated_at >= recency_cutoff)
+    sport_filters = _disc_ctx["sport_filters"]
+    rf_status_filter = _disc_ctx["rf_status_filter"]
+    base_season_filters = _disc_ctx["base_season_filters"]
+    _competition_scope = _disc_ctx["competition_scope"]
+    _competition_filters = _disc_ctx["competition_filters"]
+    recency_cutoff = _disc_ctx["recency_cutoff"]
 
     # Load season markets across all tiers in one query with per-tier limits.
     # Uses a window function to rank within each tier, then filters to top 100.
@@ -33885,13 +34196,17 @@ async def _build_related_futures(
     # `debug` bypasses, in both directions, for the same reason the cache ladder
     # at the top of this route does: a debug request must be able to see the
     # uncached truth, and must never publish it to a normal reader.
-    from sqlalchemy import text as _sql_text
-
     from app.utils import season_market_discovery as _smd
 
     season_market_ids = (
         None if debug else await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)
     )
+    _season_served_from_stale = False
+    if season_market_ids is None and not debug:
+        season_market_ids = await asyncio.to_thread(
+            _smd.read_stale, event_sport_key, event_is_finished
+        )
+        _season_served_from_stale = season_market_ids is not None
     # #2316: only a genuine MISS may wait for a peer's build. A slot rejected
     # by the competition-scope re-check below must rebuild here, because the
     # wait would re-read and return the same rejected ids.
@@ -33906,6 +34221,14 @@ async def _build_related_futures(
         )
         if {row.id for row in _scope_result.all()} != set(season_market_ids):
             season_market_ids = None
+            _season_served_from_stale = False
+    if _season_served_from_stale and season_market_ids is not None and not debug:
+        _serve_stale_and_refresh(
+            f"season_disc:{event_sport_key}:{1 if event_is_finished else 0}",
+            lambda: _refresh_season_discovery(
+                event_sport_key, event_is_finished, base_season_filters, _smd
+            ),
+        )
     # #2316: one builder per slot. On a miss, a reader whose peer is already
     # running this scan waits for the peer's answer instead of running its own
     # copy (27 of 87 slow reads on 2026-10-17 overlapped another one). The
@@ -33919,23 +34242,9 @@ async def _build_related_futures(
         )
     if season_market_ids is None:
         try:
-            _tier_query = await db.execute(
-                select(FuturesMarket.id, FuturesMarket.market_tier)
-                .where(
-                    *base_season_filters,
-                    FuturesMarket.market_tier.in_([1, 2, 3, 4]),
-                )
-                .order_by(FuturesMarket.market_tier, FuturesMarket.id)
-                .limit(400)
+            season_market_ids = await _query_season_market_ids(
+                db, base_season_filters
             )
-            _tier_rows = _tier_query.all()
-            _tier_counts: dict[int, int] = {}
-            season_market_ids = []
-            for row in _tier_rows:
-                tier = row.market_tier or 4
-                _tier_counts[tier] = _tier_counts.get(tier, 0) + 1
-                if _tier_counts[tier] <= SEASON_TIER_CAP:
-                    season_market_ids.append(row.id)
             if not debug:
                 await asyncio.to_thread(
                     _smd.write, event_sport_key, event_is_finished, season_market_ids
@@ -34961,7 +35270,9 @@ async def _build_related_futures(
             )
         )
         bookmaker_counts = (
-            await _count_bookmakers_per_outcome(db, multi_book_oids)
+            await _cached_bookmakers_per_outcome(
+                db, multi_book_oids, use_cache=not debug
+            )
             if multi_book_oids
             else {}
         )
