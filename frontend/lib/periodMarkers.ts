@@ -1428,7 +1428,7 @@ function deriveFallbackBoundaries(
   }
 
   // Try scoring plays
-  if (scoringPlays && scoringPlays.length > 1) {
+  if (Array.isArray(scoringPlays) && scoringPlays.length > 1) {
     const boundaries = deriveBoundariesFromScoringPlays(scoringPlays, sport);
     if (boundaries.length > 0) return boundaries;
   }
@@ -1552,11 +1552,20 @@ function deriveBoundariesFromWinProb(
 }
 
 function deriveBoundariesFromScoringPlays(plays: ScoringPlay[], sport?: string | null): PeriodBoundary[] {
+  if (!Array.isArray(plays)) return [];
   // Group scoring plays by period, use earliest timestamp per unique period.
   // Drop any stale earlier-game segment first (L2-163).
   const sorted = keepLatestSession(
-    [...plays]
-      .filter((p) => p.period && p.timestamp)
+    plays
+      .filter(
+        (p): p is ScoringPlay =>
+          Boolean(p) &&
+          typeof p === "object" &&
+          (typeof p.period === "string" ? p.period.length > 0 : Boolean(p.period)) &&
+          typeof p.timestamp === "string" &&
+          p.timestamp.length > 0 &&
+          Number.isFinite(Date.parse(p.timestamp))
+      )
       .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
   );
 

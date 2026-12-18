@@ -79,6 +79,9 @@ jest.mock("@/lib/api", () => ({
 
 import EventDetailPage from "@/app/events/[id]/page";
 import { fetchEvent, fetchEventHistory } from "@/lib/api";
+import { attachScoringPlays } from "@/lib/chartGameState";
+import { derivePeriodBoundaries } from "@/lib/periodMarkers";
+import { computeLastChartPoint } from "@/lib/eventKeyStats";
 
 interface FakeEl {
   nodeType?: number;
@@ -493,5 +496,105 @@ describe("Game page (/events/[id]) — failed vs truly empty states", () => {
       );
       await act(async () => errRoot.unmount());
     }
+  });
+
+  it("skips null and unusable optional scoring_plays entries instead of throwing on the chart", async () => {
+    const validPlay1 = {
+      timestamp: "2025-11-15T00:10:00+00:00",
+      period: "Q1",
+      clock: "08:00",
+      team: "Home",
+      description: "Opening goal",
+      home_score: 1,
+      away_score: 0,
+      scoring_team: "home" as const,
+      is_home: true,
+      type: "score",
+    };
+    const validPlay2 = {
+      timestamp: "2025-11-15T00:25:00+00:00",
+      period: "Q2",
+      clock: "12:00",
+      team: "Away",
+      description: "Equalizer",
+      home_score: 1,
+      away_score: 1,
+      scoring_team: "away" as const,
+      is_home: false,
+      type: "score",
+    };
+    const mixedPlays = [
+      null,
+      {},
+      { period: "Q1", timestamp: null },
+      { period: "Q1", timestamp: "not-a-timestamp" },
+      validPlay1,
+      validPlay2,
+    ] as unknown as Array<typeof validPlay1>;
+
+    const chartPoints: Array<{
+      timestamp: string;
+      home_probability: number;
+      _scoringPlay?: typeof validPlay1;
+    }> = [
+      { timestamp: "2025-11-15T00:10:00+00:00", home_probability: 0.6 },
+      { timestamp: "2025-11-15T00:25:00+00:00", home_probability: 0.5 },
+    ];
+    const attached = attachScoringPlays(
+      chartPoints.map((p) => ({ ...p })),
+      mixedPlays,
+    );
+    expect(attached[0]._scoringPlay).toEqual(validPlay1);
+    expect(attached[1]._scoringPlay).toEqual(validPlay2);
+
+    const boundaries = derivePeriodBoundaries(undefined, undefined, mixedPlays, undefined, "basketball_nba");
+    expect(boundaries.map((b) => b.label)).toEqual(["Q1", "Q2"]);
+
+    const lastPoint = computeLastChartPoint(
+      {
+        scoring_plays: mixedPlays,
+        espn_history: [],
+        win_prob_history: {},
+        history: [{ timestamp: "2025-11-15T00:25:00+00:00", home_probability: 0.5 }],
+        aggregate_line: [],
+        bookmaker_history: {},
+      } as unknown as Parameters<typeof computeLastChartPoint>[0],
+      1,
+      1,
+    );
+    expect(lastPoint?.scoringPlay?.description).toBe("Equalizer");
+
+    mockEvent.mockResolvedValue({
+      id: 90421,
+      home_team: "Alpha Cubs",
+      away_team: "Beta Foxes",
+      sport: "basketball_nba",
+      status: "live",
+      commence_time: "2025-11-15T00:00:00+00:00",
+      home_score: 1,
+      away_score: 1,
+      win_probability_sources: { test: { home_prob: 0.5 } },
+    });
+    mockHistory.mockResolvedValue({
+      history: [{ timestamp: "2025-11-15T00:10:00+00:00", home_probability: 0.6 }],
+      espn_history: [],
+      win_prob_history: { test: [{ timestamp: "2025-11-15T00:10:00+00:00", home_probability: 0.6 }] },
+      aggregate_line: [{ timestamp: "2025-11-15T00:10:00+00:00", home_probability: 0.6 }],
+      bookmaker_history: {},
+      scoring_plays: mixedPlays,
+    });
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <EventDetailPage params={{ id: "90421" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(() => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "odds-chart").length > 0, "chart rendered with mixed scoring_plays");
+    expect(findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "event-history-error")).toHaveLength(0);
+    await act(async () => root.unmount());
   });
 });

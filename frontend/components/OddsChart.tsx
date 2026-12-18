@@ -2268,7 +2268,7 @@ export default function OddsChart({
     // minute, so the point's readout already includes the play (#8565,
     // `attachScoringPlays`); the nearest-point rule put the 17–34 touchdown on
     // a point still carrying 17–27.
-    if (scoringPlays && scoringPlays.length > 0) {
+    if (Array.isArray(scoringPlays) && scoringPlays.length > 0) {
       const sortedPoints = Array.from(dataMap.values()).sort(
         (a, b) => chartTimestampMs(a.timestamp) - chartTimestampMs(b.timestamp)
       );
