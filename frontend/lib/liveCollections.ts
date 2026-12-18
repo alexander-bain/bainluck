@@ -358,19 +358,23 @@ export function parseLiveSetsEnvelope(payload: unknown): LiveCollectionsReadResu
   return { status: "live", collections, refilledAt };
 }
 
+export function liveCollectionMatchesSlug(
+  collection: Pick<LiveKeptCollectionSpec, "slug" | "question_kind">,
+  slug: string,
+): boolean {
+  if (!safeCollectionSlug(slug)) return false;
+  const canonical = publicContainerSlug(slug);
+  return (
+    publicContainerSlug(collection.slug) === canonical ||
+    normalizeQuestionKindSlug(collection.question_kind) === canonical
+  );
+}
+
 export function findLiveKeptCollectionBySlug(
   collections: readonly LiveKeptCollectionSpec[],
   slug: string,
 ): LiveKeptCollectionSpec | null {
-  if (!safeCollectionSlug(slug)) return null;
-  const canonical = publicContainerSlug(slug);
-  return (
-    collections.find(
-      (col) =>
-        publicContainerSlug(col.slug) === canonical ||
-        normalizeQuestionKindSlug(col.question_kind) === canonical,
-    ) ?? null
-  );
+  return collections.find((col) => liveCollectionMatchesSlug(col, slug)) ?? null;
 }
 
 export async function fetchLiveKeptCollection(

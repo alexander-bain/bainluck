@@ -7,6 +7,7 @@ import { CollectionMemberCard } from "./CollectionMemberCard";
 import { KitContainerPageView } from "./KitContainerPageView";
 import {
   fetchLiveKeptCollection,
+  liveCollectionMatchesSlug,
   type LiveKeptCollectionSpec,
 } from "@/lib/liveCollections";
 import PartyControlRow from "@/components/politics/PartyControlRow";
@@ -82,7 +83,10 @@ export default function CollectionHub({
 }) {
   const atlasEnabled = useAtlasPageOptIn();
   const seededHub = initialHub?.slug === slug ? initialHub : acceptedCollection(slug);
-  const seededLive = initialLiveCollection?.slug === slug ? initialLiveCollection : null;
+  const seededLive =
+    initialLiveCollection && liveCollectionMatchesSlug(initialLiveCollection, slug)
+      ? initialLiveCollection
+      : null;
   const [hub, setHub] = useState<Hub | null>(() => seededHub);
   const [liveCollection, setLiveCollection] = useState<LiveKeptCollectionSpec | null>(() => seededLive);
   const [error, setError] = useState<string | null>(null);
@@ -147,7 +151,7 @@ export default function CollectionHub({
       setHub(next.hub); setError(next.error); setPageError(null);
     } catch {
       if (request.current !== controller || !collectionReadAdmitted(slug, ticket)) return;
-      if (latestLive.current?.slug === slug) {
+      if (latestLive.current && liveCollectionMatchesSlug(latestLive.current, slug)) {
         setLiveCollection(latestLive.current);
         setHub(null);
         setError("Couldn't load this collection. Please try again.");
@@ -175,7 +179,7 @@ export default function CollectionHub({
     const hasFreshServerLive =
       !hasFreshServerHub &&
       initialLiveCollection !== null &&
-      initialLiveCollection.slug === slug &&
+      liveCollectionMatchesSlug(initialLiveCollection, slug) &&
       consumedInitialLive.current !== initialLiveCollection;
     if (hasFreshServerHub) {
       consumedInitialHub.current = initialHub;
@@ -212,7 +216,9 @@ export default function CollectionHub({
   const shown = hub?.slug === slug ? hub : null;
   latest.current = shown;
   const shownLive =
-    (!shown || shown.state === "unavailable") && liveCollection?.slug === slug
+    (!shown || shown.state === "unavailable") &&
+    liveCollection !== null &&
+    liveCollectionMatchesSlug(liveCollection, slug)
       ? liveCollection
       : null;
   latestLive.current = shownLive;

@@ -25,7 +25,9 @@ import { KitCardRenderer } from "@/components/discover/kit/KitCardRenderer";
 import { generateMetadata } from "@/app/containers/[slug]/layout";
 import {
   fetchLiveKeptCollection,
+  findLiveKeptCollectionBySlug,
   formatLiveMemberPrice,
+  liveCollectionMatchesSlug,
   parseLiveSetsEnvelope,
 } from "@/lib/liveCollections";
 import { forgetAcceptedCollections } from "@/lib/collections";
@@ -511,5 +513,119 @@ describe("NOW 2.3 live kept-kind collections website reader", () => {
       { id: 8103, name: "North Star Prize", href: "/futures/8103", priceLabel: "11%" },
       { id: 8104, name: "Cedar Festival Award", href: "/futures/8104", priceLabel: "8%" },
     ]);
+  });
+
+  it("renders six-member live collection on both SSR and client reads when opened by normalized kind alias slug", async () => {
+    const aliasMembers = [
+      { id: 9201, name: "Harbor Role A", probability: 0.42 },
+      { id: 9202, name: "Cedar Role B", probability: 0.31 },
+      { id: 9203, name: "Pine Role C", probability: 0.19 },
+      { id: 9204, name: "Maple Role D", probability: 0.08 },
+      { id: 9205, name: "Brook Role E", probability: 0 },
+      { id: 9206, name: "Ridge Role F", probability: null },
+    ];
+    const castingPayload = {
+      kit_page_version: 1,
+      status: "live",
+      refilled_at: "2025-11-15T00:30:00+00:00",
+      count: 1,
+      collections: [
+        {
+          kit_page_version: 1,
+          state: "live",
+          kind: "question_kind",
+          question_kind: "casting",
+          slug: "casting-outlook",
+          title: "Casting",
+          kicker: "ENTERTAINMENT",
+          caption: "6 open roles in active rumors",
+          market_count: 6,
+          section_count: 1,
+          variants: ["plain_bar_stack"],
+          covered_market_ids: aliasMembers.map((m) => m.id),
+          members: aliasMembers,
+          sections: [
+            {
+              kit_version: 1,
+              id: "sec-casting-alias",
+              layout: "stack",
+              variant: "plain_bar_stack",
+              common_headline: "Frontrunners",
+              body: {
+                items: aliasMembers.slice(0, 2).map((m) => ({
+                  id: `row-${m.id}`,
+                  route: { kind: "market", id: m.id, slug: null },
+                  provenance: { market_id: m.id },
+                  marks: [
+                    { mark: "word", text: m.name, width: "flex" },
+                    {
+                      mark: "number",
+                      value: typeof m.probability === "number" ? Math.round(m.probability * 100) : null,
+                      display: typeof m.probability === "number" ? `${Math.round(m.probability * 100)}%` : "—",
+                      unit: "%",
+                    },
+                  ],
+                })),
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const parsedAlias = parseLiveSetsEnvelope(castingPayload);
+    const ssrMatch = findLiveKeptCollectionBySlug(parsedAlias.collections, "casting");
+    expect(ssrMatch?.slug).toBe("casting-outlook");
+    expect(liveCollectionMatchesSlug(ssrMatch!, "casting")).toBe(true);
+
+    // Prevent SSR mount from triggering immediate background network wipe of initialLiveCollection.
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/containers/live-sets")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => castingPayload,
+        } as Response;
+      }
+      return {
+        ok: false,
+        status: 404,
+        json: async () => ({ detail: "Not found" }),
+      } as Response;
+    }) as unknown as typeof fetch;
+
+    // 1. Initial SSR seed on alias URL ("casting" != "casting-outlook")
+    const ssrHost = document.createElement("div");
+    const ssrRoot: Root = createRoot(ssrHost);
+    await act(async () => {
+      ssrRoot.render(<CollectionHub slug="casting" initialHub={null} initialLiveCollection={ssrMatch} />);
+    });
+    const ssrEl = ssrHost as unknown as FakeEl;
+    expect(ssrEl.textContent).toContain("Casting");
+    expect(ssrEl.textContent).toContain("6 open roles in active rumors");
+    expect(ssrEl.textContent).not.toContain("Nothing on this list right now.");
+    for (const m of aliasMembers) {
+      expect(findAll(ssrEl, (el) => el["href"] === `/futures/${m.id}`).length).toBeGreaterThanOrEqual(1);
+    }
+    await act(async () => ssrRoot.unmount());
+
+    // 2. Client-only load on alias URL (no initialLiveCollection, legacy container 404 -> live-sets 200)
+    const clientHost = document.createElement("div");
+    const clientRoot: Root = createRoot(clientHost);
+    await act(async () => {
+      clientRoot.render(<CollectionHub slug="casting" initialHub={null} />);
+    });
+    const clientEl = clientHost as unknown as FakeEl;
+    await until(
+      () => findAll(clientEl, (el) => el["data-testid"] === "live-collection-members").length === 1,
+      "Alias client live collection members",
+    );
+    expect(clientEl.textContent).toContain("Casting");
+    expect(clientEl.textContent).toContain("6 open roles in active rumors");
+    for (const m of aliasMembers) {
+      expect(findAll(clientEl, (el) => el["href"] === `/futures/${m.id}`).length).toBeGreaterThanOrEqual(1);
+    }
+    await act(async () => clientRoot.unmount());
   });
 });
