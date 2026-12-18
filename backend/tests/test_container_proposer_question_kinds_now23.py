@@ -560,6 +560,25 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
         "sentence": "Tests automated proof discovery on an open number-theory conjecture.",
         "source_name": "Market description",
     }
+    assert "(Source:" not in desc_note["sentence"]
+    assert (
+        build_math_problem_sentence(
+            {
+                "name": "Will an AI solve a math conjecture?",
+                "description": "This market resolves to Yes if Polymarket's resolution committee confirms a published proof.",
+            }
+        )
+        is None
+    )
+    assert (
+        build_math_problem_sentence(
+            {
+                "name": "Will an AI solve a math conjecture?",
+                "description": "Settled per Kalshi official rules at year end.",
+            }
+        )
+        is None
+    )
 
     res = propose_top_containers(markets, now=now, max_proposals=50, min_markets=5)
     slugs = [p["slug"] for p in res["pages"]]

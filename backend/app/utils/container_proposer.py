@@ -521,6 +521,13 @@ _OPEN_MATH_SUMMARIES: tuple[tuple[re.Pattern[str], str, str], ...] = (
 )
 
 
+_MATH_DESC_REJECT_RE = re.compile(
+    r"\b(?:kalshi|polymarket|metaculus|manifold|predictit|betfair|draftkings|fanduel)\b|"
+    r"\bthis\s+market\b.*\bresolv|\bresolves?\s+(?:to\s+(?:yes|no)|per|according\s+to)\b|\bsource\s*:",
+    re.IGNORECASE,
+)
+
+
 def build_math_problem_sentence(market: Mapping[str, Any]) -> dict[str, str] | None:
     """Return one plain sentence and source_name explaining an open math problem market."""
     title = str(market.get("name") or market.get("title") or "").strip()
@@ -531,7 +538,7 @@ def build_math_problem_sentence(market: Mapping[str, Any]) -> dict[str, str] | N
             return {"sentence": sentence, "source_name": source_name}
     if desc:
         first_sent = re.split(r"(?<=[.!?])\s+", desc, maxsplit=1)[0].strip()
-        if first_sent:
+        if first_sent and not _MATH_DESC_REJECT_RE.search(first_sent):
             return {"sentence": first_sent, "source_name": "Market description"}
     return None
 
