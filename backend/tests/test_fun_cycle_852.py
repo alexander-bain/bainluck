@@ -1,6 +1,7 @@
 """Two private nights using invented facts and votes. No production requests."""
 
 import importlib
+from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -94,12 +95,20 @@ def example(c, size=460):
     )
 
 
+def opening(frozen):
+    from zoneinfo import ZoneInfo
+
+    return datetime.fromisoformat(frozen["trial"]["day"]).replace(
+        tzinfo=ZoneInfo("America/Los_Angeles")
+    )
+
+
 def votes(frozen):
     rows = [
         dict(
             item_key=k,
             answer="keep" if i % 3 else "great",
-            time=(NOW + timedelta(hours=1)).isoformat(),
+            time=(opening(frozen) + timedelta(hours=1)).isoformat(),
             set=frozen["batch_id"],
             grader="sample",
         )
@@ -114,7 +123,7 @@ def test_every_source_in_the_blind_set_and_one_selected_model(c):
     assert (frozen, ids, pairs) == c.prepare(doc, NOW, inc)
     assert frozen["comparison_supply"] == dict(cards=50, reversals=5)
     assert len(ids) == 170 and all(len(row) == 3 and row[0] == "paper" for row in ids)
-    assert set(frozen["all_sources"]) == set(c.SOURCES)
+    assert set(c.SOURCES) <= set(frozen["all_sources"])
     assert frozen["all_sources"]["random"] >= 17
     assert pairs["day"] == "2025-03-09" and len(pairs["pairs"]) >= 50
     assert set(frozen["attribution"]) == {
@@ -125,7 +134,7 @@ def test_every_source_in_the_blind_set_and_one_selected_model(c):
     assert set(frozen["new_catalog"]) == set(frozen["old_catalog"])
     export = votes(frozen)
     result, model, history = c.score(
-        frozen, export, c.fingerprint(frozen), NOW + timedelta(hours=2)
+        frozen, export, c.fingerprint(frozen), NOW + timedelta(hours=10)
     )
     assert not result["promote"] and model == inc
     assert (
@@ -138,7 +147,7 @@ def test_every_source_in_the_blind_set_and_one_selected_model(c):
     )
     assert "fun:paper:" not in c.n.canonical(result)
     assert set(pairs) == {"day", "pairs"}
-    doc["snapshot"]["history"] = history
+    doc["snapshot"]["history"] = [x for x in history if x["source"] != "evaluation"]
     for row in doc["answers"]:
         row["time"] = (NOW - timedelta(hours=1)).isoformat()
     next_trial, _, _ = c.prepare(
@@ -167,17 +176,17 @@ def test_no_missing_or_mismatched_input_can_become_a_score(c):
         changed = deepcopy(valid)
         changed["rows"][0].update(delta)
         with pytest.raises(ValueError):
-            c.score(frozen, changed, pin, NOW + timedelta(hours=2))
+            c.score(frozen, changed, pin, NOW + timedelta(hours=10))
     for bad in [
         dict(valid, count=0),
         dict(valid, rows=valid["rows"][:-1], count=len(valid["rows"]) - 1),
         dict(valid, batch_id="changed"),
     ]:
         with pytest.raises(ValueError):
-            c.score(frozen, bad, pin, NOW + timedelta(hours=2))
+            c.score(frozen, bad, pin, NOW + timedelta(hours=10))
     frozen["trial"]["margin"] = 0
     with pytest.raises(ValueError):
-        c.score(frozen, valid, pin, NOW + timedelta(hours=2))
+        c.score(frozen, valid, pin, NOW + timedelta(hours=10))
 
 
 def test_filter_before_allocating_and_refuse_an_underfilled_set(c):
@@ -207,7 +216,7 @@ def test_two_nights_carry_votes_and_block_all_prior_slots(c, tmp_path):
     doc, model = example(c)
     frozen, ids, pairs = c.prepare(doc, NOW, model)
     outcome, chosen, feedback = c.score(
-        frozen, votes(frozen), c.fingerprint(frozen), NOW + timedelta(hours=3)
+        frozen, votes(frozen), c.fingerprint(frozen), NOW + timedelta(hours=11)
     )
     root = tmp_path / "2025-03-09"
     root.mkdir()
@@ -232,7 +241,9 @@ def test_two_nights_carry_votes_and_block_all_prior_slots(c, tmp_path):
     previous, used = c.previous_cycles(tmp_path, next_doc, None)
     assert c.n.canonical(previous) == c.n.canonical(chosen)
     assert len(next_doc["answers"]) == len(doc["answers"]) + len(feedback)
-    assert len(next_doc["snapshot"]["history"]) == len(feedback)
+    assert next_doc["snapshot"]["history"] == [
+        x for x in feedback if x["source"] != "evaluation"
+    ]
     assert all(c.practice_key(r["item_key"]) for r in next_doc["answers"])
     plan, proposed, order = c.prepare(next_doc, NOW + timedelta(days=1), previous, used)
     assert not set(map(tuple, ids)) & set(map(tuple, proposed))
@@ -265,7 +276,7 @@ def test_complete_baseline_and_finder_learning(c):
         source = initial["attribution"][row["item_key"]]
         row["answer"] = "great" if source == "decisions" else "dull"
     totals, model, history = c.score(
-        initial, export, c.fingerprint(initial), NOW + timedelta(hours=2)
+        initial, export, c.fingerprint(initial), NOW + timedelta(hours=10)
     )
     assert totals["after"]["great"] == totals["sources"]["decisions"]["judgments"] > 0
     assert len(history) == len(initial["attribution"])
@@ -274,11 +285,13 @@ def test_complete_baseline_and_finder_learning(c):
     next_doc["snapshot"]["previous"] = list(initial["attribution"])
     tomorrow = NOW + timedelta(days=1)
     plain, _, _ = c.prepare(next_doc, tomorrow, model, initial["trial"]["used"])
-    next_doc["snapshot"]["history"] = history
+    next_doc["snapshot"]["history"] = [
+        x for x in history if x["source"] != "evaluation"
+    ]
     learned, _, _ = c.prepare(next_doc, tomorrow, model, initial["trial"]["used"])
     assert learned["all_sources"]["decisions"] > plain["all_sources"]["decisions"]
     assert learned["all_sources"]["random"] >= 17
-    assert set(learned["all_sources"]) == set(c.SOURCES)
+    assert set(c.SOURCES) <= set(learned["all_sources"])
     assert all(learned["all_sources"].values())
 
 
@@ -288,7 +301,7 @@ def test_thin_export_closes_without_a_score(c):
     export = votes(plan)
     export.update(rows=export["rows"][:93], count=93)
     with pytest.raises(ValueError, match="Not enough judgments"):
-        c.score(plan, export, c.fingerprint(plan), NOW + timedelta(hours=3))
+        c.score(plan, export, c.fingerprint(plan), NOW + timedelta(hours=11))
 
 
 def test_comparison_inventory_respects_the_training_boundary(c):
@@ -360,7 +373,7 @@ def test_cli_rehearses_both_nights_without_reopening_answers(
         assert len(c.n.read(day / "pairs.json")["pairs"]) == 70
         assert frozen["comparison_supply"] == {"cards": 50, "reversals": 5}
         export = votes(frozen)
-        Clock.current += timedelta(hours=1)
+        Clock.current += timedelta(hours=10)
         for row in export["rows"]:
             row["time"] = Clock.current.isoformat()
         votes_path = tmp_path / f"votes{i}.json"
@@ -383,13 +396,127 @@ def test_first_complete_batch_sets_reference_even_if_the_challenger_would_win(c)
     # Invent two disjoint leading twenties with a decisive win.
     trial = plan["trial"]
     trial["new"] = trial["old"][20:] + trial["old"][:20]
+    plan["new_catalog"] = trial["new"] + [
+        k for k in plan["new_catalog"] if k not in trial["new"]
+    ]
     result = votes(plan)
     for i, row in enumerate(result["rows"]):
         row["answer"] = "great" if i < 10 else "keep"
-    now = NOW + timedelta(hours=2)
+    now = NOW + timedelta(hours=10)
     first, _, _ = c.score(plan, result, c.fingerprint(plan), now)
     assert first["baseline"] and first["after"]["great_20"] == 10
     assert first["before"]["great_20"] == 0 and not first["promote"]
     plan["baseline"] = False
     later, _, _ = c.score(plan, result, c.fingerprint(plan), now)
     assert later["promote"]
+
+
+def test_measure_both_catalog_leaders_even_when_the_deal_would_hide_them(
+    c, monkeypatch
+):
+    doc, inc = example(c, size=1050)
+    original = c.allocate
+    deals = []
+
+    def observe(*args):
+        draw = original(*args)
+        deals.append(draw.copy())
+        return draw
+
+    monkeypatch.setattr(c, "allocate", observe)
+    # Make the two models disagree on this invented catalog.
+    inc["weights"] = {k: -v for k, v in inc["weights"].items()}
+    frozen, ids, _ = c.prepare(doc, NOW, inc)
+    required = set(frozen["old_catalog"][:20] + frozen["new_catalog"][:20])
+    before = dict(deals[0])
+    assert len(required) > 20 and required - before.keys()
+    for order in ("old", "new"):
+        assert frozen["trial"][order][:20] == frozen[order + "_catalog"][:20]
+    after = {"fun:" + v + ":" + key for v, key, _ in ids}
+    assert len(after) == len(ids) == len(before)
+    assert after - before.keys() == required - before.keys()
+    assert all(
+        k in after for k, s in before.items() if s == "random" or not c.practice_key(k)
+    )
+    assert all(frozen["all_sources"][s] >= 1 for s in c.SOURCES)
+    export = votes(frozen)
+    result, _, history = c.score(
+        frozen, export, c.fingerprint(frozen), NOW + timedelta(hours=12)
+    )
+    added = after - before.keys()
+    evaluation = {x["key"] for x in history if x["source"] == "evaluation"}
+    assert added <= evaluation <= required
+    assert result["sources"]["evaluation"]["judgments"] == len(evaluation)
+    assert all(
+        x["source"] == before[x["key"]] for x in history if x["key"] not in evaluation
+    )
+
+
+def test_refuse_an_incomplete_top_twenty_even_under_a_new_pin(c):
+    doc, inc = example(c, size=1050)
+    frozen, _, _ = c.prepare(doc, NOW, inc)
+    frozen["baseline"] = False
+    for model in ("old_catalog", "new_catalog"):
+        bad = deepcopy(frozen)
+        bad[model][0], bad[model][-1] = bad[model][-1], bad[model][0]
+        with pytest.raises(ValueError, match="top 20"):
+            c.score(bad, votes(bad), c.fingerprint(bad), NOW + timedelta(hours=12))
+
+
+def test_wrong_pacific_day_does_not_score_even_when_after_freeze(c):
+    doc, inc = example(c)
+    frozen, _, _ = c.prepare(doc, NOW, inc)
+    pin = c.fingerprint(frozen)
+    # The clock advances that Sunday. The Pacific day lasts 23 hours.
+    start = datetime(2025, 3, 9, 8, tzinfo=timezone.utc)
+    end = start + timedelta(hours=23)
+    export = votes(frozen)
+    for row in export["rows"]:
+        row["time"] = start.isoformat()
+    for stamp in (start - timedelta(microseconds=1), end):
+        export["rows"][0]["time"] = stamp.isoformat()
+        with pytest.raises(ValueError, match="Pacific day"):
+            c.score(frozen, export, pin, end + timedelta(hours=1))
+    export["rows"][0]["time"] = (end - timedelta(microseconds=1)).isoformat()
+    c.score(frozen, export, pin, end + timedelta(hours=1))
+
+
+def test_never_spend_random_reserved_or_last_finder_slot_on_leaders(c):
+    doc, _ = example(c)
+    first, second, third, fourth = list(doc["features"])[:4]
+    reserved = next(
+        row["key"] for row in doc["open_records"] if not c.practice_key(row["key"])
+    )
+    draw = [(first, "random"), (second, "daily"), (reserved, "daily")]
+    assert c.include_leaders(draw, {first}, "day") == draw
+    with pytest.raises(ValueError, match="both top 20"):
+        c.include_leaders(draw, {third}, "day")
+    covered = c.include_leaders(draw + [(fourth, "daily")], {third}, "day")
+    assert dict(covered)[third] == "evaluation"
+    assert dict(covered)[first] == "random"
+    assert dict(covered)[reserved] == "daily"
+    assert sum(k in dict(covered) for k in (second, fourth)) == 1
+
+
+def test_favored_finder_gets_no_extra_credit_for_leaders(c):
+    # Each finder originally drew 15 practice cards, four Great. The two
+    # models favor the first finder and agree on fewer of the others' Greats.
+    keys = list(
+        islice((k for i in count() if c.practice_key(k := f"fun:paper:vote-{i}")), 400)
+    )
+    sources = c.SOURCES[:-1]
+    draw = [(key, sources[i // 15]) for i, key in enumerate(keys[:120])]
+    great = {k for i, (k, _) in enumerate(draw) if i % 15 < 4}
+    known = {k for i, (k, _) in enumerate(draw) if i % 15 < (4 if i < 15 else 1)}
+    leaders = known | set(keys[120 : 120 + 40 - len(known)])
+    judgments = Counter()
+    wins = Counter()
+    for night in range(300):
+        result = dict(c.include_leaders(draw, leaders, f"day-{night}"))
+        assert len(result) == 120 and leaders <= result.keys()
+        for k, source in result.items():
+            if source != "evaluation":
+                judgments[source] += 1
+                wins[source] += k in great
+    for source in sources:
+        assert abs(wins[source] / judgments[source] - 4 / 15) < 0.015
