@@ -6,7 +6,9 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +24,14 @@ Entry = tuple[str, str, int, str]
 
 class Incomplete(ValueError):
     """The full reviewed list cannot be offered as written."""
+
+
+def closes(day: str) -> datetime:
+    """First instant outside this Pacific day, including clock changes."""
+    tomorrow = date.fromisoformat(day) + timedelta(days=1)
+    return datetime.combine(
+        tomorrow, datetime.min.time(), tzinfo=ZoneInfo("America/Los_Angeles")
+    ).astimezone(timezone.utc)
 
 
 def filename(day: str, entries: Iterable[Entry]) -> str:
@@ -84,7 +94,7 @@ async def load(db: AsyncSession) -> dict | None:
         ).where(
             FuturesMarket.id.in_(sorted(index)),
             FuturesMarket.status == "open",
-            FuturesMarket.resolution_date > now,
+            FuturesMarket.resolution_date >= closes(day),
         )
     )
     entries = []

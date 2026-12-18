@@ -4392,6 +4392,7 @@ async def list_unified_label_batches(
     )
 
     extra_specs: list[dict[str, Any]] = []
+    daily_status = [STALE_SLATE_REFUSAL_MESSAGE] if refused_stale else []
     access = account_access_level(request)
     if access == "owner":
         if cu_inbox is True and fun_compare is True:
@@ -4399,6 +4400,7 @@ async def list_unified_label_batches(
             try:
                 picks = await fresh_picks.load(db)
             except fresh_picks.Incomplete:
+                daily_status.append("New picks is unavailable. Your saved answers are safe.")
                 logging.getLogger(__name__).warning("Withheld an incomplete New picks set")
             else:
                 if picks:
@@ -4476,7 +4478,7 @@ async def list_unified_label_batches(
         "flagged_resolved_count": resolved_summary["resolved_count"],
         "flagged_resolved_message": resolved_summary["banner_message"],
         "flagged_changes": resolved_summary.get("flagged_changes", []),
-        "daily_status_message": STALE_SLATE_REFUSAL_MESSAGE if refused_stale else None,
+        "daily_status_message": " ".join(daily_status) or None,
         **(
             inbox_list(
                 batches,

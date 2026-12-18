@@ -25,7 +25,13 @@ EXPORT = ROOT + "/answers-export"
 
 @pytest.fixture
 def fresh(catalog, monkeypatch, tmp_path):
-    monkeypatch.setattr(daily_label_set, "utc_now", lambda: NOW)
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(daily_label_set, "datetime", FixedDateTime)
+    monkeypatch.setattr(routes, "datetime", FixedDateTime)
     directory = tmp_path / "new"
     directory.mkdir()
     monkeypatch.setattr(picks, "DIRECTORY", directory)
@@ -173,9 +179,41 @@ async def test_no_shortened_or_substituted_deal(fresh, change):
         db.commit()
         listing = await c.get(WEB)
         assert BATCH not in listing.text and fun.FUN_BASELINE in listing.text
+        assert "New picks is unavailable" in listing.json()["daily_status_message"]
         assert (await c.get(DETAIL)).status_code == 409
         assert (await c.post(ANSWER, json=vote(first[1]))).status_code == 409
         assert db.query(RankingGrade).count() == 1
+
+
+@pytest.mark.asyncio
+async def test_same_day_close_never_opens_and_only_owner_gets_a_notice(
+    fresh, monkeypatch
+):
+    db, path = fresh
+    # March 9 has a 23-hour Pacific day. 22:00 UTC is 3 PM in California.
+    market = db.get(FuturesMarket, 201)
+    market.resolution_date = NOW
+    db.commit()
+    async with client() as c:
+        for hour in (19, 23):
+            monkeypatch.setattr(
+                daily_label_set, "utc_now", lambda: NOW.replace(hour=hour)
+            )
+            assert (await c.get(DETAIL)).status_code == 409
+            listing = (await c.get(WEB)).json()
+            assert "New picks is unavailable" in listing["daily_status_message"]
+            assert not any(b["id"] == BATCH for b in listing["inbox_order"])
+        for role in ("h", "a"):
+            c.headers["Authorization"] = "Bearer " + role
+            assert "New picks is unavailable" not in (await c.get(WEB)).text
+        c.headers["Authorization"] = "Bearer o"
+        market.resolution_date = NOW + timedelta(hours=9)
+        db.commit()
+        assert (await c.get(DETAIL)).status_code == 200
+        assert "New picks is unavailable" not in (await c.get(WEB)).text
+        path.rename(path.with_suffix(".off"))
+        assert (await c.get(DETAIL)).status_code == 404
+        assert "New picks is unavailable" not in (await c.get(WEB)).text
 
 
 def test_only_ids_in_dated_sets_and_no_prior_exposures():
