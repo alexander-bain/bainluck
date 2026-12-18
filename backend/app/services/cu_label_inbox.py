@@ -560,6 +560,7 @@ async def report(
             book, version = await load(db, other)
             summary = inbox.progress(book, other, label, today, can_record=True)
             summary["terms_editor"] = terms.editor(other, label, book, version)
+            summary["guess_ideas"] = ideas_editor(other, label, book, version)
             work_book = deepcopy(book)
             await _hydrate_stored_grades(db, other, work_book, plan, today)
             if work_book.get("work") or (
@@ -576,6 +577,44 @@ async def report(
                 summary.update(earned)
             helpers.append(summary)
     return dict(personal=personal, helpers=helpers, **extra)
+
+
+def ideas_editor(uid: int, label: str, book: dict, version: int | None) -> dict:
+    active = book.get("guess_ideas") is True
+    return dict(
+        active=active,
+        revision=inbox.fingerprint(["guess-ideas/v1", uid, label, version, active]),
+    )
+
+
+async def assign_ideas(
+    db: AsyncSession, owner: int, revision: str, active: bool
+) -> dict:
+    """Only change the selected account's assignment. Preserve its history."""
+    async for uid, label in helper_accounts(db):
+        if uid == owner:
+            continue
+        book, version = await load(db, uid)
+        editor = ideas_editor(uid, label, book, version)
+        if not hmac.compare_digest(editor["revision"], revision):
+            continue
+        target = (
+            await db.execute(
+                select(User.id)
+                .where(
+                    User.id == uid,
+                    User.access_level == "labeler",
+                    User.deletion_retry_at.is_(None),
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if target is None:
+            break
+        await save(db, uid, {**book, "guess_ideas": active}, version, utc_now(), helper_only=True)
+        await commit_answer(db)
+        return {"status": "ok"}
+    raise HTTPException(409, "Assignment changed. Refresh and try again.")
 
 
 async def save_terms(db: AsyncSession, request: Request, owner: int) -> dict:
