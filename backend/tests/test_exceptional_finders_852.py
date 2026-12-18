@@ -293,3 +293,74 @@ def test_new_milestones_respect_probability_history_and_one_place_per_subject():
     pools, _ = competing(rows, NOW, [], [], previous=["5"])
     assert pools["milestone"] == ["1", "6"]
     assert competing(reversed(rows), NOW, [], [], previous=["5"])[0] == pools
+
+
+def test_crowded_cross_topic_buckets_keep_finding_unused_partners():
+    rows = [make(i, 0.35, "arts", familiar=True) for i in range(100)]
+    rows += [make(i, 0.36, "science") for i in range(100, 200)]
+    pools, formats = competing(rows, NOW, [], [])
+    assert len(formats) == 100
+    assert {k for card in formats for k in card.members} == {r.key for r in rows}
+    assert len(pools["comparisons"]) == 200
+    assert all(card.kind == "cross_topic" for card in formats)
+    assert (pools, formats) == competing(reversed(rows), NOW, [], [])
+
+
+def test_familiar_partners_are_available_beyond_unclear_choices():
+    rows = [make(i, 0.51, "film") for i in range(50)]
+    rows += [make(i, 0.53, "science", familiar=i >= 90) for i in range(50, 100)]
+    _, formats = competing(rows, NOW, [], [])
+    assert len(formats) == 10
+    assert all(any(int(k) >= 90 for k in card.members) for card in formats)
+
+
+def test_cross_topic_pairing_keeps_subject_familiarity_and_price_limits():
+    anchor = make(1, 0.05, "music")
+    peers = [
+        replace(make(2, 0.06, "science", familiar=True), subject=anchor.subject),
+        make(3, 0.04, "science", familiar=True),
+        make(4, 0.05, "science", familiar=True),
+        make(5, 0.09, "science", familiar=True),
+        make(6, 0.07, "science"),
+        make(7, 0.08, "music", familiar=True),
+    ]
+    for peer in peers:
+        assert not competing([anchor, peer], NOW, [], [])[1]
+    peer = make(8, 0.08, "science", familiar=True)
+    assert len(competing([anchor, peer], NOW, [], [])[1]) == 1
+    assert not competing([anchor, peer], NOW, [], [], previous=["8"])[1]
+
+
+def test_cross_topic_pairs_use_the_closest_gap_across_the_whole_pool():
+    rows = [
+        make(1, 0.32, "science"),
+        make(2, 0.35, "music", familiar=True),
+        make(3, 0.36, "arts"),
+    ]
+    _, cards = competing(rows, NOW, [], [])
+    assert len(cards) == 1 and set(cards[0].members) == {"2", "3"}
+
+
+def test_two_familiar_anchors_can_support_two_comparisons():
+    rows = [
+        make(1, 0.52, "arts", familiar=True),
+        make(2, 0.53, "music", familiar=True),
+        make(3, 0.54, "music"),
+        make(4, 0.55, "arts"),
+    ]
+    _, cards = competing(rows, NOW, [], [])
+    assert {tuple(sorted(x.members)) for x in cards} == {("1", "3"), ("2", "4")}
+    # Two familiar subjects can pair when neither has a less familiar partner.
+    assert len(competing(rows[:2], NOW, [], [])[1]) == 1
+
+
+def test_equal_gap_favors_a_subject_that_does_not_already_have_a_pair():
+    rows = [
+        make(1, 0.50, "music", familiar=True),
+        make(2, 0.51, "science"),
+        make(3, 0.60, "music", familiar=True),
+        replace(make(4, 0.61, "science"), subject="s2"),
+        make(5, 0.59, "science"),
+    ]
+    _, cards = competing(rows, NOW, [], [])
+    assert {k for card in cards for k in card.members} == {"1", "2", "3", "5"}
