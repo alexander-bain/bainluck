@@ -494,22 +494,119 @@ def test_comparison_reader_uses_only_designated_read_grant(monkeypatch, address)
     assert address in line and sentinel not in line and SECRET_TOKEN not in line
 
 
-@pytest.mark.parametrize("configured", [None, "", " ", "r" * 31])
+@pytest.mark.parametrize("configured", ["r" * 31])
 @pytest.mark.parametrize("address", _PROTECTED)
 def test_comparisons_refuse_before_any_connection_without_read_grant(
     monkeypatch, configured, address
 ):
     monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
-    if configured is None:
-        monkeypatch.delenv("ADMIN_READONLY_TOKEN", raising=False)
-    else:
-        monkeypatch.setenv("ADMIN_READONLY_TOKEN", configured)
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", configured)
     with pytest.raises(rr.ReadOnlyRefusedError, match="ADMIN_READONLY_TOKEN"):
         rr.readonly_get(
             address,
             issue="14083",
             lane="test",
             urlopen=lambda *a, **kw: pytest.fail("unexpected connection"),
+        )
+
+
+@pytest.mark.parametrize("heroku_value", [None, "", " ", "r" * 31])
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_comparisons_refuse_before_target_request_when_heroku_lacks_read_grant(
+    monkeypatch, heroku_value, address
+):
+    monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
+    monkeypatch.delenv("ADMIN_READONLY_TOKEN", raising=False)
+    heroku_key = "heroku-secret-key-859a"
+    fake_netrc = MagicMock()
+    fake_netrc.authenticators.return_value = ("user", None, heroku_key)
+    monkeypatch.setattr(rr.netrc, "netrc", lambda: fake_netrc)
+
+    urls = []
+
+    def fake_open(req, timeout=30):
+        urls.append(req.full_url)
+        if req.full_url == "https://api.heroku.com/apps/bainluck/config-vars":
+            cfg = {"ADMIN_TOKEN": SECRET_TOKEN}
+            if heroku_value is not None:
+                cfg["ADMIN_READONLY_TOKEN"] = heroku_value
+            return _FakeResponse(json.dumps(cfg).encode("utf-8"))
+        raise AssertionError(f"unexpected request to {req.full_url}")
+
+    with pytest.raises(rr.ReadOnlyRefusedError, match="ADMIN_READONLY_TOKEN"):
+        rr.readonly_get(
+            address,
+            issue="14083",
+            lane="test",
+            urlopen=fake_open,
+        )
+    assert urls == ["https://api.heroku.com/apps/bainluck/config-vars"]
+
+
+@pytest.mark.parametrize("env_value", [None, "", " "])
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_comparisons_read_grant_from_heroku_config_vars_in_memory(
+    monkeypatch, env_value, address
+):
+    ro_token = "r" * 40
+    heroku_key = "heroku-secret-key-859a"
+    monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
+    if env_value is None:
+        monkeypatch.delenv("ADMIN_READONLY_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("ADMIN_READONLY_TOKEN", env_value)
+    fake_netrc = MagicMock()
+    fake_netrc.authenticators.return_value = ("user", None, heroku_key)
+    monkeypatch.setattr(rr.netrc, "netrc", lambda: fake_netrc)
+
+    seen_reqs = []
+
+    def fake_open(req, timeout=60):
+        seen_reqs.append((req.full_url, req.get_method(), req.get_header("Authorization")))
+        if req.full_url == "https://api.heroku.com/apps/bainluck/config-vars":
+            return _FakeResponse(
+                json.dumps({"ADMIN_TOKEN": SECRET_TOKEN, "ADMIN_READONLY_TOKEN": ro_token}).encode("utf-8")
+            )
+        return _FakeResponse(b'{"count": 50, "rows": []}')
+
+    payload, line = rr.readonly_get(
+        address,
+        issue="14083",
+        lane="Atlas",
+        urlopen=fake_open,
+    )
+    assert payload == {"count": 50, "rows": []}
+    assert seen_reqs == [
+        ("https://api.heroku.com/apps/bainluck/config-vars", "GET", f"Bearer {heroku_key}"),
+        (rr.DEFAULT_API + address, "GET", f"Bearer {ro_token}"),
+    ]
+    assert ro_token not in line and heroku_key not in line and SECRET_TOKEN not in line
+
+
+def test_read_admin_readonly_token_never_leaks_heroku_key_on_error(monkeypatch):
+    monkeypatch.delenv("ADMIN_READONLY_TOKEN", raising=False)
+    heroku_key = "heroku-secret-key-xyz987"
+    fake_netrc = MagicMock()
+    fake_netrc.authenticators.return_value = ("user", None, heroku_key)
+
+    def fail_open(req, timeout=30):
+        raise urllib.error.URLError(f"failed with {heroku_key}")
+
+    with pytest.raises(rr.ReadOnlyRequestError) as excinfo:
+        rr.read_admin_readonly_token(urlopen=fail_open, netrc_loader=lambda: fake_netrc)
+    assert heroku_key not in str(excinfo.value)
+    assert "[REDACTED]" in str(excinfo.value)
+
+
+def test_localhost_export_never_fetches_heroku_read_grant(monkeypatch):
+    monkeypatch.delenv("ADMIN_READONLY_TOKEN", raising=False)
+    monkeypatch.setenv("BAINLUCK_API", "http://127.0.0.1:8000")
+    with pytest.raises(rr.ReadOnlyRefusedError, match="test provider"):
+        rr.readonly_get(
+            _COMPARISONS,
+            issue="14083",
+            lane="Atlas",
+            urlopen=lambda *a, **kw: pytest.fail("network must not be called"),
         )
 
 
