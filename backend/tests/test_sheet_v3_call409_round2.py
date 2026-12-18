@@ -73,3 +73,32 @@ def test_r16_allows_music_chart_runner_up_and_keeps_contestant_placing_refused()
         )
     )
     assert "R16:contestant_placing" in faults
+
+    # Dropped generic tokens must STILL be refused when not tied to a named music/box-office chart.
+    for ev in (
+        "The finalist took 2nd place on a billboard downtown.",
+        "The runner-up finished inside the design poll top 100.",
+        "The runner-up finished inside the dance-off top 40.",
+    ):
+        dropped_faults = validate_sheet_v3_single_card(
+            SheetV3Context(
+                claim="Kestrel reaches the cutoff",
+                evidence=ev,
+            )
+        )
+        assert "R16:contestant_placing" in dropped_faults
+
+    # Specific chart phrasing remains allowed.
+    for ev in (
+        "The runner-up spot on the top 40 chart counts.",
+        "The runner-up spot on the Billboard 200 counts.",
+    ):
+        assert (
+            validate_sheet_v3_single_card(
+                SheetV3Context(
+                    claim="Kestrel finishes high this week",
+                    evidence=ev,
+                )
+            )
+            == []
+        )
