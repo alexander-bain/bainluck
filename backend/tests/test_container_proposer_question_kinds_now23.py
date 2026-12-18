@@ -9,6 +9,20 @@ from typing import Any
 import pytest
 
 
+class _FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz: Any = None) -> datetime:
+        base = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+        return base if tz is None else base.astimezone(tz)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.utils.kit_container_page_builder as kcpb
+
+    monkeypatch.setattr(kcpb, "datetime", _FrozenDateTime)
+
+
 def _make_market(
     mid: int,
     name: str,
@@ -478,3 +492,177 @@ def test_question_kind_tightened_against_reviewer_misclassifications() -> None:
         spec = classify_question_kind(payload)
         got = spec.kind if spec is not None else None
         assert got == expected_kind, f"{title!r} ({category}): expected {expected_kind!r}, got {got!r}"
+
+
+@pytest.mark.asyncio
+async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> None:
+    """NOW 2.3 step 2: 6 owner kinds (with AI math plain sentences & engagements), kinds first, cap 50."""
+    from inspect import signature
+    from app.tasks.container_proposer import (
+        propose_uncovered_containers,
+        run_nightly_container_proposer,
+    )
+    from app.utils.container_proposer import (
+        QUESTION_KIND_SPECS,
+        build_live_kept_collections,
+        build_math_problem_sentence,
+        classify_question_kind,
+        propose_top_containers,
+    )
+
+    assert [s.kind for s in QUESTION_KIND_SPECS[:6]] == [
+        "release_delays",
+        "casting",
+        "stat_leaders",
+        "league_champions",
+        "ai_open_math",
+        "engagements",
+    ]
+    assert signature(run_nightly_container_proposer).parameters["max_proposals"].default == 50
+    assert signature(propose_uncovered_containers).parameters["max_proposals"].default == 50
+
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+    markets = [
+        # ai_open_math (7 distinct events across 3 disjoint sections)
+        _make_market(501, "Will an AI prove the Riemann hypothesis?", category="tech", prob=0.35, res_days=10, now=now),
+        _make_market(502, "Will an AI solve P vs NP?", category="tech", prob=0.32, res_days=15, now=now),
+        _make_market(503, "Will an AI solve the Navier-Stokes Millennium Prize problem?", category="tech", prob=0.08, res_days=90, now=now),
+        _make_market(504, "Will an AI resolve the Collatz conjecture?", category="tech", prob=0.11, res_days=90, now=now),
+        _make_market(505, "Will an AI prove Goldbach's conjecture?", category="tech", prob=0.45, res_days=90, now=now),
+        _make_market(506, "Will an AI solve an open Erdos problem?", category="tech", prob=0.06, res_days=90, now=now),
+        _make_market(507, "Will an AI prove the twin prime conjecture?", category="tech", prob=0.55, res_days=90, now=now),
+        _make_market(508, "Will an AI solve the Hodge conjecture?", category="tech", prob=0.22, res_days=5, now=now),
+        _make_market(509, "Will an AI solve the Yang-Mills mass gap?", category="tech", prob=0.72, res_days=90, now=now),
+        # engagements (9 distinct events across 3 disjoint sections)
+        _make_market(601, "Will Taylor Swift get engaged?", category="entertainment", prob=0.35, res_days=10, now=now),
+        _make_market(602, "Will Zendaya and Tom Holland get engaged?", category="entertainment", prob=0.32, res_days=15, now=now),
+        _make_market(603, "Will Dua Lipa get engaged?", category="entertainment", prob=0.08, res_days=90, now=now),
+        _make_market(604, "Will Kylie Jenner get engaged?", category="entertainment", prob=0.11, res_days=90, now=now),
+        _make_market(605, "Will Selena Gomez announce their engagement?", category="entertainment", prob=0.45, res_days=90, now=now),
+        _make_market(606, "Will Sabrina Carpenter get engaged?", category="entertainment", prob=0.06, res_days=90, now=now),
+        _make_market(607, "Will Travis Kelce and Taylor Swift get engaged?", category="entertainment", prob=0.55, res_days=90, now=now),
+        _make_market(608, "Will Billie Eilish get engaged?", category="entertainment", prob=0.24, res_days=5, now=now),
+        _make_market(609, "Will Olivia Rodrigo get engaged?", category="entertainment", prob=0.71, res_days=90, now=now),
+        _make_market(610, "Will Emma Watson get engaged?", category="entertainment", prob=0.41, res_days=4, now=now),
+        # High-interest topic_stem cluster (3 distinct sections) that must still rank AFTER question_kind proposals
+        {**_make_market(701, "Nvidia ship chip Before Jun 18 2024", category="tech", event_title="Nvidia", prob=0.35, volume=90000.0, res_days=8, now=now), "external_id": "NVDA701-1"},
+        {**_make_market(702, "Nvidia ship chip Before Jul 02 2024", category="tech", event_title="Nvidia", prob=0.68, volume=90000.0, res_days=22, now=now), "external_id": "NVDA702-2"},
+        {**_make_market(703, "Nvidia pass audit by Jun 28", category="tech", event_title="Nvidia", prob=0.72, volume=90000.0, res_days=18, now=now), "external_id": "NVDA703-3"},
+        {**_make_market(704, "Nvidia launch hub by Jun 25", category="tech", event_title="Nvidia", prob=0.44, volume=90000.0, res_days=15, now=now), "external_id": "NVDA704-4"},
+        {**_make_market(705, "Nvidia acquire lab in 2027", category="tech", event_title="Nvidia", prob=0.14, volume=90000.0, res_days=80, now=now), "external_id": "NVDA705-5"},
+        {**_make_market(706, "Nvidia open Tokyo site in 2027", category="tech", event_title="Nvidia", prob=0.08, volume=90000.0, res_days=120, now=now), "external_id": "NVDA706-6"},
+        {**_make_market(707, "Nvidia split stock in 2027", category="tech", event_title="Nvidia", prob=0.06, volume=90000.0, res_days=130, now=now), "external_id": "NVDA707-7"},
+    ]
+
+    assert classify_question_kind({"name": "Will voter engagement rise in November?"}) is None
+    assert classify_question_kind({"name": "Will user engagement drop on app?"}) is None
+    assert classify_question_kind({"name": "Will the US be engaged in a war with Iran before 2027?"}) is None
+    assert classify_question_kind({"name": "Will Russia be engaged in direct combat with NATO?"}) is None
+    assert classify_question_kind({"name": "Will China be engaged by the UN in talks?"}) is None
+    assert classify_question_kind({"name": "Will the Fed propose marriage tax changes?"}) is None
+    assert classify_question_kind({"name": "Will the Vatican get engaged with China on bishops?"}) is None
+    assert classify_question_kind({"name": "Will Taylor Swift and Travis Kelce get engaged?", "category": "politics"}) is None
+    assert classify_question_kind({"name": "Will Person A propose marriage to Person B?"}).kind == "engagements"
+    assert classify_question_kind({"name": "Will Bill Belichick and Jordon Hudson get engaged?"}).kind == "engagements"
+    assert classify_question_kind({"name": "Will Travis Kelce propose to Taylor Swift?"}).kind == "engagements"
+    assert classify_question_kind({"name": "Will Selena Gomez announce her engagement?"}).kind == "engagements"
+    assert classify_question_kind({"name": "Will Zendaya be engaged before 2026?"}).kind == "engagements"
+    assert classify_question_kind({"name": "Will Taylor Swift be engaged by June 30?"}).kind == "engagements"
+    # Ask 1 (rounds 1 & 2): ai_open_math requires AI as solver by shape and refuses negations
+    assert classify_question_kind({"name": "Will the Riemann hypothesis be proven by 2030?"}) is None
+    assert classify_question_kind({"name": "Will Terence Tao prove the twin prime conjecture?"}) is None
+    assert classify_question_kind({"name": "Will a human prove Goldbach's conjecture without AI?"}) is None
+    assert classify_question_kind({"name": "Will the Collatz conjecture be solved before 2030?"}) is None
+    assert classify_question_kind({"name": "Will a human, not an AI, prove the Riemann hypothesis first?"}) is None
+    assert classify_question_kind({"name": "Will humans rather than AI solve the Collatz conjecture?"}) is None
+    assert classify_question_kind({"name": "Will the Collatz conjecture be solved by an AI before 2030?"}).kind == "ai_open_math"
+    assert classify_question_kind({"name": "Will mathematicians use AI to solve Goldbach's conjecture?"}).kind == "ai_open_math"
+    assert classify_question_kind({"name": "Will an AI-generated proof of Goldbach's conjecture be accepted?"}).kind == "ai_open_math"
+    assert classify_question_kind({"name": "Will Company X go public via IPO?"}).kind == "ipo_and_launches"
+    # Ask 2 (rounds 1 & 2): curated sentence only when title names exactly one problem, never from description alone
+    erdos_note = build_math_problem_sentence(
+        {
+            "name": "Will AI solve an Erdos problem by 2026?",
+            "description": "Unlike the twin prime conjecture, this problem stays combinatorial.",
+        }
+    )
+    assert erdos_note is not None and erdos_note["source_name"] == "Erdos Problems"
+    collatz_note = build_math_problem_sentence(
+        {
+            "name": "Will AI prove the Collatz conjecture by 2027?",
+            "description": "Unlike the Riemann hypothesis, the iteration is elementary.",
+        }
+    )
+    assert collatz_note is not None and collatz_note["source_name"] == "American Mathematical Society"
+    millennium_note = build_math_problem_sentence(
+        {
+            "name": "Will AI solve a Millennium Prize problem by 2030?",
+            "description": "For example, the Riemann hypothesis remains open.",
+        }
+    )
+    assert millennium_note == {
+        "sentence": "Asks whether AI can solve one of the seven Millennium Prize Problems selected in 2000.",
+        "source_name": "Clay Mathematics Institute",
+    }
+    assert (
+        build_math_problem_sentence(
+            {"name": "Will AI prove the Riemann hypothesis or Goldbach's conjecture first?"}
+        )
+        is None
+    )
+    assert build_math_problem_sentence({"name": "Will an AI solve a math conjecture?"}) is None
+    for ignored_desc in (
+        "Tests automated proof discovery on an open number-theory conjecture.",
+        "The abc conjecture links the prime factors of a, b and a+b.",
+        "This market resolves to Yes if Polymarket's resolution committee confirms a published proof.",
+        "Settled per Kalshi official rules at year end.",
+        "Resolves YES if a proof is accepted by the Annals of Mathematics.",
+        "The question will resolve Yes if a proof is published.",
+        "If an AI proves the abc conjecture before 2027, the market resolves Yes.",
+        "This will settle Yes once a proof is accepted.",
+        "Pays out if an AI proves the abc conjecture before 2027.",
+        "Counts only if a peer-reviewed proof appears by 2027.",
+        "Trading closes when a proof is accepted.",
+        "This contract expires on December 31, 2027.",
+        "Trading in this market ends at noon ET on the last day.",
+        "Should an AI publish a proof, the contract pays $1.",
+        "Provided a proof is accepted, the market pays out.",
+        "In the event of an accepted proof, the market closes early.",
+    ):
+        assert (
+            build_math_problem_sentence(
+                {"name": "Will an AI solve a math conjecture?", "description": ignored_desc, "source": "kalshi"}
+            )
+            is None
+        ), ignored_desc
+
+    res = propose_top_containers(markets, now=now, max_proposals=50, min_markets=5)
+    slugs = [p["slug"] for p in res["pages"]]
+    assert "ai-math-problems" in slugs, f"audit={res['ranked_audit']}"
+    assert "celebrity-engagements" in slugs, f"audit={res['ranked_audit']}"
+    # Kinds come first ahead of topic_stem Nvidia
+    kind_indices = [slugs.index("ai-math-problems"), slugs.index("celebrity-engagements")]
+    non_kind_indices = [i for i, p in enumerate(res["pages"]) if p["slug"] not in {"ai-math-problems", "celebrity-engagements"}]
+    assert non_kind_indices and any("nvidia" in p["slug"] for p in res["pages"])
+    assert max(kind_indices) < min(non_kind_indices)
+
+    math_page = next(p for p in res["pages"] if p["slug"] == "ai-math-problems")
+    assert "member_notes" in math_page
+    assert "501" in math_page["member_notes"]
+    assert math_page["member_notes"]["501"]["source_name"] == "Clay Mathematics Institute"
+    assert "(Source:" not in math_page["member_notes"]["501"]["sentence"]
+    items = [
+        item
+        for sec in math_page["sections"]
+        for key in ("items", "rows", "cells")
+        for item in (sec["body"].get(key) or [])
+    ]
+    assert items and all(item.get("note") and item.get("source_name") for item in items)
+
+    live_math = build_live_kept_collections(markets, kept_keys={"ai-math-problems"}, now=now)
+    assert live_math["status"] == "live"
+    assert "member_notes" in live_math["collections"][0]
+
+    # Answered slug is never repeated
+    res_excl = propose_top_containers(markets, now=now, max_proposals=50, min_markets=5, excluded_slugs={"celebrity-engagements"})
+    assert "celebrity-engagements" not in [p["slug"] for p in res_excl["pages"]]
