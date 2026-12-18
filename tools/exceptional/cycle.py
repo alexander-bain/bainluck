@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 import nightly as n
 import owner_rank as r
+from single_screen import read_rules, screened
 from app.utils.exceptional_finders import SOURCES, allocate, digest
 from app.utils import fun_choices
 from app.utils import fresh_picks
@@ -464,8 +465,6 @@ def main() -> None:
     n.require(root.stat().st_mode & 0o077 == 0, "Private folder required")
     now = datetime.now(timezone.utc)
     if args.operation == "prepare":
-        from single_screen import read_rules, screened
-
         n.require(args.single_screen, "Use --single-screen with the private input")
         doc = screened(n.read(args.input), read_rules(args.single_screen))
         model, used = previous_cycles(root, doc, args.reference)
