@@ -116,6 +116,28 @@ async def upload(data):
 
 
 @pytest.mark.asyncio
+async def test_owner_sees_repeat_notice_before_grading_versions_in_supplied_order(
+    setup,
+):
+    data = invented(2)
+    data["drafts"][1]["card"]["prompt_text"] = "Will imaginary pear tree 0 flower?"
+    assert (await upload(data)).status_code == 200
+    async with client("o") as c:
+        listed = (await c.get(LIST)).json()["batches"][0]
+        guide = (await c.get(DETAIL)).json()
+        for page in (listed, guide):
+            assert "same market more than once" in page["intro"]
+            assert "Grade each version on its own" in page["intro"]
+        assert guide["instructions"] == []
+        assert len(guide["choices"]) == 5 and all(x["hint"] for x in guide["choices"])
+        assert [item["item_key"] for item in guide["items"]] == ["tree-0", "tree-1"]
+        assert (await c.post(WRITE, json=vote())).status_code == 200
+        resumed = (await c.get(DETAIL)).json()
+        assert resumed["intro"] == guide["intro"]
+        assert resumed["items"] == guide["items"][1:]
+
+
+@pytest.mark.asyncio
 async def test_import_to_all_88_answers_and_private_join(setup):
     db, state, _ = setup
     data = invented()

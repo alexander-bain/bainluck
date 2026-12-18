@@ -122,9 +122,14 @@ def _spec(batch: str, items: list[dict]) -> dict:
         # must both be graded, in the order supplied by the writer.
         allow_market_repeats=True,
         examples=[],
+        # The pre-card guide already prints the five choice hints.
+        instructions=[],
         title="Daily drafts",
         short_label="Daily drafts",
-        intro="Would you want to play this card?",
+        intro=(
+            "Would you want to play this card? You may see the same market more than once. "
+            "Grade each version on its own."
+        ),
         used_for="Your grades guide the next drafts. Grading a card never schedules it.",
     )
     return spec
