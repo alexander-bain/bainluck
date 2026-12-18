@@ -1,11 +1,11 @@
-"""Regression tests for Call 413 round-5 partial-option and weekly period-unit checks."""
+"""Regression tests for Call 413 round-5 partial-option and weekly cadence checks."""
 
 from __future__ import annotations
 
 from app.utils import guess_daily_writer as gdw
 
 
-def test_partial_options_treats_prize_as_generic_and_matches_nominalizations_and_rule_aliases() -> None:
+def test_partial_options_treats_prize_as_generic_and_keeps_stem_and_3char_guards_strict() -> None:
     prize_card = {
         "kind": "versus",
         "options": [
@@ -18,56 +18,52 @@ def test_partial_options_treats_prize_as_generic_and_matches_nominalizations_and
         "The prize covers the writing staff. Individual honorees can place without moving either category.",
     )
 
-    nominal_card = {
-        "kind": "versus",
-        "options": [
-            {"label": "Orbital Alpha lands a probe on Europa before 2026", "outcome_name": "Yes"},
-            {"label": "Orbital Alpha launches a vessel with crew aboard before 2026", "outcome_name": "Yes"},
-        ],
-    }
-    assert not gdw._context_names_partial_options(
-        nominal_card,
-        "An uncrewed craft can make the landing. The flight with crew counts at liftoff.",
-    )
-    assert gdw._context_names_partial_options(
-        nominal_card,
-        "Only the flight with crew needs an airlock check before liftoff.",
-    )
-
     retire_card = {
         "kind": "versus",
         "options": [
-            {"label": "Devon Marsh announces his retirement from tennis before 2026", "outcome_name": "Yes"},
-            {"label": "Devon Marsh wins a 15th major title before 2026", "outcome_name": "Yes"},
-        ],
-    }
-    assert not gdw._context_names_partial_options(
-        retire_card,
-        "He holds 14 major crowns today. He has to plan to retire before the new year.",
-    )
-
-    van_card = {
-        "kind": "versus",
-        "options": [
-            {"label": "Northstar builds a two-legged robot for public sale before 2026", "outcome_name": "Yes"},
-            {"label": "Northstar opens orders for a self-driving electric van before 2026", "outcome_name": "Yes"},
-        ],
-    }
-    assert not gdw._context_names_partial_options(
-        van_card,
-        "A paid robot deposit counts. The van can open orders in one region.",
-    )
-
-    gender_card = {
-        "kind": "versus",
-        "options": [
-            {"label": "A women division runner breaks the 200m track mark in 2024", "outcome_name": "Yes"},
-            {"label": "A men division runner breaks the 200m track mark in 2024", "outcome_name": "Yes"},
+            {"label": "Kestrel Vance wins the alpine cup before 2026", "outcome_name": "Yes"},
+            {"label": "Milo Donovan announces retirement before 2026", "outcome_name": "Yes"},
         ],
     }
     assert gdw._context_names_partial_options(
-        gender_card,
-        "The marks stood at 21.34 for women and 19.19 for men.",
+        retire_card,
+        "Kestrel Vance could retire happy regardless of the result.",
+    )
+
+    landing_card = {
+        "kind": "versus",
+        "options": [
+            {"label": "Kestrel Vance drops a track before 2026", "outcome_name": "Yes"},
+            {"label": "Milo Donovan lands on Titan before 2026", "outcome_name": "Yes"},
+        ],
+    }
+    assert gdw._context_names_partial_options(
+        landing_card,
+        "Kestrel Vance is landing on playlists across Europe.",
+    )
+
+    tax_card = {
+        "kind": "versus",
+        "options": [
+            {"label": "Tarn Valley passes a tax cut before 2026", "outcome_name": "Yes"},
+            {"label": "Holm Ridge raises tariffs before 2026", "outcome_name": "Yes"},
+        ],
+    }
+    assert gdw._context_names_partial_options(
+        tax_card,
+        "Holm Ridge moves quickly while critics argue about tax.",
+    )
+
+    agree_card = {
+        "kind": "versus",
+        "options": [
+            {"label": "Tarn Valley signs a trade agreement before 2026", "outcome_name": "Yes"},
+            {"label": "Holm Ridge wins a border vote before 2026", "outcome_name": "Yes"},
+        ],
+    }
+    assert gdw._context_names_partial_options(
+        agree_card,
+        "Holm Ridge prevails even as fans agree on the deadline.",
     )
 
     alias_card = {
@@ -93,7 +89,7 @@ def test_partial_options_treats_prize_as_generic_and_matches_nominalizations_and
     )
 
 
-def test_weekly_market_grounds_quantified_weeks_claim_only_when_weekly_supplied() -> None:
+def test_weekly_market_grounds_cadence_restatements_only_and_refuses_invented_durations() -> None:
     tmpl = {
         "kind": "four",
         "prompt": "Nora Vale holds the top three spots on the weekly music list in 2024",
@@ -107,7 +103,23 @@ def test_weekly_market_grounds_quantified_weeks_claim_only_when_weekly_supplied(
         }
     }
     corpus_weekly = gdw._card_supplied_fact_corpus(tmpl, md_weekly)
+    assert gdw._clause_grounding_gaps("Nora Vale tops this week's chart.", corpus=corpus_weekly) == []
+    assert gdw._clause_grounding_gaps("Each week publishes the official ranking.", corpus=corpus_weekly) == []
     assert gdw._clause_grounding_gaps("Three separate weeks at the summit won't do.", corpus=corpus_weekly) == []
+
+    # Invented durations must still be refused even on a weekly market.
+    assert "weeks" in gdw._clause_grounding_gaps(
+        "Nora Vale held the weekly chart for weeks.",
+        corpus=corpus_weekly,
+    )
+    assert "week" in gdw._clause_grounding_gaps(
+        "Nora Vale topped the chart for a week.",
+        corpus=corpus_weekly,
+    )
+    assert "weeks" in gdw._clause_grounding_gaps(
+        "Nora Vale topped this week's chart and held it for weeks.",
+        corpus=corpus_weekly,
+    )
 
     md_no_weekly = {
         8803: {

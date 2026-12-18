@@ -852,28 +852,6 @@ def _context_lines(template: Mapping[str, Any]) -> list[str]:
     ]
 
 
-_SAFE_3CHAR_OPTION_TOKENS: frozenset[str] = frozenset(
-    {
-        "van",
-        "bus",
-        "car",
-        "jet",
-        "tax",
-        "fee",
-        "ipo",
-        "gdp",
-        "ceo",
-        "atp",
-        "wta",
-        "nfl",
-        "nba",
-        "nhl",
-        "mlb",
-        "pga",
-    }
-)
-
-
 def _context_names_partial_options(
     template: Mapping[str, Any],
     line: str,
@@ -891,17 +869,6 @@ def _context_names_partial_options(
     if not low_line.strip():
         return False
 
-    raw_line_words = set(re.findall(r"[a-z0-9]+", low_line))
-    line_words = set(raw_line_words)
-    for lw in raw_line_words:
-        # Match nominalized `-ing` (e.g. "landing" -> "land"/"lands") and `-e` -> `-ement` ("retire" -> "retirement")
-        # without folding `-s` on generic verbs ("lasts", "releases").
-        if len(lw) >= 6 and lw.endswith("ing"):
-            line_words.add(lw[:-3])
-            line_words.add(lw[:-3] + "s")
-        if lw.endswith("e"):
-            line_words.add(lw + "ment")
-
     option_phrases: list[list[str]] = []
     option_tokens: list[set[str]] = []
     for opt in options:
@@ -914,9 +881,7 @@ def _context_names_partial_options(
             cleaned_phrase = " ".join(raw.casefold().split())
             if len(cleaned_phrase) >= 3 and cleaned_phrase not in _OPTION_GENERIC_TOKENS:
                 phrases.append(cleaned_phrase)
-            for tok in re.findall(r"[a-z0-9]{3,}", raw.casefold()):
-                if len(tok) == 3 and tok not in _SAFE_3CHAR_OPTION_TOKENS:
-                    continue
+            for tok in re.findall(r"[a-z0-9]{4,}", raw.casefold()):
                 if tok not in _STOP_WORDS and tok not in _OPTION_GENERIC_TOKENS:
                     toks.add(tok)
         mid = opt.get("market_id")
@@ -946,7 +911,7 @@ def _context_names_partial_options(
         unique_phrases = [p for p in set(option_phrases[idx]) if phrase_counts.get(p, 0) == 1]
         unique_tokens = [t for t in option_tokens[idx] if token_counts.get(t, 0) == 1]
         hit = any(re.search(rf"\b{re.escape(p)}\b", low_line) for p in unique_phrases) or any(
-            t in line_words for t in unique_tokens
+            re.search(rf"\b{re.escape(t)}\b", low_line) for t in unique_tokens
         )
         if hit:
             matched_options += 1
@@ -2573,13 +2538,40 @@ def _clause_grounding_gaps(
         if re.search(sym_pat, src) and not _token_in_corpus(required_tok, corpus_tokens, entity_tokens):
             _add_gap(label)
 
-    unit_corpus = corpus_tokens | ({"week", "weeks"} if "weekly" in corpus_tokens else set())
+    weekly_ok_spans = (
+        [
+            (sm.start(), sm.end())
+            for sm in re.finditer(
+                r"\b(?:this|that|each|every|the\s+same)\s+week(?:'s|’s)?\b|"
+                r"\b(?:separate|different)\s+weeks\b[^.?!]*?\b"
+                r"(?:won['’]t\s+do|not\s+(?:count|enough)|doesn['’]t\s+count|miss(?:es)?)\b",
+                src,
+                re.IGNORECASE,
+            )
+        ]
+        if "weekly" in corpus_tokens
+        else []
+    )
+
+    def _is_grounded_weekly_unit(tok: str) -> bool:
+        if tok not in ("week", "weeks") or not weekly_ok_spans:
+            return False
+        matches = list(re.finditer(rf"\b{tok}\b", src, re.IGNORECASE))
+        return bool(matches) and all(
+            any(s <= m.start() and m.end() <= e for s, e in weekly_ok_spans)
+            for m in matches
+        )
+
     for w in lower_words:
-        if w in _CLAIM_UNIT_TOKENS and not _token_in_corpus(w, unit_corpus, entity_tokens):
+        if (
+            w in _CLAIM_UNIT_TOKENS
+            and not _token_in_corpus(w, corpus_tokens, entity_tokens)
+            and not _is_grounded_weekly_unit(w)
+        ):
             _add_gap(w)
     for m in _QUANTIFIER_WITH_PERIOD_UNIT_RE.finditer(src):
         unit_w = m.group(1).casefold()
-        if not _token_in_corpus(unit_w, unit_corpus, entity_tokens):
+        if not _token_in_corpus(unit_w, corpus_tokens, entity_tokens) and not _is_grounded_weekly_unit(unit_w):
             _add_gap(unit_w)
     if _SECOND_TIME_UNIT_RE.search(src) and not _token_in_corpus("second", corpus_tokens, entity_tokens):
         _add_gap("second")
