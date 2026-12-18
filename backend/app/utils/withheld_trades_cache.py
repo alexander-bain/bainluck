@@ -40,8 +40,11 @@ logger = logging.getLogger(__name__)
 WITHHELD_TRADES_CACHE_ENV = "WITHHELD_TRADES_CACHE_ENABLED"
 WITHHELD_TRADES_CACHE_SHARED_ENV = "WITHHELD_TRADES_CACHE_SHARED_ENABLED"
 WITHHELD_TRADES_CACHE_TTL_SECONDS = 60.0
+BOOKMAKER_COUNTS_CACHE_TTL_SECONDS = 300.0
 _L1_MAX_ENTRIES = 8192
 _L2_PREFIX = "withheld_trades:v2"
+_BM_L2_PREFIX = "bm_counts:v1"
+_BM_L1_VENUE = "__bm_count__"
 
 _l1_lock = threading.Lock()
 _l1_cache: OrderedDict[tuple[int, str, int], tuple[float, list[float | None]]] = (
@@ -261,3 +264,154 @@ async def store_cached_venue_trades(
         await bounded_redis_call(_write_pipeline, treat_none_as_miss=False)
     except Exception:
         logger.debug("withheld_trades_cache L2 write failed", exc_info=True)
+
+
+def _bm_l2_key(outcome_id: int) -> str:
+    return f"{_BM_L2_PREFIX}:{outcome_id}"
+
+
+def _decode_bm_entry(raw: Any) -> tuple[int, float] | None:
+    if raw is None:
+        return None
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        parsed = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    count = parsed.get("c")
+    read_at = parsed.get("t")
+    if (
+        isinstance(count, bool)
+        or not isinstance(count, int)
+        or count < 0
+        or isinstance(read_at, bool)
+        or not isinstance(read_at, (int, float))
+    ):
+        return None
+    return count, float(read_at)
+
+
+async def resolve_cached_bookmaker_counts(
+    outcome_ids: Sequence[int],
+    *,
+    engine_key: int = 0,
+) -> tuple[dict[int, int], list[int]]:
+    """Return ``(hits_nonzero, missed_ids)`` from L1 + Redis L2 for ``outcome_ids``.
+
+    Missing outcomes (``c == 0``) are cached as hits omitted from ``hits_nonzero``
+    so callers keep exact ``dict.get(oid, 1)`` parity without re-probing Postgres.
+    """
+    unique_ids = sorted({int(oid) for oid in outcome_ids})
+    if not unique_ids or not withheld_trades_cache_enabled():
+        return {}, unique_ids
+
+    hits: dict[int, int] = {}
+    l1_misses: list[int] = []
+    now_mono = time.monotonic()
+    with _l1_lock:
+        for oid in unique_ids:
+            key = (engine_key, _BM_L1_VENUE, oid)
+            entry = _l1_cache.get(key)
+            if entry is not None:
+                expires_at, vals = entry
+                if now_mono < expires_at and vals and isinstance(vals[0], int):
+                    _l1_cache.move_to_end(key)
+                    cnt = int(vals[0])
+                    if cnt > 0:
+                        hits[oid] = cnt
+                    continue
+                _l1_cache.pop(key, None)
+            l1_misses.append(oid)
+
+    if not l1_misses:
+        return hits, []
+
+    client = await _shared_redis()
+    if client is None:
+        return hits, l1_misses
+
+    try:
+        from app.utils.request_cache import bounded_redis_call
+
+        keys = [_bm_l2_key(oid) for oid in l1_misses]
+        res = await bounded_redis_call(
+            lambda: client.mget(keys),
+            treat_none_as_miss=False,
+        )
+        raw_vals = res.value if res.is_ok and isinstance(res.value, (list, tuple)) else None
+    except Exception:
+        logger.debug("bookmaker_counts L2 read failed", exc_info=True)
+        raw_vals = None
+
+    if not raw_vals or len(raw_vals) != len(l1_misses):
+        return hits, l1_misses
+
+    now_wall = time.time()
+    still_missed: list[int] = []
+    now_mono_write = time.monotonic()
+    with _l1_lock:
+        for oid, raw in zip(l1_misses, raw_vals):
+            decoded = _decode_bm_entry(raw)
+            if decoded is None:
+                still_missed.append(oid)
+                continue
+            cnt, read_at = decoded
+            remaining = (read_at + BOOKMAKER_COUNTS_CACHE_TTL_SECONDS) - now_wall
+            if remaining <= 0.0:
+                still_missed.append(oid)
+                continue
+            capped = min(remaining, BOOKMAKER_COUNTS_CACHE_TTL_SECONDS)
+            if cnt > 0:
+                hits[oid] = cnt
+            key = (engine_key, _BM_L1_VENUE, oid)
+            _l1_cache[key] = (now_mono_write + capped, [cnt])
+            _l1_cache.move_to_end(key)
+        while len(_l1_cache) > _L1_MAX_ENTRIES:
+            _l1_cache.popitem(last=False)
+    return hits, still_missed
+
+
+async def store_cached_bookmaker_counts(
+    queried_ids: Sequence[int],
+    counts_by_oid: dict[int, int],
+    *,
+    engine_key: int = 0,
+) -> None:
+    """Populate L1 and Redis L2 from fresh ``_count_bookmakers_per_outcome`` results."""
+    if not queried_ids or not withheld_trades_cache_enabled():
+        return
+
+    read_at = time.time()
+    now_mono = time.monotonic()
+    stored: dict[int, int] = {
+        int(oid): int(counts_by_oid.get(int(oid), 0)) for oid in queried_ids
+    }
+    with _l1_lock:
+        for oid, cnt in stored.items():
+            key = (engine_key, _BM_L1_VENUE, oid)
+            _l1_cache[key] = (now_mono + BOOKMAKER_COUNTS_CACHE_TTL_SECONDS, [cnt])
+            _l1_cache.move_to_end(key)
+        while len(_l1_cache) > _L1_MAX_ENTRIES:
+            _l1_cache.popitem(last=False)
+
+    client = await _shared_redis()
+    if client is None:
+        return
+
+    try:
+        from app.utils.request_cache import bounded_redis_call
+
+        ttl = int(BOOKMAKER_COUNTS_CACHE_TTL_SECONDS)
+
+        async def _write_pipeline() -> None:
+            pipe = client.pipeline(transaction=False)
+            for oid, cnt in stored.items():
+                payload = json.dumps({"c": cnt, "t": read_at})
+                pipe.setex(_bm_l2_key(oid), ttl, payload)
+            await pipe.execute()
+
+        await bounded_redis_call(_write_pipeline, treat_none_as_miss=False)
+    except Exception:
+        logger.debug("bookmaker_counts L2 write failed", exc_info=True)

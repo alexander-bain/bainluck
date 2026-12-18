@@ -13,7 +13,7 @@ from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket, RankingGrade as Grade, User
-from app.routes.admin_utils import require_owner_account
+from app.routes.admin_utils import effective_access_level, require_owner_account
 from app.services.cu_label_inbox import commit_answer
 from app.services.durable_snapshots import read_snapshot
 from app.utils import daily_label_set, fun_choices as choices
@@ -395,32 +395,28 @@ async def load(db: AsyncSession, uid: int) -> DailyDeck:
             deck = []
     else:
         order = await _uncertain(db, uid, day) if candidates else []
-        # An answered day without a manifest necessarily started on the
-        # original scheduler. A shared prefix cannot identify a new tail.
-        deck = choices.deck(
-            day, candidates, used, order, previous_sets, legacy=bool(answered)
-        )
-        # For unpinned days only, recover the original pre-group or pre-order
-        # deal if the current generator no longer reproduces the saved keys.
-        if answered and not matches(deck):
+        if not answered:
+            deck = choices.deck(day, candidates, used, order, previous_sets)
+        else:
+            # Older saves pin positions but can leave the rest of the day
+            # ambiguous. A matching prefix alone cannot authorize a new tail.
             deck = []
-            for ranked, groups in [
-                (order, False),
-                ([], True),
-                ([], False),
-            ]:
-                other = choices.deck(
-                    day,
-                    candidates,
-                    used,
-                    ranked,
-                    previous_sets,
-                    include_groups=groups,
-                    legacy=True,
-                )
-                if matches(other):
+            for ranked in ([order, []] if order else [[]]):
+                for groups in (True, False):
+                    other = choices.deck(
+                        day,
+                        candidates,
+                        used,
+                        ranked,
+                        previous_sets,
+                        include_groups=groups,
+                        legacy=True,
+                    )
+                    if not matches(other):
+                        continue
+                    if deck and other != deck:
+                        return DailyDeck(day, choices.spec([]), [], today)
                     deck = other
-                    break
     items = [pair.item(day, idx) for idx, pair in enumerate(deck, start=1)]
     return DailyDeck(day, choices.spec(items), deck, today, pinned=plan is not None)
 
@@ -474,16 +470,14 @@ async def submit(db: AsyncSession, request: Request, body: Any) -> dict:
     # Serialize a double tap or network retry, including one from a second tab.
     owner = (
         await db.execute(
-            select(User.id)
-            .where(
-                User.id == uid,
-                User.access_level == "owner",
-                User.deletion_retry_at.is_(None),
-            )
+            select(User.id, User.email, User.access_level)
+            .where(User.id == uid, User.deletion_retry_at.is_(None))
             .with_for_update()
         )
-    ).scalar_one_or_none()
-    if owner is None:
+    ).one_or_none()
+    # Recheck the same owner policy used to open the set, using fresh
+    # columns under the lock rather than a potentially cached ORM object.
+    if owner is None or effective_access_level(owner) != "owner":
         raise HTTPException(403, "Owner access required.")
     batch = await load(db, uid)
     batch.require_available()

@@ -56,6 +56,7 @@ from app.models.models import Event, FuturesMarket, RankingGrade, RankingSlateSn
 from app.routes.admin_utils import _check_admin_secret
 from app.services.database import get_db, get_db_rw
 from app.services import cu_label_inbox as cu_inbox_service
+from app.services import guess_ideas
 from app.services import cu_label_search_local, discover_round, fun_choices as choice_service
 from app.utils import fun_choices
 from app.utils import cu_label_inbox as cu_inbox_types
@@ -4014,6 +4015,7 @@ async def _resolve_label_batch_spec(
     slate_cache: dict[str, dict[str, Any] | None] | None = None,
     include_rodeo_grade_retired: bool = False,
     owner: bool = False,
+    request: Request | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
     if batch_id.startswith(FRESH_PREFIX):
@@ -4027,6 +4029,9 @@ async def _resolve_label_batch_spec(
             raise HTTPException(409, "This set is unavailable. Your saved choices are safe.") from None
         if not spec or spec["batch_id"] != batch_id:
             raise HTTPException(404, "no such labeling batch")
+        return spec, spec
+    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        spec = await guess_ideas.resolve(db, request, batch_id, allowed_categories)
         return spec, spec
     if batch_id in FUN_BATCHES:
         owner_grader = clean_grader if owner and batch_id == FUN_SECOND_LOOK else None
@@ -4116,6 +4121,23 @@ def _label_owner(request: Request) -> int:
     if catalog(request) is not None:
         raise HTTPException(403, "Unavailable during practice.")
     return owner
+
+
+class IdeasAssignment(BaseModel):
+    model_config = {"extra": "forbid", "strict": True}
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    active: bool
+
+
+@router.post("/label/guess-ideas")
+async def assign_guess_ideas(
+    request: Request,
+    response: Response,
+    body: IdeasAssignment,
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, str]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.assign_ideas(db, _label_owner(request), body.revision, body.active)
 
 
 @router.post("/label/terms")
@@ -4393,6 +4415,8 @@ async def list_unified_label_batches(
 
     extra_specs: list[dict[str, Any]] = []
     daily_status = [STALE_SLATE_REFUSAL_MESSAGE] if refused_stale else []
+    if cu_inbox is True and await guess_ideas.assigned(db, request):
+        extra_specs.extend(await guess_ideas.specs(db, allowed_categories))
     access = account_access_level(request)
     if access == "owner":
         if cu_inbox is True and fun_compare is True:
@@ -4441,6 +4465,7 @@ async def list_unified_label_batches(
         allowed_categories=allowed_categories,
         completed_order_by_surface_slate=completed_orders,
     )
+    batches = guess_ideas.window(batches)
     dynamic_specs = {spec["batch_id"]: spec for spec in extra_specs}
     if daily_spec is not None:
         dynamic_specs[daily_spec["batch_id"]] = daily_spec
@@ -4528,6 +4553,7 @@ async def get_unified_label_batch(
         db,
         batch_id,
         owner=account_access_level(request) == "owner",
+        request=request,
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
@@ -4649,6 +4675,7 @@ async def post_unified_label_answer(
         db,
         body.batch_id,
         owner=account_access_level(request) == "owner",
+        request=request,
         clean_grader=grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
@@ -4788,6 +4815,7 @@ async def get_unified_label_summary(
         db,
         batch_id,
         owner=account_access_level(request) == "owner",
+        request=request,
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
@@ -4797,14 +4825,14 @@ async def get_unified_label_summary(
 
     acct_level = account_access_level(request)
     include_all_labelers = acct_level is None or acct_level in ("admin", "owner")
-    rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == spec["surface"],
-                RankingGrade.slate_id == batch_id,
-            )
-        )
-    ).scalars().all()
+    query = select(RankingGrade).where(
+        RankingGrade.surface == spec["surface"],
+        RankingGrade.slate_id == batch_id,
+    )
+    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        include_all_labelers = False
+        query = query.where(RankingGrade.grader == clean_grader)
+    rows = (await db.execute(query)).scalars().all()
     if batch_id == BATCH_GAME_CARDS_TRIAGE and rows:
         rows = await filter_valid_game_card_grade_rows(db, rows)
     check_keys = {

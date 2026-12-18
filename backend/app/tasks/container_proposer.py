@@ -383,7 +383,7 @@ async def run_nightly_container_proposer(
     answered_keys: Iterable[str] | None = None,
     kept_keys: Iterable[str] | None = None,
     now: datetime | None = None,
-    max_proposals: int = 22,
+    max_proposals: int = 50,
     audit_top_n: int = 15,
     redis_client: Any | None = None,
     session_factory: Callable[[], Any] | None = None,
@@ -560,7 +560,7 @@ async def run_nightly_container_proposer(
     }
 
 
-def propose_uncovered_containers(*, max_proposals: int = 22) -> dict[str, Any]:
+def propose_uncovered_containers(*, max_proposals: int = 50) -> dict[str, Any]:
     """Synchronous task entrypoint invoking ``run_nightly_container_proposer``."""
     import asyncio
     from app.tasks.redis_state import get_redis_client

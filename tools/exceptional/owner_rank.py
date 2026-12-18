@@ -260,7 +260,13 @@ def fit(
     return Model(variant, fields, w, seen)
 
 
-def uncertain(model: Model, rows: Iterable[Market], limit: int = 60) -> list[list[str]]:
+def uncertain(
+    model: Model,
+    rows: Iterable[Market],
+    limit: int = 60,
+    *,
+    answered: Mapping[str, set[str]] | None = None,
+) -> list[list[str]]:
     """Find distinct pairs nearest a fifty-fifty preference without all-pairs search."""
     if limit < 1:
         raise ValueError("Invalid pair budget")
@@ -271,14 +277,36 @@ def uncertain(model: Model, rows: Iterable[Market], limit: int = 60) -> list[lis
     if len({k for _, k, _ in values}) != len(values):
         raise ValueError("Duplicate key")
     values.sort(key=lambda v: (v[0], v[1]))
-    subjects = {key: _subject_key(row.subject) for _, key, row in values}
+    # Index the sorted positions by exclusion reason. A long run of variants
+    # must not consume all six neighbors or require a full scan per market.
+    positions = {key: i for i, (_, key, _) in enumerate(values)}
+    tokens = []
+    excluded: dict[str, int] = defaultdict(int)
+    for i, (_, _, row) in enumerate(values):
+        identities = row.identities()
+        if subject := _subject_key(row.subject):
+            identities.add("subject:" + subject)
+        tokens.append(identities)
+        for identity in identities:
+            excluded[identity] |= 1 << i
+
     candidates = []
-    for j, (score, a, r) in enumerate(values):
-        for other, b, s in values[j + 1 : j + 7]:
-            if r.identities() & s.identities() or (
-                subjects[a] and subjects[a] == subjects[b]
-            ):
-                continue
+    later = (1 << len(values)) - 1
+    for j, (score, a, _) in enumerate(values):
+        later &= ~(1 << j)
+        eligible = later
+        for identity in tokens[j]:
+            eligible &= ~excluded[identity]
+        for key in answered.get(a, ()) if answered else ():
+            if key in positions:
+                eligible &= ~(1 << positions[key])
+        for _ in range(6):
+            if not eligible:
+                break
+            # The lowest remaining bit is the nearest eligible higher index.
+            bit = eligible & -eligible
+            eligible ^= bit
+            other, b, _ = values[bit.bit_length() - 1]
             candidates.append((other - score, a, b))
     taken = set()
     result = []

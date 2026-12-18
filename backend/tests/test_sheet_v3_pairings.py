@@ -377,6 +377,48 @@ def test_field_by_field_differences_and_r22_r23_gates():
         )
         == []
     )
+    # Hyphenated season spans ("before the 2022-23 season") must not be stripped as "before 2022".
+    assert (
+        pairings.pairing_field_differences(
+            PairingContext(
+                claim_a="Norr Harbor opens before the 2022-23 season begins",
+                claim_b="Kestrel Field completes work before 2025",
+                evidence="Compare the season start and year-end cutoffs directly.",
+                deadline_a="2022-11-15T04:59:00+00:00",
+                deadline_b="2025-01-01T04:59:00+00:00",
+            )
+        )
+        == []
+    )
+    assert "R01:pair_deadline_difference_hidden" in pairings.pairing_field_differences(
+        PairingContext(
+            claim_a="Norr Harbor opens before the 2022-23 season begins",
+            claim_b="Kestrel Field completes work before 2025",
+            evidence="Compare the season start and mid-year cutoffs directly.",
+            deadline_a="2022-11-15T04:59:00+00:00",
+            deadline_b="2024-06-30T23:59:00+00:00",
+        )
+    )
+    # Non-span spaced hyphen + single digit ("by 2023 - 5 entries") must still be stripped and refused.
+    assert "R01:pair_deadline_difference_hidden" in pairings.pairing_field_differences(
+        PairingContext(
+            claim_a="Norr Harbor ships by 2023 - 5 entries",
+            claim_b="Kestrel Field ships by 2023 - 5 entries",
+            evidence="Compare the submission totals side by side.",
+            deadline_a="2022-12-31T23:59:00+00:00",
+            deadline_b="2023-12-31T23:59:00+00:00",
+        )
+    )
+    # Identical season-span phrasing on both sides ("by 2023/24") with Dec 31 closes a year apart must still refuse.
+    assert "R01:pair_deadline_difference_hidden" in pairings.pairing_field_differences(
+        PairingContext(
+            claim_a="Norr Harbor clears hurdles by 2023/24",
+            claim_b="Kestrel Field clears hurdles by 2023/24",
+            evidence="Compare the season-span submission windows directly.",
+            deadline_a="2022-12-31T23:59:00+00:00",
+            deadline_b="2023-12-31T23:59:00+00:00",
+        )
+    )
 
     from app.utils.guess_daily_writer import validate_written_card
     from datetime import datetime, timezone

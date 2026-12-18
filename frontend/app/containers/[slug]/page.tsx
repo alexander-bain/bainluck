@@ -2,7 +2,11 @@ import { Suspense } from "react";
 import { notFound, permanentRedirect } from "next/navigation";
 import { containerPath, MACHINERY_SLUG_PREFIX } from "@/lib/collections";
 import CollectionPageClient from "./CollectionPageClient";
-import { loadServerCollection, loadServerWeekNavigation } from "./serverCollection";
+import {
+  loadServerCollection,
+  loadServerLiveCollection,
+  loadServerWeekNavigation,
+} from "./serverCollection";
 
 type ContainerPageProps = { params: { slug: string } };
 
@@ -10,7 +14,18 @@ async function ContainerPageContent({ slug }: { slug: string }) {
   const [initialHub, initialNavigation] = slug
     ? await Promise.all([loadServerCollection(slug), loadServerWeekNavigation(slug)])
     : [null, null];
-  return <CollectionPageClient slug={slug} initialHub={initialHub} initialNavigation={initialNavigation} />;
+  const initialLiveCollection =
+    slug && (!initialHub || initialHub.state === "unavailable")
+      ? await loadServerLiveCollection(slug)
+      : null;
+  return (
+    <CollectionPageClient
+      slug={slug}
+      initialHub={initialHub}
+      initialLiveCollection={initialLiveCollection}
+      initialNavigation={initialNavigation}
+    />
+  );
 }
 
 export default function ContainerPage({ params }: ContainerPageProps) {
