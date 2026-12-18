@@ -666,3 +666,172 @@ async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> 
     # Answered slug is never repeated
     res_excl = propose_top_containers(markets, now=now, max_proposals=50, min_markets=5, excluded_slugs={"celebrity-engagements"})
     assert "celebrity-engagements" not in [p["slug"] for p in res_excl["pages"]]
+
+
+@pytest.mark.asyncio
+async def test_now23_snapshot_supplements_low_volume_kinds_and_classifies_live_shapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fix for #14353: low-volume kinds enter snapshot, live math/engagement shapes match,
+    expired settled members don't poison question_kinds, and multi-outcome kinds build >=3 sections.
+    """
+    from app.tasks.container_proposer import load_open_markets_snapshot
+    from app.utils import kit_container_page_builder as builder_mod
+    from app.utils.container_proposer import (
+        build_math_problem_sentence,
+        classify_question_kind,
+        discover_candidate_families,
+        propose_top_containers,
+    )
+    from app.utils.kit_container_page_builder import audit_container_page_invariants
+    from app.utils.kit_v1_spec import ALLOWED_KIT_IMAGE_HOSTS, validate_kit_v1_card
+
+    # 1. load_open_markets_snapshot runs supplemental kind query beyond top-volume limit
+    class _FakeScalarResult:
+        def __init__(self, items: list[Any]) -> None:
+            self._items = items
+
+        def all(self) -> list[Any]:
+            return self._items
+
+    class _FakeExecResult:
+        def __init__(self, items: list[Any]) -> None:
+            self._items = items
+
+        def scalars(self) -> _FakeScalarResult:
+            return _FakeScalarResult(self._items)
+
+    class _TwoQuerySession:
+        def __init__(self, batches: list[list[Any]]) -> None:
+            self._batches = list(batches)
+            self.calls = 0
+
+        async def execute(self, _stmt: Any) -> _FakeExecResult:
+            batch = self._batches[self.calls] if self.calls < len(self._batches) else []
+            self.calls += 1
+            return _FakeExecResult(batch)
+
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+    top_vol_row = _make_market(9001, "Acme Corp tariff policy in 2026?", category="politics", now=now)
+    low_vol_kind_row = _make_market(9002, "Will Nebula Part II be delayed?", category="entertainment", volume=10.0, now=now)
+    # Minimal attribute wrapper to exercise ORM normalization branch too
+    from types import SimpleNamespace
+
+    def _to_ns(d: dict[str, Any]) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=d["id"],
+            source=d["source"],
+            external_id=d["external_id"],
+            group_id=d["group_id"],
+            name=d["name"],
+            description=None,
+            category=d["category"],
+            llm_sport_category=d["llm_sport_category"],
+            resolution_date=d["resolution_date"],
+            created_at=d["created_at"],
+            status="open",
+            settled_at=None,
+            mutually_exclusive=True,
+            volume_24h=d["volume_24h"],
+            max_movement_24h=0.02,
+            market_metadata={"event_title": d["event_title"]},
+            outcomes=[SimpleNamespace(id=o["id"], name=o["name"], current_probability=o["current_probability"], probability_change_24h=0.01) for o in d["outcomes"]],
+        )
+
+    fake_sess = _TwoQuerySession([[_to_ns(top_vol_row)], [_to_ns(top_vol_row), _to_ns(low_vol_kind_row)]])
+    loaded = await load_open_markets_snapshot(fake_sess, limit=1)
+    assert fake_sess.calls == 2
+    assert [int(r["id"]) for r in loaded] == [9001, 9002]
+
+    # 2. Live colon/uncontracted celebrity engagement and AI-lab math shapes + negative controls
+    assert classify_question_kind({"name": "Jordan Vale and Casey Brooks: Engaged in 2026?", "category": "entertainment"}).kind == "engagements"
+    assert classify_question_kind({"name": "Noémie Laurent and Devon Sato engaged by end of 2026?", "category": "entertainment"}).kind == "engagements"
+    assert classify_question_kind({"name": "StreamerNova: Engaged before 2027?", "category": "culture"}).kind == "engagements"
+    assert classify_question_kind({"name": "Region A x Region B military engagement by 2027?", "category": "politics"}) is None
+    assert classify_question_kind({"name": "Platform hours engaged in fiscal 2026", "category": "economics"}) is None
+
+    for math_title in (
+        "Next Millennium Prize Problem an AI lab announces solved?",
+        "AI lab announces another Millennium Prize solution by...?",
+        "How many Millennium solutions will AI labs announce in 2026?",
+        "Anthropic announces a Millennium Prize solution by December 31, 2026?",
+        "AI lab announces Hodge Conjecture solution in 2026?",
+    ):
+        spec = classify_question_kind({"name": math_title, "category": "tech"})
+        assert spec is not None and spec.kind == "ai_open_math", math_title
+        note = build_math_problem_sentence({"name": math_title})
+        assert note is not None and note["source_name"] == "Clay Mathematics Institute", math_title
+
+    for non_ai_title in (
+        "OpenAI retracts Navier-Stokes solution in 2026?",
+        "Will CMI declare the Riemann Hypothesis solved by December 31, 2026?",
+        "Will Marcus Halden retract his Riemann hypothesis proof?",
+    ):
+        assert classify_question_kind({"name": non_ai_title, "category": "tech"}) is None, non_ai_title
+
+    # 3. One expired/settled member in a question_kind never poisons the remaining >= 5 open markets
+    mixed_delay_markets = [
+        _make_market(9101, "Will Starlight Film be delayed?", category="entertainment", prob=0.002, res_days=-1, now=now),
+        _make_market(9102, "Will Nebula Sequel be delayed?", category="entertainment", prob=0.34, res_days=12, now=now),
+        _make_market(9103, "Will Horizon Game be delayed?", category="tech", prob=0.48, res_days=24, now=now),
+        _make_market(9104, "Will Orion Console be delayed?", category="tech", prob=0.09, res_days=90, now=now),
+        _make_market(9105, "Will Solstice Album be delayed?", category="music", prob=0.12, res_days=90, now=now),
+        _make_market(9106, "Will Solstice Movie be delayed?", category="entertainment", prob=0.61, res_days=90, now=now),
+        _make_market(9107, "Will Titan Patch be delayed?", category="tech", prob=0.22, res_days=90, now=now),
+    ]
+    fams, _ = discover_candidate_families(mixed_delay_markets, now=now, min_markets=5)
+    delay_fams = [f for f in fams if f.kind == "question_kind" and f.key == "release_delays"]
+    assert len(delay_fams) == 1
+    assert 9101 not in delay_fams[0].member_ids
+    res_delay = propose_top_containers(mixed_delay_markets, now=now, min_markets=5)
+    assert any(p["slug"] == "release-delays" for p in res_delay["pages"]), res_delay["ranked_audit"]
+
+    # 4. Multi-outcome-only award_winners with slugified art lookup + partial verified art (387: A)
+    img_host = sorted(ALLOWED_KIT_IMAGE_HOSTS)[0]
+    monkeypatch.setattr(
+        builder_mod,
+        "_verified_art_by_key",
+        lambda: {
+            "jordan-vale": {"url": f"https://{img_host}/verified/jordan-vale.png", "kind": "person"},
+        },
+    )
+
+    def _multi_award(mid: int, title: str, outcomes: list[tuple[int, str, float]], *, res_days: int = 90) -> dict[str, Any]:
+        return {
+            "id": mid,
+            "source": "kalshi" if mid % 2 == 0 else "polymarket",
+            "external_id": f"AWD-{mid}",
+            "group_id": f"awd-grp-{mid}",
+            "event_title": title,
+            "name": title,
+            "status": "open",
+            "category": "entertainment",
+            "llm_sport_category": "entertainment",
+            "volume_24h": 400.0 + mid,
+            "resolution_date": (now + timedelta(days=res_days)).isoformat(),
+            "created_at": (now - timedelta(days=3)).isoformat(),
+            "outcomes": [
+                {"id": oid, "name": oname, "current_probability": prob, "probability_change_24h": 0.02}
+                for oid, oname, prob in outcomes
+            ],
+        }
+
+    awards_only = [
+        _multi_award(9201, "Oscar Winner: Best Picture", [(92011, "Harbor Dawn", 0.52), (92012, "Paper Lantern", 0.31), (92013, "Red Cedar", 0.17)]),
+        _multi_award(9202, "Oscars 2027: Best Picture Winner", [(92021, "Harbor Dawn", 0.55), (92022, "Paper Lantern", 0.28), (92023, "Red Cedar", 0.17)]),
+        _multi_award(9203, "Oscar Winner: Best Actor", [(92031, "Jordan Vale", 0.61), (92032, "Devon Sato", 0.24), (92033, "Morgan Reed", 0.15)]),
+        _multi_award(9204, "Golden Globe Winner: Best Director", [(92041, "Helena Cruz", 0.29), (92042, "Arthur Lin", 0.22), (92043, "Sora Takahashi", 0.19)], res_days=20),
+        _multi_award(9205, "Grammy Winner: Best New Artist", [(92051, "Silver Choir", 0.41), (92052, "North Ave", 0.34), (92053, "Echo Fox", 0.25)], res_days=120),
+        _multi_award(9206, "Grammy Winner: Album of the Year", [(92061, "Midnight Atlas", 0.72), (92062, "Signal Fire", 0.18), (92063, "Static", 0.10)], res_days=120),
+    ]
+    res_awards = propose_top_containers(awards_only, now=now, min_markets=5)
+    assert any(p["slug"] == "award-winners" for p in res_awards["pages"]), res_awards["ranked_audit"]
+    awards_page = next(p for p in res_awards["pages"] if p["slug"] == "award-winners")
+    assert awards_page["section_count"] >= 3
+    assert "casting_sheet" in awards_page["variants"]
+    assert "shared_scale" in awards_page["variants"]
+    assert audit_container_page_invariants(awards_page, markets_by_id={m["id"]: m for m in awards_only}) == []
+    for sec in awards_page["sections"]:
+        ok, errs = validate_kit_v1_card(sec)
+        assert ok, errs
+

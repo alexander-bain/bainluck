@@ -15,7 +15,7 @@ import logging
 import time
 from typing import Any, Callable, Iterable, Mapping
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import selectinload
 
 from app.models.models import FuturesMarket
@@ -352,12 +352,94 @@ def merge_preview_store(
     }
 
 
+_QUESTION_KIND_SQL_TERMS: tuple[str, ...] = (
+    "%delay%",
+    "%postpon%",
+    "%pushed back%",
+    "%cast %",
+    "%casting%",
+    "%james bond%",
+    "% leader%",
+    "%top scorer%",
+    "%top goalscorer%",
+    "%golden boot%",
+    "%most points%",
+    "%most goals%",
+    "%most assists%",
+    "%most rebounds%",
+    "%most yards%",
+    "%most touchdowns%",
+    "%most home runs%",
+    "%most strikeouts%",
+    "%most sacks%",
+    "%most steals%",
+    "%most blocks%",
+    "%champion%",
+    "%winner%",
+    "%super bowl%",
+    "%world series%",
+    "%stanley cup%",
+    "%nba %",
+    "%nfl %",
+    "%mlb %",
+    "%nhl %",
+    "%mls %",
+    "%wnba %",
+    "%epl%",
+    "%premier league%",
+    "%world cup%",
+    "%ncaa %",
+    "%la liga%",
+    "%serie a%",
+    "%bundesliga%",
+    "%millennium%",
+    "%riemann%",
+    "%navier%",
+    "%yang-mills%",
+    "%yang mills%",
+    "%hodge conjecture%",
+    "%birch and swinnerton%",
+    "%collatz%",
+    "%goldbach%",
+    "%twin prime%",
+    "%erdos%",
+    "%erdős%",
+    "%open math%",
+    "%math conjecture%",
+    "%mathematical conjecture%",
+    "%p vs np%",
+    "%p versus np%",
+    "%engaged%",
+    "%engagement%",
+    "%propose%",
+    "%oscar%",
+    "%academy award%",
+    "%grammy%",
+    "%emmy%",
+    "%golden globe%",
+    "%tony award%",
+    "%tonys%",
+    "%bafta%",
+    "%best picture%",
+    "%best actor%",
+    "%best actress%",
+    "%best director%",
+    "%album of the year%",
+    "%song of the year%",
+    "%record of the year%",
+    "%ipo%",
+    "%go public%",
+    "%publicly traded%",
+    "%initial public offering%",
+)
+
+
 async def load_open_markets_snapshot(
     session: Any,
     *,
     limit: int = 2500,
 ) -> list[dict[str, Any]]:
-    """Bounded read of open FuturesMarket rows with outcomes for proposer runs."""
+    """Bounded read of top-volume open FuturesMarket rows plus question-kind candidates."""
     stmt = (
         select(FuturesMarket)
         .options(selectinload(FuturesMarket.outcomes))
@@ -368,7 +450,31 @@ async def load_open_markets_snapshot(
         .order_by(FuturesMarket.volume_24h.desc().nullslast(), FuturesMarket.id.desc())
         .limit(limit)
     )
-    rows = (await session.execute(stmt)).scalars().all()
+    rows = list((await session.execute(stmt)).scalars().all())
+    seen_ids = {getattr(r, "id", None) for r in rows if getattr(r, "id", None) is not None}
+
+    kind_stmt = (
+        select(FuturesMarket)
+        .options(selectinload(FuturesMarket.outcomes))
+        .where(
+            FuturesMarket.status == "open",
+            FuturesMarket.settled_at.is_(None),
+            FuturesMarket.event_id.is_(None),
+            or_(FuturesMarket.category.is_(None), FuturesMarket.category != "game_prop"),
+            or_(*(FuturesMarket.name.ilike(pat) for pat in _QUESTION_KIND_SQL_TERMS)),
+        )
+        .order_by(FuturesMarket.volume_24h.desc().nullslast(), FuturesMarket.id.desc())
+        .limit(limit)
+    )
+    kind_rows = (await session.execute(kind_stmt)).scalars().all()
+    for r in kind_rows:
+        rid = getattr(r, "id", None)
+        if rid is not None and rid in seen_ids:
+            continue
+        if rid is not None:
+            seen_ids.add(rid)
+        rows.append(r)
+
     normalize_market_record = _container_proposer_utils().normalize_market_record
     return [normalize_market_record(r) for r in rows]
 
