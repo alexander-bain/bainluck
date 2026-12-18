@@ -29,9 +29,8 @@ from app.utils.kit_container_page_builder import (
     propose_container_page_for_family,
     resolve_kicker,
 )
+from app.utils.container_cache_keys import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
 from app.utils.market_interestingness import score_market_interestingness
-
-CONTAINER_LIVE_COLLECTIONS_REDIS_KEY = "containers:kit_live:v1"
 
 _CATEGORY_MIX_BONUS: dict[str, float] = {
     "entertainment": 18.0,
@@ -240,8 +239,8 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         ),
         exclude_re=re.compile(
             r"\b(?:weather|rain|flight|train|election|primary|vote|voting|"
-            r"fed|federal\s+reserve|central\s+bank|rate\s+cut|interest\s+rate|tariff|senate|congress|parliament|"
-            r"hearing|confirmation|bill|legislation|court|trial|sentencing|ceasefire|treaty|sanction)\b",
+            r"fed|federal\s+reserve|central\s+bank|rate\s+cut|interest\s+rate|tariff|"
+            r"senate|congress|parliament|confirmation\s+hearing|legislation|court\s+trial|sentencing|ceasefire|treaty|sanction)\b",
             re.IGNORECASE,
         ),
     ),
@@ -276,17 +275,22 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         title="League Champions",
         kicker="SPORTS",
         include_re=re.compile(
-            r"\b(?:champion(?:ship)?|super\s+bowl|world\s+series|stanley\s+cup|nba\s+finals|"
-            r"champions\s+league|premier\s+league|mls\s+cup|world\s+cup|ncaa\s+tournament|"
-            r"win\s+(?:the\s+)?(?:title|finals|cup))\b",
+            r"(?:"
+            r"\b(?:who\s+will\s+win|which\s+(?:team|club|country|nation|school|college|side)\s+will\s+win|"
+            r"will\s+.+?\s+win|to\s+win|winner\s+of)\s+(?:the\s+)?(?:20\d{2}(?:[-/]\d{2,4})?\s+)?"
+            r"(?:super\s+bowl(?:\s+[lxvi0-9]+)?|world\s+series|stanley\s+cup|nba\s+finals|"
+            r"champions\s+league|premier\s+league|epl|mls\s+cup|world\s+cup|ncaa\s+tournament|"
+            r"(?:[a-z]+\s+)?championship|league\s+title|finals|cup)\b"
+            r"|"
+            r"\b(?:20\d{2}(?:[-/]\d{2,4})?\s+)?(?:super\s+bowl(?:\s+[lxvi0-9]+)?|world\s+series|stanley\s+cup|nba\s+finals|"
+            r"champions\s+league|premier\s+league|epl|mls\s+cup|world\s+cup|ncaa\s+tournament|"
+            r"nba|nfl|mlb|nhl|mls|wnba|ncaa)(?::\s*|\s+)(?:20\d{2}(?:[-/]\d{2,4})?\s+)?(?:champions?|winners?)\b"
+            r")",
             re.IGNORECASE,
         ),
         exclude_re=re.compile(
             r"\b(?:matchup|conference\s+to\s+win|exact|mvp|seeded|seed|bracket|"
-            r"halftime|half-time|commercial|ad|ads|viewers|watch|ratings|audience|attendance|"
-            r"broadcast|perform|anthem|coin\s+toss|qualif(?:y|ying|ication)|"
-            r"top\s+(?:four|4|six|6|two|2|ten|10)|relegat(?:ed|ion)|playoff\s+berth|"
-            r"make\s+the\s+playoffs|goalscorer|top\s+(?:goal)?scorer|golden\s+boot|host|hosting)\b",
+            r"goalscorer|top\s+(?:goal)?scorer|golden\s+boot)\b",
             re.IGNORECASE,
         ),
     ),
@@ -296,13 +300,26 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         title="Award Winners",
         kicker="ENTERTAINMENT",
         include_re=re.compile(
-            r"\b(?:oscar(?:s)?|academy\s+award|grammy(?:s)?|emmy(?:s)?|golden\s+globe(?:s)?|"
-            r"tony\s+award|bafta|best\s+picture|best\s+actor|best\s+actress|album\s+of\s+the\s+year)\b",
+            r"(?:"
+            r"\b(?:who\s+will\s+win|will\s+.+?\s+win|to\s+win|winner\s+of)\s+(?:an?\s+|the\s+)?(?:\d{4}\s+)?"
+            r"(?:oscar(?:s)?|academy\s+award(?:s)?|grammy(?:s)?|emmy(?:s)?|golden\s+globe(?:s)?|"
+            r"tony\s+award(?:s)?|bafta|best\s+picture|best\s+actor|best\s+actress|best\s+director|"
+            r"album\s+of\s+the\s+year|song\s+of\s+the\s+year|record\s+of\s+the\s+year)\b"
+            r"|"
+            r"\b(?:oscar(?:s)?|academy\s+award(?:s)?|grammy(?:s)?|emmy(?:s)?|golden\s+globe(?:s)?|"
+            r"tony\s+award(?:s)?|bafta)\s+(?:\d{4}\s+)?(?:winner|winners|for\s+best)\b"
+            r"|"
+            r"\b(?:oscar(?:s)?|academy\s+award(?:s)?|grammy(?:s)?|emmy(?:s)?|golden\s+globe(?:s)?|"
+            r"tony\s+award(?:s)?|bafta)\b[^?:]{0,20}\b(?:best\s+(?:picture|actor|actress|director|supporting|animated|original|score|song)|"
+            r"album\s+of\s+the\s+year|song\s+of\s+the\s+year|record\s+of\s+the\s+year)\b"
+            r"|"
+            r"\b(?:best\s+picture|best\s+actor|best\s+actress|best\s+director|album\s+of\s+the\s+year)\s+"
+            r"(?:winner|at\s+(?:the\s+)?(?:oscars|grammys|emmys|golden\s+globes|baftas))\b"
+            r")",
             re.IGNORECASE,
         ),
         exclude_re=re.compile(
-            r"\b(?:best\s+casting|nomination|nominations|host|hosting|perform|"
-            r"halftime|broadcast|viewers|ratings|audience|commercial|snub)\b",
+            r"\b(?:best\s+casting|nomination|nominations|nominees?)\b",
             re.IGNORECASE,
         ),
     ),

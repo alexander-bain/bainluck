@@ -19,18 +19,18 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 
 from app.models.models import FuturesMarket
-from app.utils.container_proposer import (
+from app.utils.container_cache_keys import (
     CONTAINER_LIVE_COLLECTIONS_REDIS_KEY,
-    build_live_kept_collections,
-    normalize_market_record,
-    propose_top_containers,
+    CONTAINER_PREVIEWS_DECK_KEY_PREFIX,
+    CONTAINER_PREVIEWS_REDIS_KEY,
+    CONTAINER_PREVIEWS_TTL_SECONDS,
 )
 
 logger = logging.getLogger(__name__)
 
-CONTAINER_PREVIEWS_REDIS_KEY = "containers:kit_previews:v1"
-CONTAINER_PREVIEWS_DECK_KEY_PREFIX = "containers:kit_previews:v1:deck:"
-CONTAINER_PREVIEWS_TTL_SECONDS = 7 * 86400
+
+def _container_proposer_utils() -> Any:
+    return importlib.import_module("app.utils.container_proposer")
 
 
 def _roundup_containers_module() -> Any:
@@ -369,6 +369,7 @@ async def load_open_markets_snapshot(
         .limit(limit)
     )
     rows = (await session.execute(stmt)).scalars().all()
+    normalize_market_record = _container_proposer_utils().normalize_market_record
     return [normalize_market_record(r) for r in rows]
 
 
@@ -444,6 +445,9 @@ async def run_nightly_container_proposer(
             async with get_task_session() as db_sess:
                 markets, resolved_covered, resolved_set_names, resolved_answered, resolved_kept = await _load_from_session(db_sess)
 
+    proposer_utils = _container_proposer_utils()
+    propose_top_containers = proposer_utils.propose_top_containers
+    build_live_kept_collections = proposer_utils.build_live_kept_collections
     t_propose_start = time.perf_counter()
     result = propose_top_containers(
         markets or (),

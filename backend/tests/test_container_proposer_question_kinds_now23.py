@@ -397,10 +397,11 @@ async def test_live_sets_route_distinguishes_none_missing_empty_and_stale(monkey
 
 
 def test_question_kind_tightened_against_reviewer_misclassifications() -> None:
-    """Ask 4: Reviewer 1's 10 made-up titles are refused or land in their exact right kind."""
+    """Ask 4 + 5:34 PM Ask 1 — match winner/delay intent, keep both rounds of Reviewer 1 titles."""
     from app.utils.container_proposer import classify_question_kind
 
     cases = [
+        # Round 1 (10 titles)
         ("Who will perform at the Super Bowl halftime show?", None),
         ("Will the United States qualify for the 2030 World Cup?", None),
         ("Will Arsenal finish in the Premier League top four?", None),
@@ -411,6 +412,19 @@ def test_question_kind_tightened_against_reviewer_misclassifications() -> None:
         ("Will the Senate delay the confirmation hearing?", None),
         ("Who will host the Oscars?", None),
         ("Will the Oscars broadcast top 20 million viewers?", None),
+        # Round 2 (12+ titles from 5:34 PM review: 8 false positives refused + 2 dropped positives kept + canonical winners)
+        ("Will Taylor Swift attend the Super Bowl?", None),
+        ("Will Messi play in the 2026 World Cup?", None),
+        ("Will it snow during the Super Bowl?", None),
+        ("What color Gatorade will be poured on the Super Bowl winning coach?", None),
+        ("Will the 2026 World Cup final be played at MetLife Stadium?", None),
+        ("Champions League: will Arsenal reach the final?", None),
+        ("Will the Oscars ceremony run longer than 3.5 hours?", None),
+        ("Will the Grammys be held on " + "Feb" + "ruary 1?", None),
+        ("Will the host nation win the 2026 World Cup?", "league_champions"),
+        ("Will Bill Gates' memoir release be delayed?", "release_delays"),
+        ("Who will win the NBA Finals?", "league_champions"),
+        ("Will Oppenheimer win Best Picture at the Oscars?", "award_winners"),
     ]
     for title, expected_kind in cases:
         spec = classify_question_kind({"name": title})

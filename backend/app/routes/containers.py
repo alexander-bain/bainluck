@@ -562,7 +562,7 @@ async def get_live_kept_collections(response: Response) -> Any:
     """Return live owner-kept question-kind collections refilled nightly from Redis."""
     from datetime import datetime, timedelta, timezone
     from fastapi.responses import JSONResponse
-    from app.utils.container_proposer import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
+    from app.utils.container_cache_keys import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
     from app.tasks.redis_state import get_redis_client
 
     max_age = timedelta(hours=26)
@@ -574,7 +574,7 @@ async def get_live_kept_collections(response: Response) -> Any:
                 "kit_page_version": 1,
                 "status": status_label,
                 "refilled_at": refilled_at,
-                "count": 0,
+                "count": None,
                 "collections": [],
             },
             headers={"Cache-Control": "no-store"},
@@ -829,7 +829,7 @@ async def get_kit_container_pages_preview(
 ) -> dict:
     """Admin-only preview of Decision 386: A dynamic Kit container pages (read-only from Redis)."""
     from app.routes.admin_utils import _check_admin_auth
-    from app.tasks.container_proposer import (
+    from app.utils.container_cache_keys import (
         CONTAINER_PREVIEWS_DECK_KEY_PREFIX,
         CONTAINER_PREVIEWS_REDIS_KEY,
     )
