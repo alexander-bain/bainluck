@@ -8,23 +8,14 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import defaultdict
-from typing import Sequence, Protocol, TypeVar
+from typing import TYPE_CHECKING, Sequence
 
-
-class Item(Protocol):
-    @property
-    def key(self) -> str: ...
-    @property
-    def topic(self) -> str: ...
-    @property
-    def title(self) -> str: ...
-
-
-T = TypeVar("T", bound=Item)
+if TYPE_CHECKING:
+    from app.utils.fun_choices import Market
 
 
 # A family describes the shared event. Its members may have different terms.
-def family(m: Item) -> str:
+def family(m: Market) -> str:
     t = m.title.casefold().strip()
     if re.search(
         r"^(?:who|which|what|when|how|where)\b|\b(?:versus|or)\b|\bvs\.?\s", t
@@ -67,9 +58,9 @@ def _signature(t: str) -> str:
 
 
 def lineups(
-    day: str, rows: Sequence[T], previous: set[tuple[str, ...]]
-) -> list[tuple[T, ...]]:
-    pools: dict[str, dict[str, T]] = defaultdict(dict)
+    day: str, rows: Sequence[Market], previous: set[tuple[str, ...]]
+) -> list[tuple[Market, ...]]:
+    pools: dict[str, dict[str, Market]] = defaultdict(dict)
 
     def rank(k: str) -> bytes:
         return hashlib.sha256((day + "|set|" + k).encode()).digest()
