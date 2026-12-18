@@ -2652,14 +2652,6 @@ _NON_RESULT_PRE_OUTCOME_WORDS: frozenset[str] = frozenset(
         "settle",
         "resolves",
         "resolve",
-        "follows",
-        "follow",
-        "precedes",
-        "precede",
-        "covers",
-        "cover",
-        "spans",
-        "span",
         "awaits",
         "await",
     }
@@ -3118,17 +3110,40 @@ def _clause_grounding_gaps(
             for m in matches
         )
 
-    demo_anaphor_spans = [
-        (sm.start(), sm.end())
-        for sm in re.finditer(
-            r"\b(?:this|that|the\s+same)\s+(?:week|hour|minute|point|vote|seat|decade|century)(?:'s|’s)?\b",
+    demo_anaphor_matches = list(
+        re.finditer(
+            r"\b(?:that|the\s+same)\s+(week|hour|minute|decade|century)(?:'s|’s)?\b",
             src,
             re.IGNORECASE,
         )
+    )
+
+    def _has_demo_time_antecedent(unit_tok: str, match_start: int) -> bool:
+        prior = src[:match_start]
+        if unit_tok == "week":
+            return (
+                "weekly" in corpus_tokens
+                or bool({"week", "weeks"} & corpus_tokens)
+                or bool(_MONTH_DAY_RE.search(prior))
+            )
+        if unit_tok in ("hour", "minute"):
+            return bool(
+                {"hourly", "hour", "hours", "minute", "minutes"} & corpus_tokens
+            ) or bool(re.search(r"\b(?:\d{1,2}:\d{2}|\d{1,2}\s*(?:am|pm))\b", prior, re.I))
+        if unit_tok in ("decade", "century"):
+            return bool({unit_tok, unit_tok + "s"} & corpus_tokens) or bool(
+                re.search(r"\b(?:19|20)\d0s\b", prior, re.I)
+            )
+        return False
+
+    demo_anaphor_spans = [
+        (sm.start(), sm.end())
+        for sm in demo_anaphor_matches
+        if _has_demo_time_antecedent(sm.group(1).casefold(), sm.start())
     ]
 
     def _is_grounded_demonstrative_unit(tok: str) -> bool:
-        if not demo_anaphor_spans:
+        if tok not in ("week", "hour", "minute", "decade", "century") or not demo_anaphor_spans:
             return False
         matches = list(re.finditer(rf"\b{tok}\b", src, re.IGNORECASE))
         return bool(matches) and all(
@@ -3381,24 +3396,29 @@ def _check_ancillary_fact_grounding(
         }
         for line in _context_lines(template):
             for clause_str in _split_grounding_clauses(line):
-                if re.search(
-                    r"\b(?:last|never|previously|formerly)\s+(?:"
+                spoiler_clause_str = re.sub(
+                    r"\b(?:(?:last|never|previously|formerly)\s+(?:"
                     + "|".join(sorted(_RESULT_CLAIM_VERBS))
-                    + r")\b|\b(?:has|have|had)\s+(?:not|never)\s+(?:"
+                    + r")|(?:has|have|had)\s+(?:not|never)\s+(?:"
                     + "|".join(sorted(_RESULT_CLAIM_VERBS))
-                    + r")\b",
+                    + r"))\b",
+                    " ",
                     clause_str,
-                    re.I,
-                ):
-                    continue
-                clause_tokens = {t.casefold() for t in re.findall(r"[A-Za-z]+", clause_str)}
+                    flags=re.I,
+                )
+                clause_tokens = {
+                    t.casefold() for t in re.findall(r"[A-Za-z]+", spoiler_clause_str)
+                }
                 outcome_verb_hit = any(
                     m.group(1).casefold() not in _NON_RESULT_PRE_OUTCOME_WORDS
-                    for m in _OUTCOME_NOUN_OBJECT_RE.finditer(clause_str)
+                    for m in _OUTCOME_NOUN_OBJECT_RE.finditer(spoiler_clause_str)
                 )
-                outcome_claim_m = _COMPLETED_OUTCOME_CLAIM_RE.search(clause_str) or outcome_verb_hit
+                outcome_claim_m = (
+                    _COMPLETED_OUTCOME_CLAIM_RE.search(spoiler_clause_str)
+                    or outcome_verb_hit
+                )
                 if (clause_tokens & _RESULT_CLAIM_VERBS) or outcome_claim_m:
-                    c_years = set(_HISTORICAL_YEAR_RE.findall(clause_str))
+                    c_years = set(_HISTORICAL_YEAR_RE.findall(spoiler_clause_str))
                     entity_hits = len(clause_tokens & m_entities)
                     same_target = entity_hits >= (1 if outcome_claim_m else 2)
                     target_year_claim = (not c_years) or (
