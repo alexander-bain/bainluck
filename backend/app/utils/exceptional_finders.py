@@ -151,6 +151,13 @@ def _milestone(title: str) -> bool:
     # name. Match whole words so real names beginning with No still work.
     if _NEGATIVE_SUBJECT.search(" ".join(subject)):
         return False
+    # Apply the predicate boundary to every achievement, including charts
+    # and audience counts. A hyphen can introduce a different verb (re-,
+    # half-), and a trailing modifier is not part of the subject's name.
+    if match.start() and not text[match.start() - 1].isspace():
+        return False
+    if subject and _MODIFIED_ACTION.search(subject[-1]):
+        return False
     if verb == 1 and not _named_problem(subject):
         return False
     if verb == 2:
@@ -181,8 +188,6 @@ def _milestone(title: str) -> bool:
             ):
                 return False
         elif not _SOLVER.fullmatch(" ".join(subject)):
-            return False
-        if _MODIFIED_ACTION.search(" ".join(actor)):
             return False
     if not subject:
         return match.group().lower().startswith("first ")
