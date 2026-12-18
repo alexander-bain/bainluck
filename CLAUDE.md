@@ -61,7 +61,7 @@ Every frontend page needs 3 GA4 hooks before any conditional return: `usePageTra
 
 One branch and one PR per change. CI is the only integrator.
 Nothing reaches master except through a merged PR.
-Tier A merges on green. Tier B: claude[bot] at head; Fable ACCEPT if reader-visible/destructive/eval (119-A); author window merges.
+Tier A merges on green. Tier B: first kind on review + green (837: A), second kind Reviewer 1/2 ACCEPT (838: A); author window merges.
 Tier C requires Alex's tap.
 `live-path` is the two-minute lane for live delivery fixes.
 NOW #11852 is the priority list; status lines: #15847.
