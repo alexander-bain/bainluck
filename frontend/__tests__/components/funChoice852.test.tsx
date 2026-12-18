@@ -125,6 +125,7 @@ test("preserves both snapshots, all four choices, and the shared anchor even wit
   expect(host.querySelector("input, textarea")).toBeNull();
   expect(host.querySelector(".sentry-block")).not.toBeNull();
   expect(host.textContent).not.toMatch(/hidden|47|%|repeat|check card/i);
+  expect(host.textContent).toContain("A market can come back. Choose what you’d rather play each time.");
   expect(choices().map(button => button.firstChild?.textContent)).toEqual(labels);
   expect(choices().every(button => button.className.includes("min-h-[52px]"))).toBe(true);
   const titles = (i: number) => Array.from(host.querySelectorAll(`#compare-side-${i} li`), li => li.textContent);
@@ -132,6 +133,7 @@ test("preserves both snapshots, all four choices, and the shared anchor even wit
   expect(titles(1)).toEqual([companion]);
   await tap("Left");
   expect(host.textContent).toContain("1 of 4 saved");
+  expect(host.textContent).not.toContain("A market can come back.");
   expect(host.textContent).toContain("How likely is this?");
   expect(host.textContent).toContain("Which is more likely?");
   expect(titles(0)).toEqual([anchor]);
