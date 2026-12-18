@@ -69,12 +69,9 @@ def identities(rows: Any) -> dict[int, tuple[str, str]]:
     return matches
 
 
-async def load(db: AsyncSession) -> dict | None:
-    """Never serve a partial set or move a saved answer to a new position."""
-    now = daily_label_set.utc_now()
-    day = daily_label_set.today_daily_date_str(now)
+async def verified_entries(db: AsyncSession, day: str, directory) -> list[Entry] | None:
     try:
-        files = list(DIRECTORY.glob(f"{day}-*.json"))
+        files = list(directory.glob(f"{day}-*.json"))
         if not files:
             return None
         if len(files) != 1:
@@ -109,14 +106,26 @@ async def load(db: AsyncSession) -> dict | None:
         entries.append((venue, key, mid, title.strip()))
     if len(entries) != len(index) or filename(day, entries) != path.name:
         raise Incomplete
+    return entries
+
+
+def build_spec(day: str, entries: list[Entry]) -> dict:
     items = fun.single_items(
-        {(v, k): title for v, k, _, title in entries}, index.values()
+        {(v, k): title for v, k, _, title in entries},
+        [(v, k) for v, k, _, _ in entries],
     )
     spec = fun._spec(fun.FUN_BASELINE, items)
     spec["batch_id"] = fun.FRESH_PREFIX + day
     spec["title"] = spec["short_label"] = f"New picks · {day}"
     # Confirm the final mixer would offer the entire frozen population.
     offered = get_mixed_batch_items(spec["batch_id"], spec_override=spec)
-    if len(offered) != len(index):
+    if len(offered) != len(entries):
         raise Incomplete
     return spec
+
+
+async def load(db: AsyncSession) -> dict | None:
+    """Never serve a partial set or move a saved answer to a new position."""
+    day = daily_label_set.today_daily_date_str()
+    entries = await verified_entries(db, day, DIRECTORY)
+    return build_spec(day, entries) if entries else None

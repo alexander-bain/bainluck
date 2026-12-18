@@ -23,9 +23,9 @@ Use `cycle.py` from the checkout root when choosing the next set across all nine
 
 ```sh
 export PYTHONPATH="$PWD/backend"
-python3.12 tools/exceptional/cycle.py prepare PRIVATE_ROOT FIRST_INPUT --reference REFERENCE
+python3.12 tools/exceptional/cycle.py prepare PRIVATE_ROOT FIRST_INPUT --reference REFERENCE --single-screen PRIVATE_RULES
 python3.12 tools/exceptional/cycle.py score DAY_DIRECTORY PRACTICE_EXPORT --pin HASH
-python3.12 tools/exceptional/cycle.py prepare PRIVATE_ROOT NEXT_INPUT
+python3.12 tools/exceptional/cycle.py prepare PRIVATE_ROOT NEXT_INPUT --single-screen PRIVATE_RULES
 ```
 
 1. Start with a development reference from `nightly.py`. Use a new `batch_id`, the same private `owner` on each night and the original `training` markets and `answers`. Give each answer its `item_key`, `answer`, `grader`, `set` and timezone-aware `time`. Only practice records belong here. Include the current single-owner `comparisons` export and an optional `topics` map for the offline comparison rehearsal. The original three comparison sources retain their existing eligibility. The rehearsal counts actual cards and swapped repeats, not proposed pairs.
@@ -49,3 +49,14 @@ catalog or use an older export without this evidence.
 A victory on the subset chosen by yesterday's model can reverse when the two complete top twenties are graded. The command freezes both orders over the full eligible practice pool. The inbox covers their union within its existing size. A separate deterministic draw samples practice picks for replacement without looking at either rank. A leader drawn for replacement returns as an evaluation item without finder credit. Continue until all the missing leaders fit. It preserves the random sample, every reserved item and each finder's last practice pick. If there is no room, preparation stops before grading.
 
 An added pick is attributed privately to `evaluation`. Its grade counts in the model test and the next training set. It earns no finder credit. Only the nine finder rows feed next night's allocation. At scoring and on each replay, both lists must match their frozen rankings through position twenty. Every grade must fall on the intended Pacific day, from midnight inclusive to the following midnight exclusive.
+
+
+## Blind nightly ranking
+
+Use a private JSON file outside the checkout with owner-only permissions. Each entry is a list of patterns. A match requires every pattern in that entry. For example, the fictional rule `[["orchard", "violet"]]` leaves every single without both words in the common pool. Rules apply before both rankings and the random draw. They create no grades. Paired practice keeps its original inventory.
+
+The dated output of `cycle.py prepare` contains only source, external ID and internal ID. Its filename binds the day, identities and exact displayed titles. Review only that file for `backend/data/labeling/fresh_picks_852/screened/`. Keep working files, ranks and attributions local. Never supply a legacy file for the same day. The server checks the full list, status, title and deadline again before opening it.
+
+The server compares two orders of this same pool. The initial champion is the title model. The challenger trains through the previous Pacific day and gives the first slot for each grounded subject priority over repeats. A shared pick appears once. The first complete review sets the baseline. A challenger needs at least two additional Greats, no loss of Great or Keep or distinct subjects, at least sixteen grounded subjects, and the exact test described above. Each market counts once per side. Each account's first vote counts once. A strict majority is needed separately for each grade threshold. Incomplete days can show a fully judged top twenty but cannot promote.
+
+The morning job calls `app.services.fun_night.nightly(db, now)` at a UTC instant after Pacific midnight. Each method uses an existing ranking slate. The shared slate ID binds the two orders and both versions to the common pool. Grade reading is restricted to practice keys and the exact dated batch. The job returns totals and prepares the new deal if a screened list is present. Page reads call no ranking model.

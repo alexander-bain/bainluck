@@ -21,7 +21,7 @@ def c(monkeypatch):
     return importlib.import_module("cycle")
 
 
-def example(c, size=460):
+def example(c, size=460, venue="paper"):
     keys = list(
         islice((k for i in count() if c.practice_key(k := f"fun:paper:old-{i}")), 140)
     )
@@ -40,7 +40,7 @@ def example(c, size=460):
     features = {}
     opened = []
     for i in range(size):
-        k = f"fun:paper:new-{i}"
+        k = f"fun:{venue}:new-{i}"
         topic, title = [
             ("film", f"Will Orchid {i} be delayed by March?"),
             ("art", f"Will potter {i} break a record?"),
@@ -391,6 +391,32 @@ def test_pairs_are_only_evidence_after_the_inbox_can_fill(c):
         c.prepare(doc, NOW, incumbent)
 
 
+def test_private_screen_precedes_both_rankings_and_preserves_pairs(c, tmp_path):
+    from single_screen import read_rules, screened
+
+    doc, incumbent = example(c)
+    before = deepcopy(doc)
+    path = tmp_path / "screen.json"
+    path.write_text('[["grove", "violet"]]')
+    path.chmod(0o644)
+    with pytest.raises(ValueError):
+        read_rules(path)
+    path.chmod(0o600)
+    sample = doc["snapshot"]["markets"][0]
+    sample.update(title="Will violet-grove bloom?")
+    prior = deepcopy(doc)
+    filtered = screened(doc, read_rules(path))
+    assert doc == prior
+    assert filtered["comparisons"] == before["comparisons"]
+    assert filtered["snapshot"]["markets"] == before["snapshot"]["markets"][1:]
+    assert sample["key"] not in filtered["snapshot"]["daily"]
+    assert sample["key"] not in filtered["snapshot"]["code"]
+    frozen, ids, _ = c.prepare(filtered, NOW, incumbent)
+    for order in ("old_catalog", "new_catalog"):
+        assert sample["key"] not in frozen[order]
+    assert sample["market_id"] not in {item[-1] for item in ids}
+
+
 def test_cli_rehearses_both_nights_without_reopening_answers(
     c, tmp_path, monkeypatch, capsys
 ):
@@ -409,23 +435,35 @@ def test_cli_rehearses_both_nights_without_reopening_answers(
         return capsys.readouterr().out.strip()
 
     monkeypatch.setattr(c, "datetime", Clock)
-    original, inc = example(c)
+    screen = tmp_path / "screen.json"
+    screen.write_text('[["unassigned grove"]]')
+    screen.chmod(0o600)
+    original, inc = example(c, venue="kalshi")
     root = tmp_path / "nights"
     start = tmp_path / "start.json"
     c.n.lock(start, inc)
     for i in range(2):
         Clock.current = NOW + timedelta(days=i)
         if i:
-            original, _ = example(c, size=1050)
+            original, _ = example(c, size=1050, venue="kalshi")
             original["batch_id"] = "next"
         request = tmp_path / f"request{i}.json"
         c.n.lock(request, original)
-        pin = run("prepare", root, request, *([] if i else ["--reference", start]))
+        pin = run(
+            "prepare",
+            root,
+            request,
+            "--single-screen",
+            screen,
+            *([] if i else ["--reference", start]),
+        )
         day = root / ("2025-03-10" if i else "2025-03-09")
         frozen = c.n.read(day / "cycle.json")
         assert frozen["baseline"] is (i == 0)
         assert c.fingerprint(frozen) == pin
         assert len(c.n.read(day / "ids.json")) == 170
+        [manifest] = day.glob(f"{day.name}-*.json")
+        assert c.n.read(manifest) == c.n.read(day / "ids.json")
         assert len(c.n.read(day / "pairs.json")["pairs"]) == 70
         assert frozen["comparison_supply"] == {"cards": 50, "reversals": 5}
         export = votes(frozen)
