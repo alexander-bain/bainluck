@@ -213,6 +213,8 @@ def deck(
     used: set[tuple[str, str, str]],
     uncertain: Sequence[tuple[str, str]],
     previous_sets: set[tuple[str, ...]] | None = None,
+    *,
+    include_groups: bool = True,
 ) -> list[Choice]:
     """Deal 45 new choices and five distant swaps. Keep a stable deal all day.
 
@@ -224,7 +226,8 @@ def deck(
     seen = set(used)
     selected: list[Choice] = []
     groups: list[Choice] = []
-    for members in lineups(day, rows, previous_sets or set())[:4]:
+    sets = lineups(day, rows, previous_sets or set()) if include_groups else []
+    for members in sets[:4]:
         anchor = members[int(_hash(day, members[0].key)[:6], 16) % len(members)]
         a = Side("How likely is this?", (anchor,))
         b = Side("Which of these is most likely, each on its own terms?", members)

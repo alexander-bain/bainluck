@@ -559,3 +559,172 @@ async def test_preference_and_one_optional_member_omit_bound_to_saved_shape(owne
         assert "Tiny Step" not in str(first)
         now[0] += timedelta(days=1)
         assert not any(width(r) == 4 for r in (await c.get(URL)).json()["items"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [38, 160])
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_started_day_survives_new_order_and_group_rollout(
+    owner_db, monkeypatch, size, legacy
+):
+    db, now = owner_db
+    keys = fixture_keys(size)
+    names = ["Topaz", "Fern", "Birch", "Spruce"]
+    candidates = [
+        fc.Market(
+            k,
+            (
+                f"Will {names[i]} be delayed until June?"
+                if i < 4
+                else f"Will ship {i} arrive?"
+            ),
+            "movies" if i < 4 else str(i % 3),
+            "dull",
+        )
+        for i, k in enumerate(keys)
+    ]
+    ordering = AsyncMock(return_value=[])
+    monkeypatch.setattr(service, "_markets", AsyncMock(return_value=candidates))
+    monkeypatch.setattr(service, "_uncertain", ordering)
+    with monkeypatch.context() as old:
+        old.setattr(fc, "lineups", lambda *args: [])
+        async with client() as c:
+            first = (await c.get(URL)).json()["items"]
+            assert len(first) == 50
+            assert not db.query(RankingGrade).filter_by(surface=fc.SURFACE).count()
+            for item in first[:4]:
+                assert (
+                    await c.post(ROOT + "/answers", json=answer(item, "left"))
+                ).status_code == 200
+    # The old server has no day plan. Remove it from the synthetic snapshots.
+    if legacy:
+        for row in db.query(RankingGrade).filter_by(surface=fc.SURFACE):
+            row.served_card_json = {
+                k: v for k, v in row.served_card_json.items() if k != "comparison_deal"
+            }
+        db.commit()
+    ordering.return_value = [(keys[-1], keys[4]), (keys[-2], keys[5])]
+    async with client() as c:
+        reopened = await c.get(URL)
+        assert reopened.status_code == 200
+        payload = reopened.json()
+        assert payload["already_completed"] == 4
+        assert payload["items"] == first[4:]
+        assert (
+            await c.post(ROOT + "/answers", json=answer(first[4], "right"))
+        ).status_code == 200
+        # A started deal must not depend on the ranker's availability.
+        ordering.side_effect = AssertionError("re-dealt a started batch")
+        assert (await c.get(URL)).json()["items"] == first[5:]
+        assert "comparison_deal" not in (await c.get(EXPORT)).text
+        assert "comparison_deal" not in (await c.get(URL)).text
+        snapshots = [
+            r.served_card_json
+            for r in db.query(RankingGrade).filter_by(surface=fc.SURFACE)
+        ]
+        assert sum("comparison_deal" in r for r in snapshots) == 1
+        ordering.side_effect = None
+        now[0] += timedelta(days=1)
+        tomorrow = (await c.get(URL)).json()
+        assert tomorrow["already_completed"] == 0 and len(tomorrow["items"]) == 50
+        assert any(
+            len(row["card"][side]["titles"]) == 4
+            for side in ("card_a", "card_b")
+            for row in tomorrow["items"]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["manifest", "evidence"])
+async def test_corrupt_deal_never_restarts_the_day_or_blocks_other_sets(
+    owner_db, damage
+):
+    db, _ = owner_db
+    async with client() as c:
+        card = (await c.get(URL)).json()["items"][0]
+        assert (
+            await c.post(ROOT + "/answers", json=answer(card, "left"))
+        ).status_code == 200
+        saved = db.query(RankingGrade).filter_by(surface=fc.SURFACE).one()
+        if damage == "manifest":
+            saved.served_card_json = dict(
+                saved.served_card_json, comparison_deal={"day": "invalid"}
+            )
+        else:
+            saved.served_card_json = dict(saved.served_card_json, comparison={})
+        db.commit()
+        assert (await c.get(URL)).status_code == 409
+        assert (await c.get(SUMMARY)).status_code == 409
+        listed = (await c.get(WEB)).json()
+        option = next(b for b in listed["batches"] if b["batch_id"] == fc.BATCH)
+        assert "restore" in option["unavailable_reason"]
+        assert option["total_items"] == 0 and not option["start_here"]
+        assert any(slot["id"] == fc.BATCH for slot in listed["inbox_order"])
+        assert "comparison_deal" not in str(listed)
+        assert (await c.get(EXPORT)).json()["count"] == (
+            1 if damage == "manifest" else 0
+        )
+        assert (
+            await c.post(ROOT + "/answers", json=answer(card, "left"))
+        ).status_code == 409
+        assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 1
+
+
+@pytest.mark.asyncio
+async def test_deal_keeps_original_words_after_market_rename(owner_db):
+    db, now = owner_db
+    for vote in db.query(RankingGrade).all():
+        vote.served_card_json = None
+    db.commit()
+    async with client() as c:
+        original = (await c.get(URL)).json()["items"]
+        assert len(original) == 50
+        for card in original[:3]:
+            assert (
+                await c.post(ROOT + "/answers", json=answer(card, "left"))
+            ).status_code == 200
+        for market in db.query(FuturesMarket).all():
+            market.name = "Updated " + market.name
+        db.commit()
+        resumed = (await c.get(URL)).json()
+        assert resumed["already_completed"] == 3
+        assert resumed["items"] == original[3:]
+        listed = (await c.get(WEB)).json()
+        option = next(b for b in listed["batches"] if b["batch_id"] == fc.BATCH)
+        assert option["completed_count"] == 3
+        assert "unavailable_reason" not in option
+        assert (
+            await c.post(ROOT + "/answers", json=answer(original[3], "both"))
+        ).status_code == 200
+        assert "Orchard" not in (await c.get(EXPORT)).text
+        now[0] += timedelta(days=1)
+        tomorrow = (await c.get(URL)).json()
+        assert tomorrow["already_completed"] == 0
+        assert "Updated" in str(tomorrow["items"])
+
+
+def test_deal_cannot_change_words_positions_or_training_scope():
+    roster = [
+        fc.Market(k, f"Will vessel {i} cross?", "", "keep")
+        for i, k in enumerate(fixture_keys(110))
+    ]
+    cards = fc.deck("today", roster, set(), [])
+    batch = service.DailyDeck("today", {}, cards, [])
+    assert service._restore("today", roster, batch.manifest()) == cards
+    assert service._restore("tomorrow", roster, batch.manifest()) == []
+    assert service._restore("today", [], batch.manifest()) == []
+    for change in ("short", "order", "title", "id", "prompt"):
+        plan = batch.manifest()
+        rows = plan["rows"]
+        candidates = list(roster)
+        if change == "short":
+            rows.pop()
+        elif change == "order":
+            rows.reverse()
+        elif change == "title":
+            plan["titles"][rows[0]["left_keys"][0]] = "Will Elm take the prize?"
+        elif change == "id":
+            rows[0]["left_keys"] = [reserved_key()]
+        else:
+            rows[0]["prompts"][0] = "Changed"
+        assert service._restore("today", candidates, plan) == []

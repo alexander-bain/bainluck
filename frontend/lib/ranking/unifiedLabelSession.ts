@@ -129,6 +129,7 @@ export interface InboxSlot {
 }
 
 export interface UnifiedBatchSummaryOption {
+  unavailable_reason?: string;
   place?: number;
   start_here?: boolean;
   record_only?: boolean;

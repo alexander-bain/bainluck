@@ -4382,7 +4382,10 @@ async def list_unified_label_batches(
         if cu_inbox is True and fun_compare is True:
             uid = _label_owner(request)
             comparisons = await choice_service.load(db, uid)
-            if comparisons.spec["real_items"]:
+            if comparisons.unavailable_reason:
+                comparisons.spec["unavailable_reason"] = comparisons.unavailable_reason
+                extra_specs.append(comparisons.spec)
+            elif comparisons.spec["real_items"]:
                 completed[fun_choices.SURFACE, fun_choices.BATCH] = comparisons.completed()
                 extra_specs.append(comparisons.spec)
         fun = await load_fun_specs(db, owner_grader=clean_grader)
@@ -4422,6 +4425,8 @@ async def list_unified_label_batches(
         source = dynamic_specs.get(key) or get_batch_spec(key)
         if source and source.get("used_for"):
             option["used_for"] = source["used_for"]
+        if key == fun_choices.BATCH and source and source.get("unavailable_reason"):
+            option["unavailable_reason"] = source["unavailable_reason"]
     discover_finished = None
     if cu_inbox is True:
         if access == "owner":
