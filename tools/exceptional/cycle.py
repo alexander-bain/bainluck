@@ -40,6 +40,9 @@ def catalog(doc: dict, now: datetime, prior: dict) -> tuple[dict, dict]:
         active[k] = record
     tomorrow = now.astimezone(PT).date() + timedelta(days=1)
     opens = datetime.combine(tomorrow, datetime.min.time(), tzinfo=PT)
+    # Count calendar days in Pacific time. A clock change can put the
+    # following midnight 23 or 25 hours after the start of grading.
+    closes = (opens + timedelta(days=1)).astimezone(timezone.utc)
     packet = doc["snapshot"]
     observed = n.instant(packet["as_of"])
     n.require(observed <= now and opens - observed <= timedelta(days=2), "Stale input")
@@ -64,7 +67,12 @@ def catalog(doc: dict, now: datetime, prior: dict) -> tuple[dict, dict]:
             or current["title"].strip() != row["title"].strip()
         ):
             continue
-        if not row["observed"] or not current["observed"] or not row["deadline"]:
+        if (
+            not row["observed"]
+            or not current["observed"]
+            or not row.get("deadline")
+            or not current.get("resolution_date")
+        ):
             continue
         source = n.instant(row["observed"])
         check = n.instant(current["observed"])
@@ -72,7 +80,8 @@ def catalog(doc: dict, now: datetime, prior: dict) -> tuple[dict, dict]:
             source <= observed
             and source <= check <= now
             and opens - source <= timedelta(days=2)
-            and n.instant(row["deadline"]) > opens
+            and n.instant(row["deadline"]) >= closes
+            and n.instant(current["resolution_date"]) >= closes
         ):
             continue
         n.require(
