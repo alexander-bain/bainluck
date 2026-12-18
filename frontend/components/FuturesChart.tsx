@@ -351,10 +351,8 @@ export function FuturesChart({
   // board" means — `undefined`, `null`, `""` and `"   "` are one case, a page
   // with no question on screen, and not a board whose name is three spaces.
   const board = marketName?.trim();
-  const seriesLabel = (name: unknown): string => {
-    const safeName = typeof name === "string" ? name : "";
-    return board ? withoutBoardNamePrefix(safeName, board) : safeName;
-  };
+  const seriesLabel = (name: string): string =>
+    typeof name !== "string" ? "" : board ? withoutBoardNamePrefix(name, board) : name;
 
   // Filter to selected outcomes, or show top 5 if none selected.
   // #8016 — the rule moved to `visibleChartOutcomes` so the caption beneath this
