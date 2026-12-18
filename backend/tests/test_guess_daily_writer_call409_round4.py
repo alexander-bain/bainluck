@@ -96,12 +96,64 @@ def test_yes_no_outcome_grounding_uses_subject_entities_not_generic_description_
         "Caleb Vance stays on the weekly list published Tuesday",
         "Caleb Vance leads the official singles race",
         "Caleb Vance will top the week",
+        "Caleb Vale tops a separate tour",
     ):
         assert not gdw._text_grounds_target(
             line,
             outcome_name="Yes",
             market_name=detail_chart["name"],
-            extra_entity_tokens=gdw._market_target_entity_tokens(detail_chart),
+            extra_entity_phrases=gdw._market_target_entity_phrases(detail_chart),
+        )
+
+    # Counterparty club/place names in description and partial multi-word names must not ground another player.
+    detail_transfer = {
+        "id": 9103,
+        "name": "Next destination",
+        "description": "Will Mireya Sol sign with Redcrest Athletic in Bilbao before 2025?",
+        "group_title": "Mireya Sol next transfer",
+        "rules": "Resolves Yes if Mireya Sol signs with Redcrest Athletic.",
+        "end_date": "2024-12-31T23:59:00+00:00",
+        "resolution_date": "2024-12-31T23:59:00+00:00",
+        "outcomes": [{"name": "Yes"}, {"name": "No"}],
+    }
+    for line in (
+        "Caleb Vance signs with Redcrest Athletic",
+        "Caleb Vance joins a club in Bilbao",
+        "Tomas Sol switches teams",
+    ):
+        assert not gdw._text_grounds_target(
+            line,
+            outcome_name="Yes",
+            market_name=detail_transfer["name"],
+            extra_entity_phrases=gdw._market_target_entity_phrases(detail_transfer),
+        )
+    assert gdw._text_grounds_target(
+        "Mireya Sol makes a move",
+        outcome_name="Yes",
+        market_name=detail_transfer["name"],
+        extra_entity_phrases=gdw._market_target_entity_phrases(detail_transfer),
+    )
+
+    # Attribution sources and chamber names must not ground an unrelated bill.
+    detail_source = {
+        "id": 9104,
+        "name": "Budget Act vote",
+        "description": "Resolves Yes according to the Official Ledger after the Upper Chamber passes the measure.",
+        "group_title": "Budget Act vote according to the Official Ledger",
+        "rules": "Resolves according to the Official Ledger.",
+        "end_date": "2024-12-31T23:59:00+00:00",
+        "resolution_date": "2024-12-31T23:59:00+00:00",
+        "outcomes": [{"name": "Yes"}, {"name": "No"}],
+    }
+    for line in (
+        "Official Ledger prints a different tariff rule",
+        "Upper Chamber rejects a housing amendment",
+    ):
+        assert not gdw._text_grounds_target(
+            line,
+            outcome_name="Yes",
+            market_name=detail_source["name"],
+            extra_entity_phrases=gdw._market_target_entity_phrases(detail_source),
         )
 
 

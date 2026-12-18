@@ -692,10 +692,16 @@ def _prompt_is_question(prompt: str) -> bool:
     return bool(_INTERROGATIVE_START_RE.match(cleaned))
 
 
-def is_disallowed_daily_subject(*texts: str, category: str = "") -> bool:
+def is_disallowed_daily_subject(
+    *texts: str,
+    category: str = "",
+    skip_category_label: bool = False,
+    label_category: str | None = None,
+) -> bool:
     """Return True when card or market subject is off-limits under Call 179 (#14989)."""
     combined = " ".join(str(t or "").strip() for t in texts if str(t or "").strip())
     cat_low = str(category or "").casefold()
+    label_cat_low = str(category if label_category is None else label_category).casefold()
     if not combined:
         return False
     if _DISALLOWED_ELECTION_RE.search(combined):
@@ -717,16 +723,23 @@ def is_disallowed_daily_subject(*texts: str, category: str = "") -> bool:
         return True
     if _DISALLOWED_DEATH_DISASTER_RE.search(combined):
         # Allow Carolina/Miami Hurricanes sports markets when category confirms sports.
-        if re.search(r"\bhurricanes?\b", combined, re.IGNORECASE) and not re.search(
-            r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
-            combined,
-            re.IGNORECASE,
+        if (
+            re.search(r"\bhurricanes?\b", combined, re.IGNORECASE)
+            and any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports"))
+            and not re.search(
+                r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
+                combined,
+                re.IGNORECASE,
+            )
+            and not _DISALLOWED_DEATH_DISASTER_RE.search(
+                re.sub(r"\bhurricanes?\b", "team", combined, flags=re.IGNORECASE)
+            )
         ):
-            if any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports")):
-                return False
-        return True
-    if cat_low:
-        cat_tokens = [tok for tok in re.split(r"[^a-z]+", cat_low) if tok]
+            pass
+        else:
+            return True
+    if not skip_category_label and label_cat_low:
+        cat_tokens = [tok for tok in re.split(r"[^a-z]+", label_cat_low) if tok]
         if any(
             tok in {"election", "elections", "electoral", "esport", "esports"}
             or tok.startswith(("politic", "geopolitic"))
@@ -1240,20 +1253,25 @@ def _is_count_or_threshold_outcome(outcome_name: str) -> bool:
     return bool(_THRESHOLD_MARKER_RE.search(outcome_name) or _COUNT_OR_THRESHOLD_OUTCOME_RE.search(outcome_name))
 
 
-def _market_target_entity_tokens(detail: Mapping[str, Any]) -> set[str]:
-    """Recover proper-noun / entity tokens from supplied description/title fields without generic words."""
-    extra_fields: list[str] = []
-    for key in ("description", "group_title"):
-        val = str(detail.get(key) or "").strip()
-        if val:
-            extra_fields.append(val)
+_ATTRIBUTION_TAIL_RE = re.compile(
+    r"\b(?:according\s+to|per|source|via|reported\s+by|based\s+on)\b.*$",
+    re.IGNORECASE,
+)
+
+
+def _market_target_entity_phrases(detail: Mapping[str, Any]) -> tuple[tuple[str, ...], ...]:
+    """Recover subject proper-noun phrases strictly from `group_title` and `event_title`."""
+    subject_fields: list[str] = []
+    gt = str(detail.get("group_title") or "").strip()
+    if gt:
+        subject_fields.append(gt)
     meta = detail.get("market_metadata")
     if isinstance(meta, Mapping):
         et = str(meta.get("event_title") or "").strip()
         if et:
-            extra_fields.append(et)
-    if not extra_fields:
-        return set()
+            subject_fields.append(et)
+    if not subject_fields:
+        return ()
 
     lowercase_prose: set[str] = set()
     for txt in (detail.get("name"), detail.get("description"), detail.get("rules")):
@@ -1286,6 +1304,19 @@ def _market_target_entity_tokens(detail: Mapping[str, Any]) -> set[str]:
             "where",
             "which",
             "how",
+            "is",
+            "are",
+            "does",
+            "do",
+            "can",
+            "if",
+            "in",
+            "on",
+            "at",
+            "to",
+            "by",
+            "of",
+            "from",
             "next",
             "official",
             "weekly",
@@ -1317,29 +1348,41 @@ def _market_target_entity_tokens(detail: Mapping[str, Any]) -> set[str]:
             "winners",
             "award",
             "awards",
+            "source",
         }
     )
 
-    tokens: set[str] = set()
-    for field in extra_fields:
-        first_seen = False
-        for m in re.finditer(r"\b([A-Za-z][A-Za-z'’.-]*)", field):
-            raw = m.group(1)
-            is_first = not first_seen
-            first_seen = True
-            clean = re.sub(r"(?:'s|’s|'re|’re)$", "", raw).strip(".")
-            if not clean:
-                continue
-            low = clean.casefold()
-            if low in ignored or (len(low) < 3 and not clean.isupper()):
-                continue
-            if (not is_first and clean[0].isupper()) or (clean.isupper() and len(clean) >= 2):
-                tokens.add(low)
-            elif is_first and clean[0].isupper() and low not in _COMMON_NON_NAME_STARTERS:
-                after = field[m.end() :]
-                if re.match(r"^\s+[A-Z][a-z'’-]+", after):
-                    tokens.add(low)
-    return tokens
+    phrases: list[tuple[str, ...]] = []
+    seen_phrases: set[tuple[str, ...]] = set()
+    for raw_field in subject_fields:
+        cleaned_field = _ATTRIBUTION_TAIL_RE.sub("", raw_field).strip()
+        if not cleaned_field:
+            continue
+        for span_m in re.finditer(
+            r"\b[A-Z][A-Za-z'’.-]*(?:\s+(?:(?:of|the|and|de|van|von)\s+)?[A-Z][A-Za-z'’.-]*)*\b",
+            cleaned_field,
+        ):
+            span_words = list(re.finditer(r"[A-Za-z][A-Za-z'’-]*", span_m.group(0)))
+            kept: list[str] = []
+            for idx_w, w_m in enumerate(span_words):
+                raw_w = w_m.group(0)
+                clean = re.sub(r"(?:'s|’s|'re|’re)$", "", raw_w).strip(".")
+                if not clean:
+                    continue
+                low = clean.casefold()
+                if low in ignored or (len(low) < 3 and not clean.isupper()):
+                    continue
+                # Drop lone sentence-initial starter words (unless uppercase acronym).
+                if span_m.start() == 0 and idx_w == 0 and not clean.isupper():
+                    if low in _COMMON_NON_NAME_STARTERS or len(span_words) == 1:
+                        continue
+                kept.append(low)
+            if kept:
+                tup = tuple(kept)
+                if tup not in seen_phrases:
+                    seen_phrases.add(tup)
+                    phrases.append(tup)
+    return tuple(phrases)
 
 
 def _text_grounds_target(
@@ -1347,7 +1390,7 @@ def _text_grounds_target(
     *,
     outcome_name: str,
     market_name: str,
-    extra_entity_tokens: frozenset[str] | set[str] = frozenset(),
+    extra_entity_phrases: tuple[tuple[str, ...], ...] = (),
 ) -> bool:
     low_text = str(text or "").casefold()
     oname = str(outcome_name or "").strip()
@@ -1361,16 +1404,20 @@ def _text_grounds_target(
             return any(w in text_words for w in out_words)
         return oname.casefold() in low_text
 
-    # Binary Yes/No and count/threshold outcomes: ground against market words (+ recovered subject entities for Yes/No).
-    target_words = _distinctive_words(market_name)
-    if is_yes_no and extra_entity_tokens:
-        target_words = target_words | set(extra_entity_tokens)
+    # Binary Yes/No and count/threshold outcomes: ground against market words (+ full subject phrase for Yes/No).
+    target_words = _fold_plural_variants(_distinctive_words(market_name))
     if not is_yes_no:
-        target_words = target_words | _distinctive_words(oname)
-    target_words = _fold_plural_variants(target_words)
-    if not target_words:
+        target_words = _fold_plural_variants(_distinctive_words(market_name) | _distinctive_words(oname))
+    if not target_words and not (is_yes_no and extra_entity_phrases):
         return True
-    return any(w in text_words for w in target_words)
+    if target_words and any(w in text_words for w in target_words):
+        return True
+    if is_yes_no and extra_entity_phrases:
+        return any(
+            all(bool(_fold_plural_variants({tok}) & text_words) for tok in phrase)
+            for phrase in extra_entity_phrases
+        )
+    return False
 
 
 def _check_date_grounding_for_text(
@@ -1556,7 +1603,7 @@ def _check_truth_grounding(
                 combined_copy,
                 outcome_name=str(src.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
-                extra_entity_tokens=_market_target_entity_tokens(detail),
+                extra_entity_phrases=_market_target_entity_phrases(detail),
             ):
                 return "outcome_not_grounded"
     elif kind == "versus":
@@ -1570,7 +1617,7 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
-                extra_entity_tokens=_market_target_entity_tokens(detail),
+                extra_entity_phrases=_market_target_entity_phrases(detail),
             ):
                 return "outcome_not_grounded"
     elif kind == "leader":
@@ -1588,7 +1635,7 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=market_name,
-                extra_entity_tokens=_market_target_entity_tokens(detail),
+                extra_entity_phrases=_market_target_entity_phrases(detail),
             ):
                 return "outcome_not_grounded"
 
@@ -3111,6 +3158,7 @@ def validate_written_card(
     ref_mids = _referenced_market_ids(template)
     subject_texts = list(_all_card_strings(template))
     subject_cats: list[str] = []
+    ungraded_subject_cats: list[str] = []
     for mid in ref_mids:
         detail = market_details.get(mid)
         if isinstance(detail, Mapping):
@@ -3123,7 +3171,14 @@ def validate_written_card(
             )
             if cat:
                 subject_cats.append(cat)
-    if is_disallowed_daily_subject(*subject_texts, category=" ".join(subject_cats)):
+                if not bool(detail.get("owner_great")):
+                    ungraded_subject_cats.append(cat)
+    if is_disallowed_daily_subject(
+        *subject_texts,
+        category=" ".join(subject_cats),
+        skip_category_label=False,
+        label_category=" ".join(ungraded_subject_cats),
+    ):
         return _reject("disallowed_subject")
     if reserved_stories is not None:
         from app.utils.oddly_fun_spoiler_guard import template_conflicts_with_reservation
@@ -3776,6 +3831,7 @@ def filter_candidate_pool_for_day(
         if is_disallowed_daily_subject(
             str(detail.get("name") or raw_cand.get("q") or ""),
             category=detail_cat,
+            skip_category_label=bool(detail.get("owner_great")),
         ):
             continue
         if _is_numeric_middle_bracket(str(detail.get("name") or raw_cand.get("q") or "")):
@@ -4180,6 +4236,7 @@ async def load_candidate_markets_for_writer(
         if is_disallowed_daily_subject(
             str(r.name or ""),
             category=f"{getattr(r, 'llm_sport_category', '') or ''} {getattr(r, 'category', '') or ''}",
+            skip_category_label=(mid in fun_ids),
         ):
             continue
         survived_subject += 1
@@ -4300,6 +4357,8 @@ async def load_candidate_markets_for_writer(
             meta = extra.get("market_metadata")
             if isinstance(meta, Mapping) and meta.get("event_title") and not detail_row.get("group_title"):
                 detail_row["group_title"] = meta["event_title"]
+            if mid in fun_ids:
+                detail_row["owner_great"] = True
         verified_batch = filter_candidate_pool_for_day(
             batch_stubs,
             market_details=batch_details,
