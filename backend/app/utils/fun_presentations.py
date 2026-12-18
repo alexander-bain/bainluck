@@ -103,15 +103,15 @@ _RELEASE = re.compile(
 
 def _film_subject(phrase: str) -> str:
     """Use the film inside a release phrase, never the distribution terms."""
-    # The two reliable name boundaries are possessive and object. Adjectives
-    # before the release noun describe the showing, not a new subject.
+    # In "A's B release", B may be a qualifier or the film itself.
+    # Without evidence to distinguish those roles, skip the entire phrase.
     action = _RELEASE.search(phrase)
     if action:
         before = phrase[: action.start()].strip()
         after = phrase[action.end() :].strip()
-        if _RELEASE.search(after):
+        if _RELEASE.search(after) or "'s " in before:
             return ""
-        owner = re.match(r"^(.+)'s(?: |$)", before)
+        owner = re.fullmatch(r"(.+)'s", before)
         subject = re.match(r"^(?:(?:date|window|schedule) )?(?:of|for) (.+)$", after)
         if owner and not subject:
             phrase = owner[1]

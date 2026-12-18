@@ -362,15 +362,19 @@ def test_release_terms_are_kept_on_the_card_not_in_the_identity():
         "the launch of Blue Bay in June",
         "the release date of Big Bell",
         "Bright Field's summer debut",
+        "the summer debut of Bright Field",
     ]
     rows = [
         f.Market(r.key, f"Will {name} be delayed?", "film", "keep")
-        for r, name in zip(records(5), names)
+        for r, name in zip(records(len(names)), names, strict=True)
     ]
     for day in ("morning", "evening", "noon"):
+        # A season and a one-word film title can occupy the same place.
+        # Only the explicit object supplies a reliable third film.
+        assert not lineups(day, rows[:-1], set())
         (group,) = lineups(day, rows, set())
         assert len(group) == 3
-        assert set(rows[-2:]) <= set(group)
+        assert {rows[3], rows[5]} <= set(group)
         assert set(group) <= set(rows)
 
 
@@ -406,3 +410,30 @@ def test_prepositions_inside_distinct_plain_film_titles_are_kept():
         for r, name in zip(records(3), ("Spring", "Summer", "Autumn"))
     ]
     assert len(lineups("one", rows, set())[0]) == 3
+
+
+@pytest.mark.parametrize("film", ["Quill", "Amber Coast"])
+@pytest.mark.parametrize("possessor", ["Arc Studio's", "Moonwork’s"])
+def test_company_possessive_cannot_create_a_second_slot_for_a_film(film, possessor):
+    from app.utils.fun_presentations import _subject
+
+    names = [
+        film,
+        f"{possessor} {film} release",
+        "Copper Vale",
+        "Snowfall",
+        f"{film}'s regional premiere",
+        f"{possessor} Snowfall premiere",
+        f"{possessor} {film}'s release",
+    ]
+    rows = [
+        f.Market(r.key, f"Will {name} be delayed?", "movies", "keep")
+        for r, name in zip(records(len(names)), names)
+    ]
+    for i in (1, 4, 5, 6):
+        assert not _subject(rows[i].title, "delays")
+    for i in range(28):
+        day = f"day-{i}"
+        for pool in (rows[:4], [rows[0], rows[2], rows[3]], rows):
+            (group,) = lineups(day, pool, set())
+            assert set(group) == {rows[0], rows[2], rows[3]}
