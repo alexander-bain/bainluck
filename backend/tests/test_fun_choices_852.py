@@ -877,3 +877,154 @@ async def test_no_plan_never_chooses_between_different_matching_orders(
             "pinned day must not ask for another order"
         )
         assert (await c.get(URL)).json()["items"] == first[5:]
+
+
+@pytest.fixture
+def new_picks(owner_db, tmp_path, monkeypatch):
+    """A separate set with exactly the saved shape the normal inbox uses."""
+    import json
+    from app.utils import fun_label_batch
+
+    db, now = owner_db
+    keys = fixture_keys(201)[180:]
+    # Include a reserved identity distinct from the original fixture.
+    keys.append(
+        next(
+            f"fun:sample:extra-{i}"
+            for i in count()
+            if not fc.practice_key(f"fun:sample:extra-{i}")
+        )
+    )
+    source = [[*key.split(":", 2)[1:], i] for i, key in enumerate(keys, 1001)]
+    manifest = tmp_path / "new.json"
+    manifest.write_text(json.dumps(source))
+    monkeypatch.setattr(service, "BASELINE_MANIFEST", manifest)
+    monkeypatch.setattr(fun_label_batch, "BASELINE_MANIFEST", manifest)
+    for venue, ext, mid in source:
+        db.add(
+            FuturesMarket(
+                id=mid,
+                source=venue,
+                external_id=ext,
+                name=f"Will Orchard reach new target {mid}?",
+                status="open",
+                llm_sport_category="culture",
+                resolution_date=now[0] + timedelta(days=7),
+            )
+        )
+    db.commit()
+    return db, now, keys
+
+
+@pytest.mark.asyncio
+async def test_new_picks_flow_to_later_comparisons_and_restore_the_deal(new_picks):
+    from app.utils.fun_label_batch import FUN_BASELINE
+
+    db, now, keys = new_picks
+    async with client() as c:
+        original = (await c.get(URL)).json()["items"]
+        items = (await c.get(f"{ROOT}/batch/{FUN_BASELINE}")).json()["items"]
+        assert {item["item_key"] for item in items} == set(keys)
+        for i, item in enumerate(items):
+            body = dict(
+                answer(item, "great" if i % 2 else "keep"), batch_id=FUN_BASELINE
+            )
+            r = await c.post(ROOT + "/answers", json=body)
+            assert r.status_code == 200, r.text
+        # Ordinary grades use the database clock. Align the fixture with
+        # the frozen Pacific inbox clock before advancing it.
+        for grade in db.query(RankingGrade).filter_by(slate_id=FUN_BASELINE):
+            grade.graded_at = now[0]
+        db.commit()
+        assert (await c.get(URL)).json()["items"] == original
+        now[0] += timedelta(days=1)
+        deck = (await c.get(URL)).json()["items"]
+        assert len(deck) == 50 and "new target" in str(deck)
+        assert "new target 1022" not in str(deck)
+        assert (
+            await c.post(ROOT + "/answers", json=answer(deck[0], "both"))
+        ).status_code == 200
+        for row in db.query(FuturesMarket).filter(FuturesMarket.id >= 1001):
+            row.name = "Changed after first save"
+            row.status = "closed"
+        db.commit()
+        assert (await c.get(URL)).json()["items"] == deck[1:]
+        now[0] += timedelta(days=1)
+        assert "new target" not in str((await c.get(URL)).json()["items"])
+
+
+@pytest.mark.asyncio
+async def test_new_practice_needs_exact_source_vote_card_and_open_day(new_picks):
+    from tests.test_daily_real_card_label_set_14562 import _AsyncSessionAdapter
+
+    db, now, keys = new_picks
+    cutoff = datetime(2025, 3, 9, 8, tzinfo=timezone.utc)
+    # The spring clock change gives this day only 23 hours.
+    end = cutoff + timedelta(hours=23)
+    for i, key in enumerate(keys):
+        market = db.get(FuturesMarket, 1001 + i)
+        snap = {
+            "item_key": key,
+            "position": i + 1,
+            "kind": "keep_fix_drop",
+            "card": {"title": market.name},
+        }
+        vote = RankingGrade(
+            slate_id=service.FUN_BASELINE,
+            surface=SURFACE_LABEL_TRIAGE,
+            grader="user:1",
+            expert=True,
+            position=i + 1,
+            item_key=key,
+            grade="shareable",
+            graded_at=cutoff - timedelta(seconds=1),
+            served_card_json=snap,
+        )
+        if i == 0:
+            market.resolution_date = end
+        if i == 1:
+            vote.grader = "user:2"
+        if i == 2:
+            vote.expert = False
+        if i == 3:
+            vote.graded_at = cutoff
+        if i == 4:
+            vote.served_card_json = None
+        if i == 5:
+            snap["snapshot"] = "rebuilt_at_answer"
+        if i == 6:
+            snap["card"]["title"] = "Different words"
+        if i == 7:
+            snap["item_key"] = keys[0]
+        if i == 8:
+            snap["position"] = 1
+        if i == 9:
+            snap["kind"] = "other"
+        if i == 10:
+            market.resolution_date = end - timedelta(seconds=1)
+        if i == 11:
+            market.resolution_date = None
+        if i == 12:
+            market.status = "closed"
+        if i == 13:
+            market.settled_at = cutoff
+        if i == 14:
+            market.external_id = "changed"
+        if i == 15:
+            market.source = "elsewhere"
+        if i == 16:
+            vote.slate_id = "unknown"
+        if i == 17:
+            vote.surface = "other"
+        if i == 18:
+            market.name = snap["card"]["title"] = "Odds of a ribbon"
+        if i == 19:
+            snap["card"] = None
+        if i == 20:
+            vote.grade = "great"
+        db.add(vote)
+    db.commit()
+    actual = await service._new_picks(
+        _AsyncSessionAdapter(db), "user:1", cutoff, restoring=False
+    )
+    assert {m.key: m.grade for m in actual} == {keys[0]: "keep", keys[20]: "great"}
