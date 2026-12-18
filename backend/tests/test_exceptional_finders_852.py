@@ -208,3 +208,24 @@ def test_nominations_and_private_provenance_do_not_mix():
     assert history([row])["code"] == (1, 1)
     with pytest.raises(ValueError):
         history([row, row])
+
+
+@pytest.mark.parametrize("title", ["TBD", "N / A", "&lt;blank&gt;", "\u200b…"])
+def test_no_placeholder_can_fill_a_source_minimum(title):
+    rows = [make(i, 0.09 + 0.01 * i) for i in range(18)] + [
+        make(20, 0.71, title="Will Elm host a concert?", familiar=True, person=True),
+        make(21, 0.33, title="Will Cedar break a record?"),
+        make(22, 0.6, "politics", "Will the court repeal the ordinance?"),
+        make(23, 0.7, "art", "Can Fir hang an exhibit?"),
+        make(24, 0.74, title="Will the play return?"),
+        make(25, title=title),
+    ]
+    pools, groups = competing(rows, NOW, ["25"], ["4"])
+    with pytest.raises(ValueError, match="daily"):
+        allocate(pools, {}, 20, "day")
+    assert all("25" not in pool for pool in pools.values())
+    assert all("25" not in group.members for group in groups)
+    pools, _ = competing(rows, NOW, ["25", "5"], ["4"])
+    picks = dict(allocate(pools, {}, 20, "day"))
+    assert len(picks) == 20 and picks["5"] == "daily" and "25" not in picks
+    assert set(picks.values()) == set(SOURCES)
