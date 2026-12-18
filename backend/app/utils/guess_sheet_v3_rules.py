@@ -1181,7 +1181,7 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
     cleaned_est = re.sub(
         r"\b(?:not|never|neither|nor|excluding|excludes?|without|rather\s+than|instead\s+of)\s+"
         r"(?:\w+\s+){0,3}(?:forecasts?|projections?|estimates?|estimated|projected)\b|"
-        r"\bno\s+(?:forecasts?|projections?|estimates?)\b",
+        r"\bno\s+(?:forecasts?|projections?|estimates?|estimated|projected)\b",
         " ",
         ev,
         flags=re.I,
@@ -1204,8 +1204,8 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
     cleaned_est = re.sub(
         r"\b(?:the|these|those|this|our|their|his|her|its|a|an|all|any|many|several|"
         r"two|three|four|five|new|film|side|solo|public|housing|research|capital|"
-        r"upcoming|past|open|active|completed|related|other|more)\s+projects\b|"
-        r"\bprojects\s+(?:by|from|in|at|under|on|for|with|that|which|completed|released|launched|filmed)\b",
+        r"upcoming|past|open|active|completed|related|other|more|joint|next)\s+projects?\b|"
+        r"\bprojects?\s+(?:by|from|in|at|under|on|for|with|that|which|completed|released|launched|filmed)\b",
         " ",
         cleaned_est,
         flags=re.I,

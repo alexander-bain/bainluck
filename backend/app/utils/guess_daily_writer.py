@@ -725,7 +725,11 @@ def is_disallowed_daily_subject(*texts: str, category: str = "") -> bool:
             if any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports")):
                 return False
         return True
-    if cat_low and any(tok in cat_low for tok in ("politic", "election", "esport")):
+    if cat_low and re.search(
+        r"\b(?:(?:geo)?politic\w*|elections?|electoral|esports?)\b",
+        cat_low,
+        re.IGNORECASE,
+    ):
         return True
     if _DISALLOWED_ESPORTS_RE.search(combined) or _DISALLOWED_CONTESTANT_PLACE_RE.search(combined):
         return True
@@ -1234,7 +1238,28 @@ def _is_count_or_threshold_outcome(outcome_name: str) -> bool:
     return bool(_THRESHOLD_MARKER_RE.search(outcome_name) or _COUNT_OR_THRESHOLD_OUTCOME_RE.search(outcome_name))
 
 
-def _text_grounds_target(text: str, *, outcome_name: str, market_name: str) -> bool:
+def _market_target_context_text(detail: Mapping[str, Any]) -> str:
+    """Collect supplied title/description descriptors for Yes/No outcome grounding."""
+    parts: list[str] = []
+    for key in ("name", "description", "group_title"):
+        val = str(detail.get(key) or "").strip()
+        if val:
+            parts.append(val)
+    meta = detail.get("market_metadata")
+    if isinstance(meta, Mapping):
+        et = str(meta.get("event_title") or "").strip()
+        if et:
+            parts.append(et)
+    return " ".join(parts)
+
+
+def _text_grounds_target(
+    text: str,
+    *,
+    outcome_name: str,
+    market_name: str,
+    market_context: str = "",
+) -> bool:
     low_text = str(text or "").casefold()
     oname = str(outcome_name or "").strip()
     if not oname:
@@ -1248,7 +1273,8 @@ def _text_grounds_target(text: str, *, outcome_name: str, market_name: str) -> b
         return oname.casefold() in low_text
 
     # Binary Yes/No and count/threshold outcomes: ground against market words (+ count noun if any).
-    target_words = _distinctive_words(market_name)
+    source_name = (market_context or market_name) if is_yes_no else market_name
+    target_words = _distinctive_words(source_name)
     if not is_yes_no:
         target_words = target_words | _distinctive_words(oname)
     target_words = _fold_plural_variants(target_words)
@@ -1440,6 +1466,7 @@ def _check_truth_grounding(
                 combined_copy,
                 outcome_name=str(src.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
+                market_context=_market_target_context_text(detail),
             ):
                 return "outcome_not_grounded"
     elif kind == "versus":
@@ -1453,6 +1480,7 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
+                market_context=_market_target_context_text(detail),
             ):
                 return "outcome_not_grounded"
     elif kind == "leader":
@@ -1470,6 +1498,7 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=market_name,
+                market_context=_market_target_context_text(detail),
             ):
                 return "outcome_not_grounded"
 
