@@ -202,3 +202,104 @@ async def test_personal_assignment_and_refill(store, monkeypatch):
         ).status_code == 200
         assert (await c.get(url, headers=auth("f"))).status_code == 404
         assert db.query(RankingGrade).filter_by(slate_id=SET).count() == 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["unassigned", "revoked", "admin"])
+async def test_no_access_on_any_surface(store, case):
+    db, first, books = store
+    if case != "unassigned":
+        books[first.id] = (
+            {**inbox.inbox.new_book(), "guess_ideas": case == "admin"},
+            5,
+        )
+    if case == "admin":
+        # Even a once-active assignment must not follow a role change.
+        first.access_level = "admin"
+        db.commit()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers=auth("f"),
+    ) as c:
+        res = await c.get(ROOT + "/batches?cu_inbox=1")
+        assert res.status_code == 200
+        assert all(
+            not r["batch_id"].startswith(fun.IDEAS_PREFIX)
+            for r in res.json()["batches"]
+        )
+        assert all(
+            not r["id"].startswith(fun.IDEAS_PREFIX) for r in res.json()["inbox_order"]
+        )
+        assert (await c.get(ROOT + "/batch/" + SET)).status_code == 404
+        assert (
+            await c.get(ROOT + "/summary", params={"batch_id": SET})
+        ).status_code == 404
+        key = fun.fun_item_key(ideas.groups()[SET][0][:2])
+        vote = dict(batch_id=SET, position=1, item_key=key, answer="great")
+        assert (await c.post(ROOT + "/answers", json=vote)).status_code == 404
+        assert not db.query(RankingGrade).filter_by(slate_id=SET).count()
+
+
+@pytest.mark.asyncio
+async def test_summary_excludes_all_other_votes_even_on_shared_items(store):
+    _, first, books = store
+    books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+
+        async def summary(token):
+            r = await c.get(
+                ROOT + "/summary",
+                params={"batch_id": SET, "grader": "user:999"},
+                headers=auth(token),
+            )
+            assert r.status_code == 200
+            data = r.json()
+            assert (
+                data["other_labeler_count"]
+                == data["peer_overlap_items"]
+                == data["peer_matched_items"]
+                == 0
+            )
+            assert data["peer_agreement_rate"] is None
+            assert all(row["grader"] == data["grader"] for row in data["labelers"])
+            return data
+
+        key = fun.fun_item_key(ideas.groups()[SET][0][:2])
+        vote = dict(batch_id=SET, position=1, item_key=key)
+        for token, answer in (("o", "great"), ("f", "dull")):
+            assert (await summary(token))["done_count"] == 0
+            assert (
+                await c.post(
+                    ROOT + "/answers",
+                    json={**vote, "answer": answer},
+                    headers=auth(token),
+                )
+            ).status_code == 200
+        for token in ("o", "f"):
+            data = await summary(token)
+            assert data["done_count"] == len(data["labelers"]) == 1
+            assert (
+                data["great_count"] == data["expert_labeler_count"] == int(token == "o")
+            )
+            # The existing Keep counter includes Great.
+            assert data["keep_count"] == int(token == "o")
+            assert (
+                data["answer_counts"]["dull"]
+                == data["helper_labeler_count"]
+                == int(token == "f")
+            )
+
+
+def test_comparison_then_ideas_precede_earlier_sets():
+    from app.utils.label_inbox_order import PAIR, FUN_CHOICE, inbox_list
+
+    batches = [
+        dict(batch_id=k, total_items=2, completed_count=0)
+        for k in (PAIR, SET, FUN_CHOICE)
+    ]
+    opts = inbox_list(batches, "owner")["inbox_order"]
+    assert [r["id"] for r in opts] == [FUN_CHOICE, SET, PAIR]
+    assert opts[0]["start_here"]
