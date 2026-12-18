@@ -115,6 +115,9 @@ async def _uncertain(db: AsyncSession, uid: int, day: str) -> list[tuple[str, st
     if not row.ok or row.envelope is None or row.envelope.identity != identity:
         return []
     data = row.envelope.payload
+    # Staging tomorrow's order must leave today's unfinished choices intact.
+    if isinstance(data, dict) and data.get("day") != day:
+        data = data.get("previous")
     if not isinstance(data, dict) or data.get("day") != day:
         return []
     pairs = data.get("pairs")
