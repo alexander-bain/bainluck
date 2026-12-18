@@ -239,7 +239,9 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
             re.IGNORECASE,
         ),
         exclude_re=re.compile(
-            r"\b(?:weather|rain|flight|train|election|primary|vote|voting)\b",
+            r"\b(?:weather|rain|flight|train|election|primary|vote|voting|"
+            r"fed|federal\s+reserve|central\s+bank|rate\s+cut|interest\s+rate|tariff|senate|congress|parliament|"
+            r"hearing|confirmation|bill|legislation|court|trial|sentencing|ceasefire|treaty|sanction)\b",
             re.IGNORECASE,
         ),
     ),
@@ -263,6 +265,7 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
             r"\b(?:stat\s+leader|points?\s+leader|yards?\s+leader|goals?\s+leader|assists?\s+leader|"
             r"rebounds?\s+leader|touchdowns?\s+leader|home\s+runs?\s+leader|scoring\s+leader|"
             r"rushing\s+leader|passing\s+leader|receiving\s+leader|"
+            r"top\s+(?:goal)?scorer|golden\s+boot|"
             r"most\s+(?:points|goals|assists|rebounds|yards|touchdowns|home\s+runs|strikeouts|sacks|steals|blocks))\b",
             re.IGNORECASE,
         ),
@@ -279,7 +282,11 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
             re.IGNORECASE,
         ),
         exclude_re=re.compile(
-            r"\b(?:matchup|conference\s+to\s+win|exact|mvp|seeded|seed|bracket)\b",
+            r"\b(?:matchup|conference\s+to\s+win|exact|mvp|seeded|seed|bracket|"
+            r"halftime|half-time|commercial|ad|ads|viewers|watch|ratings|audience|attendance|"
+            r"broadcast|perform|anthem|coin\s+toss|qualif(?:y|ying|ication)|"
+            r"top\s+(?:four|4|six|6|two|2|ten|10)|relegat(?:ed|ion)|playoff\s+berth|"
+            r"make\s+the\s+playoffs|goalscorer|top\s+(?:goal)?scorer|golden\s+boot|host|hosting)\b",
             re.IGNORECASE,
         ),
     ),
@@ -293,7 +300,11 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
             r"tony\s+award|bafta|best\s+picture|best\s+actor|best\s+actress|album\s+of\s+the\s+year)\b",
             re.IGNORECASE,
         ),
-        exclude_re=re.compile(r"\b(?:best\s+casting|nomination|nominations)\b", re.IGNORECASE),
+        exclude_re=re.compile(
+            r"\b(?:best\s+casting|nomination|nominations|host|hosting|perform|"
+            r"halftime|broadcast|viewers|ratings|audience|commercial|snub)\b",
+            re.IGNORECASE,
+        ),
     ),
     QuestionKindSpec(
         kind="ipo_and_launches",
@@ -957,6 +968,16 @@ def propose_top_containers(
     }
 
 
+def _market_has_price(market: Mapping[str, Any]) -> bool:
+    """Return True iff the normalized market has at least one priced outcome."""
+    outcomes = market.get("outcomes")
+    if isinstance(outcomes, Sequence) and not isinstance(outcomes, (str, bytes)):
+        for outcome in outcomes:
+            if isinstance(outcome, Mapping) and outcome.get("current_probability") is not None:
+                return True
+    return market.get("probability") is not None or market.get("yes_probability") is not None
+
+
 def build_live_kept_collections(
     markets: Iterable[Any],
     *,
@@ -1010,6 +1031,8 @@ def build_live_kept_collections(
         ):
             continue
         if is_settled_market(m, ref_now):
+            continue
+        if not _market_has_price(m):
             continue
         spec = classify_question_kind(m)
         if spec is not None and spec.kind in active_kinds:

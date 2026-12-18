@@ -170,10 +170,16 @@ async def test_kept_kinds_go_live_and_refill_nightly_via_redis_and_route(monkeyp
     assert 108 in live2["collections"][0]["covered_market_ids"]
     assert live2["collections"][0]["refilled_at"] == now_night2.isoformat()
 
-    # Live route serves the refilled collection
+    # Live route serves the refilled collection when within 26h of refilled_at
+    import app.routes.containers as containers_route
     import app.tasks.redis_state as redis_state
 
     monkeypatch.setattr(redis_state, "get_redis_client", lambda: fake_redis)
+    monkeypatch.setattr(
+        containers_route,
+        "_live_sets_utc_now",
+        lambda: datetime(2024, 6, 11, 10, 0, tzinfo=timezone.utc),
+    )
     resp = Response()
     route_payload = await get_live_kept_collections(resp)
     assert route_payload["status"] == "live"
@@ -273,3 +279,140 @@ async def test_live_sets_route_returns_503_unavailable_without_public_cache_on_r
     body = json.loads(out.body.decode("utf-8"))
     assert body["status"] == "unavailable"
     assert body["collections"] == []
+
+
+def test_unpriced_market_is_skipped_in_live_kept_collections() -> None:
+    """Ask 1: an unpriced member never enters live kept collections or renders 0%."""
+    from app.utils.container_proposer import build_live_kept_collections
+
+    now = datetime(2024, 6, 10, 8, 0, tzinfo=timezone.utc)
+    markets = [
+        _make_market(301, "Will GTA 6 be delayed past 2026?", category="tech", prob=0.35, res_days=10, now=now),
+        _make_market(302, "Will Avengers: Doomsday be delayed?", category="entertainment", prob=0.32, res_days=15, now=now),
+        _make_market(303, "Will the next iPhone release be delayed?", category="tech", prob=0.08, res_days=90, now=now),
+        _make_market(304, "Will Dune: Part Three be postponed?", category="entertainment", prob=0.11, res_days=90, now=now),
+        _make_market(305, "Will Hollow Knight Silksong be pushed back?", category="tech", prob=0.45, res_days=90, now=now),
+        _make_market(306, "Will Half-Life 3 release be delayed?", category="tech", prob=0.55, res_days=90, now=now),
+        {
+            **_make_market(307, "Will Fable be delayed past 2026?", category="tech", prob=0.50, res_days=90, now=now),
+            "outcomes": [{"id": 3071, "name": "Yes", "current_probability": None}],
+        },
+        {
+            **_make_market(308, "Will Metroid Prime 4 be delayed past 2026?", category="tech", prob=0.50, res_days=90, now=now),
+            "outcomes": [],
+        },
+    ]
+    live = build_live_kept_collections(markets, kept_keys={"release-delays"}, now=now)
+    assert live["status"] == "live"
+    col = live["collections"][0]
+    assert set(col["covered_market_ids"]) == {301, 302, 303, 304, 305, 306}
+    assert 307 not in col["covered_market_ids"]
+    assert 308 not in col["covered_market_ids"]
+    serialized = json.dumps(col)
+    assert '"display": "0%"' not in serialized
+
+
+@pytest.mark.asyncio
+async def test_live_sets_route_distinguishes_none_missing_empty_and_stale(monkeypatch: Any) -> None:
+    """Ask 2 & Ask 3: None client -> 503 unavailable, missing key -> not_available, empty -> empty, >26h -> stale."""
+    from fastapi import Response
+    from fastapi.responses import JSONResponse
+
+    import app.routes.containers as containers_route
+    from app.routes.containers import get_live_kept_collections
+    from app.utils.container_proposer import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
+    import app.tasks.redis_state as redis_state
+
+    # 1. None Redis client -> 503 unavailable with no-store
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: None)
+    out_none = await get_live_kept_collections(Response())
+    assert isinstance(out_none, JSONResponse)
+    assert out_none.status_code == 503
+    assert out_none.headers.get("Cache-Control") == "no-store"
+    assert json.loads(out_none.body.decode("utf-8"))["status"] == "unavailable"
+
+    # 2. Missing key -> 200 not_available with no-store
+    class _StoreRedis:
+        def __init__(self, initial: dict[str, str] | None = None) -> None:
+            self.store = dict(initial or {})
+
+        def get(self, key: str) -> str | None:
+            return self.store.get(key)
+
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda: _StoreRedis())
+    out_missing = await get_live_kept_collections(Response())
+    assert isinstance(out_missing, JSONResponse)
+    assert out_missing.headers.get("Cache-Control") == "no-store"
+    assert json.loads(out_missing.body.decode("utf-8"))["status"] == "not_available"
+
+    # 3. Fresh refill that found nothing -> 200 empty with public cache
+    refilled_at = "2024-06-11T08:00:00+00:00"
+    empty_payload = {
+        "kit_page_version": 1,
+        "status": "empty",
+        "refilled_at": refilled_at,
+        "count": 0,
+        "collections": [],
+    }
+    monkeypatch.setattr(
+        redis_state,
+        "get_redis_client",
+        lambda: _StoreRedis({CONTAINER_LIVE_COLLECTIONS_REDIS_KEY: json.dumps(empty_payload)}),
+    )
+    monkeypatch.setattr(
+        containers_route,
+        "_live_sets_utc_now",
+        lambda: datetime(2024, 6, 11, 12, 0, tzinfo=timezone.utc),
+    )
+    resp_empty = Response()
+    out_empty = await get_live_kept_collections(resp_empty)
+    assert isinstance(out_empty, dict)
+    assert out_empty["status"] == "empty"
+    assert resp_empty.headers.get("Cache-Control", "").startswith("public")
+
+    # 4. Payload older than 26 hours -> stops saying live (returns stale, no-store)
+    old_live_payload = {
+        "kit_page_version": 1,
+        "status": "live",
+        "refilled_at": refilled_at,
+        "count": 1,
+        "collections": [{"slug": "release-delays"}],
+    }
+    monkeypatch.setattr(
+        redis_state,
+        "get_redis_client",
+        lambda: _StoreRedis({CONTAINER_LIVE_COLLECTIONS_REDIS_KEY: json.dumps(old_live_payload)}),
+    )
+    monkeypatch.setattr(
+        containers_route,
+        "_live_sets_utc_now",
+        lambda: datetime(2024, 6, 12, 11, 0, tzinfo=timezone.utc),
+    )
+    out_stale = await get_live_kept_collections(Response())
+    assert isinstance(out_stale, JSONResponse)
+    assert out_stale.headers.get("Cache-Control") == "no-store"
+    body_stale = json.loads(out_stale.body.decode("utf-8"))
+    assert body_stale["status"] == "stale"
+    assert body_stale["collections"] == []
+
+
+def test_question_kind_tightened_against_reviewer_misclassifications() -> None:
+    """Ask 4: Reviewer 1's 10 made-up titles are refused or land in their exact right kind."""
+    from app.utils.container_proposer import classify_question_kind
+
+    cases = [
+        ("Who will perform at the Super Bowl halftime show?", None),
+        ("Will the United States qualify for the 2030 World Cup?", None),
+        ("Will Arsenal finish in the Premier League top four?", None),
+        ("How many people will watch the Super Bowl?", None),
+        ("Will a Super Bowl ad feature an AI company?", None),
+        ("Premier League top goalscorer 2026-27", "stat_leaders"),
+        ("Will the Fed delay its next rate cut?", None),
+        ("Will the Senate delay the confirmation hearing?", None),
+        ("Who will host the Oscars?", None),
+        ("Will the Oscars broadcast top 20 million viewers?", None),
+    ]
+    for title, expected_kind in cases:
+        spec = classify_question_kind({"name": title})
+        got = spec.kind if spec is not None else None
+        assert got == expected_kind, f"{title!r}: expected {expected_kind!r}, got {got!r}"
