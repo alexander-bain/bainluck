@@ -426,8 +426,14 @@ function NumberMarkView({ mark }: { mark: KitV1NumberMark }) {
     mark.unit === "days" && mark.deadline_iso
       ? computeCountdownDaysLeft(mark.deadline_iso)
       : null;
+  const hasFiniteValue = typeof mark.value === "number" && Number.isFinite(mark.value);
+  const rawDisplay = typeof mark.display === "string" ? mark.display.trim() : "";
+  const staticDisplay =
+    !hasFiniteValue || (mark.value === 0 && (rawDisplay === "" || rawDisplay === "0%" || rawDisplay === "0"))
+      ? "—"
+      : mark.display;
   const shownDisplay =
-    liveDays === null ? mark.display : liveDays <= 0 ? "Today" : String(liveDays);
+    liveDays === null ? staticDisplay : liveDays <= 0 ? "Today" : String(liveDays);
   if (mark.prominence === "hero") {
     return (
       <span className={`text-2xl font-extrabold tabular-nums ${toneClass(mark.tone)}`}>

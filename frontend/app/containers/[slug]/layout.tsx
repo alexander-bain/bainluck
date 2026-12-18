@@ -4,7 +4,7 @@ import { APP_STORE_CAMPAIGNS, smartAppBannerContent } from "@/lib/brandCopy";
 import { buildCollectionShareDescription } from "@/lib/collectionShareCopy";
 import { containerPath } from "@/lib/collections";
 import { getSiteUrl } from "@/lib/siteUrl";
-import { loadServerCollection } from "./serverCollection";
+import { loadServerCollection, loadServerLiveCollection } from "./serverCollection";
 
 type ContainerPageProps = { params: { slug: string } };
 
@@ -17,7 +17,17 @@ export async function generateMetadata({ params }: ContainerPageProps): Promise<
     // A shared link names only a fresh public container. A transient read
     // failure keeps a neutral identity without claiming it does not exist.
     const hub = await loadServerCollection(params.slug);
-    if (hub) {
+    const liveCollection =
+      !hub || hub.state === "unavailable"
+        ? await loadServerLiveCollection(params.slug)
+        : null;
+    if (liveCollection) {
+      title = liveCollection.title;
+      description =
+        liveCollection.caption ??
+        `${liveCollection.market_count} markets in ${liveCollection.title}.`;
+      unavailable = false;
+    } else if (hub) {
       if (hub.title) title = hub.title;
       description = buildCollectionShareDescription(hub, {
         unavailableFallback: description,
