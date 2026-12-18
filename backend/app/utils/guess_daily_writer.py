@@ -2140,7 +2140,8 @@ def _augment_tokens_from_symbols_and_numbers(
         corpus_tokens.update({"pound", "pounds"})
     for pat, aliases in (
         (r"\bU\.S\.A\.?", ("usa", "us", "u.s.a", "u.s")),
-        (r"\bU\.S\.?|\bUnited\s+States\b", ("us", "u.s", "united", "states")),
+        (r"\bU\.S\.?", ("us", "u.s")),
+        (r"\bUnited\s+States\b", ("us",)),
         (r"\bU\.K\.?", ("uk", "u.k")),
         (r"\bE\.U\.?", ("eu", "e.u")),
         (r"\bU\.N\.?", ("un", "u.n")),
@@ -2148,12 +2149,10 @@ def _augment_tokens_from_symbols_and_numbers(
     ):
         if re.search(pat, src, re.I if "United" in pat else 0):
             corpus_tokens.update(aliases)
-    for eq_group in (
-        ("weekly", "week", "weeks"),
-        ("championship", "championships", "trophy", "trophies"),
-    ):
-        if corpus_tokens & set(eq_group):
-            corpus_tokens.update(eq_group)
+    if "weekly" in corpus_tokens:
+        corpus_tokens.update({"week", "weeks"})
+    if corpus_tokens & {"championship", "championships"}:
+        corpus_tokens.update({"trophy", "trophies"})
     for hyph in re.findall(r"\b[A-Za-z]+-[A-Za-z-]+\b", src):
         corpus_tokens.add(hyph.casefold())
     for apos in re.findall(r"\b[A-Za-z]+['’][A-Za-z]+\b", src):
@@ -2429,7 +2428,10 @@ def _clause_grounding_gaps(
         ):
             _add_gap(full_ord)
 
-    lower_words = [w.casefold() for w in re.findall(r"[A-Za-z]+(?:['’][A-Za-z]+)*", src)]
+    # Keep "won't" intact so it is not split into "won" (past result verb),
+    # while leaving possessives like "week's"/"month's" split as on master.
+    src_for_lower = re.sub(r"\bwon['’]t\b", "wont", src, flags=re.IGNORECASE)
+    lower_words = [w.casefold() for w in re.findall(r"[A-Za-z]+", src_for_lower)]
     for idx_w, w in enumerate(lower_words):
         if w in _MULTIPLIER_OR_SCALE_NUMBER_WORDS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
             if w == "half":
