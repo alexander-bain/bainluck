@@ -285,6 +285,7 @@ _OPTION_GENERIC_TOKENS: frozenset[str] = frozenset(
         "conference",
         "division",
         "season",
+        "main",
     }
 )
 
@@ -2151,6 +2152,18 @@ def _augment_tokens_from_symbols_and_numbers(
             corpus_tokens.update(aliases)
     if corpus_tokens & {"championship", "championships"}:
         corpus_tokens.update({"trophy", "trophies"})
+    if corpus_tokens & {"owner", "owners"}:
+        corpus_tokens.add("ownership")
+    if "used" in corpus_tokens and re.search(r"\b(?:primary\s+)?resolution\s+source\b", src, re.IGNORECASE):
+        corpus_tokens.add("use")
+    if re.search(r"\b(?:above|more\s+than|over)\s+50%", src, re.IGNORECASE):
+        corpus_tokens.add("_over_50_pct_context")
+    if re.search(
+        r"\b(?:tied\s+rankings|dead\s+heat|ties?\s+(?:split|share|both\s+count)|official\s+tie)\b",
+        src,
+        re.IGNORECASE,
+    ):
+        corpus_tokens.add("_split_tie_rule_context")
     if re.search(r"\b(?:two[\s-]+legs?|first\s+leg|second\s+leg|return\s+leg|aggregate)\b", src, re.IGNORECASE):
         corpus_tokens.add("_return_leg_context")
     for hyph in re.findall(r"\b[A-Za-z]+-[A-Za-z-]+\b", src):
@@ -2291,6 +2304,8 @@ def _card_supplied_fact_corpus(
         {tok.casefold() for tok in re.findall(r"[A-Za-z0-9]+", combined)}
     )
     _augment_tokens_from_symbols_and_numbers(combined, corpus_tokens, supported_numbers)
+    if len(_referenced_market_ids(template)) == 2 and "return" in corpus_tokens:
+        corpus_tokens.add("_return_leg_context")
     for m in supported_months:
         if 1 <= m <= 12:
             corpus_tokens.add(calendar.month_name[m].lower())
@@ -2442,8 +2457,26 @@ def _clause_grounding_gaps(
                     prev_hw == "return"
                     and next_hw not in {"percent", "a", "an"}
                     and "_return_leg_context" in corpus_tokens
+                ) or (
+                    prev_hw == "over"
+                    and next_hw not in {"percent", "a", "an"}
+                    and "_over_50_pct_context" in corpus_tokens
                 ):
                     continue
+            if (
+                w == "two"
+                and "_split_tie_rule_context" not in corpus_tokens
+                and ({"win", "wins", "won", "winner", "winners"} & corpus_tokens)
+                and re.search(
+                    r"\btwo\s+(?:winners|teams|players|entries|sides|songs|films|movies|artists|candidates|contestants)\s+"
+                    r"sharing\b[^,;.]{0,80}\b(?:would\s+(?:leave\b[^.;]{0,40}\bshort\b|miss\b|fail\b|not\s+(?:count|win|qualify)\b)"
+                    r"|won['’]t\s+(?:count|win|qualify)\b|does\s+not\s+count\b|doesn['’]t\s+count\b)",
+                    src,
+                    re.I,
+                )
+                and not re.search(r"\b(?:can\s+share|both\s+count)\b", src, re.I)
+            ):
+                continue
             _add_gap(w)
     for m in _ONE_WITH_UNIT_RE.finditer(src):
         if "1" not in supported_numbers and not _token_in_corpus("one", corpus_tokens, entity_tokens):
@@ -2608,7 +2641,18 @@ def _clause_grounding_gaps(
             and low not in _COMMON_NON_NAME_STARTERS
         )
         if is_all_caps or has_internal_cap or in_multi_cap or is_mid_cap or is_sentence_lead_name:
+            alnum_m = re.match(r"[A-Za-z]+\d+[A-Za-z0-9]*", masked[w_m.start() :])
+            if (
+                alnum_m
+                and len(alnum_m.group(0)) > len(raw_tok)
+                and _token_in_corpus(alnum_m.group(0).casefold(), corpus_tokens, entity_tokens)
+            ):
+                continue
             if not _token_in_corpus(low, corpus_tokens, entity_tokens):
+                if "-" in clean and len(subparts) >= 2 and all(
+                    _token_in_corpus(p.casefold(), corpus_tokens, entity_tokens) for p in subparts
+                ):
+                    continue
                 _add_gap(clean)
 
     # 6. Explicit biographical role/trivia claims (kept targeted to role/bio phrases).
