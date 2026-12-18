@@ -92,11 +92,11 @@ def test_round3_grounding_accepts_supported_facts_with_made_up_cards() -> None:
     )
     assert gaps_src == []
 
-    # 4. Single-winner negative tie exclusion ("Two winners sharing ... would leave this pick short").
+    # 4. Single-winner negative tie exclusion when supplied rules state ties resolve No.
     tie_market = _make_side_market(
         9004,
         "Norr Chorus wins Best Choral Work",
-        "If Norr Chorus has won Best Choral Work at the 2024 Civic Music Honors, resolves Yes.",
+        "If Norr Chorus has won Best Choral Work alone at the 2024 Civic Music Honors, resolves Yes. Ties resolve to No.",
     )
     reasons_tie: list[str] = []
     with patch.object(gdw, "resolve_card_from_markets", return_value=object()):
@@ -191,11 +191,11 @@ def test_round3_grounding_refuses_invented_variants_and_split_tie_leaks() -> Non
         market_details={9011: mk_market},
     )
 
-    # Invented hyphenated entity/modifier must still fail when left side is ungrounded.
+    # Invented hyphenated entity/modifier or Name-Place pair must fail when ungrounded or linking two names.
     owner_market = _make_side_market(
         9012,
         "Does Arden Vale become majority owner?",
-        "A completed deal approved by the LBA above 50% qualifies.",
+        "A completed deal approved by the LBA above 50% in Titan qualifies.",
     )
     assert gdw._ungrounded_context_clauses(
         _make_side_template(
@@ -205,15 +205,23 @@ def test_round3_grounding_refuses_invented_variants_and_split_tie_leaks() -> Non
         ),
         market_details={9012: owner_market},
     )
+    assert gdw._ungrounded_context_clauses(
+        _make_side_template(
+            9012,
+            "Arden Vale becomes majority owner",
+            "The Arden-Titan bond qualifies.",
+        ),
+        market_details={9012: owner_market},
+    )
 
-    # Affirmative tie ("can share") and split-tie market rule must still be refused.
+    # Affirmative tie ("can share") and silent-tie / split-tie market rules must still be refused.
     assert gdw._ungrounded_context_clauses(
         _make_side_template(
             9013,
             "Norr Chorus wins outright",
             "Two winners sharing the prize can share the payout.",
         ),
-        market_details={9013: _make_side_market(9013, "Norr Chorus wins", "If Norr Chorus wins, resolves Yes.")},
+        market_details={9013: _make_side_market(9013, "Norr Chorus wins", "If Norr Chorus wins, resolves Yes. Ties resolve to No.")},
     )
     assert gdw._ungrounded_context_clauses(
         _make_side_template(
@@ -225,10 +233,35 @@ def test_round3_grounding_refuses_invented_variants_and_split_tie_leaks() -> Non
             9014: _make_side_market(
                 9014,
                 "Norr Chorus wins",
-                "If Norr Chorus wins, resolves Yes. Ties split under dead heat rules.",
+                "If Norr Chorus wins, resolves Yes.",
             )
         },
     )
+
+    # Bare-return pair ("makes his return from injury") must still refuse invented "return half" lines.
+    m_inj_a = _make_side_market(
+        9018,
+        "Does Mara Quill play in Game 1?",
+        "Resolves Yes if Mara Quill makes his return from injury in Game 1 before Dec 31, 2024.",
+    )
+    m_inj_b = _make_side_market(
+        9019,
+        "Does Crestwood win Game 1?",
+        "Resolves Yes if Crestwood takes the lead and wins Game 1 before Dec 31, 2024.",
+    )
+    inj_pair_tpl = {
+        "kind": "versus",
+        "topic": "Sports",
+        "emoji": "◆",
+        "prompt": "Which is more likely?",
+        "short": "Which is more likely?",
+        "context": "Crestwood holds the lead after the return half.",
+        "options": [
+            {"market_id": 9018, "outcome_name": "Yes", "label": "Mara Quill plays in Game 1", "short": "Mara Quill plays"},
+            {"market_id": 9019, "outcome_name": "Yes", "label": "Crestwood wins Game 1", "short": "Crestwood wins"},
+        ],
+    }
+    assert gdw._ungrounded_context_clauses(inj_pair_tpl, market_details={9018: m_inj_a, 9019: m_inj_b})
 
     # "Use" without resolution-source + "used" grounding stays refused.
     assert gdw._ungrounded_context_clauses(

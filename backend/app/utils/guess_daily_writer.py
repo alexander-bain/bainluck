@@ -2159,11 +2159,13 @@ def _augment_tokens_from_symbols_and_numbers(
     if re.search(r"\b(?:above|more\s+than|over)\s+50%", src, re.IGNORECASE):
         corpus_tokens.add("_over_50_pct_context")
     if re.search(
-        r"\b(?:tied\s+rankings|dead\s+heat|ties?\s+(?:split|share|both\s+count)|official\s+tie)\b",
+        r"\b(?:ties?|dead\s+heat|shared\s+(?:win|award|prize|title|first))\b[^.;\n]{0,60}"
+        r"\b(?:resolves?\s+(?:to\s+)?no|does\s+not\s+count|do\s+not\s+count|doesn['’]t\s+count|"
+        r"does\s+not\s+qualify|do\s+not\s+qualify|not\s+qualify|loses?)\b",
         src,
         re.IGNORECASE,
     ):
-        corpus_tokens.add("_split_tie_rule_context")
+        corpus_tokens.add("_tie_loss_rule_context")
     if re.search(r"\b(?:two[\s-]+legs?|first\s+leg|second\s+leg|return\s+leg|aggregate)\b", src, re.IGNORECASE):
         corpus_tokens.add("_return_leg_context")
     for hyph in re.findall(r"\b[A-Za-z]+-[A-Za-z-]+\b", src):
@@ -2305,7 +2307,7 @@ def _card_supplied_fact_corpus(
     )
     _augment_tokens_from_symbols_and_numbers(combined, corpus_tokens, supported_numbers)
     if len(_referenced_market_ids(template)) == 2 and "return" in corpus_tokens:
-        corpus_tokens.add("_return_leg_context")
+        corpus_tokens.add("_pair_return_word")
     for m in supported_months:
         if 1 <= m <= 12:
             corpus_tokens.add(calendar.month_name[m].lower())
@@ -2456,7 +2458,13 @@ def _clause_grounding_gaps(
                 if (
                     prev_hw == "return"
                     and next_hw not in {"percent", "a", "an"}
-                    and "_return_leg_context" in corpus_tokens
+                    and (
+                        "_return_leg_context" in corpus_tokens
+                        or (
+                            "_pair_return_word" in corpus_tokens
+                            and re.search(r"\bthe\s+return\s+half\s+of\s+the\s+story\b", src, re.I)
+                        )
+                    )
                 ) or (
                     prev_hw == "over"
                     and next_hw not in {"percent", "a", "an"}
@@ -2465,7 +2473,7 @@ def _clause_grounding_gaps(
                     continue
             if (
                 w == "two"
-                and "_split_tie_rule_context" not in corpus_tokens
+                and "_tie_loss_rule_context" in corpus_tokens
                 and ({"win", "wins", "won", "winner", "winners"} & corpus_tokens)
                 and re.search(
                     r"\btwo\s+(?:winners|teams|players|entries|sides|songs|films|movies|artists|candidates|contestants)\s+"
@@ -2649,8 +2657,25 @@ def _clause_grounding_gaps(
             ):
                 continue
             if not _token_in_corpus(low, corpus_tokens, entity_tokens):
-                if "-" in clean and len(subparts) >= 2 and all(
-                    _token_in_corpus(p.casefold(), corpus_tokens, entity_tokens) for p in subparts
+                if (
+                    "-" in clean
+                    and len(subparts) == 2
+                    and subparts[1].casefold()
+                    in {
+                        "approved",
+                        "backed",
+                        "based",
+                        "certified",
+                        "eligible",
+                        "funded",
+                        "led",
+                        "licensed",
+                        "owned",
+                        "regulated",
+                        "run",
+                        "sanctioned",
+                    }
+                    and all(_token_in_corpus(p.casefold(), corpus_tokens, entity_tokens) for p in subparts)
                 ):
                     continue
                 _add_gap(clean)
