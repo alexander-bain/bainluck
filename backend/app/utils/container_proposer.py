@@ -408,6 +408,36 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         matcher=_matches_league_champions,
     ),
     QuestionKindSpec(
+        kind="ai_open_math",
+        slug="ai-math-problems",
+        title="AI Math Problems",
+        kicker="TECH & SCIENCE",
+        include_re=re.compile(
+            r"\b(?:millennium\s+prize|riemann\s+hypothesis|p\s*(?:vs\.?|versus)\s*np|"
+            r"navier[\s-]+stokes|yang[\s-]+mills|hodge\s+conjecture|birch\s+and\s+swinnerton[\s-]+dyer|"
+            r"collatz|goldbach|twin\s+prime|erd[oő]s|open\s+math(?:ematical)?\s+problem|"
+            r"math(?:ematical)?\s+conjecture)\b",
+            re.IGNORECASE,
+        ),
+        exclude_re=re.compile(r"\b(?:homework|sat|act|exam|quiz|grade)\b", re.IGNORECASE),
+    ),
+    QuestionKindSpec(
+        kind="engagements",
+        slug="celebrity-engagements",
+        title="Celebrity Engagements",
+        kicker="ENTERTAINMENT",
+        include_re=re.compile(
+            r"\b(?:get\s+engaged|gets\s+engaged|engaged\s+to|engaged\s+in|engaged\s+before|engaged\s+by|"
+            r"engagement\s+ring|announce\s+(?:their\s+)?engagement|propose\s+marriage)\b",
+            re.IGNORECASE,
+        ),
+        exclude_re=re.compile(
+            r"\b(?:voter\s+engagement|user\s+engagement|fan\s+engagement|audience\s+engagement|"
+            r"rules\s+of\s+engagement|military\s+engagement|civic\s+engagement)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    QuestionKindSpec(
         kind="award_winners",
         slug="award-winners",
         title="Award Winners",
@@ -415,16 +445,6 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         include_re=_AWARD_WIN_QUESTION_RE,
         exclude_re=_AWARD_EXCLUDE_RE,
         matcher=_matches_award_winners,
-    ),
-    QuestionKindSpec(
-        kind="ipo_and_launches",
-        slug="public-offerings",
-        title="Public Offerings",
-        kicker="TECH",
-        include_re=re.compile(
-            r"\b(?:ipo|go\s+public|publicly\s+traded|initial\s+public\s+offering)\b",
-            re.IGNORECASE,
-        ),
     ),
 )
 
@@ -434,6 +454,110 @@ QUESTION_KIND_BY_KEY: dict[str, QuestionKindSpec] = {
 QUESTION_KIND_BY_SLUG: dict[str, QuestionKindSpec] = {
     spec.slug: spec for spec in QUESTION_KIND_SPECS
 }
+
+
+_OPEN_MATH_SUMMARIES: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (
+        re.compile(r"\briemann\s+hypothesis\b", re.IGNORECASE),
+        "Asks whether every nontrivial zero of the Riemann zeta function lies on the critical line with real part 1/2.",
+        "Clay Mathematics Institute",
+    ),
+    (
+        re.compile(r"\bp\s*(?:vs\.?|versus)\s*np\b", re.IGNORECASE),
+        "Asks whether every problem whose solution can be quickly checked can also be quickly solved.",
+        "Clay Mathematics Institute",
+    ),
+    (
+        re.compile(r"\bnavier[\s-]+stokes\b", re.IGNORECASE),
+        "Asks whether smooth, physically reasonable solutions always exist for the 3D Navier-Stokes fluid equations.",
+        "Clay Mathematics Institute",
+    ),
+    (
+        re.compile(r"\byang[\s-]+mills\b", re.IGNORECASE),
+        "Asks whether quantum Yang-Mills fields have a rigorous mathematical foundation and a positive mass gap.",
+        "Clay Mathematics Institute",
+    ),
+    (
+        re.compile(r"\bhodge\s+conjecture\b", re.IGNORECASE),
+        "Asks whether certain topological shapes inside complex projective varieties come from algebraic subvarieties.",
+        "Clay Mathematics Institute",
+    ),
+    (
+        re.compile(r"\bbirch\s+and\s+swinnerton[\s-]+dyer\b", re.IGNORECASE),
+        "Asks whether the number of rational solutions to an elliptic curve is determined by its L-function at 1.",
+        "Clay Mathematics Institute",
+    ),
+    (
+        re.compile(r"\bcollatz\b", re.IGNORECASE),
+        "Asks whether halving even numbers and tripling odd numbers plus one always reaches 1 for every positive integer.",
+        "American Mathematical Society",
+    ),
+    (
+        re.compile(r"\bgoldbach\b", re.IGNORECASE),
+        "Asks whether every even integer greater than 2 can be written as the sum of two prime numbers.",
+        "Encyclopedia of Mathematics",
+    ),
+    (
+        re.compile(r"\btwin\s+prime\b", re.IGNORECASE),
+        "Asks whether there are infinitely many pairs of prime numbers that differ by 2.",
+        "Encyclopedia of Mathematics",
+    ),
+    (
+        re.compile(r"\berd[oő]s\b", re.IGNORECASE),
+        "An unsolved question in combinatorics or number theory tracked in Paul Erdos's open problems catalog.",
+        "Erdos Problems",
+    ),
+)
+
+
+def build_math_problem_sentence(market: Mapping[str, Any]) -> dict[str, str] | None:
+    """Return one plain sentence from a named source explaining an open math problem market."""
+    title = str(market.get("name") or market.get("title") or "").strip()
+    desc = str(market.get("description") or "").strip()
+    combined = f"{title} {desc}".strip()
+    for pat, sentence, source_name in _OPEN_MATH_SUMMARIES:
+        if pat.search(combined):
+            return {"sentence": f"{sentence} (Source: {source_name})", "source_name": source_name}
+    if desc:
+        first_sent = re.split(r"(?<=[.!?])\s+", desc, maxsplit=1)[0].strip()
+        if first_sent:
+            source_name = str(market.get("source") or "Market description").strip() or "Market description"
+            return {"sentence": f"{first_sent} (Source: {source_name})", "source_name": source_name}
+    return None
+
+
+def _attach_math_problem_notes(
+    page: dict[str, Any],
+    members_by_id: Mapping[int, Mapping[str, Any]],
+) -> None:
+    """Attach one plain-sentence problem note with named source to each member card and page."""
+    notes: dict[str, dict[str, str]] = {}
+    for sec in page.get("sections") or ():
+        body = sec.get("body") if isinstance(sec, Mapping) else None
+        if not isinstance(body, Mapping):
+            continue
+        for key in ("items", "rows", "cells"):
+            entries = body.get(key)
+            if not isinstance(entries, list):
+                continue
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                prov = item.get("provenance")
+                mid = prov.get("market_id") if isinstance(prov, Mapping) else None
+                if mid is None:
+                    continue
+                market = members_by_id.get(int(mid))
+                if market is None:
+                    continue
+                info = build_math_problem_sentence(market)
+                if info is None:
+                    continue
+                item["note"] = info["sentence"]
+                item["source_name"] = info["source_name"]
+                notes[str(int(mid))] = info
+    if notes:
+        page["member_notes"] = notes
 
 
 def classify_question_kind(market: Mapping[str, Any]) -> QuestionKindSpec | None:
@@ -954,8 +1078,15 @@ def propose_top_containers(
         (score_family_interest(fam, by_id, now=ref_now, dismissed_keys=dismissed_keys), fam)
         for fam in families
     ]
-    # Strict descending interest score (NEVER size-first)
-    scored.sort(key=lambda item: (-item[0], item[1].fingerprint, item[1].label))
+    # Kinds first, then strict descending interest score (NEVER size-first)
+    scored.sort(
+        key=lambda item: (
+            0 if item[1].kind == "question_kind" else 1,
+            -item[0],
+            item[1].fingerprint,
+            item[1].label,
+        )
+    )
 
     pages: list[dict[str, Any]] = []
     audit: list[dict[str, Any]] = []
@@ -1039,6 +1170,8 @@ def propose_top_containers(
                 entry["accepted"] = False
                 entry["refusal_reason"] = "refused_duplicate_page_subject"
             else:
+                if fam.kind == "question_kind" and fam.key == "ai_open_math":
+                    _attach_math_problem_notes(page, {int(m["id"]): m for m in members if m.get("id") is not None})
                 used_slugs.add(page["slug"])
                 used_subject_tokens.append(subj_toks)
                 pages.append(page)
@@ -1183,6 +1316,8 @@ def build_live_kept_collections(
             {int(m["id"]): m for m in members},
             now=ref_now,
         )
+        if spec.kind == "ai_open_math":
+            _attach_math_problem_notes(page, {int(m["id"]): m for m in members if m.get("id") is not None})
         collections.append(page)
 
     collections.sort(key=lambda p: (-float(p.get("interest_score") or 0.0), str(p.get("slug") or "")))

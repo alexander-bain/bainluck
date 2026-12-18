@@ -6647,7 +6647,7 @@ def discover_fun_scout_watchdog(self):
     time_limit=360,
     name="app.tasks.propose_uncovered_containers",
 )
-def propose_uncovered_containers(self, max_proposals: int = 22):
+def propose_uncovered_containers(self, max_proposals: int = 50):
     """Build nightly preview-only Kit container pages in Redis (#12221, Decision 386: A)."""
     from app.tasks.container_proposer import (
         propose_uncovered_containers as _run_propose_uncovered_containers,

@@ -478,3 +478,96 @@ def test_question_kind_tightened_against_reviewer_misclassifications() -> None:
         spec = classify_question_kind(payload)
         got = spec.kind if spec is not None else None
         assert got == expected_kind, f"{title!r} ({category}): expected {expected_kind!r}, got {got!r}"
+
+
+@pytest.mark.asyncio
+async def test_now23_step2_six_kinds_math_sentences_engagements_and_50_cap() -> None:
+    """NOW 2.3 step 2: 6 owner kinds (with AI math plain sentences & engagements), kinds first, cap 50."""
+    from inspect import signature
+    from app.tasks.container_proposer import (
+        propose_uncovered_containers,
+        run_nightly_container_proposer,
+    )
+    from app.utils.container_proposer import (
+        QUESTION_KIND_SPECS,
+        build_live_kept_collections,
+        classify_question_kind,
+        propose_top_containers,
+    )
+
+    assert [s.kind for s in QUESTION_KIND_SPECS[:6]] == [
+        "release_delays",
+        "casting",
+        "stat_leaders",
+        "league_champions",
+        "ai_open_math",
+        "engagements",
+    ]
+    assert signature(run_nightly_container_proposer).parameters["max_proposals"].default == 50
+    assert signature(propose_uncovered_containers).parameters["max_proposals"].default == 50
+
+    now = datetime(2024, 6, 10, 12, 0, tzinfo=timezone.utc)
+    markets = [
+        # ai_open_math (7 distinct events across 3 disjoint sections)
+        _make_market(501, "Will an AI prove the Riemann hypothesis?", category="tech", prob=0.35, res_days=10, now=now),
+        _make_market(502, "Will an AI solve P vs NP?", category="tech", prob=0.32, res_days=15, now=now),
+        _make_market(503, "Will an AI solve the Navier-Stokes Millennium Prize problem?", category="tech", prob=0.08, res_days=90, now=now),
+        _make_market(504, "Will an AI resolve the Collatz conjecture?", category="tech", prob=0.11, res_days=90, now=now),
+        _make_market(505, "Will an AI prove Goldbach's conjecture?", category="tech", prob=0.45, res_days=90, now=now),
+        _make_market(506, "Will an AI solve an open Erdos problem?", category="tech", prob=0.06, res_days=90, now=now),
+        _make_market(507, "Will an AI prove the twin prime conjecture?", category="tech", prob=0.55, res_days=90, now=now),
+        _make_market(508, "Will an AI solve the Hodge conjecture?", category="tech", prob=0.22, res_days=5, now=now),
+        _make_market(509, "Will an AI solve the Yang-Mills mass gap?", category="tech", prob=0.72, res_days=90, now=now),
+        # engagements (9 distinct events across 3 disjoint sections)
+        _make_market(601, "Will Taylor Swift get engaged?", category="entertainment", prob=0.35, res_days=10, now=now),
+        _make_market(602, "Will Zendaya and Tom Holland get engaged?", category="entertainment", prob=0.32, res_days=15, now=now),
+        _make_market(603, "Will Dua Lipa get engaged?", category="entertainment", prob=0.08, res_days=90, now=now),
+        _make_market(604, "Will Kylie Jenner get engaged?", category="entertainment", prob=0.11, res_days=90, now=now),
+        _make_market(605, "Will Selena Gomez announce their engagement?", category="entertainment", prob=0.45, res_days=90, now=now),
+        _make_market(606, "Will Sabrina Carpenter get engaged?", category="entertainment", prob=0.06, res_days=90, now=now),
+        _make_market(607, "Will Travis Kelce and Taylor Swift get engaged?", category="entertainment", prob=0.55, res_days=90, now=now),
+        _make_market(608, "Will Billie Eilish get engaged?", category="entertainment", prob=0.24, res_days=5, now=now),
+        _make_market(609, "Will Olivia Rodrigo get engaged?", category="entertainment", prob=0.71, res_days=90, now=now),
+        _make_market(610, "Will Emma Watson get engaged?", category="entertainment", prob=0.41, res_days=4, now=now),
+        # High-interest topic_stem cluster that should still rank AFTER question_kind proposals
+        _make_market(701, "Will Nvidia stock hit $200 in June?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.35, volume=90000.0, res_days=10, now=now),
+        _make_market(702, "Will Nvidia stock hit $220 in July?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.32, volume=90000.0, res_days=15, now=now),
+        _make_market(703, "Will Nvidia stock hit $240 in August?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.08, volume=90000.0, res_days=90, now=now),
+        _make_market(704, "Will Nvidia stock hit $260 in September?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.11, volume=90000.0, res_days=90, now=now),
+        _make_market(705, "Will Nvidia stock hit $280 in October?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.45, volume=90000.0, res_days=90, now=now),
+        _make_market(706, "Will Nvidia stock hit $300 in November?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.06, volume=90000.0, res_days=90, now=now),
+        _make_market(707, "Will Nvidia stock hit $320 in December?", category="tech", group_id="nvda", event_title="Nvidia", prob=0.55, volume=90000.0, res_days=90, now=now),
+    ]
+
+    assert classify_question_kind({"name": "Will voter engagement rise in November?"}) is None
+    assert classify_question_kind({"name": "Will user engagement drop on app?"}) is None
+
+    res = propose_top_containers(markets, now=now, max_proposals=50, min_markets=5)
+    slugs = [p["slug"] for p in res["pages"]]
+    assert "ai-math-problems" in slugs, f"audit={res['ranked_audit']}"
+    assert "celebrity-engagements" in slugs, f"audit={res['ranked_audit']}"
+    # Kinds come first ahead of topic_stem Nvidia
+    kind_indices = [slugs.index("ai-math-problems"), slugs.index("celebrity-engagements")]
+    non_kind_indices = [i for i, p in enumerate(res["pages"]) if p["slug"] not in {"ai-math-problems", "celebrity-engagements"}]
+    if non_kind_indices:
+        assert max(kind_indices) < min(non_kind_indices)
+
+    math_page = next(p for p in res["pages"] if p["slug"] == "ai-math-problems")
+    assert "member_notes" in math_page
+    assert "501" in math_page["member_notes"]
+    assert "Clay Mathematics Institute" in math_page["member_notes"]["501"]["sentence"]
+    items = [
+        item
+        for sec in math_page["sections"]
+        for key in ("items", "rows", "cells")
+        for item in (sec["body"].get(key) or [])
+    ]
+    assert any(item.get("note") and item.get("source_name") for item in items)
+
+    live_math = build_live_kept_collections(markets, kept_keys={"ai-math-problems"}, now=now)
+    assert live_math["status"] == "live"
+    assert "member_notes" in live_math["collections"][0]
+
+    # Answered slug is never repeated
+    res_excl = propose_top_containers(markets, now=now, max_proposals=50, min_markets=5, excluded_slugs={"celebrity-engagements"})
+    assert "celebrity-engagements" not in [p["slug"] for p in res_excl["pages"]]
