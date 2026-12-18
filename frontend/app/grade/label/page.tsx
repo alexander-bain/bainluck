@@ -151,6 +151,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const heldComparison = listedBatches.find(b => b.batch_id === FUN_CHOICE && b.unavailable_reason);
   const batches = listedBatches.filter(b => b !== heldComparison);
   const [inboxOrder, setInboxOrder] = useState<InboxSlot[]>();
+  // These still feed review and historical reports. Keep them available
+  // without asking the owner to clear them to finish today's work.
+  const secondary = (id: string) => canCompare && !!inboxOrder && (
+    id === "label-game-cards-v1" || id === "label-outside-test-100-v1" || id.startsWith("label-triage-daily-")
+  );
   const [pickedBatch, setPickedBatch] = useState("");
   const explicitSelection = useRef("");
   const primaryAction = useRef<HTMLButtonElement>(null);
@@ -883,18 +888,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       ...links.map(row => ({ id: row.id, record_only: false, start_here: false })),
     ];
     const visible = order.filter(slot => remaining.has(slot.id));
-    const waitingRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) !== 0);
+    const unfinished = visible.filter(slot => !slot.record_only && remaining.get(slot.id) !== 0);
+    const waitingRows = unfinished.filter(slot => !secondary(slot.id));
+    const optionalRows = unfinished.filter(slot => secondary(slot.id));
     const recordRows = visible.filter(slot => slot.record_only);
     const finishedRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) === 0);
     const first = waitingRows[0];
     const startId = first?.start_here ? first.id : undefined;
+    const optionalSelection = selectedBatchMeta && secondary(selectedBatchMeta.batch_id)
+      && pickedBatch !== selectedBatchMeta.batch_id;
     const linkedStart = startId && !byId.has(startId) && !byId.has(pickedBatch) ? startId : undefined;
     const startMark = (
       <span className="mb-1 block text-xs font-bold text-accent-brand">Start here</span>
     );
 
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
-      const active = !linkedStart && b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
+      const active = !linkedStart && !optionalSelection && b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
       const remaining = Math.max(0, b.total_items - b.completed_count);
       const breakdown = inboxBreakdown(b);
       const progressBadge =
@@ -1091,10 +1100,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 data-testid="label-inbox-empty"
                 className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong"
               >
-                Nothing waiting right now.
+                {optionalRows.length ? "You’re caught up. Extra grading is optional." : "Nothing waiting right now."}
               </p>
             )}
           </div>
+          {optionalRows.length > 0 && (
+            <details className="mt-3" data-testid="label-inbox-optional">
+              <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-text-secondary-strong">
+                Optional grading ({optionalRows.length})
+              </summary>
+              <div className="space-y-2">{optionalRows.map(renderSlot)}</div>
+            </details>
+          )}
           {batchesError && (() => {
             const isMissingOrGone = batchesErrorStatus === 404 || batchesErrorStatus === 410;
             return (
@@ -1168,6 +1185,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               if (linked) return <Link data-testid="label-linked-start" className={style}
                 href={linked.href}>Start {linked.title}</Link>;
             }
+            if (optionalSelection) return null;
             if (!selectedBatchMeta) return local ? <p role="status">No local assignments.</p> : null;
             const remainingCount = selectedBatchMeta
               ? Math.max(0, selectedBatchMeta.total_items - selectedBatchMeta.completed_count)
@@ -1743,7 +1761,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const nextWaitingBatch =
     batches.find(
       (b) =>
-        !b.record_only && !b.unavailable_reason && b.batch_id !== finishedBatchId &&
+        !b.record_only && !b.unavailable_reason && !secondary(b.batch_id) && b.batch_id !== finishedBatchId &&
         b.total_items > b.completed_count,
     ) ?? null;
   const wording = inInbox && (batchDetail?.title ?? selectedBatchMeta?.title) === "Search wording";
@@ -1903,6 +1921,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             type="button"
             onClick={() => {
               summaryRequest.current += 1;
+              // A deliberate choice still opens its summary from Past sets.
+              // Leaving that summary ends the choice, so the next action
+              // follows the new order even when the old row still exists.
+              explicitSelection.current = "";
+              setPickedBatch("");
               setStage("intro");
               void loadBatches(grader);
             }}
