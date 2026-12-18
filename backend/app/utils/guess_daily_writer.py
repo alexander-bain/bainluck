@@ -1264,11 +1264,147 @@ def _fold_plural_variants(words: set[str]) -> set[str]:
     return folded
 
 
+_YES_RESOLUTION_CLAUSE_RE = re.compile(
+    r'(?:resolves?|will\s+resolve)\s+(?:to\s+)?["“\']?yes["”\']?\s+(?:if|when)\s+(.+?)(?=(?:\.(?=\s|$)|[;\n]|$))',
+    re.IGNORECASE,
+)
+_YES_CLAUSE_SOURCE_LEAD_RE = re.compile(
+    r"^\s*(?:according\s+to|as\s+reported\s+by|reported\s+by|per)\s+[^,]+,\s*",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_TRAILING_CUT_RE = re.compile(
+    r"\b(?:resolves?\s+(?:to\s+)?[\"“']?no[\"”']?|otherwise|according\s+to|as\s+reported\s+by|per\s+|source\s*:)",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_PREDICATE_RE = re.compile(
+    r"\b(?:is|are|was|were|be|will|shall|would|could|should|has|have|had|does|do|"
+    r"wins|win|won|loses|lose|lost|defeats|defeat|beats|beat|advances|advance|"
+    r"reaches|reach|qualifies|qualify|finishes|finish|places|place|"
+    r"announces|announce|signs|sign|releases|release|launches|launch|publishes|publish|"
+    r"hits|hit|scores|score|breaks|break|tops|top|leads|lead|claims|claim|"
+    r"captures|capture|secures|secure|takes|take|makes|make|gets|get|becomes|become|"
+    r"completes|complete|passes|pass|opens|open|closes|close|plays|play|starts|start|"
+    r"enters|enter|joins|join|leaves|leave|retires|retire|cuts|cut|raises|raise|"
+    r"hikes|hike|holds|hold|exceeds|exceed|reports|report|confirms|confirm|"
+    r"outpaces|outpace|surpasses|surpass|eclipses|eclipse|overtakes|overtake|"
+    r"upsets|upset|eliminates|eliminate|edges|edge|earns|earn|receives|receive|"
+    r"retains|retain|keeps|keep|attains|attain|acquires|acquire|posts|post|"
+    r"records|record|matches|match|bests|best|dethrones|dethrone|unseats|unseat)\b",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_MULTISIDE_RE = re.compile(
+    r"\bvs\.?\b|\bversus\b|\s/\s|\s[–—]\s|\bor\b",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_EVENT_OR_GENERIC_NOUNS: frozenset[str] = frozenset(
+    {
+        "cup",
+        "open",
+        "awards",
+        "award",
+        "prize",
+        "prizes",
+        "trophy",
+        "championship",
+        "championships",
+        "final",
+        "finals",
+        "semifinal",
+        "semifinals",
+        "quarterfinal",
+        "quarterfinals",
+        "tournament",
+        "series",
+        "league",
+        "tour",
+        "ceremony",
+        "festival",
+        "season",
+        "match",
+        "matchup",
+        "game",
+        "derby",
+        "classic",
+        "bowl",
+        "masters",
+        "slam",
+        "duel",
+        "contest",
+        "event",
+        "market",
+        "contract",
+        "source",
+        "official",
+        "winner",
+        "champion",
+        "title",
+        "outcome",
+        "question",
+    }
+)
+
+
+def _extract_yes_clause_subject_token_groups(
+    detail: Mapping[str, Any],
+) -> list[frozenset[str]]:
+    """Extract required token sets for grammatical subjects inside 'Resolves Yes if ...' rules."""
+    if not isinstance(detail, Mapping):
+        return []
+    meta = detail.get("market_metadata")
+    blobs: list[str] = [
+        _extract_market_rules_text(detail),
+        str(detail.get("description") or "").strip(),
+    ]
+    if isinstance(meta, Mapping) and meta.get("description"):
+        blobs.append(str(meta["description"]).strip())
+
+    groups: list[frozenset[str]] = []
+    seen: set[frozenset[str]] = set()
+    for blob in blobs:
+        if not blob:
+            continue
+        for match in _YES_RESOLUTION_CLAUSE_RE.finditer(blob):
+            clause = re.sub(r"\([^)]*\)", " ", match.group(1))
+            clause = _YES_CLAUSE_SOURCE_LEAD_RE.sub("", clause)
+            clause = _YES_CLAUSE_TRAILING_CUT_RE.split(clause, maxsplit=1)[0]
+            subj_span = _YES_CLAUSE_PREDICATE_RE.split(clause, maxsplit=1)[0].strip()
+            if not subj_span or _YES_CLAUSE_MULTISIDE_RE.search(subj_span):
+                continue
+            lead_m = re.match(
+                r"^(?:the|an|a)?\s*([A-Z][A-Za-z'’.-]+(?:\s+(?:(?:of|the|de|van|von|la|el)\s+)?[A-Z][A-Za-z'’.-]+)*)\b(?:\s+([a-z][a-z'’-]*))?",
+                subj_span,
+            )
+            if lead_m and lead_m.group(2) and lead_m.group(2) not in {"of", "the", "and", "for", "by", "from", "in", "on", "at"}:
+                subj_span = subj_span[: lead_m.end(1)]
+            for cand_m in re.finditer(
+                r"\b[A-Z][A-Za-z'’.-]+(?:\s+(?:(?:of|the|de|van|von|la|el)\s+)?[A-Z][A-Za-z'’.-]+)*\b",
+                subj_span,
+            ):
+                phrase = cand_m.group(0).strip()
+                phrase = re.sub(r"^(?:The|An|A)\s+", "", phrase)
+                words = _distinctive_words(phrase)
+                if not words:
+                    continue
+                if words & _YES_CLAUSE_EVENT_OR_GENERIC_NOUNS:
+                    continue
+                grp = frozenset(words)
+                if grp not in seen:
+                    seen.add(grp)
+                    groups.append(grp)
+    return groups
+
+
 def _is_count_or_threshold_outcome(outcome_name: str) -> bool:
     return bool(_THRESHOLD_MARKER_RE.search(outcome_name) or _COUNT_OR_THRESHOLD_OUTCOME_RE.search(outcome_name))
 
 
-def _text_grounds_target(text: str, *, outcome_name: str, market_name: str) -> bool:
+def _text_grounds_target(
+    text: str,
+    *,
+    outcome_name: str,
+    market_name: str,
+    market_detail: Optional[Mapping[str, Any]] = None,
+) -> bool:
     low_text = str(text or "").casefold()
     oname = str(outcome_name or "").strip()
     if not oname:
@@ -1286,9 +1422,22 @@ def _text_grounds_target(text: str, *, outcome_name: str, market_name: str) -> b
     if not is_yes_no:
         target_words = target_words | _distinctive_words(oname)
     target_words = _fold_plural_variants(target_words)
-    if not target_words:
-        return True
-    return any(w in text_words for w in target_words)
+    if target_words:
+        if any(w in text_words for w in target_words):
+            return True
+        if is_yes_no and market_detail is not None:
+            for grp in _extract_yes_clause_subject_token_groups(market_detail):
+                if all(any(fv in text_words for fv in _fold_plural_variants({tok})) for tok in grp):
+                    return True
+        return False
+    if is_yes_no and market_detail is not None:
+        subj_groups = _extract_yes_clause_subject_token_groups(market_detail)
+        if subj_groups:
+            return any(
+                all(any(fv in text_words for fv in _fold_plural_variants({tok})) for tok in grp)
+                for grp in subj_groups
+            )
+    return True
 
 
 def _check_date_grounding_for_text(
@@ -1474,6 +1623,7 @@ def _check_truth_grounding(
                 combined_copy,
                 outcome_name=str(src.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
+                market_detail=detail,
             ):
                 return "outcome_not_grounded"
     elif kind == "versus":
@@ -1487,6 +1637,7 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
+                market_detail=detail,
             ):
                 return "outcome_not_grounded"
     elif kind == "leader":
@@ -1504,6 +1655,7 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=market_name,
+                market_detail=detail,
             ):
                 return "outcome_not_grounded"
 
