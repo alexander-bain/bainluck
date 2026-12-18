@@ -16,3 +16,23 @@ Remove the markets shared by both top twenties. Count all ways to place the rema
 This one-sided exact test assumes the labels are exchangeable between those slots under equal performance. Related markets may violate that assumption. It applies to one comparison. Repeated nights give more chances to see a lucky result. A shortfall means keep the incumbent, with no conclusion that the two models are equal. Earlier plans without a test identifier retain their original decision under their original hash.
 
 Text is a signed projection of word, phrase and spelling features. The joint model adds fixed binary traits and pair interactions. Context adds supplied outcomes and rules. The chance variant requires an explicit affirmative probability for every record in that experiment. A probability experiment needs its own directory and the same eligible population for both arms. No variation changes a public surface.
+
+## Prepare the next inbox and carry yesterday’s votes forward
+
+Use `cycle.py` from the checkout root when choosing the next set across all nine sources. It uses the same trainer and decision rule as `nightly.py`. Choose one private directory per experiment outside the checkout, mode 0700. Keep that directory for every subsequent night. It holds titles, grades, models and private attribution. The command never publishes a set, stages a live order or calls a model.
+
+```sh
+export PYTHONPATH="$PWD/backend"
+python3.12 tools/exceptional/cycle.py prepare PRIVATE_ROOT FIRST_INPUT --reference REFERENCE
+python3.12 tools/exceptional/cycle.py score DAY_DIRECTORY PRACTICE_EXPORT --pin HASH
+python3.12 tools/exceptional/cycle.py prepare PRIVATE_ROOT NEXT_INPUT
+```
+
+1. Start with a development reference from `nightly.py`. Use a new `batch_id`, the same private `owner` on each night and the original `training` markets and `answers`. Give each answer its `item_key`, `answer`, `grader`, `set` and timezone-aware `time`. Only practice records belong here. Include the current single-owner `comparisons` export and an optional `topics` map for the offline comparison rehearsal. The original three comparison sources retain their existing eligibility. The rehearsal counts actual cards and swapped repeats, not proposed pairs.
+2. Supply `snapshot` in the format of `backend/scripts/exceptional_inbox_852.py`, including the as-of time, observations, deadlines, all earlier exposures in `previous`, prior practice finder records in `history`, Daily and code nominations and the slot count. Pass only the original history each time. The command adds the prior cycles. Independently supply `open_records` with the same keys, internal market IDs, titles, open status and observation times. Eligibility is checked through the next Pacific midnight. A missing source, a comparison shortfall or fewer than 100 practice slots stops the deal.
+3. Supply `features` by practice key with the SHA-256 `title_hash` of the exact UTF-8 title and the admitted `traits`. Use only fields cleared by the repeat test. Optional outcomes and a verified underlying event ID go in `outcomes` and `event`. Keep an event distinct from a whole topic or theme. Use the same variant as the reference. Never supply reserved votes.
+4. Save the printed hash before grading. The new day directory holds `cycle.json`, a blinded `ids.json` of source, external ID and internal ID, and `pairs.json` for the existing staging check. Neither handoff includes votes or model scores. Validate the actual offered inventory before using a batch. A proposal file alone does not establish delivery.
+5. Score once with the original hash and the complete practice export for that owner and batch. Missing rows, duplicate answers, changes to the handoffs and votes outside the time bounds stop scoring. The first completed review establishes the reference and cannot promote a model. Subsequent decisions compare both frozen orders on exactly the same practice answers. `totals.json` includes source counts, `selected.json` is the model for the next night, and `history.json` supplies the measured finder feedback. Keep all three private. Only reviewed aggregate figures can go to the public scoreboard.
+6. On the next run omit `--reference`. The command checks earlier decisions before adding prior practice answers once and excluding the entire previous draw. Resolve an unfinished night before continuing the experiment. Never restart the experiment to discard an unfavorable result.
+
+A fictional two-night example, including a clock change, is in `backend/tests/test_fun_cycle_852.py`.
