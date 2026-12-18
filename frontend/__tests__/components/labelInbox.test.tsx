@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import LabelPage from "@/app/grade/label/page";
 import LabelProgress from "@/components/admin/LabelProgress";
-import { adminFetchJSON, adminFetch } from "@/lib/adminFetch";
+import { AdminApiError, adminFetchJSON, adminFetch } from "@/lib/adminFetch";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { batchesPath, hasCardWords, hasLabelText, type UnifiedLabelItem } from "@/lib/ranking/unifiedLabelSession";
@@ -19,10 +19,11 @@ jest.mock("@/components/AuthProvider", () => ({
 }));
 let mockAccess = "labeler";
 let mockSession = "";
+const mockClear = jest.fn();
 jest.mock("@/components/admin/AdminAuthProvider", () => ({
   __esModule: true,
   default: ({ children }: { children: React.ReactNode }) => children,
-  useAdminAuth: () => ({ mode: "account", accessLevel: mockAccess, secret: mockSession, email: null }),
+  useAdminAuth: () => ({ mode: "account", accessLevel: mockAccess, secret: mockSession, email: null, clearSecret: mockClear }),
 }));
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(), useScrollDepth: jest.fn(), useEngagementTime: jest.fn(),
@@ -30,7 +31,7 @@ jest.mock("@/hooks", () => ({
 jest.mock("@/lib/discoverInteractions", () => ({ setDiscoverLearningGate: () => {} }));
 jest.mock("@/lib/adminFetch", () => ({
   AdminApiError: jest.requireActual("@/lib/adminFetch").AdminApiError,
-  adminFetchJSON: jest.fn(), adminFetch: jest.fn(), isAdminAuthError: () => false,
+  adminFetchJSON: jest.fn(), adminFetch: jest.fn(), isAdminAuthError: jest.requireActual("@/lib/adminFetch").isAdminAuthError,
 }));
 const read = adminFetchJSON as jest.Mock;
 const write = adminFetch as jest.Mock;
@@ -64,6 +65,7 @@ beforeEach(() => {
   mockUid = "first";
   mockAccess = "labeler";
   mockSession = "";
+  mockClear.mockReset();
   read.mockReset();
   write.mockReset();
   host = document.createElement("main");
@@ -1290,4 +1292,38 @@ test("weekly reports survive a session renewal and close on an account switch", 
   mockAccess = "admin";
   await act(async () => root.render(<LabelPage />));
   expect(host.textContent).not.toContain("Your weekly picks");
+});
+
+test.each([401, 403, 503, 200])("an old list response (%i) cannot close or replace the renewed inbox", async (status) => {
+  mockSession = "older";
+  mockAccess = "owner";
+  let finish!: () => void;
+  read.mockImplementation(async (path: string, token: string) => {
+    if (!path.includes("/batches")) return progress;
+    if (token === "older") {
+      return new Promise((resolve, reject) => {
+        finish = () => status === 200 ? resolve({ batches: [] }) : reject(new AdminApiError(status, ""));
+      });
+    }
+    return { batches: [{ ...meta, title: "Renewed fixture list" }] };
+  });
+  await act(async () => root.render(<LabelPage />));
+  expect(finish).toBeDefined();
+  mockSession = "newer";
+  await act(async () => root.render(<LabelPage />));
+  expect(host.textContent).toContain("Renewed fixture list");
+  await act(async () => finish());
+  expect(mockClear).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("Renewed fixture list");
+  expect(host.textContent).not.toContain("Could not load labeling sets");
+});
+
+test.each([401, 403])("a rejection (%i) of the current inbox still clears access", async (status) => {
+  mockSession = "current";
+  read.mockImplementation(async (path: string) => {
+    if (path.includes("/batches")) throw new AdminApiError(status, "");
+    return progress;
+  });
+  await act(async () => root.render(<LabelPage />));
+  expect(mockClear).toHaveBeenCalledWith({ rejected: true });
 });
