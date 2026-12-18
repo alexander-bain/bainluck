@@ -233,33 +233,43 @@ _DELAY_VERB_RE = re.compile(
 )
 _RELEASE_PRODUCT_RE = re.compile(
     r"\b(?:release|launch|debut|premiere|rollout|memoir|book|novel|album|track|single|"
-    r"movie|film|sequel|episode|season|series|show|game|dlc|console|playstation|xbox|"
-    r"nintendo|iphone|ipad|mac|pixel|phone|device|hardware|software|app|update|patch|"
-    r"model|robotaxi|starship|rocket|mission|gta|zelda|hollow\s+knight|batman|dune|avengers)\b",
+    r"movie|film|sequel|episode|season\s+\d+|(?:tv|new|next|anime)\s+(?:show|series|season)|"
+    r"(?:video|new|upcoming|indie|pc|console|mobile)\s+game|gta|zelda|hollow\s+knight|batman|dune|avengers|"
+    r"dlc|console|playstation|xbox|nintendo|switch|iphone|ipad|mac|pixel|phone|device|"
+    r"hardware|software|app|update|patch|model|robotaxi|starship(?:\s+flight(?:\s+\d+)?)?|rocket|mission)\b",
     re.IGNORECASE,
 )
 _RELEASE_NON_MEDIA_RE = re.compile(
     r"\b(?:trial|court|decision|ruling|verdict|hearing|bankruptcy|indictment|lawsuit|"
     r"spending\s+bill|budget|government|shutdown|deadline|rate\s+cut|interest\s+rate|"
     r"tariff|senate|congress|parliament|fed|federal\s+reserve|central\s+bank|"
-    r"weather|rain|flight|train|election|primary|vote|voting|ceasefire|treaty|sanction)\b",
+    r"weather|rain|lightning|commercial\s+flight|airline\s+flight|train|election|primary|vote|voting|ceasefire|treaty|sanction|"
+    r"halftime|super\s+bowl|world\s+series|stanley\s+cup|nfl|nba|mlb|nhl|mls|ncaa|wnba)\b|"
+    r"\b[a-z]+-[a-z]+\s+(?:game|match)\b",
     re.IGNORECASE,
 )
 _RELEASE_MEDIA_CATEGORIES = frozenset({
     "tech", "entertainment", "movies", "movie", "tv", "music", "gaming", "culture", "pop_culture", "science",
 })
+_RELEASE_SPORTS_CATEGORIES = frozenset({
+    "sports", "basketball", "football", "baseball", "hockey", "soccer", "tennis", "golf",
+    "mma", "boxing", "racing", "motorsport", "f1", "olympics", "cricket", "nfl", "nba",
+    "mlb", "nhl", "mls", "ncaa", "wnba", "game_prop",
+})
 
 _CHAMPION_COMPETITIONS = (
-    r"super\s+bowl(?:\s+[lxvi0-9]+)?|world\s+series|stanley\s+cup|nba\s+finals|"
-    r"uefa\s+champions\s+league|champions\s+league|premier\s+league|epl|mls\s+cup|"
-    r"fifa\s+world\s+cup|world\s+cup|college\s+football\s+playoff(?:\s+national\s+championship)?|"
-    r"ncaa\s+tournament|wnba\s+championship|nba\s+championship|la\s+liga|serie\s+a|bundesliga|national\s+championship"
+    r"super\s+bowl(?:\s+[lxvi0-9]+)?|world\s+series|stanley\s+cup(?:\s+finals?)?|nba\s+finals?|"
+    r"uefa\s+champions\s+league(?:\s+finals?)?|champions\s+league(?:\s+finals?)?|premier\s+league|"
+    r"epl|mls\s+cup|fifa\s+world\s+cup|world\s+cup(?:\s+finals?)?|"
+    r"college\s+football\s+playoff(?:\s+national\s+championship)?|ncaa\s+tournament|"
+    r"(?:nba|nfl|mlb|nhl|mls|wnba|epl|ncaa)\s+(?:championship|title)|la\s+liga|serie\s+a|bundesliga|national\s+championship"
 )
 _CHAMPION_ABBRS = r"nba|nfl|mlb|nhl|mls|wnba|epl|ncaa|uefa"
 _CHAMPION_WHOLE_RE = re.compile(
     rf"^(?:(?:{_CHAMPION_ABBRS})\s*:\s*)?(?:20\d{{2}}(?:[-/]\d{{2,4}})?\s+)?"
     rf"(?:{_CHAMPION_COMPETITIONS}|{_CHAMPION_ABBRS})(?:\s*:\s*|\s+)"
-    rf"(?:20\d{{2}}(?:[-/]\d{{2,4}})?\s+)?(?:champions?|winners?)\s*\??$",
+    rf"(?:20\d{{2}}(?:[-/]\d{{2,4}})?\s+)?(?:champions?|winners?)"
+    rf"(?:\s+(?:in\s+)?20\d{{2}}(?:[-/]\d{{2,4}})?)?\s*\??$",
     re.IGNORECASE,
 )
 _CHAMPION_WIN_RE = re.compile(
@@ -267,7 +277,7 @@ _CHAMPION_WIN_RE = re.compile(
     rf"(?:who\s+will\s+win|which\s+(?:team|club|country|nation|school|college|side)\s+will\s+win|"
     rf"will\s+(?:(?!\bif\b|\bwhen\b).)+?\s+win|(?:[a-z0-9'.&-]+\s+){{1,4}}to\s+win|winner\s+of)\s+"
     rf"(?:the\s+)?(?:20\d{{2}}(?:[-/]\d{{2,4}})?\s+)?(?:{_CHAMPION_COMPETITIONS})"
-    rf"(?:\s+(?:national\s+championship|championship|finals|title))?"
+    rf"(?:\s+(?:national\s+championship|championship|finals?|title))?"
     rf"(?:\s+(?:this\s+(?:season|year)|in\s+20\d{{2}}))?\s*\??$",
     re.IGNORECASE,
 )
@@ -278,6 +288,7 @@ _CHAMPION_EXCLUDE_RE = re.compile(
 
 _AWARD_SHOWS = r"oscars?|academy\s+awards?|grammys?|emmys?|golden\s+globes?|tony\s+awards?|tonys?|baftas?"
 _AWARD_CATEGORIES = (
+    r"best\s+(?:motion\s+picture|television\s+series)(?:\s*[-–—]\s*[a-z][a-z\s]{1,30})?|"
     r"best\s+(?:picture|actor|actress|director|supporting\s+actor|supporting\s+actress|"
     r"animated\s+feature|original\s+screenplay|adapted\s+screenplay|original\s+score|"
     r"original\s+song|musical|play|new\s+artist|comedy(?:\s+series)?|drama(?:\s+series)?|"
@@ -286,7 +297,8 @@ _AWARD_CATEGORIES = (
     r"album\s+of\s+the\s+year|song\s+of\s+the\s+year|record\s+of\s+the\s+year"
 )
 _AWARD_WHOLE_SHOW_CAT_RE = re.compile(
-    rf"^(?:{_AWARD_SHOWS})(?:\s+20\d{{2}})?\s*(?::\s*|\s+)(?:{_AWARD_CATEGORIES})\s+winners?\s*\??$",
+    rf"^(?:{_AWARD_SHOWS})(?:\s+20\d{{2}})?\s*(?::\s*|\s+)(?:{_AWARD_CATEGORIES})\s+winners?"
+    rf"(?:\s+(?:in\s+)?20\d{{2}})?\s*\??$",
     re.IGNORECASE,
 )
 _AWARD_WHOLE_WINNER_FIRST_RE = re.compile(
@@ -297,7 +309,7 @@ _AWARD_WIN_QUESTION_RE = re.compile(
     rf"^(?:(?:{_AWARD_SHOWS})(?:\s+20\d{{2}})?\s*:\s*)?"
     rf"(?:who\s+will\s+win|which\s+.+?\s+will\s+win|will\s+(?:(?!\bif\b|\bwhen\b).)+?\s+win|winner\s+of)\s+"
     rf"(?:an?\s+|the\s+)?(?:\d{{4}}\s+)?"
-    rf"(?:(?:{_AWARD_CATEGORIES})(?:\s+(?:at|for)\s+(?:the\s+)?(?:{_AWARD_SHOWS}))?|"
+    rf"(?:(?:{_AWARD_CATEGORIES})(?:\s+(?:at|for)\s+(?:the\s+)?(?:\d{{4}}\s+)?(?:{_AWARD_SHOWS}))?|"
     rf"(?:{_AWARD_SHOWS})(?:\s+(?:for|in)\s+(?:the\s+)?(?:{_AWARD_CATEGORIES}))?)"
     rf"(?:\s+(?:in\s+20\d{{2}}|this\s+year))?\s*\??$",
     re.IGNORECASE,
@@ -318,16 +330,19 @@ def _strip_subordinate_condition(title: str) -> str:
 def _matches_release_delay(title: str, market: Mapping[str, Any]) -> bool:
     if not _DELAY_VERB_RE.search(title):
         return False
+    cat_tokens = {
+        tok
+        for k in ("category", "llm_sport_category")
+        for tok in re.findall(r"[a-z0-9_]+", str(market.get(k) or "").strip().lower())
+        if tok
+    }
+    if cat_tokens & _RELEASE_SPORTS_CATEGORIES:
+        return False
     if _RELEASE_NON_MEDIA_RE.search(title):
         return False
     if _RELEASE_PRODUCT_RE.search(title):
         return True
-    cat_vals = " ".join(
-        str(market.get(k) or "").strip().lower()
-        for k in ("category", "llm_sport_category")
-        if market.get(k)
-    )
-    return any(tok in cat_vals for tok in _RELEASE_MEDIA_CATEGORIES)
+    return bool(cat_tokens & _RELEASE_MEDIA_CATEGORIES)
 
 
 def _matches_league_champions(title: str, _market: Mapping[str, Any]) -> bool:
