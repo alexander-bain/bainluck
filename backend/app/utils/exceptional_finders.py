@@ -128,6 +128,10 @@ def _milestone(title: str) -> bool:
     subject = text[: match.start()].split()
     if subject and subject[0].lower() in {"will", "does", "did", "is", "was"}:
         subject = subject[1:]
+    # A capitalized negative quantifier can otherwise pass as a proper
+    # name. Match whole words so real names beginning with No still work.
+    if re.search(r"\b(?:no|nobody|none|neither|nothing)\b", " ".join(subject), re.I):
+        return False
     if verb == 1 and not _named_problem(subject):
         return False
     if verb == 2:
