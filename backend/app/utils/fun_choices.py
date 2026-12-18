@@ -215,6 +215,7 @@ def deck(
     previous_sets: set[tuple[str, ...]] | None = None,
     *,
     include_groups: bool = True,
+    legacy: bool = False,
 ) -> list[Choice]:
     """Deal 45 new choices and five distant swaps. Keep a stable deal all day.
 
@@ -226,7 +227,7 @@ def deck(
     seen = set(used)
     selected: list[Choice] = []
     groups: list[Choice] = []
-    sets = lineups(day, rows, previous_sets or set()) if include_groups else []
+    sets = lineups(day, rows, previous_sets or set(), legacy) if include_groups else []
     for members in sets[:4]:
         anchor = members[int(_hash(day, members[0].key)[:6], 16) % len(members)]
         a = Side("How likely is this?", (anchor,))
@@ -307,4 +308,122 @@ def deck(
             selected.insert(
                 25 + i * 5 + int(_hash(day, key)[0], 16) % 5, original.swap(key)
             )
-    return selected
+    if legacy or len(selected) != COUNT:
+        return selected
+    return _spaced(day, rows, selected, used)
+
+
+def _members(pair: Choice) -> frozenset[str]:
+    return frozenset(pair.left.keys() + pair.right.keys())
+
+
+def _spaced(
+    day: str,
+    rows: list[Market],
+    proposed: list[Choice],
+    used: set[tuple[str, str, str]],
+) -> list[Choice]:
+    """Keep a good order intact. For a small pool, hold out the markets of
+    upcoming swaps and use the widest workable gap, up to twelve steps.
+    """
+    last: dict[str, int] = {}
+    seen = set()
+    for i, pair in enumerate(proposed):
+        keys = _members(pair)
+        if (not pair.repeat_of and keys in seen) or any(
+            i - last.get(k, -12) < 12 for k in keys
+        ):
+            break
+        seen.add(keys)
+        last.update(dict.fromkeys(keys, i))
+    else:
+        return proposed
+
+    # When there are fewer than 24 distinct markets, twelve-step spacing is
+    # impossible even for two-market cards. Never drop an answer or tag a swap.
+    for gap in range(min(12, len(rows) // 2), 1, -1):
+        # A four-member group can crowd out two ordinary cards. Prefer
+        # fewer groups to a repeat on the very next screen.
+        for count in range(
+            sum(not p.repeat_of and len(_members(p)) > 2 for p in proposed), -1, -1
+        ):
+            order = _schedule(day, rows, proposed, used, gap, count)
+            if order:
+                return order
+    return proposed
+
+
+def _schedule(
+    day: str,
+    rows: list[Market],
+    proposed: list[Choice],
+    used: set[tuple[str, str, str]],
+    gap: int,
+    group_limit: int,
+) -> list[Choice]:
+    # Space groups out first. Preserve the near matches and uncertain pairs
+    # wherever possible, filling holes from the same day-shuffled markets.
+    pending = [p for p in proposed if not p.repeat_of and len(_members(p)) == 2]
+    groups = [p for p in proposed if not p.repeat_of and len(_members(p)) > 2]
+    formats = sum(p.kind == "presentation" for p in pending)
+    reserved = {j * 12: p for j, p in enumerate(groups[:group_limit])}
+    picked: set[frozenset[str]] = set()
+    result: list[Choice] = []
+    recent: list[frozenset[str]] = []
+    swaps = 0
+
+    def fill(blocked: set[str], presentation: bool) -> Choice | None:
+        for pair in pending:
+            if (pair.kind == "presentation") != presentation:
+                continue
+            keys = _members(pair)
+            if not blocked & keys and keys not in picked:
+                pending.remove(pair)
+                return pair
+        available = [
+            r
+            for r in rows
+            if r.key not in blocked
+            and (not presentation or (r.topic and r.proposition()))
+        ]
+        kind = "presentation" if presentation else "market"
+        for j, a in enumerate(available):
+            for b in available[j + 1 :]:
+                if (
+                    (not presentation or a.topic != b.topic)
+                    and a.title.casefold() != b.title.casefold()
+                    and frozenset((a.key, b.key)) not in picked
+                    and (kind, *sorted((a.key, b.key))) not in used
+                ):
+                    return _choice(day, a, b, presentation=presentation)
+        return None
+
+    for i in range(COUNT):
+        blocked = set().union(*recent[-(gap - 1) :])
+        if i in reserved:
+            pair = reserved[i]
+            if blocked & _members(pair):
+                return []
+        else:
+            for pos, upcoming in reserved.items():
+                if 0 < pos - i < gap:
+                    blocked.update(_members(upcoming))
+            pair = None
+            if formats and (i % 4 == 3 or i >= COUNT - 2 * formats):
+                pair = fill(blocked, True)
+                if pair:
+                    formats -= 1
+            if pair is None:
+                pair = fill(blocked, False)
+            if pair is None:
+                return []
+            picked.add(_members(pair))
+            if swaps < REPEATS and pair.kind == "market" and i < 13:
+                start = 25 + swaps * 5
+                slots = [p for p in range(start, start + 5) if p not in reserved]
+                pos = slots[int(_hash(day, "swap", i)[0], 16) % len(slots)]
+                reserved[pos] = pair.swap(pair.item(day, i + 1)["item_key"])
+                swaps += 1
+        result.append(pair)
+        recent.append(_members(pair))
+    return result if swaps == REPEATS else []

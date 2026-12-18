@@ -9,11 +9,12 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import chain
 from statistics import median
-from typing import Iterable, Mapping, Sequence
+from typing import Iterable, Iterator, Mapping, Sequence
 
 from app.utils.daily_label_set import is_placeholder_card_text
 
@@ -36,6 +37,127 @@ RECORD = re.compile(
     r"\b(?:first (?:ever|time|person|woman|man|team)|break (?:a |the )?(?:[\w-]+ ){0,3}record|all.time|milestone|unbeaten|longest|youngest|oldest|consecutive|surpass|streak)\b",
     re.I,
 )
+# A breakthrough need not contain the word "record". Require a concrete
+# achievement, not an ordinary game total, product launch or audience size.
+_ACHIEVEMENT = re.compile(
+    r"\b(?:"
+    r"(?:conjecture|theorem) (?:be )?(solved|proved|proven)"
+    r"|(solve|prove) (?:[\w'’-]+ ){1,6}(?:conjecture|theorem)"
+    r"|first (?:human|clinical|cancer|vaccine|drug) trial (begins?|starts?)"
+    r"|(debut) in the top (?:[1-9]|10|20) (?:of|on|in) (?:[\w'-]+ ){0,5}(?:chart|leaderboard)s?"
+    r"|(reach|hit|cross|pass) (?:[1-9]\d{0,2}(?:,\d{3}){2,3}|[1-9]\d* (?:million|billion)) "
+    r"(?:view|subscriber|follower|stream|listener|download|user)s"
+    r")\b",
+    re.I,
+)
+_AMBIGUOUS = re.compile(
+    r"\b(?:or|not|never|without|fail(?:s|ed)?|avoid|cannot|unable|could|to|that|if|whether"
+    r"|announce[sd]?|predict(?:s|ed)?|report(?:s|ed)?|says?|said|plans?|goals?)\b|n['’]t\b",
+    re.I,
+)
+# Only admit a direct predicate. The words before it must name the subject,
+# and only a time window may follow. Unknown constructions can still reach
+# the inbox through other finders. This is deliberately not a general parser.
+_CLAUSE_WORDS = frozenset(
+    "will would shall should can could may might must do does did am is are was were "
+    "be been being has have had ought need dare before after when while until unless "
+    "who what why where how nobody no".split()
+)
+_SUBJECT_WORD = re.compile(
+    r"[A-Z][\w'’.-]*|\(?\d+(?:\.\d+)*\+?\)?"
+    r"|(?:a|an|the|next|new|first|of|and|anyone|someone|any|model|computer|"
+    r"team|troupe|station|artist|band|song|album|record|label|channel|company|"
+    r"lab|researchers?|scientists?|mathematicians?|group|app|trailer|single|her|his|their)(?:['’]s)?"
+)
+_WINDOW = re.compile(
+    r"today|tomorrow|(?:this|next) (?:week|month|year|spring|summer|fall|winter)"
+    r"|(?:by|before|in|on|during) (?:(?:the )?end of )?(?:"
+    r"\d{4}(?:-\d\d-\d\d)?"
+    r"|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?: \d{1,2}(?:st|nd|rd|th)?,?)?(?: \d{4})?"
+    r"|(?:this|next) (?:week|month|year)|year[- ]end)",
+    re.I,
+)
+
+
+# For a proof, identify the entire object between the verb and the problem
+# type. In passive wording that same name must be the entire subject.
+_PROBLEM = re.compile(r"\b(?:conjecture|theorem)\b", re.I)
+_NAME_PART = re.compile(r"[A-Z][\w'’]*(?:-[A-Z][\w'’]*)*")
+# Quantifiers with negative or downward meaning are ambiguous in a
+# solver position, even when a headline uses title case.
+_NEGATIVE_SUBJECT = re.compile(
+    r"\b(?:no|none|nobody|nothing|neither|nor|never|nowhere|zero|nil|nary|naught|nought"
+    r"|few(?:er|est)?|little|less|least|hardly|barely|scarcely|rarely|seldom)\b",
+    re.I,
+)
+_SOLVER = re.compile(
+    r"(?:(?:a|an|the|any) )?(?:"
+    r"anyone|someone|(?:team|group) of (?:scientists|researchers|mathematicians)|"
+    r"(?:[A-Z][\w'’.-]* ){0,2}(?:team|lab|model|group|computer|scientists?|researchers?|mathematicians?)|"
+    r"[A-Z][\w'’.-]*(?: [A-Z][\w'’.-]*)?)"
+)
+_QUALIFIER = _CLAUSE_WORDS | frozenset(
+    "a an the of for on in about toward towards from under with and by "
+    "partial prior previous existing old earlier known published special "
+    "simplified restricted weaker stronger related similar alternate modified "
+    "case cases part version variant form proof evidence step lemma corollary "
+    "result results extension claim assumption".split()
+)
+
+
+def _named_problem(words: list[str]) -> bool:
+    if words and words[0].casefold() == "the":
+        words = words[1:]
+    return 1 <= len(words) <= 3 and all(
+        _NAME_PART.fullmatch(word)
+        and all(part.casefold() not in _QUALIFIER for part in word.split("-"))
+        for word in words
+    )
+
+
+def _milestone(title: str) -> bool:
+    text = " ".join(title.split()).rstrip("?.")
+    match = _ACHIEVEMENT.search(text)
+    # A record phrase cannot rescue an embedded or negated achievement.
+    if not match:
+        return not _PROBLEM.search(text) and bool(RECORD.search(title))
+    # Each alternative captures only its verb. If that too is capitalized,
+    # case cannot distinguish names from the words of an embedded sentence.
+    verb = match.lastindex
+    if verb is None or not match.group(verb).islower() or _AMBIGUOUS.search(text):
+        return False
+    tail = text[match.end() :].strip()
+    tail = re.sub(r"^for the first time\b", "", tail, flags=re.I).strip()
+    if tail and not _WINDOW.fullmatch(tail):
+        return False
+    subject = text[: match.start()].split()
+    if subject and subject[0].lower() in {"will", "does", "did", "is", "was"}:
+        subject = subject[1:]
+    # A capitalized negative quantifier can otherwise pass as a proper
+    # name. Match whole words so real names beginning with No still work.
+    if _NEGATIVE_SUBJECT.search(" ".join(subject)):
+        return False
+    if verb == 1 and not _named_problem(subject):
+        return False
+    if verb == 2:
+        if not _named_problem(match.group().split()[1:-1]):
+            return False
+        # Require a single solver. A role followed by another actor could
+        # be asking whether the first one observed the second at work.
+        if not _SOLVER.fullmatch(" ".join(subject)):
+            return False
+    if not subject:
+        return match.group().lower().startswith("first ")
+    # Refuse a second clause or hypothetical even in a mixed-case title. Apply
+    # this to the subject only, so a deadline in May remains a valid date.
+    return all(
+        word.casefold() not in _CLAUSE_WORDS and _SUBJECT_WORD.fullmatch(word)
+        for word in subject
+    )
+
+
 UNEXPECTED = re.compile(
     r"\b(?:return from retirement|retire|cameo|guest|host|perform|sing|appear on|reunite|run for|buy|launch|announc\w*|resign|marry|engaged|join|fight)\b",
     re.I,
@@ -173,6 +295,50 @@ def packages(rows: Sequence[Candidate], day: str, limit: int = 4) -> list[Format
     return result
 
 
+def _cross_topic(rows: Sequence[Candidate]) -> Iterator[tuple[Candidate, Candidate]]:
+    """Start with one recognizable anchor per pair. Preserve the seeded order."""
+    buckets: dict[tuple[int, bool], OrderedDict[str, Candidate]] = defaultdict(
+        OrderedDict
+    )
+    for row in rows:
+        point = round(100 * float(row.chance))
+        if 5 <= point <= 95:
+            buckets[point, row.familiar][row.key] = row
+
+    anchors = [
+        (point, row)
+        for (point, familiar), group in sorted(buckets.items())
+        if familiar
+        for row in group.values()
+    ]
+    seen = set()
+    # Spend the recognizable subjects across different pairs before pairing
+    # them together. Finish each gap across the entire catalog before widening.
+    for familiar in (False, True):
+        for gap in (1, 2, 3):
+            for point, anchor in anchors:
+                if anchor.key not in buckets[point, True]:
+                    continue
+                partner = None
+                for row in chain(
+                    buckets[point + gap, familiar].values(),
+                    buckets[point - gap, familiar].values(),
+                ):
+                    if anchor.topic == row.topic or anchor.subject == row.subject:
+                        continue
+                    if row.subject not in seen:
+                        partner = row
+                        break
+                    if partner is None:
+                        partner = row
+                if partner is None:
+                    continue
+                del buckets[point, True][anchor.key]
+                del buckets[round(100 * float(partner.chance)), familiar][partner.key]
+                seen.update((anchor.subject, partner.subject))
+                yield anchor, partner
+
+
 def competing(
     rows: Iterable[Candidate],
     now: datetime,
@@ -203,16 +369,14 @@ def competing(
     for m in items.values():
         prices[m.topic].append(float(m.chance))
     mid = {t: median(v) for t, v in prices.items() if len(v) >= 8}
-    buckets: dict[int, dict[str, list[Candidate]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
-    for m in sorted(items.values(), key=lambda x: digest(day, x.key)):
+    shuffled = sorted(items.values(), key=lambda x: digest(day, x.key))
+    for m in shuffled:
         p = float(m.chance)
         # A price far from the topic median is a candidate for human surprise,
         # not proof of it. Avoid routine near-certainties.
         if m.topic in mid and 0.05 < p < 0.95 and abs(p - mid[m.topic]) >= 0.25:
             ranks["surprise"][m.key] = abs(p - mid[m.topic])
-        if RECORD.search(m.title) and 0.03 <= p < 0.40:
+        if 0.03 <= p < 0.40 and _milestone(m.title):
             ranks["milestone"][m.key] = 1 - abs(0.19 - p)
         if m.person and m.familiar and UNEXPECTED.search(m.title):
             ranks["unexpected"][m.key] = 1 - abs(0.3 - p)
@@ -228,50 +392,13 @@ def competing(
             "arts",
         }:
             ranks["culture"][m.key] = int(m.familiar) + min(p, 1 - p)
-        # Stable small buckets avoid comparing every pair in a large catalog.
-        buckets[round(100 * p)][m.topic].append(m)
         ranks["random"][m.key] = 0
     pairings = []
-    paired = set()
-    for point, by_topic in sorted(buckets.items()):
-        if not 5 <= point <= 95:
-            continue
-        for topic, group in sorted(by_topic.items()):
-            for m in group:
-                if m.key in paired:
-                    continue
-                other = next(
-                    (
-                        b
-                        for delta in (1, -1, 2, -2, 3, -3)
-                        for t, peers in sorted(buckets.get(point + delta, {}).items())
-                        if t != topic
-                        for b in peers[:10]
-                        if 5 <= point + delta <= 95
-                        and b.subject != m.subject
-                        and b.key not in paired
-                        and (m.familiar or b.familiar)
-                    ),
-                    None,
-                )
-                if other is None:
-                    continue
-                pairings.append(
-                    Format(
-                        "cross_topic",
-                        "Which is more likely?",
-                        tuple(
-                            sorted(
-                                (m.key, other.key), key=lambda k: digest(day, "side", k)
-                            )
-                        ),
-                    )
-                )
-                paired.update((m.key, other.key))
-                for r in (other, m):
-                    ranks["comparisons"][r.key] = 1 - abs(
-                        float(other.chance) - float(m.chance)
-                    )
+    for m, other in _cross_topic(shuffled):
+        keys = tuple(sorted((m.key, other.key), key=lambda k: digest(day, "side", k)))
+        pairings.append(Format("cross_topic", "Which is more likely?", keys))
+        score = 1 - abs(float(other.chance) - float(m.chance))
+        ranks["comparisons"][m.key] = ranks["comparisons"][other.key] = score
     sets = packages(list(items.values()), day)
     for group in sets:
         for k in group.members:

@@ -69,6 +69,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "guess_why_not_card",
         "ranking_label_batch",
         "ranking_size_pairs_picks",
+        "containers_preview_kit_pages",
     ]
     assert paths == [
         "/api/admin/ranking/grades",
@@ -90,6 +91,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "/api/guess/admin/why-not-card",
         None,
         "/api/admin/ranking/size-pairs-picks",
+        "/api/containers/preview/kit-pages",
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
     assert entries[7]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]
@@ -456,3 +458,105 @@ def test_bug_report_detail_allows_single_report_and_refuses_list_screenshot_and_
 
     with pytest.raises(rr.ReadOnlyRefusedError):
         rr.validate_request("/api/admin/bug-reports/339", method="PATCH")
+
+
+_COMPARISONS = "/api/admin/ranking/label/comparisons-export"
+
+
+_DRAFTS = "/api/admin/ranking/label/answers-export?batch_id=label-drafts-example"
+_PROTECTED = (
+    _COMPARISONS,
+    _DRAFTS,
+    "/api/admin/ranking/label/answers-export?batch%5Fid=label%2Ddrafts%2Dx",
+)
+
+
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_comparison_reader_uses_only_designated_read_grant(monkeypatch, address):
+    # These exports exclude the general machine credential.
+    sentinel = "r" * 40
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", sentinel)
+    monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
+    sent = []
+
+    def fake_open(req, timeout):
+        sent.append(req)
+        return _FakeResponse(b'{"count": 0, "rows": []}')
+
+    payload, line = rr.readonly_get(
+        address, issue="14083", lane="test", urlopen=fake_open
+    )
+    assert len(sent) == 1
+    assert sent[0].full_url == rr.DEFAULT_API + address
+    assert sent[0].get_method() == "GET"
+    assert sent[0].get_header("Authorization") == "Bearer " + sentinel
+    assert payload == {"count": 0, "rows": []}
+    assert address in line and sentinel not in line and SECRET_TOKEN not in line
+
+
+@pytest.mark.parametrize("configured", [None, "", " ", "r" * 31])
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_comparisons_refuse_before_any_connection_without_read_grant(
+    monkeypatch, configured, address
+):
+    monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
+    if configured is None:
+        monkeypatch.delenv("ADMIN_READONLY_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("ADMIN_READONLY_TOKEN", configured)
+    with pytest.raises(rr.ReadOnlyRefusedError, match="ADMIN_READONLY_TOKEN"):
+        rr.readonly_get(
+            address,
+            issue="14083",
+            lane="test",
+            urlopen=lambda *a, **kw: pytest.fail("unexpected connection"),
+        )
+
+
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_read_grant_stays_off_other_routes_and_local_hosts(monkeypatch, address):
+    monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", "r" * 40)
+    sent = []
+
+    def fake_open(req, timeout):
+        sent.append(req)
+        return _FakeResponse(b"{}")
+
+    rr.readonly_get(
+        "/api/admin/ranking/label/answers-export",
+        issue="14083",
+        lane="test",
+        urlopen=fake_open,
+    )
+    assert sent[0].get_header("Authorization") == "Bearer " + SECRET_TOKEN
+    with pytest.raises(rr.ReadOnlyRefusedError):
+        rr.readonly_get(
+            address,
+            issue="14083",
+            lane="test",
+            urlopen=fake_open,
+            api_base="http://127.0.0.1:7070",
+        )
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_comparison_failure_never_retries_or_exposes_the_read_grant(
+    monkeypatch, capsys, address
+):
+    sentinel = "r" * 40
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", sentinel)
+    monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
+    sent = []
+
+    def fake_open(req, timeout):
+        sent.append(req)
+        raise urllib.error.HTTPError(req.full_url, 403, sentinel, hdrs={}, fp=None)
+
+    monkeypatch.setattr(rr, "_default_no_redirect_urlopen", fake_open)
+    assert rr.main(["--lane", "test", "--issue", "14083", address]) == 2
+    out = capsys.readouterr()
+    assert len(sent) == 1
+    assert sentinel not in out.err + out.out
+    assert "403" in out.err

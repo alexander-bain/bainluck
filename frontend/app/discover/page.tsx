@@ -2354,7 +2354,7 @@ export default function DiscoverPage() {
 
   return (
     <ErrorBoundary fallback={<div className="p-8 text-center"><h2>Something went wrong</h2><button onClick={() => window.location.reload()} className="mt-2 text-sm text-accent-brand hover:underline">Reload page</button></div>}>
-    <div className="min-h-screen bg-surface-deep">
+    <div className="min-h-screen bg-surface-deep overflow-x-clip">
       {/* LAT-P184 (D-C, staged loading). FIRST node in the Discover tree so the
           parser reaches it — and puts the first screen's request on the wire —
           before the header, the skeleton grid and the footer are even parsed,

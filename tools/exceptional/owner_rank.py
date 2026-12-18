@@ -26,7 +26,7 @@ FIELDS = (
     "curiosity",
     "specificity",
 )
-GRADES = {"great", "keep", "dull", "fix"}
+GRADES = {"great", "keep", "dull", "fix", "drop"}
 VARIANTS = ("text", "traits", "joint", "context", "chance")
 MIN_EVALUATION = 100
 MARGIN = 2
@@ -260,7 +260,13 @@ def fit(
     return Model(variant, fields, w, seen)
 
 
-def uncertain(model: Model, rows: Iterable[Market], limit: int = 60) -> list[list[str]]:
+def uncertain(
+    model: Model,
+    rows: Iterable[Market],
+    limit: int = 60,
+    *,
+    answered: Mapping[str, set[str]] | None = None,
+) -> list[list[str]]:
     """Find distinct pairs nearest a fifty-fifty preference without all-pairs search."""
     if limit < 1:
         raise ValueError("Invalid pair budget")
@@ -271,14 +277,36 @@ def uncertain(model: Model, rows: Iterable[Market], limit: int = 60) -> list[lis
     if len({k for _, k, _ in values}) != len(values):
         raise ValueError("Duplicate key")
     values.sort(key=lambda v: (v[0], v[1]))
-    subjects = {key: _subject_key(row.subject) for _, key, row in values}
+    # Index the sorted positions by exclusion reason. A long run of variants
+    # must not consume all six neighbors or require a full scan per market.
+    positions = {key: i for i, (_, key, _) in enumerate(values)}
+    tokens = []
+    excluded: dict[str, int] = defaultdict(int)
+    for i, (_, _, row) in enumerate(values):
+        identities = row.identities()
+        if subject := _subject_key(row.subject):
+            identities.add("subject:" + subject)
+        tokens.append(identities)
+        for identity in identities:
+            excluded[identity] |= 1 << i
+
     candidates = []
-    for j, (score, a, r) in enumerate(values):
-        for other, b, s in values[j + 1 : j + 7]:
-            if r.identities() & s.identities() or (
-                subjects[a] and subjects[a] == subjects[b]
-            ):
-                continue
+    later = (1 << len(values)) - 1
+    for j, (score, a, _) in enumerate(values):
+        later &= ~(1 << j)
+        eligible = later
+        for identity in tokens[j]:
+            eligible &= ~excluded[identity]
+        for key in answered.get(a, ()) if answered else ():
+            if key in positions:
+                eligible &= ~(1 << positions[key])
+        for _ in range(6):
+            if not eligible:
+                break
+            # The lowest remaining bit is the nearest eligible higher index.
+            bit = eligible & -eligible
+            eligible ^= bit
+            other, b, _ = values[bit.bit_length() - 1]
             candidates.append((other - score, a, b))
     taken = set()
     result = []
@@ -292,13 +320,36 @@ def uncertain(model: Model, rows: Iterable[Market], limit: int = 60) -> list[lis
     return result
 
 
+# Unicode DerivedCoreProperties.txt, Default_Ignorable_Code_Point, plus
+# BRAILLE PATTERN BLANK. Remove before composing so marks still attach.
+_IGNORABLE = re.compile(
+    r"[\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f"
+    r"\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164"
+    r"\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3"
+    r"\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
+
+
+def _visible_text(value: str) -> str:
+    visible = "".join(
+        ch
+        for ch in _IGNORABLE.sub("", value)
+        if ch.isspace() or unicodedata.category(ch) not in {"Cf", "Cc"}
+    )
+    return " ".join(unicodedata.normalize("NFKC", visible).casefold().split())
+
+
 def _subject_key(value: object) -> str:
     """Count visible subject identities without changing the source records."""
     if not isinstance(value, str):
         return ""
-    normal = unicodedata.normalize("NFKC", value)
-    visible = "".join(ch for ch in normal if unicodedata.category(ch) != "Cf")
-    return " ".join(visible.split()).casefold()
+    text = _visible_text(value)
+    # A mark alone cannot identify a subject. Keep diacritics on actual names.
+    return (
+        text
+        if any(ch.isalnum() or unicodedata.category(ch).startswith("S") for ch in text)
+        else ""
+    )
 
 
 def totals(

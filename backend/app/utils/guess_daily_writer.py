@@ -286,6 +286,7 @@ _OPTION_GENERIC_TOKENS: frozenset[str] = frozenset(
         "division",
         "season",
         "main",
+        "prize",
     }
 )
 
@@ -692,10 +693,16 @@ def _prompt_is_question(prompt: str) -> bool:
     return bool(_INTERROGATIVE_START_RE.match(cleaned))
 
 
-def is_disallowed_daily_subject(*texts: str, category: str = "") -> bool:
+def is_disallowed_daily_subject(
+    *texts: str,
+    category: str = "",
+    skip_category_label: bool = False,
+    label_category: str | None = None,
+) -> bool:
     """Return True when card or market subject is off-limits under Call 179 (#14989)."""
     combined = " ".join(str(t or "").strip() for t in texts if str(t or "").strip())
     cat_low = str(category or "").casefold()
+    label_cat_low = str(category if label_category is None else label_category).casefold()
     if not combined:
         return False
     if _DISALLOWED_ELECTION_RE.search(combined):
@@ -717,16 +724,29 @@ def is_disallowed_daily_subject(*texts: str, category: str = "") -> bool:
         return True
     if _DISALLOWED_DEATH_DISASTER_RE.search(combined):
         # Allow Carolina/Miami Hurricanes sports markets when category confirms sports.
-        if re.search(r"\bhurricanes?\b", combined, re.IGNORECASE) and not re.search(
-            r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
-            combined,
-            re.IGNORECASE,
+        if (
+            re.search(r"\bhurricanes?\b", combined, re.IGNORECASE)
+            and any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports"))
+            and not re.search(
+                r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
+                combined,
+                re.IGNORECASE,
+            )
+            and not _DISALLOWED_DEATH_DISASTER_RE.search(
+                re.sub(r"\bhurricanes?\b", "team", combined, flags=re.IGNORECASE)
+            )
         ):
-            if any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports")):
-                return False
-        return True
-    if cat_low and any(tok in cat_low for tok in ("politic", "election", "esport")):
-        return True
+            pass
+        else:
+            return True
+    if not skip_category_label and label_cat_low:
+        cat_tokens = [tok for tok in re.split(r"[^a-z]+", label_cat_low) if tok]
+        if any(
+            tok in {"election", "elections", "electoral", "esport", "esports"}
+            or tok.startswith(("politic", "geopolitic"))
+            for tok in cat_tokens
+        ):
+            return True
     if _DISALLOWED_ESPORTS_RE.search(combined) or _DISALLOWED_CONTESTANT_PLACE_RE.search(combined):
         return True
     return False
@@ -832,7 +852,11 @@ def _context_lines(template: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bool:
+def _context_names_partial_options(
+    template: Mapping[str, Any],
+    line: str,
+    market_details: Optional[Mapping[int, Mapping[str, Any]]] = None,
+) -> bool:
     """Return True on leader/versus when `line` names one/some options and omits others."""
     kind = str(template.get("kind") or "").strip()
     if kind not in ("leader", "versus"):
@@ -860,6 +884,16 @@ def _context_names_partial_options(template: Mapping[str, Any], line: str) -> bo
             for tok in re.findall(r"[a-z0-9]{4,}", raw.casefold()):
                 if tok not in _STOP_WORDS and tok not in _OPTION_GENERIC_TOKENS:
                     toks.add(tok)
+        mid = opt.get("market_id")
+        if market_details and mid is not None:
+            detail = market_details.get(int(mid))
+            if isinstance(detail, Mapping):
+                rules_txt = _extract_market_rules_text(detail)
+                for pm in re.findall(
+                    r"\(([A-Z][A-Za-z0-9'’.-]+(?:\s+[A-Z][A-Za-z0-9'’.-]+){1,4})\)",
+                    rules_txt,
+                ):
+                    phrases.append(pm.casefold())
         option_phrases.append(phrases)
         option_tokens.append(toks)
 
@@ -1230,11 +1264,388 @@ def _fold_plural_variants(words: set[str]) -> set[str]:
     return folded
 
 
+_YES_RESOLUTION_CLAUSE_RE = re.compile(
+    r'(?:resolves?|will\s+resolve)\s+(?:to\s+)?["“\']?yes["”\']?\s+(?:if|when)\s+'
+    r'(.+?)(?=(?:(?<!\b(?:No|Dr|Mr|Ms|St))\.(?=\s+(?:[A-Z]|$)|$)|[;\n]|$))',
+    re.IGNORECASE,
+)
+_YES_CLAUSE_SOURCE_LEAD_RE = re.compile(
+    r"^\s*(?:according\s+to|as\s+reported\s+by|reported\s+by|per)\s+[^,]+,\s*",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_TRAILING_CUT_RE = re.compile(
+    r"\b(?:resolves?\s+(?:to\s+)?[\"“']?no[\"”']?|otherwise|according\s+to|as\s+reported\s+by|per\s+|source\s*:)",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_PREDICATE_RE = re.compile(
+    r"\b(?:is|are|was|were|be|will|shall|would|could|should|has|have|had|does|do|"
+    r"wins|win|won|loses|lose|lost|defeats|defeat|beats|beat|advances|advance|"
+    r"reaches|reach|qualifies|qualify|finishes|finish|places|place|"
+    r"announces|announce|signs|sign|releases|release|launches|launch|publishes|publish|"
+    r"hits|hit|scores|score|breaks|break|tops|top|leads|lead|claims|claim|"
+    r"captures|capture|secures|secure|takes|take|makes|make|gets|get|becomes|become|"
+    r"completes|complete|passes|pass|opens|open|closes|close|plays|play|starts|start|"
+    r"enters|enter|joins|join|leaves|leave|retires|retire|cuts|cut|raises|raise|"
+    r"hikes|hike|holds|hold|exceeds|exceed|reports|report|confirms|confirm|"
+    r"outpaces|outpace|surpasses|surpass|eclipses|eclipse|overtakes|overtake|"
+    r"upsets|upset|eliminates|eliminate|edges|edge|earns|earn|receives|receive|"
+    r"retains|retain|keeps|keep|attains|attain|acquires|acquire|posts|post|"
+    r"records|record|matches|match|bests|best|dethrones|dethrone|unseats|unseat)\b",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_MULTISIDE_RE = re.compile(
+    r"\bvs\.?\b|\bversus\b|\s/\s|\s[–—]\s|\bor\b",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_NEGATION_OR_EXCLUSION_RE = re.compile(
+    r"\b(?:not|no(?!\.\s*\d)|neither|nor|other\s+than|except|excluding|besides|fails?\s+to|unable\s+to|"
+    r"loses?|lost|falls?\s+to|behind|misses?|missed|forfeits?|forfeited|withdraws?|withdrew|"
+    r"defaults?|defaulted|never|without|unless|doesn['’]t|don['’]t|won['’]t|cannot|can['’]t)\b",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_POSSESSIVE_ROLE_RE = re.compile(
+    r"(?:'s|’s|’)\s+[a-z]",
+)
+_YES_CLAUSE_NAME_PARTICLE_PATTERN = r"(?:of|the|de|van|von|la|el)"
+_BARE_MONTH_NAME_CONTINUATION_RE = re.compile(
+    rf"^\s+(?:{_YES_CLAUSE_NAME_PARTICLE_PATTERN}\s+)?[A-Z]",
+)
+_YES_CLAUSE_JOINT_SUBJECT_RE = re.compile(
+    r"\b(?:and|both)\b|&",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_EVENT_OR_GENERIC_NOUNS: frozenset[str] = frozenset(
+    {
+        "cup",
+        "open",
+        "awards",
+        "award",
+        "prize",
+        "prizes",
+        "trophy",
+        "championship",
+        "championships",
+        "final",
+        "finals",
+        "semifinal",
+        "semifinals",
+        "quarterfinal",
+        "quarterfinals",
+        "tournament",
+        "series",
+        "league",
+        "tour",
+        "ceremony",
+        "festival",
+        "season",
+        "match",
+        "matchup",
+        "game",
+        "derby",
+        "classic",
+        "bowl",
+        "masters",
+        "slam",
+        "duel",
+        "contest",
+        "event",
+        "market",
+        "contract",
+        "source",
+        "official",
+        "winner",
+        "champion",
+        "title",
+        "outcome",
+        "question",
+    }
+)
+
+
+_YES_CLAUSE_CARD_AUX_WORDS: frozenset[str] = frozenset(
+    {
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "will",
+        "shall",
+        "would",
+        "could",
+        "should",
+        "has",
+        "have",
+        "had",
+        "does",
+        "do",
+        "did",
+        "can",
+        "may",
+        "might",
+        "must",
+        "also",
+        "both",
+        "still",
+        "already",
+    }
+)
+_YES_CLAUSE_AUX_OR_PREP_WORDS: frozenset[str] = _YES_CLAUSE_CARD_AUX_WORDS | frozenset(
+    {
+        "get",
+        "gets",
+        "got",
+        "ever",
+        "officially",
+        "formally",
+        "jointly",
+        "each",
+    }
+)
+_YES_CLAUSE_PREDICATE_FILLERS: frozenset[str] = _YES_CLAUSE_AUX_OR_PREP_WORDS | frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "of",
+        "in",
+        "on",
+        "at",
+        "by",
+        "for",
+        "to",
+        "from",
+        "with",
+        "into",
+        "onto",
+        "until",
+        "through",
+        "during",
+        "prior",
+        "than",
+        "that",
+        "this",
+        "it",
+    }
+)
+_YES_CLAUSE_DATE_SPAN_RE = re.compile(
+    r"(?:\b(?:(?:on\s+or\s+)?(?:before|after|by|until|prior\s+to|in|on))\s+)?"
+    r"(?:the\s+end\s+of\s+)?"
+    r"(?:\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*20\d{2})?|"
+    r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|"
+    r"may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?:\s*,?\s*20\d{2})?|\b20\d{2}\b)",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_ORDINAL_EQUIVS: dict[str, frozenset[str]] = {
+    "first": frozenset({"first", "1st"}),
+    "1st": frozenset({"first", "1st"}),
+    "second": frozenset({"second", "2nd"}),
+    "2nd": frozenset({"second", "2nd"}),
+    "third": frozenset({"third", "3rd"}),
+    "3rd": frozenset({"third", "3rd"}),
+    "fourth": frozenset({"fourth", "4th"}),
+    "4th": frozenset({"fourth", "4th"}),
+    "fifth": frozenset({"fifth", "5th"}),
+    "5th": frozenset({"fifth", "5th"}),
+    "sixth": frozenset({"sixth", "6th"}),
+    "6th": frozenset({"sixth", "6th"}),
+    "seventh": frozenset({"seventh", "7th"}),
+    "7th": frozenset({"seventh", "7th"}),
+    "eighth": frozenset({"eighth", "8th"}),
+    "8th": frozenset({"eighth", "8th"}),
+    "ninth": frozenset({"ninth", "9th"}),
+    "9th": frozenset({"ninth", "9th"}),
+    "tenth": frozenset({"tenth", "10th"}),
+    "10th": frozenset({"tenth", "10th"}),
+}
+
+
+def _yes_clause_pred_signature(
+    predicate_span: str,
+    *,
+    aux_words: frozenset[str],
+) -> Optional[tuple[str, tuple[frozenset[str], ...]]]:
+    """Return `(main_verb, content_alt_sets)` for a predicate string after stripping calendar dates."""
+    pred_no_dates = _YES_CLAUSE_DATE_SPAN_RE.sub(" ", predicate_span.strip())
+    pred_no_dates = re.sub(r"\bno\.\s*(?=\d)", " ", pred_no_dates, flags=re.IGNORECASE)
+    if not pred_no_dates.strip():
+        return None
+    main_verb = ""
+    for w_m in re.finditer(r"\b([A-Za-z]+)\b", pred_no_dates):
+        tok = w_m.group(1).casefold()
+        if tok in aux_words:
+            continue
+        main_verb = tok
+        break
+    if not main_verb:
+        return None
+
+    content_sets: list[frozenset[str]] = []
+    seen_sets: set[frozenset[str]] = set()
+    for tok_m in re.finditer(r"\b([A-Za-z0-9]+)\b", pred_no_dates):
+        tok_low = tok_m.group(1).casefold()
+        if tok_low in _YES_CLAUSE_PREDICATE_FILLERS:
+            continue
+        if tok_low in _YES_CLAUSE_ORDINAL_EQUIVS:
+            alts = _YES_CLAUSE_ORDINAL_EQUIVS[tok_low]
+        else:
+            alts = frozenset(_fold_plural_variants({tok_low}))
+        if alts not in seen_sets:
+            seen_sets.add(alts)
+            content_sets.append(alts)
+    return (main_verb, tuple(content_sets))
+
+
+def _extract_yes_clause_grounding_clauses(
+    detail: Mapping[str, Any],
+) -> list[tuple[tuple[tuple[str, ...], ...], str, tuple[frozenset[str], ...]]]:
+    """Extract `(ordered_subject_groups, main_verb, content_alt_sets)` from 'Resolves Yes if ...' clauses."""
+    if not isinstance(detail, Mapping):
+        return []
+    meta = detail.get("market_metadata")
+    blobs: list[str] = [
+        _extract_market_rules_text(detail),
+        str(detail.get("description") or "").strip(),
+    ]
+    if isinstance(meta, Mapping) and meta.get("description"):
+        blobs.append(str(meta["description"]).strip())
+
+    extracted: list[tuple[tuple[tuple[str, ...], ...], str, tuple[frozenset[str], ...]]] = []
+    seen: set[tuple[tuple[tuple[str, ...], ...], str, tuple[frozenset[str], ...]]] = set()
+    for blob in blobs:
+        if not blob:
+            continue
+        for match in _YES_RESOLUTION_CLAUSE_RE.finditer(blob):
+            clause = re.sub(r"\([^)]*\)", " ", match.group(1))
+            clause = _YES_CLAUSE_SOURCE_LEAD_RE.sub("", clause)
+            clause = _YES_CLAUSE_TRAILING_CUT_RE.split(clause, maxsplit=1)[0]
+            if _YES_CLAUSE_NEGATION_OR_EXCLUSION_RE.search(clause):
+                continue
+            pred_m = _YES_CLAUSE_PREDICATE_RE.search(clause)
+            pred_start = pred_m.start() if pred_m else len(clause)
+            subj_span = clause[:pred_start].strip()
+            if (
+                not subj_span
+                or _YES_CLAUSE_MULTISIDE_RE.search(subj_span)
+                or _YES_CLAUSE_POSSESSIVE_ROLE_RE.search(subj_span)
+            ):
+                continue
+            is_joint = bool(_YES_CLAUSE_JOINT_SUBJECT_RE.search(subj_span))
+            if not is_joint:
+                lead_m = re.match(
+                    rf"^(?:the|an|a)?\s*([A-Z][A-Za-z'’.-]+(?:\s+(?:{_YES_CLAUSE_NAME_PARTICLE_PATTERN}\s+)?[A-Z][A-Za-z'’.-]+)*)\b(?:\s+([a-z][a-z'’-]*))?",
+                    subj_span,
+                )
+                if lead_m and lead_m.group(2) and lead_m.group(2) not in {"of", "the", "for", "by", "from", "in", "on", "at"}:
+                    pred_start = min(pred_start, lead_m.start(2))
+                    subj_span = subj_span[: lead_m.end(1)]
+            pred_sig = _yes_clause_pred_signature(clause[pred_start:], aux_words=_YES_CLAUSE_AUX_OR_PREP_WORDS)
+            if pred_sig is None:
+                continue
+            clause_verb, clause_content = pred_sig
+
+            clause_subj_tuples: list[tuple[str, ...]] = []
+            for cand_m in re.finditer(
+                rf"\b[A-Z][A-Za-z'’.-]+(?:\s+(?:{_YES_CLAUSE_NAME_PARTICLE_PATTERN}\s+)?[A-Z][A-Za-z'’.-]+)*\b",
+                subj_span,
+            ):
+                phrase = cand_m.group(0).strip()
+                phrase = re.sub(r"^(?:The|An|A)\s+", "", phrase)
+                words = _distinctive_words(phrase)
+                if not words or (words & _YES_CLAUSE_EVENT_OR_GENERIC_NOUNS):
+                    continue
+                ordered_toks = tuple(t.casefold() for t in re.findall(r"[A-Za-z0-9]+", phrase))
+                if ordered_toks:
+                    clause_subj_tuples.append(ordered_toks)
+            if is_joint:
+                if len(clause_subj_tuples) < 2:
+                    continue
+                subj_candidates = [tuple(clause_subj_tuples)]
+            else:
+                subj_candidates = [(st,) for st in clause_subj_tuples]
+            for subj_tuple in subj_candidates:
+                entry = (subj_tuple, clause_verb, clause_content)
+                if entry not in seen:
+                    seen.add(entry)
+                    extracted.append(entry)
+    return extracted
+
+
+def _card_predicate_after_subject(
+    text: str,
+    subj_groups: tuple[tuple[str, ...], ...],
+) -> Optional[str]:
+    """Return the trailing predicate if `text` starts directly with the ordered Yes-clause subject."""
+    if len(subj_groups) == 1:
+        g_pat = r"\s+".join(re.escape(t) for t in subj_groups[0])
+        subj_pat = rf"^\s*(?:will\s+)?(?:the\s+|an?\s+)?{g_pat}\b(?:\s+(?P<pred>.+))?$"
+    elif len(subj_groups) == 2:
+        g0 = r"\s+".join(re.escape(t) for t in subj_groups[0])
+        g1 = r"\s+".join(re.escape(t) for t in subj_groups[1])
+        subj_pat = (
+            rf"^\s*(?:will\s+)?(?:the\s+|an?\s+)?"
+            rf"(?:{g0}\s+(?:and|&)\s+{g1}|{g1}\s+(?:and|&)\s+{g0})"
+            rf"\b(?:\s+(?:both\s+)?(?P<pred>.+))?$"
+        )
+    else:
+        return None
+    m = re.match(subj_pat, str(text or "").strip(), re.IGNORECASE)
+    if not m:
+        return None
+    pred = (m.group("pred") or "").strip()
+    return pred or None
+
+
+def _yes_clause_matches_card(
+    candidate_texts: Sequence[str],
+    clauses: Sequence[tuple[tuple[tuple[str, ...], ...], str, tuple[frozenset[str], ...]]],
+) -> bool:
+    texts = [str(t or "").strip() for t in candidate_texts if str(t or "").strip()]
+    if not texts:
+        return False
+    for subj_groups, clause_verb, clause_content in clauses:
+        all_ok = True
+        for txt in texts:
+            pred = _card_predicate_after_subject(txt, subj_groups)
+            if pred is None:
+                all_ok = False
+                break
+            sig = _yes_clause_pred_signature(pred, aux_words=_YES_CLAUSE_CARD_AUX_WORDS)
+            if sig is None:
+                all_ok = False
+                break
+            c_verb, c_content = sig
+            if not (_fold_plural_variants({c_verb}) & _fold_plural_variants({clause_verb})):
+                all_ok = False
+                break
+            if not (
+                all(any(ca & ta for ta in c_content) for ca in clause_content)
+                and all(any(ta & ca for ca in clause_content) for ta in c_content)
+            ):
+                all_ok = False
+                break
+        if all_ok:
+            return True
+    return False
+
+
 def _is_count_or_threshold_outcome(outcome_name: str) -> bool:
     return bool(_THRESHOLD_MARKER_RE.search(outcome_name) or _COUNT_OR_THRESHOLD_OUTCOME_RE.search(outcome_name))
 
 
-def _text_grounds_target(text: str, *, outcome_name: str, market_name: str) -> bool:
+def _text_grounds_target(
+    text: str,
+    *,
+    outcome_name: str,
+    market_name: str,
+    market_detail: Optional[Mapping[str, Any]] = None,
+    candidate_texts: Sequence[str] = (),
+) -> bool:
     low_text = str(text or "").casefold()
     oname = str(outcome_name or "").strip()
     if not oname:
@@ -1252,9 +1663,152 @@ def _text_grounds_target(text: str, *, outcome_name: str, market_name: str) -> b
     if not is_yes_no:
         target_words = target_words | _distinctive_words(oname)
     target_words = _fold_plural_variants(target_words)
-    if not target_words:
-        return True
-    return any(w in text_words for w in target_words)
+    yes_candidates = candidate_texts if candidate_texts else (text,)
+    if target_words:
+        if any(w in text_words for w in target_words):
+            return True
+        if is_yes_no and market_detail is not None:
+            clauses = _extract_yes_clause_grounding_clauses(market_detail)
+            if clauses and _yes_clause_matches_card(yes_candidates, clauses):
+                return True
+        return False
+    if is_yes_no and market_detail is not None:
+        clauses = _extract_yes_clause_grounding_clauses(market_detail)
+        if clauses:
+            return _yes_clause_matches_card(yes_candidates, clauses)
+    return True
+
+
+_MONTH_TOKEN_PATTERN = (
+    r"(?:january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|"
+    r"august|aug|september|sept|sep|october|oct|november|nov|december|dec)"
+)
+_DIR_BEFORE_PATTERN = r"(?:on\s+or\s+before|before|prior\s+to|no\s+later\s+than|by|until|through)"
+_DIR_AFTER_PATTERN = r"(?:on\s+or\s+after|after|since|starting(?:\s+on)?|beginning(?:\s+on)?|from)"
+_BOUNDED_MONTH_DATE_RE = re.compile(
+    rf"\b(?P<dir>{_DIR_AFTER_PATTERN}|{_DIR_BEFORE_PATTERN})\s+"
+    rf"(?:(?P<end_of>the\s+end\s+of)\s+)?"
+    rf"(?:(?P<day_first>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?)?"
+    rf"(?P<month>{_MONTH_TOKEN_PATTERN})\.?"
+    rf"(?:\s+(?P<day_second>\d{{1,2}})(?:st|nd|rd|th)?)?"
+    rf"(?:,?\s+(?P<year>20\d{{2}}))?\b",
+    re.IGNORECASE,
+)
+_BOUNDED_YEAR_ONLY_RE = re.compile(
+    rf"\b(?P<dir>{_DIR_AFTER_PATTERN}|{_DIR_BEFORE_PATTERN})\s+"
+    rf"(?:(?P<end_of>the\s+end\s+of)\s+|the\s+start\s+of\s+)?"
+    rf"(?P<year>20\d{{2}})\b",
+    re.IGNORECASE,
+)
+_STRICT_BEFORE_YEAR_RE = re.compile(
+    r"\b(?:before|prior\s+to)\s+(?:the\s+start\s+of\s+)?(20\d{2})\b",
+    re.IGNORECASE,
+)
+_END_OF_YEAR_BOUND_RE = re.compile(
+    r"\b(?:by|before|until|through|at)\s+the\s+end\s+of\s+(20\d{2})\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_resolves_no_sentences(text: str) -> str:
+    return re.sub(
+        r'\bresolves?\s+(?:to\s+)?["“\']?no["”\']?\s+(?:if|when)\b[^.;\n]*[.;\n]?',
+        " ",
+        str(text or ""),
+        flags=re.IGNORECASE,
+    )
+
+
+def _direction_label(raw_dir: str) -> str:
+    low = " ".join(raw_dir.casefold().split())
+    if low.startswith(("on or after", "after", "since", "starting", "beginning", "from")):
+        return "after"
+    return "before"
+
+
+def _extract_bounded_date_anchors(
+    text: str,
+) -> tuple[list[tuple[str, int, Optional[int], Optional[int], bool]], list[tuple[str, int, bool]]]:
+    """Return month-level `(dir, month, day, year, end_of)` and year-only `(dir, year, end_of)` bounds."""
+    src = str(text or "")
+    month_bounds: list[tuple[str, int, Optional[int], Optional[int], bool]] = []
+    consumed_spans: list[tuple[int, int]] = []
+    for m in _BOUNDED_MONTH_DATE_RE.finditer(src):
+        m_tok = m.group("month").casefold()
+        day_str = m.group("day_first") or m.group("day_second")
+        day_num = int(day_str) if day_str and 1 <= int(day_str) <= 31 else None
+        yr_num = int(m.group("year")) if m.group("year") else None
+        if day_num is None and yr_num is None:
+            if m_tok == "may" and m.group("month") != "May" and not re.search(
+                r"\b(?:month|end)\s+of\s+may\b", m.group(0), re.I
+            ):
+                continue
+            if _BARE_MONTH_NAME_CONTINUATION_RE.match(src[m.end() :]):
+                continue
+        m_num = 5 if m_tok == "may" else _MONTH_TOKEN_TO_NUM.get(m_tok)
+        if not m_num:
+            continue
+        month_bounds.append(
+            (_direction_label(m.group("dir")), m_num, day_num, yr_num, bool(m.group("end_of")))
+        )
+        consumed_spans.append((m.start(), m.end()))
+
+    year_bounds: list[tuple[str, int, bool]] = []
+    for m in _BOUNDED_YEAR_ONLY_RE.finditer(src):
+        if any(s <= m.start() and m.end() <= e for s, e in consumed_spans):
+            continue
+        year_bounds.append((_direction_label(m.group("dir")), int(m.group("year")), bool(m.group("end_of"))))
+    return month_bounds, year_bounds
+
+
+def _has_deadline_direction_mismatch(
+    card_text: str,
+    *,
+    positive_market_text: str,
+    end_d: Optional[date],
+) -> bool:
+    """Return True iff `card_text` reverses a directional deadline stated in `positive_market_text`."""
+    c_months, c_years = _extract_bounded_date_anchors(card_text)
+    m_months, m_years = _extract_bounded_date_anchors(positive_market_text)
+
+    for c_dir, cm, cd, cy, c_end_of in c_months:
+        matching_dirs = {
+            m_dir
+            for m_dir, mm, md, my, m_end_of in m_months
+            if mm == cm
+            and (cd is None or md is None or cd == md)
+            and (cy is None or my is None or cy == my)
+        }
+        if matching_dirs and c_dir not in matching_dirs:
+            return True
+        if c_dir == "before" and not c_end_of:
+            has_end_of_month = any(
+                mm == cm and m_end_of and (cy is None or my is None or cy == my)
+                for _, mm, _, my, m_end_of in m_months
+            )
+            has_same_strict = any(
+                m_dir == "before" and not m_end_of and mm == cm and (cy is None or my is None or cy == my)
+                for m_dir, mm, _, my, m_end_of in m_months
+            )
+            if has_end_of_month and not has_same_strict and cd is None:
+                return True
+
+    for c_dir, cy, _ in c_years:
+        matching_y_dirs = {m_dir for m_dir, my, _ in m_years if my == cy}
+        if matching_y_dirs and c_dir not in matching_y_dirs:
+            return True
+
+    # Strictly "< YYYY-01-01" (`before 2025` / `prior to 2025`) conflicts with `by the end of 2025`.
+    mkt_strict_before_years = {int(y) for y in _STRICT_BEFORE_YEAR_RE.findall(positive_market_text)}
+    mkt_end_of_years = {int(y) for y in _END_OF_YEAR_BOUND_RE.findall(positive_market_text)}
+    for by_str in _STRICT_BEFORE_YEAR_RE.findall(card_text):
+        by = int(by_str)
+        if by in mkt_end_of_years and by not in mkt_strict_before_years:
+            prev_end = (end_d - timedelta(days=1)) if end_d is not None else None
+            if end_d is None or (end_d > date(by - 1, 12, 31) and (prev_end is None or prev_end > date(by - 1, 12, 31))):
+                return True
+
+    return False
 
 
 def _check_date_grounding_for_text(
@@ -1289,6 +1843,22 @@ def _check_date_grounding_for_text(
     else:
         if any(y not in supported_years_for_text for y in years) or any(m not in supported_months for m in months):
             return "deadline_mismatch_end_date"
+
+    meta = detail.get("market_metadata")
+    positive_market_text = " ".join(
+        str(x or "")
+        for x in (
+            detail.get("name"),
+            _strip_resolves_no_sentences(str(detail.get("description") or "")),
+            _strip_resolves_no_sentences(_extract_market_rules_text(detail)),
+            detail.get("group_title"),
+            outcome_name,
+            (meta or {}).get("event_title") if isinstance(meta, Mapping) else "",
+        )
+        if x
+    )
+    if _has_deadline_direction_mismatch(text, positive_market_text=positive_market_text, end_d=end_d):
+        return "deadline_mismatch_end_date" if end_d is not None else "deadline_unverified_no_end_date"
 
     prev_d = (end_d - timedelta(days=1)) if end_d is not None else None
     text_only_months, _ = _extract_mentioned_months_and_years(
@@ -1440,6 +2010,8 @@ def _check_truth_grounding(
                 combined_copy,
                 outcome_name=str(src.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
+                market_detail=detail,
+                candidate_texts=(prompt, short),
             ):
                 return "outcome_not_grounded"
     elif kind == "versus":
@@ -1453,6 +2025,8 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
+                market_detail=detail,
+                candidate_texts=(str(opt.get("label") or ""), str(opt.get("short") or "")),
             ):
                 return "outcome_not_grounded"
     elif kind == "leader":
@@ -1470,6 +2044,8 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=market_name,
+                market_detail=detail,
+                candidate_texts=(str(opt.get("label") or ""), str(opt.get("short") or "")),
             ):
                 return "outcome_not_grounded"
 
@@ -2504,12 +3080,40 @@ def _clause_grounding_gaps(
         if re.search(sym_pat, src) and not _token_in_corpus(required_tok, corpus_tokens, entity_tokens):
             _add_gap(label)
 
+    weekly_ok_spans = (
+        [
+            (sm.start(), sm.end())
+            for sm in re.finditer(
+                r"\b(?:this|that|each|every|the\s+same)\s+week(?:'s|’s)?\b|"
+                r"\b(?:separate|different)\s+weeks\b[^.?!]*?\b"
+                r"(?:won['’]t\s+do|not\s+(?:count|enough)|doesn['’]t\s+count|miss(?:es)?)\b",
+                src,
+                re.IGNORECASE,
+            )
+        ]
+        if "weekly" in corpus_tokens
+        else []
+    )
+
+    def _is_grounded_weekly_unit(tok: str) -> bool:
+        if tok not in ("week", "weeks") or not weekly_ok_spans:
+            return False
+        matches = list(re.finditer(rf"\b{tok}\b", src, re.IGNORECASE))
+        return bool(matches) and all(
+            any(s <= m.start() and m.end() <= e for s, e in weekly_ok_spans)
+            for m in matches
+        )
+
     for w in lower_words:
-        if w in _CLAIM_UNIT_TOKENS and not _token_in_corpus(w, corpus_tokens, entity_tokens):
+        if (
+            w in _CLAIM_UNIT_TOKENS
+            and not _token_in_corpus(w, corpus_tokens, entity_tokens)
+            and not _is_grounded_weekly_unit(w)
+        ):
             _add_gap(w)
     for m in _QUANTIFIER_WITH_PERIOD_UNIT_RE.finditer(src):
         unit_w = m.group(1).casefold()
-        if not _token_in_corpus(unit_w, corpus_tokens, entity_tokens):
+        if not _token_in_corpus(unit_w, corpus_tokens, entity_tokens) and not _is_grounded_weekly_unit(unit_w):
             _add_gap(unit_w)
     if _SECOND_TIME_UNIT_RE.search(src) and not _token_in_corpus("second", corpus_tokens, entity_tokens):
         _add_gap("second")
@@ -2986,12 +3590,13 @@ def validate_written_card(
             return _reject("context_date_only_fallback")
         if has_context_lean_language(line):
             return _reject("context_gives_away_lean")
-        if _context_names_partial_options(template, line):
+        if _context_names_partial_options(template, line, market_details=market_details):
             return _reject("context_names_partial_options")
 
     ref_mids = _referenced_market_ids(template)
     subject_texts = list(_all_card_strings(template))
     subject_cats: list[str] = []
+    ungraded_subject_cats: list[str] = []
     for mid in ref_mids:
         detail = market_details.get(mid)
         if isinstance(detail, Mapping):
@@ -3004,7 +3609,14 @@ def validate_written_card(
             )
             if cat:
                 subject_cats.append(cat)
-    if is_disallowed_daily_subject(*subject_texts, category=" ".join(subject_cats)):
+                if not bool(detail.get("owner_great")):
+                    ungraded_subject_cats.append(cat)
+    if is_disallowed_daily_subject(
+        *subject_texts,
+        category=" ".join(subject_cats),
+        skip_category_label=False,
+        label_category=" ".join(ungraded_subject_cats),
+    ):
         return _reject("disallowed_subject")
     if reserved_stories is not None:
         from app.utils.oddly_fun_spoiler_guard import template_conflicts_with_reservation
@@ -3657,6 +4269,7 @@ def filter_candidate_pool_for_day(
         if is_disallowed_daily_subject(
             str(detail.get("name") or raw_cand.get("q") or ""),
             category=detail_cat,
+            skip_category_label=bool(detail.get("owner_great")),
         ):
             continue
         if _is_numeric_middle_bracket(str(detail.get("name") or raw_cand.get("q") or "")):
@@ -4061,6 +4674,7 @@ async def load_candidate_markets_for_writer(
         if is_disallowed_daily_subject(
             str(r.name or ""),
             category=f"{getattr(r, 'llm_sport_category', '') or ''} {getattr(r, 'category', '') or ''}",
+            skip_category_label=(mid in fun_ids),
         ):
             continue
         survived_subject += 1
@@ -4181,6 +4795,8 @@ async def load_candidate_markets_for_writer(
             meta = extra.get("market_metadata")
             if isinstance(meta, Mapping) and meta.get("event_title") and not detail_row.get("group_title"):
                 detail_row["group_title"] = meta["event_title"]
+            if mid in fun_ids:
+                detail_row["owner_great"] = True
         verified_batch = filter_candidate_pool_for_day(
             batch_stubs,
             market_details=batch_details,

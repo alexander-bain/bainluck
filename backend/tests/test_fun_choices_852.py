@@ -588,6 +588,9 @@ async def test_started_day_survives_new_order_and_group_rollout(
     monkeypatch.setattr(service, "_uncertain", ordering)
     with monkeypatch.context() as old:
         old.setattr(fc, "lineups", lambda *args: [])
+        if legacy:
+            # Generate the original unspaced order exactly as it was served.
+            old.setattr(fc, "_spaced", lambda day, rows, proposed, used: proposed)
         async with client() as c:
             first = (await c.get(URL)).json()["items"]
             assert len(first) == 50
@@ -728,3 +731,377 @@ def test_deal_cannot_change_words_positions_or_training_scope():
         else:
             rows[0]["prompts"][0] = "Changed"
         assert service._restore("today", candidates, plan) == []
+
+
+@pytest.mark.asyncio
+async def test_effective_owner_can_save_and_resume_comparisons(owner_db, monkeypatch):
+    from app.models.models import User
+    from app.routes import admin_utils
+
+    db, _ = owner_db
+    user = db.get(User, 1)
+    user.access_level = "reader"
+    db.commit()
+    monkeypatch.setattr(admin_utils, "_admin_user_ids", lambda: {user.id})
+    monkeypatch.setattr(admin_utils, "_admin_user_emails", set)
+
+    async def identity(request, db=None):
+        return user.id, user.email, admin_utils.effective_access_level(user), ""
+
+    monkeypatch.setattr(admin_utils, "_resolve_account_identity", identity)
+    async with client() as c:
+        data = (await c.get(URL)).json()
+        first, second = data["items"][:2]
+        for item in (first, first, second):
+            res = await c.post(ROOT + "/answers", json=answer(item, "right"))
+            assert res.status_code == 200, res.text
+            assert res.json()["item_key"] == item["item_key"]
+        assert (await c.get(URL)).json()["items"] == data["items"][2:]
+        assert (await c.get(EXPORT)).json()["count"] == 2
+    assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 2
+    assert user.access_level == "reader"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["lost_owner", "pending_deletion", "email_admin"])
+async def test_stale_owner_stamp_cannot_save_a_comparison(
+    owner_db, monkeypatch, change
+):
+    from app.models.models import User
+    from app.routes import admin_utils
+
+    db, now = owner_db
+    user = db.get(User, 1)
+    monkeypatch.setattr(admin_utils, "_admin_user_ids", set)
+    monkeypatch.setattr(admin_utils, "_admin_user_emails", set)
+    async with client() as c:
+        first = (await c.get(URL)).json()["items"][0]
+
+        async def stale(request, db=None):
+            return user.id, user.email, "owner", ""
+
+        monkeypatch.setattr(admin_utils, "_resolve_account_identity", stale)
+        if change == "pending_deletion":
+            user.deletion_retry_at = now[0]
+            monkeypatch.setattr(admin_utils, "_admin_user_ids", lambda: {user.id})
+        else:
+            user.access_level = "reader"
+            if change == "email_admin":
+                monkeypatch.setattr(
+                    admin_utils, "_admin_user_emails", lambda: {user.email}
+                )
+        db.commit()
+        res = await c.post(ROOT + "/answers", json=answer(first, "left"))
+        assert res.status_code == 403
+    assert not db.query(RankingGrade).filter_by(surface=fc.SURFACE).count()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("groups", [True, False])
+async def test_no_plan_never_chooses_between_different_matching_orders(
+    owner_db, monkeypatch, groups
+):
+    """A late ranking can change the tail even if all seven leading keys match."""
+    db, now = owner_db
+    keys = fixture_keys(160)
+    plants = ("Juniper", "Fern", "Birch", "Spruce", "Pine", "Palm", "Elm")
+    films = ("Jade", "Onyx", "Flint", "Marble")
+    markets = []
+    for i, k in enumerate(keys):
+        if i < 14:
+            title = f"Will {plants[i // 2]} bloom in garden {i}?"
+        elif i < 18 and groups:
+            title = f"Will {films[i - 14]} be delayed until June?"
+        else:
+            title = f"Will ship {i} arrive?"
+        grade = ("great", "keep")[i % 2] if i < 14 else "dull"
+        markets.append(fc.Market(k, title, "movies", grade))
+    ordering = AsyncMock(return_value=[])
+    monkeypatch.setattr(service, "_markets", AsyncMock(return_value=markets))
+    monkeypatch.setattr(service, "_uncertain", ordering)
+    async with client() as c:
+        with monkeypatch.context() as old:
+            old.setattr(fc, "lineups", lambda *args: [])
+            old.setattr(fc, "_spaced", lambda day, rows, proposed, used: proposed)
+            first = (await c.get(URL)).json()["items"]
+            for item in first[:4]:
+                assert (
+                    await c.post(ROOT + "/answers", json=answer(item, "left"))
+                ).status_code == 200
+        saved = db.query(RankingGrade).filter_by(surface=fc.SURFACE)
+        assert saved.count() == 4
+        for vote in saved:
+            vote.served_card_json = {
+                k: v for k, v in vote.served_card_json.items() if k != "comparison_deal"
+            }
+        db.commit()
+
+        # Recovery must compare only schedules available before plans existed.
+        def unexpected_spacing(*args):
+            raise AssertionError("reconstructed an old day with the new scheduler")
+
+        monkeypatch.setattr(fc, "_spaced", unexpected_spacing)
+        ordering.return_value = [(keys[i], keys[i + 1]) for i in range(30, 54, 2)]
+        day = daily_label_set.today_daily_date_str()
+        alternate = fc.deck(
+            day,
+            markets,
+            set(),
+            ordering.return_value,
+            include_groups=False,
+            legacy=True,
+        )
+        other = [
+            choice.item(day, j)["item_key"] for j, choice in enumerate(alternate, 1)
+        ]
+        original = [row["item_key"] for row in first]
+        assert other[:7] == original[:7] and other[7] != original[7]
+        for url in [URL, SUMMARY]:
+            assert (await c.get(url)).status_code == 409
+        listed = (await c.get(WEB)).json()
+        option = next(x for x in listed["batches"] if x["batch_id"] == fc.BATCH)
+        assert "restore" in option["unavailable_reason"] and not option["start_here"]
+        assert (
+            await c.post(ROOT + "/answers", json=answer(first[4], "left"))
+        ).status_code == 409
+        assert saved.count() == 4 and (await c.get(EXPORT)).json()["count"] == 4
+        # Equivalent reconstructions are safe. A successful next save pins the order.
+        ordering.return_value = []
+        recovered = (await c.get(URL)).json()
+        assert recovered["already_completed"] == 4 and recovered["items"] == first[4:]
+        assert (
+            await c.post(ROOT + "/answers", json=answer(first[4], "right"))
+        ).status_code == 200
+        assert saved.count() == 5
+        ordering.side_effect = AssertionError(
+            "pinned day must not ask for another order"
+        )
+        assert (await c.get(URL)).json()["items"] == first[5:]
+
+
+@pytest.fixture
+def new_picks(owner_db, tmp_path, monkeypatch):
+    """A separate set with exactly the saved shape the normal inbox uses."""
+    import json
+    from app.utils import fun_label_batch
+
+    db, now = owner_db
+    keys = fixture_keys(201)[180:]
+    # Include a reserved identity distinct from the original fixture.
+    keys.append(
+        next(
+            f"fun:sample:extra-{i}"
+            for i in count()
+            if not fc.practice_key(f"fun:sample:extra-{i}")
+        )
+    )
+    source = [[*key.split(":", 2)[1:], i] for i, key in enumerate(keys, 1001)]
+    manifest = tmp_path / "new.json"
+    manifest.write_text(json.dumps(source))
+    monkeypatch.setattr(service, "BASELINE_MANIFEST", manifest)
+    monkeypatch.setattr(fun_label_batch, "BASELINE_MANIFEST", manifest)
+    for venue, ext, mid in source:
+        db.add(
+            FuturesMarket(
+                id=mid,
+                source=venue,
+                external_id=ext,
+                name=f"Will Orchard reach new target {mid}?",
+                status="open",
+                llm_sport_category="culture",
+                resolution_date=now[0] + timedelta(days=7),
+            )
+        )
+    db.commit()
+    return db, now, keys
+
+
+@pytest.mark.asyncio
+async def test_new_picks_flow_to_later_comparisons_and_restore_the_deal(new_picks):
+    from app.utils.fun_label_batch import FUN_BASELINE
+
+    db, now, keys = new_picks
+    async with client() as c:
+        original = (await c.get(URL)).json()["items"]
+        items = (await c.get(f"{ROOT}/batch/{FUN_BASELINE}")).json()["items"]
+        assert {item["item_key"] for item in items} == set(keys)
+        for i, item in enumerate(items):
+            body = dict(
+                answer(item, "great" if i % 2 else "keep"), batch_id=FUN_BASELINE
+            )
+            r = await c.post(ROOT + "/answers", json=body)
+            assert r.status_code == 200, r.text
+        # Ordinary grades use the database clock. Align the fixture with
+        # the frozen Pacific inbox clock before advancing it.
+        for grade in db.query(RankingGrade).filter_by(slate_id=FUN_BASELINE):
+            grade.graded_at = now[0]
+        db.commit()
+        assert (await c.get(URL)).json()["items"] == original
+        now[0] += timedelta(days=1)
+        deck = (await c.get(URL)).json()["items"]
+        assert len(deck) == 50 and "new target" in str(deck)
+        assert "new target 1022" not in str(deck)
+        assert (
+            await c.post(ROOT + "/answers", json=answer(deck[0], "both"))
+        ).status_code == 200
+        for row in db.query(FuturesMarket).filter(FuturesMarket.id >= 1001):
+            row.name = "Changed after first save"
+            row.status = "closed"
+        db.commit()
+        assert (await c.get(URL)).json()["items"] == deck[1:]
+        now[0] += timedelta(days=1)
+        assert "new target" not in str((await c.get(URL)).json()["items"])
+
+
+@pytest.mark.asyncio
+async def test_new_practice_needs_exact_source_vote_card_and_open_day(new_picks):
+    from tests.test_daily_real_card_label_set_14562 import _AsyncSessionAdapter
+
+    db, now, keys = new_picks
+    cutoff = datetime(2025, 3, 9, 8, tzinfo=timezone.utc)
+    # The spring clock change gives this day only 23 hours.
+    end = cutoff + timedelta(hours=23)
+    for i, key in enumerate(keys):
+        market = db.get(FuturesMarket, 1001 + i)
+        snap = {
+            "item_key": key,
+            "position": i + 1,
+            "kind": "keep_fix_drop",
+            "card": {"title": market.name},
+        }
+        vote = RankingGrade(
+            slate_id=service.FUN_BASELINE,
+            surface=SURFACE_LABEL_TRIAGE,
+            grader="user:1",
+            expert=True,
+            position=i + 1,
+            item_key=key,
+            grade="shareable",
+            graded_at=cutoff - timedelta(seconds=1),
+            served_card_json=snap,
+        )
+        if i == 0:
+            market.resolution_date = end
+        if i == 1:
+            vote.grader = "user:2"
+        if i == 2:
+            vote.expert = False
+        if i == 3:
+            vote.graded_at = cutoff
+        if i == 4:
+            vote.served_card_json = None
+        if i == 5:
+            snap["snapshot"] = "rebuilt_at_answer"
+        if i == 6:
+            snap["card"]["title"] = "Different words"
+        if i == 7:
+            snap["item_key"] = keys[0]
+        if i == 8:
+            snap["position"] = 1
+        if i == 9:
+            snap["kind"] = "other"
+        if i == 10:
+            market.resolution_date = end - timedelta(seconds=1)
+        if i == 11:
+            market.resolution_date = None
+        if i == 12:
+            market.status = "closed"
+        if i == 13:
+            market.settled_at = cutoff
+        if i == 14:
+            market.external_id = "changed"
+        if i == 15:
+            market.source = "elsewhere"
+        if i == 16:
+            vote.slate_id = "unknown"
+        if i == 17:
+            vote.surface = "other"
+        if i == 18:
+            market.name = snap["card"]["title"] = "Odds of a ribbon"
+        if i == 19:
+            snap["card"] = None
+        if i == 20:
+            vote.grade = "great"
+        db.add(vote)
+    db.commit()
+    actual = await service._new_picks(
+        _AsyncSessionAdapter(db), "user:1", cutoff, restoring=False
+    )
+    assert {m.key: m.grade for m in actual} == {keys[0]: "keep", keys[20]: "great"}
+
+
+def prior_pick(db, now, key, mid, answer="keep", *, invalid=False):
+    title = db.get(FuturesMarket, mid).name
+    item = dict(item_key=key, position=1, kind="keep_fix_drop", card={"title": title})
+    db.add(
+        RankingGrade(
+            slate_id=service.FUN_BASELINE,
+            surface=SURFACE_LABEL_TRIAGE,
+            grader="user:1",
+            expert=True,
+            position=1,
+            item_key=key,
+            grade=encode_label_grade(SURFACE_LABEL_TRIAGE, answer),
+            graded_at=now[0] - timedelta(days=1),
+            served_card_json={"snapshot": "missing"} if invalid else item,
+        )
+    )
+    db.flush()
+
+
+@pytest.mark.asyncio
+async def test_latest_vote_including_broken_snapshot_wins(new_picks):
+    from tests.test_daily_real_card_label_set_14562 import _AsyncSessionAdapter
+
+    db, now, keys = new_picks
+    for i, key in enumerate(keys[:2]):
+        prior_pick(db, now, key, 1001 + i)
+        prior_pick(db, now, key, 1001 + i, "great", invalid=bool(i))
+    db.commit()
+    rows = await service._new_picks(
+        _AsyncSessionAdapter(db), "user:1", now[0], restoring=True
+    )
+    assert [(m.key, m.grade) for m in rows] == [(keys[0], "great")]
+
+
+@pytest.mark.asyncio
+async def test_old_day_without_a_plan_cannot_use_an_additional_source(new_picks):
+    db, now, keys = new_picks
+    async with client() as c:
+        deck = (await c.get(URL)).json()["items"]
+        assert (
+            await c.post(ROOT + "/answers", json=answer(deck[0], "left"))
+        ).status_code == 200
+        saved = db.query(RankingGrade).filter_by(surface=fc.SURFACE).one()
+        saved.served_card_json = {
+            k: v for k, v in saved.served_card_json.items() if k != "comparison_deal"
+        }
+        db.commit()
+        expected = (await c.get(URL)).json()["items"]
+        assert expected == deck[1:]
+        for i, key in enumerate(keys[:-1]):
+            prior_pick(db, now, key, 1001 + i, "great" if i % 2 else "keep")
+        db.commit()
+        assert (await c.get(URL)).json()["items"] == expected
+
+
+@pytest.mark.asyncio
+async def test_restoring_does_not_accept_a_pair_of_swapped_catalog_ids(new_picks):
+    from tests.test_daily_real_card_label_set_14562 import _AsyncSessionAdapter
+
+    db, now, keys = new_picks
+    for i, key in enumerate(keys[:3]):
+        prior_pick(db, now, key, 1001 + i)
+    db.commit()
+    first, second = [db.get(FuturesMarket, mid) for mid in (1001, 1002)]
+    # Both external IDs are valid and both have practice votes.
+    first.external_id = "temporary"
+    db.flush()
+    second.external_id = keys[0].split(":", 2)[2]
+    db.flush()
+    first.external_id = keys[1].split(":", 2)[2]
+    db.commit()
+    rows = await service._new_picks(
+        _AsyncSessionAdapter(db), "user:1", now[0], restoring=True
+    )
+    assert [m.key for m in rows] == [keys[2]]

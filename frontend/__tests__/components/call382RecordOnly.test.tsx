@@ -173,6 +173,26 @@ describe("Call 382 item 1 (#14562): record-only sets sit apart between Waiting a
     expect(waitingEl?.textContent).toContain("Nothing waiting right now.");
     expect(finishedEl?.textContent).toContain("Daily Discover");
     expect(recordOnlyEl).not.toBeNull();
+    const past = recordOnlyEl?.closest("details");
+    expect(past).toBeTruthy();
+    expect(past?.open).toBe(false);
+    expect(finishedEl?.closest("details")).toBe(past);
+    expect(waitingEl?.closest("details")).toBeNull();
+    past?.querySelector("summary")?.click();
+    expect(past?.open).toBe(true);
+    const chosen = finishedEl?.querySelector("button") as HTMLButtonElement;
+    const action = container.querySelector("[data-summary-for]") as HTMLButtonElement;
+    expect(action.textContent).toBe("View summary");
+    action.scrollIntoView = jest.fn();
+    for (const count of [1, 2]) {
+      chosen.focus();
+      await act(async () => { chosen.click(); });
+      await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
+      expect(document.activeElement).toBe(action);
+      expect(action.dataset.summaryFor).toBe("daily_top_n");
+      expect(action.scrollIntoView).toHaveBeenCalledTimes(count);
+      expect(action.scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+    }
     expect(container.textContent).toContain("Nothing reads these yet");
 
     expect(container.textContent).not.toContain("Start here");

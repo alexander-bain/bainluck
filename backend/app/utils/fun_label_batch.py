@@ -23,6 +23,7 @@ from app.utils.unified_labeling import (
     encode_label_grade,
 )
 
+IDEAS_PREFIX = "label-guess-ideas-v1-"
 FUN_SINGLES = "label-fun-or-not-v1"
 FUN_PAIRS = "label-fun-pairs-v1"
 FUN_ROUND_TWO = "label-fun-or-not-v2"
@@ -49,9 +50,28 @@ def fun_item_key(*markets: Market) -> str:
 def fun_reserved(batch_id: str, item_key: str) -> bool:
     """Call 362 split. Only practice readers filter. Product flags use all grades."""
     return (
-        batch_id in FUN_BATCHES
-        and hashlib.sha256(item_key.encode()).hexdigest()[0] in "0123"
-    )
+        batch_id in FUN_BATCHES or batch_id.startswith(IDEAS_PREFIX)
+    ) and hashlib.sha256(item_key.encode()).hexdigest()[0] in "0123"
+
+
+def saved_title_sha256(row: RankingGrade) -> str | None:
+    """Identify the stored single-card wording. Never reconstruct a missing title."""
+    saved = row.served_card_json
+    if (
+        row.surface != SURFACE_LABEL_TRIAGE
+        or not isinstance(saved, dict)
+        or "snapshot" in saved
+        or saved.get("item_key") != row.item_key
+        or saved.get("kind") != "keep_fix_drop"
+        or type(saved.get("position")) is not int
+        or saved["position"] != row.position
+    ):
+        return None
+    card = saved.get("card")
+    title = card.get("title") if isinstance(card, dict) else None
+    if not isinstance(title, str) or not title.strip():
+        return None
+    return hashlib.sha256(title.encode("utf-8")).hexdigest()
 
 
 def fun_manifest() -> tuple[dict[Market, set[str]], dict[tuple[Market, Market], str]]:

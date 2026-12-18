@@ -151,8 +151,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const heldComparison = listedBatches.find(b => b.batch_id === FUN_CHOICE && b.unavailable_reason);
   const batches = listedBatches.filter(b => b !== heldComparison);
   const [inboxOrder, setInboxOrder] = useState<InboxSlot[]>();
+  // These still feed review and historical reports. Keep them available
+  // without asking the owner to clear them to finish today's work.
+  const secondary = (id: string) => canCompare && !!inboxOrder && (
+    id === "label-game-cards-v1" || id === "label-outside-test-100-v1" || id.startsWith("label-triage-daily-")
+  );
   const [pickedBatch, setPickedBatch] = useState("");
   const explicitSelection = useRef("");
+  const primaryAction = useRef<HTMLButtonElement>(null);
   function pickBatch(id: string) {
     explicitSelection.current = id;
     setPickedBatch(id);
@@ -800,16 +806,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     ? accountDisplayName
     : normalizeLabelerName(nameInput);
   const showOwnerResultsLink = accessLevel === "owner";
-  const selectedBatchMeta =
+  const currentBatch =
     batches.find((b) => b.batch_id === selectedBatchId) || batches[0] || null;
   const updates = isAccountLabeler && !local && changes.length > 0
     ? <FlagUpdates changes={changes} /> : null;
-  const directStart = selectedBatchMeta?.batch_id.startsWith("label-cu-") && selectedBatchMeta.example_count === 0;
-  const alreadyDidExamples = Boolean(
-    selectedBatchMeta && examplesDoneMap[selectedBatchMeta.batch_id],
-  );
-
-  const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
 
   // A resumed inbox may have crossed midnight or been answered on another device.
   // The clock only prompts a refresh. The server decides which section to show.
@@ -882,18 +882,29 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       ...links.map(row => ({ id: row.id, record_only: false, start_here: false })),
     ];
     const visible = order.filter(slot => remaining.has(slot.id));
-    const waitingRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) !== 0);
+    const unfinished = visible.filter(slot => !slot.record_only && remaining.get(slot.id) !== 0);
+    const waitingRows = unfinished.filter(slot => !secondary(slot.id));
+    const optionalRows = unfinished.filter(slot => secondary(slot.id));
     const recordRows = visible.filter(slot => slot.record_only);
     const finishedRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) === 0);
     const first = waitingRows[0];
-    const startId = first?.start_here ? first.id : undefined;
+    // The server may have marked a row now folded into Optional grading.
+    // Use the first remaining row in its order for both the mark and the action.
+    const startId = (canCompare && inboxOrder) || first?.start_here ? first?.id : undefined;
+    const selectedBatchMeta = byId.get(pickedBatch) ?? (startId ? byId.get(startId) : currentBatch);
+    const directStart = selectedBatchMeta != null &&
+      selectedBatchMeta.batch_id.startsWith("label-cu-") && selectedBatchMeta.example_count === 0;
+    const alreadyDidExamples = Boolean(selectedBatchMeta && examplesDoneMap[selectedBatchMeta.batch_id]);
+    const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
+    const optionalSelection = selectedBatchMeta && secondary(selectedBatchMeta.batch_id)
+      && pickedBatch !== selectedBatchMeta.batch_id;
     const linkedStart = startId && !byId.has(startId) && !byId.has(pickedBatch) ? startId : undefined;
     const startMark = (
       <span className="mb-1 block text-xs font-bold text-accent-brand">Start here</span>
     );
 
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
-      const active = !linkedStart && b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
+      const active = !linkedStart && !optionalSelection && b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
       const remaining = Math.max(0, b.total_items - b.completed_count);
       const breakdown = inboxBreakdown(b);
       const progressBadge =
@@ -902,7 +913,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         <button
           key={b.batch_id}
           type="button"
-          onClick={() => pickBatch(b.batch_id)}
+          onClick={() => {
+            pickBatch(b.batch_id);
+            if (remaining || !b.total_items) return;
+            // The action sits above Past sets. Follow a deliberate selection,
+            // including a second tap on the same row, after React commits it.
+            requestAnimationFrame(() => {
+              const action = primaryAction.current;
+              if (!action || action.dataset.summaryFor !== b.batch_id) return;
+              action.focus({ preventScroll: true });
+              action.scrollIntoView?.({ block: "center" });
+            });
+          }}
           className={`w-full rounded-lg border p-3 text-left transition-colors ${
             active
               ? "border-accent-brand bg-accent-brand/5"
@@ -1079,10 +1101,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 data-testid="label-inbox-empty"
                 className="rounded-lg border border-surface-border bg-surface-deep p-3 text-xs text-text-secondary-strong"
               >
-                Nothing waiting right now.
+                {optionalRows.length ? "You’re caught up. Extra grading is optional." : "Nothing waiting right now."}
               </p>
             )}
           </div>
+          {optionalRows.length > 0 && (
+            <details className="mt-3" data-testid="label-inbox-optional">
+              <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-text-secondary-strong">
+                Optional grading ({optionalRows.length})
+              </summary>
+              <div className="space-y-2">{optionalRows.map(renderSlot)}</div>
+            </details>
+          )}
           {batchesError && (() => {
             const isMissingOrGone = batchesErrorStatus === 404 || batchesErrorStatus === 410;
             return (
@@ -1143,28 +1173,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               Searches · {searchHeld} on hold because wording is missing.
             </p>
           )}
-          {recordRows.length > 0 && (
-            <>
-              <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-                Nothing reads these yet
-              </p>
-              <div className="mt-2 space-y-2" data-testid="label-inbox-record-only">
-                {recordRows.map(renderSlot)}
-              </div>
-            </>
-          )}
-
-          {finishedRows.length > 0 && (
-            <>
-              <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-                Finished
-              </p>
-              <div className="mt-2 space-y-2" data-testid="label-inbox-finished">
-                {finishedRows.map(renderSlot)}
-              </div>
-            </>
-          )}
-
           {(() => {
             if (linkedStart) {
               const style = "mt-5 flex min-h-[52px] w-full items-center justify-center rounded-xl bg-kit-accent px-4 py-3 font-semibold text-text-inverse";
@@ -1178,6 +1186,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               if (linked) return <Link data-testid="label-linked-start" className={style}
                 href={linked.href}>Start {linked.title}</Link>;
             }
+            if (optionalSelection) return null;
             if (!selectedBatchMeta) return local ? <p role="status">No local assignments.</p> : null;
             const remainingCount = selectedBatchMeta
               ? Math.max(0, selectedBatchMeta.total_items - selectedBatchMeta.completed_count)
@@ -1190,6 +1199,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 alreadyDidExamples ||
                 (selectedBatchMeta && selectedBatchMeta.completed_count > 0),
             );
+            if (selectedBatchMeta.record_only && pickedBatch !== selectedBatchMeta.batch_id) return null;
             if (directStart || skipExamplesFirst) {
               const primaryLabel = batchIsDone
                 ? "View summary"
@@ -1203,7 +1213,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   <button
                     type="button"
                     disabled={!cleanName || loading}
-                    onClick={() => void startBatch("batch")}
+                    ref={primaryAction}
+                    data-summary-for={batchIsDone ? selectedBatchMeta.batch_id : undefined}
+                    onClick={() => void startBatch("batch", selectedBatchMeta.batch_id)}
                     className="mt-5 w-full min-h-[52px] rounded-xl bg-kit-accent px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
                   >
                     {primaryLabel}
@@ -1212,7 +1224,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     <button
                       type="button"
                       disabled={!cleanName || loading}
-                      onClick={() => void startBatch("examples")}
+                      onClick={() => void startBatch("examples", selectedBatchMeta.batch_id)}
                       className="mt-2.5 w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-xs font-semibold text-text-secondary-strong disabled:opacity-50"
                     >
                       Review {selectedBatchMeta?.example_count ?? 5} practice examples
@@ -1225,13 +1237,42 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               <button
                 type="button"
                 disabled={!cleanName || loading}
-                onClick={() => void startBatch("examples")}
+                onClick={() => void startBatch("examples", selectedBatchMeta.batch_id)}
                 className="mt-5 w-full min-h-[52px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-50"
               >
                 Start {selectedBatchMeta?.example_count ?? 5} practice examples
               </button>
             );
           })()}
+
+          {(recordRows.length > 0 || finishedRows.length > 0) && (
+            <details className="mt-4 border-t border-surface-border" data-testid="label-inbox-archive">
+              <summary className="cursor-pointer py-3 text-sm font-semibold text-text-secondary-strong">
+                Past sets ({recordRows.length + finishedRows.length})
+              </summary>
+              {recordRows.length > 0 && (
+                <>
+                  <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                    Nothing reads these yet
+                  </p>
+                  <div className="mt-2 space-y-2" data-testid="label-inbox-record-only">
+                    {recordRows.map(renderSlot)}
+                  </div>
+                </>
+              )}
+
+              {finishedRows.length > 0 && (
+                <>
+                  <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                    Finished
+                  </p>
+                  <div className="mt-2 space-y-2" data-testid="label-inbox-finished">
+                    {finishedRows.map(renderSlot)}
+                  </div>
+                </>
+              )}
+            </details>
+          )}
 
           {error && !batchesError && <p className="mt-3 text-sm text-accent-danger">{error}</p>}
         </div>
@@ -1721,13 +1762,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const nextWaitingBatch =
     batches.find(
       (b) =>
-        b.batch_id !== finishedBatchId &&
+        !b.record_only && !b.unavailable_reason && !secondary(b.batch_id) && b.batch_id !== finishedBatchId &&
         b.total_items > b.completed_count,
     ) ?? null;
-  const wording = inInbox && (batchDetail?.title ?? selectedBatchMeta?.title) === "Search wording";
+  const wording = inInbox && (batchDetail?.title ?? currentBatch?.title) === "Search wording";
   const purpose =
-    (summary?.used_for || batchDetail?.used_for || selectedBatchMeta?.used_for || "").trim() ||
-    purposeFor(batchDetail?.question_kind ?? selectedBatchMeta?.question_kind, selectedBatchMeta?.short_label) +
+    (summary?.used_for || batchDetail?.used_for || currentBatch?.used_for || "").trim() ||
+    purposeFor(batchDetail?.question_kind ?? currentBatch?.question_kind, currentBatch?.short_label) +
       " What this set is used for is not listed yet.";
   const usedForText = wording && !summary?.answered_count
     ? "This set tests how people ask for a market." +
@@ -1881,6 +1922,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             type="button"
             onClick={() => {
               summaryRequest.current += 1;
+              // A deliberate choice still opens its summary from Past sets.
+              // Leaving that summary ends the choice, so the next action
+              // follows the new order even when the old row still exists.
+              explicitSelection.current = "";
+              setPickedBatch("");
               setStage("intro");
               void loadBatches(grader);
             }}
