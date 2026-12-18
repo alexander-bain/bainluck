@@ -419,7 +419,7 @@ describe("NOW 2.3 live kept-kind collections website reader", () => {
     const parsed = parseLiveSetsEnvelope({
       kit_page_version: 1,
       status: "live",
-      refilled_at: "2026-12-18T07:00:00Z",
+      refilled_at: "2025-11-15T00:30:00+00:00",
       count: 1,
       collections: [
         {
