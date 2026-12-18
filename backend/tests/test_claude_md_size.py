@@ -171,7 +171,7 @@ def test_day0_trim_keeps_product_rules_and_gates_at_the_entrypoint():
         "CI is the only integrator",
         "Nothing reaches master except through a merged PR",
         "Tier A merges on green",
-        "Tier B: first kind on review + green (837: A), second kind Reviewer 1/2 ACCEPT (838: A)",
+        "Tier B: claude[bot] at head + green; second kind adds Reviewer ACCEPT (837: A, 838: A, 119-A)",
         "author window merges",
         "Tier C requires Alex's tap",
         "`live-path` is the two-minute lane",
