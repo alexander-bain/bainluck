@@ -242,3 +242,123 @@ test.each(["detail", "write", "summary"])("raw %s errors stay off the page", asy
   expect(host.textContent).not.toContain(failure.message);
   expect(host.textContent).toContain("Could not");
 });
+
+const members = () => Array.from(host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"));
+const mark = (index: number) => act(async () => members()[index].click());
+const sent = (index: number) => JSON.parse(write.mock.calls[index][2].body);
+
+test("marking one member is optional, reversible, and sends only its displayed position with a choice", async () => {
+  await render();
+  await tap("Start cards");
+  expect(members()).toHaveLength(0);
+  await press("2");
+  expect(members()).toHaveLength(3);
+  expect(host.querySelector("#compare-side-0 button")).toBeNull();
+  expect(host.textContent).toContain("Each market keeps its own dates and rules.");
+  expect(members().map(n => n.textContent)).toEqual([anchor, companion, third]);
+  await mark(0);
+  await mark(2);
+  expect(members().map(node => node.getAttribute("aria-pressed"))).toEqual(["false", "false", "true"]);
+  expect(write).toHaveBeenCalledTimes(1);
+  await press("4");
+  expect(sent(1)).toEqual({
+    batch_id, item_key: batch.items[1].item_key, position: 2, answer: "neither",
+    comparison_omit: 3, note: null, expert: true,
+  });
+  expect(host.querySelector("#compare-side-1 button")).toBeNull();
+  expect(host.querySelector("[aria-pressed=true]")).toBeNull();
+  await mark(1);
+  await mark(1);
+  expect(host.querySelector("[aria-pressed=true]")).toBeNull();
+  await tap("Both are great");
+  expect(sent(2)).not.toHaveProperty("comparison_omit");
+  expect(sent(2).answer).toBe("both");
+  expect(members()).toHaveLength(0);
+});
+
+test.each([3, 4, 5])("a group on the left keeps all %i titles, their deadlines and the shared market", async length => {
+  const titles = [
+    "Will the paper moon team announce a landing by July 4, 2031?",
+    "Will the lilac train reach Sky Pier by March 2030?",
+    "Will the cloud museum open two new floors by September 2029?",
+    "Will Sky Pier accept a kite design in May 2035?",
+    anchor,
+  ].slice(5 - length);
+  batch.items[2].card.card_a = side("Left", titles, "Which is more likely?");
+  batch.already_completed = 2;
+  batch.items = batch.items.slice(2);
+  await render();
+  await tap("Continue");
+  expect(members().map(node => node.textContent)).toEqual(titles);
+  expect(host.textContent).not.toMatch(/%|odds|first|next in time|probability/i);
+  await mark(length - 1);
+  await tap("Right");
+  expect(sent(0)).toMatchObject({ comparison_omit: length, answer: "right" });
+  expect(host.querySelector("[aria-pressed=true]")).toBeNull();
+  await press("1");
+  expect(sent(1)).not.toHaveProperty("comparison_omit");
+});
+
+test("a two-market comparison keeps just the usual answers", async () => {
+  batch.items[1].card.card_b = side("Right", [anchor, companion], "Which is more likely?");
+  await render();
+  await tap("Start cards");
+  await press("3");
+  expect(members()).toHaveLength(0);
+  expect(choices()).toHaveLength(4);
+  expect(host.textContent).not.toContain("spoils");
+  await press("2");
+  expect(sent(1)).not.toHaveProperty("comparison_omit");
+});
+
+test("a lost mark does not advance the pair and leaving the set clears the unsaved mark", async () => {
+  batch.already_completed = 1;
+  batch.items = batch.items.slice(1);
+  await render();
+  await tap("Continue");
+  await mark(0);
+  write.mockImplementationOnce(async (_path, _auth, request) => receipt(request, { comparison_omit: null }));
+  await tap("Left");
+  expect(sent(0).comparison_omit).toBe(1);
+  expect(host.textContent).toContain("Could not verify this answer");
+  expect(members()[0].getAttribute("aria-pressed")).toBe("true");
+  await tap("Back to inbox");
+  await tap("Continue");
+  expect(host.querySelector("[aria-pressed=true]")).toBeNull();
+  await press("1");
+  expect(sent(1)).not.toHaveProperty("comparison_omit");
+});
+
+test("when a save is pending all marked members and answers are locked", async () => {
+  await render();
+  await tap("Start cards");
+  await tap("Left");
+  await mark(0);
+  let finish!: () => void;
+  write.mockImplementationOnce(async (_path, _auth, request) => {
+    await new Promise<void>(done => { finish = done; });
+    return receipt(request);
+  });
+  await press("1");
+  expect([...members(), ...choices()].every(button => button.disabled)).toBe(true);
+  await mark(2);
+  await press("3");
+  expect(write).toHaveBeenCalledTimes(2);
+  await act(async () => finish());
+  expect(sent(1).comparison_omit).toBe(1);
+  expect(host.querySelector("[aria-pressed=true]")).toBeNull();
+});
+
+test.each([
+  [anchor, companion, third, "Could a second pier open?", "Could a third pier open?", "Could a fourth pier open?"],
+  [anchor, companion, third, "Could the train arrive? ４０％"],
+])("a malformed group cannot be marked or graded %#", async (...titles) => {
+  batch.items[1].card.card_b = side("Right", titles, "Which is more likely?");
+  await render();
+  await tap("Start cards");
+  await press("1");
+  expect(host.textContent).toContain("Could not verify this set");
+  expect(host.textContent).not.toMatch(/％|third pier/);
+  expect(members()).toHaveLength(0);
+  expect(write).not.toHaveBeenCalled();
+});

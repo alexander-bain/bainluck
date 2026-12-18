@@ -162,6 +162,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [guideNextStage, setGuideNextStage] = useState<"examples" | "batch">("batch");
   const [guideFromCard, setGuideFromCard] = useState(false);
   const [itemIdx, setItemIdx] = useState(0);
+  const [comparisonOmit, setComparisonOmit] = useState<number | null>(null);
   const [note, setNote] = useState("");
   const [fixNote, setFixNote] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
@@ -500,6 +501,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setGrader(cleanName);
       setSessionSaved(0);
       setSessionSkipped(0);
+      setComparisonOmit(null);
       summaryRequest.current += 1;
       setSummary(null);
       setLastCheckFeedback(null);
@@ -632,6 +634,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           item_key: item.item_key,
           answer,
           note: inInbox || comparing || answer === "skip" ? null : outgoingNote || null,
+          ...(comparing && comparisonOmit !== null ? { comparison_omit: comparisonOmit } : {}),
           ...(played && playedReason ? { played_reason: playedReason } : {}),
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
           ...(inInbox || showEarnings ? { elapsed_ms: elapsed() } : {}),
@@ -671,7 +674,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
         if ((inInbox || comparing) && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
-            (comparing && answerPayload.surface !== FUN_SURFACE) ||
+            (comparing && (answerPayload.surface !== FUN_SURFACE || (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
             answerPayload.item_key !== item.item_key || answerPayload.position !== item.position ||
             answerPayload.answer !== answer)) {
           setError("Could not verify this answer. Try again or reload the inbox.");
@@ -701,6 +704,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setFixNote("");
         setNoteOpen(false);
         setPendingFix(false);
+        if (comparing) setComparisonOmit(null);
         if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
         else setSessionSaved((s) => s + 1);
         const nextIdx = itemIdx + 1;
@@ -724,7 +728,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
   );
 
   const handleChoiceTrigger = useCallback(
@@ -1407,10 +1411,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         <Shell>
           <FunChoice item={item} completed={batchDetail.already_completed + itemIdx}
             total={batchDetail.total_items} submit={handleChoiceTrigger}
+            omitted={comparisonOmit} chooseOmission={setComparisonOmit}
             saving={saving} notice={notice} error={error}
             close={() => {
               summaryRequest.current += 1;
               setBatchDetail(null);
+              setComparisonOmit(null);
               setStage("intro");
               void loadBatches(listGrader);
             }}
