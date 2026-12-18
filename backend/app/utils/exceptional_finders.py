@@ -92,6 +92,18 @@ _NEGATIVE_SUBJECT = re.compile(
     r"|few(?:er|est)?|little|less|least|hardly|barely|scarcely|rarely|seldom)\b",
     re.I,
 )
+# A role alone is already a complete subject. Do not let the free-form
+# two-word name alternative swallow the next word in that case.
+_ACTOR = re.compile(
+    r"ai|anyone|someone|teams?|labs?|models?|groups?|computers?|scientists?|researchers?|mathematicians?",
+    re.I,
+)
+_MODIFIED_ACTION = re.compile(
+    r"\b(?:almost|near(?:ly)?|half|partly|partial(?:ly)?|mostly|virtually|approximately|"
+    r"roughly|essentially|potentially|possibly|maybe|reportedly|purportedly|allegedly|"
+    r"supposedly|seemingly|apparently|ostensibly|hypothetically|probably|likely)\b",
+    re.I,
+)
 _SOLVER = re.compile(
     r"(?:(?:a|an|the|any) )?(?:"
     r"anyone|someone|(?:team|group) of (?:scientists|researchers|mathematicians)|"
@@ -146,7 +158,31 @@ def _milestone(title: str) -> bool:
             return False
         # Require a single solver. A role followed by another actor could
         # be asking whether the first one observed the second at work.
-        if not _SOLVER.fullmatch(" ".join(subject)):
+        actor = (
+            subject[1:]
+            if subject and subject[0].casefold() in {"a", "an", "the", "any"}
+            else subject
+        )
+        if not actor:
+            return False
+        # An initial role may only expand into a typed organization or
+        # collective, never a second unconstrained capitalized name.
+        collective = re.fullmatch(
+            r"(?:team|group) of (?:scientists|researchers|mathematicians)",
+            " ".join(actor),
+            re.I,
+        )
+        if len(actor) > 1 and _ACTOR.fullmatch(actor[0]) and not collective:
+            if not re.fullmatch(
+                r"(?:(?:research|science|engineering|development) )?"
+                r"(?:team|lab|model|group|computer|scientists?|researchers?|mathematicians?)",
+                " ".join(actor[1:]),
+                re.I,
+            ):
+                return False
+        elif not _SOLVER.fullmatch(" ".join(subject)):
+            return False
+        if _MODIFIED_ACTION.search(" ".join(actor)):
             return False
     if not subject:
         return match.group().lower().startswith("first ")

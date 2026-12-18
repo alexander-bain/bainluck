@@ -603,3 +603,69 @@ def test_downward_quantifiers_never_name_a_solver(apostrophe, name, actor):
     for direct in ["Nora", "Nobel Lab", "Noam", "AI", "North Lab"]:
         valid = make(2, title=f"Will {direct} prove {target}?")
         assert competing([trap, valid], NOW, [], [], limit=1)[0]["milestone"] == ["2"]
+
+
+@pytest.mark.parametrize("target", ["the Hill's Theorem", "the Hill’s Theorem"])
+@pytest.mark.parametrize(
+    "actor",
+    [
+        "AI",
+        "Researchers",
+        "Scientists",
+        "Mathematicians",
+        "A Lab",
+        "The Team",
+        "Anyone",
+        "North Lab",
+    ],
+)
+@pytest.mark.parametrize(
+    "modifier",
+    [
+        "Almost",
+        "Nearly",
+        "Partially",
+        "Possibly",
+        "Supposedly",
+        "Reportedly",
+        "Half",
+        "More Or Less",
+    ],
+)
+def test_role_does_not_absorb_an_incomplete_predicate(target, actor, modifier):
+    trap = make(1, title=f"Will {actor} {modifier} prove {target}?")
+    direct = make(2, title=f"Will AI prove {target}?")
+    assert not competing([trap], NOW, [], [])[0]["milestone"]
+    assert competing([trap, direct], NOW, [], [], limit=1)[0]["milestone"] == ["2"]
+
+
+@pytest.mark.parametrize(
+    "actor",
+    [
+        "Google DeepMind",
+        "Nora Kelly",
+        "AI model",
+        "AI Research Lab",
+        "North Lab",
+        "a team of scientists",
+        "Researchers",
+        "AI",
+    ],
+)
+def test_direct_solver_with_a_role_or_a_name(actor):
+    direct = make(1, title=f"Will {actor} solve the Grove conjecture?")
+    assert competing([direct], NOW, [], [])[0]["milestone"] == ["1"]
+
+
+@pytest.mark.parametrize(
+    "actor",
+    [
+        "AI Watch Lab",
+        "AI Observe Team",
+        "Anyone See Researchers",
+        "Researchers Expect AI",
+    ],
+)
+def test_organization_role_cannot_mask_an_embedded_actor(actor):
+    trap = make(1, title=f"Will {actor} solve the Grove theorem?")
+    assert not competing([trap], NOW, [], [])[0]["milestone"]
