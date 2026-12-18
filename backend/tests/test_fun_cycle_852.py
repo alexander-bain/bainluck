@@ -621,3 +621,267 @@ def test_incomplete_independent_times_cannot_make_a_draw(c):
         record.pop("resolution_date")
     with pytest.raises(ValueError, match="nightly pool"):
         c.prepare(doc, NOW, model)
+
+
+def with_presentations(c, root, *, scored=True):
+    first, ref = example(c)
+    frozen, ids, pairs = c.prepare(first, NOW, ref)
+    doc, _ = example(c, size=1050)
+    doc["batch_id"] = "next"
+    candidates = doc["snapshot"]["markets"]
+    spots = [
+        i for i in range(460, len(candidates)) if c.practice_key(candidates[i]["key"])
+    ]
+    first_key, second, third, alias, invisible, event, theme = spots[:7]
+    reserved = next(i for i in range(460, len(candidates)) if i not in spots)
+    members = [
+        {k: candidates[i][k] for k in ("key", "title", "subject", "topic")}
+        for i in (first_key, second, third)
+    ]
+    members[2]["family"] = "fictional-event"
+    anchor = doc["training"][0]
+    members.append(
+        dict(
+            key=anchor["key"],
+            title=anchor["title"],
+            subject=anchor["subject"],
+            topic="boats",
+        )
+    )
+    for i, title in [
+        (alias, members[0]["title"].upper().replace("?", "!")),
+        (invisible, members[1]["title"].replace("Will", "Wi\u200bll").rstrip("?")),
+    ]:
+        candidates[i]["title"] = doc["open_records"][i]["title"] = title
+        doc["features"][candidates[i]["key"]]["title_hash"] = c.r.fingerprint(title)
+    candidates[reserved]["subject"] = "  " + members[2]["subject"].upper()
+    doc["features"][candidates[event]["key"]]["event"] = members[2]["family"]
+    candidates[theme]["family"] = members[2]["family"]
+
+    choices = c.fun_choices
+    day = frozen["trial"]["day"]
+    lineup = tuple(
+        choices.Market(m["key"], m["title"], m["topic"], "") for m in members
+    )
+    group = choices.Choice(
+        "presentation",
+        choices.Side("Single?", lineup[-1:]),
+        choices.Side("Which?", lineup),
+    )
+    sides = [
+        choices.Side("", (choices.Market(m["key"], m["title"], "boats", ""),))
+        for m in doc["training"]
+    ]
+    deck = [group] + [
+        choices.Choice("market", sides[i], sides[i + 1]) for i in range(0, 88, 2)
+    ]
+    deck += [
+        pair.swap(pair.item(day, i)["item_key"]) for i, pair in enumerate(deck[:5], 1)
+    ]
+    offers = c.formats.offers(day, deck, captured=NOW)
+    receipt = dict(offers=offers, members=members, filename="fictional.json")
+    frozen["lineups"] = c.fingerprint(receipt)
+    pin = c.fingerprint(frozen)
+    folder = root / day
+    folder.mkdir()
+    for name, value in [
+        ("ids", ids),
+        ("pairs", pairs),
+        ("cycle", frozen),
+        ("lineups", dict(receipt, cycle=pin)),
+    ]:
+        c.n.lock(folder / (name + ".json"), value)
+    if scored:
+        result, chosen, feedback = c.score(
+            frozen, votes(frozen), pin, NOW + timedelta(hours=11)
+        )
+        for name, value in [
+            ("history", feedback),
+            ("selected", chosen),
+            ("totals", result),
+        ]:
+            c.n.lock(folder / (name + ".json"), value)
+    group, direct, swap = c.formats._evidence([offers[0], offers[1], offers[45]])
+    at = (opening(frozen) + timedelta(hours=1)).isoformat()
+    doc["comparisons"] = dict(
+        count=3,
+        rows=[
+            dict(group, time=at, answer="both", comparison_omit=2),
+            dict(direct, time=at, answer="right"),
+            dict(swap, time=at, answer="both"),
+        ],
+        consistency=dict(compared=1, matched=1),
+    )
+    blocked = {candidates[i]["key"] for i in (*spots[:6], reserved)}
+    return doc, frozen, folder, blocked, candidates[theme]["key"]
+
+
+def test_full_presentation_exposure_even_without_a_vote(c, tmp_path, monkeypatch):
+    doc, _, _, blocked, theme = with_presentations(c, tmp_path)
+    tomorrow = NOW + timedelta(days=1)
+    original = deepcopy(doc)
+    model, used = c.previous_cycles(tmp_path, doc, None)
+    prior = c.n.markets(doc["training"])
+    verified, audit = c.catalog(doc, tomorrow, prior)
+    assert blocked.isdisjoint(verified) and theme in verified
+    assert all(blocked.isdisjoint(queue) for queue in audit["queues"].values())
+    groups = set()
+    dealer = c.fun_choices.deck
+
+    def capture(day, choices, seen, pairs, previous_sets):
+        groups.update(previous_sets)
+        return dealer(day, choices, seen, pairs, previous_sets)
+
+    monkeypatch.setattr(c.fun_choices, "deck", capture)
+    frozen, ids, pairs = c.prepare(doc, tomorrow, model, used)
+    assert frozen["inputs"] == c.fingerprint(doc)
+    assert groups == {tuple(sorted(doc["comparisons"]["rows"][0]["right_keys"]))}
+    assert blocked.isdisjoint("fun:" + v + ":" + k for v, k, _ in ids)
+    assert blocked.isdisjoint(frozen["new_catalog"])
+    assert blocked.isdisjoint(frozen["old_catalog"])
+    assert blocked.isdisjoint(k for pair in pairs["pairs"] for k in pair)
+    direct = doc["comparisons"]["rows"][1]
+    learned = c.r.fit(
+        prior,
+        {a["item_key"]: a["answer"] for a in doc["answers"]},
+        [direct],
+        variant="text",
+    )
+    assert frozen["trial"]["candidate"] == c.n.serialize(learned)
+    for rows in [[direct], []]:
+        packet = dict(deepcopy(original), comparisons=dict(count=len(rows), rows=rows))
+        previous, consumed = c.previous_cycles(tmp_path, packet, None)
+        partial, handoff, _ = c.prepare(packet, tomorrow, previous, consumed)
+        assert blocked.isdisjoint("fun:" + v + ":" + k for v, k, _ in handoff)
+        assert partial["old_catalog"] == frozen["old_catalog"]
+        assert partial["inputs"] != frozen["inputs"]
+        if rows:
+            assert partial["trial"] == frozen["trial"]
+
+
+def test_cycle_requires_its_own_lineup_file_before_reading_votes(
+    c, tmp_path, monkeypatch
+):
+    import sys
+
+    _, frozen, folder, _, _ = with_presentations(c, tmp_path, scored=False)
+    sidecar = folder / "lineups.json"
+    original = c.n.read(sidecar)
+    pin = c.fingerprint(frozen)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["cycle", "score", str(folder), str(tmp_path / "absent"), "--pin", pin],
+    )
+    with pytest.raises(ValueError, match="Unpinned"):
+        c._locked_deck(folder, {k: v for k, v in frozen.items() if k != "lineups"})
+    for field in ("title", "subject", "family"):
+        altered = deepcopy(original)
+        altered["members"][0][field] = "different"
+        sidecar.chmod(0o600)
+        sidecar.write_text(c.n.canonical(altered))
+        with pytest.raises(ValueError, match="Changed lineup"):
+            c.main()
+    sidecar.unlink()
+    with pytest.raises(ValueError, match="Missing lineup"):
+        c.main()
+    assert not (folder / "totals.json").exists()
+
+
+def test_previous_cycles_rejects_altered_deck_even_with_empty_export(c, tmp_path):
+    doc, _, folder, _, _ = with_presentations(c, tmp_path)
+    doc["comparisons"] = dict(rows=[], count=0)
+    sidecar = folder / "lineups.json"
+    original = c.n.read(sidecar)
+    sidecar.chmod(0o600)
+    for bad in [
+        dict(original, cycle="other"),
+        dict(original, members=original["members"][:-1]),
+    ]:
+        sidecar.write_text(c.n.canonical(bad))
+        with pytest.raises(ValueError, match="Changed lineup"):
+            c.previous_cycles(tmp_path, deepcopy(doc), None)
+    sidecar.unlink()
+    with pytest.raises(ValueError, match="Missing lineup"):
+        c.previous_cycles(tmp_path, deepcopy(doc), None)
+    c.n.lock(sidecar, original)
+    (folder / "cycle.json").unlink()
+    with pytest.raises(ValueError, match="missing its cycle"):
+        c.previous_cycles(tmp_path, deepcopy(doc), None)
+
+
+def test_deck_replays_all_positions_swaps_and_original_titles(c, tmp_path):
+    doc, frozen, folder, _, _ = with_presentations(c, tmp_path)
+    deck = c.n.read(folder / "lineups.json")
+    trial = frozen["trial"]
+    members, offers = deck["members"], deck["offers"]
+    extra = dict(members[0], key=doc["training"][2]["key"])
+    for bad in [
+        members[:-1],
+        members + members[:1],
+        members + [extra],
+        *[
+            [dict(members[0], **fields), *members[1:]]
+            for fields in [
+                dict(subject="\u200b"),
+                dict(subject="Unknown"),
+                dict(title="A changed title"),
+                dict(family=False),
+                dict(answer="keep"),
+            ]
+        ],
+    ]:
+        with pytest.raises(ValueError):
+            c._verify_deck(dict(deck, members=bad), trial)
+    for bad in [
+        offers[:-1],
+        offers[:-1] + offers[:1],
+        *[
+            [dict(offers[0], receipt=dict(offers[0]["receipt"], **fields)), *offers[1:]]
+            for fields in [
+                dict(position=2),
+                dict(day="another"),
+                dict(captured=opening(frozen).isoformat()),
+            ]
+        ],
+    ]:
+        with pytest.raises(ValueError):
+            c._verify_deck(dict(deck, offers=bad), trial)
+
+
+def test_no_inline_history_or_vote_outside_the_frozen_deal(c, tmp_path):
+    doc, _, _, _, _ = with_presentations(c, tmp_path)
+    tomorrow = NOW + timedelta(days=1)
+    prior, used = c.previous_cycles(tmp_path, doc, None)
+    for injected in [dict(_decks={}), dict(presentation_history=[])]:
+        with pytest.raises(ValueError, match="lineup"):
+            c.prepare(dict(doc, **injected), tomorrow, prior, used)
+    export = doc["comparisons"]
+    group, direct, swap = export["rows"]
+    extra = group["right_keys"][:1]
+    for invalid in [
+        dict(export, count=4),
+        dict(export, consistency=dict(compared=1, matched=0)),
+        *[
+            dict(export, rows=[group, direct, dict(swap, **fields)])
+            for fields in [
+                dict(time=tomorrow.isoformat()),
+                dict(time="2025-03-09T09:00:00"),
+                dict(item_key=group["item_key"]),
+                dict(repeat_of="choice-" + "d" * 64),
+                dict(left_keys=list(reversed(swap["left_keys"]))),
+                dict(comparison_omit=0),
+                dict(answer="great"),
+            ]
+        ],
+        *[
+            dict(
+                export,
+                rows=[group, dict(direct, right_keys=extra, answer=answer), swap],
+            )
+            for answer in ("left", "right", "both", "neither")
+        ],
+        dict(count=1, rows=[dict(group, time=NOW.isoformat())]),
+    ]:
+        with pytest.raises(ValueError):
+            c.prepare(dict(doc, comparisons=invalid), tomorrow, prior, used)
