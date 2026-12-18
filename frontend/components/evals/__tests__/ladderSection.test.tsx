@@ -12,10 +12,13 @@ describe("LadderSection (Call 362)", () => {
     jest.useRealTimers();
   });
 
-  it("renders six rows (five active + one grouped not-started row), four step cells per row, Under way badges, and Figure provenance", () => {
+  it("renders seven rows (six active + one grouped not-started row) as a semantic table with Area + four step columns, Figure provenance, and no single grades or cost", () => {
     const html = renderToStaticMarkup(React.createElement(LadderSection));
 
     expect(html).toContain('data-testid="evals-ladder-section"');
+    expect(html).toContain('data-testid="evals-ladder-table"');
+    expect(html).toContain("<table");
+    expect(html).toContain(">Area<");
     expect(html).toContain("Under way");
     for (const area of LADDER_AREAS) {
       expect(html).toContain(`data-testid="evals-ladder-row-${area.key}"`);
@@ -32,13 +35,18 @@ describe("LadderSection (Call 362)", () => {
     expect(html).toContain('data-evals-figure=""');
     expect(html).toContain('data-value="22"');
     expect(html).toContain('data-value="60"');
+    expect(html).toContain('data-value="164"');
+    expect(html).toContain('data-value="125"');
     expect(html).toContain('data-value="0"');
     expect(html).toContain('data-value="72"');
     expect(html).toContain('data-value="70"');
     expect(html).toContain('data-value="200"');
     expect(html).not.toContain('data-value="100"');
     expect(html).not.toContain('data-value="47"');
+    expect(html).not.toContain("$");
+    expect(html.toLowerCase()).not.toContain("cost");
     expect(html).toContain("#13897");
+    expect(html).toContain("#14083");
     expect(html).toContain("#15675");
   });
 

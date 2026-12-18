@@ -382,10 +382,11 @@ export function attachScoringPlays<P extends { timestamp?: string | null }, T ex
   sorted: T[],
   plays: P[] | null | undefined,
 ): T[] {
-  if (!plays || plays.length === 0 || sorted.length === 0) return sorted;
+  if (!Array.isArray(plays) || plays.length === 0 || sorted.length === 0) return sorted;
   const times = sorted.map((pt) => parseISO(pt.timestamp).getTime());
   for (const play of plays) {
-    if (!play.timestamp) continue;
+    if (!play || typeof play !== "object") continue;
+    if (typeof play.timestamp !== "string" || !play.timestamp) continue;
     const playMs = parseISO(play.timestamp).getTime();
     if (!Number.isFinite(playMs)) continue;
     const playMinute = floorMinute(playMs);

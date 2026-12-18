@@ -90,6 +90,12 @@
       "description": "Read-only single app bug report: words, screenshot, app_state; zero writes (820: A)."
     },
     {
+      "name": "ranking_label_comparisons_export",
+      "path": "/api/admin/ranking/label/comparisons-export",
+      "templates": [],
+      "description": "Owner comparison answers, practice market IDs only, read through get_db (852 B, #14083)."
+    },
+    {
       "name": "ranking_label_answers_export",
       "path": "/api/admin/ranking/label/answers-export",
       "templates": [],
@@ -114,6 +120,12 @@
         "/api/admin/ranking/label/batch/{batch_id}"
       ],
       "description": "Read-only single labeling batch detail; confirmed DB read-only via get_db (allowed once by 833, #14083)."
+    },
+    {
+      "name": "ranking_size_pairs_picks",
+      "path": "/api/admin/ranking/size-pairs-picks",
+      "templates": [],
+      "description": "Read-only blind size-pairs picks and scores; confirmed DB read-only via get_db (848: A, #11937)."
     }
   ]
 }

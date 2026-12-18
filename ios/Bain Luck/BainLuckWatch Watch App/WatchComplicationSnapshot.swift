@@ -596,7 +596,7 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
         LockScreenSmallSlotFit13430.looksLikePersonOrTeamName(words)
     }
 
-    private static func leftKeepWords(_ words: [String], fallback: String, maxLength: Int) -> String {
+    private static func wholeWordsLeft(_ words: [String], maxLength: Int) -> String? {
         var kept: [String] = []
         var total = 0
         for word in words {
@@ -608,10 +608,24 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
                 break
             }
         }
-        if !kept.isEmpty {
-            return kept.joined(separator: " ")
+        return kept.isEmpty ? nil : kept.joined(separator: " ")
+    }
+
+    private static func leftKeepWords(_ words: [String], fallback: String, maxLength: Int) -> String {
+        if let whole = wholeWordsLeft(words, maxLength: maxLength) {
+            return whole
         }
         return String(fallback.prefix(maxLength))
+    }
+
+    /// Whole-word shortening for futures runner-up names so a long single-word name is never
+    /// sliced mid-word without a mark; returns `nil` when even one whole word exceeds `maxName`.
+    static func wholeWordFutureOutcome(
+        _ rawOutcome: String,
+        percentText: String,
+        limit: Int = maxCompactFuturePrimaryCharacters
+    ) -> String? {
+        wholeWordCompactFutureOutcome(rawOutcome, percentText: percentText, limit: limit, allowCharacterPrefix: false)
     }
 
     /// #14339 / #14365 — Shortens long futures outcome names using registered
@@ -621,8 +635,17 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
         percentText: String,
         limit: Int = maxCompactFuturePrimaryCharacters
     ) -> String {
+        wholeWordCompactFutureOutcome(rawOutcome, percentText: percentText, limit: limit, allowCharacterPrefix: true) ?? ""
+    }
+
+    private static func wholeWordCompactFutureOutcome(
+        _ rawOutcome: String,
+        percentText: String,
+        limit: Int,
+        allowCharacterPrefix: Bool
+    ) -> String? {
         let trimmed = rawOutcome.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
+        guard !trimmed.isEmpty else { return allowCharacterPrefix ? "" : nil }
         if trimmed.count + 1 + percentText.count <= limit {
             return trimmed
         }
@@ -631,7 +654,9 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
         // Non-person/team phrases (e.g. "Democratic Party", "Before November", "No change", "Rate cut")
         // must keep their distinctive leading words rather than letting `TeamShortName.short` take the last word.
         if rawWords.count > 1 && !Self.looksLikePersonOrTeamName(rawWords) {
-            return Self.leftKeepWords(rawWords, fallback: trimmed, maxLength: maxName)
+            return allowCharacterPrefix
+                ? Self.leftKeepWords(rawWords, fallback: trimmed, maxLength: maxName)
+                : Self.wholeWordsLeft(rawWords, maxLength: maxName)
         }
         let short = TeamShortName.short(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate = (!short.isEmpty && short.count <= trimmed.count) ? short : trimmed
@@ -658,9 +683,11 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
             if !keptReversed.isEmpty {
                 return keptReversed.reversed().joined(separator: " ")
             }
-            return String(lastWord.prefix(maxName))
+            return allowCharacterPrefix ? String(lastWord.prefix(maxName)) : nil
         }
-        return Self.leftKeepWords(words, fallback: candidate, maxLength: maxName)
+        return allowCharacterPrefix
+            ? Self.leftKeepWords(words, fallback: candidate, maxLength: maxName)
+            : Self.wholeWordsLeft(words, maxLength: maxName)
     }
 
     /// Matchup or market header line (Line 1), appending verified live score when present on a live probability reading.

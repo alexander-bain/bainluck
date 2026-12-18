@@ -1,0 +1,561 @@
+"""Owner, privacy, presentation and repeat guards for #14083. Invented data only."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from importlib.util import module_from_spec, spec_from_file_location
+import inspect
+from itertools import count
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from app.main import app
+from app.models.models import FuturesMarket, RankingGrade
+from app.routes import admin_ranking_eval as routes
+from app.services import fun_choices as service, get_db
+from app.utils import daily_label_set, fun_choices as fc
+from app.utils.fun_label_batch import FUN_SINGLES
+from app.utils.unified_labeling import SURFACE_LABEL_TRIAGE, encode_label_grade
+from tests.test_daily_real_card_label_set_14562 import (
+    _install_auth_and_db,
+    _setup_db,
+)
+
+ROOT = "/api/admin/ranking/label"
+URL = f"{ROOT}/batch/{fc.BATCH}"
+EXPORT = f"{ROOT}/comparisons-export"
+SUMMARY = f"{ROOT}/summary?batch_id={fc.BATCH}"
+LIST = f"{ROOT}/batches?cu_inbox=1"
+WEB = LIST + "&fun_compare=1"
+
+
+def fixture_keys(n):
+    keys = []
+    for i in count():
+        key = f"fun:sample:choice-{i}"
+        if fc.practice_key(key):
+            keys.append(key)
+        if len(keys) == n:
+            return keys
+
+
+def reserved_key():
+    return next(
+        f"fun:sample:hidden-{i}"
+        for i in count()
+        if not fc.practice_key(f"fun:sample:hidden-{i}")
+    )
+
+
+def test_no_guessing_and_uncertainty_has_priority():
+    keys = fixture_keys(10)
+    a, b, c, d, e, f, g, h, i, j = keys
+    values = [
+        (a, "Will Junipers take the crown?", "great"),
+        (b, "Junipers take the crown this spring", "keep"),
+        (c, "Will a kite land?", "dull"),
+        (d, "A silver medal for Quartz?", "fix"),
+        (e, "<blank>", "great"),
+        (f, "Will that take 75%?", "great"),
+        (g, "Odds of a ribbon", "keep"),
+        (h, "Windy plains", "keep"),
+        (i, "Unknown", "keep"),
+        (j, "Quiet afternoon", "keep"),
+        (reserved_key(), "Junipers take the crown?", "keep"),
+    ]
+    records = [fc.Market(k, t, "", v) for k, t, v in values]
+    pairs = fc.deck("sample", records, set(), [(c, d), (h, j), (a, b)])
+    assert {pairs[0].left.keys()[0], pairs[0].right.keys()[0]} == {a, b}
+    assert {pairs[1].left.keys()[0], pairs[1].right.keys()[0]} == {c, d}
+    assert {pairs[2].left.keys()[0], pairs[2].right.keys()[0]} == {h, j}
+    for pair in pairs:
+        assert pair.kind == "market"
+        assert not (
+            set(pair.left.keys() + pair.right.keys()) & {e, f, g, reserved_key()}
+        )
+    assert (
+        fc.deck("sample", list(reversed(records)), set(), [(c, d), (h, j), (a, b)])
+        == pairs
+    )
+    assert not fc.deck("sample", records[:1], set(), [])
+
+
+def test_deal_rotates_and_holds_apart_swapped_repeats():
+    keys = fixture_keys(180)
+    records = [
+        fc.Market(
+            key,
+            f"Will planet {i} gain a moon?",
+            str(i % 5),
+            "great" if i % 5 == 0 else "keep",
+        )
+        for i, key in enumerate(keys)
+    ]
+    seen = set()
+    for day in range(10):
+        deal = fc.deck(str(day), records, seen, [])
+        assert len(deal) == 50
+        assert len([t for t in deal if t.repeat_of]) == 5
+        assert (
+            len([t for t in deal if not t.repeat_of and t.kind == "presentation"]) == 10
+        )
+        positions = {}
+        for pos, card in enumerate(deal, 1):
+            token = card.item(str(day), pos)["item_key"]
+            assert token not in positions
+            positions[token] = pos
+            if card.repeat_of:
+                before = positions[card.repeat_of]
+                assert pos - before >= 12
+                assert card == deal[before - 1].swap(card.repeat_of)
+                continue
+            first, last = sorted(set(card.left.keys() + card.right.keys()))
+            assert (card.kind, first, last) not in seen
+            seen.add((card.kind, first, last))
+            if card.kind == "presentation":
+                single, pair = sorted(
+                    [card.left, card.right], key=lambda side: len(side.keys())
+                )
+                assert single.markets[0] == pair.markets[0]
+                assert pair.markets[0].topic != pair.markets[1].topic
+
+
+@pytest.fixture
+def owner_db(monkeypatch):
+    db, owner, reader, other = _setup_db()
+    other.access_level = "admin"
+    now = [datetime(2025, 3, 9, 9, tzinfo=timezone.utc)]
+    monkeypatch.setattr(daily_label_set, "utc_now", lambda: now[0])
+    keys = fixture_keys(180)
+    for i, key in enumerate([*keys, reserved_key()]):
+        title = f"Will Orchard reach {i}?"
+        db.add(
+            FuturesMarket(
+                id=i + 1,
+                source="sample",
+                external_id=key.split(":")[-1],
+                name=title,
+                llm_sport_category="culture" if i % 2 else "sports",
+            )
+        )
+        db.add(
+            RankingGrade(
+                slate_id=FUN_SINGLES,
+                surface=SURFACE_LABEL_TRIAGE,
+                grader="user:1",
+                expert=True,
+                position=i + 1,
+                item_key=key,
+                grade=encode_label_grade(
+                    SURFACE_LABEL_TRIAGE, "great" if i % 5 == 0 else "keep"
+                ),
+                graded_at=now[0] - timedelta(days=2),
+                served_card_json={"card": {"title": title}} if i % 2 else None,
+            )
+        )
+    db.commit()
+    _install_auth_and_db(
+        monkeypatch, db, {"owner": owner, "reader": reader, "other": other}
+    )
+    monkeypatch.setattr(
+        routes.discover_round, "answered_between", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        service, "read_snapshot", AsyncMock(return_value=SimpleNamespace(missing=True))
+    )
+    try:
+        yield db, now
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+def client(role="owner"):
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"Authorization": "Bearer " + role},
+    )
+
+
+def answer(item, value):
+    return {
+        "batch_id": fc.BATCH,
+        "position": item["position"],
+        "item_key": item["item_key"],
+        "answer": value,
+    }
+
+
+@pytest.mark.asyncio
+async def test_web_opt_in_and_owner_gates(owner_db):
+    async with client() as c:
+        assert fc.BATCH not in (await c.get(LIST)).text
+        listed = (await c.get(WEB)).json()
+        assert [
+            b["total_items"] for b in listed["batches"] if b["batch_id"] == fc.BATCH
+        ] == [50]
+        assert any(b["id"] == fc.BATCH for b in listed["inbox_order"])
+        view = await c.get(URL)
+        assert "no-store" in view.headers["cache-control"]
+        data = view.json()
+        assert data["examples"] == []
+        assert data["choices"] == fc.CHOICES
+        assert [c["label"] for c in data["choices"]] == [
+            "Left",
+            "Right",
+            "Both are great",
+            "Neither",
+        ]
+        assert [c["value"] for c in data["choices"]] == [
+            "left",
+            "right",
+            "both",
+            "neither",
+        ]
+        for word in (
+            "fun:",
+            "repeat_of",
+            "left_keys",
+            "expert",
+            "reserved",
+            "probability",
+            "percent",
+        ):
+            assert word not in view.text
+        for row in data["items"]:
+            assert row["kind"] == "compare_pair" and row["prompt"] == fc.QUESTION
+            assert row["card"]["layout"] == "fun_choice"
+            for field, label in (("card_a", "Left"), ("card_b", "Right")):
+                assert row["card"][field]["label"] == label
+                assert not row["card"][field]["preview_rows"]
+    for role in ("reader", "other"):
+        async with client(role) as c:
+            assert fc.BATCH not in (await c.get(WEB)).text
+            for path in (URL, SUMMARY, EXPORT):
+                assert (await c.get(path)).status_code == 403
+            r = await c.post(f"{ROOT}/answers", json=answer(data["items"][0], "left"))
+            assert r.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_answer_snapshot_idempotence_and_export(owner_db):
+    db, now = owner_db
+    async with client() as c:
+        data = (await c.get(URL)).json()
+        answers = ("left", "right", "both", "neither")
+        for i, item in enumerate(data["items"]):
+            body = answer(item, answers[i % 4])
+            result = await c.post(f"{ROOT}/answers", json=body)
+            assert result.status_code == 200, result.text
+            assert result.json()["answer"] == body["answer"]
+            saved = db.query(RankingGrade).filter_by(item_key=item["item_key"]).one()
+            assert (
+                saved.surface == fc.SURFACE
+                and saved.expert
+                and saved.grader == "user:1"
+            )
+            assert saved.grade != "great"
+            assert all(saved.served_card_json[k] == v for k, v in item.items())
+            assert saved.served_card_json["choices"] == data["choices"]
+            if i == 0:
+                assert (await c.post(f"{ROOT}/answers", json=body)).status_code == 200
+                assert (
+                    await c.post(f"{ROOT}/answers", json={**body, "answer": "right"})
+                ).status_code == 409
+                assert (await c.get(URL)).json()["items"] == data["items"][1:]
+                assert (await c.get(URL + "?include_completed=1")).json()[
+                    "items"
+                ] == data["items"]
+        assert (await c.get(URL)).json()["items"] == []
+        assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 50
+        assert fc.BATCH not in (await c.get(ROOT + "/answers-export")).text
+        result = await c.get(EXPORT)
+        assert "no-store" in result.headers["cache-control"]
+        assert "Orchard" not in result.text and "user:" not in result.text
+        assert reserved_key() not in result.text
+        exported = result.json()
+        assert exported["count"] == 50
+        assert exported["consistency"]["compared"] == 5
+        summary = (await c.get(SUMMARY)).json()
+        assert summary["done_count"] == 50
+        assert summary["consistency"] == exported["consistency"]
+        assert sorted({x["kind"] for x in exported["rows"]}) == [
+            "market",
+            "presentation",
+        ]
+        assert {x["answer"] for x in exported["rows"]} == set(answers)
+        for row in exported["rows"]:
+            assert all(fc.practice_key(k) for k in row["left_keys"] + row["right_keys"])
+        now[0] += timedelta(days=1)
+        tomorrow = (await c.get(URL)).json()
+        assert len(tomorrow["items"]) == 50 and tomorrow["already_completed"] == 0
+        assert (await c.post(ROOT + "/answers", json=body)).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_changed_copy_rejected_and_no_client_supplied_answer_fields(owner_db):
+    db, _ = owner_db
+    async with client() as c:
+        row = (await c.get(URL)).json()["items"][0]
+        body = answer(row, "left")
+        for invalid in (
+            {"answer": "great"},
+            {"note": "Bad"},
+            {"position": 501},
+            {"played_reason": "bad"},
+        ):
+            result = await c.post(ROOT + "/answers", json={**body, **invalid})
+            assert result.status_code == 422
+        for market in db.query(FuturesMarket):
+            market.name = "Changed " + market.name
+        for grade in db.query(RankingGrade):
+            grade.served_card_json = None
+        db.commit()
+        assert (await c.post(ROOT + "/answers", json=body)).status_code == 409
+        assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 0
+
+
+def test_one_read_only_address():
+    p = Path(__file__).resolve().parents[2] / "tools/admin/readonly_read.py"
+    spec = spec_from_file_location("readonly_read", p)
+    reader = module_from_spec(spec)
+    spec.loader.exec_module(reader)
+    assert reader.validate_request(EXPORT) == (EXPORT, "")
+    with pytest.raises(reader.ReadOnlyRefusedError):
+        reader.validate_request(EXPORT, method="POST")
+    assert (
+        inspect.signature(routes.export_fun_comparisons)
+        .parameters["db"]
+        .default.dependency
+        is get_db
+    )
+
+
+@pytest.mark.asyncio
+async def test_fresh_ranker_order_and_invalid_pairs_filtered(owner_db):
+    from tests.test_daily_real_card_label_set_14562 import _AsyncSessionAdapter
+
+    db, _ = owner_db
+    today = daily_label_set.today_daily_date_str()
+    a, b, c, d = fixture_keys(4)
+    snapshot = SimpleNamespace(
+        identity="fun-choice-rank:1",
+        payload={
+            "day": today,
+            "pairs": [[a, reserved_key()], [a, b], [c, d], [], [None, a]],
+        },
+    )
+    service.read_snapshot.return_value = SimpleNamespace(
+        missing=False, ok=True, envelope=snapshot
+    )
+    loaded = await service.load(_AsyncSessionAdapter(db), 1)
+    for pair, keys in zip(loaded.choices[:2], ({a, b}, {c, d}), strict=True):
+        assert set(pair.left.keys() + pair.right.keys()) == keys
+    assert await service._uncertain(_AsyncSessionAdapter(db), 2, today) == []
+    assert await service._uncertain(_AsyncSessionAdapter(db), 1, "yesterday") == []
+
+
+@pytest.mark.asyncio
+async def test_export_access_and_no_row_spill(owner_db, monkeypatch):
+    db, _ = owner_db
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", "r" * 40)
+    monkeypatch.setenv("ADMIN_TOKEN", "w" * 40)
+    async with client("r" * 40) as c:
+        assert (await c.get(EXPORT)).json()["rows"] == []
+        assert (await c.get(URL)).status_code == 403
+    async with client("w" * 40) as c:
+        assert (await c.get(EXPORT)).status_code == 403
+    async with client() as c:
+        item = (await c.get(URL)).json()["items"][0]
+        assert (
+            await c.post(ROOT + "/answers", json=answer(item, "both"))
+        ).status_code == 200
+        assert (
+            fc.BATCH
+            not in (
+                await c.get("/api/admin/ranking/grades", params={"slate_id": fc.BATCH})
+            ).text
+        )
+    async with client("r" * 40) as c:
+        data = (await c.get(EXPORT)).json()
+        assert data["count"] == 1
+        assert data["rows"][0]["answer"] == "both"
+
+
+@pytest.mark.parametrize(
+    "answer,swapped",
+    [("left", "right"), ("right", "left"), ("both", "both"), ("neither", "neither")],
+)
+def test_consistency_uses_identity_not_screen_side(answer, swapped):
+    first = {
+        "item_key": "one",
+        "kind": "market",
+        "left_keys": ["a"],
+        "right_keys": ["b"],
+        "repeat_of": None,
+        "answer": answer,
+    }
+    replay = {
+        "item_key": "two",
+        "kind": "market",
+        "left_keys": ["b"],
+        "right_keys": ["a"],
+        "repeat_of": "one",
+        "answer": swapped,
+    }
+    assert service.consistency([first, replay]) == {"matched": 1, "compared": 1}
+    assert service.consistency(
+        [first, {**replay, "answer": next(k for k in fc.ENCODE if k != swapped)}]
+    ) == {"matched": 0, "compared": 1}
+    assert service.consistency([replay, first]) == {"matched": 0, "compared": 0}
+
+
+def test_answer_evidence_keeps_only_valid_practice_identities():
+    a, b = fixture_keys(2)
+    evidence = {
+        "kind": "market",
+        "left_keys": [a],
+        "right_keys": [b],
+        "repeat_of": None,
+    }
+    assert service._evidence(dict(evidence, private="fiction")) == evidence
+    for overrides in (
+        dict(left_keys=[reserved_key()]),
+        dict(left_keys=[a, b]),
+        dict(left_keys=[b]),
+        dict(kind="presentation"),
+        dict(repeat_of="bad"),
+    ):
+        assert service._evidence({**evidence, **overrides}) is None
+    for sides in (([a], [a, b]), ([a, b], [b])):
+        assert service._evidence(
+            dict(kind="presentation", left_keys=sides[0], right_keys=sides[1])
+        )
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Who wins the Lantern prize?",
+        "Will Plum or Rose win?",
+        "Which troupe wins?",
+        "Will Bloom win? Or Rook?",
+    ],
+)
+def test_open_fields_have_no_single_probability(title):
+    assert not fc.Market("key", title, "stage", "keep").proposition()
+
+
+def test_practice_identifier_can_include_colons():
+    import hashlib
+
+    keys = [f"fun:sample:orchard:{n}" for n in range(50)]
+    assert [k for k in keys if fc.practice_key(k)] == [
+        k for k in keys if hashlib.sha256(k.encode()).hexdigest()[0] not in "0123"
+    ]
+
+
+def test_different_terms_same_idea_and_new_lineups():
+    from app.utils.fun_presentations import family, lineups
+
+    keys = fixture_keys(10)
+    movies = [
+        fc.Market(
+            keys[i], f"Will {name} be delayed beyond {2027+i}?", "entertainment", "keep"
+        )
+        for i, name in enumerate(
+            ("Golden Leaf", "Bronze Moon", "Tiny Step", "Green Lamp")
+        )
+    ]
+    extra = fc.Market(keys[4], "Will Lake be delayed beyond June?", "politics", "keep")
+    game = lineups("day", movies + [extra], set())
+    assert len(game) == 1
+    used = tuple(sorted(m.key for m in game[0]))
+    assert used == tuple(sorted(k.key for k in movies))
+    assert not lineups("later", movies, {used})
+    assert not family(extra)
+    assert (
+        family(
+            fc.Market(
+                keys[5], "Will AI prove the Wing theorem by June?", "tech", "keep"
+            )
+        )
+        == "ai_math"
+    )
+    assert (
+        family(
+            fc.Market(
+                keys[6], "Will the Hat theorem be solved this year?", "tech", "keep"
+            )
+        )
+        == "math"
+    )
+    assert (
+        family(
+            fc.Market(
+                keys[7], "Will Birch and Leaf get engaged in 2027?", "culture", "keep"
+            )
+        )
+        == "engagements"
+    )
+    # A novel action across multiple subjects needs no hand-written family.
+    books = [
+        fc.Market(k, f"Will {name} release a picture book?", "arts", "keep")
+        for k, name in zip(keys, ("Otter", "Fox", "Lark"))
+    ]
+    assert len(lineups("later", books, set())[0]) == 3
+
+
+@pytest.mark.asyncio
+async def test_preference_and_one_optional_member_omit_bound_to_saved_shape(owner_db):
+    db, now = owner_db
+    for i, name in enumerate(("Golden Leaf", "Bronze Moon", "Tiny Step", "Green Lamp")):
+        row = db.get(FuturesMarket, i + 1)
+        row.name = f"Will {name} be delayed beyond {2027+i}?"
+        row.llm_sport_category = "entertainment"
+        grade = (
+            db.query(RankingGrade)
+            .filter_by(item_key="fun:sample:" + row.external_id)
+            .one()
+        )
+        grade.served_card_json = {"card": {"title": row.name}}
+    db.commit()
+    async with client() as c:
+        rows = (await c.get(URL)).json()["items"]
+        assert len(rows) == 50
+
+        def width(r):
+            return max(len(r["card"][x]["titles"]) for x in ("card_a", "card_b"))
+
+        group = next(r for r in rows if width(r) == 4)
+        single = next(r for r in rows if width(r) == 1)
+        for r, n in ((single, 1), (group, 5), (group, 0), (group, False)):
+            body = {**answer(r, "left"), "comparison_omit": n}
+            assert (await c.post(ROOT + "/answers", json=body)).status_code == 422
+        body = {**answer(group, "right"), "comparison_omit": 2}
+        receipt = await c.post(ROOT + "/answers", json=body)
+        assert receipt.status_code == 200 and receipt.json()["comparison_omit"] == 2
+        assert (await c.post(ROOT + "/answers", json=body)).status_code == 200
+        assert (
+            await c.post(ROOT + "/answers", json={**body, "comparison_omit": 1})
+        ).status_code == 409
+        stored = (
+            db.query(RankingGrade).filter_by(surface=fc.SURFACE).one().served_card_json
+        )
+        assert stored["card"] == group["card"]
+        large = (
+            "left_keys" if len(group["card"]["card_a"]["titles"]) == 4 else "right_keys"
+        )
+        first = (await c.get(EXPORT)).json()["rows"][0]
+        assert (
+            first["comparison_omit"] == 2
+            and first[large] == stored["comparison"][large]
+        )
+        assert "Tiny Step" not in str(first)
+        now[0] += timedelta(days=1)
+        assert not any(width(r) == 4 for r in (await c.get(URL)).json()["items"])

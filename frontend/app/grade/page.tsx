@@ -386,14 +386,6 @@ function Shell({ children, tally }: { children: React.ReactNode; tally?: string 
             Unified phone labeler (506: A) →
           </Link>
           {" · "}
-          <Link href="/grade/forms" className="hover:underline">
-            Forms blind pile sort (363: A) →
-          </Link>
-          {" · "}
-          <Link href="/grade/containers" className="hover:underline">
-            Collections blind 20 (363: A) →
-          </Link>
-          {" · "}
           <Link href="/grade/sets-v2" className="hover:underline">
             Sets blind 40 v2 (#13544) →
           </Link>

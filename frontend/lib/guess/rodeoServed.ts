@@ -68,12 +68,13 @@ function readCard(raw: unknown): RodeoCard | null {
 export type ServedDeckClassification =
   | { state: "served"; deck: ServedDeck }
   | { state: "empty" }
+  | { state: "not_found" }
   | { state: "failed" };
 
 /**
  * Classify one parsed `/api/guess/rodeo/cards` JSON body into `"served"`,
- * a true `"empty"` (valid shape with fewer than `SERVED_MIN_CARDS`), or `"failed"`
- * (malformed envelope).
+ * a true `"empty"` (valid shape with fewer than `SERVED_MIN_CARDS` and no unreadable rows),
+ * or `"failed"` (malformed envelope, or unreadable rows leaving fewer than `SERVED_MIN_CARDS`).
  */
 export function classifyServedDeck(body: unknown): ServedDeckClassification {
   if (typeof body !== "object" || body === null) return { state: "failed" };
@@ -83,13 +84,21 @@ export function classifyServedDeck(body: unknown): ServedDeckClassification {
   if (!readAt || Number.isNaN(Date.parse(readAt))) return { state: "failed" };
   const seen = new Set<string>();
   const cards: RodeoCard[] = [];
+  let unreadable = 0;
   for (const raw of b.cards) {
     const card = readCard(raw);
-    if (card === null || seen.has(card.id)) continue;
+    if (card === null) {
+      unreadable += 1;
+      continue;
+    }
+    if (seen.has(card.id)) continue;
     seen.add(card.id);
     cards.push(card);
   }
-  if (cards.length < SERVED_MIN_CARDS) return { state: "empty" };
+  if (cards.length < SERVED_MIN_CARDS) {
+    if (unreadable > 0) return { state: "failed" };
+    return { state: "empty" };
+  }
   return { state: "served", deck: { cards, readAt } };
 }
 
@@ -116,6 +125,7 @@ export async function fetchServedDeckResult(signal?: AbortSignal): Promise<Serve
   if (typeof fetch !== "function") return { state: "failed" };
   try {
     const res = await fetch(`${API_URL}/api/guess/rodeo/cards?limit=${SERVED_ASK}`, { cache: "no-store", signal });
+    if (res.status === 404 || res.status === 410) return { state: "not_found" };
     if (!res.ok) return { state: "failed" };
     return classifyServedDeck(await res.json());
   } catch {
@@ -130,7 +140,7 @@ export async function fetchServedDeck(signal?: AbortSignal): Promise<ServedDeck 
   return res.state === "served" ? res.deck : null;
 }
 
-export type ServedDeckSourceState = "loading" | "served" | "failed" | "empty";
+export type ServedDeckSourceState = "loading" | "served" | "failed" | "not_found" | "empty";
 
 export interface RodeoDeck {
   /** False until the page knows which cards it deals. Nothing is dealt before then. */

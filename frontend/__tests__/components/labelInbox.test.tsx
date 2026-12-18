@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import LabelPage from "@/app/grade/label/page";
 import LabelProgress from "@/components/admin/LabelProgress";
-import { adminFetchJSON, adminFetch } from "@/lib/adminFetch";
+import { AdminApiError, adminFetchJSON, adminFetch } from "@/lib/adminFetch";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { batchesPath, hasCardWords, hasLabelText, type UnifiedLabelItem } from "@/lib/ranking/unifiedLabelSession";
@@ -19,10 +19,11 @@ jest.mock("@/components/AuthProvider", () => ({
 }));
 let mockAccess = "labeler";
 let mockSession = "";
+const mockClear = jest.fn();
 jest.mock("@/components/admin/AdminAuthProvider", () => ({
   __esModule: true,
   default: ({ children }: { children: React.ReactNode }) => children,
-  useAdminAuth: () => ({ mode: "account", accessLevel: mockAccess, secret: mockSession, email: null }),
+  useAdminAuth: () => ({ mode: "account", accessLevel: mockAccess, secret: mockSession, email: null, clearSecret: mockClear }),
 }));
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(), useScrollDepth: jest.fn(), useEngagementTime: jest.fn(),
@@ -30,7 +31,7 @@ jest.mock("@/hooks", () => ({
 jest.mock("@/lib/discoverInteractions", () => ({ setDiscoverLearningGate: () => {} }));
 jest.mock("@/lib/adminFetch", () => ({
   AdminApiError: jest.requireActual("@/lib/adminFetch").AdminApiError,
-  adminFetchJSON: jest.fn(), adminFetch: jest.fn(), isAdminAuthError: () => false,
+  adminFetchJSON: jest.fn(), adminFetch: jest.fn(), isAdminAuthError: jest.requireActual("@/lib/adminFetch").isAdminAuthError,
 }));
 const read = adminFetchJSON as jest.Mock;
 const write = adminFetch as jest.Mock;
@@ -64,6 +65,7 @@ beforeEach(() => {
   mockUid = "first";
   mockAccess = "labeler";
   mockSession = "";
+  mockClear.mockReset();
   read.mockReset();
   write.mockReset();
   host = document.createElement("main");
@@ -451,7 +453,7 @@ test.each([
       if (path === searches) return { total: 3, graded };
       const suffix = access !== "owner" || graded === null || !Number.isInteger(graded) || graded < 0
         ? "" : graded === 3 ? "&finished_links=searches" : "&waiting_links=searches";
-      if (path === batchesPath(true) + suffix) return { batches: waiting ? [current, extra] : [current] };
+      if (path === batchesPath(true) + (access === "owner" ? "&fun_compare=1" : "") + suffix) return { batches: waiting ? [current, extra] : [current] };
       if (path.includes("/batch/")) return { ...batch, ...current, items: batch.items.slice(0, 1) };
       if (path.includes("/summary")) return {
         ...current, done_count: 1, answered_count: 0, skipped_count: 1,
@@ -869,6 +871,7 @@ test("local progress is opt-in, personal only, and cannot record a payment or fa
   });
   await act(async () => root.render(localPage(local)));
   expect(read.mock.calls).toHaveLength(1);
+  expect(host.textContent).not.toContain("Your weekly picks");
   await click("View local progress");
   expect(read.mock.calls).toHaveLength(2);
   expect(read).toHaveBeenLastCalledWith(path, local.bearer, expect.objectContaining({
@@ -1120,7 +1123,7 @@ test.each([
   ];
   read.mockImplementation(async (path: string) => {
     if (path === "/api/admin/ranking/search-eval") return { total: 3, graded: 1, items };
-    if (path === batchesPath(true) + (held ? "" : "&waiting_links=searches")) return { batches: [current] };
+    if (path === batchesPath(true) + "&fun_compare=1" + (held ? "" : "&waiting_links=searches")) return { batches: [current] };
     if (path.includes("/batch/")) return { ...batch, ...current, items: batch.items.slice(0, 1) };
     if (path.includes("/summary")) return { ...current, done_count: 1, answered_count: 0, skipped_count: 1 };
     if (path.endsWith("/progress")) return { personal: review, helpers: [] };
@@ -1151,7 +1154,7 @@ test("an inbox with only withheld searches has no empty set to start", async () 
     if (path === "/api/admin/ranking/search-eval") {
       return { total: 2, graded: 1, items: [{ item_key: "one", query: "<empty>", cards: [] }] };
     }
-    if (path === batchesPath(true)) return { batches: [] };
+    if (path === batchesPath(true) + "&fun_compare=1") return { batches: [] };
     if (path.endsWith("/progress")) return { personal: review, helpers: [] };
     return {};
   });
@@ -1193,7 +1196,7 @@ test("a linked Search set stays between ordinary sets in the order the server se
   }));
   read.mockImplementation(async (path: string) => {
     if (path === "/api/admin/ranking/search-eval") return { total: 3, graded: 2, items: [] };
-    if (path === batchesPath(true) + "&waiting_links=searches") return {
+    if (path === batchesPath(true) + "&fun_compare=1&waiting_links=searches") return {
       batches,
       inbox_order: ["second", "searches", "discover", "first"].map((id, i) => ({
         id, place: i + 1, start_here: i === 0, record_only: false,
@@ -1262,4 +1265,65 @@ test("a linked recommendation takes precedence over default cards until the revi
   await click(meta.title);
   expect(host.querySelector('[data-testid="label-linked-start"]')).toBeNull();
   expect(button("Start labeling")).toBeTruthy();
+});
+
+test("weekly reports survive a session renewal and close on an account switch", async () => {
+  mockAccess = "owner";
+  read.mockImplementation(async (path: string) => path.includes("/batches") ? { batches: [] } : progress);
+  await act(async () => root.render(<LabelPage />));
+  const requests = read.mock.calls.length;
+  await click("Your weekly picks");
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { value: [{ size: 180, text: async () => JSON.stringify({
+    version: 1, week_start: "2024-04-01", as_of: "2024-04-04", great: 21, judgments: 53,
+    lessons: [], comparison: null,
+  }) }] });
+  await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(host.textContent).toContain("21 Great");
+  expect(read.mock.calls).toHaveLength(requests);
+  mockSession = "renewed-fixture";
+  await act(async () => root.render(<LabelPage />));
+  expect(host.textContent).toContain("21 Great");
+  expect(host.querySelector('input[type="file"]')).toBe(input);
+  expect(write).not.toHaveBeenCalled();
+  mockUid = "second";
+  await act(async () => root.render(<LabelPage />));
+  expect(host.textContent).not.toContain("21 Great");
+  mockAccess = "admin";
+  await act(async () => root.render(<LabelPage />));
+  expect(host.textContent).not.toContain("Your weekly picks");
+});
+
+test.each([401, 403, 503, 200])("an old list response (%i) cannot close or replace the renewed inbox", async (status) => {
+  mockSession = "older";
+  mockAccess = "owner";
+  let finish!: () => void;
+  read.mockImplementation(async (path: string, token: string) => {
+    if (!path.includes("/batches")) return progress;
+    if (token === "older") {
+      return new Promise((resolve, reject) => {
+        finish = () => status === 200 ? resolve({ batches: [] }) : reject(new AdminApiError(status, ""));
+      });
+    }
+    return { batches: [{ ...meta, title: "Renewed fixture list" }] };
+  });
+  await act(async () => root.render(<LabelPage />));
+  expect(finish).toBeDefined();
+  mockSession = "newer";
+  await act(async () => root.render(<LabelPage />));
+  expect(host.textContent).toContain("Renewed fixture list");
+  await act(async () => finish());
+  expect(mockClear).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("Renewed fixture list");
+  expect(host.textContent).not.toContain("Could not load labeling sets");
+});
+
+test.each([401, 403])("a rejection (%i) of the current inbox still clears access", async (status) => {
+  mockSession = "current";
+  read.mockImplementation(async (path: string) => {
+    if (path.includes("/batches")) throw new AdminApiError(status, "");
+    return progress;
+  });
+  await act(async () => root.render(<LabelPage />));
+  expect(mockClear).toHaveBeenCalledWith({ rejected: true });
 });

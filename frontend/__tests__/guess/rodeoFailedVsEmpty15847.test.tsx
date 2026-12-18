@@ -130,4 +130,75 @@ describe("Rodeo (/guess/rodeo) — failed vs truly empty served-deck states", ()
     expect(host.querySelector('[data-testid="rodeo-served-deck-error"]')).toBeNull();
     expect(host.querySelector('[data-testid="rodeo-served-deck-retry"]')).toBeNull();
   });
+
+  it("treats a nonempty reply with unreadable cards as failed (with retry) while a short valid deck falls back to empty", async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          cards: Array.from({ length: 20 }, (_, i) => ({ id: i + 1 })),
+          read_at: "2025-12-10T12:00:00Z",
+        }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          cards: SERVED_CARDS.slice(0, 19),
+          read_at: "2025-12-10T12:00:00Z",
+        }),
+      } as Response);
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await act(async () => {
+      root?.render(<RodeoPage />);
+    });
+    await flushUi();
+
+    const errBox = host.querySelector('[data-testid="rodeo-served-deck-error"]');
+    expect(errBox).not.toBeNull();
+    expect(errBox?.getAttribute("role")).toBe("alert");
+    expect(host.querySelector('[data-testid="rodeo-served-deck-empty"]')).toBeNull();
+
+    const retryBtn = host.querySelector<HTMLButtonElement>('[data-testid="rodeo-served-deck-retry"]');
+    expect(retryBtn).not.toBeNull();
+    await act(async () => {
+      retryBtn?.click();
+    });
+    await flushUi();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[data-testid="rodeo-served-deck-error"]')).toBeNull();
+    const emptyBox = host.querySelector('[data-testid="rodeo-served-deck-empty"]');
+    expect(emptyBox).not.toBeNull();
+    expect(emptyBox?.textContent).toContain("No live cards are waiting right now.");
+  });
+
+  it.each([404, 410])(
+    "shows a distinct missing-resource notice without retry on HTTP %i (no status code on screen)",
+    async (status) => {
+      globalThis.fetch = jest.fn(async () => ({
+        ok: false,
+        status,
+        json: async () => ({ detail: `Not found (${status})` }),
+      } as Response)) as unknown as typeof fetch;
+
+      await act(async () => {
+        root?.render(<RodeoPage />);
+      });
+      await flushUi();
+
+      const missingBox = host.querySelector('[data-testid="rodeo-served-deck-not-found"]');
+      expect(missingBox).not.toBeNull();
+      expect(missingBox?.getAttribute("role")).toBe("status");
+      expect(missingBox?.textContent).toContain("Live cards were not found.");
+      expect(missingBox?.textContent).not.toContain(String(status));
+      expect(host.querySelector('[data-testid="rodeo-served-deck-error"]')).toBeNull();
+      expect(host.querySelector('[data-testid="rodeo-served-deck-empty"]')).toBeNull();
+      expect(host.querySelector('[data-testid="rodeo-served-deck-retry"]')).toBeNull();
+      const nextStep = missingBox?.querySelector('a[href="/guess"]');
+      expect(nextStep?.textContent).toContain("Other ways to play");
+      expect(nextStep?.className).toContain("min-h-[44px]");
+    },
+  );
 });

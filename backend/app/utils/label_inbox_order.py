@@ -6,6 +6,7 @@ from typing import Any
 
 from app.utils.daily_label_set import DAILY_TRIAGE_PREFIX
 from app.utils.fun_label_batch import FUN_BATCHES
+from app.utils.fun_choices import BATCH as FUN_CHOICE
 from app.utils.game_cards_label_batch import BATCH_GAME_CARDS_TRIAGE as GAME
 from app.utils.rodeo_in_play_label_batch import BATCH_RODEO_IN_PLAY as IN_PLAY
 from app.utils.search_eval_batch import SEARCH_EVAL_SLATE_ID
@@ -16,7 +17,7 @@ DISCOVER = "discover"
 ASSIGNED = "label-cu-"
 
 # Only this table sets priorities. Static sets are registered oldest first.
-OWNER = (PAIR, IN_PLAY, SEARCHES, DISCOVER, *FUN_BATCHES, GAME, DAILY_TRIAGE_PREFIX, ASSIGNED)
+OWNER = (PAIR, IN_PLAY, SEARCHES, DISCOVER, *FUN_BATCHES, FUN_CHOICE, GAME, DAILY_TRIAGE_PREFIX, ASSIGNED)
 HELPER = (GAME, DAILY_TRIAGE_PREFIX, PAIR)
 RECORD_ONLY = ("containers", "containers-v2", "forms", "game-nuggets", "screens")
 ADMIN_LINKS = (
@@ -57,7 +58,7 @@ def inbox_list(
         and (
             owner
             or b["batch_id"]
-            not in (IN_PLAY, *FUN_BATCHES, SEARCH_EVAL_SLATE_ID, SEARCHES, *ADMIN_LINKS)
+            not in (IN_PLAY, *FUN_BATCHES, FUN_CHOICE, SEARCH_EVAL_SLATE_ID, SEARCHES, *ADMIN_LINKS)
         )
     }
 

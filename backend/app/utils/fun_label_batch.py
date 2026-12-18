@@ -27,9 +27,12 @@ FUN_SINGLES = "label-fun-or-not-v1"
 FUN_PAIRS = "label-fun-pairs-v1"
 FUN_ROUND_TWO = "label-fun-or-not-v2"
 FUN_SECOND_LOOK = "label-fun-or-not-second-look-v1"
-FUN_BATCHES = (FUN_SINGLES, FUN_PAIRS, FUN_ROUND_TWO, FUN_SECOND_LOOK)
+# Outside both live flag prefixes. This deck measures the existing finder.
+FUN_BASELINE = "label-exceptional-baseline-v1"
+FUN_BATCHES = (FUN_SINGLES, FUN_PAIRS, FUN_ROUND_TWO, FUN_SECOND_LOOK, FUN_BASELINE)
 MANIFEST = Path(__file__).resolve().parents[2] / "data/labeling/fun_markets_832.json"
 ROUND_TWO_MANIFEST = MANIFEST.with_name("fun_markets_round_2.json")
+BASELINE_MANIFEST = MANIFEST.with_name("exceptional_baseline_852.json")
 Market = tuple[str, str]
 
 
@@ -70,6 +73,7 @@ def _spec(batch_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     pair = batch_id == FUN_PAIRS
     title = {
         FUN_PAIRS: "Fun pairings",
+        FUN_BASELINE: "Fun or not · new picks",
         FUN_SINGLES: "Fun or not",
         FUN_ROUND_TWO: "Fun or not · round 2",
         FUN_SECOND_LOOK: "Fun or not · second look",
@@ -80,7 +84,11 @@ def _spec(batch_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         "question_kind": "keep_fix_drop",
         "title": title,
         "short_label": title,
-        "used_for": "Helps pick markets for Daily and Rodeo.",
+        "used_for": (
+            "Measures how often the shortlist finds a market you love."
+            if batch_id == FUN_BASELINE
+            else "Helps pick markets for Daily and Rodeo."
+        ),
         "intro": (
             "Grade the two markets together. Would the connection make you want to play?"
             if pair
@@ -160,18 +168,34 @@ async def load_fun_specs(
         (venue, key) for venue, key in json.loads(ROUND_TWO_MANIFEST.read_text())
     }
     round_two.difference_update(singles)
-    ids = round_two.union(singles, *pairs)
+    previous = round_two.union(singles, *pairs)
+    baseline = {
+        (venue, key): mid
+        for venue, key, mid in json.loads(BASELINE_MANIFEST.read_text())
+        if (venue, key) not in previous
+    }
+    ids = previous.union(baseline)
     result = await db.execute(
         select(
-            FuturesMarket.source, FuturesMarket.external_id, FuturesMarket.name
+            FuturesMarket.source,
+            FuturesMarket.external_id,
+            FuturesMarket.name,
+            FuturesMarket.id,
+            FuturesMarket.status,
         ).where(
             tuple_(FuturesMarket.source, FuturesMarket.external_id).in_(sorted(ids))
         )
     )
     titles = {
         (venue, external_id): name.strip()
-        for venue, external_id, name in result.all()
+        for venue, external_id, name, mid, status in result.all()
         if not is_placeholder_card_text(name)
+        if (venue, external_id) not in baseline
+        or (
+            baseline[(venue, external_id)] == mid
+            and status == "open"
+            and "%" not in name
+        )
     }
 
     def single_items(
@@ -228,6 +252,7 @@ async def load_fun_specs(
         reminder="You answered Keep in round 1.",
     )
     return {
+        FUN_BASELINE: _spec(FUN_BASELINE, single_items(baseline)),
         FUN_SINGLES: _spec(FUN_SINGLES, single_items(singles)),
         FUN_PAIRS: _spec(FUN_PAIRS, pair_items),
         FUN_ROUND_TWO: _spec(FUN_ROUND_TWO, single_items(round_two)),

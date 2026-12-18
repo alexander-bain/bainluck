@@ -462,7 +462,7 @@ def _check_s02_first(ctx: SheetV3Context) -> list[str]:
 
     order_race = re.search(
         r"\b([A-Z][A-Za-z'’-]+)\s+(?:reach(?:es)?|beats?|arrives?|lands?|hits?)\b.*?\b(?:before|ahead\s+of)\s+([A-Z][A-Za-z'’-]+)\b|"
-        r"\b([A-Z][A-Za-z'’-]+)\s+beats?\s+([A-Z][A-Za-z'’-]+)\b",
+        r"\b([A-Z][A-Za-z-]+)\s+beats?\s+([A-Z][A-Za-z-]+)\b(?!['’]s\b)",
         ctx.claim,
     )
     if order_race:
@@ -922,7 +922,8 @@ def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
     if _RECONCILED_CONFLICT_RE.search(ev):
         return []
     ev_nums = _extract_numbers(ev)
-    if len(ev_nums) < 2:
+    ctx_only_nums = _extract_numbers(ctx.evidence)
+    if len(ev_nums) < 2 and len(ctx_only_nums) < 3:
         return []
     # Distinct dated/period readings ("2% in October and 4% in November" or two games) are NOT a conflict.
     distinct_months = {m.lower()[:3] for m in _MONTH_ONLY_RE.findall(ev)}
@@ -948,15 +949,16 @@ def _check_r08_conflict(ctx: SheetV3Context) -> list[str]:
             )
         )
     )
-    for i in range(len(ev_nums)):
-        for j in range(i + 1, len(ev_nums)):
-            a, b = ev_nums[i], ev_nums[j]
+    if has_conflict_cue and len(set(ev_nums)) >= 2:
+        return ["R08:conflict_averaged"]
+    for i in range(len(ctx_only_nums)):
+        for j in range(i + 1, len(ctx_only_nums)):
+            a, b = ctx_only_nums[i], ctx_only_nums[j]
             if a == b:
                 continue
             mid = (a + b) / 2.0
-            other_ev_nums = [ev_nums[k] for k in range(len(ev_nums)) if k not in (i, j)]
-            ev_uses_mid = any(abs(x - mid) < 1e-6 for x in other_ev_nums)
-            if ev_uses_mid or has_conflict_cue:
+            other_ev_nums = [ctx_only_nums[k] for k in range(len(ctx_only_nums)) if k not in (i, j)]
+            if any(abs(x - mid) < 1e-6 for x in other_ev_nums):
                 return ["R08:conflict_averaged"]
     return []
 
@@ -1091,10 +1093,59 @@ def _check_r15_body(ctx: SheetV3Context) -> list[str]:
     return []
 
 
+_SPORTS_PLACING_CONTEXT_RE = re.compile(
+    r"\b(?:league|cup|division|tournament|championship|match(?:es)?|standings|"
+    r"finals?|playoffs?|postseason|regular\s+season|pennant|seeded|seedings?|"
+    r"world\s+series|super\s+bowl|stanley\s+cup|premier\s+league|champions\s+league|"
+    r"la\s+liga|serie\s+a|bundesliga|ligue\s+1|nfl|nba|nhl|mlb|mls|wnba|ncaa|fifa|uefa|pga|atp|wta|f1|formula\s+1|"
+    r"hot\s+100|top\s+(?:100|40)\s+charts?|music\s+charts?|box\s+office)\b",
+    re.I,
+)
+_CAPITALIZED_SPORTS_OPEN_RE = re.compile(r"\b[A-Z][A-Za-z'’.-]+\s+Open\b")
+_CAPITALIZED_BILLBOARD_RE = re.compile(r"\bBillboard\b")
+_PLACING_SIDE_CLUB_OR_TEAM_RE = re.compile(
+    r"(?<!fan\s)(?<!book\s)(?<!glee\s)(?<!drama\s)(?<!comedy\s)(?<!night\s)(?<!old\s)(?<!former\s)(?<!past\s)"
+    r"\b(?:(?:[A-Z][A-Za-z'’.-]+\s+)?(?:club|team))\b"
+    r"(?:\s+(?:also|later|had))?\s+"
+    r"(?:was|were|finished|finish(?:es)?|took|takes?|placed|places?|came\s+in)\b"
+    r"|\b(?:runner[-\s]?up|(?:2nd|3rd|4th|5th)\s+place)\s+(?:club|team)\b",
+    re.I,
+)
+_EXPLICIT_CONTESTANT_SHOW_RE = re.compile(
+    r"\b(?:reality\s+show|talent\s+show|baking\s+show|bake[-\s]?off|cooking\s+show|"
+    r"singing\s+(?:show|contest)|song\s+contest|masterchef|contestant|pageant)\b",
+    re.I,
+)
+
+
+def _placing_clause_window(text: str, start: int, end: int) -> str:
+    """Return the sentence/clause slice within ~6 words around `[start:end]`."""
+    clause_start = max((text.rfind(sep, 0, start) for sep in ",.;:?!\n"), default=-1) + 1
+    clause_end_candidates = [pos for sep in ",.;:?!\n" if (pos := text.find(sep, end)) != -1]
+    clause_end = min(clause_end_candidates) if clause_end_candidates else len(text)
+    before = text[clause_start:start]
+    after = text[end:clause_end]
+    before_words = re.findall(r"\S+\s*", before)[-6:]
+    after_words = re.findall(r"\s*\S+", after)[:6]
+    return "".join(before_words) + text[start:end] + "".join(after_words)
+
+
 def _check_r16_placing(ctx: SheetV3Context) -> list[str]:
-    text = f"{ctx.claim} {ctx.evidence}"
-    if _CONTESTANT_PLACING_RE.search(text) and not _NON_CONTESTANT_HONOUR_RE.search(ctx.claim):
+    if _CONTESTANT_PLACING_RE.search(ctx.claim) and not _NON_CONTESTANT_HONOUR_RE.search(ctx.claim):
         return ["R16:contestant_placing"]
+    combined = f"{ctx.claim} {ctx.evidence}"
+    if _NON_CONTESTANT_HONOUR_RE.search(combined):
+        return []
+    for m in _CONTESTANT_PLACING_RE.finditer(ctx.evidence):
+        local_clause = _placing_clause_window(ctx.evidence, m.start(), m.end())
+        has_sport_context = bool(
+            _SPORTS_PLACING_CONTEXT_RE.search(local_clause)
+            or _CAPITALIZED_SPORTS_OPEN_RE.search(local_clause)
+            or _CAPITALIZED_BILLBOARD_RE.search(local_clause)
+            or _PLACING_SIDE_CLUB_OR_TEAM_RE.search(local_clause)
+        )
+        if not has_sport_context or _EXPLICIT_CONTESTANT_SHOW_RE.search(combined):
+            return ["R16:contestant_placing"]
     return []
 
 
@@ -1127,11 +1178,44 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
         re.I,
     ):
         return ["R18:final_value_partial"]
+    cleaned_est = re.sub(
+        r"\b(?:not|never|neither|nor|excluding|excludes?|without|rather\s+than|instead\s+of)\s+"
+        r"(?:\w+\s+){0,3}(?:forecasts?|projections?|estimates?|estimated|projected)\b|"
+        r"\bno\s+(?:forecasts?|projections?|estimates?)\b",
+        " ",
+        ev,
+        flags=re.I,
+    )
+    cleaned_est = re.sub(
+        r"\b(?:forecasts?|projections?|estimates?)\s+(?:do\s+not|don't|will\s+not|won't|are\s+not|aren't)\s+"
+        r"(?:count|apply|qualify|suffice|settle)\b",
+        " ",
+        cleaned_est,
+        flags=re.I,
+    )
+    cleaned_est = re.sub(r"\bThe\s+(?:Forecast|Projection|Estimate)\b", " ", cleaned_est)
+    cleaned_est = re.sub(
+        r"\bProject\s+(?:[A-Z0-9][A-Za-z0-9'’-]*)\b|"
+        r"\b(?:digitally|holographically)\s+projected(?:\s+appearances?)?\b",
+        " ",
+        cleaned_est,
+        flags=re.I,
+    )
+    cleaned_est = re.sub(
+        r"\b(?:the|these|those|this|our|their|his|her|its|a|an|all|any|many|several|"
+        r"two|three|four|five|new|film|side|solo|public|housing|research|capital|"
+        r"upcoming|past|open|active|completed|related|other|more)\s+projects\b|"
+        r"\bprojects\s+(?:by|from|in|at|under|on|for|with|that|which|completed|released|launched|filmed)\b",
+        " ",
+        cleaned_est,
+        flags=re.I,
+    )
     if not has_final_close_override and re.search(
         r"\b(?:projects?|projected|forecast(?:s|ed|ing)?|estimat\w*|maker\s+predicts?|predict\w*\s+roughly|estimate\s+substituted|"
-        r"(?:uses?|relies?\s+on|based\s+on|settles?\s+(?:on|from|using))\s+(?:a|an|the)\s+"
-        r"(?:forecast|projection|estimate|projected\s+\w+|estimated\s+\w+))\b",
-        ev,
+        r"(?:uses?|relies?\s+on|based\s+on|settles?\s+(?:on|from|using))\s+(?:a|an|the)\s+(?:(?:\w+\s+)?(?:forecast|projection|estimate)|projected\s+\w+|estimated\s+\w+)|"
+        r"(?:forecast|projection|estimate)\s+(?:decides?|determines?|resolves?|settles?|counts?|applies?|qualifies?|is\s+used)|"
+        r"(?:preliminary|provisional|unrevised|incomplete)\s+(?:\w+\s+){0,2}(?:decides?|determines?|resolves?|settles?))\b",
+        cleaned_est,
         re.I,
     ):
         return ["R18:final_value_estimate"]
