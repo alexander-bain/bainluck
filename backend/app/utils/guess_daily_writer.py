@@ -1253,146 +1253,7 @@ def _is_count_or_threshold_outcome(outcome_name: str) -> bool:
     return bool(_THRESHOLD_MARKER_RE.search(outcome_name) or _COUNT_OR_THRESHOLD_OUTCOME_RE.search(outcome_name))
 
 
-_ATTRIBUTION_TAIL_RE = re.compile(
-    r"\b(?:according\s+to|per|source|via|reported\s+by|based\s+on)\b.*$",
-    re.IGNORECASE,
-)
-_MATCHUP_TITLE_RE = re.compile(r"\s+(?:vs\.?|v\.?|versus|@|at)\s+", re.IGNORECASE)
-
-
-def _market_target_entity_phrases(detail: Mapping[str, Any]) -> tuple[tuple[str, ...], ...]:
-    """Recover subject proper-noun phrases strictly from `group_title` and `event_title`."""
-    subject_fields: list[str] = []
-    gt = str(detail.get("group_title") or "").strip()
-    if gt:
-        subject_fields.append(gt)
-    meta = detail.get("market_metadata")
-    if isinstance(meta, Mapping):
-        et = str(meta.get("event_title") or "").strip()
-        if et:
-            subject_fields.append(et)
-    if not subject_fields:
-        return ()
-
-    lowercase_prose: set[str] = set()
-    for txt in (detail.get("name"), detail.get("description"), detail.get("rules")):
-        for tok in re.findall(r"\b[a-z][a-z'’-]{2,}\b", str(txt or "")):
-            lowercase_prose.add(re.sub(r"(?:'s|’s)$", "", tok).casefold())
-
-    month_names_low = {m.lower() for m in calendar.month_name if m} | {
-        m.lower() for m in calendar.month_abbr if m
-    }
-    ignored = (
-        _STOP_WORDS
-        | _FACTUAL_STOP_WORDS
-        | _NON_ENTITY_TITLE_WORDS
-        | _CONTEXT_FRAMING_STOP_WORDS
-        | _WEEKDAY_NAMES
-        | month_names_low
-        | _OPTION_GENERIC_TOKENS
-        | lowercase_prose
-        | {
-            "will",
-            "yes",
-            "no",
-            "the",
-            "and",
-            "for",
-            "with",
-            "who",
-            "what",
-            "when",
-            "where",
-            "which",
-            "how",
-            "is",
-            "are",
-            "does",
-            "do",
-            "can",
-            "if",
-            "in",
-            "on",
-            "at",
-            "to",
-            "by",
-            "of",
-            "from",
-            "next",
-            "official",
-            "weekly",
-            "monthly",
-            "annual",
-            "daily",
-            "chart",
-            "charts",
-            "list",
-            "lists",
-            "ranking",
-            "rankings",
-            "race",
-            "races",
-            "singles",
-            "album",
-            "albums",
-            "song",
-            "songs",
-            "film",
-            "films",
-            "movie",
-            "movies",
-            "series",
-            "tour",
-            "release",
-            "releases",
-            "winner",
-            "winners",
-            "award",
-            "awards",
-            "source",
-        }
-    )
-
-    phrases: list[tuple[str, ...]] = []
-    seen_phrases: set[tuple[str, ...]] = set()
-    for raw_field in subject_fields:
-        cleaned_field = _ATTRIBUTION_TAIL_RE.sub("", raw_field).strip()
-        if not cleaned_field or _MATCHUP_TITLE_RE.search(cleaned_field):
-            continue
-        for span_m in re.finditer(
-            r"\b[A-Z][A-Za-z'’.-]*(?:\s+(?:(?:of|the|and|de|van|von)\s+)?[A-Z][A-Za-z'’.-]*)*\b",
-            cleaned_field,
-        ):
-            span_words = list(re.finditer(r"[A-Za-z][A-Za-z'’-]*", span_m.group(0)))
-            kept: list[str] = []
-            for idx_w, w_m in enumerate(span_words):
-                raw_w = w_m.group(0)
-                clean = re.sub(r"(?:'s|’s|'re|’re)$", "", raw_w).strip(".")
-                if not clean:
-                    continue
-                low = clean.casefold()
-                if low in ignored or (len(low) < 3 and not clean.isupper()):
-                    continue
-                # Drop lone sentence-initial starter words (unless uppercase acronym).
-                if span_m.start() == 0 and idx_w == 0 and not clean.isupper():
-                    if low in _COMMON_NON_NAME_STARTERS or len(span_words) == 1:
-                        continue
-                kept.append(low)
-            if kept:
-                tup = tuple(kept)
-                if tup not in seen_phrases:
-                    seen_phrases.add(tup)
-                    phrases.append(tup)
-    return tuple(phrases)
-
-
-def _text_grounds_target(
-    text: str,
-    *,
-    outcome_name: str,
-    market_name: str,
-    extra_entity_phrases: tuple[tuple[str, ...], ...] = (),
-) -> bool:
+def _text_grounds_target(text: str, *, outcome_name: str, market_name: str) -> bool:
     low_text = str(text or "").casefold()
     oname = str(outcome_name or "").strip()
     if not oname:
@@ -1405,20 +1266,14 @@ def _text_grounds_target(
             return any(w in text_words for w in out_words)
         return oname.casefold() in low_text
 
-    # Binary Yes/No and count/threshold outcomes: ground against market words (+ full subject phrase for Yes/No).
-    target_words = _fold_plural_variants(_distinctive_words(market_name))
+    # Binary Yes/No and count/threshold outcomes: ground against market words (+ count noun if any).
+    target_words = _distinctive_words(market_name)
     if not is_yes_no:
-        target_words = _fold_plural_variants(_distinctive_words(market_name) | _distinctive_words(oname))
-    if not target_words and not (is_yes_no and extra_entity_phrases):
+        target_words = target_words | _distinctive_words(oname)
+    target_words = _fold_plural_variants(target_words)
+    if not target_words:
         return True
-    if target_words and any(w in text_words for w in target_words):
-        return True
-    if is_yes_no and extra_entity_phrases:
-        return any(
-            all(bool(_fold_plural_variants({tok}) & text_words) for tok in phrase)
-            for phrase in extra_entity_phrases
-        )
-    return False
+    return any(w in text_words for w in target_words)
 
 
 def _check_date_grounding_for_text(
@@ -1604,7 +1459,6 @@ def _check_truth_grounding(
                 combined_copy,
                 outcome_name=str(src.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
-                extra_entity_phrases=_market_target_entity_phrases(detail),
             ):
                 return "outcome_not_grounded"
     elif kind == "versus":
@@ -1618,7 +1472,6 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=str(detail.get("name") or ""),
-                extra_entity_phrases=_market_target_entity_phrases(detail),
             ):
                 return "outcome_not_grounded"
     elif kind == "leader":
@@ -1636,7 +1489,6 @@ def _check_truth_grounding(
                 opt_text,
                 outcome_name=str(opt.get("outcome_name") or ""),
                 market_name=market_name,
-                extra_entity_phrases=_market_target_entity_phrases(detail),
             ):
                 return "outcome_not_grounded"
 
