@@ -1358,10 +1358,136 @@ _YES_CLAUSE_EVENT_OR_GENERIC_NOUNS: frozenset[str] = frozenset(
 )
 
 
-def _extract_yes_clause_subject_token_groups(
+_YES_CLAUSE_AUX_OR_PREP_WORDS: frozenset[str] = frozenset(
+    {
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "will",
+        "shall",
+        "would",
+        "could",
+        "should",
+        "has",
+        "have",
+        "had",
+        "does",
+        "do",
+        "did",
+        "can",
+        "may",
+        "might",
+        "must",
+        "get",
+        "gets",
+        "got",
+        "also",
+        "both",
+        "still",
+        "already",
+        "ever",
+        "officially",
+        "formally",
+        "jointly",
+        "each",
+    }
+)
+_YES_CLAUSE_DATE_SPAN_RE = re.compile(
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*20\d{2})?|"
+    r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|"
+    r"may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?:\s*,?\s*20\d{2})?|\b20\d{2}\b",
+    re.IGNORECASE,
+)
+_YES_CLAUSE_ORDINAL_EQUIVS: dict[str, frozenset[str]] = {
+    "first": frozenset({"first", "1st"}),
+    "1st": frozenset({"first", "1st"}),
+    "second": frozenset({"second", "2nd"}),
+    "2nd": frozenset({"second", "2nd"}),
+    "third": frozenset({"third", "3rd"}),
+    "3rd": frozenset({"third", "3rd"}),
+    "fourth": frozenset({"fourth", "4th"}),
+    "4th": frozenset({"fourth", "4th"}),
+    "fifth": frozenset({"fifth", "5th"}),
+    "5th": frozenset({"fifth", "5th"}),
+    "sixth": frozenset({"sixth", "6th"}),
+    "6th": frozenset({"sixth", "6th"}),
+    "seventh": frozenset({"seventh", "7th"}),
+    "7th": frozenset({"seventh", "7th"}),
+    "eighth": frozenset({"eighth", "8th"}),
+    "8th": frozenset({"eighth", "8th"}),
+    "ninth": frozenset({"ninth", "9th"}),
+    "9th": frozenset({"ninth", "9th"}),
+    "tenth": frozenset({"tenth", "10th"}),
+    "10th": frozenset({"tenth", "10th"}),
+    "last": frozenset({"last"}),
+    "bottom": frozenset({"bottom"}),
+    "top": frozenset({"top"}),
+}
+_YES_CLAUSE_NUMBER_ORDINAL_MAP: dict[str, str] = {
+    "1": "first",
+    "2": "second",
+    "3": "third",
+    "4": "fourth",
+    "5": "fifth",
+    "6": "sixth",
+    "7": "seventh",
+    "8": "eighth",
+    "9": "ninth",
+    "10": "tenth",
+}
+
+
+def _extract_yes_clause_predicate_reqs(predicate_span: str) -> Optional[tuple[frozenset[str], ...]]:
+    """Return required token-alternative sets (main verb stem + predicate ordinals/numbers) for a Yes clause."""
+    cleaned_pred = predicate_span.strip()
+    if not cleaned_pred:
+        return None
+    # Skip "No. <digit>" abbreviation when finding the main lexical verb.
+    verb_scan = re.sub(r"\bno\.\s*(?=\d)", " ", cleaned_pred, flags=re.IGNORECASE)
+    main_verb = ""
+    for w_m in re.finditer(r"\b([A-Za-z]+)\b", verb_scan):
+        tok = w_m.group(1).casefold()
+        if tok in _YES_CLAUSE_AUX_OR_PREP_WORDS:
+            continue
+        main_verb = tok
+        break
+
+    reqs: list[frozenset[str]] = []
+    if main_verb:
+        reqs.append(frozenset(_fold_plural_variants({main_verb})))
+
+    pred_no_dates = _YES_CLAUSE_DATE_SPAN_RE.sub(" ", cleaned_pred)
+    seen_reqs: set[frozenset[str]] = set(reqs)
+    for tok_m in re.finditer(r"\b([A-Za-z0-9]+)\b", pred_no_dates):
+        tok_low = tok_m.group(1).casefold()
+        if tok_low in _YES_CLAUSE_ORDINAL_EQUIVS:
+            eq = _YES_CLAUSE_ORDINAL_EQUIVS[tok_low]
+            if eq not in seen_reqs:
+                seen_reqs.add(eq)
+                reqs.append(eq)
+        elif tok_low.isdigit():
+            alts = {tok_low}
+            if tok_low in _YES_CLAUSE_NUMBER_ORDINAL_MAP:
+                alts |= _YES_CLAUSE_ORDINAL_EQUIVS[_YES_CLAUSE_NUMBER_ORDINAL_MAP[tok_low]]
+            eq = frozenset(alts)
+            if eq not in seen_reqs:
+                seen_reqs.add(eq)
+                reqs.append(eq)
+
+    return tuple(reqs) if reqs else None
+
+
+def _extract_yes_clause_grounding_clauses(
     detail: Mapping[str, Any],
-) -> list[frozenset[str]]:
-    """Extract required token sets for grammatical subjects inside 'Resolves Yes if ...' rules."""
+) -> list[tuple[frozenset[str], tuple[frozenset[str], ...]]]:
+    """Extract (subject_tokens, predicate_requirements) pairs from 'Resolves Yes if ...' clauses."""
     if not isinstance(detail, Mapping):
         return []
     meta = detail.get("market_metadata")
@@ -1372,8 +1498,8 @@ def _extract_yes_clause_subject_token_groups(
     if isinstance(meta, Mapping) and meta.get("description"):
         blobs.append(str(meta["description"]).strip())
 
-    groups: list[frozenset[str]] = []
-    seen: set[frozenset[str]] = set()
+    extracted: list[tuple[frozenset[str], tuple[frozenset[str], ...]]] = []
+    seen: set[tuple[frozenset[str], tuple[frozenset[str], ...]]] = set()
     for blob in blobs:
         if not blob:
             continue
@@ -1383,7 +1509,9 @@ def _extract_yes_clause_subject_token_groups(
             clause = _YES_CLAUSE_TRAILING_CUT_RE.split(clause, maxsplit=1)[0]
             if _YES_CLAUSE_NEGATION_OR_EXCLUSION_RE.search(clause):
                 continue
-            subj_span = _YES_CLAUSE_PREDICATE_RE.split(clause, maxsplit=1)[0].strip()
+            pred_m = _YES_CLAUSE_PREDICATE_RE.search(clause)
+            pred_start = pred_m.start() if pred_m else len(clause)
+            subj_span = clause[:pred_start].strip()
             if (
                 not subj_span
                 or _YES_CLAUSE_MULTISIDE_RE.search(subj_span)
@@ -1397,7 +1525,11 @@ def _extract_yes_clause_subject_token_groups(
                     subj_span,
                 )
                 if lead_m and lead_m.group(2) and lead_m.group(2) not in {"of", "the", "for", "by", "from", "in", "on", "at"}:
+                    pred_start = min(pred_start, lead_m.start(2))
                     subj_span = subj_span[: lead_m.end(1)]
+            pred_reqs = _extract_yes_clause_predicate_reqs(clause[pred_start:])
+            if not pred_reqs:
+                continue
             clause_groups: list[frozenset[str]] = []
             for cand_m in re.finditer(
                 r"\b[A-Z][A-Za-z'’.-]+(?:\s+(?:(?:of|the|de|van|von|la|el)\s+)?[A-Z][A-Za-z'’.-]+)*\b",
@@ -1414,16 +1546,27 @@ def _extract_yes_clause_subject_token_groups(
             if is_joint:
                 if len(clause_groups) < 2:
                     continue
-                merged = frozenset().union(*clause_groups)
-                if merged not in seen:
-                    seen.add(merged)
-                    groups.append(merged)
+                subj_items = [frozenset().union(*clause_groups)]
             else:
-                for grp in clause_groups:
-                    if grp not in seen:
-                        seen.add(grp)
-                        groups.append(grp)
-    return groups
+                subj_items = clause_groups
+            for grp in subj_items:
+                entry = (grp, pred_reqs)
+                if entry not in seen:
+                    seen.add(entry)
+                    extracted.append(entry)
+    return extracted
+
+
+def _yes_clause_matches_text(
+    text_words: set[str],
+    clauses: Sequence[tuple[frozenset[str], tuple[frozenset[str], ...]]],
+) -> bool:
+    for subj_grp, pred_reqs in clauses:
+        if not all(any(fv in text_words for fv in _fold_plural_variants({tok})) for tok in subj_grp):
+            continue
+        if all(bool(req_alts & text_words) for req_alts in pred_reqs):
+            return True
+    return False
 
 
 def _is_count_or_threshold_outcome(outcome_name: str) -> bool:
@@ -1458,17 +1601,14 @@ def _text_grounds_target(
         if any(w in text_words for w in target_words):
             return True
         if is_yes_no and market_detail is not None:
-            for grp in _extract_yes_clause_subject_token_groups(market_detail):
-                if all(any(fv in text_words for fv in _fold_plural_variants({tok})) for tok in grp):
-                    return True
+            clauses = _extract_yes_clause_grounding_clauses(market_detail)
+            if clauses and _yes_clause_matches_text(text_words, clauses):
+                return True
         return False
     if is_yes_no and market_detail is not None:
-        subj_groups = _extract_yes_clause_subject_token_groups(market_detail)
-        if subj_groups:
-            return any(
-                all(any(fv in text_words for fv in _fold_plural_variants({tok})) for tok in grp)
-                for grp in subj_groups
-            )
+        clauses = _extract_yes_clause_grounding_clauses(market_detail)
+        if clauses:
+            return _yes_clause_matches_text(text_words, clauses)
     return True
 
 
