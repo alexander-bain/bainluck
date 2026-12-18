@@ -1,4 +1,4 @@
-"""Private command line. Build, freeze, test, then promote locally if justified.
+"""Prepare a private reference. Use cycle.py for dated evaluations and selection.
 
 Run from this directory. Input/output files stay outside the checkout. Only the
 identifier list in pairs.json is suitable for the comparison queue.
@@ -222,12 +222,17 @@ def decide(frozen, rows, expected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["prepare", "score"])
+    parser.add_argument("operation", choices=["prepare", "score"], metavar="prepare")
     parser.add_argument("folder", type=Path)
     parser.add_argument("input", type=Path)
     parser.add_argument("--previous", type=Path)
-    parser.add_argument("--freeze")
+    parser.add_argument("--freeze", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.operation == "score" or args.freeze is not None:
+        parser.error(
+            "Standalone freezes cannot verify the owner, batch or saved wording. "
+            "Use cycle.py prepare before grading and cycle.py score with its pin."
+        )
     os.umask(0o077)
     directory = args.folder.resolve()
     root = Path(__file__).resolve().parents[2]
@@ -237,35 +242,20 @@ def main():
     )
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(directory.stat().st_mode & 0o077 == 0, "Private folder required")
-    if args.operation == "prepare":
-        doc = read(args.input)
-        previous = read(args.previous) if args.previous else None
-        bundle = directory / date.fromisoformat(doc["day"]).isoformat()
-        consumed = set()
-        for old in directory.glob("*/freeze.json"):
-            if old.parent != bundle:
-                consumed.update(read(old)["used"])
-        require(not bundle.exists(), "Already prepared this day")
-        out, pairs = plan(doc, previous, datetime.now(timezone.utc), consumed)
-        bundle.mkdir(mode=0o700)
-        print(lock(bundle / "freeze.json", out))
-        lock(bundle / "pairs.json", pairs)
-        if not previous:
-            lock(bundle / "reference.json", out["candidate"])
-    else:
-        require(
-            args.freeze and not (directory / "decision.json").exists(),
-            "Expected one opening",
-        )
-        manifest = read(directory / "freeze.json")
-        require(
-            r.fingerprint(canonical(manifest)) == args.freeze,
-            "Check the plan before opening",
-        )
-        results, winner = decide(manifest, read(args.input)["rows"], args.freeze)
-        lock(directory / "selected.json", winner)
-        lock(directory / "decision.json", results)
-        print(canonical(results), end="")
+    doc = read(args.input)
+    previous = read(args.previous) if args.previous else None
+    bundle = directory / date.fromisoformat(doc["day"]).isoformat()
+    consumed = set()
+    for old in directory.glob("*/freeze.json"):
+        if old.parent != bundle:
+            consumed.update(read(old)["used"])
+    require(not bundle.exists(), "Already prepared this day")
+    out, pairs = plan(doc, previous, datetime.now(timezone.utc), consumed)
+    bundle.mkdir(mode=0o700)
+    print(lock(bundle / "freeze.json", out))
+    lock(bundle / "pairs.json", pairs)
+    if not previous:
+        lock(bundle / "reference.json", out["candidate"])
 
 
 if __name__ == "__main__":

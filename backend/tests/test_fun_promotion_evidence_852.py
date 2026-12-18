@@ -1,6 +1,7 @@
 """Fictional slates for the nightly inbox decision. No catalog or saved votes."""
 
 import importlib
+import sys
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from itertools import count, islice
@@ -62,6 +63,76 @@ def slate(n, size, old_hits, new_hits, shared_hits=0):
 
 def decide(n, plan, votes):
     return n.decide(plan, votes, n.r.fingerprint(n.canonical(plan)))
+
+
+def test_standalone_cannot_select_a_model_from_unbound_votes(
+    nightly, tmp_path, monkeypatch, capsys
+):
+    plan, rows = slate(nightly, 3, 0, 3)
+    for row in rows:
+        row.update(
+            grader="user:2" if row["answer"] == "great" else "user:1",
+            set="other" if row["answer"] == "great" else "test",
+            saved_title_sha256=nightly.r.fingerprint("Changed wording"),
+        )
+    # The arithmetic alone would replace the incumbent.
+    assert decide(nightly, plan, rows)[0]["promote"]
+    day = tmp_path / "day"
+    day.mkdir(mode=0o700)
+    pin = nightly.lock(day / "freeze.json", plan)
+    path = tmp_path / "votes.json"
+    nightly.lock(path, dict(batch_id="test", count=len(rows), rows=rows))
+    monkeypatch.setattr(
+        sys, "argv", ["nightly", "score", str(day), str(path), "--freeze", pin]
+    )
+    monkeypatch.setattr(nightly, "read", lambda _: pytest.fail("opened a file"))
+    with pytest.raises(SystemExit) as exc:
+        nightly.main()
+    assert exc.value.code == 2
+    assert "cycle.py" in capsys.readouterr().err
+    assert {f.name for f in day.iterdir()} == {"freeze.json"}
+
+
+def test_standalone_still_builds_a_reference(nightly, tmp_path, monkeypatch, capsys):
+    keys = list(
+        islice(
+            (k for i in count() if nightly.r.practice(k := f"fun:paper:pier-{i}")), 3
+        )
+    )
+    markets = [
+        asdict(nightly.r.Market(k, f"Will pier {i} close?", f"pier {i}", {}))
+        for i, k in enumerate(keys)
+    ]
+    source = tmp_path / "input.json"
+    nightly.lock(
+        source,
+        dict(
+            day="2025-01-02",
+            training=markets[:1],
+            answers=[
+                dict(item_key=keys[0], answer="keep", time="2025-01-01T00:00:00Z")
+            ],
+            comparisons=dict(count=0, rows=[]),
+            candidates=markets[1:],
+            variant="text",
+        ),
+    )
+    folder = tmp_path / "reference"
+    monkeypatch.setattr(sys, "argv", ["nightly", "prepare", str(folder), str(source)])
+    monkeypatch.setattr(nightly.os, "umask", lambda _: None)
+    nightly.main()
+    day = folder / "2025-01-02"
+    frozen = nightly.read(day / "freeze.json")
+    assert (
+        nightly.r.fingerprint(nightly.canonical(frozen))
+        == capsys.readouterr().out.strip()
+    )
+    assert nightly.read(day / "reference.json") == frozen["candidate"]
+    assert {p.name for p in day.iterdir()} == {
+        "freeze.json",
+        "reference.json",
+        "pairs.json",
+    }
 
 
 def test_a_nominal_win_can_be_too_weak_to_switch(nightly):
