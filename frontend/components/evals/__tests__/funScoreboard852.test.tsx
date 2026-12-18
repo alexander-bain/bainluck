@@ -7,6 +7,7 @@ import { scanEvalsDom } from "@/lib/evals/scanEvalsDom";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const targetSource = "https://github.com/alexander-bain/bainluck/issues/11852";
 const baseline = {
   as_of: "2024-03-01",
   great_20: 4, great_or_keep_20: 13, subjects_20: 14,
@@ -40,9 +41,19 @@ test("before the first complete blind review only the four dated targets have fi
   expect(goals.map(node => node.textContent)).toEqual(["6 of 20", "18 of 20", "16 of 20", "30 per 100"]);
   for (const goal of goals) {
     expect(goal.getAttribute("data-truth")).toBe("reviewed");
-    expect(goal.getAttribute("data-source")).toContain("funScoreboard.ts");
+    expect(goal.getAttribute("data-source")).toBe(targetSource);
     expect(goal.getAttribute("data-as-of")).toBeTruthy();
   }
+});
+
+test("the targets link to the owner’s decision and blind reviews link to the recorded totals", () => {
+  const page = render({ baseline, current });
+  const targets = page.querySelector('[data-truth-chip][data-truth="reviewed"] a');
+  expect(targets?.getAttribute("href")).toBe(targetSource);
+  expect(targets?.getAttribute("title")).toContain("owner’s targets");
+  const reviews = Array.from(page.querySelectorAll('[data-truth-chip][data-truth="last_run"] a'));
+  expect(reviews).toHaveLength(2);
+  for (const review of reviews) expect(review.getAttribute("href")).toMatch(/\/fun852\.json$/);
 });
 
 test("a baseline alone never claims a gain, and the full batch has its own denominator", () => {

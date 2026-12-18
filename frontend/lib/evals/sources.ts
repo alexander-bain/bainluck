@@ -45,10 +45,11 @@ export const FUN_TOTALS_SOURCE = {
 
 export const EVALS_SOURCES: readonly EvalsSource[] = [
   {
+    // The NOW table in the issue body, row 2.2, records all four targets.
     id: "fun-targets",
-    label: "Targets for finding markets worth guessing",
+    label: "The owner’s targets for finding markets worth guessing",
     date: FUN_TARGETS.as_of,
-    href: `${REPO}/blob/master/frontend/lib/evals/funScoreboard.ts`,
+    href: `${REPO}/issues/11852`,
     usedBy: ["fun-picks"],
   },
   ...(funDate ? [{
