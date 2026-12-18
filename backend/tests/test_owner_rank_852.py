@@ -255,6 +255,48 @@ def test_night_frozen_and_previously_unused(planner):
         n.plan(data, n.serialize(overlap), now)
 
 
+@pytest.mark.parametrize("reverse", [False, True], ids=["right", "left"])
+@pytest.mark.parametrize(
+    "kind", ["left", "right", "both", "neither", "repeat", "lineup", "omitted"]
+)
+def test_every_displayed_market_is_prior_exposure(planner, kind, reverse):
+    from dataclasses import asdict
+    from datetime import datetime, timezone
+
+    now = datetime(2025, 1, 8, tzinfo=timezone.utc)
+    before = "2025-01-07T02:00:00Z"
+    catalog = sample(4)
+    a, b, c, fresh = catalog
+    history = [a, b, c]
+
+    def plan(member):
+        row = answer(a, member, time=before)
+        if kind in ("lineup", "omitted"):
+            row.update(kind="presentation", right_keys=[a, member, b])
+            if kind == "omitted":
+                row["comparison_omit"] = 2
+        elif kind == "repeat":
+            row["repeat_of"] = "earlier"
+        else:
+            row["answer"] = kind
+        if reverse:
+            row["left_keys"], row["right_keys"] = row["right_keys"], row["left_keys"]
+        packet = dict(
+            day=now.date().isoformat(),
+            training=[asdict(catalog[k]) for k in history],
+            answers=[dict(item_key=k, answer="keep", time=before) for k in history],
+            comparisons=dict(count=1, rows=[row]),
+            candidates=[asdict(catalog[fresh])],
+            variant="text",
+        )
+        frozen, _ = planner.plan(packet, None, now)
+        return frozen["new"]
+
+    assert plan(c) == [fresh]
+    with pytest.raises(ValueError, match="Comparison outside training"):
+        plan(fresh)
+
+
 @pytest.mark.parametrize(
     ("extra", "distinct"),
     [

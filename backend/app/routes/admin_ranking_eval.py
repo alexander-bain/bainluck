@@ -35,6 +35,7 @@ from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -104,11 +105,16 @@ from app.utils.unified_labeling import (
     score_labeler_checks,
     summarize_batch_rows,
 )
+from app.services import private_card_drafts as drafts
+from app.utils import fresh_picks
 from app.utils.fun_label_batch import (
+    FRESH_PREFIX,
+    FUN_BASELINE,
     FUN_BATCHES,
     FUN_SECOND_LOOK,
     fun_reserved,
     load_fun_specs,
+    saved_title_sha256,
     second_look_receipt,
 )
 from app.utils.game_cards_label_batch import (
@@ -724,6 +730,7 @@ async def get_grades(
         RankingGrade.surface.notin_((*LABEL_SURFACES, cu_inbox_types.SURFACE, cu_inbox_types.PASS, cu_inbox_types.PLAYED_UP, cu_inbox_types.PLAYED_DOWN)),
         RankingGrade.surface != "label_search",
         RankingGrade.surface != fun_choices.SURFACE,
+        RankingGrade.surface != drafts.SURFACE,
     )
     if slate_id:
         stmt = stmt.where(RankingGrade.slate_id == slate_id)
@@ -4015,6 +4022,18 @@ async def _resolve_label_batch_spec(
     request: Request | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
+    if batch_id.startswith(FRESH_PREFIX):
+        if not owner:
+            raise HTTPException(403, "Owner access required.")
+        if batch_id != FRESH_PREFIX + today_daily_date_str():
+            raise HTTPException(404, "no such labeling batch")
+        try:
+            spec = await fresh_picks.load(db)
+        except fresh_picks.Incomplete:
+            raise HTTPException(409, "This set is unavailable. Your saved choices are safe.") from None
+        if not spec or spec["batch_id"] != batch_id:
+            raise HTTPException(404, "no such labeling batch")
+        return spec, spec
     if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
         spec = await guess_ideas.resolve(db, request, batch_id, allowed_categories)
         return spec, spec
@@ -4112,6 +4131,16 @@ class IdeasAssignment(BaseModel):
     model_config = {"extra": "forbid", "strict": True}
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     active: bool
+
+
+@router.post("/label/drafts/import")
+async def import_private_drafts(
+    request: Request, response: Response, db: AsyncSession = Depends(get_db_rw),
+) -> dict:
+    """Machine-admin write only. The signed-in owner reads through the inbox."""
+    _check_admin_secret(request=request, allow_account=False)
+    response.headers.update(drafts.PRIVATE)
+    return await drafts.import_batch(db, request)
 
 
 @router.post("/label/guess-ideas")
@@ -4399,12 +4428,22 @@ async def list_unified_label_batches(
     )
 
     extra_specs: list[dict[str, Any]] = []
+    daily_status = [STALE_SLATE_REFUSAL_MESSAGE] if refused_stale else []
     if cu_inbox is True and await guess_ideas.assigned(db, request):
         extra_specs.extend(await guess_ideas.specs(db, allowed_categories))
     access = account_access_level(request)
     if access == "owner":
         if cu_inbox is True and fun_compare is True:
             uid = _label_owner(request)
+            extra_specs.extend(await drafts.listing(db, uid, completed))
+            try:
+                picks = await fresh_picks.load(db)
+            except fresh_picks.Incomplete:
+                daily_status.append("New picks is unavailable. Your saved answers are safe.")
+                logging.getLogger(__name__).warning("Withheld an incomplete New picks set")
+            else:
+                if picks:
+                    extra_specs.append(picks)
             comparisons = await choice_service.load(db, uid)
             if comparisons.unavailable_reason:
                 comparisons.spec["unavailable_reason"] = comparisons.unavailable_reason
@@ -4479,7 +4518,7 @@ async def list_unified_label_batches(
         "flagged_resolved_count": resolved_summary["resolved_count"],
         "flagged_resolved_message": resolved_summary["banner_message"],
         "flagged_changes": resolved_summary.get("flagged_changes", []),
-        "daily_status_message": STALE_SLATE_REFUSAL_MESSAGE if refused_stale else None,
+        "daily_status_message": " ".join(daily_status) or None,
         **(
             inbox_list(
                 batches,
@@ -4505,7 +4544,9 @@ async def get_unified_label_batch(
     response: Response = None,
 ) -> dict[str, Any]:
     """Return instructions, 5 worked examples, and check-mixed cards for one 506: A or daily batch."""
-    if batch_id in OWNER_LABEL_BATCHES:
+    if batch_id.startswith(FRESH_PREFIX):
+        _label_owner(request)
+    elif batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4518,6 +4559,10 @@ async def get_unified_label_batch(
     if batch_id == fun_choices.BATCH:
         return await choice_service.detail(
             db, _label_owner(request), include_completed=include_completed is True
+        )
+    if batch_id.startswith(drafts.PREFIX):
+        return await drafts.detail(
+            db, _label_owner(request), batch_id, include_completed=include_completed is True
         )
     if batch_id.startswith(cu_inbox_types.PREFIX):
         return await cu_inbox_service.detail(db, request, batch_id, allowed_categories)
@@ -4621,7 +4666,11 @@ async def post_unified_label_answer(
     """Save one unified 506: A or daily #14562 labeling answer to ``ranking_grades``."""
     from app.routes.admin_utils import account_access_level
 
-    if body.batch_id in OWNER_LABEL_BATCHES:
+    if body.batch_id.startswith(drafts.PREFIX):
+        return await drafts.submit(db, _label_owner(request), body)
+    if body.batch_id.startswith(FRESH_PREFIX):
+        _label_owner(request)
+    elif body.batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4767,7 +4816,9 @@ async def get_unified_label_summary(
     """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
     from app.routes.admin_utils import account_access_level
 
-    if batch_id in OWNER_LABEL_BATCHES:
+    if batch_id.startswith(FRESH_PREFIX):
+        _label_owner(request)
+    elif batch_id in OWNER_LABEL_BATCHES:
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
         _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4777,6 +4828,8 @@ async def get_unified_label_summary(
     allowed_categories = await _caller_allowed_categories(db, request)
     if batch_id == fun_choices.BATCH:
         return await choice_service.detail(db, _label_owner(request), summary=True)
+    if batch_id.startswith(drafts.PREFIX):
+        return await drafts.detail(db, _label_owner(request), batch_id, summary=True)
     if batch_id.startswith(cu_inbox_types.PREFIX):
         return await cu_inbox_service.detail(db, request, batch_id, allowed_categories, summary=True)
     slate_cache: dict[str, dict[str, Any] | None] = {}
@@ -5754,6 +5807,7 @@ async def export_unified_label_answers_with_keys(
     grader: str | None = Query(None, max_length=120),
     batch_id: str | None = Query(None, max_length=120),
     db: AsyncSession = Depends(get_db),
+    response: Response = None,
 ) -> dict[str, Any]:
     """Owner-only, read-only export of unified labeling answers with stable item keys (Call 379 #5)."""
     from app.routes.admin_utils import account_access_level, require_owner_account
@@ -5763,6 +5817,10 @@ async def export_unified_label_answers_with_keys(
     else:
         _check_admin_secret(None, request=request, allow_readonly=True)
 
+    if response is not None:
+        response.headers.update(drafts.PRIVATE)
+    if isinstance(batch_id, str) and batch_id.startswith(drafts.PREFIX):
+        return await drafts.export(db, request, batch_id)
     stmt = select(RankingGrade).where(RankingGrade.surface.in_(LABEL_SURFACES))
     clean_grader = str(grader or "").strip() or None
     clean_batch = str(batch_id or "").strip() or None
@@ -5799,6 +5857,12 @@ async def export_unified_label_answers_with_keys(
             "time": r.graded_at.isoformat() if r.graded_at else None,
             "grader": str(r.grader or ""),
         }
+        # Only explicit, practice-filtered single-market reads need a wording check.
+        if clean_batch == sid and (
+            sid == FUN_BASELINE
+            or sid.startswith((FRESH_PREFIX, guess_ideas.IDEAS_PREFIX))
+        ):
+            entry["saved_title_sha256"] = saved_title_sha256(r)
         if item_kind:
             entry["kind"] = item_kind
         game_meta = _parse_game_card_answer_meta(sid, ikey)

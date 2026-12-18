@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Ruling 247: A — the single read-only admin-read script.
 
-Reads the admin token from where it already lives (``ADMIN_TOKEN`` in the
-process environment, or Heroku app ``bainluck`` config vars via ``~/.netrc``),
-never prints, logs, or stores it, and allows ONLY ``GET`` on the short list of
-addresses in ``tools/admin/readonly_allowlist.json``. The comparison export
-requires the separately provisioned ``ADMIN_READONLY_TOKEN`` in the process
-environment. It never falls back to the normal machine token or Heroku.
+Reads the required credential in memory from the process environment or Heroku
+app ``bainluck`` config vars via ``~/.netrc`` (``ADMIN_TOKEN`` for general
+allowlisted routes; ``ADMIN_READONLY_TOKEN`` for comparison and private draft
+exports, never falling back to ``ADMIN_TOKEN``), never prints, logs, or stores
+it, and allows ONLY ``GET`` on the short list of addresses in
+``tools/admin/readonly_allowlist.json``.
 
 Each use prints one audit line (time in PT, lane, address, issue) for the lane
 to post on the issue it serves.
@@ -229,31 +229,46 @@ def _default_no_redirect_urlopen(req, timeout=60):
     return opener.open(req, timeout=timeout)
 
 
-def read_admin_token(
+_READONLY_TOKEN_MIN_LEN = 32
+
+
+def _read_config_var_in_memory(
+    var_name: str,
     *,
+    min_length: int = 1,
     allow_heroku: bool = True,
     urlopen: Optional[Callable[..., Any]] = None,
-    netrc_loader: Callable[[], netrc.netrc] = netrc.netrc,
+    netrc_loader: Optional[Callable[[], netrc.netrc]] = None,
+    local_refused_message: Optional[str] = None,
 ) -> str:
-    """Read ADMIN_TOKEN in memory from env or Heroku Platform API (~/.netrc).
+    """Read ``var_name`` in memory from env or Heroku config vars (~/.netrc).
 
-    Never opens any local secret file, and never prints, logs, or stores the token.
+    Never opens any local secret file, and never prints, logs, or stores the credential.
     When ``allow_heroku`` is False (any non-production/localhost base), the real
-    Heroku token is never fetched.
+    Heroku config var is never fetched.
     """
-    token = os.environ.get("ADMIN_TOKEN")
+    raw = os.environ.get(var_name)
+    token = raw.strip() if (raw and min_length > 1) else raw
     if token:
+        if len(token) < min_length:
+            raise ReadOnlyRefusedError(
+                f"{var_name} in the environment must be at least {min_length} characters."
+            )
         return token
     if not allow_heroku:
         raise ReadOnlyRefusedError(
-            "Refused reading production Heroku ADMIN_TOKEN for a non-production base; "
-            "set ADMIN_TOKEN in the environment for localhost tests."
+            local_refused_message
+            or (
+                f"Refused reading production Heroku {var_name} for a non-production base; "
+                f"set {var_name} in the environment for localhost tests."
+            )
         )
     opener = urlopen or _default_no_redirect_urlopen
-    auth = netrc_loader().authenticators("api.heroku.com")
+    loader = netrc_loader or netrc.netrc
+    auth = loader().authenticators("api.heroku.com")
     if not auth:
         raise ReadOnlyRequestError(
-            "ADMIN_TOKEN unset and no api.heroku.com entry in ~/.netrc"
+            f"{var_name} unset and no api.heroku.com entry in ~/.netrc"
         )
     heroku_key = auth[2]
     req = urllib.request.Request(
@@ -269,12 +284,57 @@ def read_admin_token(
             payload = json.load(resp)
     except Exception as exc:
         raise ReadOnlyRequestError(
-            f"Failed to read ADMIN_TOKEN from Heroku: {scrub_token(str(exc), heroku_key)}"
+            f"Failed to read {var_name} from Heroku: {scrub_token(str(exc), heroku_key)}"
         ) from None
-    token = payload.get("ADMIN_TOKEN") if isinstance(payload, dict) else None
-    if not token:
-        raise ReadOnlyRequestError("ADMIN_TOKEN is not set on the Heroku app")
-    return str(token)
+    value = payload.get(var_name) if isinstance(payload, dict) else None
+    cleaned = str(value).strip() if (value is not None and min_length > 1) else value
+    if not cleaned:
+        if min_length > 1:
+            raise ReadOnlyRefusedError(
+                f"{var_name} is not set on Heroku app {HEROKU_APP}."
+            )
+        raise ReadOnlyRequestError(f"{var_name} is not set on the Heroku app")
+    text = str(cleaned)
+    if len(text) < min_length:
+        raise ReadOnlyRefusedError(
+            f"{var_name} on Heroku must be at least {min_length} characters."
+        )
+    return text
+
+
+def read_admin_token(
+    *,
+    allow_heroku: bool = True,
+    urlopen: Optional[Callable[..., Any]] = None,
+    netrc_loader: Optional[Callable[[], netrc.netrc]] = None,
+) -> str:
+    """Read ADMIN_TOKEN in memory from env or Heroku Platform API (~/.netrc)."""
+    return _read_config_var_in_memory(
+        "ADMIN_TOKEN",
+        min_length=1,
+        allow_heroku=allow_heroku,
+        urlopen=urlopen,
+        netrc_loader=netrc_loader,
+    )
+
+
+def read_admin_readonly_token(
+    *,
+    allow_heroku: bool = True,
+    urlopen: Optional[Callable[..., Any]] = None,
+    netrc_loader: Optional[Callable[[], netrc.netrc]] = None,
+) -> str:
+    """Read ADMIN_READONLY_TOKEN in memory from env or Heroku Platform API (~/.netrc)."""
+    if not allow_heroku:
+        raise ReadOnlyRefusedError("Local export tests require a test provider.")
+    return _read_config_var_in_memory(
+        "ADMIN_READONLY_TOKEN",
+        min_length=_READONLY_TOKEN_MIN_LEN,
+        allow_heroku=allow_heroku,
+        urlopen=urlopen,
+        netrc_loader=netrc_loader,
+        local_refused_message="Local export tests require a test provider.",
+    )
 
 
 def readonly_get(
@@ -301,18 +361,15 @@ def readonly_get(
     opener = urlopen or _default_no_redirect_urlopen
     if token_provider is not None:
         token = token_provider()
-    elif path == "/api/admin/ranking/label/comparisons-export":
-        # This route refuses the general machine credential. Match the
-        # server's minimum length and never load this credential for localhost.
-        if not is_prod:
-            raise ReadOnlyRefusedError(
-                "Local comparison tests require a test provider."
-            )
-        token = (os.environ.get("ADMIN_READONLY_TOKEN") or "").strip()
-        if len(token) < 32:
-            raise ReadOnlyRefusedError(
-                "Comparison export requires ADMIN_READONLY_TOKEN in the environment."
-            )
+    elif path == "/api/admin/ranking/label/comparisons-export" or (
+        path == "/api/admin/ranking/label/answers-export"
+        and any(
+            key == "batch_id" and value.startswith("label-drafts-")
+            for key, value in urllib.parse.parse_qsl(query, keep_blank_values=True)
+        )
+    ):
+        # These exports refuse the general machine credential and never fall back to ADMIN_TOKEN.
+        token = read_admin_readonly_token(allow_heroku=is_prod, urlopen=opener)
     else:
         token = read_admin_token(allow_heroku=is_prod, urlopen=opener)
 

@@ -98,7 +98,14 @@ def plan(packet, previous, now: datetime, consumed=(), *, pair_keys=None):
         k = row["item_key"]
         require(k not in grades and k in history and instant(row["time"]) < now)
         grades[k] = row["answer"]
-    require(all(instant(x["time"]) < now for x in comparison["rows"]))
+    # Every displayed market is prior exposure, even if the vote contributes
+    # no training loss (ties, repeats and all members of a presentation).
+    for row in comparison["rows"]:
+        require(instant(row["time"]) < now)
+        require(
+            set(row["left_keys"] + row["right_keys"]) <= history.keys(),
+            "Comparison outside training",
+        )
     require(set(history) == set(grades), "Incomplete training population")
     fresh = markets(packet["candidates"])
     require(fresh and not (fresh.keys() & history.keys()))

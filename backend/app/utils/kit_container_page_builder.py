@@ -22,6 +22,8 @@ from app.utils.feed_reasons import _display_pct
 from app.utils.graded_card import rendered_percent
 from app.utils.kit_v1_spec import (
     ALLOWED_KIT_IMAGE_HOSTS,
+    _has_first_and_last_name,
+    _initials_for_label,
     _is_valid_image_url,
     _make_kit_card,
     _mark_bar_single,
@@ -1572,18 +1574,23 @@ def _is_threshold_or_date_outcome_set(outs: Sequence[Mapping[str, Any]], default
 
 
 def _lookup_subject_art(name: str, art_map: Mapping[str, Mapping[str, Any]]) -> dict[str, Any] | None:
-    low = (name or "").strip().lower()
-    if low in art_map:
-        entry = art_map[low]
-        url = str(entry.get("url") or entry.get("image_url") or "")
-        if _is_valid_image_url(url):
-            return _mark_picture(
-                url=url,
-                alt=name,
-                subject_kind=str(entry.get("subject_kind") or "person"),
-                size="sm",
-                contain=True,
-            )
+    raw = (name or "").strip()
+    low = raw.lower()
+    slug_key = re.sub(r"[^a-z0-9]+", "-", low).strip("-")
+    for key in (low, slug_key):
+        if key and key in art_map:
+            entry = art_map[key]
+            url = str(entry.get("url") or entry.get("image_url") or "")
+            if _is_valid_image_url(url):
+                raw_kind = str(entry.get("subject_kind") or entry.get("kind") or "person")
+                eff_kind = raw_kind if (raw_kind != "person" or _has_first_and_last_name(raw)) else "topic"
+                return _mark_picture(
+                    url=url,
+                    alt=name,
+                    subject_kind=eff_kind,
+                    size="sm",
+                    contain=True,
+                )
     try:
         logo_url, kind = _team_logo(name)
     except (ValueError, KeyError, LookupError):
@@ -2283,72 +2290,156 @@ def _predicate_tokens(name: str, *, entity_tokens: set[str] | frozenset[str] = f
     }
 
 
+def _multi_frontrunner_summary(
+    market: Mapping[str, Any],
+    *,
+    ref_now: datetime,
+) -> tuple[dict[str, Any], float, int | None, int] | None:
+    """Return `(top_outcome, frac, outcome_id, pct)` for a multi-outcome market's named leader."""
+    if _is_binary_market(market):
+        return None
+    outs = _eligible_multi_contender_outcomes(market, ref_now=ref_now, exclude_other=True)
+    if not outs:
+        return None
+    top_o = outs[0]
+    name = str(top_o.get("name") or "").strip()
+    if not name:
+        return None
+    prob = float(top_o["prob"])
+    pct = int(top_o["rendered_percent"])
+    oid = top_o.get("provenance_outcome_id") if top_o.get("provenance_market_id") is not None else top_o.get("id")
+    return top_o, prob, oid, pct
+
+
+def _format_multi_row_label(
+    market_name: str,
+    contender_name: str,
+    all_market_names: Sequence[str],
+    *,
+    max_len: int = 80,
+) -> str:
+    """Format a clear `<market>: <contender>` row label for cross-race multi-outcome sections."""
+    contender = " ".join(str(contender_name or "").split()).strip()
+    prefix_budget = max(24, max_len - min(30, len(contender) + 2))
+    q_short = _distinguishing_row_label(market_name, all_market_names, max_len=prefix_budget)
+    sig_words = [
+        w for w in re.findall(r"[a-z]+", q_short.lower())
+        if w not in _GENERIC_STOPWORDS and w not in {"winner", "winners", "champion", "champions", "leader", "leaders"}
+    ]
+    if not sig_words:
+        q_short = _short_label(" ".join(str(market_name or "").split()).rstrip("?"), prefix_budget)
+    if not contender:
+        return _short_label(q_short, max_len)
+    if contender.lower() in q_short.lower():
+        return _short_label(q_short, max_len)
+    return _short_label(f"{q_short}: {contender}", max_len)
+
+
 def _build_shared_scale_section(
     slug: str,
     kicker: str,
     markets: Sequence[Mapping[str, Any]],
     used_ids: set[int],
     *,
+    now: datetime | None = None,
     require_cluster: bool = True,
     entity_tokens: set[str] | frozenset[str] = frozenset(),
     family_headline: str | None = None,
     seen_headlines: set[str] | frozenset[str] = frozenset(),
     subject_tokens: set[str] | frozenset[str] | None = None,
+    max_items: int = 5,
 ) -> dict[str, Any] | None:
-    """Axis section comparing >= 3 open binary markets sharing a predicate with >= 10 pt spread."""
+    """Axis section comparing >= 3 open markets with >= 10 pt spread (binary first, else multi-outcome leaders)."""
+    ref_now = _parse_iso_dt(now) or datetime.now(timezone.utc)
+    eff_subj = set(subject_tokens) if subject_tokens is not None else set(entity_tokens)
     pool = [m for m in markets if int(m["id"]) not in used_ids and _is_binary_market(m)]
-    if len(pool) < 3:
+    chosen_rows: list[tuple[Mapping[str, Any], str, float, int | None, int]] = []
+    consumed_rows: list[Mapping[str, Any]] = []
+    picked_titles: list[str] = []
+
+    if len(pool) >= 3:
+        # Prefer markets sharing >= 2 non-stopword predicate tokens BEYOND the entity name itself
+        clusters: list[list[Mapping[str, Any]]] = []
+        tok_map = {int(m["id"]): _predicate_tokens(str(m.get("name") or ""), entity_tokens=entity_tokens) for m in pool}
+        for seed_m in pool:
+            seed_toks = tok_map[int(seed_m["id"])]
+            if not seed_toks:
+                continue
+            grp = [m for m in pool if len(seed_toks & tok_map[int(m["id"])]) >= min(2, len(seed_toks))]
+            if len(grp) >= 3:
+                clusters.append(grp)
+        if not require_cluster or clusters:
+            chosen_pool = max(clusters, key=len, default=pool)
+            monotonic_chosen = _drop_inverted_threshold_rows([
+                {
+                    "market": m,
+                    "rung_text": str(m.get("name") or ""),
+                    "pct_by_col": {"p": _top_outcome_cell(m)[2]},
+                    "consensus_key": (_sources_count(m), int(m.get("volume_24h") or 0)),
+                }
+                for m in chosen_pool
+            ])
+            chosen_pool = [e["market"] for e in monotonic_chosen]
+            if len(chosen_pool) >= 3:
+                pcts = [_top_outcome_cell(m)[2] for m in chosen_pool]
+                if (max(pcts) - min(pcts)) >= 10:
+                    ranked_all = sorted(chosen_pool, key=lambda m: (-_top_probability(m), int(m["id"])))
+                    selected_rows, consumed_rows = _dedupe_by_rendered_label(
+                        ranked_all,
+                        limit=max(3, int(max_items)),
+                        max_len=80,
+                    )
+                    if len(selected_rows) >= 3:
+                        for m, title in selected_rows:
+                            frac, oid, pct = _top_outcome_cell(m)
+                            chosen_rows.append((m, title, frac, oid, pct))
+                        picked_titles = [str(m.get("name") or "") for m, _ in selected_rows]
+
+    if not chosen_rows and not require_cluster:
+        multi_cands: list[tuple[Mapping[str, Any], str, float, int | None, int]] = []
+        for m in markets:
+            mid = int(m["id"])
+            if mid in used_ids or _is_binary_market(m):
+                continue
+            summary = _multi_frontrunner_summary(m, ref_now=ref_now)
+            if summary is None:
+                continue
+            top_o, frac, oid, pct = summary
+            multi_cands.append((m, str(top_o["name"]), frac, oid, pct))
+        if len(multi_cands) >= 3:
+            pcts_m = [item[4] for item in multi_cands]
+            if (max(pcts_m) - min(pcts_m)) >= 10:
+                multi_cands.sort(key=lambda item: (-item[2], -int(item[0].get("volume_24h") or 0), int(item[0]["id"])))
+                by_mid = {int(item[0]["id"]): item for item in multi_cands}
+                selected_m, consumed_m = _dedupe_by_rendered_label(
+                    [item[0] for item in multi_cands],
+                    limit=max(3, int(max_items)),
+                    max_len=80,
+                )
+                if len(selected_m) >= 3:
+                    all_names = [str(m.get("name") or "") for m, _ in selected_m]
+                    for m, _ in selected_m:
+                        _, contender_name, frac, oid, pct = by_mid[int(m["id"])]
+                        row_lbl = _format_multi_row_label(str(m.get("name") or ""), contender_name, all_names)
+                        chosen_rows.append((m, row_lbl, frac, oid, pct))
+                    consumed_rows = consumed_m
+                    picked_titles = all_names
+
+    if len(chosen_rows) < 3:
         return None
 
-    # Prefer markets sharing >= 2 non-stopword predicate tokens BEYOND the entity name itself
-    clusters: list[list[Mapping[str, Any]]] = []
-    tok_map = {int(m["id"]): _predicate_tokens(str(m.get("name") or ""), entity_tokens=entity_tokens) for m in pool}
-    for seed_m in pool:
-        seed_toks = tok_map[int(seed_m["id"])]
-        if not seed_toks:
-            continue
-        grp = [m for m in pool if len(seed_toks & tok_map[int(m["id"])]) >= min(2, len(seed_toks))]
-        if len(grp) >= 3:
-            clusters.append(grp)
-    if require_cluster and not clusters:
-        return None
-    chosen_pool = max(clusters, key=len, default=pool)
-    monotonic_chosen = _drop_inverted_threshold_rows([
-        {
-            "market": m,
-            "rung_text": str(m.get("name") or ""),
-            "pct_by_col": {"p": _top_outcome_cell(m)[2]},
-            "consensus_key": (_sources_count(m), int(m.get("volume_24h") or 0)),
-        }
-        for m in chosen_pool
-    ])
-    chosen_pool = [e["market"] for e in monotonic_chosen]
-    if len(chosen_pool) < 3:
-        return None
-    pcts = [_top_outcome_cell(m)[2] for m in chosen_pool]
-    if (max(pcts) - min(pcts)) < 10:
-        return None
-
-    ranked_all = sorted(chosen_pool, key=lambda m: (-_top_probability(m), int(m["id"])))
-    selected_rows, consumed_rows = _dedupe_by_rendered_label(ranked_all, limit=5, max_len=80)
-    if len(selected_rows) < 3:
-        return None
-    ranked = [m for m, _ in selected_rows]
-    ranked_titles = [str(m.get("name") or "") for m in ranked]
-    top_frac, _, top_pct = _top_outcome_cell(ranked[0])
+    top_m, top_title, top_frac, _, top_pct = chosen_rows[0]
     top_pct_str = _pct_display(top_frac, top_pct)
-    top_title = selected_rows[0][1]
     caption_label = top_title
     if len(top_title.split()) <= 3 and re.match(
         r"^(?:below|above|over|under|at\s+least|\$|\d)",
         top_title,
         re.IGNORECASE,
     ):
-        caption_label = _short_label(str(ranked[0].get("name") or top_title), 120)
+        caption_label = _short_label(str(top_m.get("name") or top_title), 120)
     series: list[dict[str, Any]] = []
     rows_meta: list[dict[str, Any]] = []
-    for m, title in selected_rows:
-        frac, oid, pct = _top_outcome_cell(m)
+    for m, title, frac, oid, pct in chosen_rows:
         pct_str = _pct_display(frac, pct)
         series.append({
             "id": f"{slug}-ax-{m['id']}",
@@ -2364,16 +2455,15 @@ def _build_shared_scale_section(
             "deadline_dt": _closing_deadline_dt(m),
         })
 
-    eff_subj = set(subject_tokens) if subject_tokens is not None else set(entity_tokens)
     headline = _derive_section_headline(
         "shared_scale",
-        ranked_titles,
+        picked_titles,
         family_headline,
         seen_headlines,
         subject_tokens=eff_subj,
         rows_meta=rows_meta,
     )
-    src_count = max(_sources_count(m) for m in ranked)
+    src_count = max(_sources_count(m) for m, *_ in chosen_rows)
     card = _finalize_section(_make_kit_card(
         card_id=f"{slug}-shared-scale",
         layout="axis",
@@ -2419,84 +2509,109 @@ def _build_countdown_section(
     eff_subj = set(subject_tokens) if subject_tokens is not None else _subject_tokens_from_headline(family_headline)
     seen_base = {_heading_base_key(s, eff_subj) for s in seen_headlines if s}
     near: list[tuple[int, float, Mapping[str, Any]]] = []
+    near_multi: list[tuple[int, float, Mapping[str, Any], str, int | None, int]] = []
     for m in markets:
         mid = int(m["id"])
-        if mid in used_ids or not _is_binary_market(m):
+        if mid in used_ids:
             continue
         res_dt = _parse_iso_dt(m.get("resolution_date") or m.get("close_time"))
         if res_dt is None:
             continue
         days = int((res_dt - now).total_seconds() // 86400)
-        if 1 <= days <= 45:
+        if not (1 <= days <= 45):
+            continue
+        if _is_binary_market(m):
             near.append((days, -_top_probability(m), m))
-    if len(near) < 2:
-        return None
-    near.sort(key=lambda t: (t[0], t[1], int(t[2]["id"])))
-    monotonic_near = _drop_inverted_threshold_rows([
-        {
-            "market": t[2],
-            "rung_text": str(t[2].get("name") or ""),
-            "pct_by_col": {"p": _top_outcome_cell(t[2])[2]},
-            "consensus_key": (_sources_count(t[2]), int(t[2].get("volume_24h") or 0)),
-        }
-        for t in near
-    ])
-    near_markets = [e["market"] for e in monotonic_near]
-    all_unique, all_consumed = _dedupe_by_rendered_label(
-        near_markets,
-        limit=max(12, len(near_markets)),
-        max_len=80,
-    )
-    if len(all_unique) < 2:
-        return None
+        else:
+            summary = _multi_frontrunner_summary(m, ref_now=now)
+            if summary is not None:
+                top_o, frac, oid, pct = summary
+                near_multi.append((days, -frac, m, str(top_o["name"]), oid, pct))
 
-    selected_rows = all_unique[:4]
+    selected_cells: list[tuple[Mapping[str, Any], str, int, float, int | None, int]] = []
     consumed_rows: list[Mapping[str, Any]] = []
-    top4_titles = [str(m.get("name") or "") for m, _ in selected_rows]
-    top4_has_full_theme = any(
-        all(pat.search(t) for t in top4_titles)
-        and _heading_base_key(_title_case_phrase(label), eff_subj) not in seen_base
-        for pat, label in _SECTION_THEME_PATTERNS
-    )
-    # Split out homogeneous thematic sub-clusters (e.g. praise without mixing an insult, or RT scores)
-    # only when the natural top-4 mix would have to fall back to a generic deadline.
-    if not top4_has_full_theme and len(all_unique) >= 3:
-        best_cluster: list[tuple[Mapping[str, Any], str]] | None = None
-        best_score: tuple[int, int] = (0, 0)
-        for idx, (pat, label) in enumerate(_SECTION_THEME_PATTERNS):
-            bkey = _heading_base_key(_title_case_phrase(label), eff_subj)
-            if bkey in seen_base or _title_case_phrase(label).lower() in _BANNED_SECTION_HEADINGS:
-                continue
-            matched = [(m, lbl) for m, lbl in all_unique if pat.search(str(m.get("name") or ""))]
-            if len(matched) >= 2:
-                score = (min(4, len(matched)), -idx)
-                if score > best_score:
-                    best_score = score
-                    best_cluster = matched[:4]
-        if best_cluster is not None:
-            selected_rows = best_cluster
-            consumed_rows = [m for m, _ in selected_rows]
+    if len(near) >= 2:
+        near.sort(key=lambda t: (t[0], t[1], int(t[2]["id"])))
+        monotonic_near = _drop_inverted_threshold_rows([
+            {
+                "market": t[2],
+                "rung_text": str(t[2].get("name") or ""),
+                "pct_by_col": {"p": _top_outcome_cell(t[2])[2]},
+                "consensus_key": (_sources_count(t[2]), int(t[2].get("volume_24h") or 0)),
+            }
+            for t in near
+        ])
+        near_markets = [e["market"] for e in monotonic_near]
+        all_unique, all_consumed = _dedupe_by_rendered_label(
+            near_markets,
+            limit=max(12, len(near_markets)),
+            max_len=80,
+        )
+        if len(all_unique) >= 2:
+            selected_rows = all_unique[:4]
+            top4_titles = [str(m.get("name") or "") for m, _ in selected_rows]
+            top4_has_full_theme = any(
+                all(pat.search(t) for t in top4_titles)
+                and _heading_base_key(_title_case_phrase(label), eff_subj) not in seen_base
+                for pat, label in _SECTION_THEME_PATTERNS
+            )
+            if not top4_has_full_theme and len(all_unique) >= 3:
+                best_cluster: list[tuple[Mapping[str, Any], str]] | None = None
+                best_score: tuple[int, int] = (0, 0)
+                for idx, (pat, label) in enumerate(_SECTION_THEME_PATTERNS):
+                    bkey = _heading_base_key(_title_case_phrase(label), eff_subj)
+                    if bkey in seen_base or _title_case_phrase(label).lower() in _BANNED_SECTION_HEADINGS:
+                        continue
+                    matched = [(m, lbl) for m, lbl in all_unique if pat.search(str(m.get("name") or ""))]
+                    if len(matched) >= 2:
+                        score = (min(4, len(matched)), -idx)
+                        if score > best_score:
+                            best_score = score
+                            best_cluster = matched[:4]
+                if best_cluster is not None:
+                    selected_rows = best_cluster
+                    consumed_rows = [m for m, _ in selected_rows]
 
-    if not consumed_rows:
-        picked_ids = {int(m["id"]) for m, _ in selected_rows}
-        consumed_rows = [
-            m for m in all_consumed
-            if int(m["id"]) in picked_ids
-            or _normalize_question_key(str(m.get("name") or ""))
-            in {_normalize_question_key(str(pm.get("name") or "")) for pm, _ in selected_rows}
-        ]
+            if not consumed_rows:
+                picked_ids = {int(m["id"]) for m, _ in selected_rows}
+                consumed_rows = [
+                    m for m in all_consumed
+                    if int(m["id"]) in picked_ids
+                    or _normalize_question_key(str(m.get("name") or ""))
+                    in {_normalize_question_key(str(pm.get("name") or "")) for pm, _ in selected_rows}
+                ]
+            for m, title in selected_rows:
+                res_dt = _parse_iso_dt(m.get("resolution_date") or m.get("close_time"))
+                days = int((res_dt - now).total_seconds() // 86400) if res_dt else 1
+                frac, oid, pct = _top_outcome_cell(m)
+                selected_cells.append((m, title, days, frac, oid, pct))
 
-    picked = [m for m, _ in selected_rows]
+    if len(selected_cells) < 2 and len(near_multi) >= 2:
+        near_multi.sort(key=lambda t: (t[0], t[1], int(t[2]["id"])))
+        by_mid_nm = {int(t[2]["id"]): t for t in near_multi}
+        unique_nm, consumed_nm = _dedupe_by_rendered_label(
+            [t[2] for t in near_multi],
+            limit=4,
+            max_len=80,
+        )
+        if len(unique_nm) >= 2:
+            all_names_nm = [str(m.get("name") or "") for m, _ in unique_nm]
+            selected_cells = []
+            for m, _ in unique_nm:
+                days, neg_frac, _, contender_name, oid, pct = by_mid_nm[int(m["id"])]
+                row_lbl = _format_multi_row_label(str(m.get("name") or ""), contender_name, all_names_nm)
+                selected_cells.append((m, row_lbl, days, -neg_frac, oid, pct))
+            consumed_rows = consumed_nm
+
+    if len(selected_cells) < 2:
+        return None
+
+    picked = [item[0] for item in selected_cells]
     picked_titles = [str(m.get("name") or "") for m in picked]
     items: list[dict[str, Any]] = []
     rows_meta: list[dict[str, Any]] = []
-    first_days = 1
-    for idx_r, (m, title) in enumerate(selected_rows):
-        res_dt = _parse_iso_dt(m.get("resolution_date") or m.get("close_time"))
-        days = int((res_dt - now).total_seconds() // 86400) if res_dt else 1
-        if idx_r == 0:
-            first_days = days
-        frac, oid, pct = _top_outcome_cell(m)
+    first_days = selected_cells[0][2]
+    for m, title, days, frac, oid, pct in selected_cells:
         pct_str = _pct_display(frac, pct)
         items.append({
             "id": f"{slug}-cd-{m['id']}",
@@ -2509,9 +2624,10 @@ def _build_countdown_section(
         })
         rows_meta.append({"days": days, "pct": pct, "deadline_dt": _closing_deadline_dt(m)})
 
-    first_frac, _, first_pct = _top_outcome_cell(picked[0])
+    first_frac = selected_cells[0][3]
+    first_pct = selected_cells[0][5]
     first_pct_str = _pct_display(first_frac, first_pct)
-    first_title = selected_rows[0][1]
+    first_title = selected_cells[0][1]
     headline = _derive_section_headline(
         "countdown",
         picked_titles,
@@ -2682,10 +2798,11 @@ def _build_casting_sheet_section(
     seen_headlines: set[str] | frozenset[str] = frozenset(),
     subject_tokens: set[str] | frozenset[str] | None = None,
 ) -> dict[str, Any] | None:
-    """Stack casting_sheet section ONLY when every printed contender row has verified HTTPS art."""
+    """Stack casting_sheet section when >= 1 printed contender row has verified HTTPS art (387: A)."""
     ref_now = _parse_iso_dt(now) or datetime.now(timezone.utc)
     eff_subj = set(subject_tokens) if subject_tokens is not None else _subject_tokens_from_headline(family_headline)
     art_map = _verified_art_by_key()
+    candidates_cs: list[tuple[int, int, Mapping[str, Any], list[dict[str, Any]], list[dict[str, Any] | None]]] = []
     for m in sorted(markets, key=lambda x: (-int(x.get("volume_24h") or 0), int(x["id"]))):
         mid = int(m["id"])
         if mid in used_ids or _is_binary_market(m):
@@ -2694,8 +2811,18 @@ def _build_casting_sheet_section(
         if not outs:
             continue
         pics = [_lookup_subject_art(o["name"], art_map) for o in outs]
-        if not all(p is not None and p.get("url", "").split("/")[2] in ALLOWED_KIT_IMAGE_HOSTS for p in pics):
+        verified_cnt = sum(
+            1
+            for p in pics
+            if p is not None and p.get("url") and str(p["url"]).split("/")[2] in ALLOWED_KIT_IMAGE_HOSTS
+        )
+        if verified_cnt < 1:
             continue
+        candidates_cs.append((-verified_cnt, -int(m.get("volume_24h") or 0), m, outs, pics))
+
+    candidates_cs.sort(key=lambda item: (item[0], item[1], int(item[2]["id"])))
+    for _, _, m, outs, pics in candidates_cs:
+        mid = int(m["id"])
         items = []
         for idx_o, (o, pic) in enumerate(zip(outs, pics)):
             prob = float(o["prob"])
@@ -2703,11 +2830,23 @@ def _build_casting_sheet_section(
             pct_str = _pct_display(prob, pct)
             prov_mid = int(o.get("provenance_market_id") or mid)
             prov_oid = o.get("provenance_outcome_id") if o.get("provenance_market_id") is not None else o.get("id")
+            mark_pic = (
+                pic
+                if (pic is not None and pic.get("url") and str(pic["url"]).split("/")[2] in ALLOWED_KIT_IMAGE_HOSTS)
+                else _mark_picture(
+                    url=None,
+                    alt=o["name"],
+                    subject_kind="topic",
+                    size="sm",
+                    contain=True,
+                    initials=_initials_for_label(o["name"]),
+                )
+            )
             items.append({
                 "id": f"{slug}-cs-{mid}-{idx_o}",
                 "provenance": {"market_id": prov_mid, "outcome_id": prov_oid},
                 "marks": [
-                    pic,
+                    mark_pic,
                     _mark_word(o["name"], style="row", tone="primary", align="left", width="flex", bold=(idx_o == 0)),
                     _mark_number(pct, pct_str, unit="%", tone="primary", prominence="primary", align="right", width="auto"),
                 ],
@@ -3113,13 +3252,37 @@ def propose_container_page_for_family(
     # Order prioritizes structural variety first; plain_bar_stack is strictly last resort (388: A).
     _try_append(_build_scoreboard_grid_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
     _try_append(_build_dated_tiles_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
-    _try_append(_build_shared_scale_section, slug, resolved_kicker, clean_markets, used_ids, require_cluster=True, entity_tokens=entity_tokens)
+    _remaining_cnt = sum(1 for m in clean_markets if int(m["id"]) not in used_ids)
+    _ss_limit = 3 if _remaining_cnt <= 5 else 5
+    _try_append(
+        _build_shared_scale_section,
+        slug,
+        resolved_kicker,
+        clean_markets,
+        used_ids,
+        now=ref_now,
+        require_cluster=True,
+        entity_tokens=entity_tokens,
+        max_items=_ss_limit,
+    )
     _try_append(_build_countdown_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
     _try_append(_build_one_in_n_section, slug, resolved_kicker, clean_markets, used_ids)
     _try_append(_build_casting_sheet_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
 
     if len(sections) < 3 and "shared_scale" not in seen_variants:
-        _try_append(_build_shared_scale_section, slug, resolved_kicker, clean_markets, used_ids, require_cluster=False, entity_tokens=entity_tokens)
+        _remaining_cnt = sum(1 for m in clean_markets if int(m["id"]) not in used_ids)
+        _ss_limit = 3 if _remaining_cnt <= 5 else 5
+        _try_append(
+            _build_shared_scale_section,
+            slug,
+            resolved_kicker,
+            clean_markets,
+            used_ids,
+            now=ref_now,
+            require_cluster=False,
+            entity_tokens=entity_tokens,
+            max_items=_ss_limit,
+        )
     if len(sections) < 3:
         _try_append(_build_plain_bar_stack_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
 

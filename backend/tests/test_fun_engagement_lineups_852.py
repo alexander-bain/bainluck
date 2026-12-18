@@ -77,6 +77,63 @@ def test_malformed_or_ambiguous_headline_cannot_fill_the_third_place(bad):
     assert not lineups("two", rows, set())
 
 
+@pytest.mark.parametrize("second_couple", [False, True])
+def test_modifiers_cannot_turn_one_or_two_couples_into_a_lineup(second_couple):
+    titles = [
+        f"Fenn Vale and Rue Finch {word} Engaged This Year?"
+        for word in ("Secretly", "Publicly", "Soon")
+    ]
+    if second_couple:
+        titles[-1] = TITLES[1]
+    rows = markets(*titles, *(f"Will pond {i} freeze?" for i in range(110)))
+    for day in range(12):
+        deck = fc.deck(str(day), rows, set(), [])
+        assert len(deck) == 50
+        assert all(len(side.markets) < 3 for x in deck for side in (x.left, x.right))
+
+
+def test_ambiguous_third_word_is_skipped_instead_of_truncating_a_name():
+    rows = markets(
+        *TITLES,
+        "Moon Bay and Pine Hill Soon Engaged This Year?",
+        "Moon Bay and Pine Hill West Engaged This Year?",
+    )
+    (group,) = lineups("one", rows, set())
+    assert set(group) == set(rows[:3])
+
+
+@pytest.mark.parametrize("same_date", [True, False])
+def test_single_name_and_title_case_modifier_cannot_supply_extra_couples(same_date):
+    rows = markets(
+        *(
+            f"Fenn Vale and Rue {suffix} Engaged "
+            + ("This Year?" if same_date else f"Before {2040 + i}?")
+            for i, suffix in enumerate(("Secretly", "Publicly", "Soon"))
+        ),
+        *TITLES[1:],
+    )
+    for i in range(12):
+        day = str(i)
+        assert not lineups(day, rows[:3], set())
+        assert not lineups(day, rows[:4], set())
+        (group,) = lineups(day, rows, set())
+        assert len(group) == 3 and set(rows[-2:]) <= set(group)
+        assert lineups(day, rows[::-1], set()) == [group]
+
+
+def test_short_and_full_phrases_conflict_in_either_order_but_keep_distinct_names():
+    rows = markets(
+        "Fenn Vale and Rue Soon engaged in 2041?",
+        "Will Rue Finch and Fenn Vale get engaged in 2041?",
+        "Will Fenn Vale and Rue Lake get engaged in 2042?",
+        "Fenn Vale and Sol Finch engaged in 2043?",
+    )
+    for i in range(12):
+        assert not lineups(str(i), [rows[0], rows[1], rows[3]], set())
+        (group,) = lineups(str(i), rows[1:], set())
+        assert set(group) == set(rows[1:])
+
+
 def test_three_headlines_can_join_an_ordinary_proposition_in_the_dealt_card():
     fourth = "Will Piper Dew and Marlo Reed become engaged by 2041?"
     target = markets(*TITLES, fourth)
@@ -117,3 +174,29 @@ def test_short_headlines_accept_middle_names_and_distinct_visible_marks():
         ],
         set(),
     )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "Zed Moor and Abe {} Engaged This Year?",
+        "Will Fenn Vale and Rue Finch {} get engaged in 2041?",
+        "Will Fenn Vale and Rue {} get engaged in 2041?",
+        "Will Fenn Vale And Rue {} Get Engaged In 2041?",
+        "Will Zed Moor & Abe {} become engaged in 2041?",
+    ],
+)
+def test_a_modifier_at_either_partner_boundary_is_not_a_new_couple(pattern):
+    modifiers = (
+        ("Secretly", "Publicly", "Soon")
+        if " Engaged " in pattern
+        else ("secretly", "publicly", "finally")
+    )
+    rows = markets(*(pattern.format(word) for word in modifiers), *TITLES[1:])
+    for i in range(12):
+        day = str(i)
+        assert not lineups(day, rows[:3], set())
+        assert not lineups(day, rows[:4], set())
+        (group,) = lineups(day, rows, set())
+        assert len(group) == 3 and set(rows[-2:]) <= set(group)
+        assert lineups(day, rows[::-1], set()) == [group]

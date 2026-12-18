@@ -880,21 +880,39 @@ _DISTINCT_GAME_OR_STEP_RE = re.compile(
 )
 
 
+_R07_MISSING_ZERO_RE = re.compile(
+    r"\b(?:blank|missing|absent|empty|unreported|unrated|unreviewed|omitted|void|"
+    r"no\s+(?:reviews?|entr(?:y|ies)|reports?|readings?|records?|values?|data))\b"
+    r"[^.?!]{0,60}?\b(?P<op1>(?:as|means?|equals?|becomes?)\s+|"
+    r"(?:read|treat\w*|count\w*|scor\w*|show\w*|record\w*|log\w*|mark\w*|interpret\w*|take\w*|report\w*|enter\w*|fill\w*|set\w*|default\w*)"
+    r"\s+(?:it\s+|them\s+|that\s+|this\s+)?(?:as\s+|to\s+|at\s+|for\s+|=\s*)?)"
+    r"(?<!non-)(?<!non\s)(?:a\s+)?(?:zero|0|nil|nothing)\b|"
+    r"\b(?P<op2>(?:records?|logs?|counts?|shows?|treats?|reads?|defaults?\s+to|sets?\s+(?:missing|blank|absent|empty)\s+to))\s+"
+    r"(?:it\s+|them\s+)?(?:as\s+)?(?<!non-)(?<!non\s)(?:a\s+)?(?:zero|0|nil)\b",
+    re.I,
+)
+_R07_NEGATION_PREFIX = (
+    r"\b(?:not|never|neither|nor|cannot|can['’]t|won['’]t|don['’]t|doesn['’]t|didn['’]t|"
+    r"isn['’]t|aren['’]t|wasn['’]t|weren['’]t|hasn['’]t|haven['’]t|hadn['’]t|wouldn['’]t|shouldn['’]t)"
+    r"\s+(?:(?:be|being|get|getting|have|to|ever|automatically)\s+){0,3}"
+)
+_R07_NEGATED_OP_BEFORE_RE = re.compile(rf"{_R07_NEGATION_PREFIX}$", re.I)
+_R07_NEGATED_AS_BEFORE_RE = re.compile(rf"{_R07_NEGATION_PREFIX}(?:[a-z]+\s+)?$", re.I)
+
+
 def _check_r07_both_readings(ctx: SheetV3Context) -> list[str]:
     ev = f"{ctx.evidence} {ctx.market_rules}".strip()
-    if re.search(
-        r"\b(?:blank|missing|absent|empty|unreported|unrated|unreviewed|omitted|void|"
-        r"no\s+(?:reviews?|entr(?:y|ies)|reports?|readings?|records?|values?|data))\b"
-        r"[^.?!]{0,60}\b(?:(?:as|means?|equals?|becomes?)\s+|"
-        r"(?:read|treat\w*|count\w*|scor\w*|show\w*|record\w*|log\w*|mark\w*|interpret\w*|take\w*|report\w*|enter\w*|fill\w*|set\w*|default\w*)"
-        r"\s+(?:it\s+|them\s+|that\s+|this\s+)?(?:as\s+|to\s+|at\s+|for\s+|=\s*)?)"
-        r"(?:a\s+)?(?:zero|0|nil|nothing)\b|"
-        r"\b(?:records?|logs?|counts?|shows?|treats?|reads?|defaults?\s+to|sets?\s+(?:missing|blank|absent|empty)\s+to)\s+"
-        r"(?:it\s+|them\s+)?(?:as\s+)?(?:a\s+)?(?:zero|0|nil)\b",
-        ev,
-        re.I,
-    ):
-        return ["R07:both_readings_missing_side"]
+    for m in _R07_MISSING_ZERO_RE.finditer(ev):
+        op_group = "op1" if m.group("op1") is not None else "op2"
+        op_start = m.start(op_group)
+        pre_op = ev[max(0, op_start - 48) : op_start]
+        neg_re = (
+            _R07_NEGATED_AS_BEFORE_RE
+            if op_group == "op1" and m.group("op1").strip().casefold() == "as"
+            else _R07_NEGATED_OP_BEFORE_RE
+        )
+        if not neg_re.search(pre_op):
+            return ["R07:both_readings_missing_side"]
     claim_attendance = bool(
         re.search(r"\b(?:visitors?|attendance|crowd|people|buyers?|entrants?|guests?|readers?)\b", ctx.claim, re.I)
     )
@@ -1172,7 +1190,7 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
     )
     if not has_final_close_override and re.search(
         r"\b(?:uses?|settles?\s+(?:on|from|at|using|with|by)|relies?\s+on|treated\s+as\s+final|taken\s+as\s+final)\b"
-        r"[^.?!]{0,55}\b(?:lunch\s+count|noon\s+count|midday|preliminary|provisional|unrevised|incomplete|partial\s+day)\b|"
+        r"[^.?!]{0,55}(?<!\bnon-)(?<!\bnon\s)\b(?:lunch\s+count|noon\s+count|midday|preliminary|provisional|unrevised|incomplete|partial\s+day)\b|"
         r"\bpartial\s+day\s+(?:is\s+)?treated\s+as\s+final\b",
         ev,
         re.I,
@@ -1214,7 +1232,7 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
         r"\b(?:projects?|projected|forecast(?:s|ed|ing)?|estimat\w*|maker\s+predicts?|predict\w*\s+roughly|estimate\s+substituted|"
         r"(?:uses?|relies?\s+on|based\s+on|settles?\s+(?:on|from|using))\s+(?:a|an|the)\s+(?:(?:\w+\s+)?(?:forecast|projection|estimate)|projected\s+\w+|estimated\s+\w+)|"
         r"(?:forecast|projection|estimate)\s+(?:decides?|determines?|resolves?|settles?|counts?|applies?|qualifies?|is\s+used)|"
-        r"(?:preliminary|provisional|unrevised|incomplete)\s+(?:\w+\s+){0,2}(?:decides?|determines?|resolves?|settles?))\b",
+        r"(?<!\bnon-)(?<!\bnon\s)(?:preliminary|provisional|unrevised|incomplete)\s+(?:\w+\s+){0,2}(?:decides?|determines?|resolves?|settles?))\b",
         cleaned_est,
         re.I,
     ):

@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import nightly as n
 import owner_rank as r
-from app.utils.exceptional_finders import SOURCES, allocate
+from app.utils.exceptional_finders import SOURCES, allocate, digest
 from app.utils import fun_choices
 from app.utils.fun_choices import practice_key
 from app.utils.fun_label_batch import FUN_SINGLES, FUN_ROUND_TWO, FUN_SECOND_LOOK
@@ -40,6 +40,9 @@ def catalog(doc: dict, now: datetime, prior: dict) -> tuple[dict, dict]:
         active[k] = record
     tomorrow = now.astimezone(PT).date() + timedelta(days=1)
     opens = datetime.combine(tomorrow, datetime.min.time(), tzinfo=PT)
+    # Count calendar days in Pacific time. A clock change can put the
+    # following midnight 23 or 25 hours after the start of grading.
+    closes = (opens + timedelta(days=1)).astimezone(timezone.utc)
     packet = doc["snapshot"]
     observed = n.instant(packet["as_of"])
     n.require(observed <= now and opens - observed <= timedelta(days=2), "Stale input")
@@ -64,7 +67,12 @@ def catalog(doc: dict, now: datetime, prior: dict) -> tuple[dict, dict]:
             or current["title"].strip() != row["title"].strip()
         ):
             continue
-        if not row["observed"] or not current["observed"] or not row["deadline"]:
+        if (
+            not row["observed"]
+            or not current["observed"]
+            or not row.get("deadline")
+            or not current.get("resolution_date")
+        ):
             continue
         source = n.instant(row["observed"])
         check = n.instant(current["observed"])
@@ -72,7 +80,8 @@ def catalog(doc: dict, now: datetime, prior: dict) -> tuple[dict, dict]:
             source <= observed
             and source <= check <= now
             and opens - source <= timedelta(days=2)
-            and n.instant(row["deadline"]) > opens
+            and n.instant(row["deadline"]) >= closes
+            and n.instant(current["resolution_date"]) >= closes
         ):
             continue
         n.require(
@@ -118,6 +127,35 @@ def comparison_supply(doc: dict, training: dict, pairs: dict, allowed: set) -> d
     return dict(cards=len(deck), reversals=swaps)
 
 
+def include_leaders(
+    draw: list[tuple[str, str]], leaders: set[str], day: str
+) -> list[tuple[str, str]]:
+    """Cover both rankings without asking for additional grades.
+
+    Choose replacements by a separate hash from the final display order.
+    Preserve all random and reserved picks, plus each finder's last slot.
+    Select from all eligible slots, including leaders. If a selected slot
+    was a leader it must come back, but without credit to its finder.
+    """
+    missing = leaders - dict(draw).keys()
+    if not missing:
+        return draw
+    left = Counter(source for key, source in draw if practice_key(key))
+    remove = set()
+    for key, source in sorted(draw, key=lambda pair: digest(day, "replace", pair[0])):
+        if source != "random" and left[source] > 1 and practice_key(key):
+            left[source] -= 1
+            remove.add(key)
+            if key in leaders:
+                missing.add(key)
+            if len(remove) == len(missing):
+                break
+    n.require(len(remove) == len(missing), "Cannot cover both top 20 lists")
+    result = [(k, s) for k, s in draw if k not in remove]
+    result.extend((k, "evaluation") for k in sorted(missing))
+    return sorted(result, key=lambda pair: digest(day, "blind", pair[0]))
+
+
 def prepare(
     doc: dict, now: datetime, incumbent: dict, consumed: tuple | set = ()
 ) -> tuple[dict, list, dict]:
@@ -135,12 +173,6 @@ def prepare(
         ),
         "Mixed owner or training set",
     )
-    # Even a tie or skipped repeat must not refer to an unseen test market.
-    for comparison in doc["comparisons"]["rows"]:
-        n.require(
-            set(comparison["left_keys"] + comparison["right_keys"]) <= training.keys(),
-            "Comparison outside training",
-        )
     records, audit = catalog(doc, now, training)
     queues = audit["queues"]
     pool = set().union(*queues.values())
@@ -193,19 +225,13 @@ def prepare(
             remaining = [next(ordered) if k in positions else k for k in remaining]
         queues[source] = remaining
     draw = allocate(queues, audit["history"], doc["snapshot"]["slots"], day)
-    active = {k: src for k, src in draw if k in candidates}
-    n.require(
-        len(active) >= r.MIN_EVALUATION, "Insufficient eligible practice coverage"
-    )
-    # Only confirmed IDs leave this step. The private attribution has no hidden rows.
-    ids = [[*k.split(":", 2)[1:], records[k]["market_id"]] for k, _ in draw]
     packet = dict(
         day=day,
         training=doc["training"],
         answers=answers,
         comparisons=doc["comparisons"],
         variant=incumbent["variant"],
-        candidates=[asdict(candidates[k]) for k in active],
+        candidates=[asdict(m) for m in candidates.values()],
     )
     # Pair staging reads only the three original sets, not newer experiments.
     allowed = {
@@ -214,9 +240,23 @@ def prepare(
         if a["set"] in (FUN_SINGLES, FUN_ROUND_TWO, FUN_SECOND_LOOK)
     }
     trial, pairs = n.plan(packet, incumbent, now, consumed, pair_keys=allowed)
-    proposed = n.restore(trial["candidate"], candidates).order(candidates.values())
-    n.require([k for k in proposed if k in active] == trial["new"])
-    n.require([k for k in incumbent_order if k in active] == trial["old"])
+    # Fit once on prior grades. Freeze both full orders before narrowing
+    # the evaluation to exactly the practice items the owner will see.
+    proposed = trial["new"]
+    n.require(trial["old"] == incumbent_order)
+    draw = include_leaders(draw, set(proposed[:20] + incumbent_order[:20]), day)
+    active = {k: src for k, src in draw if k in candidates}
+    n.require(
+        len(active) >= r.MIN_EVALUATION, "Insufficient eligible practice coverage"
+    )
+    # Only confirmed IDs leave this step. The private attribution has no hidden rows.
+    ids = [[*k.split(":", 2)[1:], records[k]["market_id"]] for k, _ in draw]
+    for order in ("old", "new"):
+        trial[order] = [k for k in trial[order] if k in active]
+    trial["subjects"] = {k: candidates[k].subject for k in active}
+    trial["used"] = sorted(
+        {r.fingerprint(token) for k in active for token in candidates[k].identities()}
+    )
     validate(pairs, now)
     frozen = dict(
         trial=trial,
@@ -231,13 +271,38 @@ def prepare(
         old_catalog=incumbent_order,
         new_catalog=proposed,
         inputs=fingerprint(doc),
-        training_next=packet["candidates"],
+        training_next=[asdict(candidates[k]) for k in active],
     )
     return frozen, ids, pairs
 
 
 def decision(frozen: dict, rows: list, expected: str) -> tuple[dict, dict]:
-    result, selected = n.decide(frozen["trial"], rows, expected)
+    trial = frozen["trial"]
+    # The dated inbox trims outer whitespace before it saves each served card.
+    # A stable market ID alone does not prove the grader saw this wording.
+    markets = n.markets(frozen["training_next"])
+    n.require(markets.keys() == frozen["attribution"].keys(), "Missing frozen title")
+    for row in rows:
+        item = markets.get(row["item_key"])
+        n.require(
+            item is not None
+            and item.title.strip()
+            and row.get("saved_title_sha256") == r.fingerprint(item.title.strip()),
+            "Missing or changed saved title",
+        )
+    for order in ("old", "new"):
+        n.require(
+            trial[order][:20] == frozen[order + "_catalog"][:20],
+            "Missing catalog top 20",
+        )
+    n.require(
+        all(
+            n.instant(row["time"]).astimezone(PT).date().isoformat() == trial["day"]
+            for row in rows
+        ),
+        "Answer outside the intended Pacific day",
+    )
+    result, selected = n.decide(trial, rows, expected)
     # The first complete blind review establishes the reference before any
     # challenger can be credited. Keep the original model for the next test.
     if frozen["baseline"]:
@@ -265,6 +330,8 @@ def score(
     trial = frozen["trial"]
     result, selected = decision(frozen, rows, fingerprint(trial))
     totals = {s: dict(judgments=0, great=0, great_or_keep=0) for s in SOURCES}
+    if "evaluation" in frozen["all_sources"]:
+        totals["evaluation"] = dict(judgments=0, great=0, great_or_keep=0)
     feedback = []
     for row in rows:
         key, answer = row["item_key"], row["answer"]
@@ -273,7 +340,15 @@ def score(
         counts["judgments"] += 1
         counts["great"] += int(answer == "great")
         counts["great_or_keep"] += int(answer in ("great", "keep"))
-        feedback.append(dict(key=key, source=source, answer=answer, time=row["time"]))
+        feedback.append(
+            dict(
+                key=key,
+                source=source,
+                answer=answer,
+                time=row["time"],
+                saved_title_sha256=row["saved_title_sha256"],
+            )
+        )
     return (
         dict(
             **result,
@@ -332,7 +407,12 @@ def previous_cycles(root: Path, doc: dict, reference: Path | None) -> tuple[dict
         expected = old["trial"]["candidate" if result["promote"] else "incumbent"]
         n.require(model == expected, "Wrong selected model")
         rows = [
-            dict(item_key=x["key"], answer=x["answer"], time=x["time"])
+            dict(
+                item_key=x["key"],
+                answer=x["answer"],
+                time=x["time"],
+                saved_title_sha256=x.get("saved_title_sha256"),
+            )
             for x in feedback
         ]
         verified, _ = decision(old, rows, result["freeze"])
@@ -343,7 +423,9 @@ def previous_cycles(root: Path, doc: dict, reference: Path | None) -> tuple[dict
             all(old["attribution"].get(x["key"]) == x["source"] for x in feedback),
             "Invalid earlier source",
         )
-        doc["snapshot"]["history"].extend(feedback)
+        doc["snapshot"]["history"].extend(
+            x for x in feedback if x["source"] != "evaluation"
+        )
         doc["training"].extend(old["training_next"])
         doc["answers"].extend(
             dict(

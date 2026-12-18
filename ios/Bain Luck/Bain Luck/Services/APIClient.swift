@@ -2251,12 +2251,21 @@ actor APIClient {
     }
 
     private func performGroupBoardRequest12619(
-        _ request: URLRequest
+        _ request: URLRequest,
+        attachAuth: Bool = false
     ) async throws -> DailyGameGroupBoardResponse12619 {
+        var authorizedRequest = request
+        if attachAuth,
+           authorizedRequest.value(forHTTPHeaderField: "Authorization") == nil,
+           let provider = authTokenProvider,
+           let token = await provider(),
+           !token.isEmpty {
+            authorizedRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await performReadWithSingleRateLimitRetry(request)
+            (data, response) = try await performReadWithSingleRateLimitRetry(authorizedRequest)
         } catch {
             throw APIError.networkError(underlying: error)
         }
@@ -2284,7 +2293,7 @@ actor APIClient {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(submission)
-        return try await performGroupBoardRequest12619(request)
+        return try await performGroupBoardRequest12619(request, attachAuth: true)
     }
 
     nonisolated struct ReturnForecastSelectionResult15268: Equatable, Sendable {

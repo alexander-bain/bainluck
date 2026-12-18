@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import re
-from datetime import datetime, timezone
+import json
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -17,10 +18,19 @@ from app.routes.admin_utils import effective_access_level, require_owner_account
 from app.services.cu_label_inbox import commit_answer
 from app.services.durable_snapshots import read_snapshot
 from app.utils import daily_label_set, fun_choices as choices
-from app.utils.fun_label_batch import FUN_ROUND_TWO, FUN_SECOND_LOOK, FUN_SINGLES
+from app.utils.fun_label_batch import (
+    BASELINE_MANIFEST,
+    FUN_BASELINE,
+    FUN_ROUND_TWO,
+    FUN_SECOND_LOOK,
+    FUN_SINGLES,
+    fun_item_key,
+    matching_card_position,
+)
 from app.utils.ranking_grade_card import build_ranking_grade
 from app.utils.unified_labeling import (
     SURFACE_LABEL_TRIAGE,
+    DB_TO_TRIAGE_ANSWER,
     build_batch_payload,
     decode_label_grade,
     summarize_batch_rows,
@@ -101,6 +111,82 @@ async def _markets(
                 decode_label_grade(SURFACE_LABEL_TRIAGE, grade),
             )
         )
+    return result
+
+
+async def _new_picks(
+    db: AsyncSession, grader: str, cutoff: datetime, *, restoring: bool
+) -> list[choices.Market]:
+    """Only prior practice votes with their own exact New picks card."""
+    source = {
+        fun_item_key((venue, external)): (venue, external, mid)
+        for venue, external, mid in json.loads(BASELINE_MANIFEST.read_text())
+        if choices.practice_key(fun_item_key((venue, external)))
+    }
+    if not source:
+        return []
+    rows = (
+        await db.execute(
+            select(Grade.item_key, Grade.grade, Grade.position, Grade.served_card_json)
+            .where(
+                Grade.surface == SURFACE_LABEL_TRIAGE,
+                Grade.slate_id == FUN_BASELINE,
+                Grade.grader == grader,
+                Grade.expert.is_(True),
+                Grade.item_key.in_(sorted(source)),
+                Grade.graded_at < cutoff,
+            )
+            .order_by(Grade.graded_at.desc(), Grade.id.desc())
+        )
+    ).all()
+    # Keep the latest vote even if malformed. Never fall back to an older one.
+    votes = {key: (code, pos, item) for key, code, pos, item in reversed(rows)}
+    if not votes:
+        return []
+    # A new comparison must be playable through the full Pacific day.
+    # A saved deal instead resumes the words pinned by its first answer.
+    end = (cutoff.astimezone(_PACIFIC) + timedelta(days=1)).astimezone(timezone.utc)
+    market = FuturesMarket
+    stmt = select(
+        market.source,
+        market.external_id,
+        market.id,
+        market.name,
+        market.llm_sport_category,
+    ).where(market.id.in_([source[key][2] for key in votes]))
+    if not restoring:
+        stmt = stmt.where(
+            market.status == "open",
+            market.settled_at.is_(None),
+            market.resolution_date >= end,
+        )
+    result = []
+    for venue, external, mid, name, topic in (await db.execute(stmt)).all():
+        key = fun_item_key((venue, external))
+        if key not in votes or source[key] != (venue, external, mid):
+            continue
+        code, position, item = votes[key]
+        if (
+            code not in DB_TO_TRIAGE_ANSWER
+            or not isinstance(item, dict)
+            or "snapshot" in item
+            or item.get("kind") != "keep_fix_drop"
+            or item.get("item_key") != key
+            or not matching_card_position(position, item.get("position"))
+            or not isinstance(item.get("card"), dict)
+        ):
+            continue
+        shown = item["card"].get("title")
+        if not isinstance(shown, str) or (
+            not restoring and shown != (name or "").strip()
+        ):
+            continue
+        category = (topic or "").strip().casefold()
+        if category in {"other", "unknown", "misc", "miscellaneous"}:
+            category = ""
+        candidate = choices.Market(key, shown, category, DB_TO_TRIAGE_ANSWER[code])
+        if candidate.usable():
+            result.append(candidate)
     return result
 
 
@@ -383,6 +469,12 @@ async def load(db: AsyncSession, uid: int) -> DailyDeck:
                 previous_sets.add(tuple(keys))
     answered = {row["item_key"] for row in today}
     plan = await _saved_deal(db, grader, cutoff, answered)
+    # Pre-manifest saves were all dealt from the original sources. Do not
+    # change their possible tails, even if the first few pairs would match.
+    if not answered or plan is not None:
+        original = {m.key for m in candidates}
+        additional = await _new_picks(db, grader, cutoff, restoring=plan is not None)
+        candidates.extend(m for m in additional if m.key not in original)
 
     def matches(deck: list[choices.Choice]) -> bool:
         return answered.issubset(

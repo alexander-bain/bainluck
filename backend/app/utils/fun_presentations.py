@@ -99,6 +99,17 @@ def _visible_text(value: str) -> str:
 _RELEASE = re.compile(
     r"\b(?:release|premiere|launch|debut|opening|rollout|screening)\b"
 )
+_BOUNDARY = re.compile(r" (?:in|on|at|by|before|after|during|from|for) ")
+# Detect the start of a quantity, without interpreting the count or
+# shortening a possible title. Include estimates and indefinite amounts.
+_DISTRIBUTION_COUNT = re.compile(
+    r"\b(?:in|on|at|by|before|after|during|from|for|across|throughout|over|to) "
+    r"(?:an? )?(?:(?:estimated|about|roughly|approximately|over|nearly) )?"
+    r"(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|"
+    r"forty|fifty|sixty|seventy|eighty|ninety|(?:dozen|hundred|thousand|million|billion)s?|"
+    r"several|many|multiple|numerous|few) "
+)
 
 
 def _film_subject(phrase: str) -> str:
@@ -116,11 +127,16 @@ def _film_subject(phrase: str) -> str:
         if owner and not subject:
             phrase = owner[1]
         elif subject and not owner:
-            phrase = re.split(
-                r" (?:in|on|at|by|before|after|during|from|for) ",
-                subject[1],
-                maxsplit=1,
-            )[0]
+            phrase = _BOUNDARY.split(subject[1], maxsplit=1)[0]
+            # With no closing boundary, a longer object can include a
+            # distribution area or region count. Never shorten a title to
+            # invent a subject. Decline that form and keep plain titles.
+            core = phrase.removeprefix("the ")
+            if len(core.split()) > 2 or re.search(
+                r"\b(?:across|throughout|covering|reaching|to|worldwide|nationwide|overseas|internationally|domestically)\b",
+                core,
+            ):
+                return ""
         elif re.fullmatch(r"(?:the )?\w+", before) and before != "the" and not after:
             phrase = before
         else:
@@ -197,10 +213,13 @@ def _engagement_headline(title: str) -> str:
     partners = re.split(r" (?:and|&) ", match[1], flags=re.I)
     if len(partners) != 2:
         return ""
-    for name in partners:
-        parts = name.split()
-        if not 2 <= len(parts) <= 3:
-            return ""
+    first, second = (name.split() for name in partners)
+    # Only the first name has an explicit boundary ("and" or "&"). A third
+    # word before "engaged" could modify the action even in title case.
+    # Skip that headline rather than guessing where the second name ends.
+    if len(first) not in (2, 3) or len(second) != 2:
+        return ""
+    for parts in (first, second):
         for word in parts:
             if (
                 not word[0].isupper()
@@ -212,6 +231,40 @@ def _engagement_headline(title: str) -> str:
     return _couple_key(" ".join(re.findall(r"[^\W_]+|&", _visible_text(match[1]))))
 
 
+def _clear_partner_boundary(title: str) -> bool:
+    # In a sentence, a name before a lowercase verb can be distinguished
+    # from a trailing lowercase modifier. In title case the boundary is
+    # uncertain. Never strip a token to manufacture a name.
+    text = " ".join(unicodedata.normalize("NFKC", _IGNORABLE.sub("", title)).split())
+    match = re.search(
+        r" (?:and|&) (\S+(?: \S+)?) (?:get|become|be|gotten) engaged\b", text
+    )
+    return bool(match and all(word[0].isupper() for word in match[1].split()))
+
+
+def _possible_subjects(
+    m: Item, kind: str, sig: str
+) -> tuple[set[tuple[str, ...]], bool]:
+    """Conflict only when at least one candidate has an unclear name boundary."""
+    if kind == "engagements":
+        # A headline can put a modifier immediately after a one-word name.
+        # Test both partner orders, including against a complete sentence.
+        a, b = sig.split("|")
+        uncertain = not m.proposition() or not _clear_partner_boundary(m.title)
+        return {(a, b.split()[0]), (b, a.split()[0])}, uncertain
+    if kind == "delays":
+        # The object of a release can end with a distribution modifier.
+        # A count after a preposition can likewise be part of the terms.
+        # Plain titles can share a first word or include a preposition.
+        prefix = re.split(
+            r"\b(?:delayed|postponed|pushed back)\b", _visible_text(m.title), 1
+        )[0]
+        return {(sig.split()[0],)}, bool(
+            _RELEASE.search(prefix) or _DISTRIBUTION_COUNT.search(sig)
+        )
+    return set(), False
+
+
 def lineups(
     day: str, rows: Sequence[T], previous: set[tuple[str, ...]], legacy: bool = False
 ) -> list[tuple[T, ...]]:
@@ -221,6 +274,8 @@ def lineups(
         return hashlib.sha256((day + "|set|" + k).encode()).digest()
 
     names: dict[str, list[frozenset[str]]] = defaultdict(list)
+    seen: set[tuple[str, ...]] = set()
+    ambiguous: set[tuple[str, ...]] = set()
     for m in sorted(rows, key=lambda x: rank(x.key)):
         f = family(m)
         if legacy:
@@ -239,6 +294,12 @@ def lineups(
             words = frozenset(sig.replace("|", " ").split())
             if any(words <= old or old <= words for old in names[f]):
                 continue
+            keys, uncertain = _possible_subjects(m, f, sig)
+            if keys & (seen if uncertain else ambiguous):
+                continue
+            seen.update(keys)
+            if uncertain:
+                ambiguous.update(keys)
             names[f].append(words)
         pools[f].setdefault(sig, m)
     out = []
