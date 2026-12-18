@@ -50,14 +50,49 @@ _ACHIEVEMENT = re.compile(
     re.I,
 )
 _AMBIGUOUS = re.compile(
-    r"\b(?:or|not|never|without|fail(?:s|ed)?|avoid)\b|n['’]t\b", re.I
+    r"\b(?:or|not|never|without|fail(?:s|ed)?|avoid|cannot|unable|could|to|that|if|whether"
+    r"|announce[sd]?|predict(?:s|ed)?|report(?:s|ed)?|says?|said|plans?|goals?)\b|n['’]t\b",
+    re.I,
+)
+# Only admit a direct predicate. The words before it must name the subject,
+# and only a time window may follow. Unknown constructions can still reach
+# the inbox through other finders. This is deliberately not a general parser.
+_SUBJECT_WORD = re.compile(
+    r"[A-Z][\w'’.-]*|\(?\d+(?:\.\d+)*\+?\)?"
+    r"|(?:a|an|the|next|new|first|of|and|anyone|someone|any|model|computer|"
+    r"team|troupe|station|artist|band|song|album|record|label|channel|company|"
+    r"lab|researcher|scientist|group|app)(?:['’]s)?"
+)
+_WINDOW = re.compile(
+    r"today|tomorrow|(?:this|next) (?:week|month|year|spring|summer|fall|winter)"
+    r"|(?:by|before|in|on|during) (?:(?:the )?end of )?(?:"
+    r"\d{4}(?:-\d\d-\d\d)?"
+    r"|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?: \d{1,2}(?:st|nd|rd|th)?,?)?(?: \d{4})?"
+    r"|(?:this|next) (?:week|month|year)|year[- ]end)",
+    re.I,
 )
 
 
 def _milestone(title: str) -> bool:
-    return bool(RECORD.search(title)) or (
-        not _AMBIGUOUS.search(title) and bool(_ACHIEVEMENT.search(title))
-    )
+    text = " ".join(title.split()).rstrip("?.")
+    match = _ACHIEVEMENT.search(text)
+    # A record phrase cannot rescue an embedded or negated achievement.
+    if not match:
+        return bool(RECORD.search(title))
+    if _AMBIGUOUS.search(text):
+        return False
+    tail = text[match.end() :].strip()
+    tail = re.sub(r"^for the first time\b", "", tail, flags=re.I).strip()
+    if tail and not _WINDOW.fullmatch(tail):
+        return False
+    subject = text[: match.start()].split()
+    if subject and subject[0].lower() in {"will", "does", "did", "is", "was"}:
+        subject = subject[1:]
+    if not subject:
+        return match.group().lower().startswith("first ")
+    return all(_SUBJECT_WORD.fullmatch(word) for word in subject)
 
 
 UNEXPECTED = re.compile(
