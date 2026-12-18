@@ -75,7 +75,7 @@ def test_v2_13_tightening_blocks_ungrounded_leaks_and_pronoun_result_claims():
             "Does Alden Rail complete its bridge inspection outright in 2026?",
             rules=(
                 "Resolves Yes if Alden Rail completes the sole Harbor Bridge championship "
-                "inspection in 2026. If ties occur, Automated Inspection steps do not apply."
+                "inspection in 2026 after a return from injury pause. If ties occur, Automated Inspection steps do not apply."
             ),
         )
     }
@@ -96,8 +96,8 @@ def test_v2_13_tightening_blocks_ungrounded_leaks_and_pronoun_result_claims():
         "Alden Rail keeps a record of inspections at Harbor Bridge.",
         "Alden Rail holds a record of wins in Harbor Bridge.",
         "Alden Rail cited a record of delays in 2026.",
-        # Invented "return half" on a market whose supplied facts lack return/leg/aggregate must stay blocked.
-        "Alden Rail runs the Harbor Bridge inspection in the return half.",
+        # Invented "return half" when facts only mention bare "return" (e.g. return from injury) must stay blocked.
+        "Alden Rail runs the Harbor Bridge inspection after the return half.",
         # Affirmative "shared" or ungrounded "title"/"two titles" must stay blocked even when rules say "ties"/"championship".
         "Two crews shared that award this cycle.",
         "Alden Rail counts two titles this cycle.",
@@ -142,8 +142,8 @@ def test_v2_13_supplied_fact_folding_contractions_hypotheticals_and_frequency():
         ),
         mid_base + 2: _detail(
             mid_base + 2,
-            "Does Northbay reach the top 3 in the return half?",
-            rules="Resolves Yes if Northbay places 1 to 3 during the second half; a tie goes to a playoff.",
+            "Does Northbay reach the top 3 in the two-leg tie?",
+            rules="Resolves Yes if Northbay places 1 to 3 over the return leg; a tie goes to a playoff.",
             resolution_date="2025-12-31T00:00:00+00:00",
         ),
     }

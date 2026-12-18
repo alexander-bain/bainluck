@@ -2151,6 +2151,8 @@ def _augment_tokens_from_symbols_and_numbers(
             corpus_tokens.update(aliases)
     if corpus_tokens & {"championship", "championships"}:
         corpus_tokens.update({"trophy", "trophies"})
+    if re.search(r"\b(?:return\s+leg|second\s+leg|legs|aggregate)\b", src, re.IGNORECASE):
+        corpus_tokens.add("_return_leg_context")
     for hyph in re.findall(r"\b[A-Za-z]+-[A-Za-z-]+\b", src):
         corpus_tokens.add(hyph.casefold())
     for apos in re.findall(r"\b[A-Za-z]+['’][A-Za-z]+\b", src):
@@ -2439,7 +2441,7 @@ def _clause_grounding_gaps(
                 if (
                     prev_hw == "return"
                     and next_hw not in {"percent", "a", "an"}
-                    and ({"return", "leg", "legs", "aggregate"} & corpus_tokens)
+                    and "_return_leg_context" in corpus_tokens
                 ):
                     continue
             _add_gap(w)
