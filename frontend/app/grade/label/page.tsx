@@ -6,7 +6,7 @@
  * Reuses existing `ranking_grades` storage (no new table, no auth changes).
  */
 
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
@@ -121,7 +121,21 @@ const LOCAL_HELPER = {
 } as const;
 
 function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdminAuth>; local?: LocalInbox }) {
-  const { secret, mode, email, displayName, accessLevel, clearSecret } = auth;
+  const { secret, mode, email, displayName, accessLevel, clearSecret: clearAccess } = auth;
+  // An earlier request may be rejected after the account has renewed access.
+  // Only the credential that made the request can be rejected by its response.
+  const activeSecret = useRef<string | null>(secret);
+  const listRequest = useRef(0);
+  useLayoutEffect(() => {
+    activeSecret.current = secret;
+    return () => {
+      activeSecret.current = null;
+      listRequest.current += 1;
+    };
+  }, [secret]);
+  const clearSecret = useCallback<typeof clearAccess>((opts) => {
+    if (activeSecret.current === secret) clearAccess(opts);
+  }, [clearAccess, secret]);
   const read = local ? local.read : adminFetchJSON;
   const isAccountLabeler = mode === "account";
   const canCompare = !local && isAccountLabeler && accessLevel === "owner";
@@ -250,6 +264,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   const loadBatches = useCallback(
     async (graderName: string | null) => {
+      if (activeSecret.current !== secret) return;
+      const request = ++listRequest.current;
       setLoading(true);
       try {
         const res = await read<UnifiedBatchListResponse>(
@@ -257,6 +273,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           labelRequestInit(isAccountLabeler ? null : graderName),
         );
+        if (request !== listRequest.current) return;
         if (
           !res ||
           !Array.isArray(res.batches) ||
@@ -302,6 +319,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setBatchesError(false);
         setBatchesErrorStatus(null);
       } catch (e: unknown) {
+        if (request !== listRequest.current) return;
         setBatchesError(true);
         if (isAdminAuthError(e)) {
           setBatchesErrorStatus(null);
@@ -317,8 +335,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           }
         }
       } finally {
-        setLoading(false);
-        setInitialBatchesLoaded(true);
+        if (request === listRequest.current) {
+          setLoading(false);
+          setInitialBatchesLoaded(true);
+        }
       }
     },
     [secret, clearSecret, isAccountLabeler, local, read, listPath, canCompare],
