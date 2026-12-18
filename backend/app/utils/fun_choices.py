@@ -18,7 +18,6 @@ import math
 import re
 from typing import Any, Iterable, Sequence
 
-from app.utils.fun_presentations import lineups
 from app.utils.daily_label_set import is_placeholder_card_text
 from app.utils.fun_label_batch import FUN_SINGLES, fun_reserved
 from app.utils.unified_labeling import _compare_card, _reader_card_side
@@ -212,7 +211,6 @@ def deck(
     candidates: Sequence[Market],
     used: set[tuple[str, str, str]],
     uncertain: Sequence[tuple[str, str]],
-    previous_sets: set[tuple[str, ...]] | None = None,
 ) -> list[Choice]:
     """Deal 45 new choices and five distant swaps. Keep a stable deal all day.
 
@@ -223,18 +221,8 @@ def deck(
     rows = sorted(by_key.values(), key=lambda m: _hash(day, m.key))
     seen = set(used)
     selected: list[Choice] = []
-    groups: list[Choice] = []
-    for members in lineups(day, rows, previous_sets or set())[:4]:
-        anchor = members[int(_hash(day, members[0].key)[:6], 16) % len(members)]
-        a = Side("How likely is this?", (anchor,))
-        b = Side("Which of these is most likely, each on its own terms?", members)
-        if int(_hash(day, "format", anchor.key)[0], 16) % 2:
-            a, b = b, a
-        groups.append(Choice("presentation", a, b))
     appearances: Counter[str] = Counter()
     primary = COUNT - REPEATS
-    for group in groups:
-        appearances.update(set(group.left.keys() + group.right.keys()))
 
     def take(
         pairs: Iterable[tuple[str, str]],
@@ -282,8 +270,8 @@ def deck(
     take(uncertain, primary - PRESENTATIONS - len(selected))
     before = len(selected)
     if len({row.topic for row in rows if row.topic}) >= 2:
-        take(all_pairs(), PRESENTATIONS - len(groups), presentation=True)
-    presentations = groups + selected[before:]
+        take(all_pairs(), PRESENTATIONS, presentation=True)
+    presentations = selected[before:]
     del selected[before:]
     slots = primary - len(presentations)
     for limit in (1, 2, primary):
