@@ -352,7 +352,7 @@ export function FuturesChart({
   // with no question on screen, and not a board whose name is three spaces.
   const board = marketName?.trim();
   const seriesLabel = (name: string): string =>
-    board ? withoutBoardNamePrefix(name, board) : name;
+    typeof name !== "string" ? "" : board ? withoutBoardNamePrefix(name, board) : name;
 
   // Filter to selected outcomes, or show top 5 if none selected.
   // #8016 — the rule moved to `visibleChartOutcomes` so the caption beneath this
@@ -384,7 +384,10 @@ export function FuturesChart({
   const indexColors = useMemo(
     () =>
       palette === DEFAULT_COLORS
-        ? assignSeriesColors(displayedOutcomes.map((o) => o.name), palette)
+        ? assignSeriesColors(
+            displayedOutcomes.map((o) => (typeof o?.name === "string" ? o.name : "")),
+            palette,
+          )
         : null,
     [displayedOutcomes, palette],
   );
