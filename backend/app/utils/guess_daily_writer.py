@@ -2151,7 +2151,7 @@ def _augment_tokens_from_symbols_and_numbers(
             corpus_tokens.update(aliases)
     if corpus_tokens & {"championship", "championships"}:
         corpus_tokens.update({"trophy", "trophies"})
-    if re.search(r"\b(?:return\s+leg|second\s+leg|legs|aggregate)\b", src, re.IGNORECASE):
+    if re.search(r"\b(?:two[\s-]+legs?|first\s+leg|second\s+leg|return\s+leg|aggregate)\b", src, re.IGNORECASE):
         corpus_tokens.add("_return_leg_context")
     for hyph in re.findall(r"\b[A-Za-z]+-[A-Za-z-]+\b", src):
         corpus_tokens.add(hyph.casefold())

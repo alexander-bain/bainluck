@@ -75,7 +75,8 @@ def test_v2_13_tightening_blocks_ungrounded_leaks_and_pronoun_result_claims():
             "Does Alden Rail complete its bridge inspection outright in 2026?",
             rules=(
                 "Resolves Yes if Alden Rail completes the sole Harbor Bridge championship "
-                "inspection in 2026 after a return from injury pause. If ties occur, Automated Inspection steps do not apply."
+                "inspection in 2026 after a return from injury pause with fresh legs. "
+                "If ties occur, Automated Inspection steps do not apply."
             ),
         )
     }
