@@ -1,0 +1,311 @@
+{
+ "sure": {
+  "n": 200,
+  "correct": 194,
+  "wrong": 6,
+  "unclear": 0,
+  "precision_strict": 0.97,
+  "precision_excl_unclear": 0.97,
+  "market_weighted_precision_strict": 0.9927
+ },
+ "unsure": {
+  "n": 100,
+  "correct": 66,
+  "wrong": 34,
+  "unclear": 0,
+  "precision_strict": 0.66,
+  "precision_excl_unclear": 0.66,
+  "market_weighted_precision_strict": 0.5039
+ },
+ "facts_end_to_end_sure": {
+  "birthplace": {
+   "checked": 98,
+   "correct": 98,
+   "precision": 1.0
+  },
+  "birthplace_city": {
+   "checked": 93,
+   "correct": 93,
+   "precision": 1.0
+  },
+  "birthplace_state": {
+   "checked": 93,
+   "correct": 93,
+   "precision": 1.0
+  },
+  "country": {
+   "checked": 194,
+   "correct": 188,
+   "precision": 0.9691
+  },
+  "creators": {
+   "checked": 13,
+   "correct": 13,
+   "precision": 1.0
+  },
+  "current_league": {
+   "checked": 30,
+   "correct": 30,
+   "precision": 1.0
+  },
+  "current_team": {
+   "checked": 28,
+   "correct": 28,
+   "precision": 1.0
+  },
+  "date_of_birth": {
+   "checked": 102,
+   "correct": 102,
+   "precision": 1.0
+  },
+  "educated_at": {
+   "checked": 172,
+   "correct": 172,
+   "precision": 1.0
+  },
+  "headquarters": {
+   "checked": 48,
+   "correct": 47,
+   "precision": 0.9792
+  },
+  "headquarters_city": {
+   "checked": 37,
+   "correct": 36,
+   "precision": 0.973
+  },
+  "headquarters_state": {
+   "checked": 38,
+   "correct": 37,
+   "precision": 0.9737
+  },
+  "height_cm": {
+   "checked": 44,
+   "correct": 44,
+   "precision": 1.0
+  },
+  "in_state": {
+   "checked": 12,
+   "correct": 10,
+   "precision": 0.8333
+  },
+  "league": {
+   "checked": 29,
+   "correct": 26,
+   "precision": 0.8966
+  },
+  "main_cast": {
+   "checked": 15,
+   "correct": 15,
+   "precision": 1.0
+  },
+  "occupation": {
+   "checked": 301,
+   "correct": 301,
+   "precision": 1.0
+  },
+  "type": {
+   "checked": 349,
+   "correct": 339,
+   "precision": 0.9713
+  },
+  "year": {
+   "checked": 6,
+   "correct": 6,
+   "precision": 1.0
+  }
+ },
+ "facts_vs_page": {
+  "birthplace": {
+   "checked": 129,
+   "correct": 129,
+   "precision": 1.0
+  },
+  "birthplace_city": {
+   "checked": 123,
+   "correct": 123,
+   "precision": 1.0
+  },
+  "birthplace_state": {
+   "checked": 124,
+   "correct": 124,
+   "precision": 1.0
+  },
+  "country": {
+   "checked": 276,
+   "correct": 276,
+   "precision": 1.0
+  },
+  "creators": {
+   "checked": 58,
+   "correct": 58,
+   "precision": 1.0
+  },
+  "current_league": {
+   "checked": 41,
+   "correct": 41,
+   "precision": 1.0
+  },
+  "current_team": {
+   "checked": 36,
+   "correct": 36,
+   "precision": 1.0
+  },
+  "date_of_birth": {
+   "checked": 134,
+   "correct": 134,
+   "precision": 1.0
+  },
+  "educated_at": {
+   "checked": 235,
+   "correct": 235,
+   "precision": 1.0
+  },
+  "headquarters": {
+   "checked": 75,
+   "correct": 75,
+   "precision": 1.0
+  },
+  "headquarters_city": {
+   "checked": 59,
+   "correct": 59,
+   "precision": 1.0
+  },
+  "headquarters_state": {
+   "checked": 60,
+   "correct": 60,
+   "precision": 1.0
+  },
+  "height_cm": {
+   "checked": 59,
+   "correct": 59,
+   "precision": 1.0
+  },
+  "in_state": {
+   "checked": 18,
+   "correct": 18,
+   "precision": 1.0
+  },
+  "league": {
+   "checked": 44,
+   "correct": 44,
+   "precision": 1.0
+  },
+  "main_cast": {
+   "checked": 61,
+   "correct": 61,
+   "precision": 1.0
+  },
+  "occupation": {
+   "checked": 432,
+   "correct": 432,
+   "precision": 1.0
+  },
+  "type": {
+   "checked": 504,
+   "correct": 503,
+   "precision": 0.998
+  },
+  "year": {
+   "checked": 13,
+   "correct": 13,
+   "precision": 1.0
+  }
+ },
+ "facts_end_to_end": {
+  "birthplace": {
+   "checked": 129,
+   "correct": 124,
+   "precision": 0.9612
+  },
+  "birthplace_city": {
+   "checked": 123,
+   "correct": 118,
+   "precision": 0.9593
+  },
+  "birthplace_state": {
+   "checked": 124,
+   "correct": 119,
+   "precision": 0.9597
+  },
+  "country": {
+   "checked": 276,
+   "correct": 247,
+   "precision": 0.8949
+  },
+  "creators": {
+   "checked": 58,
+   "correct": 40,
+   "precision": 0.6897
+  },
+  "current_league": {
+   "checked": 41,
+   "correct": 41,
+   "precision": 1.0
+  },
+  "current_team": {
+   "checked": 36,
+   "correct": 36,
+   "precision": 1.0
+  },
+  "date_of_birth": {
+   "checked": 134,
+   "correct": 129,
+   "precision": 0.9627
+  },
+  "educated_at": {
+   "checked": 235,
+   "correct": 220,
+   "precision": 0.9362
+  },
+  "headquarters": {
+   "checked": 75,
+   "correct": 68,
+   "precision": 0.9067
+  },
+  "headquarters_city": {
+   "checked": 59,
+   "correct": 52,
+   "precision": 0.8814
+  },
+  "headquarters_state": {
+   "checked": 60,
+   "correct": 53,
+   "precision": 0.8833
+  },
+  "height_cm": {
+   "checked": 59,
+   "correct": 56,
+   "precision": 0.9492
+  },
+  "in_state": {
+   "checked": 18,
+   "correct": 11,
+   "precision": 0.6111
+  },
+  "league": {
+   "checked": 44,
+   "correct": 40,
+   "precision": 0.9091
+  },
+  "main_cast": {
+   "checked": 61,
+   "correct": 45,
+   "precision": 0.7377
+  },
+  "occupation": {
+   "checked": 432,
+   "correct": 406,
+   "precision": 0.9398
+  },
+  "type": {
+   "checked": 504,
+   "correct": 429,
+   "precision": 0.8512
+  },
+  "year": {
+   "checked": 13,
+   "correct": 10,
+   "precision": 0.7692
+  }
+ }
+}
