@@ -695,10 +695,12 @@ def is_disallowed_daily_subject(
     *texts: str,
     category: str = "",
     skip_category_label: bool = False,
+    label_category: str | None = None,
 ) -> bool:
     """Return True when card or market subject is off-limits under Call 179 (#14989)."""
     combined = " ".join(str(t or "").strip() for t in texts if str(t or "").strip())
     cat_low = str(category or "").casefold()
+    label_cat_low = str(category if label_category is None else label_category).casefold()
     if not combined:
         return False
     if _DISALLOWED_ELECTION_RE.search(combined):
@@ -720,15 +722,22 @@ def is_disallowed_daily_subject(
         return True
     if _DISALLOWED_DEATH_DISASTER_RE.search(combined):
         # Allow Carolina/Miami Hurricanes sports markets when category confirms sports.
-        if re.search(r"\bhurricanes?\b", combined, re.IGNORECASE) and not re.search(
-            r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
-            combined,
-            re.IGNORECASE,
+        if (
+            re.search(r"\bhurricanes?\b", combined, re.IGNORECASE)
+            and any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports"))
+            and not re.search(
+                r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
+                combined,
+                re.IGNORECASE,
+            )
+            and not _DISALLOWED_DEATH_DISASTER_RE.search(
+                re.sub(r"\bhurricanes?\b", "team", combined, flags=re.IGNORECASE)
+            )
         ):
-            if any(tok in cat_low for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports")):
-                return False
-        return True
-    if not skip_category_label and cat_low and any(tok in cat_low for tok in ("politic", "election", "esport")):
+            pass
+        else:
+            return True
+    if not skip_category_label and label_cat_low and any(tok in label_cat_low for tok in ("politic", "election", "esport")):
         return True
     if _DISALLOWED_ESPORTS_RE.search(combined) or _DISALLOWED_CONTESTANT_PLACE_RE.search(combined):
         return True
@@ -2927,23 +2936,26 @@ def validate_written_card(
     ref_mids = _referenced_market_ids(template)
     subject_texts = list(_all_card_strings(template))
     subject_cats: list[str] = []
+    ungraded_subject_cats: list[str] = []
     for mid in ref_mids:
         detail = market_details.get(mid)
         if isinstance(detail, Mapping):
             if detail.get("name"):
                 subject_texts.append(str(detail["name"]))
-            if not bool(detail.get("owner_great")):
-                cat = " ".join(
-                    str(detail.get(k) or "").strip()
-                    for k in ("llm_sport_category", "sport_category", "category")
-                    if detail.get(k)
-                )
-                if cat:
-                    subject_cats.append(cat)
+            cat = " ".join(
+                str(detail.get(k) or "").strip()
+                for k in ("llm_sport_category", "sport_category", "category")
+                if detail.get(k)
+            )
+            if cat:
+                subject_cats.append(cat)
+                if not bool(detail.get("owner_great")):
+                    ungraded_subject_cats.append(cat)
     if is_disallowed_daily_subject(
         *subject_texts,
         category=" ".join(subject_cats),
         skip_category_label=False,
+        label_category=" ".join(ungraded_subject_cats),
     ):
         return _reject("disallowed_subject")
     if reserved_stories is not None:

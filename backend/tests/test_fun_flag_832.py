@@ -1404,4 +1404,82 @@ def test_849a_validate_written_card_subject_step() -> None:
     assert ok_pair_pol is False
     assert reasons_pair_pol == ["disallowed_subject"]
 
+    # 6. Reviewer 1 Ask (5:25 PM): Great sports markets preserve category for team-name exceptions
+    senators_detail = {
+        **base_detail,
+        "id": 1204,
+        "name": "Will the Senators win tonight?",
+        "category": "sports",
+        "llm_sport_category": "hockey",
+    }
+    senators_card = {
+        **_card("Senators win tonight."),
+        "short": "Senators win",
+        "context": "Hockey game faces off tonight.",
+        "source": {"market_id": 1204, "outcome_name": "Yes"},
+    }
+    for is_great in (False, True):
+        reasons_sen: list[str] = []
+        validate_written_card(
+            senators_card,
+            expected_step="hard",
+            market_details={1204: {**senators_detail, "owner_great": is_great}},
+            reference_time=now,
+            day_seed="2024-06-11",
+            played_fps=set(),
+            reasons_out=reasons_sen,
+        )
+        assert "disallowed_subject" not in reasons_sen
+
+    hurricanes_detail = {
+        **base_detail,
+        "id": 1205,
+        "name": "Will the Hurricanes beat the Rangers?",
+        "category": "nhl",
+        "llm_sport_category": "hockey",
+    }
+    hurricanes_card = {
+        **_card("Hurricanes beat the Rangers tonight."),
+        "short": "Hurricanes win",
+        "context": "NHL teams meet tonight.",
+        "source": {"market_id": 1205, "outcome_name": "Yes"},
+    }
+    for is_great in (False, True):
+        reasons_hur: list[str] = []
+        validate_written_card(
+            hurricanes_card,
+            expected_step="hard",
+            market_details={1205: {**hurricanes_detail, "owner_great": is_great}},
+            reference_time=now,
+            day_seed="2024-06-11",
+            played_fps=set(),
+            reasons_out=reasons_hur,
+        )
+        assert "disallowed_subject" not in reasons_hur
+
+    # 7. Fable 6:36 PM guard: Great flag never relaxes context_ungrounded_fact
+    ungrounded_card = {
+        **_card("City council approves the bridge budget."),
+        "context": "Tickets sold out in twelve minutes after the engineer resigned yesterday.",
+    }
+    for is_great in (False, True):
+        reasons_ground: list[str] = []
+        ok_ground = validate_written_card(
+            ungrounded_card,
+            expected_step="hard",
+            market_details={
+                1201: {
+                    **base_detail,
+                    "category": "economics" if not is_great else "politics",
+                    "owner_great": is_great,
+                }
+            },
+            reference_time=now,
+            day_seed="2024-06-11",
+            played_fps=set(),
+            reasons_out=reasons_ground,
+        )
+        assert ok_ground is False
+        assert "context_ungrounded_fact" in reasons_ground
+
 
