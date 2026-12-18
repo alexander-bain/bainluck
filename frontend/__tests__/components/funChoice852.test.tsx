@@ -278,10 +278,10 @@ test("marking one member is optional, reversible, and sends only its displayed p
 
 test.each([3, 4, 5])("a group on the left keeps all %i titles, their deadlines and the shared market", async length => {
   const titles = [
-    "Will the paper moon team announce a landing by July 4, 2031?",
-    "Will the lilac train reach Sky Pier by March 2030?",
-    "Will the cloud museum open two new floors by September 2029?",
-    "Will Sky Pier accept a kite design in May 2035?",
+    "Will the paper moon team announce a landing by July 4, 2021?",
+    "Will the lilac train reach Sky Pier by March 2020?",
+    "Will the cloud museum open two new floors by September 2019?",
+    "Will Sky Pier accept a kite design in May 2022?",
     anchor,
   ].slice(5 - length);
   batch.items[2].card.card_a = side("Left", titles, "Which is more likely?");
