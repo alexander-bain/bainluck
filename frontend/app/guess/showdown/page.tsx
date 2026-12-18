@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
-import { isServedRodeoCardId, readerSafeBoardError } from "@/lib/guess/api";
+import { isServedRodeoCardId, readerSafeRoundActionError } from "@/lib/guess/api";
 import {
   cleanRodeoCardSub,
   hasRodeoCardWords,
@@ -453,7 +453,7 @@ function ShowdownGame({
     } catch (err) {
       if (requestAuthKey !== currentAuthKeyRef.current) return;
       setSubmitError(
-        readerSafeBoardError(err, "Could not save your guesses right now. Try again."),
+        readerSafeRoundActionError(err, "Could not save your guesses right now. Try again."),
       );
     } finally {
       if (requestAuthKey === currentAuthKeyRef.current) {
@@ -750,6 +750,14 @@ function ShowdownGame({
               beforeSecond={beforeSecond}
               said={phase === "reveal" ? said : null}
               cardsRemain={phase === "guess" || index + 1 < SHOWDOWN_CARDS}
+              pureLuckPose={(() => {
+                if (phase !== "reveal") return "idle";
+                const missesOnCard = seats.map((s) => s.misses[index] ?? Infinity);
+                const best = Math.min(...missesOnCard);
+                const luckSeat = seats.find((s) => s.isLuck);
+                const luckMiss = luckSeat?.misses[index] ?? Infinity;
+                return luckMiss === best ? "right" : "wrong";
+              })()}
             />
           )}
           <p className="text-center text-base text-text-secondary">
@@ -863,6 +871,22 @@ function ShowdownGame({
               Try again
             </button>
           )}
+        </div>
+      )}
+
+      {phase === "setup" && sourceState === "not_found" && (
+        <div
+          data-testid="showdown-served-deck-not-found"
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-xs text-text-secondary"
+        >
+          <span>Live cards were not found. Showing starter cards instead.</span>
+          <Link
+            href="/guess"
+            className="inline-flex min-h-[44px] items-center font-bold text-accent-brand hover:underline"
+          >
+            Other ways to play
+          </Link>
         </div>
       )}
 

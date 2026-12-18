@@ -4,7 +4,7 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import Link from "next/link";
 import { useCallback, useContext, useMemo, useState } from "react";
 
-import { readerSafeBoardError, type GuessApiError } from "@/lib/guess/api";
+import { readerSafeRoundActionError } from "@/lib/guess/api";
 import {
   bestHumanByCards,
   boardChances,
@@ -484,7 +484,7 @@ export function ShowdownSharedResult({
       openRoundByUrl(next.round_code, next.share_path);
     } catch (err) {
       setRematchError(
-        readerSafeBoardError(err, "Could not start a rematch right now. Try again."),
+        readerSafeRoundActionError(err, "Could not start a rematch right now. Try again."),
       );
     } finally {
       setRematchBusy(false);
