@@ -106,10 +106,12 @@ from app.utils.unified_labeling import (
 )
 from app.services import private_card_drafts as drafts
 from app.utils.fun_label_batch import (
+    FUN_BASELINE,
     FUN_BATCHES,
     FUN_SECOND_LOOK,
     fun_reserved,
     load_fun_specs,
+    saved_title_sha256,
     second_look_receipt,
 )
 from app.utils.game_cards_label_batch import (
@@ -5825,6 +5827,9 @@ async def export_unified_label_answers_with_keys(
             "time": r.graded_at.isoformat() if r.graded_at else None,
             "grader": str(r.grader or ""),
         }
+        # Only explicit, practice-filtered single-market reads need a wording check.
+        if clean_batch == sid and (sid == FUN_BASELINE or sid.startswith(guess_ideas.IDEAS_PREFIX)):
+            entry["saved_title_sha256"] = saved_title_sha256(r)
         if item_kind:
             entry["kind"] = item_kind
         game_meta = _parse_game_card_answer_meta(sid, ikey)

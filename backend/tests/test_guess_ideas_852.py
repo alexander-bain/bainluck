@@ -1,5 +1,6 @@
 """Fictional, account-scoped inbox exercises."""
 
+import hashlib
 import json
 import re
 from unittest.mock import AsyncMock
@@ -341,3 +342,81 @@ def test_comparison_then_ideas_precede_earlier_sets():
     opts = inbox_list(batches, "owner")["inbox_order"]
     assert [r["id"] for r in opts] == [FUN_CHOICE, SET, PAIR]
     assert opts[0]["start_here"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [SET, fun.FUN_BASELINE])
+async def test_practice_export_checks_saved_wording_without_exposing_the_card(
+    store, batch, monkeypatch, tmp_path
+):
+    db, _, _ = store
+    if batch == fun.FUN_BASELINE:
+        manifest = tmp_path / "picks.json"
+        manifest.write_text(json.dumps(ideas.groups()[SET][:6]))
+        monkeypatch.setattr(fun, "BASELINE_MANIFEST", manifest)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+
+        async def exported():
+            r = await c.get(
+                ROOT + "/answers-export", params={"batch_id": batch}, headers=auth("o")
+            )
+            assert r.status_code == 200
+            return r.json()["rows"]
+
+        rows = (await c.get(ROOT + "/batch/" + batch, headers=auth("o"))).json()[
+            "items"
+        ]
+        expected = {}
+        for row in rows:
+            key = row["item_key"]
+            body = dict(
+                batch_id=batch, item_key=key, position=row["position"], answer="keep"
+            )
+            assert (
+                await c.post(ROOT + "/answers", headers=auth("o"), json=body)
+            ).status_code == 200
+            if not fun.fun_reserved(batch, key):
+                expected[key] = hashlib.sha256(
+                    row["card"]["title"].encode()
+                ).hexdigest()
+        assert 0 < len(expected) < len(rows)
+        for mid in range(10, 16):
+            db.get(FuturesMarket, mid).name = "Changed after the draw"
+        db.commit()
+        votes = await exported()
+        assert {v["item_key"]: v["saved_title_sha256"] for v in votes} == expected
+        assert "grove " not in json.dumps(votes) and "Changed after" not in json.dumps(
+            votes
+        )
+        general = (await c.get(ROOT + "/answers-export", headers=auth("o"))).json()[
+            "rows"
+        ]
+        assert {v["item_key"] for v in general} == set(expected)
+        assert all("saved_title_sha256" not in v for v in general)
+        grade = (
+            db.query(RankingGrade)
+            .filter_by(slate_id=batch, item_key=votes[0]["item_key"])
+            .one()
+        )
+        snapshot = grade.served_card_json
+        for change in [
+            {"snapshot": "missing"},
+            {"snapshot": "rebuilt_at_answer"},
+            {"item_key": "not-the-same"},
+            {"position": 0},
+            {"kind": "compare_pair"},
+            {"card": None},
+            {"card": {"title": " "}},
+        ]:
+            grade.served_card_json = {**snapshot, **change}
+            db.commit()
+            again = await exported()
+            assert len(again) == len(expected)
+            assert (
+                next(v for v in again if v["item_key"] == grade.item_key)[
+                    "saved_title_sha256"
+                ]
+                is None
+            )
