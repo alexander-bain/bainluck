@@ -100,12 +100,15 @@ _RELEASE = re.compile(
     r"\b(?:release|premiere|launch|debut|opening|rollout|screening)\b"
 )
 _BOUNDARY = re.compile(r" (?:in|on|at|by|before|after|during|from|for) ")
-# Only the first token of a quantity is needed, even for "twenty-three".
+# Detect the start of a quantity, without interpreting the count or
+# shortening a possible title. Include estimates and indefinite amounts.
 _DISTRIBUTION_COUNT = re.compile(
     r"\b(?:in|on|at|by|before|after|during|from|for|across|throughout|over|to) "
+    r"(?:an? )?(?:(?:estimated|about|roughly|approximately|over|nearly) )?"
     r"(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
     r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|"
-    r"forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|dozen) "
+    r"forty|fifty|sixty|seventy|eighty|ninety|(?:dozen|hundred|thousand|million|billion)s?|"
+    r"several|many|multiple|numerous|few) "
 )
 
 
