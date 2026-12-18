@@ -331,18 +331,6 @@ async def test_summary_excludes_all_other_votes_even_on_shared_items(store):
             )
 
 
-def test_comparison_then_ideas_precede_earlier_sets():
-    from app.utils.label_inbox_order import PAIR, FUN_CHOICE, inbox_list
-
-    batches = [
-        dict(batch_id=k, total_items=2, completed_count=0)
-        for k in (PAIR, SET, FUN_CHOICE)
-    ]
-    opts = inbox_list(batches, "owner")["inbox_order"]
-    assert [r["id"] for r in opts] == [FUN_CHOICE, SET, PAIR]
-    assert opts[0]["start_here"]
-
-
 def test_extra_sample_preserves_the_numbered_sets_and_their_order():
     original = json.loads(ideas.PATH.read_text())
     groups = ideas.groups()
@@ -389,7 +377,34 @@ async def test_extra_uses_same_access_and_requires_every_identity(store, monkeyp
         ).status_code == 200
         assert len((await c.get(url, headers=auth("o"))).json()["items"]) == 5
         assert len((await c.get(url, headers=auth("f"))).json()["items"]) == 6
+        # The entire draw must be visible. A category restriction can
+        # never turn the experiment into a shorter, different sample.
+        with monkeypatch.context() as restrictions:
+            restrictions.setattr(
+                routes, "_caller_allowed_categories", AsyncMock(return_value=["sports"])
+            )
+            assert (await c.get(url, headers=auth("f"))).status_code == 404
+            visible = (
+                await c.get(ROOT + "/batches?cu_inbox=1", headers=auth("f"))
+            ).json()
+            assert all(r["batch_id"] != ideas.EXTRA for r in visible["batches"])
+            assert all(r["id"] != ideas.EXTRA for r in visible["inbox_order"])
+            denied = await c.post(ROOT + "/answers", headers=auth("f"), json=vote)
+            assert denied.status_code == 404
+        assert len((await c.get(url, headers=auth("f"))).json()["items"]) == 6
         db.get(FuturesMarket, 15).external_id = "changed-source"
         db.commit()
         assert (await c.get(url, headers=auth("o"))).status_code == 404
         assert db.query(RankingGrade).filter_by(slate_id=ideas.EXTRA).count() == 1
+
+
+def test_comparison_then_ideas_precede_earlier_sets():
+    from app.utils.label_inbox_order import PAIR, FUN_CHOICE, inbox_list
+
+    batches = [
+        dict(batch_id=k, total_items=2, completed_count=0)
+        for k in (PAIR, SET, FUN_CHOICE)
+    ]
+    opts = inbox_list(batches, "owner")["inbox_order"]
+    assert [r["id"] for r in opts] == [FUN_CHOICE, SET, PAIR]
+    assert opts[0]["start_here"]
