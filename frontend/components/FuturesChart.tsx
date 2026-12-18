@@ -1462,18 +1462,23 @@ export function FuturesChart({
           flex-wrap layout is the collision-safe alternative to end-of-line
           labels, which pile up when contenders converge (#L2-137). */}
       {effectiveShowLegend && onToggleOutcome && (
-        <div className="flex flex-wrap gap-3">
+        <div
+          data-testid="futures-chart-legend"
+          className="flex flex-wrap gap-3 min-w-0 max-w-full"
+        >
           {displayedOutcomes.map((outcome, idx) => (
             <button
               key={outcome.outcome_id}
               onClick={() => onToggleOutcome(outcome.outcome_id)}
-              className="flex items-center gap-2 text-sm hover:opacity-80 transition-opacity"
+              className="flex items-center gap-2 text-sm text-left min-w-0 max-w-full hover:opacity-80 transition-opacity"
             >
               <span
-                className="w-3 h-3 rounded-full"
+                className="w-3 h-3 rounded-full shrink-0"
                 style={{ backgroundColor: colorFor(outcome, idx) }}
               />
-              <span className="text-text-primary">{seriesLabel(outcome.name)}</span>
+              <span className="text-text-primary min-w-0 break-words [overflow-wrap:anywhere]">
+                {seriesLabel(outcome.name)}
+              </span>
               {legendResult(outcome)}
             </button>
           ))}

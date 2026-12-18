@@ -657,7 +657,13 @@ async def test_corrupt_deal_never_restarts_the_day_or_blocks_other_sets(
             saved.served_card_json = dict(saved.served_card_json, comparison={})
         db.commit()
         assert (await c.get(URL)).status_code == 409
-        assert (await c.get(WEB)).status_code == 200
+        assert (await c.get(SUMMARY)).status_code == 409
+        listed = (await c.get(WEB)).json()
+        option = next(b for b in listed["batches"] if b["batch_id"] == fc.BATCH)
+        assert "restore" in option["unavailable_reason"]
+        assert option["total_items"] == 0 and not option["start_here"]
+        assert any(slot["id"] == fc.BATCH for slot in listed["inbox_order"])
+        assert "comparison_deal" not in str(listed)
         assert (await c.get(EXPORT)).json()["count"] == (
             1 if damage == "manifest" else 0
         )
@@ -665,6 +671,39 @@ async def test_corrupt_deal_never_restarts_the_day_or_blocks_other_sets(
             await c.post(ROOT + "/answers", json=answer(card, "left"))
         ).status_code == 409
         assert db.query(RankingGrade).filter_by(surface=fc.SURFACE).count() == 1
+
+
+@pytest.mark.asyncio
+async def test_deal_keeps_original_words_after_market_rename(owner_db):
+    db, now = owner_db
+    for vote in db.query(RankingGrade).all():
+        vote.served_card_json = None
+    db.commit()
+    async with client() as c:
+        original = (await c.get(URL)).json()["items"]
+        assert len(original) == 50
+        for card in original[:3]:
+            assert (
+                await c.post(ROOT + "/answers", json=answer(card, "left"))
+            ).status_code == 200
+        for market in db.query(FuturesMarket).all():
+            market.name = "Updated " + market.name
+        db.commit()
+        resumed = (await c.get(URL)).json()
+        assert resumed["already_completed"] == 3
+        assert resumed["items"] == original[3:]
+        listed = (await c.get(WEB)).json()
+        option = next(b for b in listed["batches"] if b["batch_id"] == fc.BATCH)
+        assert option["completed_count"] == 3
+        assert "unavailable_reason" not in option
+        assert (
+            await c.post(ROOT + "/answers", json=answer(original[3], "both"))
+        ).status_code == 200
+        assert "Orchard" not in (await c.get(EXPORT)).text
+        now[0] += timedelta(days=1)
+        tomorrow = (await c.get(URL)).json()
+        assert tomorrow["already_completed"] == 0
+        assert "Updated" in str(tomorrow["items"])
 
 
 def test_deal_cannot_change_words_positions_or_training_scope():
@@ -686,9 +725,7 @@ def test_deal_cannot_change_words_positions_or_training_scope():
         elif change == "order":
             rows.reverse()
         elif change == "title":
-            candidates = [
-                fc.Market(m.key, m.title + " Now?", m.topic, m.grade) for m in roster
-            ]
+            plan["titles"][rows[0]["left_keys"][0]] = "Will Elm take the prize?"
         elif change == "id":
             rows[0]["left_keys"] = [reserved_key()]
         else:

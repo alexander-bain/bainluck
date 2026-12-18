@@ -1327,3 +1327,35 @@ test.each([401, 403])("a rejection (%i) of the current inbox still clears access
   await act(async () => root.render(<LabelPage />));
   expect(mockClear).toHaveBeenCalledWith({ rejected: true });
 });
+
+
+test("a damaged comparison set stays visible with a retry and never looks finished", async () => {
+  mockAccess = "owner";
+  mockSession = "signed-in-fixture";
+  let restored = false;
+  const title = "Which would you guess?";
+  const batch_id = "label-fun-choice-v1";
+  read.mockImplementation(async (path: string) => {
+    if (path === batchesPath(true) + "&fun_compare=1") return {
+      batches: [{
+        ...meta, batch_id, title, surface: "label_fun_choice",
+        total_items: restored ? 50 : 0, completed_count: restored ? 3 : 0,
+        unavailable_reason: restored ? undefined : "Could not restore today's comparisons.",
+      }],
+      inbox_order: [{ id: batch_id, start_here: restored, record_only: false, place: 1 }],
+    };
+    return path.endsWith("/progress") ? progress : {};
+  });
+  await act(async () => root.render(<LabelPage />));
+  const held = host.querySelector('[data-testid="comparison-unavailable"]');
+  expect(held?.textContent).toContain(title);
+  expect(held?.textContent).toContain("saved answers");
+  expect(host.textContent).not.toContain("Nothing waiting");
+  expect(host.textContent).not.toContain("Start cards");
+  expect(host.textContent).not.toContain("0 left");
+  restored = true;
+  await act(async () => held!.querySelector("button")!.click());
+  expect(host.querySelector('[data-testid="comparison-unavailable"]')).toBeNull();
+  expect(host.textContent).toContain("47 left");
+  expect(write).not.toHaveBeenCalled();
+});
