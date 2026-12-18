@@ -1019,7 +1019,7 @@ export function barePeriodThroughOvertime(n: string, sport?: string | null): str
  *   does today, so no existing caller changes behaviour by not passing it.
  */
 export function normalizePeriodLabel(raw: string, sport?: string | null): string {
-  if (!raw) return "";
+  if (!raw || typeof raw !== "string") return "";
   let s = raw.trim();
 
   // Reject pre-game date strings like "Wed, March 25th at 10:00 PM EDT"
@@ -1500,7 +1500,11 @@ function deriveBoundariesFromEspn(history: ESPNHistoryPoint[], sport?: string | 
   // This handles missed transitions (e.g., ESPN sync started in Q2 — we still
   // mark Q2 even though we never saw Q1→Q2).
   return firstSeenBoundaries(
-    sorted.flatMap((p) => (p.period ? [{ timestamp: p.timestamp, period: p.period }] : [])),
+    sorted.flatMap((p) =>
+      typeof p.period === "string" && p.period.trim().length > 0
+        ? [{ timestamp: p.timestamp, period: p.period }]
+        : []
+    ),
     sport,
     CLIENT_SOURCE_ESPN_HISTORY,
   );
@@ -1561,7 +1565,8 @@ function deriveBoundariesFromScoringPlays(plays: ScoringPlay[], sport?: string |
         (p): p is ScoringPlay =>
           Boolean(p) &&
           typeof p === "object" &&
-          (typeof p.period === "string" ? p.period.length > 0 : Boolean(p.period)) &&
+          typeof p.period === "string" &&
+          p.period.trim().length > 0 &&
           typeof p.timestamp === "string" &&
           p.timestamp.length > 0 &&
           Number.isFinite(Date.parse(p.timestamp))

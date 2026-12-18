@@ -80,7 +80,7 @@ jest.mock("@/lib/api", () => ({
 import EventDetailPage from "@/app/events/[id]/page";
 import { fetchEvent, fetchEventHistory } from "@/lib/api";
 import { attachScoringPlays } from "@/lib/chartGameState";
-import { derivePeriodBoundaries } from "@/lib/periodMarkers";
+import { derivePeriodBoundaries, normalizePeriodLabel } from "@/lib/periodMarkers";
 import { computeLastChartPoint } from "@/lib/eventKeyStats";
 
 interface FakeEl {
@@ -594,6 +594,86 @@ describe("Game page (/events/[id]) — failed vs truly empty states", () => {
       );
     });
     await until(() => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "odds-chart").length > 0, "chart rendered with mixed scoring_plays");
+    expect(findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "event-history-error")).toHaveLength(0);
+    await act(async () => root.unmount());
+  });
+
+  it("skips non-string number or object period labels in scoring_plays and periodMarkers without blanking the page", async () => {
+    expect(normalizePeriodLabel(2 as unknown as string, "basketball_nba")).toBe("");
+    expect(normalizePeriodLabel({} as unknown as string, "basketball_nba")).toBe("");
+
+    const playsWithNumberPeriod = [
+      {
+        timestamp: "2025-11-15T00:10:00+00:00",
+        period: "1",
+        clock: "08:00",
+        team: "Home",
+        description: "First period goal",
+        home_score: 1,
+        away_score: 0,
+        scoring_team: "home" as const,
+        is_home: true,
+        type: "score",
+      },
+      {
+        timestamp: "2025-11-15T00:25:00+00:00",
+        period: 2 as unknown as string,
+        clock: "12:00",
+        team: "Away",
+        description: "Numeric period play",
+        home_score: 1,
+        away_score: 1,
+        scoring_team: "away" as const,
+        is_home: false,
+        type: "score",
+      },
+      {
+        timestamp: "2025-11-15T00:35:00+00:00",
+        period: {} as unknown as string,
+        clock: "15:00",
+        team: "Away",
+        description: "Object period play",
+        home_score: 1,
+        away_score: 2,
+        scoring_team: "away" as const,
+        is_home: false,
+        type: "score",
+      },
+    ];
+
+    const boundaries = derivePeriodBoundaries(undefined, undefined, playsWithNumberPeriod, undefined, "basketball_nba");
+    expect(boundaries.map((b) => b.label)).toEqual(["Q1"]);
+
+    mockEvent.mockResolvedValue({
+      id: 90421,
+      home_team: "Alpha Cubs",
+      away_team: "Beta Foxes",
+      sport: "basketball_nba",
+      status: "live",
+      commence_time: "2025-11-15T00:00:00+00:00",
+      home_score: 1,
+      away_score: 1,
+      win_probability_sources: { test: { home_prob: 0.5 } },
+    });
+    mockHistory.mockResolvedValue({
+      history: [{ timestamp: "2025-11-15T00:10:00+00:00", home_probability: 0.6 }],
+      espn_history: [],
+      win_prob_history: { test: [{ timestamp: "2025-11-15T00:10:00+00:00", home_probability: 0.6 }] },
+      aggregate_line: [{ timestamp: "2025-11-15T00:10:00+00:00", home_probability: 0.6 }],
+      bookmaker_history: {},
+      scoring_plays: playsWithNumberPeriod,
+    });
+
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0, shouldRetryOnError: false }}>
+          <EventDetailPage params={{ id: "90421" }} />
+        </SWRConfig>,
+      );
+    });
+    await until(() => findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "odds-chart").length > 0, "chart rendered with numeric/object scoring_plays.period");
     expect(findAll(host as unknown as FakeEl, (el) => el["data-testid"] === "event-history-error")).toHaveLength(0);
     await act(async () => root.unmount());
   });
