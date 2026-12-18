@@ -474,3 +474,78 @@ def test_hypothetical_or_ability_is_not_an_achievement(auxiliary):
 )
 def test_direct_events_keep_named_subjects_plurals_and_dates(title):
     assert competing([make(1, title=title)], NOW, [], [])[0]["milestone"] == ["1"]
+
+
+@pytest.mark.parametrize(
+    "object_phrase",
+    [
+        "a special case of the Fern",
+        "part of the Fern",
+        "a step toward the Fern",
+        "a weaker variant of the Fern",
+        "an extension of the Fern",
+        "an earlier proof of the Fern",
+        "the assumptions behind the Fern",
+        "one direction of the Fern",
+        "a lemma supporting the Fern",
+        "a corollary from the Fern",
+        "existing results on the Fern",
+        "a claim about the Fern",
+        "the published version of the Fern",
+        "the partial Fern",
+        "the Known Cases Of Fern",
+        "A Variant Of The Fern",
+        "The Restricted Fern",
+        "The Related Fern",
+        "the simplified Fern",
+        "an example for Fern",
+        "the first two cases in the new Fern",
+    ],
+)
+def test_milestone_needs_the_whole_named_target(object_phrase):
+    for verb in ("prove", "solve"):
+        title = f"Will AI {verb} {object_phrase} conjecture for the first time?"
+        partial = make(1, 0.19, title=title)
+        direct = make(2, 0.12, title="Will AI prove the Fern conjecture?")
+        queues, _ = competing([partial, direct], NOW, [], [], limit=1)
+        assert queues["milestone"] == ["2"]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Is A Version Of The Sunflower theorem proven?",
+        "Will The Prior Sunflower theorem be proved?",
+        "Will Part Of The Sunflower conjecture be solved?",
+        "Evidence Of The Sunflower conjecture solved by 2025?",
+        "Will The Lab Watch AI solve the Sunflower theorem?",
+        "Will The Board Expect Researchers prove the Sunflower theorem?",
+        "Will researchers Watch AI solve the Pine conjecture?",
+        "Will anyone See AI solve the Pine conjecture?",
+        "Will scientists Help AI prove the Pine theorem?",
+        "Will AI prove the Previous-Proof Pine conjecture?",
+        "Will AI solve the conjecture?",
+        "Will the theorem be proven?",
+        "Will AI prove a lemma for a single case of the Sunflower theorem for the first time?",
+    ],
+)
+def test_indirect_or_unnamed_target_stays_out_of_milestones(title):
+    assert not competing([make(1, title=title)], NOW, [], [])[0]["milestone"]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Will AI prove the Sunflower theorem by May?",
+        "Will the Sunflower conjecture be solved?",
+        "Is the Silver Birch theorem proven?",
+        "Will someone solve the Hill-Top conjecture this year?",
+        "Will a team of researchers solve the Small Pond theorem?",
+        "Will Pine Lab solve the Crown conjecture?",
+        "Will mathematicians prove the North Star Theorem?",
+        "Will an AI model solve the Sunflower conjecture?",
+        "Sand Creek conjecture solved by 2025?",
+    ],
+)
+def test_direct_whole_targets_keep_their_deadlines(title):
+    assert competing([make(1, title=title)], NOW, [], [])[0]["milestone"] == ["1"]
