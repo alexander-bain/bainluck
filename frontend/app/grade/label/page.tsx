@@ -10,6 +10,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import FunProgressPanel from "@/components/admin/FunProgressPanel";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import UnifiedLabelCard, { formatLabelCardEyebrowDate } from "@/components/admin/UnifiedLabelCard";
 import DiscoverRound, { DiscoverRow } from "@/components/admin/DiscoverRound";
@@ -907,6 +908,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     return (
       <Shell balance={balance} showOwnerResultsLink={showOwnerResultsLink}>
         {progress}
+        {!local && isAccountLabeler && accessLevel === "owner" && <FunProgressPanel />}
         {discover}
         <div className="rounded-xl border border-surface-border bg-surface-card p-4 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">

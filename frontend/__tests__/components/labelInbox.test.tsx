@@ -869,6 +869,7 @@ test("local progress is opt-in, personal only, and cannot record a payment or fa
   });
   await act(async () => root.render(localPage(local)));
   expect(read.mock.calls).toHaveLength(1);
+  expect(host.textContent).not.toContain("Your weekly picks");
   await click("View local progress");
   expect(read.mock.calls).toHaveLength(2);
   expect(read).toHaveBeenLastCalledWith(path, local.bearer, expect.objectContaining({
@@ -1262,4 +1263,27 @@ test("a linked recommendation takes precedence over default cards until the revi
   await click(meta.title);
   expect(host.querySelector('[data-testid="label-linked-start"]')).toBeNull();
   expect(button("Start labeling")).toBeTruthy();
+});
+
+test("weekly reports stay on the signed-in owner's device and close on an account switch", async () => {
+  mockAccess = "owner";
+  read.mockImplementation(async (path: string) => path.includes("/batches") ? { batches: [] } : progress);
+  await act(async () => root.render(<LabelPage />));
+  const requests = read.mock.calls.length;
+  await click("Your weekly picks");
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { value: [{ size: 180, text: async () => JSON.stringify({
+    version: 1, week_start: "2024-04-01", as_of: "2024-04-04", great: 21, judgments: 53,
+    lessons: [], comparison: null,
+  }) }] });
+  await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(host.textContent).toContain("21 Great");
+  expect(read.mock.calls).toHaveLength(requests);
+  expect(write).not.toHaveBeenCalled();
+  mockUid = "second";
+  await act(async () => root.render(<LabelPage />));
+  expect(host.textContent).not.toContain("21 Great");
+  mockAccess = "admin";
+  await act(async () => root.render(<LabelPage />));
+  expect(host.textContent).not.toContain("Your weekly picks");
 });
