@@ -205,6 +205,44 @@ async def test_personal_assignment_and_refill(store, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["reader", "admin"])
+async def test_former_labeler_keeps_history_without_assignment_control(store, role):
+    db, first, books = store
+    books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+        key = fun.fun_item_key(ideas.groups()[SET][0][:2])
+        vote = dict(batch_id=SET, position=1, item_key=key, answer="keep")
+        assert (
+            await c.post(ROOT + "/answers", headers=auth("f"), json=vote)
+        ).status_code == 200
+
+        async def roster():
+            r = await c.get(ROOT + "/progress", headers=auth("o"))
+            assert r.status_code == 200
+            return r.json()["helpers"]
+
+        former, current = await roster()
+        editor = former.pop("guess_ideas")
+        assert editor["active"]
+        first.access_level = role
+        db.commit()
+
+        assert await roster() == [former, current]
+        stale = {**editor, "active": False}
+        assert (
+            await c.post(ROOT + "/guess-ideas", headers=auth("o"), json=stale)
+        ).status_code == 409
+        assert await roster() == [former, current]
+        assert db.query(RankingGrade).filter_by(slate_id=SET).count() == 1
+        active = {**current["guess_ideas"], "active": True}
+        assert (
+            await c.post(ROOT + "/guess-ideas", headers=auth("o"), json=active)
+        ).status_code == 200
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["unassigned", "revoked", "admin"])
 async def test_no_access_on_any_surface(store, case):
     db, first, books = store
