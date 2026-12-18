@@ -366,14 +366,6 @@ def classify_pairing_group(ctx: PairingContext) -> Optional[str]:
     if _G5_OCCURRENCE_SIGNAL_RE.search(all_text) and not has_strong_g3 and not has_g3_in_claims:
         return "G5"
 
-    # G6: One result viewed two ways (audience/channel/area/period split)
-    if _G6_VIEW_SIGNAL_RE.search(all_text) and not has_strong_g3 and not _G3_MISSING_LINK_RE.search(all_text):
-        return "G6"
-
-    # G7: Two performance measures of one participant/contest
-    if _G7_MEASURES_SIGNAL_RE.search(all_text) and not has_strong_g3 and not _G3_MISSING_LINK_RE.search(all_text):
-        return "G7"
-
     if has_g3_signal and not _G8_DISTINCTION_SIGNAL_RE.search(claims_only):
         is_parallel_g2 = False
         if (
@@ -385,14 +377,18 @@ def classify_pairing_group(ctx: PairingContext) -> Optional[str]:
                 ctx.claim_b.strip() and _has_real_parallel_structure(ctx)
             ):
                 is_parallel_g2 = True
-        # Two parts/outcomes of the same named event/work/ceremony without a cross-work link belong to G4/G5/G8/G2.
-        if not is_parallel_g2 and not has_strong_g3 and not _G3_MISSING_LINK_RE.search(all_text):
-            if ctx.metadata.get("same_event") or re.search(r"\b(?:same\s+(?:event|ceremony|film|movie|show|album|match|game|tournament|season|year))\b", all_text, re.I):
-                is_parallel_g2 = True
         if not is_parallel_g2:
             # Note: if both claims only describe two actors/creators without a shared work,
             # creative link must still exist; keep G3 classification so caller refuses missing link.
             return "G3"
+
+    # G6: One result viewed two ways (audience/channel/area/period split)
+    if _G6_VIEW_SIGNAL_RE.search(all_text):
+        return "G6"
+
+    # G7: Two performance measures of one participant/contest
+    if _G7_MEASURES_SIGNAL_RE.search(all_text):
+        return "G7"
 
     # G8: Two distinctions/honors/chart lists in a shared field
     if _G8_DISTINCTION_SIGNAL_RE.search(all_text):
@@ -544,44 +540,14 @@ def _explicit_time_limits_clear(
     *,
     side_a_text: str,
     side_b_text: str,
-    shared_text: str,
-    rules_a: str,
-    rules_b: str,
 ) -> bool:
-    """Return True when both sides already carry their real time limits and `end_date` differs only on settlement buffer."""
-    # 1. Both claims / shared text explicitly commit to the same calendar year (`in YYYY` / `during YYYY` / `for YYYY`)
-    # and both closing dates sit in the immediate Jan 1..Feb 15 settlement buffer of `YYYY + 1`.
-    year_period_pat = re.compile(r"\b(?:in|during|for)\s+(?:the\s+)?(20\d{2})\b", re.IGNORECASE)
+    """Return True when both sides commit to the same `in/during/for YYYY` and close in Jan 1..Feb 15 of `YYYY+1`."""
+    year_period_pat = re.compile(r"\b(?:in|during|for|of)\s+(?:the\s+)?(20\d{2})\b", re.IGNORECASE)
     yrs_a = {int(y) for y in year_period_pat.findall(side_a_text)}
     yrs_b = {int(y) for y in year_period_pat.findall(side_b_text)}
-    yrs_shared = {int(y) for y in year_period_pat.findall(shared_text)}
-    common_yrs = (yrs_a & yrs_b) or (yrs_shared if (not yrs_a or not yrs_b) else set())
-    for yr in common_yrs:
+    for yr in (yrs_a & yrs_b):
         if date(yr, 12, 31) < d_a <= date(yr + 1, 2, 15) and date(yr, 12, 31) < d_b <= date(yr + 1, 2, 15):
             return True
-
-    # 2. Both claims explicitly state the same `before/prior to/by/until/through YYYY` cutoff,
-    # neither side's rules add a differing month+day cutoff, and BOTH closing dates sit within
-    # 3 days of the same stated year-end (`YYYY-12-31` or `(YYYY-1)-12-31` for before/by-Jan-1).
-    before_strict_pat = re.compile(r"\b(?:before|prior\s+to)\s+(?:the\s+)?(20\d{2})\b", re.IGNORECASE)
-    by_year_pat = re.compile(r"\b(?:by|until|through)\s+(?:the\s+)?(20\d{2})\b", re.IGNORECASE)
-    month_day_re = re.compile(
-        r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
-        r"aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}\b",
-        re.IGNORECASE,
-    )
-    if not month_day_re.search(rules_a) and not month_day_re.search(rules_b):
-        cand_ends_a: set[date] = {date(int(y) - 1, 12, 31) for y in before_strict_pat.findall(side_a_text)}
-        cand_ends_b: set[date] = {date(int(y) - 1, 12, 31) for y in before_strict_pat.findall(side_b_text)}
-        for y_s in by_year_pat.findall(side_a_text):
-            y_i = int(y_s)
-            cand_ends_a.update((date(y_i - 1, 12, 31), date(y_i, 12, 31)))
-        for y_s in by_year_pat.findall(side_b_text):
-            y_i = int(y_s)
-            cand_ends_b.update((date(y_i - 1, 12, 31), date(y_i, 12, 31)))
-        for target_end in (cand_ends_a & cand_ends_b):
-            if abs((d_a - target_end).days) <= 3 and abs((d_b - target_end).days) <= 3:
-                return True
 
     return False
 
@@ -618,9 +584,6 @@ def pairing_field_differences(ctx: PairingContext) -> list[str]:
             d_b,
             side_a_text=side_a_text,
             side_b_text=side_b_text,
-            shared_text=clue_and_labels,
-            rules_a=ctx.rules_a,
-            rules_b=ctx.rules_b,
         )
         if not (same_day_skew or limits_clear or (a_shown and b_shown)):
             faults.append("R01:pair_deadline_difference_hidden")

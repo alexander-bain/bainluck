@@ -1098,7 +1098,7 @@ _SPORTS_PLACING_CONTEXT_RE = re.compile(
     r"finals?|playoffs?|postseason|regular\s+season|pennant|seeded|seedings?|"
     r"world\s+series|super\s+bowl|stanley\s+cup|premier\s+league|champions\s+league|"
     r"la\s+liga|serie\s+a|bundesliga|ligue\s+1|nfl|nba|nhl|mlb|mls|wnba|ncaa|fifa|uefa|pga|atp|wta|f1|formula\s+1|"
-    r"billboard|hot\s+100|top\s+100|top\s+40|charts?|box\s+office)\b",
+    r"billboard|hot\s+100|top\s+100|top\s+40|music\s+charts?|box\s+office)\b",
     re.I,
 )
 _CAPITALIZED_SPORTS_OPEN_RE = re.compile(r"\b[A-Z][A-Za-z'’.-]+\s+Open\b")
@@ -1168,44 +1168,30 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
     has_final_close_override = bool(
         re.search(r"\bsettles?\s+(?:on|using|at)\s+(?:the\s+)?(?:final|official\s+closing|end-of-day)\b", ev, re.I)
     )
-    cleaned_partial = re.sub(
-        r"\b(?:not|never|neither|nor|excluding|excludes?|excluded|without|rather\s+than|instead\s+of|"
-        r"ignoring|ignores?|ignored|disregarding|disregards?|disregarded)\s+"
-        r"(?:[\w-]+\s+){0,5}(?:lunch\s+count|noon\s+count|midday|preliminary|provisional|unrevised|incomplete|partial\s+day)\b|"
-        r"\bno\s+(?:lunch\s+count|noon\s+count|midday|preliminary|provisional|unrevised|incomplete|partial\s+day)\b|"
-        r"\b(?:lunch\s+count|noon\s+count|midday|preliminary|provisional|unrevised|incomplete|partial\s+day)\s+"
-        r"(?:[\w-]+\s+){0,3}(?:do\s+not|don't|will\s+not|won't|are\s+not|aren't|is\s+not|isn't)\s+"
-        r"(?:count|apply|qualify|suffice|settle|used)\b",
-        " ",
-        ev,
-        flags=re.I,
-    )
     if not has_final_close_override and re.search(
         r"\b(?:uses?|settles?\s+(?:on|from|at|using|with|by)|relies?\s+on|treated\s+as\s+final|taken\s+as\s+final)\b"
         r"[^.?!]{0,55}\b(?:lunch\s+count|noon\s+count|midday|preliminary|provisional|unrevised|incomplete|partial\s+day)\b|"
         r"\bpartial\s+day\s+(?:is\s+)?treated\s+as\s+final\b",
-        cleaned_partial,
+        ev,
         re.I,
     ):
         return ["R18:final_value_partial"]
     cleaned_est = re.sub(
-        r"\b(?:not|never|neither|nor|excluding|excludes?|excluded|without|rather\s+than|instead\s+of|"
-        r"ignoring|ignores?|ignored|disregarding|disregards?|disregarded)\s+"
-        r"(?:[\w-]+\s+){0,5}(?:forecasts?|projections?|estimates?|estimated|projected|preliminary|provisional)\b|"
+        r"\b(?:not|never|neither|nor|excluding|excludes?|without|rather\s+than|instead\s+of)\s+"
+        r"(?:\w+\s+){0,3}(?:forecasts?|projections?|estimates?|estimated|projected)\b|"
         r"\bno\s+(?:forecasts?|projections?|estimates?)\b",
         " ",
         ev,
         flags=re.I,
     )
     cleaned_est = re.sub(
-        r"\b(?:forecasts?|projections?|estimates?)\s+(?:do\s+not|don't|will\s+not|won't|are\s+not|aren't|is\s+not|isn't)\s+"
-        r"(?:count|apply|qualify|suffice|settle|used)\b|"
-        r"\b(?:forecasts?|projections?|estimates?)\s+(?:are|is|were|was)\s+(?:excluded|ignored|disregarded|ineligible|disqualified)\b",
+        r"\b(?:forecasts?|projections?|estimates?)\s+(?:do\s+not|don't|will\s+not|won't|are\s+not|aren't)\s+"
+        r"(?:count|apply|qualify|suffice|settle)\b",
         " ",
         cleaned_est,
         flags=re.I,
     )
-    cleaned_est = re.sub(r"\bThe\s+(?:[\w'’-]+\s+){0,3}(?:Forecast|Projection|Estimate|Project)\b", " ", cleaned_est)
+    cleaned_est = re.sub(r"\bThe\s+(?:Forecast|Projection|Estimate)\b", " ", cleaned_est)
     cleaned_est = re.sub(
         r"\bProject\s+(?:[A-Z0-9][A-Za-z0-9'’-]*)\b|"
         r"\b(?:digitally|holographically)\s+projected(?:\s+appearances?)?\b",
@@ -1214,12 +1200,10 @@ def _check_r18_final_value(ctx: SheetV3Context) -> list[str]:
         flags=re.I,
     )
     cleaned_est = re.sub(
-        r"\b(?:the|these|those|this|that|our|their|his|her|its|my|your|a|an|all|any|many|several|"
-        r"one|two|three|four|five|first|second|third|last|final|next|latest|new|film|movie|music|album|book|art|"
-        r"side|solo|joint|public|housing|research|capital|building|construction|bridge|canal|space|energy|science|"
-        r"pilot|passion|pet|own|upcoming|past|open|active|completed|related|other|more|same|[A-Z][a-z]+['’]s)\s+projects?\b|"
-        r"\bprojects?\s+(?:by|from|in|at|under|on|for|with|that|which|completed|released|launched|filmed|"
-        r"continues?|remains?|opens?|closes?|finishes?|ends?|launches?|ships?|drops?|stars?|features?|gets?|wins?|earns?)\b",
+        r"\b(?:the|these|those|this|our|their|his|her|its|a|an|all|any|many|several|"
+        r"two|three|four|five|new|film|side|solo|public|housing|research|capital|"
+        r"upcoming|past|open|active|completed|related|other|more)\s+projects\b|"
+        r"\bprojects\s+(?:by|from|in|at|under|on|for|with|that|which|completed|released|launched|filmed)\b",
         " ",
         cleaned_est,
         flags=re.I,
