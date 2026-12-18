@@ -26,11 +26,11 @@ def exported(rows):
     return dict(count=len(rows), rows=rows)
 
 
-def packet(t, n=24, duplicate_title=False, tied_members=False):
+def packet(t, n=24, duplicate_title=False, tied_members=False, *, training_n=None):
     keys = (k for i in count() if c.practice_key(k := f"fun:fiction:raft{i}"))
     catalog = []
 
-    def make(day, at):
+    def make(day, at, n):
         deck, results = [], []
         for i in range(n):
             members = []
@@ -73,8 +73,10 @@ def packet(t, n=24, duplicate_title=False, tied_members=False):
             for row, vote in zip(t._evidence(offers), results, strict=True)
         ]
 
-    history_offers, prior = make("earlier", NOW - timedelta(days=1))
-    offers, later = make("future", NOW + timedelta(hours=1))
+    history_offers, prior = make(
+        "earlier", NOW - timedelta(days=1), n if training_n is None else training_n
+    )
+    offers, later = make("future", NOW + timedelta(hours=1), n)
     return (
         dict(
             comparisons=exported(prior),
@@ -149,6 +151,36 @@ def test_abstain_when_thin_or_no_separation(trial):
     report = run(trial, doc, answers)
     assert report["preference"]["status"] == "no separation"
     assert report["omissions"]["status"] == "not enough votes"
+
+
+@pytest.mark.parametrize("training", [19, 20])
+def test_training_presentation_minimum_with_enough_later_votes(trial, training):
+    doc, answers = packet(trial, training_n=training)
+    report = run(trial, doc, answers)
+    assert report["training"]["presentations"] == training
+    preference = report["preference"]
+    assert preference["all"]["count"] == 24
+    assert preference["status"] == (
+        "measured" if training == 20 else "not enough votes"
+    )
+    assert ("ranked" in preference) == (training == 20)
+
+
+@pytest.mark.parametrize("training", [9, 10])
+def test_training_omission_minimum_with_enough_later_votes(trial, training):
+    doc, answers = packet(trial)
+    for row in doc["comparisons"]["rows"][training:12]:
+        del row["comparison_omit"]
+    report = run(trial, doc, answers)
+    assert report["training"]["omissions"] == training
+    assert report["preference"]["status"] == "measured"
+    omissions = report["omissions"]
+    assert omissions["explicit"] == 12
+    assert omissions["scored"] == (12 if training == 10 else 0)
+    expected = "measured" if training == 10 else "not enough votes"
+    assert omissions["status"] == expected
+    # The scorer also guards its own threshold, even given enough predictions.
+    assert trial._omissions([(3, True)] * 12, training)["status"] == expected
 
 
 @pytest.mark.parametrize("field", ["subject", "family"])
