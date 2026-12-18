@@ -11,7 +11,8 @@
           "/search",
           "/search?*",
           "/my-stuff",
-          "/preferences"
+          "/preferences",
+          "/guess"
         ]
       }
     ]
