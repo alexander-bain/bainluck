@@ -107,10 +107,10 @@ from app.utils.unified_labeling import (
 from app.utils.fun_label_batch import (
     FUN_BASELINE,
     FUN_BATCHES,
-    saved_title_sha256,
     FUN_SECOND_LOOK,
     fun_reserved,
     load_fun_specs,
+    saved_title_sha256,
     second_look_receipt,
 )
 from app.utils.game_cards_label_batch import (
