@@ -572,6 +572,54 @@ def test_fill_practice_random_slots_only_with_unused_eligible_keys(c):
     assert c.include_leaders(draw, set(keys[:20]), "test", random_queue=queue) == draw
 
 
+def test_exploration_uses_queue_order_even_when_identifiers_sort_differently(c):
+    keys = sorted(
+        islice((k for i in count() if c.practice_key(k := f"fun:paper:q-{i}")), 36)
+    )
+    draw = [(k, "daily") for k in keys[:29]] + [(keys[29], "random")]
+    leaders = {keys[0], keys[30]}
+    queue = [keys[29], keys[30], keys[35], keys[34], keys[31], keys[32]]
+    filled = c.include_leaders(draw, leaders, "test", random_queue=queue)
+    assert {k for k, source in filled if source == "exploration"} == {
+        keys[35],
+        keys[34],
+    }
+    assert dict(filled)[keys[30]] == "evaluation"
+
+
+def test_partial_supply_keeps_ordinary_draw_and_reports_entire_gap(c, monkeypatch):
+    doc, inc = example(c, 750)
+    original = c.allocate
+    draws = []
+
+    def seeded(queues, history, slots, day):
+        queues["random"].sort(key=lambda key: c.digest("2", key))
+        chosen = original(queues, history, slots, day)
+        draws.append((chosen, day))
+        return chosen
+
+    monkeypatch.setattr(c, "allocate", seeded)
+    full, _, _ = c.prepare(doc, NOW, inc)
+    leaders = set(full["old_catalog"][:20] + full["new_catalog"][:20])
+    draw, day = draws[0]
+    extras = [k for k, s in full["attribution"].items() if s == "exploration"]
+    assert len(extras) == 3
+    ordinary = c.include_leaders(draw, leaders, day)
+
+    def limited(queues, history, slots, day):
+        chosen = seeded(queues, history, slots, day)
+        # Only one of three needed extras remains available after allocation.
+        queues["random"] = extras[:1]
+        return chosen
+
+    monkeypatch.setattr(c, "allocate", limited)
+    frozen, ids, _ = c.prepare(doc, NOW, inc)
+    assert draws[0] == draws[1]
+    assert [f"fun:{v}:{k}" for v, k, _ in ids] == [k for k, _ in ordinary]
+    assert frozen["attribution"] == {k: s for k, s in ordinary if c.practice_key(k)}
+    assert frozen["practice_random_shortfall"] == 3
+
+
 @pytest.mark.parametrize("seed,extra", [("0", 0), ("2", 3)])
 def test_practice_exploration_survives_scoring_without_finder_credit(
     c, monkeypatch, tmp_path, seed, extra
