@@ -37,8 +37,8 @@ function ScoreRow({ heading, totals, target = false }: {
       </dl>
       {!target && (
         <p className="text-caption text-text-secondary-strong">
-          Across the whole batch, <Figure truth={truth}>{String(totals.great)}</Figure> of{" "}
-          <Figure truth={truth}>{String(totals.judgments)}</Figure> grades were Great.
+          <Figure truth={truth}>{String(totals.great)}</Figure> of{" "}
+          <Figure truth={truth}>{String(totals.judgments)}</Figure> eligible grades were Great.
         </p>
       )}
     </div>
@@ -66,7 +66,7 @@ function UnscoredReview({ review }: { review: ShortReview }) {
 export default function FunScoreboard({ board }: { board: FunBoard | null }) {
   return (
     <EvalsSection id="fun-picks" title={FUN_TITLE}
-      lead="A reviewer grades new markets without seeing how we picked them. We check the quality and variety of our top picks, then count how often the reviewer chose Great across the whole batch.">
+      lead="A reviewer grades markets without seeing how we picked them. Some grades are set aside for future tests. We use the rest to check the quality and variety of our picks.">
       <div className="space-y-5">
         {!board ? (
           <p role="status" className="text-sm text-text-primary">The review totals are unavailable.</p>

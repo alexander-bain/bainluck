@@ -74,6 +74,6 @@ export function funMeasures(row: FunTotals) {
     { label: "Great", value: `${row.great_20} of 20` },
     { label: "Great or Keep", value: `${row.great_or_keep_20} of 20` },
     { label: "Different subjects", value: `${row.subjects_20} of 20` },
-    { label: "Great across all grades", value: `${rate} per 100` },
+    { label: "Great across eligible grades", value: `${rate} per 100` },
   ];
 }

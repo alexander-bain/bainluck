@@ -38,7 +38,11 @@ test("the device displays weekly aggregates and both sides of the association wi
   await open(report);
   expect(host.textContent).toContain("Feb 26, 2024 through Mar 1, 2024");
   expect(host.textContent).toContain("11 Great");
-  expect(host.textContent).toContain("45 markets");
+  expect(host.textContent).toContain("This report covers 45 markets");
+  expect(host.textContent).toContain("set aside for testing");
+  expect(host.textContent).toContain("still count as finished");
+  expect(host.textContent).not.toContain("You graded 45 markets");
+  expect(host.textContent).toContain("same set of markets");
   expect(host.textContent).toContain("Good conversation starters");
   expect(host.textContent).toContain("30%");
   expect(host.textContent).toContain("12.5%");
