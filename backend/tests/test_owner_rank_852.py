@@ -1,0 +1,203 @@
+"""Private shortlist learning. Invented data only."""
+
+from dataclasses import replace
+from itertools import count, islice
+import importlib.util
+from pathlib import Path
+import sys
+
+import pytest
+
+file = Path(__file__).resolve().parents[2] / "tools/exceptional/owner_rank.py"
+spec = importlib.util.spec_from_file_location("exceptional_ranking", file)
+m = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = m
+spec.loader.exec_module(m)
+
+
+def keys(n):
+    return list(
+        islice((k for i in count() if m.practice(k := f"fun:sample:birch{i}")), n)
+    )
+
+
+def sample(n=26):
+    return {
+        k: m.Market(
+            k,
+            f"Will kite {i} reach the bay?",
+            str(i),
+            {"surprise": i % 2, "novelty": i % 2},
+            ("bay", "marsh"),
+            0.02 + i / 200,
+        )
+        for i, k in enumerate(keys(n))
+    }
+
+
+def answer(a, b, pick="left", **kw):
+    return {
+        **dict(
+            item_key="abc", kind="market", answer=pick, left_keys=[a], right_keys=[b]
+        ),
+        **kw,
+    }
+
+
+def test_train_order_and_previously_seen():
+    catalog = sample(50)
+    grades = {k: "great" if i % 2 else "keep" for i, k in enumerate(keys(28))}
+    model = m.fit(catalog, grades, variant="traits")
+    assert model == m.fit(
+        catalog, dict(reversed(list(grades.items()))), variant="traits"
+    )
+    a, b = keys(2)
+    assert model.score(catalog[b]) > model.score(catalog[a])
+    assert "surprise+novelty" in model.weights
+    with pytest.raises(ValueError):
+        model.order(catalog.values())
+    new = list(catalog.values())[28:]
+    assert len(model.order(new)) == len(new)
+    with pytest.raises(ValueError):
+        model.order([replace(new[0], title=catalog[a].title.upper())])
+    with pytest.raises(ValueError):
+        model.order(new + new)
+    with pytest.raises(ValueError):
+        m.fit(catalog, {a: "unclear"})
+    with pytest.raises(ValueError):
+        m.fit(catalog, {}, variant="text")
+    with pytest.raises(ValueError):
+        m.fit(catalog, {a: "great"}, [answer(a, "fun:sample:missing")])
+    for bad in (False, -1, 2):
+        with pytest.raises(ValueError):
+            replace(new[0], traits={"surprise": bad})
+    reserved = next(k for i in count() if not m.practice(k := f"fun:sample:shade{i}"))
+    with pytest.raises(ValueError):
+        replace(new[0], key=reserved)
+    with pytest.raises(ValueError):
+        m.preferences([answer(a, reserved)])
+
+
+def test_pair_only_decisive_first_answers_influence_single_scores():
+    catalog = sample()
+    a, b, c = keys(3)
+    grades = {k: "keep" for k in catalog}
+    old = m.fit(catalog, grades)
+    assert m.fit(catalog, grades, [answer(a, b, "neither")]) == old
+    assert m.fit(catalog, grades, [answer(a, b, "both")]) == old
+    assert m.fit(catalog, grades, [answer(a, b, repeat_of="other")]) == old
+    assert m.fit(catalog, grades, [answer(a, b)]).score(catalog[a]) > old.score(
+        catalog[a]
+    )
+    assert m.fit(catalog, grades, [answer(a, b, "right")]) == m.fit(
+        catalog, grades, [answer(b, a)]
+    )
+    with pytest.raises(ValueError):
+        m.preferences([answer(a, b)] * 2)
+    row = answer(a, b, kind="presentation", left_keys=[a, b, c], comparison_omit=2)
+    assert m.fit(catalog, grades, [row]) == old
+    assert m.preferences([row])[1][0]["omitted"] == b
+    assert m.format_counts([row], dict.fromkeys([a, b, c], "launches"))[
+        "launches"
+    ] == dict(attempts=1, group=1, with_omission=1)
+    for x in [0, True, 4, 2.0]:
+        with pytest.raises(ValueError):
+            m.preferences([{**row, "comparison_omit": x}])
+
+
+def test_price_separation_and_context():
+    catalog = sample()
+    grades = {k: "great" if i > 12 else "dull" for i, k in enumerate(catalog)}
+    r = next(iter(catalog.values()))
+    assert r.vector("context", list(r.traits)) == replace(r, chance=0.8).vector(
+        "context", list(r.traits)
+    )
+    assert r.vector("context", list(r.traits)) != replace(
+        r, outcomes=("plain",)
+    ).vector("context", list(r.traits))
+    model = m.fit(catalog, grades, variant="chance")
+    assert model.score(replace(r, chance=0.8)) > model.score(r)
+    with pytest.raises(ValueError):
+        model.score(replace(r, chance=None))
+    assert len(m.embedding("Icy bridge")) > 2
+    assert m.embedding("Icy bridge") == m.embedding("Icy bridge?")
+
+
+def test_quota_recommendation_and_margin():
+    catalog = sample()
+    grades = {k: "great" if i % 4 == 1 else "keep" for i, k in enumerate(catalog)}
+    model = m.fit(catalog, grades)
+    pairs = m.uncertain(model, catalog.values(), 10)
+    assert len(pairs) == 10 and len({k for pair in pairs for k in pair}) == 20
+    assert pairs == m.uncertain(model, reversed(list(catalog.values())), 10)
+    ids = keys(100)
+    old = m.totals(
+        ids,
+        dict.fromkeys(ids, "keep")
+        | {ids[0]: "great", ids[80]: "great", ids[81]: "great"},
+        {k: k for k in ids},
+    )
+    assert old["great_20"] == 1 and old["subjects_20"] == 20
+    winner = {**old, "great_20": 3}
+    assert m.wins(old, winner)
+    for changes in [
+        dict(great_20=2),
+        dict(subjects_20=19),
+        dict(great_or_keep_20=19),
+        dict(judgments=99),
+    ]:
+        assert not m.wins(old, {**winner, **changes})
+    with pytest.raises(ValueError):
+        m.totals(ids[:-1], dict.fromkeys(ids, "keep"), {})
+
+
+def test_night_frozen_and_previously_unused(monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    from dataclasses import asdict
+
+    monkeypatch.syspath_prepend(str(file.parent))
+    import nightly as n
+
+    now = datetime(2024, 8, 10, tzinfo=timezone.utc)
+    rows = list(sample(140).values())
+
+    def receipt(x, days):
+        return dict(
+            item_key=x.key,
+            answer="great" if int(x.subject) % 2 else "keep",
+            time=(now + timedelta(days=days)).isoformat(),
+        )
+
+    data = dict(
+        day=now.date().isoformat(),
+        answers=[receipt(x, -1) for x in rows[:30]],
+        training=list(map(asdict, rows[:30])),
+        candidates=list(map(asdict, rows[30:])),
+        variant="joint",
+        comparisons=dict(count=0, rows=[]),
+    )
+    base, choices = n.plan(data, None, now)
+    assert len(choices["pairs"]) == 15 and choices["day"] == data["day"]
+    earlier = n.serialize(
+        n.r.fit({x.key: x for x in rows[:30]}, {x.key: "keep" for x in rows[:30]})
+    )
+    new, p = n.plan(data, earlier, now)
+    assert new["old"] != new["new"] and len(new["new"]) == 110
+    pin = m.fingerprint(n.canonical(new))
+    labels = [receipt(x, 1) for x in rows[30:]]
+    outcome, selected = n.decide(new, labels, pin)
+    assert outcome["before"]["judgments"] == 110
+    assert selected == (new["candidate"] if outcome["promote"] else earlier)
+    for bad in [labels[:-1], labels + labels[:1], [receipt(rows[30], -1), *labels[1:]]]:
+        with pytest.raises(ValueError):
+            n.decide(new, bad, pin)
+    with pytest.raises(ValueError):
+        n.decide({**new, "margin": 1}, labels, pin)
+    with pytest.raises(ValueError):
+        n.plan(data, earlier, now, new["used"])
+    with pytest.raises(ValueError):
+        n.plan({**data, "answers": [receipt(x, 1) for x in rows[:30]]}, earlier, now)
+    # The incumbent might have seen a candidate before the current training set.
+    overlap = m.fit({rows[30].key: rows[30]}, {rows[30].key: "great"})
+    with pytest.raises(ValueError):
+        n.plan(data, n.serialize(overlap), now)
