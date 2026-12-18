@@ -256,3 +256,55 @@ def test_pairing_uses_the_same_nonblank_subject_as_the_scoreboard(second):
     assert pair("Comet Vale", second) == []
     assert len(pair("Comet Vale", "Ridge Town")) == 1
     assert len(pair("", " \u200b")) == 1
+
+
+@pytest.mark.parametrize(
+    "invisible",
+    [
+        "\u034f",
+        "\u115f",
+        "\u1160",
+        "\u3164",
+        "\uffa0",
+        "\u2800",
+        "\ufe0f",
+        "\u17b4",
+        "\u180b",
+        "\u2065",
+        "\ufff4",
+        "\U000e0100",
+        "\U000e0fff",
+    ],
+)
+def test_default_ignorables_cannot_buy_variety_or_pairs(invisible):
+    ids = keys(100)
+    grades = dict.fromkeys(ids, "keep") | dict.fromkeys(ids[:3], "great")
+    base = {k: f"river{i}" for i, k in enumerate(ids[:15])}
+    catalog = sample(2)
+    model = m.fit(catalog, dict.fromkeys(catalog, "keep"))
+    a, b = catalog.values()
+    for extra in (
+        invisible,
+        invisible + "river0",
+        "river0" + invisible,
+        "ri" + invisible + "ver0",
+    ):
+        totals = m.totals(ids, grades, base | {ids[15]: extra})
+        assert totals["subjects_20"] == 15
+        assert not m.wins(dict(totals, great_20=1), totals)
+        if extra != invisible:
+            assert (
+                m.uncertain(
+                    model, [replace(a, subject="river0"), replace(b, subject=extra)]
+                )
+                == []
+            )
+    assert m._subject_key("E" + invisible + "\u0301mile") == m._subject_key("Émile")
+
+
+def test_subjects_keep_meaningful_marks():
+    assert m._subject_key("Nino") != m._subject_key("Niño")
+    assert m._subject_key("Zoe") != m._subject_key("Zoe\u0308")
+    assert m._subject_key("Zoe\u0308") == m._subject_key("Zoë")
+    assert m._subject_key("  \u0301  ") == ""
+    assert m._subject_key("東京") != m._subject_key("京都")

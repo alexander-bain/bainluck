@@ -292,13 +292,36 @@ def uncertain(model: Model, rows: Iterable[Market], limit: int = 60) -> list[lis
     return result
 
 
+# Unicode DerivedCoreProperties.txt, Default_Ignorable_Code_Point, plus
+# BRAILLE PATTERN BLANK. Remove before composing so marks still attach.
+_IGNORABLE = re.compile(
+    r"[\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f"
+    r"\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164"
+    r"\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3"
+    r"\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
+
+
+def _visible_text(value: str) -> str:
+    visible = "".join(
+        ch
+        for ch in _IGNORABLE.sub("", value)
+        if ch.isspace() or unicodedata.category(ch) not in {"Cf", "Cc"}
+    )
+    return " ".join(unicodedata.normalize("NFKC", visible).casefold().split())
+
+
 def _subject_key(value: object) -> str:
     """Count visible subject identities without changing the source records."""
     if not isinstance(value, str):
         return ""
-    normal = unicodedata.normalize("NFKC", value)
-    visible = "".join(ch for ch in normal if unicodedata.category(ch) != "Cf")
-    return " ".join(visible.split()).casefold()
+    text = _visible_text(value)
+    # A mark alone cannot identify a subject. Keep diacritics on actual names.
+    return (
+        text
+        if any(ch.isalnum() or unicodedata.category(ch).startswith("S") for ch in text)
+        else ""
+    )
 
 
 def totals(
