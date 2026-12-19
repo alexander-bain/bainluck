@@ -216,6 +216,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   // This component is keyed to the signed-in inbox. Closing its dialog keeps skips local.
   const discoverSkips = useRef(new Set<number>());
   const [saving, setSaving] = useState(false);
+  const [nextCardsLoading, setNextCardsLoading] = useState(false);
+  const [nextCardsError, setNextCardsError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [batchesError, setBatchesError] = useState(false);
   const [batchesErrorStatus, setBatchesErrorStatus] = useState<number | null>(null);
@@ -528,6 +530,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
       }
       setError(null);
+      setNextCardsLoading(false);
+      setNextCardsError(null);
       setLoading(true);
       setGrader(cleanName);
       setSessionSaved(0);
@@ -628,6 +632,56 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setStage("batch");
     }
   };
+
+  const loadNextStageCards = useCallback(
+    async (currentDetail: UnifiedBatchDetailResponse, currentGrader: string) => {
+      setNextCardsLoading(true);
+      setNextCardsError(null);
+      try {
+        const refreshed = await read<UnifiedBatchDetailResponse>(
+          batchDetailPath(currentDetail.batch_id),
+          secret,
+          labelRequestInit(isAccountLabeler ? null : currentGrader),
+        );
+        if (refreshed?.batch_id !== currentDetail.batch_id) {
+          throw new Error("Unexpected batch response");
+        }
+        setBatchDetail(refreshed);
+        setBatches((prev) =>
+          prev.map((b) =>
+            b.batch_id === refreshed.batch_id
+              ? {
+                  ...b,
+                  completed_count:
+                    refreshed.items.length > 0
+                      ? refreshed.already_completed
+                      : refreshed.total_items,
+                  total_items: refreshed.total_items,
+                }
+              : b,
+          ),
+        );
+        if (refreshed.items.length > 0) {
+          setItemIdx(0);
+          setStage("batch");
+        } else {
+          setStage("summary");
+          void loadSummary(refreshed, currentGrader);
+        }
+      } catch (e: unknown) {
+        if (isAdminAuthError(e)) {
+          clearSecret({ rejected: true });
+          return;
+        }
+        setNextCardsError(
+          "Your last answer was saved, but the next cards could not load. Try again.",
+        );
+      } finally {
+        setNextCardsLoading(false);
+      }
+    },
+    [secret, isAccountLabeler, read, loadSummary, clearSecret],
+  );
 
   const submitAnswer = useCallback(
     async (
@@ -740,15 +794,36 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         else setSessionSaved((s) => s + 1);
         const nextIdx = itemIdx + 1;
         if (nextIdx >= batchDetail.items.length) {
-          setBatches((prev) =>
-            prev.map((b) =>
-              b.batch_id === batchDetail.batch_id
-                ? { ...b, completed_count: b.total_items }
-                : b,
-            ),
-          );
-          setStage("summary");
-          void loadSummary(batchDetail, grader);
+          if (
+            batchDetail.batch_id.startsWith("label-pair-retro-") &&
+            batchDetail.already_completed + nextIdx < batchDetail.total_items
+          ) {
+            setItemIdx(nextIdx);
+            setBatches((prev) =>
+              prev.map((b) =>
+                b.batch_id === batchDetail.batch_id
+                  ? {
+                      ...b,
+                      completed_count: Math.min(
+                        batchDetail.total_items,
+                        batchDetail.already_completed + nextIdx,
+                      ),
+                    }
+                  : b,
+              ),
+            );
+            void loadNextStageCards(batchDetail, grader);
+          } else {
+            setBatches((prev) =>
+              prev.map((b) =>
+                b.batch_id === batchDetail.batch_id
+                  ? { ...b, completed_count: b.total_items }
+                  : b,
+              ),
+            );
+            setStage("summary");
+            void loadSummary(batchDetail, grader);
+          }
         } else {
           setItemIdx(nextIdx);
         }
@@ -759,7 +834,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, loadNextStageCards, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
   );
 
   const handleChoiceTrigger = useCallback(
@@ -1485,9 +1560,43 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   if (stage === "batch" && batchDetail) {
     const item = batchDetail.items[itemIdx];
     if (!item) {
+      if (nextCardsError && grader) {
+        return (
+          <Shell balance={balance}>
+            <div className="space-y-3">
+              <p role="alert" className="text-sm text-text-primary">
+                {nextCardsError}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={nextCardsLoading}
+                  onClick={() => void loadNextStageCards(batchDetail, grader)}
+                  className="min-h-11 rounded-lg bg-accent-primary px-4 py-2 text-sm font-semibold text-white"
+                >
+                  {nextCardsLoading ? "Loading…" : "Load next cards"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNextCardsError(null);
+                    setStage("intro");
+                    void loadBatches(listGrader);
+                  }}
+                  className="min-h-11 rounded-lg border border-surface-border bg-surface-elevated px-4 py-2 text-sm font-semibold text-text-secondary-strong"
+                >
+                  Back to inbox
+                </button>
+              </div>
+            </div>
+          </Shell>
+        );
+      }
       return (
         <Shell balance={balance}>
-          <p className="text-sm text-text-secondary-strong">Loading summary…</p>
+          <p className="text-sm text-text-secondary-strong">
+            {nextCardsLoading ? "Loading next cards…" : "Loading summary…"}
+          </p>
         </Shell>
       );
     }
