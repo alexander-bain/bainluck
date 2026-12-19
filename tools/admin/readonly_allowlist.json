@@ -138,6 +138,12 @@
       "path": "/api/admin/ranking/all-grades",
       "templates": [],
       "description": "Read-only export of every grader's grades across every surface with what was shown and id-only graders; confirmed DB read-only via get_db (861: A)."
+    },
+    {
+      "name": "scout_morning_deck_sealed_key",
+      "path": "/api/admin/ranking/scout-deck/sealed-key",
+      "templates": [],
+      "description": "Read-only sealed answer key for the Scout Morning Deck from Redis so each morning's deck can be scored scout vs public without writes (855: A, #13102)."
     }
   ]
 }

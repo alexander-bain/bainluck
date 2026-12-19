@@ -3248,6 +3248,30 @@ async def get_scout_morning_deck(
     return await build_scout_morning_deck(db, deck_date=clean_date)
 
 
+@router.get("/scout-deck/sealed-key")
+async def get_scout_morning_deck_sealed_key(
+    request: Request,
+    response: Response,
+    date: str | None = Query(None, max_length=10),
+) -> dict[str, Any]:
+    """Read-only sealed key for scoring Scout Morning Deck origins without writing (855: A)."""
+    from app.utils.scout_morning_deck import (
+        DATE_PARAM_RE,
+        ScoutDeckKeyUnavailableError,
+        read_scout_morning_deck_sealed_key,
+    )
+
+    _check_admin_secret(None, request=request, allow_readonly=True)
+    response.headers["Cache-Control"] = "private, no-store"
+    if date is not None and not DATE_PARAM_RE.match(date.strip()):
+        raise HTTPException(status_code=422, detail="date must match YYYY-MM-DD")
+    clean_date = date.strip() if date is not None else None
+    try:
+        return read_scout_morning_deck_sealed_key(deck_date=clean_date)
+    except ScoutDeckKeyUnavailableError as bad_key_read:
+        raise HTTPException(status_code=503, detail=str(bad_key_read)) from bad_key_read
+
+
 @router.get("/size-report")
 async def get_ranking_size_report(
     request: Request,

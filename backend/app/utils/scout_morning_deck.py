@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
@@ -410,6 +411,111 @@ async def load_public_decoy_entries(
                 break
 
     return picked
+
+
+class ScoutDeckKeyUnavailableError(RuntimeError):
+    """Raised when Redis cannot be reached to read the sealed deck key."""
+
+
+def read_scout_morning_deck_sealed_key(
+    deck_date: Optional[str] = None,
+    *,
+    redis_client: Any = None,
+) -> dict[str, Any]:
+    """Read the sealed morning scout deck key from Redis without building or writing (855: A)."""
+    resolved_date = (
+        deck_date.strip()
+        if isinstance(deck_date, str) and deck_date.strip()
+        else _today_pt_date()
+    )
+    if not DATE_PARAM_RE.match(resolved_date):
+        raise ValueError("date must match YYYY-MM-DD")
+
+    rc = redis_client
+    if rc is None:
+        try:
+            from app.tasks.redis_state import get_redis_client
+
+            rc = get_redis_client(fast_fail=True)
+        except Exception as bad_redis_init:
+            raise ScoutDeckKeyUnavailableError(
+                f"Redis unavailable reading scout deck key ({type(bad_redis_init).__name__})"
+            ) from bad_redis_init
+    if rc is None or not hasattr(rc, "get"):
+        raise ScoutDeckKeyUnavailableError("Redis unavailable reading scout deck key")
+
+    key = f"{SCOUT_DECK_KEY_REDIS_PREFIX}:{resolved_date}"
+    try:
+        raw = rc.get(key)
+    except Exception as bad_redis_read:
+        raise ScoutDeckKeyUnavailableError(
+            f"Redis error reading scout deck key ({type(bad_redis_read).__name__})"
+        ) from bad_redis_read
+
+    if raw is None:
+        return {
+            "status": "empty",
+            "deck_date": resolved_date,
+            "created_at": None,
+            "sealed_key_sha256": None,
+            "hash_verified": False,
+            "total_entries": 0,
+            "counts_by_origin": {},
+            "entries": {},
+        }
+
+    sealed_doc = _decode_redis_json(raw)
+    if not isinstance(sealed_doc, Mapping):
+        raise ScoutDeckKeyUnavailableError("Corrupt sealed scout deck key payload in Redis")
+
+    raw_entries = sealed_doc.get("entries")
+    entries: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_entries, Mapping):
+        for item_id in sorted(raw_entries):
+            val = raw_entries[item_id]
+            if not isinstance(val, Mapping):
+                continue
+            entries[str(item_id)] = {
+                "origin": str(val.get("origin") or "unknown"),
+                "slug": str(val.get("slug") or ""),
+                "name": str(val.get("name") or ""),
+                "category": str(val.get("category") or ""),
+                "rule_definition": dict(val["rule_definition"])
+                if isinstance(val.get("rule_definition"), Mapping)
+                else None,
+                **(
+                    {"member_ids": [int(mid) for mid in val["member_ids"]]}
+                    if isinstance(val.get("member_ids"), list)
+                    else {}
+                ),
+            }
+
+    canonical_entries = json.dumps(
+        dict(raw_entries) if isinstance(raw_entries, Mapping) else {},
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    computed_sha256 = hashlib.sha256(canonical_entries.encode("utf-8")).hexdigest()
+    stored_sha256 = (
+        str(sealed_doc.get("sealed_key_sha256") or "").strip() or None
+    )
+    hash_verified = bool(
+        stored_sha256 and hmac.compare_digest(stored_sha256, computed_sha256)
+    )
+    origin_counts = dict(
+        sorted(Counter(entry["origin"] for entry in entries.values()).items())
+    )
+    return {
+        "status": "ready",
+        "deck_date": str(sealed_doc.get("deck_date") or resolved_date),
+        "created_at": sealed_doc.get("created_at"),
+        "sealed_key_sha256": stored_sha256,
+        "computed_key_sha256": computed_sha256,
+        "hash_verified": hash_verified,
+        "total_entries": len(entries),
+        "counts_by_origin": origin_counts,
+        "entries": entries,
+    }
 
 
 def _persist_sealed_key(

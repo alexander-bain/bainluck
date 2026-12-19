@@ -71,6 +71,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "ranking_size_pairs_picks",
         "containers_preview_kit_pages",
         "ranking_all_grades",
+        "scout_morning_deck_sealed_key",
     ]
     assert paths == [
         "/api/admin/ranking/grades",
@@ -94,6 +95,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "/api/admin/ranking/size-pairs-picks",
         "/api/containers/preview/kit-pages",
         "/api/admin/ranking/all-grades",
+        "/api/admin/ranking/scout-deck/sealed-key",
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
     assert entries[7]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]
