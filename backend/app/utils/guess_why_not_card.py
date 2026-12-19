@@ -502,8 +502,10 @@ async def diagnose_market_why_not_card(
                         daily_steps["volume_rank"] = {
                             "status": "passed",
                             "reason": "skipped_cut_fun_flag",
-                            "place": global_place,
-                            "cut": global_cut,
+                            "place": place,
+                            "cut": cut,
+                            "global_place": global_place,
+                            "global_cut": global_cut,
                         }
                     elif global_place > global_cut:
                         daily_steps["volume_rank"] = {

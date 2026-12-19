@@ -441,6 +441,8 @@ async def test_call421_daily_global_pool_cut_drops_when_per_kind_rank_passes(mon
     assert res_fun["daily"]["steps"]["volume_rank"] == {
         "status": "passed",
         "reason": "skipped_cut_fun_flag",
-        "place": 19,
-        "cut": 18,
+        "place": 3,
+        "cut": 6,
+        "global_place": 19,
+        "global_cut": 18,
     }
