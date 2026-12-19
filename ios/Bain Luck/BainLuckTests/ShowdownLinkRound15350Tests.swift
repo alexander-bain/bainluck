@@ -972,4 +972,246 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
         XCTAssertEqual(vm.phase, .failed(ShowdownLinkCopy15350.unavailableMessage))
         XCTAssertTrue(vm.cards.isEmpty)
     }
+
+    // MARK: - Call 466 (#16275): Warm-App Showdown Link Swap & Late Response Guard
+
+    private final class ControlledShowdownLinkService16275: ShowdownLinkRoundServiceProtocol15350, @unchecked Sendable {
+        private let lock = NSLock()
+        private var responses: [String: Result<ShowdownLinkRoundState15350, Error>] = [:]
+        private var heldCodes: Set<String> = []
+        private var continuations: [String: CheckedContinuation<ShowdownLinkRoundState15350, Error>] = [:]
+        private var requestedCodesStorage: [String] = []
+        private var holdWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+        var requestedCodes: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return requestedCodesStorage
+        }
+
+        func setResponse(_ result: Result<ShowdownLinkRoundState15350, Error>, for roundCode: String) {
+            lock.lock()
+            responses[roundCode] = result
+            lock.unlock()
+        }
+
+        func hold(roundCode: String) {
+            lock.lock()
+            heldCodes.insert(roundCode)
+            lock.unlock()
+        }
+
+        func waitUntilHeld(roundCode: String) async {
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                if continuations[roundCode] != nil {
+                    lock.unlock()
+                    continuation.resume()
+                    return
+                }
+                holdWaiters[roundCode, default: []].append(continuation)
+                lock.unlock()
+            }
+        }
+
+        func release(roundCode: String, with result: Result<ShowdownLinkRoundState15350, Error>) {
+            lock.lock()
+            heldCodes.remove(roundCode)
+            let continuation = continuations.removeValue(forKey: roundCode)
+            lock.unlock()
+            continuation?.resume(with: result)
+        }
+
+        func createShowdownLinkRound15350(createKey: String) async throws -> ShowdownLinkRoundCreateResponse15350 {
+            throw ShowdownLinkError15350.unavailable(nil)
+        }
+
+        func fetchShowdownLinkRound15350(roundCode: String, seatToken: String?) async throws -> ShowdownLinkRoundState15350 {
+            lock.lock()
+            requestedCodesStorage.append(roundCode)
+            if heldCodes.contains(roundCode) {
+                return try await withCheckedThrowingContinuation { continuation in
+                    continuations[roundCode] = continuation
+                    let waiters = holdWaiters.removeValue(forKey: roundCode) ?? []
+                    lock.unlock()
+                    for waiter in waiters {
+                        waiter.resume()
+                    }
+                }
+            }
+            let result = responses[roundCode]
+            lock.unlock()
+            if let result {
+                return try result.get()
+            }
+            throw ShowdownLinkError15350.notFound(nil)
+        }
+
+        func submitShowdownLinkEntry15350(roundCode: String, submission: ShowdownLinkEntrySubmission15350) async throws -> ShowdownLinkRoundState15350 {
+            throw ShowdownLinkError15350.unavailable(nil)
+        }
+
+        func createShowdownLinkRematch15350(roundCode: String, seatToken: String) async throws -> ShowdownLinkRematchResponse15350 {
+            throw ShowdownLinkError15350.unavailable(nil)
+        }
+    }
+
+    private static func makeInviteState(roundCode: String, makerName: String) -> ShowdownLinkRoundState15350 {
+        ShowdownLinkRoundState15350(
+            roundCode: roundCode,
+            sharePath: "/guess/showdown/r/\(roundCode)",
+            createdAt: "2026-12-19T12:00:00Z",
+            expiresAt: "2026-12-26T12:00:00Z",
+            seatCount: 1,
+            seatsRemaining: 5,
+            viewerSeat: nil,
+            cards: makePublicCards(withAnswers: false),
+            luckGuesses: nil,
+            seats: [
+                ShowdownLinkSeatView15350(
+                    seatNumber: 1,
+                    nickname: makerName,
+                    guesses: nil,
+                    submittedAt: "2026-12-19T12:05:00Z"
+                )
+            ],
+            result: nil,
+            rematchRoundCode: nil
+        )
+    }
+
+    func testLoadRoundIgnoresLateResponseFromSupersededRound() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ShowdownLinkStore15350(defaults: defaults)
+        let service = ControlledShowdownLinkService16275()
+        service.hold(roundCode: "roundSlow1")
+        service.setResponse(.success(Self.makeInviteState(roundCode: "roundFast2", makerName: "Devon")), for: "roundFast2")
+
+        let vm = ShowdownLinkRoundViewModel15350(roundCode: "roundSlow1", service: service, store: store)
+        let slowTask = Task {
+            await vm.loadRound(roundCode: "roundSlow1")
+        }
+        await service.waitUntilHeld(roundCode: "roundSlow1")
+
+        await vm.loadRound(roundCode: "roundFast2")
+        XCTAssertEqual(vm.roundCode, "roundFast2")
+        XCTAssertEqual(vm.finishedSeatNames, ["Devon"])
+
+        service.release(roundCode: "roundSlow1", with: .success(Self.makeInviteState(roundCode: "roundSlow1", makerName: "Mara")))
+        await slowTask.value
+
+        XCTAssertEqual(vm.roundCode, "roundFast2")
+        XCTAssertEqual(vm.finishedSeatNames, ["Devon"])
+        XCTAssertEqual(vm.phase, .inviteLanding)
+    }
+
+    #if os(iOS)
+    private struct WarmPlayDoorHost16275: View {
+        @ObservedObject var coordinator: NavigationCoordinator
+        let service: any ShowdownLinkRoundServiceProtocol15350
+
+        var body: some View {
+            NavigationStack(path: $coordinator.playDoorPath) {
+                PlayDoorView14973(
+                    isPlayedToday: false,
+                    isSignedIn: false,
+                    showdownLinkService: service,
+                    dailyDestination: { Text("Daily") },
+                    rodeoDestination: { Text("Rodeo") },
+                    showdownDestination: { Text("Showdown") }
+                )
+            }
+        }
+    }
+
+    private func pumpRunLoop(until predicate: () -> Bool, timeout: TimeInterval = 4.0) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if predicate() { return }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+    }
+
+    private func makeWarmPlayDoorWindow(
+        coordinator: NavigationCoordinator,
+        service: any ShowdownLinkRoundServiceProtocol15350
+    ) -> (UIWindow, UIHostingController<WarmPlayDoorHost16275>) {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let host = UIHostingController(rootView: WarmPlayDoorHost16275(coordinator: coordinator, service: service))
+        host.overrideUserInterfaceStyle = .light
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        return (window, host)
+    }
+
+    func testWarmAppShowdownLinkSwapDisplaysSecondRoundAndClearsFirst() {
+        let service = ControlledShowdownLinkService16275()
+        service.setResponse(.success(Self.makeInviteState(roundCode: "roundAlpha1", makerName: "Mara")), for: "roundAlpha1")
+        service.setResponse(.success(Self.makeInviteState(roundCode: "roundBeta2", makerName: "Devon")), for: "roundBeta2")
+
+        let coordinator = NavigationCoordinator()
+        coordinator.dailyGameEnabledForTabRouting = true
+        let (window, host) = makeWarmPlayDoorWindow(coordinator: coordinator, service: service)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        XCTAssertTrue(coordinator.handleURL(URL(string: "https://bainluck.com/guess/showdown/r/roundAlpha1")!))
+        pumpRunLoop { DailyGameAXTreeCall227.strings(in: host).contains { $0.contains("Mara") } }
+        let firstStrings = DailyGameAXTreeCall227.strings(in: host)
+        XCTAssertTrue(firstStrings.contains { $0.contains("Mara") }, "Round Alpha (Mara) did not display: \(firstStrings)")
+
+        XCTAssertTrue(coordinator.handleURL(URL(string: "https://bainluck.com/guess/showdown/r/roundBeta2")!))
+        pumpRunLoop {
+            let strings = DailyGameAXTreeCall227.strings(in: host)
+            return strings.contains { $0.contains("Devon") } && !strings.contains { $0.contains("Mara") }
+        }
+        let secondStrings = DailyGameAXTreeCall227.strings(in: host)
+        XCTAssertTrue(secondStrings.contains { $0.contains("Devon") }, "Round Beta (Devon) did not display: \(secondStrings)")
+        XCTAssertFalse(secondStrings.contains { $0.contains("Mara") }, "Stale Round Alpha (Mara) remained displayed: \(secondStrings)")
+        XCTAssertTrue(service.requestedCodes.contains("roundAlpha1"))
+        XCTAssertTrue(service.requestedCodes.contains("roundBeta2"))
+    }
+
+    func testWarmAppShowdownLinkLateFirstResponseDoesNotReplaceSecondRound() {
+        let service = ControlledShowdownLinkService16275()
+        service.hold(roundCode: "roundSlow1")
+        service.setResponse(.success(Self.makeInviteState(roundCode: "roundFast2", makerName: "Devon")), for: "roundFast2")
+
+        let coordinator = NavigationCoordinator()
+        coordinator.dailyGameEnabledForTabRouting = true
+        let (window, host) = makeWarmPlayDoorWindow(coordinator: coordinator, service: service)
+        defer {
+            service.release(roundCode: "roundSlow1", with: .failure(ShowdownLinkError15350.notFound(nil)))
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        XCTAssertTrue(coordinator.handleURL(URL(string: "https://bainluck.com/guess/showdown/r/roundSlow1")!))
+        pumpRunLoop { service.requestedCodes.contains("roundSlow1") }
+        XCTAssertTrue(service.requestedCodes.contains("roundSlow1"))
+
+        XCTAssertTrue(coordinator.handleURL(URL(string: "https://bainluck.com/guess/showdown/r/roundFast2")!))
+        pumpRunLoop { DailyGameAXTreeCall227.strings(in: host).contains { $0.contains("Devon") } }
+        let beforeLate = DailyGameAXTreeCall227.strings(in: host)
+        XCTAssertTrue(beforeLate.contains { $0.contains("Devon") }, "Round Fast2 (Devon) did not display: \(beforeLate)")
+
+        service.release(roundCode: "roundSlow1", with: .success(Self.makeInviteState(roundCode: "roundSlow1", makerName: "Mara")))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        let afterLate = DailyGameAXTreeCall227.strings(in: host)
+        XCTAssertTrue(afterLate.contains { $0.contains("Devon") }, "Round Fast2 (Devon) was replaced after late response: \(afterLate)")
+        XCTAssertFalse(afterLate.contains { $0.contains("Mara") }, "Late Round Slow1 (Mara) replaced Round Fast2 on screen: \(afterLate)")
+    }
+    #endif
 }

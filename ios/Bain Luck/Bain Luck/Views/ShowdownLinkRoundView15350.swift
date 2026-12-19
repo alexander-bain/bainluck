@@ -20,6 +20,7 @@ struct ShowdownLinkRoundView15350: View {
         roundCode: String = "",
         preloadedCreation: ShowdownLinkRoundCreateResponse15350? = nil,
         initialNickname: String = "",
+        service: any ShowdownLinkRoundServiceProtocol15350 = APIClient.shared,
         cardRatingController: DailyGameCardRatingController15018? = nil,
         ratingDay: String? = nil,
         onStartNewRound: (() -> Void)? = nil
@@ -27,7 +28,8 @@ struct ShowdownLinkRoundView15350: View {
         let initialVM = viewModel ?? ShowdownLinkRoundViewModel15350(
             roundCode: roundCode,
             preloadedCreation: preloadedCreation,
-            initialNickname: initialNickname
+            initialNickname: initialNickname,
+            service: service
         )
         _vm = StateObject(wrappedValue: initialVM)
         _cardRatingController = StateObject(
