@@ -113,6 +113,7 @@ from app.utils.unified_labeling import (
     summarize_batch_rows,
 )
 from app.services import private_card_drafts as drafts
+from app.services import fun_night
 from app.utils import fresh_picks
 from app.utils.fun_label_batch import (
     FRESH_PREFIX,
@@ -205,6 +206,8 @@ def slate_date_bounds(ref: str) -> tuple[datetime, datetime] | None:
 
 
 async def _slate_row(db: AsyncSession, ref: str, surface: str):
+    if surface in fun_night.SURFACES:
+        raise HTTPException(404, "No such slate")
     stmt = select(RankingSlateSnapshot).where(RankingSlateSnapshot.surface == surface)
     bounds = slate_date_bounds(ref)
     if bounds is not None:
@@ -233,6 +236,8 @@ async def list_ranking_slates(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    if surface in fun_night.SURFACES:
+        raise HTTPException(404, "No such slate")
     if surface == "label_search":
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
@@ -4476,6 +4481,13 @@ async def list_unified_label_batches(
     extra_specs: list[dict[str, Any]] = []
     daily_status = [STALE_SLATE_REFUSAL_MESSAGE] if refused_stale else []
     if cu_inbox is True and await guess_ideas.assigned(db, request):
+        try:
+            trial = await fun_night.blind_spec(db, today_day, allowed_categories)
+        except fresh_picks.Incomplete:
+            daily_status.append("New picks is unavailable. Your saved answers are safe.")
+        else:
+            if trial:
+                extra_specs.append(trial)
         extra_specs.extend(await guess_ideas.specs(db, allowed_categories))
     access = account_access_level(request)
     if access == "owner":
@@ -4526,7 +4538,7 @@ async def list_unified_label_batches(
         allowed_categories=allowed_categories,
         completed_order_by_surface_slate=completed_orders,
     )
-    batches = guess_ideas.window(batches)
+    batches = guess_ideas.window(batches, owner=access == "owner")
     dynamic_specs = {spec["batch_id"]: spec for spec in extra_specs}
     if daily_spec is not None:
         dynamic_specs[daily_spec["batch_id"]] = daily_spec
