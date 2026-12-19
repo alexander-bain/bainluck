@@ -230,22 +230,21 @@ def window(options: list[dict], *, owner: bool = False) -> list[dict]:
         if option["batch_id"].startswith(IDEAS_PREFIX)
         and option["completed_count"] < option["total_items"]
     ]
-    keep_incomplete: list[str] = []
-    for option in incomplete:
-        if option["completed_count"] > 0 and len(keep_incomplete) < 2:
-            keep_incomplete.append(option["batch_id"])
-    if len(keep_incomplete) < 2 and any(
-        option["batch_id"] == EXTRA_BATCH_ID
-        and option["batch_id"] not in keep_incomplete
-        for option in incomplete
-    ):
-        keep_incomplete.append(EXTRA_BATCH_ID)
-    for option in incomplete:
-        if len(keep_incomplete) >= 2:
-            break
-        if option["batch_id"] not in keep_incomplete:
-            keep_incomplete.append(option["batch_id"])
-    keep_set = set(keep_incomplete)
+    if any(option["batch_id"] == EXTRA_BATCH_ID for option in incomplete):
+        keep_incomplete: list[str] = []
+        for option in incomplete:
+            if option["completed_count"] > 0 and len(keep_incomplete) < 2:
+                keep_incomplete.append(option["batch_id"])
+        if len(keep_incomplete) < 2 and EXTRA_BATCH_ID not in keep_incomplete:
+            keep_incomplete.append(EXTRA_BATCH_ID)
+        for option in incomplete:
+            if len(keep_incomplete) >= 2:
+                break
+            if option["batch_id"] not in keep_incomplete:
+                keep_incomplete.append(option["batch_id"])
+        keep_set = set(keep_incomplete)
+    else:
+        keep_set = {option["batch_id"] for option in incomplete[:2]}
 
     return [
         option

@@ -867,3 +867,51 @@ def test_window_still_filters_archive_closed_for_owner():
     assert ideas.EXTRA_BATCH_ID in vis_owner
     vis_other = [r["batch_id"] for r in ideas.window(rows, owner=False)]
     assert vis_other == [ideas.EXTRA_BATCH_ID, closed]
+
+
+@pytest.mark.parametrize("extra", [None, (0, 0), (40, 40)])
+def test_window_preserves_legacy_order_for_partial_later_set_without_extra_waiting(extra):
+    # Sets 01 and 02 untouched, Set 03 partly answered -> must stay [01, 02] (plus extra if complete).
+    later = f"{fun.IDEAS_PREFIX}03"
+    rows = _window_rows(partial={later: 1}, extra=extra)
+    vis = [r["batch_id"] for r in ideas.window(rows, owner=True)]
+    expected = [f"{fun.IDEAS_PREFIX}01", f"{fun.IDEAS_PREFIX}02"]
+    if extra == (40, 40):
+        expected.append(ideas.EXTRA_BATCH_ID)
+    assert vis == expected
+
+
+@pytest.mark.parametrize("extra", [None, (0, 0), (40, 40)])
+def test_window_matches_legacy_first_two_across_all_243_patterns_without_extra_waiting(extra):
+    import itertools
+
+    for counts in itertools.product((0, 1, 40), repeat=5):
+        rows = [
+            {
+                "batch_id": f"{fun.IDEAS_PREFIX}{i:02d}",
+                "completed_count": c,
+                "total_items": 40,
+            }
+            for i, c in enumerate(counts, 1)
+        ]
+        if extra is not None:
+            rows.append(
+                {
+                    "batch_id": ideas.EXTRA_BATCH_ID,
+                    "completed_count": extra[0],
+                    "total_items": extra[1],
+                }
+            )
+        legacy_incomplete = [
+            r["batch_id"]
+            for r in rows
+            if r["total_items"] and r["completed_count"] < r["total_items"]
+        ][:2]
+        got_incomplete = [
+            r["batch_id"]
+            for r in ideas.window(rows, owner=True)
+            if r["completed_count"] < r["total_items"]
+        ]
+        assert got_incomplete == legacy_incomplete, (
+            f"extra={extra} counts={counts}: got {got_incomplete}, expected {legacy_incomplete}"
+        )

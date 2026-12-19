@@ -12,10 +12,11 @@ import { batchesPath, batchDetailPath, batchSummaryPath } from "@/lib/ranking/un
 jest.mock("@/components/AuthProvider", () => ({
   useOptionalAuthContext: () => ({ user: { uid: "acct-owner" } }),
 }));
+let mockSecret = "";
 jest.mock("@/components/admin/AdminAuthProvider", () => ({
   __esModule: true,
   default: ({ children }: { children: React.ReactNode }) => children,
-  useAdminAuth: () => ({ mode: "account", accessLevel: "owner", secret: "", email: null }),
+  useAdminAuth: () => ({ mode: "account", accessLevel: "owner", secret: mockSecret, email: null }),
 }));
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
@@ -117,6 +118,7 @@ async function dismissGuideIfShown() {
 }
 
 beforeEach(() => {
+  mockSecret = "";
   window.localStorage.clear();
   window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
   host = document.createElement("main");
@@ -336,3 +338,88 @@ test("extra-01 present in inbox opens, saves card 1, pauses, and resumes on card
   await dismissGuideIfShown();
   expect(host.textContent).toContain("Will it snow at Paperport Extra 2?");
 });
+
+test.each([0, 1, 2])(
+  "explicit selection restores extra-01 when it returns after omission (%i intermediate started sets)",
+  async (startedCount) => {
+    mockSecret = "tok";
+    window.history.replaceState({}, "", "/grade/label");
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+
+    const initialBatches = [
+      { ...META, start_here: true },
+      EXTRA_META,
+    ];
+    const initialOrder = [
+      { id: BATCH_ID, record_only: false, start_here: true },
+      { id: EXTRA_BATCH_ID, record_only: false, start_here: false },
+    ];
+    const intermediateBatches = [
+      {
+        ...META,
+        completed_count: startedCount >= 1 ? 1 : 0,
+        start_here: true,
+      },
+      {
+        ...META,
+        batch_id: "label-guess-ideas-v1-02",
+        title: "Would you play? · Set 2",
+        short_label: "Would you play? · Set 2",
+        completed_count: startedCount >= 2 ? 1 : 0,
+        start_here: false,
+      },
+    ];
+    const intermediateOrder = [
+      { id: BATCH_ID, record_only: false, start_here: true },
+      { id: "label-guess-ideas-v1-02", record_only: false, start_here: false },
+    ];
+
+    let phase: "initial" | "omitted" | "restored" = "initial";
+    const requestedDetails: string[] = [];
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        if (phase === "omitted") {
+          return { batches: intermediateBatches, inbox_order: intermediateOrder };
+        }
+        return { batches: initialBatches, inbox_order: initialOrder };
+      }
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        requestedDetails.push(path);
+        return makeExtraDetail(0);
+      }
+      if (path.startsWith("/api/admin/ranking/label/")) {
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0 };
+      }
+      return { counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+    });
+
+    await renderPage();
+    // Explicitly select extra-01 in slot 2
+    await clickButton("Would you play? · Extra 1");
+    expect(host.textContent).toContain("Start cards");
+
+    // Refresh 1: omit extra-01 with 0/1/2 started numbered sets
+    phase = "omitted";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(host.querySelector('[data-testid="missing-picked-batch"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("Start cards");
+    expect(host.textContent).not.toContain("Continue (");
+
+    // Refresh 2: restore extra-01 in slot 2 -> explicit selection restored automatically
+    phase = "restored";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(host.querySelector('[data-testid="missing-picked-batch"]')).toBeNull();
+    await clickButton("Start cards");
+    await dismissGuideIfShown();
+    expect(requestedDetails).toEqual([batchDetailPath(EXTRA_BATCH_ID)]);
+    expect(host.textContent).toContain("Will it snow at Paperport Extra 1?");
+  },
+);

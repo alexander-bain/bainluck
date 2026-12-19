@@ -315,6 +315,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
         }
         setSelectedBatchId((selected) => {
+          if (
+            explicitSelection.current &&
+            available.some((b) => b.batch_id === explicitSelection.current)
+          ) {
+            return explicitSelection.current;
+          }
           if (selected && selected === explicitSelection.current) return selected;
           if (available.some((b) => b.batch_id === selected) &&
               (!res.inbox_order || selected === explicitSelection.current)) return selected;
