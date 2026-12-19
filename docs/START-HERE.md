@@ -61,7 +61,7 @@ Every piece of work names its **pillar** (MATCHING, DISCOVER, FORMATTING or TRUT
 |---|---|
 | Work record & active summary | **GitHub Issues** (work record), launch Project (planning view), and **NOW, #11852** (short active summary of active priorities) |
 | Measurement guide | [`EVALUATIONS.md`](EVALUATIONS.md): how we measure discovery, combinations, quality and reliability (#14083) |
-| What a lane just did | The lanes' thread. Its number is in `.github/now-lines-issue.txt` (#15847 today) |
+| What a lane just did | The lanes' thread. Its number is in `.github/now-lines-issue.txt` (#16263 today) |
 | What the owner has decided | The decision log, **#12538** (older ones: #12537). By subject: [`STANDING-DECISIONS.md`](STANDING-DECISIONS.md) |
 | The rules | `CLAUDE.md` |
 | The product's voice and its success measures | [`PRD.md`](PRD.md) |
