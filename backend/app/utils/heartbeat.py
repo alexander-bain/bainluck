@@ -20,16 +20,17 @@ _DEFAULT_TIMEOUT_S = 5.0
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 
 
-def ping_heartbeat(
+def _ping_heartbeat_url(
     env_var: str,
     *,
     fallback_env_var: str | None = None,
+    suffix: str = "",
     timeout_s: float = _DEFAULT_TIMEOUT_S,
 ) -> bool:
-    """Ping the Better Stack heartbeat URL named by ``env_var`` if set.
+    """Resolve and GET the Better Stack heartbeat URL named by ``env_var``.
 
     Returns ``True`` on a 2xx response, ``False`` when unconfigured, invalid,
-    or if the HTTP check-in fails (never raises).
+    or if the HTTP check-in fails (never raises, never logs the secret URL).
     """
     raw = os.getenv(env_var, "").strip()
     active_var = env_var
@@ -47,9 +48,10 @@ def ping_heartbeat(
         )
         return False
 
+    target = f"{raw.rstrip('/')}{suffix}" if suffix else raw
     try:
         req = urllib.request.Request(
-            raw,
+            target,
             method="GET",
             headers={"User-Agent": "bainluck-heartbeat/1.0"},
         )
@@ -72,6 +74,43 @@ def ping_heartbeat(
         return False
 
 
+def ping_heartbeat(
+    env_var: str,
+    *,
+    fallback_env_var: str | None = None,
+    timeout_s: float = _DEFAULT_TIMEOUT_S,
+) -> bool:
+    """Ping the Better Stack heartbeat URL named by ``env_var`` if set.
+
+    Returns ``True`` on a 2xx response, ``False`` when unconfigured, invalid,
+    or if the HTTP check-in fails (never raises).
+    """
+    return _ping_heartbeat_url(
+        env_var,
+        fallback_env_var=fallback_env_var,
+        timeout_s=timeout_s,
+    )
+
+
+def ping_heartbeat_fail(
+    env_var: str,
+    *,
+    fallback_env_var: str | None = None,
+    timeout_s: float = _DEFAULT_TIMEOUT_S,
+) -> bool:
+    """Send a Better Stack ``/fail`` signal to the heartbeat URL in ``env_var``.
+
+    Returns ``True`` on a 2xx response, ``False`` when unconfigured, invalid,
+    or if the HTTP call fails (never raises, never logs the secret URL).
+    """
+    return _ping_heartbeat_url(
+        env_var,
+        fallback_env_var=fallback_env_var,
+        suffix="/fail",
+        timeout_s=timeout_s,
+    )
+
+
 async def ping_heartbeat_async(
     env_var: str,
     *,
@@ -81,6 +120,21 @@ async def ping_heartbeat_async(
     """Async wrapper running :func:`ping_heartbeat` in a worker thread."""
     return await asyncio.to_thread(
         ping_heartbeat,
+        env_var,
+        fallback_env_var=fallback_env_var,
+        timeout_s=timeout_s,
+    )
+
+
+async def ping_heartbeat_fail_async(
+    env_var: str,
+    *,
+    fallback_env_var: str | None = None,
+    timeout_s: float = _DEFAULT_TIMEOUT_S,
+) -> bool:
+    """Async wrapper running :func:`ping_heartbeat_fail` in a worker thread."""
+    return await asyncio.to_thread(
+        ping_heartbeat_fail,
         env_var,
         fallback_env_var=fallback_env_var,
         timeout_s=timeout_s,

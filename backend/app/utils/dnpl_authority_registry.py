@@ -489,10 +489,12 @@ def read_preview_authority_health(
         published_at = _marker_time(live.get("last_frame_published_at"))
         incarnation = live.get("incarnation")
         count = live.get("frames_published_total")
+        age_s = max(0.0, (now - published_at).total_seconds()) if published_at is not None else None
         recent = (
             live.get("bound") is True and live.get("authority_state") == "ready"
             and type(incarnation) is int and incarnation >= 0
             and type(count) is int and count > 0 and published_at is not None
+            and age_s is not None and age_s <= PREVIEW_AUTHORITY_LIVE_TTL_S
         )
         source = {
             "bound": recent,
@@ -500,7 +502,7 @@ def read_preview_authority_health(
             "incarnation": incarnation if recent else None,
             "frames_published_total": count if recent else 0,
             "last_frame_published_at": published_at.isoformat() if recent else None,
-            "last_frame_age_s": max(0.0, (now - published_at).total_seconds()) if recent else None,
+            "last_frame_age_s": age_s if recent else None,
             "dyno": _live_marker_dyno(live.get("dyno")) if recent else None,
         }
         if stop is not None:

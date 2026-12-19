@@ -86,8 +86,12 @@ point swallowed by its caller. It cannot change a frame, a send or its order.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import math
+import os
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -110,6 +114,37 @@ PREVIEW_RECEIPT_COUNTS = (
     "published", "revoked", "ledger_recomposed", "ledger_superseded", "withdrawn",
     "fenced", "authority_refused", "publish_errors", "no_reading",
 )
+#: Expiring per-source minute receipt snapshot for out-of-band alerting (#14652 / Call 477).
+PREVIEW_RECEIPT_REDIS_KEY_PREFIX = "bainluck:preview_receipt:"
+PREVIEW_RECEIPT_REDIS_TTL_S = 300
+PREVIEW_RECEIPT_WRITE_TIMEOUT_S = 0.5
+_PREVIEW_RECEIPT_DYNO_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}\.\d{1,8}$")
+
+
+def _safe_dyno(value: Any) -> Optional[str]:
+    if isinstance(value, str) and _PREVIEW_RECEIPT_DYNO_RE.fullmatch(value):
+        return value
+    return None
+
+
+async def _write_preview_receipt_snapshot(snapshot: dict[str, Any]) -> None:
+    try:
+        from app.tasks.redis_state import get_async_redis_client
+
+        source = snapshot.get("source")
+        if not isinstance(source, str) or not source:
+            return
+        client = get_async_redis_client()
+        await asyncio.wait_for(
+            client.set(
+                f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{source}",
+                json.dumps(snapshot),
+                ex=PREVIEW_RECEIPT_REDIS_TTL_S,
+            ),
+            timeout=PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
+        )
+    except Exception:
+        logger.debug("preview_receipt snapshot write failed", exc_info=True)
 
 #: The 5-minute readout's matcher keys on this shape.
 PREVIEW_RECEIPT_FORMAT = (
@@ -206,12 +241,15 @@ class PreviewReceipt:
 
     def __init__(self, source: str, counters: Callable[[], dict], *,
                  mono: Callable[[], float] = time.monotonic,
-                 wall: Callable[[], float] = time.time) -> None:
+                 wall: Callable[[], float] = time.time,
+                 on_emit: Optional[Callable[[dict[str, Any]], None]] = None) -> None:
         self.source = source
         self.run = uuid.uuid4().hex[:8]
         self._counters = counters
         self._mono = mono
         self._wall = wall
+        self._on_emit = on_emit
+        self._snapshot_task: Optional[Any] = None
         self._start: Optional[float] = None
         self._from = 0.0
         self._base: dict = {}
@@ -398,5 +436,41 @@ class PreviewReceipt:
             _worst(self._live_moved.samples, self._live_moved.top),
             self._live_moved_late, _pairs(error_at),
         )
+        snapshot = {
+            "source": self.source,
+            "window_start": _iso(self._from),
+            "window_end": _iso(window_end),
+            "window_s": round(max(0.0, window_end - self._from), 3),
+            "published": int(delta.get("published", 0)),
+            "committed": int(self._committed),
+            "preview_errors": int(delta.get("publish_errors", 0)),
+            "authority_refused": int(delta.get("authority_refused", 0)),
+            "revoked": int(delta.get("revoked", 0)),
+            "unpreviewed": int(len(unpreviewed) + self._purged),
+            "emitted_at": _iso(self._wall()),
+            "dyno": _safe_dyno(os.getenv("DYNO")),
+        }
+        self._emit_snapshot(snapshot)
         self.lines += 1
         self._reset()
+
+    def _emit_snapshot(self, snapshot: dict[str, Any]) -> None:
+        if self._on_emit is not None:
+            try:
+                self._on_emit(snapshot)
+            except Exception:
+                logger.debug("preview_receipt on_emit hook failed", exc_info=True)
+            return
+        self._schedule_preview_receipt_snapshot(snapshot)
+
+    def _schedule_preview_receipt_snapshot(self, snapshot: dict[str, Any]) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._snapshot_task is not None and not self._snapshot_task.done():
+            return
+        self._snapshot_task = loop.create_task(
+            _write_preview_receipt_snapshot(snapshot),
+            name=f"preview-receipt-snapshot-{self.source}",
+        )
