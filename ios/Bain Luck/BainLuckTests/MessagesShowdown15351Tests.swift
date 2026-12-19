@@ -837,53 +837,97 @@ final class MessagesShowdown15351Tests: XCTestCase {
     // MARK: - 8. Checker Reliability Regression Guards
 
     func testDelayedSecondLoadSuccessAndDelayedFailureAfterCardOneDoNotInterruptPlay() async throws {
-        let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        // 1. Delayed stale success must not replace the original model's active play state, index, or guess.
+        do {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
 
-        let service = MockService15351()
-        let inviteState = Self.makeState(roundCode: "lateOpen1", seatCount: 1, viewerSeat: nil)
-        let vm = ShowdownLinkRoundViewModel15350(
-            roundCode: "lateOpen1",
-            service: service,
-            store: ShowdownLinkStore15350(defaults: defaults)
-        )
-
-        var fetchCount = 0
-        var delayedSuccessCont: CheckedContinuation<ShowdownLinkRoundState15350, Error>?
-        service.onFetchRound = { _, _ in
-            fetchCount += 1
-            if fetchCount == 1 {
-                return inviteState
+            let service = MockService15351()
+            var staleCont: CheckedContinuation<ShowdownLinkRoundState15350, Error>?
+            service.onFetchRound = { code, _ in
+                if code == "staleA11" {
+                    return try await withCheckedThrowingContinuation { cont in
+                        staleCont = cont
+                    }
+                }
+                return Self.makeState(roundCode: code, seatCount: 1, viewerSeat: nil)
             }
-            return try await withCheckedThrowingContinuation { cont in
-                delayedSuccessCont = cont
+            let vm = ShowdownLinkRoundViewModel15350(
+                roundCode: "staleA11",
+                service: service,
+                store: ShowdownLinkStore15350(defaults: defaults)
+            )
+            let staleLoad = Task { await vm.loadRound(roundCode: "staleA11") }
+            for _ in 0..<20 where staleCont == nil {
+                await Task.yield()
+                try? await Task.sleep(nanoseconds: 5_000_000)
             }
+            XCTAssertNotNil(staleCont)
+
+            await vm.loadRound(roundCode: "activeB2")
+            vm.beginInvitePlay()
+            vm.setCurrentGuess(72)
+            await vm.advanceOrSubmit()
+            XCTAssertEqual(vm.roundCode, "activeB2")
+            XCTAssertEqual(vm.phase, .playing)
+            XCTAssertEqual(vm.currentIndex, 1)
+            XCTAssertEqual(vm.guesses[0], 72)
+
+            staleCont?.resume(returning: Self.makeState(roundCode: "staleA11", seatCount: 1, viewerSeat: nil))
+            await staleLoad.value
+
+            XCTAssertEqual(vm.roundCode, "activeB2")
+            XCTAssertEqual(vm.phase, .playing)
+            XCTAssertEqual(vm.currentIndex, 1)
+            XCTAssertEqual(vm.guesses[0], 72)
         }
 
-        // Initial load reaches invite landing; moving into playing invalidates any late load.
-        await vm.loadIfNeeded()
-        XCTAssertEqual(service.fetchCalls.count, 1)
-        vm.beginInvitePlay()
-        guard case .playing = vm.phase else {
-            return XCTFail("Expected playing phase after beginInvitePlay")
-        }
-        vm.setCurrentGuess(72)
+        // 2. Delayed stale failure must not replace the original model's active play state, index, or guess.
+        do {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
 
-        // Even if loadRound is invoked concurrently afterward, delayed success or delayed failure cannot clobber play.
-        let slowLoad = Task { await vm.loadRound(roundCode: "lateOpen1") }
-        await Task.yield()
-        // Wait briefly for slowLoad to enter fetch
-        for _ in 0..<20 where delayedSuccessCont == nil {
-            await Task.yield()
-            try? await Task.sleep(nanoseconds: 5_000_000)
-        }
-        // Force back into active play state as if first load raced ahead before second resolved
-        await vm.loadIfNeeded()
-        XCTAssertNotNil(delayedSuccessCont)
-        delayedSuccessCont?.resume(throwing: ShowdownLinkError15350.unavailable(nil))
-        await slowLoad.value
+            let service = MockService15351()
+            var staleCont: CheckedContinuation<ShowdownLinkRoundState15350, Error>?
+            service.onFetchRound = { code, _ in
+                if code == "staleA22" {
+                    return try await withCheckedThrowingContinuation { cont in
+                        staleCont = cont
+                    }
+                }
+                return Self.makeState(roundCode: code, seatCount: 1, viewerSeat: nil)
+            }
+            let vm = ShowdownLinkRoundViewModel15350(
+                roundCode: "staleA22",
+                service: service,
+                store: ShowdownLinkStore15350(defaults: defaults)
+            )
+            let staleLoad = Task { await vm.loadRound(roundCode: "staleA22") }
+            for _ in 0..<20 where staleCont == nil {
+                await Task.yield()
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+            XCTAssertNotNil(staleCont)
 
-        // Now verify two concurrent loadIfNeeded calls deduplicate to 1 fetch and ignored failure when playing.
+            await vm.loadRound(roundCode: "activeC3")
+            vm.beginInvitePlay()
+            vm.setCurrentGuess(61)
+            await vm.advanceOrSubmit()
+            XCTAssertEqual(vm.roundCode, "activeC3")
+            XCTAssertEqual(vm.phase, .playing)
+            XCTAssertEqual(vm.currentIndex, 1)
+            XCTAssertEqual(vm.guesses[0], 61)
+
+            staleCont?.resume(throwing: ShowdownLinkError15350.unavailable(nil))
+            await staleLoad.value
+
+            XCTAssertEqual(vm.roundCode, "activeC3")
+            XCTAssertEqual(vm.phase, .playing)
+            XCTAssertEqual(vm.currentIndex, 1)
+            XCTAssertEqual(vm.guesses[0], 61)
+        }
+
+        // 3. Concurrent loadIfNeeded calls for the same round coalesce into a single fetch.
         let (dedupDefaults, dedupSuite) = makeIsolatedDefaults()
         defer { dedupDefaults.removePersistentDomain(forName: dedupSuite) }
         let dedupService = MockService15351()
@@ -1110,34 +1154,83 @@ final class MessagesShowdown15351Tests: XCTestCase {
     }
 
     func testReenablingKillSwitchResumesPendingInvite() async {
-        let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        // 1. No prior active round: pending invite resumes once switch returns enabled.
+        do {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
 
-        defaults.set(false, forKey: "test.reenable.switch")
-        let killSwitch = MessagesShowdownKillSwitch15351(
-            defaults: defaults,
-            key: "test.reenable.switch",
-            fetcher: { req in
-                let resp = HTTPURLResponse(url: req.url ?? MessagesShowdownKillSwitch15351.remoteURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
-                return (Data(#"{"enabled":true}"#.utf8), resp)
+            defaults.set(false, forKey: "test.reenable.switch")
+            let killSwitch = MessagesShowdownKillSwitch15351(
+                defaults: defaults,
+                key: "test.reenable.switch",
+                fetcher: { req in
+                    let resp = HTTPURLResponse(url: req.url ?? MessagesShowdownKillSwitch15351.remoteURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    return (Data(#"{"enabled":true}"#.utf8), resp)
+                }
+            )
+            let service = MockService15351()
+            service.fetchResults = [.success(Self.makeState(roundCode: "resumeInv1", seatCount: 1, viewerSeat: nil))]
+            let coord = MessagesShowdownCoordinator15351(
+                service: service,
+                store: ShowdownLinkStore15350(defaults: defaults),
+                killSwitch: killSwitch,
+                defaults: defaults
+            )
+            XCTAssertFalse(coord.isExtensionEnabled)
+
+            coord.openRound(roundCode: "resumeInv1", requestExpand: true)
+            XCTAssertNil(coord.activeRoundViewModel)
+
+            await coord.refreshKillSwitchAndHistory()
+            XCTAssertTrue(coord.isExtensionEnabled)
+            XCTAssertEqual(coord.activeRoundViewModel?.roundCode, "resumeInv1")
+        }
+
+        // 2. Prior round A retained across pause: selecting invite B while paused takes precedence on re-enable.
+        do {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            var remoteEnabled = true
+            defaults.set(true, forKey: "test.reenable.retained")
+            let killSwitch = MessagesShowdownKillSwitch15351(
+                defaults: defaults,
+                key: "test.reenable.retained",
+                fetcher: { req in
+                    let resp = HTTPURLResponse(url: req.url ?? MessagesShowdownKillSwitch15351.remoteURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    let body = remoteEnabled ? #"{"enabled":true}"# : #"{"enabled":false}"#
+                    return (Data(body.utf8), resp)
+                }
+            )
+            let service = MockService15351()
+            service.onFetchRound = { code, _ in
+                Self.makeState(roundCode: code, seatCount: 1, viewerSeat: nil)
             }
-        )
-        let service = MockService15351()
-        service.fetchResults = [.success(Self.makeState(roundCode: "resumeInv1", seatCount: 1, viewerSeat: nil))]
-        let coord = MessagesShowdownCoordinator15351(
-            service: service,
-            store: ShowdownLinkStore15350(defaults: defaults),
-            killSwitch: killSwitch,
-            defaults: defaults
-        )
-        XCTAssertFalse(coord.isExtensionEnabled)
+            let coord = MessagesShowdownCoordinator15351(
+                service: service,
+                store: ShowdownLinkStore15350(defaults: defaults),
+                killSwitch: killSwitch,
+                defaults: defaults
+            )
 
-        coord.openRound(roundCode: "resumeInv1", requestExpand: true)
-        XCTAssertNil(coord.activeRoundViewModel)
+            coord.openRound(roundCode: "roundA123", requestExpand: false)
+            XCTAssertEqual(coord.activeRoundViewModel?.roundCode, "roundA123")
 
-        await coord.refreshKillSwitchAndHistory()
-        XCTAssertTrue(coord.isExtensionEnabled)
-        XCTAssertEqual(coord.activeRoundViewModel?.roundCode, "resumeInv1")
+            remoteEnabled = false
+            await coord.refreshKillSwitchAndHistory()
+            XCTAssertFalse(coord.isExtensionEnabled)
+            XCTAssertEqual(coord.activeRoundViewModel?.roundCode, "roundA123")
+
+            let inviteB = MSMessage(session: MSSession())
+            inviteB.url = URL(string: "https://bainluck.com/guess/showdown/r/inviteB45")
+            coord.handleSelectMessage(inviteB)
+            XCTAssertEqual(coord.activeRoundViewModel?.roundCode, "roundA123")
+
+            remoteEnabled = true
+            await coord.refreshKillSwitchAndHistory()
+            XCTAssertTrue(coord.isExtensionEnabled)
+            XCTAssertEqual(coord.activeRoundViewModel?.roundCode, "inviteB45")
+        }
     }
 }
 #endif

@@ -74,9 +74,7 @@ final class MessagesShowdownCoordinator15351: ObservableObject {
         let enabled = await killSwitch.refresh()
         isExtensionEnabled = enabled
         recentRounds = store.allRounds()
-        if enabled,
-           activeRoundViewModel == nil,
-           let pending = pendingOpenRoundCode {
+        if enabled, let pending = pendingOpenRoundCode {
             pendingOpenRoundCode = nil
             openRound(roundCode: pending, requestExpand: true)
         }
