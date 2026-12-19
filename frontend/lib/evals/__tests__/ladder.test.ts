@@ -41,6 +41,14 @@ function allLadderStrings(): string[] {
 }
 
 describe("Call 362 /evals four-step ladder record", () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date("2026-12-14T20:00:00Z") });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it("lists eight active area rows (separating singles found, combinations found, and ranking on the same pool) plus one combined row for the four not-started areas, each with all four steps", () => {
     expect(LADDER_AREAS).toHaveLength(9);
     const byKey = Object.fromEntries(LADDER_AREAS.map((a) => [a.key, a]));
