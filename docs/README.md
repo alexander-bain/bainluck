@@ -1,13 +1,15 @@
 # docs/ — the Bain Luck documentation index
 
-*Brought up to date Sat Dec 12, 2026.* One screen to find your way around. **New here? Read [`START-HERE.md`](START-HERE.md) first**: what the product is, what matters now, who does what, where everything lives and how a change lands. `CLAUDE.md` at the repo root is the always-loaded rulebook and gotcha hot list; everything below is the deeper reference.
+*Brought up to date Fri Dec 18, 2026.* One screen to find your way around. **New here? Read [`START-HERE.md`](START-HERE.md) first**: what the product is, what matters now, who does what, where everything lives and how a change lands. `CLAUDE.md` at the repo root is the always-loaded rulebook and gotcha hot list; everything below is the deeper reference.
 
 When you change something, update the doc named in **Update trigger** in the same change.
 
-> **Priority lives on NOW, not here.** [NOW, issue #11852](https://github.com/alexander-bain/bainluck/issues/11852),
-> is the only priority list. The owner's decisions are on the
-> [decision log, #12538](https://github.com/alexander-bain/bainluck/issues/12538). These docs hold judgment,
-> architecture and reference, never ordering.
+> **Work records live on GitHub Issues, not here (ruling 870: A).** GitHub Issues
+> are the work record (lead, priority, evidence, next step, completion test), the
+> launch Project is the planning view, and [NOW, issue #11852](https://github.com/alexander-bain/bainluck/issues/11852)
+> is the short active summary where active priorities appear. The owner's decisions
+> are on the [decision log, #12538](https://github.com/alexander-bain/bainluck/issues/12538).
+> These docs hold judgment, architecture and reference, never ordering.
 
 > Convention: living docs sit in `docs/`. Point-in-time artifacts (superseded strategy, old prompts,
 > dated diagnoses, finished programs) live in `docs/archive/` (see `docs/archive/README.md`).
@@ -18,6 +20,7 @@ When you change something, update the doc named in **Update trigger** in the sam
 |-----|---------|----------------|
 | `START-HERE.md` | The map for a new person or agent: product, priorities, roles, where things live, how a change lands, what never goes on GitHub | When priorities, roles, the thread's number or the landing rules change |
 | `PRD.md` | Product voice: what it is, what comes first, journeys, feature map, measures, principles (rev 2026-12-12) | When product theses or priorities change (the owner's rulings) |
+| `EVALUATIONS.md` | Living measurement guide: how Bain Luck knows it is getting better, proposed measures, experimental discipline and scorecard (#14083, 870: A) | When a measure definition, comparison design or scorecard rule changes |
 | `STANDING-DECISIONS.md` | The owner's decisions since November 2026, by subject, each with its number on the decision log | When a decision that outlives its day is logged on #12538 |
 | `PRODUCT-BRAIN.md` | The four pillars, the eight standing rulings and every ruling before November 2026 with its WHY. CI-guarded; never rewritten wholesale | Only by ruling; new pre-log style rulings are files in `rulings/` |
 | `rulings/` | One file per ruling, 001 onward (`rulings/README.md` has the form) | When a ruling of that kind is made |
