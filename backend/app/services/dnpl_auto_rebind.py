@@ -50,7 +50,7 @@ from app.services.dnpl_authority import (
 )
 from app.services.dnpl_operator_budget import OperatorAuthorityStore, OperatorBudgets
 from app.utils.dnpl_redis_authority import namespace_keys
-from app.utils.dnpl_restart_signal import format_primary
+from app.utils.dnpl_restart_signal import STAY_COMMITTED_SENTINEL, format_primary
 from app.utils.preview_reservations import ReservationPolicy
 
 logger = logging.getLogger(__name__)
@@ -90,7 +90,7 @@ async def _open_rebind_clients(
     redis_url: str | None = None,
     budgets: OperatorBudgets = OperatorBudgets(io_ms=3000, preview_ms=15000),
 ):
-    """Create warmed single-connection PG + Redis clients and close on exit."""
+    """Create warmed bounded 2-connection PG + Redis clients and close on exit."""
     from redis.asyncio import Redis
     from redis.backoff import NoBackoff
     from redis.retry import Retry
@@ -117,7 +117,7 @@ async def _open_rebind_clients(
 
     engine = create_async_engine(
         url,
-        pool_size=1,
+        pool_size=2,
         max_overflow=0,
         pool_pre_ping=True,
         connect_args=connect_args,
@@ -773,6 +773,7 @@ async def maybe_auto_rebind_on_startup(
 
 
 _HEALTH_CACHE_TTL_S = 30.0
+_HEALTH_ERROR_CACHE_TTL_S = 10.0
 _HEALTH_QUERY_TIMEOUT_S = 0.25
 _HEALTH_CACHE: dict[str, Any] = {
     "value": None,
@@ -799,7 +800,7 @@ async def read_auto_rebind_health(
     session_factory: Callable[[], AsyncSession] | None = None,
     *,
     timeout_s: float = _HEALTH_QUERY_TIMEOUT_S,
-) -> tuple[str | None, int]:
+) -> tuple[str | None, int | None]:
     """Read last completed auto-rebind timestamp and 24h count for `/api/health`.
 
     Bounded to `timeout_s` (250ms default) with a 150ms PostgreSQL statement
@@ -860,7 +861,11 @@ async def read_auto_rebind_health(
             _HEALTH_CACHE["expires_at"] = time.monotonic() + _HEALTH_CACHE_TTL_S
         return result
     except Exception:
-        return None, 0
+        err_result: tuple[str | None, int | None] = (None, None)
+        if session_factory is None:
+            _HEALTH_CACHE["value"] = err_result
+            _HEALTH_CACHE["expires_at"] = time.monotonic() + _HEALTH_ERROR_CACHE_TTL_S
+        return err_result
 
 
 def _cli_main() -> int:
@@ -878,7 +883,7 @@ def _cli_main() -> int:
         "failed_primary": (
             format_primary(result.primary)
             if result.failed and result.primary is not None
-            else None
+            else (STAY_COMMITTED_SENTINEL if result.failed else None)
         ),
         "elapsed_s": round(result.elapsed_s, 3),
     }

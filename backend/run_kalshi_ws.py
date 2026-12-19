@@ -286,12 +286,15 @@ def _arm_identity_changed_restart():
         from app.utils.dnpl_restart_signal import (
             FAILED_PRIMARY_ENV,
             IdentityChangedRestartController,
+            is_stay_committed_latch,
             parse_failed_primary,
             register_identity_changed_controller,
         )
 
+        raw_latch = os.getenv(FAILED_PRIMARY_ENV)
         controller = IdentityChangedRestartController(
-            latched_failed_primary=parse_failed_primary(os.getenv(FAILED_PRIMARY_ENV))
+            latched_failed_primary=parse_failed_primary(raw_latch),
+            stay_committed=is_stay_committed_latch(raw_latch),
         )
         register_identity_changed_controller(controller)
         return controller, asyncio.create_task(controller.restart_event.wait())
@@ -320,8 +323,13 @@ async def run_startup_auto_rebind():
     """#14652: run bounded startup DNPL rebind in a short-lived helper subprocess."""
     if not (os.getenv("DATABASE_URL") and os.getenv("REDIS_URL")):
         return None
+    from app.utils.dnpl_restart_signal import (
+        FAILED_PRIMARY_ENV,
+        STAY_COMMITTED_SENTINEL,
+    )
+
     env = dict(os.environ)
-    env.pop("_DNPL_FAILED_PRIMARY", None)
+    env.pop(FAILED_PRIMARY_ENV, None)
     try:
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
@@ -336,7 +344,15 @@ async def run_startup_auto_rebind():
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
+            os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
             logger.warning("DNPL startup auto-rebind subprocess timed out; continuing committed WS delivery")
+            return None
+        if proc.returncode not in (0, None):
+            os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+            logger.warning(
+                "DNPL startup auto-rebind subprocess exited %s; continuing committed WS delivery",
+                proc.returncode,
+            )
             return None
         lines = [line.strip() for line in stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
         if lines:
@@ -349,12 +365,16 @@ async def run_startup_auto_rebind():
             if isinstance(summary, dict):
                 failed_primary = summary.get("failed_primary")
                 if isinstance(failed_primary, str) and failed_primary:
-                    os.environ["_DNPL_FAILED_PRIMARY"] = failed_primary
+                    os.environ[FAILED_PRIMARY_ENV] = failed_primary
+                elif summary.get("status") not in ("bound", "noop", "disabled"):
+                    os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
                 else:
-                    os.environ.pop("_DNPL_FAILED_PRIMARY", None)
+                    os.environ.pop(FAILED_PRIMARY_ENV, None)
                 return summary
+        os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
         return None
     except Exception as exc:
+        os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
         logger.warning(
             "DNPL startup auto-rebind subprocess failed (%s); continuing committed WS delivery",
             type(exc).__name__,

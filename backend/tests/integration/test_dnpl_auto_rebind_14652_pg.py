@@ -141,10 +141,12 @@ async def dnpl_rig(redis_kwargs):  # noqa: F811
             return await store.ready(prep)
 
         yield SimpleNamespace(
+            schema=schema,
             engine=engine,
             maker=maker,
             store=store,
             client=client,
+            redis_kwargs=redis_kwargs,
             policy_fp=policy_fp,
             live_primary=(live_run_id, live_replid),
             seed_ready=seed_ready,
@@ -620,3 +622,51 @@ async def test_policy_mismatch_rewind_corrupt_admission_and_flap_ceilings(dnpl_r
         policy_fingerprint=dnpl_rig.policy_fp,
     )
     assert (r_day.status, r_day.reason) == ("refused", "flap_daily_limit")
+
+
+async def test_owned_clients_startup_rebind_binds_without_pool_starvation(
+    dnpl_rig, monkeypatch
+):
+    """Real worker path (`database_url` + `redis_url`, no injected store/redis)."""
+    from app.services import dnpl_auto_rebind as rebind_mod
+
+    old_auth = await dnpl_rig.seed_ready(run_id="1" * 40, replid="2" * 40)
+
+    if "unix_socket_path" in dnpl_rig.redis_kwargs:
+        redis_url = f"unix://{dnpl_rig.redis_kwargs['unix_socket_path']}"
+    else:
+        redis_url = (
+            f"redis://{dnpl_rig.redis_kwargs['host']}:"
+            f"{dnpl_rig.redis_kwargs['port']}/{dnpl_rig.redis_kwargs['db']}"
+        )
+
+    real_create_engine = rebind_mod.create_async_engine
+    seen_pool_sizes: list[int | None] = []
+
+    def _create_engine_with_schema(url, **kwargs):
+        seen_pool_sizes.append(kwargs.get("pool_size"))
+        connect_args = dict(kwargs.get("connect_args") or {})
+        server_settings = dict(connect_args.get("server_settings") or {})
+        server_settings["search_path"] = dnpl_rig.schema
+        connect_args["server_settings"] = server_settings
+        kwargs["connect_args"] = connect_args
+        return real_create_engine(url, **kwargs)
+
+    monkeypatch.setattr(rebind_mod, "create_async_engine", _create_engine_with_schema)
+
+    res = await maybe_auto_rebind_on_startup(
+        database_url=DB_URL,
+        redis_url=redis_url,
+        policy_fingerprint=dnpl_rig.policy_fp,
+        command_budget_s=2.0,
+    )
+    assert seen_pool_sizes == [2]
+    assert res.status == "bound"
+    assert res.changed is True
+    assert res.old_incarnation == old_auth.incarnation
+    assert res.new_incarnation == old_auth.incarnation + 1
+    assert res.authority is not None and res.authority.state == "ready"
+    assert (
+        res.authority.redis_run_id,
+        res.authority.redis_master_replid,
+    ) == dnpl_rig.live_primary

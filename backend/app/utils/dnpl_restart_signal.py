@@ -15,12 +15,17 @@ from typing import Callable
 logger = logging.getLogger(__name__)
 
 FAILED_PRIMARY_ENV = "_DNPL_FAILED_PRIMARY"
+STAY_COMMITTED_SENTINEL = "stay_committed"
 MIN_RESTART_UPTIME_S = 60.0
 _REDIS_ID = re.compile(r"^[0-9a-f]{40}\Z")
 
 
 def format_primary(primary: tuple[str, str]) -> str:
     return f"{primary[0]}:{primary[1]}"
+
+
+def is_stay_committed_latch(raw: str | None) -> bool:
+    return (raw or "").strip() == STAY_COMMITTED_SENTINEL
 
 
 def parse_failed_primary(raw: str | None) -> tuple[str, str] | None:
@@ -41,6 +46,7 @@ class IdentityChangedRestartController:
         min_uptime_s: float = MIN_RESTART_UPTIME_S,
         clock: Callable[[], float] = time.monotonic,
         latched_failed_primary: tuple[str, str] | None = None,
+        stay_committed: bool = False,
     ) -> None:
         self.min_uptime_s = float(min_uptime_s)
         self._clock = clock
@@ -48,6 +54,7 @@ class IdentityChangedRestartController:
         self._triggered = False
         self._suppressed_logged = False
         self._latched_failed_primary = latched_failed_primary
+        self._stay_committed = bool(stay_committed)
         self.restart_event = asyncio.Event()
         self.trigger_source: str | None = None
 
@@ -67,6 +74,14 @@ class IdentityChangedRestartController:
     ) -> bool:
         """Request clean drain+exit on live `identity_changed` iff safe."""
         if self._triggered:
+            return False
+        if self._stay_committed:
+            if not self._suppressed_logged:
+                self._suppressed_logged = True
+                logger.warning(
+                    "DNPL identity_changed (%s) suppressed: startup auto-rebind did not bind; staying on committed delivery",
+                    source,
+                )
             return False
         if self._latched_failed_primary is not None and (
             current_primary is None or current_primary == self._latched_failed_primary
