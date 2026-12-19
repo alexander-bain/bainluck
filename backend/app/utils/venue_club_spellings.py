@@ -74,6 +74,9 @@ VENUE_CLUB_SPELLINGS: dict[str, str] = {
     "Penn State Lady Lions": "Penn State Nittany Lions",
     # #13142: Polymarket "Connecticut Huskies" (15357396) vs Odds API "UConn Huskies" (15358738).
     "Connecticut Huskies": "UConn Huskies",
+    # #15983: Men's college basketball spelling — ESPN "UT Martin Skyhawks"
+    # vs Odds API "Tenn-Martin Skyhawks" (event 15362825).
+    "UT Martin Skyhawks": "Tenn-Martin Skyhawks",
     # #13594: UEFA Europa League / Conference League club spellings (>=2 words each side)
     # split across Odds API, Polymarket, Kalshi, and ESPN. Single-word club names live
     # in LEAGUE_CLUB_SPELLINGS below (#8100 TestTheTable).
