@@ -74,21 +74,7 @@ nonisolated enum DailyGameWinChanceA9 {
 
     /// Mirrors `seeded` in `frontend/lib/guess/engine.ts:151-165` using 32-bit wrapping arithmetic.
     static func seeded(_ seed: String) -> () -> Double {
-        let utf16 = Array(seed.utf16)
-        var h = UInt32(1779033703) ^ UInt32(truncatingIfNeeded: utf16.count)
-        for code in utf16 {
-            h = (h ^ UInt32(code)) &* UInt32(3432918353)
-            h = (h << 13) | (h >> 19)
-        }
-        var a = h
-        return {
-            a = a &+ UInt32(0x6d2b79f5)
-            var t = a
-            t = (t ^ (t >> 15)) &* (t | 1)
-            t ^= t &+ ((t ^ (t >> 7)) &* (t | 61))
-            let out = t ^ (t >> 14)
-            return Double(out) / 4294967296.0
-        }
+        SeededRandom14919.seeded(seed)
     }
 
     /// Mirrors backend `guess_daily._seeded_rng` (first 4 SHA-256 bytes, big-endian, into Mulberry32).
