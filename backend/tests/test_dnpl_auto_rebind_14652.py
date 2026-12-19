@@ -1029,18 +1029,100 @@ async def test_startup_rebind_emits_sanitized_failure_signal_on_every_off_path(
         assert off_records[0].levelno == logging.ERROR
         assert (
             msg
-            == f"DNPL_STARTUP_REBIND_OFF code={exp_code} reason={exp_reason} latch={exp_latch} committed_delivery=active"
+            == f"DNPL_STARTUP_REBIND_OFF code={exp_code} reason={exp_reason} latch={exp_latch} fallback_mode=committed_only"
         ), f"{label}: unexpected msg {msg!r}"
-        # Never leak raw URL, credentials, exception text, or 40-hex primary IDs.
+        # Never leak raw URL, credentials, exception text, or 40-hex primary IDs,
+        # and never claim committed delivery is already active before children launch.
         joined = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "committed_delivery=active" not in joined
         assert "topsecret" not in joined
         assert "bad-host.invalid" not in joined
         assert secret_url not in joined
         assert "a" * 40 not in joined
         assert "b" * 40 not in joined
 
-    # Healthy/disabled paths emit ZERO DNPL_STARTUP_REBIND_OFF signals.
-    for ok_status in ("bound", "noop", "disabled"):
+    # Missing required configuration emits a sanitized ERROR failure signal and latches stay_committed.
+    for db_val, redis_val, exp_reason in (
+        (None, secret_url, "missing_database_url"),
+        ("postgresql://u:p@localhost/db", None, "missing_redis_url"),
+        (None, None, "missing_database_and_redis_url"),
+    ):
+        caplog.clear()
+        monkeypatch.delenv(FAILED_PRIMARY_ENV, raising=False)
+        if db_val is None:
+            monkeypatch.delenv("DATABASE_URL", raising=False)
+        else:
+            monkeypatch.setenv("DATABASE_URL", db_val)
+        if redis_val is None:
+            monkeypatch.delenv("REDIS_URL", raising=False)
+        else:
+            monkeypatch.setenv("REDIS_URL", redis_val)
+        with caplog.at_level(logging.ERROR, logger="ws_runner"):
+            res = await runner.run_startup_auto_rebind()
+        assert res is None
+        assert runner.os.getenv(FAILED_PRIMARY_ENV) == STAY_COMMITTED_SENTINEL
+        off_records = [
+            rec for rec in caplog.records if runner.DNPL_STARTUP_REBIND_OFF_PREFIX in rec.getMessage()
+        ]
+        assert len(off_records) == 1
+        assert (
+            off_records[0].getMessage()
+            == f"DNPL_STARTUP_REBIND_OFF code=missing_config reason={exp_reason} latch=stay_committed fallback_mode=committed_only"
+        )
+        assert "topsecret" not in off_records[0].getMessage()
+        assert "committed_delivery=active" not in off_records[0].getMessage()
+
+    # Restore env for subsequent subprocess checks.
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost/db")
+    monkeypatch.setenv("REDIS_URL", secret_url)
+
+    # Deliberate disabled mode emits INFO DNPL_STARTUP_REBIND_DISABLED (never ERROR OFF) and latches.
+    for dis_status, dis_reason in (
+        ("disabled", "disabled"),
+        ("refused", "disabled_or_seed"),
+    ):
+        caplog.clear()
+        monkeypatch.delenv(FAILED_PRIMARY_ENV, raising=False)
+
+        class _DisProc:
+            returncode = 0
+
+            async def communicate(self):
+                return (
+                    json.dumps(
+                        {
+                            "status": dis_status,
+                            "reason": dis_reason,
+                            "failed_primary": STAY_COMMITTED_SENTINEL if dis_status == "refused" else None,
+                        }
+                    ).encode(),
+                    b"",
+                )
+
+        monkeypatch.setattr(
+            runner.asyncio,
+            "create_subprocess_exec",
+            AsyncMock(return_value=_DisProc()),
+        )
+        with caplog.at_level(logging.INFO, logger="ws_runner"):
+            res = await runner.run_startup_auto_rebind()
+        assert res is not None and res["status"] == dis_status
+        assert runner.os.getenv(FAILED_PRIMARY_ENV) == STAY_COMMITTED_SENTINEL
+        assert not [
+            rec for rec in caplog.records if runner.DNPL_STARTUP_REBIND_OFF_PREFIX in rec.getMessage()
+        ]
+        dis_records = [
+            rec for rec in caplog.records if runner.DNPL_STARTUP_REBIND_DISABLED_PREFIX in rec.getMessage()
+        ]
+        assert len(dis_records) == 1
+        assert dis_records[0].levelno == logging.INFO
+        assert (
+            dis_records[0].getMessage()
+            == f"DNPL_STARTUP_REBIND_DISABLED reason={dis_reason} fallback_mode=committed_only"
+        )
+
+    # Healthy bound/noop paths emit ZERO OFF or DISABLED signals and clear latch.
+    for ok_status in ("bound", "noop"):
         caplog.clear()
         monkeypatch.setenv(FAILED_PRIMARY_ENV, STAY_COMMITTED_SENTINEL)
 
@@ -1055,12 +1137,15 @@ async def test_startup_rebind_emits_sanitized_failure_signal_on_every_off_path(
             "create_subprocess_exec",
             AsyncMock(return_value=_OkProc()),
         )
-        with caplog.at_level(logging.WARNING, logger="ws_runner"):
+        with caplog.at_level(logging.INFO, logger="ws_runner"):
             res = await runner.run_startup_auto_rebind()
         assert res is not None and res["status"] == ok_status
         assert runner.os.getenv(FAILED_PRIMARY_ENV) is None
         assert not [
             rec for rec in caplog.records if runner.DNPL_STARTUP_REBIND_OFF_PREFIX in rec.getMessage()
+        ]
+        assert not [
+            rec for rec in caplog.records if runner.DNPL_STARTUP_REBIND_DISABLED_PREFIX in rec.getMessage()
         ]
 
 

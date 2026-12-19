@@ -321,6 +321,7 @@ def _disarm_identity_changed_restart(controller) -> None:
 
 
 DNPL_STARTUP_REBIND_OFF_PREFIX = "DNPL_STARTUP_REBIND_OFF"
+DNPL_STARTUP_REBIND_DISABLED_PREFIX = "DNPL_STARTUP_REBIND_DISABLED"
 _REBIND_REASON_RE = re.compile(r"^[A-Za-z0-9_:-]{1,64}\Z")
 _HEX40_RE = re.compile(r"[0-9a-fA-F]{40}")
 _REBIND_OFF_STATUSES = {
@@ -350,7 +351,7 @@ def _emit_startup_rebind_off(
     """Emit one stable, sanitized ERROR signal whenever startup leaves previews off."""
     safe_latch = latch_mode if latch_mode in ("stay_committed", "failed_primary") else "stay_committed"
     logger.error(
-        "%s code=%s reason=%s latch=%s committed_delivery=active",
+        "%s code=%s reason=%s latch=%s fallback_mode=committed_only",
         DNPL_STARTUP_REBIND_OFF_PREFIX,
         code,
         _sanitize_rebind_reason(reason),
@@ -360,12 +361,23 @@ def _emit_startup_rebind_off(
 
 async def run_startup_auto_rebind():
     """#14652: run bounded startup DNPL rebind in a short-lived helper subprocess."""
-    if not (os.getenv("DATABASE_URL") and os.getenv("REDIS_URL")):
-        return None
     from app.utils.dnpl_restart_signal import (
         FAILED_PRIMARY_ENV,
         STAY_COMMITTED_SENTINEL,
     )
+
+    has_db = bool(os.getenv("DATABASE_URL"))
+    has_redis = bool(os.getenv("REDIS_URL"))
+    if not (has_db and has_redis):
+        if not has_db and not has_redis:
+            missing_reason = "missing_database_and_redis_url"
+        elif not has_db:
+            missing_reason = "missing_database_url"
+        else:
+            missing_reason = "missing_redis_url"
+        os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+        _emit_startup_rebind_off("missing_config", reason=missing_reason, latch_mode="stay_committed")
+        return None
 
     env = dict(os.environ)
     env.pop(FAILED_PRIMARY_ENV, None)
@@ -408,6 +420,15 @@ async def run_startup_auto_rebind():
             return None
         failed_primary = summary.get("failed_primary")
         status = summary.get("status")
+        reason = summary.get("reason")
+        if status == "disabled" or (status == "refused" and reason == "disabled_or_seed"):
+            os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+            logger.info(
+                "%s reason=%s fallback_mode=committed_only",
+                DNPL_STARTUP_REBIND_DISABLED_PREFIX,
+                _sanitize_rebind_reason(reason or "disabled"),
+            )
+            return summary
         has_failed_primary = isinstance(failed_primary, str) and bool(failed_primary)
         if has_failed_primary:
             os.environ[FAILED_PRIMARY_ENV] = failed_primary
@@ -417,12 +438,12 @@ async def run_startup_auto_rebind():
                 else "failed_primary"
             )
             code = _REBIND_OFF_STATUSES.get(status, "unknown_status")
-            _emit_startup_rebind_off(code, reason=summary.get("reason"), latch_mode=latch_mode)
+            _emit_startup_rebind_off(code, reason=reason, latch_mode=latch_mode)
             return summary
-        if status not in ("bound", "noop", "disabled"):
+        if status not in ("bound", "noop"):
             os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
             code = _REBIND_OFF_STATUSES.get(status, "unknown_status")
-            _emit_startup_rebind_off(code, reason=summary.get("reason"), latch_mode="stay_committed")
+            _emit_startup_rebind_off(code, reason=reason, latch_mode="stay_committed")
             return summary
         os.environ.pop(FAILED_PRIMARY_ENV, None)
         return summary
