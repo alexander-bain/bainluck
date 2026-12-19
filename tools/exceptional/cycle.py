@@ -17,8 +17,10 @@ from zoneinfo import ZoneInfo
 
 import nightly as n
 import owner_rank as r
+from single_screen import read_rules, screened
 from app.utils.exceptional_finders import SOURCES, allocate, digest
 from app.utils import fun_choices
+from app.utils import fresh_picks
 from app.utils.fun_choices import practice_key
 from app.utils.fun_label_batch import FUN_SINGLES, FUN_ROUND_TWO, FUN_SECOND_LOOK
 from scripts.exceptional_inbox_852 import inventory
@@ -446,6 +448,7 @@ def main() -> None:
     parser.add_argument("root", type=Path)
     parser.add_argument("input", type=Path)
     parser.add_argument("--reference", type=Path)
+    parser.add_argument("--single-screen", type=Path)
     parser.add_argument("--pin")
     args = parser.parse_args()
     os.umask(0o077)
@@ -462,12 +465,23 @@ def main() -> None:
     n.require(root.stat().st_mode & 0o077 == 0, "Private folder required")
     now = datetime.now(timezone.utc)
     if args.operation == "prepare":
-        doc = n.read(args.input)
+        n.require(args.single_screen, "Use --single-screen with the private input")
+        doc = screened(n.read(args.input), read_rules(args.single_screen))
         model, used = previous_cycles(root, doc, args.reference)
         out, ids, pairs = prepare(doc, now, model, used)
         directory = root / out["trial"]["day"]
         directory.mkdir(mode=0o700)
         n.lock(directory / "ids.json", ids)
+        # One pre-screened, independently shuffled population for both server
+        # rankings. Only this dated file can be reviewed for the blind inbox.
+        titles = {v["key"]: v["title"].strip() for v in doc["open_records"]}
+        entries = [
+            (source, key, mid, titles[f"fun:{source}:{key}"])
+            for source, key, mid in ids
+        ]
+        fresh_picks.identities(ids)
+        name = fresh_picks.filename(out["trial"]["day"], entries)
+        n.lock(directory / name, ids)
         n.lock(directory / "pairs.json", pairs)
         print(n.lock(directory / "cycle.json", out))
     else:
