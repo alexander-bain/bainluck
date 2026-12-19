@@ -161,6 +161,16 @@ async def test_freeze_before_display_then_score_once_and_never_serve_rankings(
         assert (await c.get(url)).status_code == 404
 
 
+async def test_incomplete_first_day_still_needs_a_baseline(session):
+    _, adapter = session
+    await night.nightly(adapter, NOW)
+    first = await night._pair(adapter, DAY)
+    assert first[1].ranker_version == f"{night.BASELINE}@{DAY}"
+    reports, incumbent, pending = await night._replay(adapter, NOW + timedelta(days=1))
+    assert pending and reports[0]["decision"] == "incomplete"
+    assert incumbent == first[0].ranker_version
+
+
 async def test_changed_pool_and_broken_pair_are_not_rebuilt(session):
     db, adapter = session
     await night.nightly(adapter, NOW)
@@ -237,6 +247,28 @@ async def test_only_a_complete_win_deals_the_next_night(session, monkeypatch, sh
                 "title1@2025-03-09" if short else "breadth1@2025-03-10"
             )
             assert pair[1].ranker_version == "breadth1@2025-03-11"
+            # Simulate the existing slate retention job aging out the first day.
+            # The same surviving evidence must select the same incumbent even
+            # when the oldest visible day was a win or an incomplete effort.
+            tomorrow = now + timedelta(days=1)
+            reports, incumbent = await night.timeline(adapter, tomorrow)
+            assert [row["decision"] for row in reports] == [
+                "incomplete",
+                "incomplete" if short else "promote",
+                "baseline",
+            ]
+            assert incumbent == pair[0].ranker_version
+            for n in (1, 2):
+                cutoff = NOW + timedelta(days=n)
+                db.query(Slate).filter(
+                    Slate.surface.in_(night.SURFACES), Slate.captured_at < cutoff
+                ).delete(synchronize_session=False)
+                db.commit()
+                assert await night.timeline(adapter, tomorrow) == (
+                    reports[:-n],
+                    incumbent,
+                )
+                assert (await night.nightly(adapter, tomorrow))["latest"] == reports[0]
             break
         if step == 1:
             assert receipt["latest"]["decision"] == "baseline"

@@ -31,6 +31,9 @@ from app.utils.fun_choices import practice_key
 from app.utils.unified_labeling import SURFACE_LABEL_TRIAGE, get_mixed_batch_items
 
 SURFACES = ("inbox_rank_a_860", "inbox_rank_b_860")
+# Both versions rank for breadth. The baseline method cannot earn promotion.
+# Its version is part of the existing seal and travels with each retained pair.
+BASELINE = "baseline-breadth1"
 
 
 def _start(day: date) -> datetime:
@@ -64,7 +67,7 @@ def order(rows, version: str, candidates: list[dict]) -> list[str]:
     """Learn from strictly earlier days. Version fixes both method and cutoff."""
     method, stamp = version.split("@")
     cutoff = _start(date.fromisoformat(stamp))
-    if method not in ("title1", "breadth1"):
+    if method not in ("title1", "breadth1", BASELINE):
         raise picks.Incomplete
     train = {}
     votes = defaultdict(dict)
@@ -141,7 +144,7 @@ def _seal(day, versions, candidates, orders, frozen_at):
     return sha256(raw.encode()).hexdigest()
 
 
-async def freeze(db, day, now, entries, incumbent):
+async def freeze(db, day, now, entries, incumbent, *, baseline):
     """Append exactly one pair. The deterministic primary keys fence retries."""
     history = await _history(db, day)
     prior = {row.item_key for row in history}
@@ -185,7 +188,8 @@ async def freeze(db, day, now, entries, incumbent):
                 category=category,
             )
         )
-    versions = [incumbent or "title1@" + day.isoformat(), "breadth1@" + day.isoformat()]
+    method = BASELINE if baseline else "breadth1"
+    versions = [incumbent or "title1@" + day.isoformat(), f"{method}@{day.isoformat()}"]
     orders = [order(history, v, candidates) for v in versions]
     _, served = _blind(day.isoformat(), entries, orders)
     pin = _seal(day.isoformat(), versions, candidates, orders, now)
@@ -277,6 +281,11 @@ async def blind_spec(db, day, allowed=None):
 
 async def timeline(db: AsyncSession, now: datetime):
     """Reproduce the published comparisons and the incumbent for the next night."""
+    reports, incumbent, _ = await _replay(db, now)
+    return reports, incumbent
+
+
+async def _replay(db: AsyncSession, now: datetime):
     today = date.fromisoformat(daily_label_set.today_daily_date_str(now))
     stmt = (
         select(Slate)
@@ -289,23 +298,30 @@ async def timeline(db: AsyncSession, now: datetime):
             daily_label_set.today_daily_date_str(fun_race._utc(row.captured_at))
         ].append(row)
     incumbent = None
-    baseline = True
+    needs_baseline = True
     results = []
     for day, pair in days.items():
         _, trial, _ = restore(pair)
-        if incumbent and pair[0].ranker_version != incumbent:
+        # A rolling retention boundary can leave a real contest first. Read
+        # its sealed method, then verify the chain for every subsequent day.
+        method = pair[1].ranker_version
+        baseline = method == f"{BASELINE}@{day}"
+        if not baseline and method != f"breadth1@{day}":
+            raise picks.Incomplete
+        if incumbent and (
+            pair[0].ranker_version != incumbent or baseline != needs_baseline
+        ):
             raise picks.Incomplete
         report = await fun_race.score(db, trial, now=now, baseline=baseline)
-        if report["decision"] == "baseline":
-            baseline = False
+        needs_baseline = baseline and report["decision"] != "baseline"
         incumbent = pair[int(report["decision"] == "promote")].ranker_version
         results.append(report)
-    return results[-7:][::-1], incumbent
+    return results[-7:][::-1], incumbent, needs_baseline
 
 
 async def nightly(db: AsyncSession, now: datetime):
     day = date.fromisoformat(daily_label_set.today_daily_date_str(now))
-    results, incumbent = await timeline(db, now)
+    results, incumbent, baseline = await _replay(db, now)
     latest = results[0] if results else None
     if existing := await _pair(db, day.isoformat()):
         restore(existing)
@@ -317,5 +333,5 @@ async def nightly(db: AsyncSession, now: datetime):
         return dict(status="no_screened_pool", latest=latest)
     if list(picks.DIRECTORY.glob(f"{day.isoformat()}-*.json")):
         raise picks.Incomplete
-    count = await freeze(db, day, now, entries, incumbent)
+    count = await freeze(db, day, now, entries, incumbent, baseline=baseline)
     return dict(status="frozen", offered=count, latest=latest)
