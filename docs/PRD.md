@@ -1,6 +1,6 @@
 # Bain Luck — Product Requirements Document
 
-*Revised Sat Dec 12, 2026 (Fable, at the owner's request, after version 1.1 was released). Earlier revisions: 2026-08-24, 2026-07-14, 2026-05-15. This document is the product's voice. Priority and status live on NOW (issue #11852) and nowhere else. The owner's decisions are on the decision log (#12538), sorted by subject in [`STANDING-DECISIONS.md`](STANDING-DECISIONS.md). New here? Read [`START-HERE.md`](START-HERE.md) first.*
+*Revised Sat Dec 12, 2026 (Fable, at the owner's request, after version 1.1 was released; work-record links updated Dec 18 under 870: A). Earlier revisions: 2026-08-24, 2026-07-14, 2026-05-15. This document is the product's voice. GitHub Issues are the work record, the launch Project is the planning view, and NOW (#11852) is the short active summary where active priorities appear. The owner's decisions are on the decision log (#12538), sorted by subject in [`STANDING-DECISIONS.md`](STANDING-DECISIONS.md). New here? Read [`START-HERE.md`](START-HERE.md) first.*
 
 ## 1. What Bain Luck is
 
@@ -137,7 +137,7 @@ The Daily (section 4). The Rodeo: sliders one after another; stay within 20 poin
 The public trust engine: reliability curves over every graded outcome, by source and by category, with sample counts, confidence intervals, small-bucket suppression, examples to click through and a corrections log. The meter is `GET /api/calibration`; prose never repeats its counts. House method: **assume our bug**. A miscalibrated curve is our capture, linkage or grading error until proven otherwise. Methodology and its history: `docs/calibration-methodology-ledger.md`.
 
 ### Evals (`/evals`)
-What we have to be good at, how we know, and the number today (priority 2).
+What we have to be good at, how we know, and the number today (priority 2). Definitions, comparison rules and proposed tests live in [`EVALUATIONS.md`](EVALUATIONS.md); dated totals and tracking live on `/evals` and `#14083`.
 
 ### Platforms
 - **iPhone:** the main way in. Version 1.1 carries the games. Live Activities, game alerts and a choice of app icons are in.
@@ -174,7 +174,7 @@ Numbers live on their meters, not here. Traffic is reported as shares and ratios
 | 1 · Users | The funnel by door: arrived, first card, finished Easy, finished all fifteen, back the next day, invitation sent | the server's anonymous counter (`/api/admin/funnel-summary`, read through `tools/admin/readonly_read.py`), #14563 |
 | 1 · Users | Of those asked how they want to be told about tomorrow: app, email or not at all | the same counter (#15585, #15588) |
 | 1 · Users | Thumbs on cards and faces on roasts, by who wrote the night's set | `/api/guess/admin/quality`, #12619 |
-| 2 · Evals | Eight areas, each with a dated number or "not measured yet" | `/evals`, #14083 |
+| 2 · Evals | Eight areas, each with a dated number or "not measured yet" | `/evals`, [`EVALUATIONS.md`](EVALUATIONS.md), #14083 |
 | 3 · Content Understanding | Share of markets linked to a known person, team or place; the wrong-link rate on a blind sample; the sealed exam's score | #13897, #13898 |
 | Truth | Calibration by source and category | `/calibration`, `GET /api/calibration` |
 | Matching | The four audit layers at their bars; duplicate events at zero | `backend/scripts/audit_matching_quality.py` |
@@ -227,8 +227,9 @@ One branch and one pull request per change. CI is the only integrator, and maste
 
 | Document | Purpose |
 |---|---|
-| NOW, issue #11852 | The only priority list |
+| GitHub Issues, launch Project, NOW (#11852) | Work record (issues), planning view (launch Project) and short active summary of active priorities (NOW) |
 | [`START-HERE.md`](START-HERE.md) | The map for a new person or agent |
+| [`EVALUATIONS.md`](EVALUATIONS.md) | Living measurement guide and scorecard (#14083, 870: A); proposed tests are separate from results |
 | [`STANDING-DECISIONS.md`](STANDING-DECISIONS.md) | The owner's decisions since November 2026, by subject |
 | [`PRODUCT-BRAIN.md`](PRODUCT-BRAIN.md), `docs/rulings/`, [`doctrine.md`](doctrine.md) | Earlier rulings and the reasoning behind them |
 | [`architecture-reference.md`](architecture-reference.md) | System design |
