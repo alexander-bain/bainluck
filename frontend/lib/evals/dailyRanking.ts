@@ -68,6 +68,21 @@ function isValidIsoDate(day: unknown): day is string {
   return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === day;
 }
 
+export const DAILY_RANKING_TOP = 20;
+export const PROMOTE_GREAT_MARGIN = 2;
+export const PROMOTE_MIN_SUBJECTS = 16;
+
+export function meetsPromoteTotals(
+  champion: DailyRankingSide,
+  challenger: DailyRankingSide,
+): boolean {
+  return (
+    challenger.great_20 >= champion.great_20 + PROMOTE_GREAT_MARGIN &&
+    challenger.great_or_keep_20 >= champion.great_or_keep_20 &&
+    challenger.subjects_20 >= Math.max(PROMOTE_MIN_SUBJECTS, champion.subjects_20)
+  );
+}
+
 export function isValidDailyRankingSide(side: unknown): side is DailyRankingSide | null {
   if (side === null) {
     return true;
@@ -138,6 +153,10 @@ export function readDailyRankingDays(data: unknown): DailyRankingDay[] | null {
     const decision = d.decision as DailyRankingDecision;
     const champion = d.champion;
     const challenger = d.challenger;
+    // A side needs at least 20 answered markets to carry top-20 totals.
+    if (graded < DAILY_RANKING_TOP && (champion !== null || challenger !== null)) {
+      return null;
+    }
     if (decision === "invalid") {
       if (champion !== null || challenger !== null) {
         return null;
@@ -153,6 +172,9 @@ export function readDailyRankingDays(data: unknown): DailyRankingDay[] | null {
     } else if (graded !== eligible || champion === null || challenger === null) {
       // hold and promote require full grading and both sides scored.
       return null;
+    } else if (decision === "promote" && !meetsPromoteTotals(champion, challenger)) {
+      // Reject visibly contradictory promote verdicts; statistical tail stays server-side.
+      return null;
     }
   }
 
@@ -164,6 +186,7 @@ export function isDailyRankingWin(row: DailyRankingDay): boolean {
     row.decision === "promote" &&
     row.graded === row.eligible &&
     row.champion !== null &&
-    row.challenger !== null
+    row.challenger !== null &&
+    meetsPromoteTotals(row.champion, row.challenger)
   );
 }

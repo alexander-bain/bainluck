@@ -8,6 +8,7 @@ import {
   DAILY_RANKING_COPY,
   DAILY_RANKING_MEASURES,
   DAILY_RANKING_VERDICTS,
+  isDailyRankingWin,
   readDailyRankingDays,
   type DailyRankingDay,
 } from "@/lib/evals/dailyRanking";
@@ -179,7 +180,7 @@ describe("DailyRanking (Call 438, offline 860 view)", () => {
       readDailyRankingDays({ days: [{ ...HOLD_DAY, decision: "promote", challenger: null }] }),
     ).toBeNull();
 
-    // A complete promote day is explicitly marked as a win.
+    // A complete promote day at or above all three visible thresholds is a win.
     const promoteDay: DailyRankingDay = {
       ...HOLD_DAY,
       challenger: { great_20: 7, great_or_keep_20: 16, subjects_20: 18 },
@@ -192,6 +193,132 @@ describe("DailyRanking (Call 438, offline 860 view)", () => {
         ?.getAttribute("data-daily-ranking-win"),
     ).toBe("true");
     expect(promotedPage.textContent).toContain("The challenger earned the next turn.");
+  });
+
+  it("rejects impossible top-20 totals when fewer than 20 markets are graded, while allowing null sides", () => {
+    const scoredZero: DailyRankingDay = {
+      ...HOLD_DAY,
+      graded: 0,
+      eligible: 104,
+      decision: "incomplete",
+      champion: { great_20: 4, great_or_keep_20: 15, subjects_20: 16 },
+      challenger: { great_20: 10, great_or_keep_20: 18, subjects_20: 18 },
+    };
+    const scoredNineteenBoth: DailyRankingDay = { ...scoredZero, graded: 19 };
+    const scoredNineteenOne: DailyRankingDay = { ...scoredZero, graded: 19, challenger: null };
+
+    expect(readDailyRankingDays({ days: [scoredZero] })).toBeNull();
+    expect(readDailyRankingDays({ days: [scoredNineteenBoth] })).toBeNull();
+    expect(readDailyRankingDays({ days: [scoredNineteenOne] })).toBeNull();
+
+    const rejectedPage = renderOffline({ data: { days: [scoredZero] } });
+    expect(rejectedPage.textContent).toContain("Daily rankings are unavailable.");
+    expect(rejectedPage.querySelector('[data-evals-figure][data-value="4"]')).toBeNull();
+
+    // Valid controls: 0 and 19 graded with both sides null, and 20 graded with a scored side.
+    const validZero: DailyRankingDay = {
+      ...HOLD_DAY,
+      graded: 0,
+      eligible: 104,
+      decision: "incomplete",
+      champion: null,
+      challenger: null,
+    };
+    const validNineteen: DailyRankingDay = { ...validZero, graded: 19 };
+    const validTwenty: DailyRankingDay = {
+      ...validZero,
+      day: "2025-03-08",
+      graded: 20,
+      champion: { great_20: 4, great_or_keep_20: 12, subjects_20: 16 },
+    };
+    expect(readDailyRankingDays({ days: [validZero] })).toEqual([validZero]);
+    expect(readDailyRankingDays({ days: [validNineteen] })).toEqual([validNineteen]);
+    expect(readDailyRankingDays({ days: [validTwenty] })).toEqual([validTwenty]);
+
+    const zeroPage = renderOffline({ data: { days: [validZero] } });
+    expect(zeroPage.textContent).toContain("0 of 104");
+    expect(zeroPage.textContent).toContain("Unscored");
+    expect(
+      zeroPage
+        .querySelector('[data-testid="daily-ranking-day-2025-03-09"]')
+        ?.getAttribute("data-daily-ranking-win"),
+    ).toBe("false");
+  });
+
+  it("rejects visibly contradictory promote verdicts while leaving the statistical test on the server", () => {
+    const losingPromote: DailyRankingDay = {
+      ...HOLD_DAY,
+      graded: 104,
+      eligible: 104,
+      decision: "promote",
+      champion: { great_20: 4, great_or_keep_20: 15, subjects_20: 16 },
+      challenger: { great_20: 1, great_or_keep_20: 3, subjects_20: 4 },
+    };
+    expect(isDailyRankingWin(losingPromote)).toBe(false);
+    expect(readDailyRankingDays({ days: [losingPromote] })).toBeNull();
+    const rejectedPage = renderOffline({ data: { days: [losingPromote] } });
+    expect(rejectedPage.textContent).toContain("Daily rankings are unavailable.");
+    expect(rejectedPage.textContent).not.toContain("earned the next turn");
+
+    // Failing any single visible threshold rejects promote.
+    const failingEachBar: DailyRankingDay[] = [
+      // Only +1 Great (needs +2).
+      {
+        ...losingPromote,
+        challenger: { great_20: 5, great_or_keep_20: 16, subjects_20: 17 },
+      },
+      // Lower Great or Keep than champion.
+      {
+        ...losingPromote,
+        challenger: { great_20: 6, great_or_keep_20: 14, subjects_20: 17 },
+      },
+      // Subjects below minimum 16 even though champion had 14.
+      {
+        ...losingPromote,
+        champion: { great_20: 4, great_or_keep_20: 15, subjects_20: 14 },
+        challenger: { great_20: 6, great_or_keep_20: 15, subjects_20: 15 },
+      },
+      // Lower subjects than champion (16 < 17).
+      {
+        ...losingPromote,
+        champion: { great_20: 4, great_or_keep_20: 15, subjects_20: 17 },
+        challenger: { great_20: 6, great_or_keep_20: 15, subjects_20: 16 },
+      },
+    ];
+    for (const badPromote of failingEachBar) {
+      expect(isDailyRankingWin(badPromote)).toBe(false);
+      expect(readDailyRankingDays({ days: [badPromote] })).toBeNull();
+    }
+
+    // Valid controls: exact threshold promote passes; hold clearing all three visible bars stays valid.
+    const exactThresholdPromote: DailyRankingDay = {
+      ...losingPromote,
+      challenger: { great_20: 6, great_or_keep_20: 15, subjects_20: 16 },
+    };
+    expect(isDailyRankingWin(exactThresholdPromote)).toBe(true);
+    expect(readDailyRankingDays({ days: [exactThresholdPromote] })).toEqual([
+      exactThresholdPromote,
+    ]);
+    const exactPage = renderOffline({ data: { days: [exactThresholdPromote] } });
+    expect(
+      exactPage
+        .querySelector('[data-testid="daily-ranking-day-2025-03-09"]')
+        ?.getAttribute("data-daily-ranking-win"),
+    ).toBe("true");
+    expect(exactPage.textContent).toContain("The challenger earned the next turn.");
+
+    const holdClearingVisibleBars: DailyRankingDay = {
+      ...HOLD_DAY,
+      champion: { great_20: 4, great_or_keep_20: 15, subjects_20: 16 },
+      challenger: { great_20: 7, great_or_keep_20: 16, subjects_20: 18 },
+      decision: "hold",
+    };
+    expect(isDailyRankingWin(holdClearingVisibleBars)).toBe(false);
+    expect(readDailyRankingDays({ days: [holdClearingVisibleBars] })).toEqual([
+      holdClearingVisibleBars,
+    ]);
+    const holdPage = renderOffline({ data: { days: [holdClearingVisibleBars] } });
+    expect(holdPage.textContent).toContain("The challenger did not clear every check.");
   });
 
   it("handles invalid, empty, loading, error, and malformed payloads strictly", () => {
