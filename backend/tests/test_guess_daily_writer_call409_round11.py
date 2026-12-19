@@ -194,6 +194,34 @@ def test_quantified_share_passes_when_share_appears_in_corpus() -> None:
             "quarter of a slice",
             "Northfield receives a quarter of a share.",
         ),
+        (
+            "1 preferred seat",
+            "Northfield receives 1 preferred share.",
+        ),
+        (
+            "1 common seat",
+            "Northfield receives 1 common share.",
+        ),
+        (
+            "0.5 common seat",
+            "Northfield receives 0.5 common share.",
+        ),
+        (
+            "15 percent national market increase",
+            "Northfield reached a 15 percent national market share.",
+        ),
+        (
+            "15% national market increase",
+            "Northfield reached a 15% national market share.",
+        ),
+        (
+            "one Class A seat",
+            "Northfield receives one Class A share.",
+        ),
+        (
+            "one new common seat",
+            "Northfield receives one new common share.",
+        ),
     ],
 )
 def test_modified_and_fractional_quantified_share_fails_without_share_in_source(
@@ -217,7 +245,50 @@ def test_modified_and_fractional_quantified_share_fails_without_share_in_source(
     assert "context_ungrounded_fact" in reasons
 
 
-def test_supported_modified_share_passes() -> None:
+def test_mixed_share_verb_and_ungrounded_noun_still_fails() -> None:
+    """A genuine verb 'share' in the same sentence must not excuse an ungrounded noun 'share'."""
+    now = datetime(2025, 1, 15, 9, 0, tzinfo=timezone.utc)
+    details = {
+        981106: _detail(
+            981106,
+            now,
+            name="Northfield 2025 Orion Crown",
+            description="Resolves Yes if Northfield wins the 2025 Orion Crown.",
+            rules=(
+                "Resolves Yes if Northfield wins the 2025 Orion Crown title. "
+                "If two contenders tie, co-winners stand together and receive 1 preferred seat."
+            ),
+        )
+    }
+
+    ok, reasons = _validate_side(
+        "Co-winners share the title and receive 1 preferred share.",
+        market_id=981106,
+        details=details,
+        now=now,
+    )
+    assert ok is False, reasons
+    assert "context_ungrounded_fact" in reasons
+
+
+@pytest.mark.parametrize(
+    ("rules_phrase", "context"),
+    [
+        (
+            "one common share",
+            "Northfield receives one common share.",
+        ),
+        (
+            "1 preferred share",
+            "Northfield receives 1 preferred share.",
+        ),
+        (
+            "15 percent national market share",
+            "Northfield reached a 15 percent national market share.",
+        ),
+    ],
+)
+def test_supported_modified_share_passes(rules_phrase: str, context: str) -> None:
     """Modified singular 'share' passes when the source explicitly grounds 'share'."""
     now = datetime(2025, 1, 15, 9, 0, tzinfo=timezone.utc)
     details = {
@@ -226,15 +297,10 @@ def test_supported_modified_share_passes() -> None:
             now,
             name="Northfield 2025 Orion Crown",
             description="Resolves Yes if Northfield wins the 2025 Orion Crown.",
-            rules="Resolves Yes if Northfield receives one common share for the 2025 Orion Crown.",
+            rules=f"Resolves Yes if Northfield receives {rules_phrase} for the 2025 Orion Crown.",
         )
     }
 
-    ok, reasons = _validate_side(
-        "Northfield receives one common share.",
-        market_id=981105,
-        details=details,
-        now=now,
-    )
+    ok, reasons = _validate_side(context, market_id=981105, details=details, now=now)
     assert ok is True, reasons
     assert reasons == []

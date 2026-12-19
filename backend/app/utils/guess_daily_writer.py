@@ -2482,6 +2482,7 @@ _CLAIM_UNIT_TOKENS: frozenset[str] = frozenset(
         "seats",
         "delegate",
         "delegates",
+        "share",
         "shares",
         "goal",
         "goals",
@@ -2517,13 +2518,72 @@ _SECOND_TIME_UNIT_RE = re.compile(
     r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second(?!\s+tie\b)\b",
     re.IGNORECASE,
 )
-_QUANTIFIED_SHARE_UNIT_RE = re.compile(
-    r"(?:\b\d[\d,]*(?:\.\d+)?(?:\s*%|\s+percent\b)\s+(?:[A-Za-z-]+\s+)?share\b"
-    r"|\b\d[\d,]*(?:\.\d+)?\s+share\b"
-    r"|\b(?:zero|one|single|per|each|every)\s+(?:[A-Za-z-]+\s+)?share\b"
-    r"|\b(?:(?:a|one|two|three|four|five|six|seven|eight|nine|ten)[\s-]+)?"
-    r"(?:half|halves|quarter|quarters|third|thirds|fourth|fourths|fifth|fifths|sixth|sixths|eighth|eighths|tenth|tenths)"
-    r"(?:\s+of)?(?:\s+a)?\s+(?:[A-Za-z-]+\s+)?share\b)",
+_SHARE_RULE_VERB_PRECEDERS: frozenset[str] = frozenset(
+    {
+        "to",
+        "can",
+        "could",
+        "may",
+        "might",
+        "must",
+        "will",
+        "would",
+        "should",
+        "cannot",
+        "cant",
+        "dont",
+        "wont",
+        "didnt",
+        "they",
+        "both",
+        "all",
+        "who",
+        "also",
+        "still",
+        "often",
+        "normally",
+        "usually",
+        "typically",
+        "winners",
+        "cowinners",
+        "entrants",
+        "contenders",
+        "finalists",
+        "runners",
+        "players",
+        "teams",
+        "candidates",
+        "nominees",
+        "entries",
+        "clubs",
+        "sides",
+        "competitors",
+        "participants",
+        "leaders",
+        "champions",
+        "champs",
+        "actors",
+        "films",
+        "movies",
+        "songs",
+        "albums",
+        "artists",
+        "studios",
+        "countries",
+        "nations",
+        "states",
+        "cities",
+        "people",
+        "voters",
+        "members",
+        "ties",
+    }
+)
+_SHARE_RULE_VERB_FOLLOW_RE = re.compile(
+    r"^\s+(?:the|a|an|this|that|their|his|her|its|our|first|top|equal|joint|full|same|"
+    r"most|all|some|any|no|in|with|between|among|it|them|honors?|honours?|credit|prize|"
+    r"award|title|crown|medal|trophy|spot|seat|stage|screen|lead|record|win|victory|"
+    r"podium|payout|place|points?|votes?|seats?|billing|duties|power|control)\b",
     re.IGNORECASE,
 )
 _ONE_WITH_UNIT_RE = re.compile(
@@ -3186,20 +3246,36 @@ def _clause_grounding_gaps(
             for m in matches
         )
 
+    def _is_grounded_share_verb(tok: str) -> bool:
+        if tok != "share":
+            return False
+        matches = list(re.finditer(r"\bshare\b", src, re.IGNORECASE))
+        if not matches:
+            return False
+        for m in matches:
+            prev_m = re.search(r"([A-Za-z][A-Za-z'’-]*)\s+\Z", src[: m.start()])
+            if not prev_m:
+                return False
+            prev_norm = re.sub(r"[-'’]", "", prev_m.group(1).casefold())
+            if prev_norm not in _SHARE_RULE_VERB_PRECEDERS:
+                return False
+            if _SHARE_RULE_VERB_FOLLOW_RE.match(src[m.end() :]) is None:
+                return False
+        return True
+
     for w in lower_words:
         if (
             w in _CLAIM_UNIT_TOKENS
             and not _token_in_corpus(w, corpus_tokens, entity_tokens)
             and not _is_grounded_weekly_unit(w)
             and not _is_grounded_demonstrative_unit(w)
+            and not _is_grounded_share_verb(w)
         ):
             _add_gap(w)
     for m in _QUANTIFIER_WITH_PERIOD_UNIT_RE.finditer(src):
         unit_w = m.group(1).casefold()
         if not _token_in_corpus(unit_w, corpus_tokens, entity_tokens) and not _is_grounded_weekly_unit(unit_w):
             _add_gap(unit_w)
-    if _QUANTIFIED_SHARE_UNIT_RE.search(src) and not _token_in_corpus("share", corpus_tokens, entity_tokens):
-        _add_gap("share")
     if _SECOND_TIME_UNIT_RE.search(src) and not _token_in_corpus("second", corpus_tokens, entity_tokens):
         _add_gap("second")
 
