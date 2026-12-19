@@ -2482,7 +2482,6 @@ _CLAIM_UNIT_TOKENS: frozenset[str] = frozenset(
         "seats",
         "delegate",
         "delegates",
-        "share",
         "shares",
         "goal",
         "goals",
@@ -2516,6 +2515,11 @@ _QUANTITY_PAIRED_UNIT_WORDS = (
 )
 _SECOND_TIME_UNIT_RE = re.compile(
     r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second(?!\s+tie\b)\b",
+    re.IGNORECASE,
+)
+_QUANTIFIED_SHARE_UNIT_RE = re.compile(
+    r"(?:\b\d[\d,]*(?:\.\d+)?%\s+(?:[A-Za-z-]+\s+)?share\b"
+    r"|\b(?:\d[\d,]*(?:\.\d+)?|zero|one|single|half(?:\s+a)?|per|each|every)\s+share\b)",
     re.IGNORECASE,
 )
 _ONE_WITH_UNIT_RE = re.compile(
@@ -2650,6 +2654,7 @@ _NON_RESULT_PRE_OUTCOME_WORDS: frozenset[str] = frozenset(
         "make",
         "settles",
         "settle",
+        "share",
         "resolves",
         "resolve",
         "awaits",
@@ -3189,6 +3194,8 @@ def _clause_grounding_gaps(
         unit_w = m.group(1).casefold()
         if not _token_in_corpus(unit_w, corpus_tokens, entity_tokens) and not _is_grounded_weekly_unit(unit_w):
             _add_gap(unit_w)
+    if _QUANTIFIED_SHARE_UNIT_RE.search(src) and not _token_in_corpus("share", corpus_tokens, entity_tokens):
+        _add_gap("share")
     if _SECOND_TIME_UNIT_RE.search(src) and not _token_in_corpus("second", corpus_tokens, entity_tokens):
         _add_gap("second")
 

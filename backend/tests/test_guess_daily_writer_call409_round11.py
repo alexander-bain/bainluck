@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from app.utils.guess_daily_writer import validate_written_card
+
+
+def _detail(market_id: int, now: datetime, **extra: object) -> dict[str, object]:
+    stamp = (now - timedelta(hours=1)).isoformat()
+    detail: dict[str, object] = {
+        "id": market_id,
+        "name": "Orion Crown Winner 2025",
+        "status": "open",
+        "representation": "verified_title",
+        "category": "Culture",
+        "resolution_date": "2025-12-31T23:59:00+00:00",
+        "source": "polymarket",
+        "volume": 50000,
+        "outcomes": [
+            {
+                "id": market_id * 100 + 1,
+                "name": "Yes",
+                "probability": 0.42,
+                "rendered_percent": 42,
+                "last_updated": stamp,
+            },
+            {
+                "id": market_id * 100 + 2,
+                "name": "No",
+                "probability": 0.58,
+                "rendered_percent": 58,
+                "last_updated": stamp,
+            },
+        ],
+    }
+    detail.update(extra)
+    return detail
+
+
+def _side_card(context: str, *, market_id: int) -> dict[str, object]:
+    return {
+        "id": "e1",
+        "kind": "side",
+        "topic": "Stars",
+        "emoji": "🎬",
+        "extras": ["🌟", "🏆"],
+        "prompt": "Northfield wins the 2025 Orion Crown",
+        "short": "Northfield wins the 2025 Orion Crown",
+        "context": context,
+        "source": {"market_id": market_id, "outcome_name": "Yes"},
+    }
+
+
+def _validate_side(
+    context: str,
+    *,
+    market_id: int,
+    details: dict[int, dict[str, object]],
+    now: datetime,
+) -> tuple[bool, list[str]]:
+    reasons: list[str] = []
+    ok = validate_written_card(
+        _side_card(context, market_id=market_id),
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2025-01-15",
+        played_fps=set(),
+        enforce_pairing_groups=True,
+        reasons_out=reasons,
+    )
+    return ok, reasons
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        "Tied entrants can share the Orion Crown.",
+        "If two contenders tie, co-winners share the award.",
+        "Co-winners share the title unless a playoff splits the spot.",
+        "Tied finalists share a spot when no tiebreaker splits them.",
+    ],
+)
+def test_non_quantified_share_does_not_fail_unit_grounding(context: str) -> None:
+    """Verb and non-quantified uses of 'share' must not fail _CLAIM_UNIT_TOKENS."""
+    now = datetime(2025, 1, 15, 9, 0, tzinfo=timezone.utc)
+    details = {
+        981101: _detail(
+            981101,
+            now,
+            name="Northfield 2025 Orion Crown",
+            description="Resolves Yes if Northfield claims the 2025 Orion Crown award.",
+            rules=(
+                "Resolves Yes if Northfield wins the 2025 Orion Crown title. "
+                "If two contenders or finalists tie without a playoff or tiebreaker that splits the spot, "
+                "co-winners stand together."
+            ),
+        )
+    }
+
+    ok, reasons = _validate_side(context, market_id=981101, details=details, now=now)
+    assert "context_ungrounded_fact" not in reasons
+    assert ok is True, (context, reasons)
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        "Northfield captured a 15% market share last quarter.",
+        "Northfield needs a 12.5% share to qualify.",
+        "Northfield collects 0.5 share for each point.",
+        "Northfield receives one share from the pool.",
+        "Northfield earns a bonus per share distributed.",
+        "Each share counts toward the Orion Crown tally.",
+        "Northfield won half a share in the tally.",
+        "Northfield claimed a single share from the panel.",
+        "Northfield issued 100 shares in January.",
+        "Northfield shared the Orion Crown title in July.",
+    ],
+)
+def test_quantified_share_still_fails_when_ungrounded(context: str) -> None:
+    """Quantified unit uses of 'share' and plural 'shares' stay blocked unless grounded."""
+    now = datetime(2025, 1, 15, 9, 0, tzinfo=timezone.utc)
+    details = {
+        981102: _detail(
+            981102,
+            now,
+            name="Northfield 2025 Orion Crown",
+            description="Resolves Yes if Northfield wins the 2025 Orion Crown.",
+            rules="Resolves Yes if Northfield wins the 2025 Orion Crown.",
+        )
+    }
+
+    ok, reasons = _validate_side(context, market_id=981102, details=details, now=now)
+    assert ok is False
+    assert "context_ungrounded_fact" in reasons
+
+
+def test_quantified_share_passes_when_share_appears_in_corpus() -> None:
+    """Quantified 'share' passes once grounded in the source rules."""
+    now = datetime(2025, 1, 15, 9, 0, tzinfo=timezone.utc)
+    details = {
+        981103: _detail(
+            981103,
+            now,
+            name="Northfield 2025 Orion Crown",
+            description="Resolves Yes if Northfield wins the 2025 Orion Crown.",
+            rules=(
+                "Resolves Yes if Northfield reaches a 15% market share for the 2025 Orion Crown."
+            ),
+        )
+    }
+
+    ok, reasons = _validate_side(
+        "Northfield held a 15% market share in 2025.",
+        market_id=981103,
+        details=details,
+        now=now,
+    )
+    assert ok is True, reasons
+    assert reasons == []
