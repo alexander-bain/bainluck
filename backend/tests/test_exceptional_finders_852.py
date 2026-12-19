@@ -658,6 +658,30 @@ def test_direct_solver_with_a_role_or_a_name(actor):
 
 
 @pytest.mark.parametrize(
+    "modifier",
+    ["Incompletely", "Partway", "Halfway", "Part-Way", "Partially", "Partly"],
+)
+@pytest.mark.parametrize("actor", ["Mira", "North", "The Team"])
+def test_proper_name_cannot_absorb_a_degree_of_completion(actor, modifier):
+    trap = make(1, title=f"Will {actor} {modifier} solve the Grove conjecture?")
+    assert not competing([trap], NOW, [], [])[0]["milestone"]
+
+
+@pytest.mark.parametrize("field", ["research", "science", "development", "engineering"])
+@pytest.mark.parametrize("role", ["lab", "team", "group"])
+def test_typed_organization_is_a_whole_subject(field, role):
+    for org in (f"AI {field} {role}", f"AI {field.title()} {role.title()}"):
+        direct = make(1, title=f"Will {org} solve the Grove conjecture?")
+        assert competing([direct], NOW, [], [])[0]["milestone"] == ["1"]
+
+
+@pytest.mark.parametrize("word", ["research", "science", "engineering", "development"])
+def test_organization_descriptor_alone_cannot_complete_a_subject(word):
+    trap = make(1, title=f"Will AI {word} solve the Grove theorem?")
+    assert not competing([trap], NOW, [], [])[0]["milestone"]
+
+
+@pytest.mark.parametrize(
     "actor",
     [
         "AI Watch Lab",

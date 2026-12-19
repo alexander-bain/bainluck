@@ -99,7 +99,8 @@ _ACTOR = re.compile(
     re.I,
 )
 _MODIFIED_ACTION = re.compile(
-    r"\b(?:almost|near(?:ly)?|half|partly|partial(?:ly)?|mostly|virtually|approximately|"
+    r"\b(?:incomplete(?:ly)?|unfinished|(?:part|half)-?way|somewhat|fractionally|"
+    r"partial(?:ly)?|partly|almost|near(?:ly)?|half|mostly|virtually|approximately|"
     r"roughly|essentially|potentially|possibly|maybe|reportedly|purportedly|allegedly|"
     r"supposedly|seemingly|apparently|ostensibly|hypothetically|probably|likely)\b",
     re.I,
@@ -180,14 +181,18 @@ def _milestone(title: str) -> bool:
             re.I,
         )
         if len(actor) > 1 and _ACTOR.fullmatch(actor[0]) and not collective:
-            if not re.fullmatch(
-                r"(?:(?:research|science|engineering|development) )?"
-                r"(?:team|lab|model|group|computer|scientists?|researchers?|mathematicians?)",
-                " ".join(actor[1:]),
-                re.I,
-            ):
-                return False
-        elif not _SOLVER.fullmatch(" ".join(subject)):
+            # This grammar validates the entire organization, including its
+            # descriptor. Applying the generic proper-name check again would
+            # reject the same descriptor when it is written in lowercase.
+            return bool(
+                re.fullmatch(
+                    r"(?:(?:research|science|engineering|development) )?"
+                    r"(?:team|lab|model|group|computer|scientists?|researchers?|mathematicians?)",
+                    " ".join(actor[1:]),
+                    re.I,
+                )
+            )
+        if not _SOLVER.fullmatch(" ".join(subject)):
             return False
     if not subject:
         return match.group().lower().startswith("first ")
