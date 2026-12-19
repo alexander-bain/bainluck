@@ -2518,6 +2518,150 @@ _SECOND_TIME_UNIT_RE = re.compile(
     r"\b(?:\d[\d,]*(?:\.\d+)?|a|one|single|half|per|each|every)\s+second(?!\s+tie\b)\b",
     re.IGNORECASE,
 )
+_SHARE_RULE_VERB_PRECEDERS: frozenset[str] = frozenset(
+    {
+        "to",
+        "can",
+        "could",
+        "may",
+        "might",
+        "must",
+        "will",
+        "would",
+        "should",
+        "cannot",
+        "cant",
+        "dont",
+        "doesnt",
+        "didnt",
+        "wont",
+        "wouldnt",
+        "couldnt",
+        "shouldnt",
+        "mustnt",
+        "not",
+        "never",
+        "they",
+        "both",
+        "all",
+        "who",
+        "also",
+        "still",
+        "often",
+        "normally",
+        "usually",
+        "typically",
+        "winners",
+        "cowinners",
+        "entrants",
+        "contenders",
+        "finalists",
+        "runners",
+        "players",
+        "teams",
+        "candidates",
+        "nominees",
+        "entries",
+        "clubs",
+        "sides",
+        "competitors",
+        "participants",
+        "leaders",
+        "champions",
+        "champs",
+        "actors",
+        "films",
+        "movies",
+        "songs",
+        "albums",
+        "artists",
+        "studios",
+        "countries",
+        "nations",
+        "states",
+        "cities",
+        "people",
+        "voters",
+        "members",
+        "ties",
+    }
+)
+_SHARE_RULE_VERB_FOLLOW_RE = re.compile(
+    r"^\s+(?:the|a|an|this|that|their|his|her|its|our|first|top|equal|joint|full|same|"
+    r"most|all|some|any|in|with|between|among|it|them|honors?|honours?|credit|prize|"
+    r"award|title|crown|medal|trophy|spot|seat|stage|screen|lead|record|win|victory|"
+    r"podium|payout|place|points?|votes?|seats?|billing|duties|power|control)\b",
+    re.IGNORECASE,
+)
+_SHARE_CLAUSE_NEGATED_RE = re.compile(
+    r"(?:\b(?:cannot|can['’]?t|can\s+not|do\s+not|does\s+not|did\s+not|"
+    r"don['’]?t|doesn['’]?t|didn['’]?t|"
+    r"will\s+not|won['’]?t|would\s+not|wouldn['’]?t|"
+    r"may\s+not|might\s+not|must\s+not|mustn['’]?t|"
+    r"should\s+not|shouldn['’]?t|could\s+not|couldn['’]?t|"
+    r"never|not)\s+(?:(?:also|still|ever|normally|usually|typically|jointly|equally)\s+)*\Z)"
+    r"|(?:\b(?:no(?:\s+two)?\s+(?:winners?|co-?winners?|entrants?|contenders?|finalists?|players?|teams?|candidates?|nominees?)|neither|nobody|none)\b)",
+    re.IGNORECASE,
+)
+_SOURCE_TIEBREAKER_SPLIT_RE = re.compile(
+    r"\b(?:playoffs?|tiebreakers?)\s+(?:that\s+|which\s+|to\s+)?splits?\b",
+    re.IGNORECASE,
+)
+_SOURCE_SHARE_NEGATIVE_RE = re.compile(
+    r"\b(?:cannot|can['’]?t|can\s+not|do\s+not|does\s+not|did\s+not|"
+    r"don['’]?t|doesn['’]?t|didn['’]?t|"
+    r"will\s+not|won['’]?t|would\s+not|wouldn['’]?t|"
+    r"may\s+not|might\s+not|must\s+not|mustn['’]?t|"
+    r"should\s+not|shouldn['’]?t|could\s+not|couldn['’]?t|"
+    r"never|not)\s+(?:\w+\s+){0,2}(?:split|splits|share|shares|divide|divides|shared|jointly\s+held)\b"
+    r"|\bno\s+(?:co-?winners?|co-?champions?|joint\s+winners?|shared\s+\w+|split\s+\w+|ties?)\b"
+    r"|\b(?:shared|split|tied|joint)\s+(?:win|finish|title|crown|award|prize|spot|seat|first|top|place)?\s*"
+    r"(?:do\s+not|does\s+not|won['’]?t|cannot|can['’]?t|will\s+not|would\s+not)\s+(?:count|win|qualify|resolve\s+yes)\b"
+    r"|\b(?:only\s+one|one\s+sole|a\s+single|single|sole)\s+"
+    r"(?:winner|champion|recipient|entrant|finalist|contender|player|team|nominee|actor|film)\b"
+    r"|\b(?:selects?|chooses?|decides?|determines?|crowns?|names?|resolves?\s+to)\s+"
+    r"(?:only\s+)?(?:one|a\s+single|the\s+sole)\s+"
+    r"(?:winner|champion|recipient|entrant|finalist|contender|player|team)\b"
+    r"|\bmust\s+win\s+(?:outright|alone|solely)\b"
+    r"|\b(?:outright|sole|exclusive)\s+(?:winner|champion|title|award|crown)\b"
+    r"|\bno\s+more\s+than\s+one\s+winner\b",
+    re.IGNORECASE,
+)
+_SOURCE_SHARE_POSITIVE_RE = re.compile(
+    r"\bco-?winners?\b"
+    r"|\bco-?champions?\b"
+    r"|\bjoint\s+(?:winners?|champions?|titles?|awards?|crowns?|honors?|honours?)\b"
+    r"|\bawarded\s+(?:jointly|to\s+both|to\s+all\s+tied)\b"
+    r"|\bmultiple\s+winners?\b"
+    r"|\bdead\s+heat\b"
+    r"|\b(?:split|splits|splitting|divide|divides|dividing|share|shares|sharing|shared)\s+"
+    r"(?:the|a|an|their|equal)?\s*"
+    r"(?:title|award|crown|prize|medal|trophy|spot|seat|honors?|honours?|credit|win|victory|podium|payout|pot|first\s+place|top\s+spot)\b"
+    r"|\b(?:tie|ties|tied)\b[^.;!?]*\b(?:both|all)\s+(?:win|resolve\s+yes|qualify|count|advance)\b",
+    re.IGNORECASE,
+)
+
+
+def _source_share_polarity(corpus_text: str) -> str:
+    if not corpus_text:
+        return "none"
+    has_positive = False
+    has_negative = False
+    for sent in re.split(r"[.!?\n]+", corpus_text):
+        sent = sent.strip()
+        if not sent:
+            continue
+        if _SOURCE_SHARE_NEGATIVE_RE.search(sent):
+            has_negative = True
+            continue
+        cleaned = _SOURCE_TIEBREAKER_SPLIT_RE.sub(" ", sent)
+        if _SOURCE_SHARE_POSITIVE_RE.search(cleaned):
+            has_positive = True
+    if has_positive and not has_negative:
+        return "positive"
+    if has_negative and not has_positive:
+        return "negative"
+    return "none"
 _ONE_WITH_UNIT_RE = re.compile(
     rf"\bone\s+(?:[a-z]+\s+)?({_QUANTITY_PAIRED_UNIT_WORDS})\b",
     re.IGNORECASE,
@@ -2650,6 +2794,7 @@ _NON_RESULT_PRE_OUTCOME_WORDS: frozenset[str] = frozenset(
         "make",
         "settles",
         "settle",
+        "share",
         "resolves",
         "resolve",
         "awaits",
@@ -2850,7 +2995,7 @@ def _card_entity_tokens(
 def _card_supplied_fact_corpus(
     template: Mapping[str, Any],
     market_details: Mapping[int, Mapping[str, Any]],
-) -> tuple[set[str], set[int], set[int], set[str], set[str]]:
+) -> tuple[set[str], set[int], set[int], set[str], set[str], set[tuple[int, int]], str]:
     """Collect grounded tokens, years, months, numbers, and entity tokens from supplied market facts."""
     text_blobs: list[str] = []
     supported_years: set[int] = set()
@@ -2927,6 +3072,7 @@ def _card_supplied_fact_corpus(
         supported_numbers,
         entity_tokens,
         supported_month_days,
+        combined,
     )
 
 
@@ -2993,6 +3139,7 @@ def _clause_grounding_gaps(
     supported_numbers = corpus[3]
     entity_tokens = corpus[4] if len(corpus) >= 5 else set()
     supported_month_days = corpus[5] if len(corpus) >= 6 else set()
+    corpus_text = corpus[6] if len(corpus) >= 7 else ""
 
     src = _strip_roast_placeholders(clause) if is_roast else str(clause or "").strip()
     if not src:
@@ -3177,12 +3324,42 @@ def _clause_grounding_gaps(
             for m in matches
         )
 
+    def _is_grounded_share_verb(tok: str) -> bool:
+        if tok != "share":
+            return False
+        source_polarity = _source_share_polarity(corpus_text)
+        if source_polarity == "none":
+            return False
+        matches = list(re.finditer(r"\bshare\b", src, re.IGNORECASE))
+        if not matches:
+            return False
+        for m in matches:
+            prev_m = re.search(r"([A-Za-z][A-Za-z'’-]*)\s+\Z", src[: m.start()])
+            if not prev_m:
+                return False
+            prev_norm = re.sub(r"[-'’]", "", prev_m.group(1).casefold())
+            if prev_norm not in _SHARE_RULE_VERB_PRECEDERS:
+                return False
+            if _SHARE_RULE_VERB_FOLLOW_RE.match(src[m.end() :]) is None:
+                return False
+            clause_prefix = re.split(
+                r"[.;:!?]|,\s*(?:and|but|while|whereas|though|although)\b",
+                src[: m.start()],
+                flags=re.IGNORECASE,
+            )[-1]
+            claim_negated = bool(_SHARE_CLAUSE_NEGATED_RE.search(clause_prefix))
+            expected_polarity = "negative" if claim_negated else "positive"
+            if source_polarity != expected_polarity:
+                return False
+        return True
+
     for w in lower_words:
         if (
             w in _CLAIM_UNIT_TOKENS
             and not _token_in_corpus(w, corpus_tokens, entity_tokens)
             and not _is_grounded_weekly_unit(w)
             and not _is_grounded_demonstrative_unit(w)
+            and not _is_grounded_share_verb(w)
         ):
             _add_gap(w)
     for m in _QUANTIFIER_WITH_PERIOD_UNIT_RE.finditer(src):
