@@ -127,19 +127,27 @@ def _safe_dyno(value: Any) -> Optional[str]:
     return None
 
 
+def _write_preview_receipt_snapshot_sync(key: str, payload: str) -> None:
+    from app.tasks.redis_state import get_redis_client
+
+    client = get_redis_client(
+        socket_timeout=PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
+        socket_connect_timeout=PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
+        fast_fail=True,
+    )
+    client.set(key, payload, ex=PREVIEW_RECEIPT_REDIS_TTL_S)
+
+
 async def _write_preview_receipt_snapshot(snapshot: dict[str, Any]) -> None:
     try:
-        from app.tasks.redis_state import get_async_redis_client
-
         source = snapshot.get("source")
         if not isinstance(source, str) or not source:
             return
-        client = get_async_redis_client()
         await asyncio.wait_for(
-            client.set(
+            asyncio.to_thread(
+                _write_preview_receipt_snapshot_sync,
                 f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{source}",
                 json.dumps(snapshot),
-                ex=PREVIEW_RECEIPT_REDIS_TTL_S,
             ),
             timeout=PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
         )
