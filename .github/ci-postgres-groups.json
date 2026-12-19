@@ -257,6 +257,7 @@
     "#14164 exact-copy futures snapshot dedup (real Postgres)",
     "#14002 Order #3 futures_chart_cache equivalence, guards and ceilings (real Postgres)",
     "#14324 search trending entities resolver uses indexed SQL (real Postgres)",
+    "#15675 checked Search match and unchanged fallback (real Postgres)",
     "#14564 nightly return forecast and morning grade survive missing optional tables (real Postgres)",
     "#14919 Rodeo 30-day history and reveal chart loader (real Postgres)",
     "#15024 signed-in game sync idempotency, Rule 2 carry-in, and isolation (real Postgres)",

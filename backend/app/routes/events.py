@@ -12129,6 +12129,8 @@ async def search_events(
     2. Upcoming scheduled games (soonest first)
     3. Completed games (most recent first)
     """
+    from app.utils.search_checked_market import checked_market, unique_open_market
+
     # ---- LAT-P090/#2211: the response cache. Read BEFORE any work. ----
     #
     # THE SHIP. This endpoint carries a 20,000 ms deadline and had no response
@@ -12152,6 +12154,13 @@ async def search_events(
     _number_intent = number_search_intent(q)
     _explicit_search = None if _number_intent is not None else explicit_search(q)
     _next_games = _explicit_search.next_games if _explicit_search else None
+    _checked = (
+        checked_market(request, q)
+        if page == 1 and _number_intent is None and not _explicit_search
+        else None
+    )
+    if _checked:
+        _checked = await unique_open_market(db, q, _checked)
     _search_cache_key = search_response_cache_key(
         q=q,
         sport=sport,
@@ -12165,6 +12174,8 @@ async def search_events(
         _search_cache_key += ":number-v1"
     elif _explicit_search:
         _search_cache_key += ":explicit-v1"
+    elif _checked:
+        _search_cache_key += _checked.cache_suffix
     _search_cache_readable = (
         not debug_timing
         and not _force_search_cache_rebuild.get()
@@ -13016,6 +13027,15 @@ async def search_events(
             return FuturesMarket.id.in_(select(union(*_selects).subquery().c.id))
         return FuturesMarket.id.in_(_selects[0])
 
+    # #15675: the intended market can be absent from every literal match.
+    # Only an unchanged title and ID may enter the normal open-market window.
+    _checked_arm = None
+    if _checked:
+        _checked_arm = and_(
+            FuturesMarket.id == _checked.market_id, FuturesMarket.name == _checked.title
+        )
+        _futures_where_or.append(_checked_arm)
+
     _futures_candidate_filter = _futures_candidates_in(_futures_where_or)
 
     # LAT-P111/#2261: the arms, split by the TIER they can reach. Used only to
@@ -13028,6 +13048,8 @@ async def search_events(
         + list(_futures_reader_override_arms)
         + list(_futures_topic_arms)
     )
+    if _checked_arm is not None:
+        _futures_tier1_arms.append(_checked_arm)
 
     # #993 Slice-Speed: rank by the NAME vector only. The old vector appended a
     # correlated string_agg(outcome names) computed for every candidate row
@@ -13203,6 +13225,8 @@ async def search_events(
     # row itself it could (the property suite found it on 5 of 40 corpora).
     if _futures_split_arms:
         _futures_tier_whens.append((or_(*_futures_split_arms), 1.5))
+    if _checked_arm is not None:
+        _futures_tier_whens.insert(0, (_checked_arm, -2))
     _futures_name_tier = case(*_futures_tier_whens, else_=2)
     # #8805: the named year, inside the tier and above the rank. `[]` without one.
     _futures_season_key = _futures_season_order_key(_intent)
@@ -13930,6 +13954,8 @@ async def search_events(
             ]
             _futures_where_or.extend(_futures_alias_arms)
             _futures_where_or.extend(_futures_nickname_arms)
+            if _checked_arm is not None:
+                _futures_where_or.append(_checked_arm)
             _futures_candidate_filter = _futures_candidates_in(_futures_where_or)
             futures_query = _futures_window_query(_futures_candidate_filter)
             _pf_phase_a_box["futures_outcome_match"] = futures_outcome_match
@@ -14895,6 +14921,8 @@ async def search_events(
         futures_markets_raw, expanded, _resolved_sport_category,
         _team_sport_categories, raw_query=q,
     )
+    if _checked:
+        reranked_futures = _checked.lead(reranked_futures)
     seen_search_keys: set[str] = set()
     # #8378/#8410: question key -> (venue, person-series) kept, so a second venue's copy of a question
     # already on the page is dropped even when the two classified to different
@@ -15333,6 +15361,8 @@ async def search_events(
     ]
     # #14658: fold container_member single-date markets when their same-group
     # `field` ladder is listed in the same results (filter-then-slice).
+    if _checked:
+        _surviving_futures = _checked.lead(_surviving_futures)
     _ladder_page, _ladder_member_folded_ids = (
         _select_search_futures_page_with_ladder_fold(
             _surviving_futures, page_size=_SEARCH_FUTURES_PAGE
@@ -15715,6 +15745,8 @@ async def search_events(
         degraded.append("verified_title")
     deduped_futures = _dedup_verified_title_markets(deduped_futures, _verified_by_id)
     futures_markets = _dedup_verified_title_markets(futures_markets, _verified_by_id)
+    if _checked:
+        futures_markets = _checked.lead(futures_markets)
     from app.utils.container_member_rendered_percent import (
         apply_board_member_rendered_percents,
         load_board_member_rendered_percents,
