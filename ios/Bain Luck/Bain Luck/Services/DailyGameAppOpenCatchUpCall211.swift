@@ -35,6 +35,11 @@ enum DailyGameAppOpenCatchUpCall211 {
                 ?? store.effectiveBoardName()
             return .alreadySent(groupCode: keptCode, nickname: existingNickname)
         }
+        if let submittedCode = store.submittedGroupCodes(dayPT: targetDay).last {
+            let existingNickname = store.submittedNickname(groupCode: submittedCode, dayPT: targetDay)
+                ?? store.effectiveBoardName()
+            return .alreadySent(groupCode: submittedCode, nickname: existingNickname)
+        }
 
         let edition: DailyGameEdition12619
         do {

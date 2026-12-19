@@ -35,10 +35,10 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         return nil
     }
 
-    private func firstTextField(in view: UIView) -> UITextField? {
-        if let tf = view as? UITextField { return tf }
+    private func firstTextField(id: String? = nil, in view: UIView) -> UITextField? {
+        if let tf = view as? UITextField, id == nil || tf.accessibilityIdentifier == id { return tf }
         for subview in view.subviews {
-            if let found = firstTextField(in: subview) { return found }
+            if let found = firstTextField(id: id, in: subview) { return found }
         }
         return nil
     }
@@ -1048,6 +1048,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         await gameVM.load()
 
         var submitCount = 0
+        var renameCalls = 0
         var submittedNicknames: [String] = []
         let boardSubmitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
             submitCount += 1
@@ -1059,7 +1060,9 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
                 entries: [
                     DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5),
                     DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
-                ]
+                ],
+                entryId: 1,
+                entryKey: "key-1"
             )
         }
         let boardVM = DailyGameGroupBoardViewModel12619(
@@ -1071,10 +1074,26 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
                     entries: [
                         DailyGameGroupBoardEntry12619(entryId: 1, nickname: submittedNicknames.first ?? "Player 1234", points: 10, totalTimeSeconds: 5),
                         DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
-                    ]
+                    ],
+                    entryId: 1,
+                    entryKey: "key-1"
                 )
             },
-            submitter: boardSubmitter
+            submitter: boardSubmitter,
+            renamer: { code, entryId, _, nickname in
+                renameCalls += 1
+                return DailyGameGroupBoardResponse12619(
+                    day: "2026-12-04",
+                    editionCode: "4M",
+                    groupCode: code,
+                    entries: [
+                        DailyGameGroupBoardEntry12619(entryId: entryId, nickname: nickname, points: 10, totalTimeSeconds: 5),
+                        DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
+                    ],
+                    entryId: entryId,
+                    entryKey: "key-1"
+                )
+            }
         )
         let boardAutoSender = DailyGameBoardAutoSenderCall211(
             store: store,
@@ -1160,48 +1179,40 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         XCTAssertNil(store.boardName, "Skipping the Send name ask must leave explicit store.boardName unset")
         XCTAssertTrue(store.hasAnsweredSendNameAsk, "Skipping must remember the Send name ask was answered")
 
-        // 3. Dismiss share sheet, then tap "Change name" on the board -> saves "River" without double-posting.
+        // 3. Dismiss share sheet, then rename inline via "You are on this group's board as ..." -> PATCH "River" without double-posting.
         host.dismiss(animated: true)
         let dismissedShare = await pumpUntil { host.presentedViewController == nil }
         XCTAssertTrue(dismissedShare)
 
-        var changeNameControl: NSObject?
-        let foundChangeName = await pumpUntil(timeout: 5) {
-            changeNameControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.groupBoard.changeName", in: host.view)
-                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardChangeNameCTA, in: host.view)
-            return changeNameControl != nil
-        }
-        XCTAssertTrue(foundChangeName, "Board card must expose Change name button")
-        XCTAssertTrue(try XCTUnwrap(changeNameControl).accessibilityActivate())
-
-        let openedNameSheet = await pumpUntil { host.presentedViewController != nil }
-        XCTAssertTrue(openedNameSheet, "Tapping Change name must open board name sheet")
-        let nameSheetVC = try XCTUnwrap(host.presentedViewController)
-
         var textField: UITextField?
-        let foundField = await pumpUntil {
-            textField = self.firstTextField(in: nameSheetVC.view)
+        let foundField = await pumpUntil(timeout: 5) {
+            textField = self.firstTextField(id: "dailyGame15642.unnamedRename.input", in: host.view)
             return textField != nil
         }
-        XCTAssertTrue(foundField)
+        XCTAssertTrue(foundField, "Inline unnamed board rename input must render when still Player XXXX")
         let tf = try XCTUnwrap(textField)
         tf.becomeFirstResponder()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         tf.insertText("River")
+        if tf.text != "River" {
+            tf.text = "River"
+            tf.sendActions(for: .editingChanged)
+        }
 
-        var confirmControl: NSObject?
-        let foundConfirm = await pumpUntil {
-            confirmControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.boardName.confirm", in: nameSheetVC.view)
-                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardSaveNameCTA, in: nameSheetVC.view)
-            guard let el = confirmControl else { return false }
+        var saveControl: NSObject?
+        let foundSave = await pumpUntil(timeout: 5) {
+            saveControl = DailyGameAXTreeCall227.element(identifiedBy: "dailyGame15642.unnamedRename.save", in: host)
+                ?? self.accessibilityElement(namedOrPrefixed: "dailyGame15642.unnamedRename.save", in: host.view)
+                ?? DailyGameAXTreeCall227.element(in: host) { $0 == DailyGameCopy12619.boardRenameSaveCTA }
+            guard let el = saveControl else { return false }
             return !el.accessibilityTraits.contains(.notEnabled)
         }
-        XCTAssertTrue(foundConfirm)
-        XCTAssertTrue(try XCTUnwrap(confirmControl).accessibilityActivate())
+        XCTAssertTrue(foundSave)
+        XCTAssertTrue(try XCTUnwrap(saveControl).accessibilityActivate())
 
-        let closedNameSheet = await pumpUntil(timeout: 8) { host.presentedViewController == nil }
-        XCTAssertTrue(closedNameSheet)
-        XCTAssertEqual(store.boardName, "River")
-        XCTAssertEqual(submitCount, 1, "Saving a new name before rename route ships must not post a duplicate entry today")
+        let savedRiver = await pumpUntil(timeout: 8) { store.boardName == "River" && renameCalls == 1 }
+        XCTAssertTrue(savedRiver)
+        XCTAssertEqual(submitCount, 1, "Saving a new name via PATCH must not post a duplicate entry today")
     }
 
     func testChangeNameSheetWarnsDisablesAndNeverSavesInvalidOrRefusedName15642() async throws {
@@ -1327,78 +1338,141 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let autoSubmitted = await pumpUntil(timeout: 5) { submitCount == 1 }
         XCTAssertTrue(autoSubmitted)
 
-        // 1. Open Change name -> enter invalid "Sam#": warning appears, Save is disabled, store stays "Maya".
-        var changeNameControl: NSObject?
-        let foundChangeName = await pumpUntil {
-            changeNameControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.groupBoard.changeName", in: host.view)
-                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardChangeNameCTA, in: host.view)
-            return changeNameControl != nil
-        }
-        XCTAssertTrue(foundChangeName)
-        XCTAssertTrue(try XCTUnwrap(changeNameControl).accessibilityActivate())
-        let openedSheet = await pumpUntil { host.presentedViewController != nil }
-        XCTAssertTrue(openedSheet)
-        let sheetVC = try XCTUnwrap(host.presentedViewController)
+        // 1. Inline stand-in rename rejects invalid "Sam#": warning appears, Save is disabled, store remains nil.
+        host.dismiss(animated: false)
+        window.rootViewController = nil
+        do {
+            let standInDefaults = UserDefaults(suiteName: "InvalidInline.\(UUID().uuidString)")!
+            let standInStore = DailyGameGroupStore12619(defaults: standInDefaults)
+            let standInTracker = DailyGameReturnPing12619(defaults: standInDefaults, deliveryAllowed: { false })
+            standInTracker.saveLocalCompletion(
+                DailyGameReturnPing12619.CompletionSnapshot(dayPT: "2026-12-04", answers: [0], timedOutIndices: [])
+            )
+            let standInGameVM = DailyGameViewModel12619(loader: { edition }, tracker: standInTracker, runClockLoop: false)
+            await standInGameVM.load()
+            var standInSubmitted = false
+            var currentNick = "Player 4821"
+            let standInSubmitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
+                standInSubmitted = true
+                currentNick = submission.nickname
+                return DailyGameGroupBoardResponse12619(
+                    day: "2026-12-04",
+                    editionCode: "4M",
+                    groupCode: code,
+                    entries: [DailyGameGroupBoardEntry12619(entryId: 1, nickname: currentNick, points: 10, totalTimeSeconds: 5)],
+                    entryId: 1,
+                    entryKey: "key-1"
+                )
+            }
+            let standInBoardVM = DailyGameGroupBoardViewModel12619(
+                loader: { code, _ in
+                    DailyGameGroupBoardResponse12619(
+                        day: "2026-12-04",
+                        editionCode: "4M",
+                        groupCode: code,
+                        entries: [DailyGameGroupBoardEntry12619(entryId: 1, nickname: currentNick, points: 10, totalTimeSeconds: 5)],
+                        entryId: 1,
+                        entryKey: "key-1"
+                    )
+                },
+                submitter: standInSubmitter
+            )
+            let standInPublicVM = DailyGamePublicBoardViewModel12619(
+                loader: { day, page, pageSize, _ in
+                    DailyGamePublicBoardResponse12619(
+                        day: day ?? "2026-12-04",
+                        editionCode: "4M",
+                        totalCount: 0,
+                        page: page,
+                        pageSize: pageSize,
+                        totalPages: 1,
+                        entries: [],
+                        me: nil
+                    )
+                }
+            )
+            let standInBounds = CGRect(x: 0, y: 0, width: 390, height: 2400)
+            let standInHost = hostForMeasurement(
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: standInGameVM,
+                        isSignedIn: true,
+                        playerName: nil,
+                        groupCode: nil,
+                        groupBoardVM: standInBoardVM,
+                        groupStore: standInStore,
+                        publicBoardVM: standInPublicVM,
+                        boardAutoSender: DailyGameBoardAutoSenderCall211(
+                            store: standInStore,
+                            tracker: standInTracker,
+                            submitter: standInSubmitter,
+                            playerNumberGenerator: { 4821 }
+                        )
+                    )
+                }
+                .environment(\.colorScheme, .light)
+                .environment(\.horizontalSizeClass, .compact)
+                .frame(width: 390, height: 2400, alignment: .top),
+                at: .large
+            )
+            standInHost.safeAreaRegions = []
+            standInHost.overrideUserInterfaceStyle = .light
+            standInHost.traitOverrides.horizontalSizeClass = .compact
+            window.frame = standInBounds
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = standInHost
+            window.makeKeyAndVisible()
+            standInHost.view.frame = standInBounds
+            standInHost.view.setNeedsLayout()
+            standInHost.view.layoutIfNeeded()
+            var field: UITextField?
+            var latestStrings = ""
+            let fieldDeadline = Date().addingTimeInterval(6)
+            while Date() < fieldDeadline {
+                standInHost.view.setNeedsLayout()
+                standInHost.view.layoutIfNeeded()
+                latestStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: standInHost).joined(separator: " | ")
+                field = self.firstTextField(id: "dailyGame15642.unnamedRename.input", in: standInHost.view)
+                if standInSubmitted && latestStrings.contains("You are on this group's board as") && field != nil { break }
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertTrue(standInSubmitted, "Expected stand-in board entry to auto-submit; strings=\(latestStrings)")
+            let tf = try XCTUnwrap(field, "Expected inline rename UITextField; strings=\(latestStrings)")
+            tf.becomeFirstResponder()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            tf.text = ""
+            tf.sendActions(for: .editingChanged)
+            tf.insertText("Sam#")
+            if tf.text != "Sam#" {
+                tf.text = "Sam#"
+                tf.sendActions(for: .editingChanged)
+            }
+            standInHost.view.setNeedsLayout()
+            standInHost.view.layoutIfNeeded()
 
-        var field: UITextField?
-        let foundField = await pumpUntil {
-            field = self.firstTextField(in: sheetVC.view)
-            return field != nil
+            var warningShown = false
+            var warnStrings = ""
+            let warnDeadline = Date().addingTimeInterval(5)
+            while Date() < warnDeadline {
+                standInHost.view.setNeedsLayout()
+                standInHost.view.layoutIfNeeded()
+                warnStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: standInHost).joined(separator: " | ")
+                if warnStrings.contains(DailyGameCopy12619.sendNameInvalidError) {
+                    warningShown = true
+                    break
+                }
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            XCTAssertTrue(warningShown, "Invalid character warning must show in inline rename card; tf=\(tf.text ?? "<nil>"); strings=\(warnStrings)")
+            let saveEl = DailyGameAXTreeCall227.element(identifiedBy: "dailyGame15642.unnamedRename.save", in: standInHost)
+                ?? DailyGameAXTreeCall227.element(in: standInHost) { $0 == DailyGameCopy12619.boardRenameSaveCTA }
+            XCTAssertTrue(try XCTUnwrap(saveEl).accessibilityTraits.contains(.notEnabled), "Save button must stay disabled when warning is shown")
+            XCTAssertNil(standInStore.boardName, "Warned-against name must never persist")
+            tf.resignFirstResponder()
         }
-        XCTAssertTrue(foundField)
-        let tf = try XCTUnwrap(field)
-        tf.becomeFirstResponder()
-        tf.text = ""
-        tf.sendActions(for: .editingChanged)
-        tf.insertText("Sam#")
-
-        let warningShown = await pumpUntil {
-            self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.sendNameInvalidError, in: sheetVC.view) != nil
-        }
-        XCTAssertTrue(warningShown, "Invalid character warning must show in Change name sheet")
-
-        var confirmControl: NSObject?
-        let foundConfirm = await pumpUntil {
-            confirmControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.boardName.confirm", in: sheetVC.view)
-                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardSaveNameCTA, in: sheetVC.view)
-            return confirmControl != nil
-        }
-        XCTAssertTrue(foundConfirm)
-        let confirm = try XCTUnwrap(confirmControl)
-        XCTAssertTrue(confirm.accessibilityTraits.contains(.notEnabled), "Save button must be disabled when warning is shown")
-        _ = confirm.accessibilityActivate()
-        try? await Task.sleep(nanoseconds: 150_000_000)
-        XCTAssertNotNil(host.presentedViewController, "Disabled Save must keep Change name sheet open")
-        XCTAssertEqual(store.boardName, "Maya", "Warned-against name must never replace saved boardName")
-
-        // Cancel & reopen Change name -> previously saved "Maya" remains, never "Sam#".
-        var cancelControl: NSObject?
-        let foundCancel = await pumpUntil {
-            cancelControl = self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardNameCancelCTA, in: sheetVC.view)
-            return cancelControl != nil
-        }
-        XCTAssertTrue(foundCancel)
-        XCTAssertTrue(try XCTUnwrap(cancelControl).accessibilityActivate())
-        let closedSheet = await pumpUntil { host.presentedViewController == nil }
-        XCTAssertTrue(closedSheet)
-
-        let foundChangeNameAgain = await pumpUntil {
-            changeNameControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.groupBoard.changeName", in: host.view)
-                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardChangeNameCTA, in: host.view)
-            return changeNameControl != nil
-        }
-        XCTAssertTrue(foundChangeNameAgain)
-        XCTAssertTrue(try XCTUnwrap(changeNameControl).accessibilityActivate())
-        let reopened = await pumpUntil { host.presentedViewController != nil }
-        XCTAssertTrue(reopened)
-        let reopenedVC = try XCTUnwrap(host.presentedViewController)
-        var reopenedField: UITextField?
-        let foundReopenedField = await pumpUntil {
-            reopenedField = self.firstTextField(in: reopenedVC.view)
-            return reopenedField != nil
-        }
-        XCTAssertTrue(foundReopenedField)
-        XCTAssertEqual(try XCTUnwrap(reopenedField).text, "Maya")
+        store.saveBoardName("Maya")
 
         // 2. Store + ViewModel guards: invalid chars and HTTP 422 refusals never persist locally.
         XCTAssertNil(store.saveBoardName("Sam#"))

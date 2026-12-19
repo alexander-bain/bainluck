@@ -94,13 +94,21 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         return ensureDefaultPlayerName(generator: generator)
     }
 
-    /// Pre-filled text when "Change name" opens (`boardName`, else signed-in account given name).
-    /// Call 186: account given names are never posted automatically without confirmation.
+    /// Pre-filled text when the send-name prompt opens (`boardName`, else first token of
+    /// signed-in account given name matching website `firstNameSuggestion`). Never posted without say-so.
     func prefilledChangeName(signedInGivenName: String?) -> String {
         if let explicit = boardName {
             return explicit
         }
-        return DailyGameChallengeLink639A.cleanNickname(signedInGivenName) ?? ""
+        let trimmed = signedInGivenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty,
+              let firstToken = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init),
+              DailyGameChallengeLink639A.isAllowedNicknameChars(firstToken),
+              let candidate = DailyGameChallengeLink639A.cleanNickname(firstToken),
+              candidate.lowercased() != "you" else {
+            return ""
+        }
+        return candidate
     }
 
     private static func formatPlayerName(number: Int) -> String {
@@ -159,6 +167,21 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
             defaults.set(created, forKey: DefaultsName.keptGroupCode)
         }
         return created
+    }
+
+    func submittedGroupCodes(dayPT: String) -> [String] {
+        let prefix = "\(dayPT)|"
+        lock.lock()
+        let stored = defaults.stringArray(forKey: DefaultsName.submittedPairs) ?? []
+        lock.unlock()
+        return stored.compactMap { token in
+            guard token.hasPrefix(prefix) else { return nil }
+            return String(token.dropFirst(prefix.count))
+        }
+    }
+
+    func hasSubmittedAnyBoard(dayPT: String) -> Bool {
+        !submittedGroupCodes(dayPT: dayPT).isEmpty
     }
 
     func hasSubmitted(groupCode: String, dayPT: String) -> Bool {
