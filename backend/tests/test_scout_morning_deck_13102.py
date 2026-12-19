@@ -550,6 +550,50 @@ async def test_scout_morning_deck_sealed_key_route_reads_without_writing_and_ver
             await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
         ).status_code == 503
 
+        # Entry checks: missing origin and non-object entry each return 503
+        no_origin = json.loads(json.dumps(valid_doc))
+        del no_origin["entries"][first_id]["origin"]
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(no_origin)
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        non_obj_entry = json.loads(json.dumps(valid_doc))
+        non_obj_entry["entries"][first_id] = "not-an-object"
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(non_obj_entry)
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        # Default date (no ?date=) resolves to Pacific calendar day, not UTC
+        # 2024-06-11 01:30 UTC == 2024-06-10 18:30 PDT
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(valid_doc)
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-11"] = json.dumps(mismatched)
+        orig_dt = deck_mod.datetime
+
+        class _PacEveningDT(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                base = orig_dt(2024, 6, 11, 1, 30, tzinfo=timezone.utc)
+                return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+        monkeypatch.setattr(deck_mod, "datetime", _PacEveningDT)
+        r_default = await client.get("/api/admin/ranking/scout-deck/sealed-key", headers=headers)
+        assert r_default.status_code == 200
+        assert r_default.json()["status"] == "ready"
+        assert r_default.json()["deck_date"] == "2024-06-10"
+        monkeypatch.setattr(deck_mod, "datetime", orig_dt)
+
+        # Redis client raising on .get() stays a controlled 503
+        class _RaisingRedis:
+            def get(self, key: str):
+                raise RuntimeError("redis connection dropped")
+
+        monkeypatch.setattr(redis_state, "get_redis_client", lambda fast_fail=True: _RaisingRedis())
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
         # Redis unavailable returns 503
         monkeypatch.setattr(redis_state, "get_redis_client", lambda fast_fail=True: None)
         assert (
