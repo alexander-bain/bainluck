@@ -1,0 +1,550 @@
+"""Call 465 / 459 retrospective blind inbox batch tests (invented fixtures only)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine, select
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import sessionmaker
+
+from app.main import app
+from app.models.models import FuturesMarket, RankingGrade
+from app.services import discover_round, guess_ideas, pair_retro_inbox
+from app.utils import fun_flag, fun_label_batch
+from app.utils.label_inbox_order import inbox_list
+from app.utils.ranking_grade_card import build_ranking_grade
+from app.utils.unified_labeling import (
+    SURFACE_LABEL_TRIAGE,
+    build_batch_payload,
+    encode_label_grade,
+)
+from tests.test_daily_real_card_label_set_14562 import _install_auth_and_db, _setup_db
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(_type, _compiler, **_kw):
+    return "JSON"
+
+
+class _AsyncSessionAdapter:
+    def __init__(self, session):
+        self._s = session
+
+    async def execute(self, stmt, *args, **kwargs):
+        return self._s.execute(stmt, *args, **kwargs)
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _pick_unreserved_pairs(count: int) -> list[tuple[tuple[str, str], tuple[str, str]]]:
+    """Generate `count` disjoint synthetic pairs where left, right, and pair are all unreserved."""
+    unreserved_singles: list[tuple[str, str]] = []
+    idx = 1
+    while len(unreserved_singles) < count * 4:
+        src = "kalshi" if idx % 2 else "polymarket"
+        ext = f"synth-{idx}"
+        if not pair_retro_inbox.is_reserved_market(src, ext):
+            unreserved_singles.append((src, ext))
+        idx += 1
+
+    pairs: list[tuple[tuple[str, str], tuple[str, str]]] = []
+    used: set[tuple[str, str]] = set()
+    for i in range(len(unreserved_singles)):
+        left = unreserved_singles[i]
+        if left in used:
+            continue
+        for j in range(i + 1, len(unreserved_singles)):
+            right = unreserved_singles[j]
+            if right in used:
+                continue
+            if not pair_retro_inbox.is_reserved_pair(left, right):
+                pairs.append((left, right))
+                used.add(left)
+                used.add(right)
+                break
+        if len(pairs) >= count:
+            break
+    assert len(pairs) == count
+    return pairs
+
+
+def _pick_reserved_single() -> tuple[str, str]:
+    idx = 1
+    while True:
+        ext = f"res-s-{idx}"
+        if pair_retro_inbox.is_reserved_market("kalshi", ext):
+            return ("kalshi", ext)
+        idx += 1
+
+
+def _pick_reserved_pair_with_unreserved_parts() -> tuple[tuple[str, str], tuple[str, str]]:
+    singles: list[tuple[str, str]] = []
+    idx = 1
+    while len(singles) < 40:
+        ext = f"urp-{idx}"
+        if not pair_retro_inbox.is_reserved_market("kalshi", ext):
+            singles.append(("kalshi", ext))
+        idx += 1
+    for i in range(len(singles)):
+        for j in range(i + 1, len(singles)):
+            if pair_retro_inbox.is_reserved_pair(singles[i], singles[j]):
+                return (singles[i], singles[j])
+    raise AssertionError("Expected a reserved pair from unreserved parts")
+
+
+def _make_db_session():
+    engine = create_engine("sqlite:///:memory:")
+    FuturesMarket.__table__.create(engine)
+    RankingGrade.__table__.create(engine)
+    return engine, sessionmaker(bind=engine)()
+
+
+def _add_market(
+    session,
+    mid: int,
+    source: str,
+    external_id: str,
+    title: str,
+    *,
+    status: str = "open",
+    topic: str = "sports",
+) -> None:
+    session.add(
+        FuturesMarket(
+            id=mid,
+            source=source,
+            external_id=external_id,
+            name=title,
+            category=topic,
+            market_type="binary",
+            status=status,
+            llm_sport_category=topic,
+        )
+    )
+
+
+def _component_dict(mid: int, source: str, ext: str, title: str, **overrides: Any) -> dict[str, Any]:
+    return {
+        "source": source,
+        "external_id": ext,
+        "market_id": mid,
+        "title": title,
+        "title_sha256": _sha256(title),
+        "eligible": True,
+        "retired": False,
+        "active_game": False,
+        **overrides,
+    }
+
+
+def _case_dict(
+    left_mid: int,
+    left_ext: tuple[str, str],
+    left_title: str,
+    right_mid: int,
+    right_ext: tuple[str, str],
+    right_title: str,
+    *,
+    left_overrides: dict[str, Any] | None = None,
+    right_overrides: dict[str, Any] | None = None,
+    **pair_overrides: Any,
+) -> dict[str, Any]:
+    return {
+        "left": _component_dict(left_mid, left_ext[0], left_ext[1], left_title, **(left_overrides or {})),
+        "right": _component_dict(right_mid, right_ext[0], right_ext[1], right_title, **(right_overrides or {})),
+        "pair_eligible": True,
+        "pair_retired": False,
+        "pair_active_game": False,
+        **pair_overrides,
+    }
+
+
+def _write_manifest(tmp_path: Path, version: str, cases: list[dict[str, Any]]) -> Path:
+    path = tmp_path / f"pair_retro_{version}.json"
+    path.write_text(json.dumps({"version": version, "cases": cases}), encoding="utf-8")
+    return path
+
+
+@pytest.mark.asyncio
+async def test_empty_missing_and_invalid_manifests_stay_hidden(tmp_path: Path, monkeypatch):
+    engine, session = _make_db_session()
+    try:
+        db = _AsyncSessionAdapter(session)
+        missing = tmp_path / "missing.json"
+        empty = _write_manifest(tmp_path, "v1", [])
+        bad_ver = tmp_path / "bad.json"
+        bad_ver.write_text(json.dumps({"version": "bad", "cases": [{"x": 1}]}), encoding="utf-8")
+
+        for path in (missing, empty, bad_ver):
+            assert await pair_retro_inbox.specs(db, None, manifest_path=path) == []
+
+        async def _assigned_true(_db, _req):
+            return True
+
+        monkeypatch.setattr(guess_ideas, "assigned", _assigned_true)
+        with pytest.raises(HTTPException) as exc:
+            await pair_retro_inbox.resolve(
+                db, SimpleNamespace(), "label-pair-retro-v1", None, manifest_path=missing
+            )
+        assert exc.value.status_code == 404
+
+        listed = inbox_list([], "owner")
+        assert listed["batches"] == []
+        assert listed["inbox_order"] == []
+    finally:
+        session.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_partial_visibility_44_states_hide_every_incomplete_triple(tmp_path: Path):
+    """Across 11 invented triples x 4 title-availability states, only complete triples render."""
+    pairs = _pick_unreserved_pairs(11)
+    hidden_partial_states = 0
+    hidden_empty_states = 0
+    shown_complete_states = 0
+
+    for idx, (left_ext, right_ext) in enumerate(pairs, 1):
+        left_mid = idx * 10 + 1
+        right_mid = idx * 10 + 2
+        l_title = f"Invented left outcome {idx}"
+        r_title = f"Invented right outcome {idx}"
+        manifest = _write_manifest(
+            tmp_path,
+            "v1",
+            [_case_dict(left_mid, left_ext, l_title, right_mid, right_ext, r_title)],
+        )
+        for has_left in (False, True):
+            for has_right in (False, True):
+                engine, session = _make_db_session()
+                try:
+                    if has_left:
+                        _add_market(session, left_mid, left_ext[0], left_ext[1], l_title)
+                    if has_right:
+                        _add_market(session, right_mid, right_ext[0], right_ext[1], r_title)
+                    session.commit()
+                    result = await pair_retro_inbox.specs(
+                        _AsyncSessionAdapter(session), None, manifest_path=manifest
+                    )
+                    if has_left and has_right:
+                        assert len(result) == 1
+                        assert len(result[0]["real_items"]) == 3
+                        shown_complete_states += 1
+                    elif not has_left and not has_right:
+                        assert result == []
+                        hidden_empty_states += 1
+                    else:
+                        assert result == []
+                        hidden_partial_states += 1
+                finally:
+                    session.close()
+                    engine.dispose()
+
+    assert hidden_empty_states == 11
+    assert hidden_partial_states == 22
+    assert shown_complete_states == 11
+
+
+@pytest.mark.asyncio
+async def test_wording_drift_identity_eligibility_retirement_active_and_reserved(tmp_path: Path):
+    pairs = _pick_unreserved_pairs(8)
+    reserved_s = _pick_reserved_single()
+    res_pair_l, res_pair_r = _pick_reserved_pair_with_unreserved_parts()
+
+    engine, session = _make_db_session()
+    try:
+        cases: list[dict[str, Any]] = []
+
+        # Case 0: valid control (should be the ONLY admitted triple)
+        l0, r0 = pairs[0]
+        _add_market(session, 1001, l0[0], l0[1], "Valid control left")
+        _add_market(session, 1002, r0[0], r0[1], "Valid control right")
+        cases.append(_case_dict(1001, l0, "Valid control left", 1002, r0, "Valid control right"))
+
+        # Case 1: wording drift (DB title differs from frozen manifest)
+        l1, r1 = pairs[1]
+        _add_market(session, 1011, l1[0], l1[1], "Drifted title in DB")
+        _add_market(session, 1012, r1[0], r1[1], "Unchanged right title")
+        cases.append(_case_dict(1011, l1, "Frozen left title", 1012, r1, "Unchanged right title"))
+
+        # Case 2: identity mismatch (external_id swapped in DB)
+        l2, r2 = pairs[2]
+        _add_market(session, 1021, l2[0], "wrong-ext", "Mismatch left")
+        _add_market(session, 1022, r2[0], r2[1], "Mismatch right")
+        cases.append(_case_dict(1021, l2, "Mismatch left", 1022, r2, "Mismatch right"))
+
+        # Case 3: DB live / active game status
+        l3, r3 = pairs[3]
+        _add_market(session, 1031, l3[0], l3[1], "Live game left", status="live")
+        _add_market(session, 1032, r3[0], r3[1], "Live game right", status="open")
+        cases.append(_case_dict(1031, l3, "Live game left", 1032, r3, "Live game right"))
+
+        # Case 4: manifest retired / active_game / eligible flags
+        l4, r4 = pairs[4]
+        _add_market(session, 1041, l4[0], l4[1], "Retired left")
+        _add_market(session, 1042, r4[0], r4[1], "Retired right")
+        cases.append(
+            _case_dict(
+                1041, l4, "Retired left", 1042, r4, "Retired right",
+                left_overrides={"retired": True},
+            )
+        )
+
+        # Case 5: pair active_game unknown (None)
+        l5, r5 = pairs[5]
+        _add_market(session, 1051, l5[0], l5[1], "Unknown active left")
+        _add_market(session, 1052, r5[0], r5[1], "Unknown active right")
+        cases.append(
+            _case_dict(
+                1051, l5, "Unknown active left", 1052, r5, "Unknown active right",
+                pair_active_game=None,
+            )
+        )
+
+        # Case 6: reserved single component
+        l6, _ = pairs[6]
+        _add_market(session, 1061, reserved_s[0], reserved_s[1], "Reserved single left")
+        _add_market(session, 1062, l6[0], l6[1], "Reserved single right")
+        cases.append(
+            _case_dict(1061, reserved_s, "Reserved single left", 1062, l6, "Reserved single right")
+        )
+
+        # Case 7: reserved pair from two unreserved components
+        _add_market(session, 1071, res_pair_l[0], res_pair_l[1], "Reserved pair left")
+        _add_market(session, 1072, res_pair_r[0], res_pair_r[1], "Reserved pair right")
+        cases.append(
+            _case_dict(1071, res_pair_l, "Reserved pair left", 1072, res_pair_r, "Reserved pair right")
+        )
+
+        # Duplicate pair & overlapping component reusing valid control
+        cases.append(_case_dict(1001, l0, "Valid control left", 1002, r0, "Valid control right"))
+        l7, _ = pairs[7]
+        _add_market(session, 1082, l7[0], l7[1], "Overlap right")
+        cases.append(_case_dict(1001, l0, "Valid control left", 1082, l7, "Overlap right"))
+
+        session.commit()
+        manifest = _write_manifest(tmp_path, "v1", cases)
+        result = await pair_retro_inbox.specs(
+            _AsyncSessionAdapter(session), None, manifest_path=manifest
+        )
+        assert len(result) == 1
+        items = result[0]["real_items"]
+        assert len(items) == 3
+        assert {it["kind"] for it in items[:2]} == {"keep_fix_drop"}
+        assert items[2]["kind"] == "compare_pair"
+        assert {items[0]["card"]["title"], items[1]["card"]["title"]} == {
+            "Valid control left",
+            "Valid control right",
+        }
+    finally:
+        session.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_cap_order_blind_presentation_great_vs_keep_and_priority(tmp_path: Path):
+    pairs = _pick_unreserved_pairs(13)  # > 11 cap
+    engine, session = _make_db_session()
+    try:
+        cases = []
+        for idx, (left_ext, right_ext) in enumerate(pairs, 1):
+            lm, rm = idx * 100 + 1, idx * 100 + 2
+            lt, rt = f"Alpha card {idx}", f"Beta card {idx}"
+            _add_market(session, lm, left_ext[0], left_ext[1], lt)
+            _add_market(session, rm, right_ext[0], right_ext[1], rt)
+            cases.append(_case_dict(lm, left_ext, lt, rm, right_ext, rt))
+        session.commit()
+
+        manifest = _write_manifest(tmp_path, "v1", cases)
+        result = await pair_retro_inbox.specs(
+            _AsyncSessionAdapter(session), None, manifest_path=manifest
+        )
+        assert len(result) == 1
+        spec = result[0]
+        items = spec["real_items"]
+        assert len(items) == 33  # 22 singles + 11 pairs
+        singles = items[:22]
+        pair_cards = items[22:]
+        assert all(it["kind"] == "keep_fix_drop" for it in singles)
+        assert all(it["kind"] == "compare_pair" for it in pair_cards)
+
+        # Pair order must not reveal single order (check first-appearance index mismatch)
+        single_titles = [it["card"]["title"] for it in singles]
+        pair_a_titles = [it["card"]["card_a"]["title"] for it in pair_cards]
+        pair_single_positions = [single_titles.index(t) for t in pair_a_titles]
+        assert pair_single_positions != sorted(pair_single_positions)
+
+        # No leakage of relations, methods, finders, or earlier answers
+        for p in pair_cards:
+            assert p["card"]["context_line"] == ""
+            assert p["card"]["layout"] == "fun_pair"
+            assert "source" not in json.dumps(p).lower()
+            assert "earlier" not in json.dumps(p).lower()
+            assert "finder" not in json.dumps(p).lower()
+        for s in singles:
+            assert s["card"].get("footer_note") is None
+
+        # Great and Keep remain distinct choices
+        choice_values = [c["value"] for c in spec["choices"]]
+        assert "great" in choice_values and "keep" in choice_values
+        assert "great" != "keep"
+
+        # Prioritized first while old tasks stay accessible
+        options = [
+            {"batch_id": "label-rodeo-pair-v2", "completed_count": 0, "total_items": 5},
+            {"batch_id": "label-pair-retro-v1", "completed_count": 0, "total_items": 33},
+            {"batch_id": "label-game-cards-v1", "completed_count": 0, "total_items": 10},
+        ]
+        owner_inbox = inbox_list(options, "owner")
+        assert [b["batch_id"] for b in owner_inbox["batches"]] == [
+            "label-pair-retro-v1",
+            "label-rodeo-pair-v2",
+            "label-game-cards-v1",
+        ]
+        assert owner_inbox["batches"][0]["start_here"] is True
+        helper_inbox = inbox_list(options, "labeler")
+        assert helper_inbox["batches"][0]["batch_id"] == "label-pair-retro-v1"
+        assert "label-game-cards-v1" in {b["batch_id"] for b in helper_inbox["batches"]}
+    finally:
+        session.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_account_version_item_isolation_resume_and_no_training_or_flag_leakage(
+    tmp_path: Path, monkeypatch
+):
+    pairs = _pick_unreserved_pairs(2)
+    l0, r0 = pairs[0]
+    engine, session = _make_db_session()
+    try:
+        _add_market(session, 2001, l0[0], l0[1], "Isolated left")
+        _add_market(session, 2002, r0[0], r0[1], "Isolated right")
+        session.commit()
+
+        m_v1 = _write_manifest(
+            tmp_path, "v1", [_case_dict(2001, l0, "Isolated left", 2002, r0, "Isolated right")]
+        )
+        m_v2 = _write_manifest(
+            tmp_path, "v2", [_case_dict(2001, l0, "Isolated left", 2002, r0, "Isolated right")]
+        )
+        db = _AsyncSessionAdapter(session)
+        spec_v1 = (await pair_retro_inbox.specs(db, None, manifest_path=m_v1))[0]
+        spec_v2 = (await pair_retro_inbox.specs(db, None, manifest_path=m_v2))[0]
+        assert spec_v1["batch_id"] == "label-pair-retro-v1"
+        assert spec_v2["batch_id"] == "label-pair-retro-v2"
+
+        first_item = spec_v1["real_items"][0]
+        second_item = spec_v1["real_items"][1]
+        session.add(
+            build_ranking_grade(
+                slate_id="label-pair-retro-v1",
+                surface=SURFACE_LABEL_TRIAGE,
+                grader="acct-a",
+                expert=True,
+                item_key=first_item["item_key"],
+                position=1,
+                grade=encode_label_grade(SURFACE_LABEL_TRIAGE, "great"),
+                served_card=first_item,
+                graded_at=datetime(2025, 3, 10, 12, 0, tzinfo=timezone.utc),
+            )
+        )
+        session.commit()
+
+        # Resume for acct-a omits item 1; acct-b and v2 stay untouched at 0/3
+        payload_a = build_batch_payload(
+            "label-pair-retro-v1",
+            completed_keys={first_item["item_key"]},
+            spec_override=spec_v1,
+        )
+        payload_b = build_batch_payload(
+            "label-pair-retro-v1",
+            completed_keys=set(),
+            spec_override=spec_v1,
+        )
+        payload_v2 = build_batch_payload(
+            "label-pair-retro-v2",
+            completed_keys=set(),
+            spec_override=spec_v2,
+        )
+        assert payload_a["already_completed"] == 1
+        assert len(payload_a["items"]) == 2
+        assert payload_a["items"][0]["item_key"] == second_item["item_key"]
+        assert payload_b["already_completed"] == 0
+        assert len(payload_b["items"]) == 3
+        assert payload_v2["already_completed"] == 0
+        assert spec_v1["real_items"][0]["item_key"] != spec_v2["real_items"][0]["item_key"]
+
+        # Zero leakage into product flags (fun_flag, fun_pairs) or training (fun_night, fun_choices)
+        assert not "label-pair-retro-v1".startswith(fun_flag.FUN_OR_NOT_SLATE_PREFIX)
+        assert not "label-pair-retro-v1".startswith(fun_label_batch.FUN_PAIRS.removesuffix("-v1"))
+        assert "label-pair-retro-v1" not in fun_label_batch.FUN_BATCHES
+        assert not "label-pair-retro-v1".startswith(fun_label_batch.IDEAS_PREFIX)
+        leaked = session.execute(
+            select(RankingGrade).where(
+                RankingGrade.slate_id.in_(
+                    (fun_label_batch.FUN_SINGLES, fun_label_batch.FUN_ROUND_TWO, fun_label_batch.FUN_BASELINE)
+                )
+            )
+        ).scalars().all()
+        assert leaked == []
+    finally:
+        session.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_route_isolation_for_unassigned_and_two_accounts(tmp_path: Path, monkeypatch):
+    pairs = _pick_unreserved_pairs(1)
+    l0, r0 = pairs[0]
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    _add_market(db, 3001, l0[0], l0[1], "Route left card")
+    _add_market(db, 3002, r0[0], r0[1], "Route right card")
+    db.commit()
+
+    manifest = _write_manifest(
+        tmp_path, "v1", [_case_dict(3001, l0, "Route left card", 3002, r0, "Route right card")]
+    )
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            # Unassigned helper gets 404 (no new privileges)
+            r_helper = await client.get(
+                "/api/admin/ranking/label/batches/label-pair-retro-v1",
+                headers={"Authorization": "Bearer helper-tok"},
+            )
+            assert r_helper.status_code == 404
+
+            # Owner sees batch prioritized first with 3 items (2 singles then 1 pair)
+            r_list = await client.get(
+                "/api/admin/ranking/label/batches",
+                params={"cu_inbox": 1},
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_list.status_code == 200
+            retro_rows = [b for b in r_list.json()["batches"] if b["batch_id"] == "label-pair-retro-v1"]
+            assert len(retro_rows) == 1
+            assert retro_rows[0]["total_items"] == 3
+            assert retro_rows[0]["completed_count"] == 0
+    finally:
+        app.dependency_overrides.clear()
+        db.close()

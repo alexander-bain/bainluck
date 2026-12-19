@@ -1,0 +1,376 @@
+"""Call 465 / 459 retrospective blind practice batch (singles first, then pairs).
+
+Isolated under ``label-pair-retro-<version>`` so grades never enter training
+(``fun_night``, ``fun_choices``) or owner product flags (``fun_flag``, ``fun_pairs``).
+Empty stays hidden: without a valid manifest meeting every all-or-nothing gate,
+nothing is served or listed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any, Mapping
+
+from fastapi import HTTPException, Request
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.models import FuturesMarket
+from app.services import guess_ideas
+from app.utils.daily_label_set import (
+    is_placeholder_card_text,
+    normalize_label_category,
+)
+from app.utils.fun_choices import _CHANCE
+from app.utils.fun_label_batch import fun_item_key
+from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INSTRUCTIONS
+from app.utils.unified_labeling import (
+    SURFACE_LABEL_TRIAGE,
+    _compare_card,
+    _reader_card_side,
+    _triage_card,
+)
+
+RETRO_PREFIX = "label-pair-retro-"
+DEFAULT_MANIFEST_PATH = (
+    Path(__file__).resolve().parents[2] / "data/labeling/pair_retro_459.json"
+)
+MAX_PAIRS = 11
+MAX_SINGLES = 22
+
+_VERSION_RE = re.compile(r"^v[1-9][0-9]*$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_ALLOWED_DB_STATUSES = frozenset({"open", "closed", "settled"})
+
+MarketKey = tuple[str, str]
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def is_reserved_market(source: str, external_id: str) -> bool:
+    """Match Call 362 split (``fun_label_batch.fun_reserved``) for a component."""
+    key = fun_item_key((source, external_id))
+    return _sha256_text(key)[0] in "0123"
+
+
+def is_reserved_pair(left: MarketKey, right: MarketKey) -> bool:
+    """Match Call 362 split (``fun_label_batch.fun_reserved``) for a pair."""
+    key = fun_item_key(left, right)
+    return _sha256_text(key)[0] in "0123"
+
+
+def single_item_key(version: str, source: str, external_id: str) -> str:
+    return f"retro:{version}:single:{source}:{external_id}"
+
+
+def pair_item_key(version: str, left: MarketKey, right: MarketKey) -> str:
+    identity = json.dumps(sorted([left, right]), separators=(",", ":"))
+    return f"retro:{version}:pair:{_sha256_text(identity)}"
+
+
+def load_manifest(path: Path | None = None) -> dict[str, Any] | None:
+    """Return validated manifest shell or ``None`` when absent/invalid (fail closed)."""
+    target = path if path is not None else DEFAULT_MANIFEST_PATH
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    version = raw.get("version")
+    cases = raw.get("cases")
+    if (
+        not isinstance(version, str)
+        or _VERSION_RE.fullmatch(version) is None
+        or not isinstance(cases, list)
+        or not cases
+    ):
+        return None
+    return {"version": version, "cases": cases}
+
+
+def _parse_component(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    source = raw.get("source")
+    external_id = raw.get("external_id")
+    market_id = raw.get("market_id")
+    title = raw.get("title")
+    title_hash = raw.get("title_sha256")
+    if (
+        not isinstance(source, str)
+        or not source.strip()
+        or not isinstance(external_id, str)
+        or not external_id.strip()
+        or type(market_id) is not int
+        or market_id <= 0
+        or not isinstance(title, str)
+        or not title.strip()
+        or not isinstance(title_hash, str)
+        or _SHA256_RE.fullmatch(title_hash) is None
+    ):
+        return None
+    if (
+        raw.get("eligible") is not True
+        or raw.get("retired") is not False
+        or raw.get("active_game") is not False
+    ):
+        return None
+    clean_title = title.strip()
+    if _sha256_text(clean_title) != title_hash:
+        return None
+    return {
+        "source": source.strip(),
+        "external_id": external_id.strip(),
+        "market_id": market_id,
+        "title": clean_title,
+        "title_sha256": title_hash,
+    }
+
+
+def _parse_case(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    if (
+        raw.get("pair_eligible") is not True
+        or raw.get("pair_retired") is not False
+        or raw.get("pair_active_game") is not False
+    ):
+        return None
+    left = _parse_component(raw.get("left"))
+    right = _parse_component(raw.get("right"))
+    if left is None or right is None:
+        return None
+    left_ext = (left["source"], left["external_id"])
+    right_ext = (right["source"], right["external_id"])
+    if left_ext == right_ext or left["market_id"] == right["market_id"]:
+        return None
+    if (
+        is_reserved_market(*left_ext)
+        or is_reserved_market(*right_ext)
+        or is_reserved_pair(left_ext, right_ext)
+    ):
+        return None
+    return {"left": left, "right": right}
+
+
+def _matches_db_row(
+    comp: dict[str, Any],
+    row: tuple[int, str, str, str, str, str] | None,
+    allowed_categories: list[str] | None,
+) -> bool:
+    if row is None:
+        return False
+    mid, source, external_id, name, status, raw_topic = row
+    if (
+        mid != comp["market_id"]
+        or str(source or "").strip() != comp["source"]
+        or str(external_id or "").strip() != comp["external_id"]
+    ):
+        return False
+    if str(status or "").strip().lower() not in _ALLOWED_DB_STATUSES:
+        return False
+    if not isinstance(name, str):
+        return False
+    clean_name = name.strip()
+    if (
+        not clean_name
+        or is_placeholder_card_text(clean_name)
+        or _CHANCE.search(clean_name)
+        or clean_name != comp["title"]
+        or _sha256_text(clean_name) != comp["title_sha256"]
+    ):
+        return False
+    category = normalize_label_category(raw_topic)
+    if not category or (allowed_categories and category not in allowed_categories):
+        return False
+    return True
+
+
+async def specs(
+    db: AsyncSession,
+    allowed_categories: list[str] | None,
+    *,
+    only: str | None = None,
+    manifest_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Build at most one blind retrospective batch (singles first, then pairs)."""
+    manifest = load_manifest(manifest_path)
+    if manifest is None:
+        return []
+    version = manifest["version"]
+    batch_id = f"{RETRO_PREFIX}{version}"
+    if only is not None and only != batch_id:
+        return []
+
+    parsed_cases: list[dict[str, Any]] = []
+    market_ids: set[int] = set()
+    for raw_case in manifest["cases"]:
+        parsed = _parse_case(raw_case)
+        if parsed is None:
+            continue
+        parsed_cases.append(parsed)
+        market_ids.add(parsed["left"]["market_id"])
+        market_ids.add(parsed["right"]["market_id"])
+
+    if not parsed_cases or not market_ids:
+        return []
+
+    res = await db.execute(
+        select(
+            FuturesMarket.id,
+            FuturesMarket.source,
+            FuturesMarket.external_id,
+            FuturesMarket.name,
+            FuturesMarket.status,
+            FuturesMarket.llm_sport_category,
+        ).where(FuturesMarket.id.in_(sorted(market_ids)))
+    )
+    by_mid: dict[int, tuple[int, str, str, str, str, str]] = {
+        int(row[0]): (
+            int(row[0]),
+            row[1],
+            row[2],
+            row[3],
+            row[4],
+            row[5],
+        )
+        for row in res.all()
+    }
+
+    admitted: list[dict[str, Any]] = []
+    seen_pairs: set[str] = set()
+    seen_components: set[MarketKey] = set()
+    seen_mids: set[int] = set()
+
+    for case in parsed_cases:
+        if len(admitted) >= MAX_PAIRS:
+            break
+        left = case["left"]
+        right = case["right"]
+        left_ext = (left["source"], left["external_id"])
+        right_ext = (right["source"], right["external_id"])
+        p_key = pair_item_key(version, left_ext, right_ext)
+        if (
+            p_key in seen_pairs
+            or left_ext in seen_components
+            or right_ext in seen_components
+            or left["market_id"] in seen_mids
+            or right["market_id"] in seen_mids
+        ):
+            continue
+        if not _matches_db_row(left, by_mid.get(left["market_id"]), allowed_categories):
+            continue
+        if not _matches_db_row(right, by_mid.get(right["market_id"]), allowed_categories):
+            continue
+        seen_pairs.add(p_key)
+        seen_components.add(left_ext)
+        seen_components.add(right_ext)
+        seen_mids.add(left["market_id"])
+        seen_mids.add(right["market_id"])
+        admitted.append({"left": left, "right": right, "pair_key": p_key})
+
+    if not admitted:
+        return []
+
+    single_cards: list[dict[str, Any]] = []
+    pair_cards: list[dict[str, Any]] = []
+    for case in admitted:
+        left = case["left"]
+        right = case["right"]
+        for comp in (left, right):
+            s_key = single_item_key(version, comp["source"], comp["external_id"])
+            item = _triage_card(
+                item_key=s_key,
+                title=comp["title"],
+                headline=None,
+                category="",
+                date_line="",
+                layout="bare",
+                preview_rows=[],
+                what_to_check=[],
+                footer_note=None,
+            )
+            item["prompt"] = "Would this be fun to play?"
+            single_cards.append(item)
+
+        def _side(label: str, comp: dict[str, Any]) -> dict[str, Any]:
+            return _reader_card_side(
+                label=label,
+                category="",
+                eyebrow_date="",
+                title=comp["title"],
+                layout="bare",
+                preview_rows=[],
+            )
+
+        p_item = _compare_card(
+            item_key=case["pair_key"],
+            prompt="Would these be fun together?",
+            context_line="",
+            card_a=_side("A", left),
+            card_b=_side("B", right),
+            what_to_check=[],
+        )
+        p_item["card"]["layout"] = "fun_pair"
+        pair_cards.append(p_item)
+
+    single_cards.sort(
+        key=lambda it: hashlib.sha256(
+            f"retro-single:{version}:{it['item_key']}".encode("utf-8")
+        ).digest()
+    )
+    pair_cards.sort(
+        key=lambda it: hashlib.sha256(
+            f"retro-pair:{version}:{it['item_key']}".encode("utf-8")
+        ).digest()
+    )
+
+    return [
+        {
+            "batch_id": batch_id,
+            "surface": SURFACE_LABEL_TRIAGE,
+            "question_kind": "keep_fix_drop",
+            "title": "Pair check · singles then pairs",
+            "short_label": "Pair check",
+            "used_for": "Tests whether a pair feels more fun to play than either market alone.",
+            "intro": (
+                "Rate each market on its own first, then rate the pairs. "
+                "Great and Keep stay separate."
+            ),
+            "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
+            "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],
+            "custom_mixer": "sequential",
+            "skip_category_filter": True,
+            "examples": [],
+            "real_items": [*single_cards[:MAX_SINGLES], *pair_cards[:MAX_PAIRS]],
+            "planted_items": [],
+            "known_clean_items": [],
+        }
+    ]
+
+
+async def resolve(
+    db: AsyncSession,
+    request: Request | None,
+    batch_id: str,
+    allowed_categories: list[str] | None,
+    *,
+    manifest_path: Path | None = None,
+) -> dict[str, Any]:
+    """Resolve one versioned retrospective batch using existing assignment checks."""
+    if request is not None and await guess_ideas.assigned(db, request):
+        match = await specs(
+            db,
+            allowed_categories,
+            only=batch_id,
+            manifest_path=manifest_path,
+        )
+        if match:
+            return match[0]
+    raise HTTPException(status_code=404, detail="No current assignment.")

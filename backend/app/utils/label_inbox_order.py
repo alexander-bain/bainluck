@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.pair_retro_inbox import RETRO_PREFIX
 from app.utils.daily_label_set import DAILY_TRIAGE_PREFIX
 from app.utils.fun_label_batch import FRESH_PREFIX, FUN_BATCHES, IDEAS_PREFIX
 from app.utils.fun_choices import BATCH as FUN_CHOICE
@@ -18,8 +19,8 @@ DISCOVER = "discover"
 ASSIGNED = "label-cu-"
 
 # Only this table sets priorities. Static sets are registered oldest first.
-OWNER = (DRAFTS, FUN_CHOICE, FRESH_PREFIX, IDEAS_PREFIX, PAIR, IN_PLAY, SEARCHES, DISCOVER, *FUN_BATCHES, GAME, DAILY_TRIAGE_PREFIX, ASSIGNED)
-HELPER = (IDEAS_PREFIX, GAME, DAILY_TRIAGE_PREFIX, PAIR)
+OWNER = (RETRO_PREFIX, DRAFTS, FUN_CHOICE, FRESH_PREFIX, IDEAS_PREFIX, PAIR, IN_PLAY, SEARCHES, DISCOVER, *FUN_BATCHES, GAME, DAILY_TRIAGE_PREFIX, ASSIGNED)
+HELPER = (RETRO_PREFIX, IDEAS_PREFIX, GAME, DAILY_TRIAGE_PREFIX, PAIR)
 RECORD_ONLY = ("containers", "containers-v2", "forms", "game-nuggets", "screens")
 ADMIN_LINKS = (
     "morning",
@@ -70,7 +71,7 @@ def inbox_list(
     def priority(key: str) -> int:
         for rank, name in enumerate(priorities):
             if key == name or (
-                name in (DAILY_TRIAGE_PREFIX, ASSIGNED, IDEAS_PREFIX, FRESH_PREFIX, DRAFTS) and key.startswith(name)
+                name in (RETRO_PREFIX, DAILY_TRIAGE_PREFIX, ASSIGNED, IDEAS_PREFIX, FRESH_PREFIX, DRAFTS) and key.startswith(name)
             ):
                 return rank
         return len(priorities)

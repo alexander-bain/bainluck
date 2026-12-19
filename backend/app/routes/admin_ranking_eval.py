@@ -113,7 +113,7 @@ from app.utils.unified_labeling import (
     summarize_batch_rows,
 )
 from app.services import private_card_drafts as drafts
-from app.services import fun_night
+from app.services import fun_night, pair_retro_inbox
 from app.utils import fresh_picks
 from app.utils.fun_label_batch import (
     FRESH_PREFIX,
@@ -4085,6 +4085,9 @@ async def _resolve_label_batch_spec(
         if not spec or spec["batch_id"] != batch_id:
             raise HTTPException(404, "no such labeling batch")
         return spec, spec
+    if batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
+        spec = await pair_retro_inbox.resolve(db, request, batch_id, allowed_categories)
+        return spec, spec
     if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
         spec = await guess_ideas.resolve(db, request, batch_id, allowed_categories)
         return spec, spec
@@ -4489,6 +4492,7 @@ async def list_unified_label_batches(
             if trial:
                 extra_specs.append(trial)
         extra_specs.extend(await guess_ideas.specs(db, allowed_categories))
+        extra_specs.extend(await pair_retro_inbox.specs(db, allowed_categories))
     access = account_access_level(request)
     if access == "owner":
         if cu_inbox is True and fun_compare is True:
@@ -4910,7 +4914,7 @@ async def get_unified_label_summary(
         RankingGrade.surface == spec["surface"],
         RankingGrade.slate_id == batch_id,
     )
-    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+    if batch_id.startswith((guess_ideas.IDEAS_PREFIX, pair_retro_inbox.RETRO_PREFIX)):
         include_all_labelers = False
         query = query.where(RankingGrade.grader == clean_grader)
     rows = (await db.execute(query)).scalars().all()
