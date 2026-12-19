@@ -216,12 +216,14 @@ class TestReExports:
             backfill_team_logos,
             collapse_snapshots,
             heartbeat,
+            check_dnpl_alert,
             sync_rosters,
         )
         # All should be Celery task objects
         assert hasattr(sync_sports, 'delay')
         assert hasattr(collapse_snapshots, 'delay')
         assert hasattr(heartbeat, 'delay')
+        assert hasattr(check_dnpl_alert, 'delay')
         assert hasattr(sync_rosters, 'delay')
 
 
@@ -284,6 +286,8 @@ class TestBeatScheduleCompleteness:
         "matching-reconciliation",
         "poll-live-prediction-markets",  # restored: WS not yet deployed, REST polling needed for pre-game snapshots
         "heartbeat",
+        # #14652 / Call 477 — independent DNPL preview alert monitor (realtime, 60s).
+        "check-dnpl-alert",
         "collapse-odds-snapshots-daily",
         "collapse-winprob-snapshots-daily",
         # Decision 68 (#14185): `collapse-futures-snapshots-daily` stays off until charts read `valid_until`.
@@ -1147,3 +1151,15 @@ def test_sportsbook_pregame_uses_the_plan_direction_215():
     assert celery_app.conf.beat_schedule["poll-futures-every-4h"]["schedule"].hour == set(range(24))
     src = inspect.getsource(odds_polling)
     assert '"poll_odds" if tier == "live" else f"poll_odds_{tier}"' in src
+
+
+def test_check_dnpl_alert_registered_on_realtime_queue_14652():
+    """Call 477 (#14652): independent DNPL alert monitor runs every 60s on realtime."""
+    from app.tasks import celery_app, check_dnpl_alert
+
+    assert "app.tasks.check_dnpl_alert" in celery_app.tasks
+    assert hasattr(check_dnpl_alert, "delay")
+    assert celery_app.conf.task_routes["app.tasks.check_dnpl_alert"] == {"queue": "realtime"}
+    entry = celery_app.conf.beat_schedule["check-dnpl-alert"]
+    assert entry["task"] == "app.tasks.check_dnpl_alert"
+    assert entry["schedule"] == 60.0
