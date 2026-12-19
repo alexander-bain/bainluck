@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "dnpl_auto_rebind_14652"
-down_revision: Union[str, None] = "guess_return_forecast_14564"
+down_revision: Union[str, None] = "ranking_grades_card_833b"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
