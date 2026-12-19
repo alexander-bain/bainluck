@@ -927,3 +927,265 @@ async def test_startup_rebind_tls_refuses_wrong_hostname_and_keeps_committed_del
             if task is not None:
                 task.cancel()
             runner._disarm_identity_changed_restart(ctrl)
+
+
+@pytest.mark.asyncio
+async def test_startup_rebind_emits_sanitized_failure_signal_on_every_off_path(
+    monkeypatch, caplog
+):
+    """#14866 Call 479: every path leaving previews off emits one sanitized ERROR signal."""
+    import logging
+
+    secret_url = "rediss://user:topsecret@bad-host.invalid:6379/0"
+    secret_primary = f"{'a' * 40}:{'b' * 40}"
+    raw_exc_text = f"boom connecting to {secret_url} for {secret_primary}"
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost/db")
+    monkeypatch.setenv("REDIS_URL", secret_url)
+
+    cases = [
+        (
+            "error",
+            {"rc": 0, "stdout": json.dumps({"status": "error", "reason": "error:ConnectionError", "failed_primary": STAY_COMMITTED_SENTINEL})},
+            "error",
+            "error:ConnectionError",
+            "stay_committed",
+        ),
+        (
+            "refused",
+            {"rc": 0, "stdout": json.dumps({"status": "refused", "reason": "flap_cooldown_300s", "failed_primary": secret_primary})},
+            "refused",
+            "flap_cooldown_300s",
+            "failed_primary",
+        ),
+        (
+            "uncertain",
+            {"rc": 0, "stdout": json.dumps({"status": "uncertain", "reason": "uncertain:prepare", "failed_primary": secret_primary})},
+            "uncertain",
+            "uncertain:prepare",
+            "failed_primary",
+        ),
+        (
+            "unknown_status",
+            {"rc": 0, "stdout": json.dumps({"status": "mystery", "reason": raw_exc_text, "failed_primary": None})},
+            "unknown_status",
+            "unspecified",
+            "stay_committed",
+        ),
+        (
+            "reason_with_hex40",
+            {"rc": 0, "stdout": json.dumps({"status": "refused", "reason": "a" * 40, "failed_primary": secret_primary})},
+            "refused",
+            "unspecified",
+            "failed_primary",
+        ),
+        ("missing_output", {"rc": 0, "stdout": "\n   \n"}, "missing_output", "empty_stdout", "stay_committed"),
+        ("malformed_output", {"rc": 0, "stdout": f"not-json {secret_url}"}, "malformed_output", "invalid_json", "stay_committed"),
+        ("abnormal_exit", {"rc": 2, "stdout": secret_url}, "abnormal_exit", "exit_2", "stay_committed"),
+        ("timeout", {"timeout": True}, "timeout", "subprocess_timeout", "stay_committed"),
+        ("spawn_error", {"spawn_exc": RuntimeError(raw_exc_text)}, "spawn_error", "RuntimeError", "stay_committed"),
+    ]
+
+    for label, spec, exp_code, exp_reason, exp_latch in cases:
+        caplog.clear()
+        monkeypatch.delenv(FAILED_PRIMARY_ENV, raising=False)
+
+        if "spawn_exc" in spec:
+            monkeypatch.setattr(
+                runner.asyncio,
+                "create_subprocess_exec",
+                AsyncMock(side_effect=spec["spawn_exc"]),
+            )
+        else:
+            class _Proc:
+                returncode = spec.get("rc", 0)
+                killed = False
+
+                def kill(self):
+                    self.killed = True
+
+                async def wait(self):
+                    return -9 if self.killed else self.returncode
+
+                async def communicate(self):
+                    if spec.get("timeout"):
+                        raise asyncio.TimeoutError()
+                    return spec["stdout"].encode(), b""
+
+            monkeypatch.setattr(
+                runner.asyncio,
+                "create_subprocess_exec",
+                AsyncMock(return_value=_Proc()),
+            )
+
+        with caplog.at_level(logging.ERROR, logger="ws_runner"):
+            await runner.run_startup_auto_rebind()
+
+        off_records = [
+            rec for rec in caplog.records if runner.DNPL_STARTUP_REBIND_OFF_PREFIX in rec.getMessage()
+        ]
+        assert len(off_records) == 1, f"{label}: expected 1 signal, got {off_records}"
+        msg = off_records[0].getMessage()
+        assert off_records[0].levelno == logging.ERROR
+        assert (
+            msg
+            == f"DNPL_STARTUP_REBIND_OFF code={exp_code} reason={exp_reason} latch={exp_latch} committed_delivery=active"
+        ), f"{label}: unexpected msg {msg!r}"
+        # Never leak raw URL, credentials, exception text, or 40-hex primary IDs.
+        joined = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "topsecret" not in joined
+        assert "bad-host.invalid" not in joined
+        assert secret_url not in joined
+        assert "a" * 40 not in joined
+        assert "b" * 40 not in joined
+
+    # Healthy/disabled paths emit ZERO DNPL_STARTUP_REBIND_OFF signals.
+    for ok_status in ("bound", "noop", "disabled"):
+        caplog.clear()
+        monkeypatch.setenv(FAILED_PRIMARY_ENV, STAY_COMMITTED_SENTINEL)
+
+        class _OkProc:
+            returncode = 0
+
+            async def communicate(self):
+                return json.dumps({"status": ok_status, "reason": ok_status, "failed_primary": None}).encode(), b""
+
+        monkeypatch.setattr(
+            runner.asyncio,
+            "create_subprocess_exec",
+            AsyncMock(return_value=_OkProc()),
+        )
+        with caplog.at_level(logging.WARNING, logger="ws_runner"):
+            res = await runner.run_startup_auto_rebind()
+        assert res is not None and res["status"] == ok_status
+        assert runner.os.getenv(FAILED_PRIMARY_ENV) is None
+        assert not [
+            rec for rec in caplog.records if runner.DNPL_STARTUP_REBIND_OFF_PREFIX in rec.getMessage()
+        ]
+
+
+@pytest.mark.asyncio
+async def test_supervise_venues_two_children_drain_once_on_primary_change_and_survive_refusal(
+    tmp_path, monkeypatch
+):
+    """#14866 Call 479: real 2-child supervise_venues() drains once on switch & survives refusal."""
+    import os
+    from pathlib import Path
+    import signal
+
+    backend_dir = str(Path(__file__).resolve().parents[1])
+    child_script = tmp_path / "supervised_venue_child.py"
+    child_script.write_text(
+        f"""
+import argparse, asyncio, json, os, signal, sys
+from pathlib import Path
+sys.path.insert(0, {backend_dir!r})
+from app.utils.dnpl_restart_signal import (
+    FAILED_PRIMARY_ENV,
+    IdentityChangedRestartController,
+    is_stay_committed_latch,
+    parse_failed_primary,
+)
+
+def record(log_path, event):
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(event) + "\\n")
+        f.flush()
+
+async def run(venue, state_dir, mode):
+    log_path = Path(state_dir) / f"{{venue}}.jsonl"
+    raw_latch = os.getenv(FAILED_PRIMARY_ENV)
+    now = [1000.0]
+    ctrl = IdentityChangedRestartController(
+        min_uptime_s=60.0,
+        clock=lambda: now[0],
+        latched_failed_primary=parse_failed_primary(raw_latch),
+        stay_committed=is_stay_committed_latch(raw_latch),
+    )
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+
+    record(log_path, {{"venue": venue, "event": "started", "pid": os.getpid()}})
+    (Path(state_dir) / f"{{venue}}.ready").write_text("ok")
+
+    # Wait until both sibling children have started.
+    for _ in range(100):
+        if (Path(state_dir) / "kalshi.ready").exists() and (Path(state_dir) / "polymarket.ready").exists():
+            break
+        await asyncio.sleep(0.02)
+
+    now[0] = 1120.0
+    if mode == "switch":
+        if venue == "kalshi":
+            triggered = ctrl.notify("kalshi", current_primary=("c" * 40, "d" * 40))
+            record(log_path, {{"venue": venue, "event": "notify", "triggered": triggered}})
+            assert triggered is True
+        else:
+            await asyncio.wait_for(stop.wait(), timeout=5.0)
+    else:
+        for i in range(3):
+            triggered = ctrl.notify(venue, current_primary=("c" * 40, "d" * 40))
+            record(log_path, {{"venue": venue, "event": "committed", "seq": i, "triggered": triggered}})
+            await asyncio.sleep(0.05)
+        (Path(state_dir) / f"{{venue}}.refused_survived").write_text("ok")
+        await asyncio.wait_for(stop.wait(), timeout=5.0)
+
+    record(log_path, {{"venue": venue, "event": "drained"}})
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--venue", required=True)
+args = parser.parse_args()
+asyncio.run(run(args.venue, os.environ["TEST_STATE_DIR"], os.environ["TEST_MODE"]))
+""",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(runner, "__file__", str(child_script))
+
+    # Case 1: primary change triggers clean drain-once on both children and parent returns 0.
+    state_switch = tmp_path / "switch"
+    state_switch.mkdir()
+    monkeypatch.setenv("TEST_STATE_DIR", str(state_switch))
+    monkeypatch.setenv("TEST_MODE", "switch")
+    monkeypatch.delenv(FAILED_PRIMARY_ENV, raising=False)
+    rc_switch = await runner.supervise_venues()
+    assert rc_switch == 0
+    for venue in ("kalshi", "polymarket"):
+        events = [json.loads(line) for line in (state_switch / f"{venue}.jsonl").read_text().splitlines()]
+        assert [e["event"] for e in events].count("drained") == 1
+        assert [e["event"] for e in events].count("started") == 1
+    k_events = [json.loads(line) for line in (state_switch / "kalshi.jsonl").read_text().splitlines()]
+    assert any(e["event"] == "notify" and e["triggered"] is True for e in k_events)
+
+    # Case 2: startup refusal latches stay_committed; both children keep committed delivery without restart loop.
+    state_refused = tmp_path / "refused"
+    state_refused.mkdir()
+    monkeypatch.setenv("TEST_STATE_DIR", str(state_refused))
+    monkeypatch.setenv("TEST_MODE", "refused")
+    monkeypatch.setenv(FAILED_PRIMARY_ENV, STAY_COMMITTED_SENTINEL)
+
+    sup_task = asyncio.create_task(runner.supervise_venues())
+    try:
+        for _ in range(150):
+            if (state_refused / "kalshi.refused_survived").exists() and (state_refused / "polymarket.refused_survived").exists():
+                break
+            await asyncio.sleep(0.02)
+        assert (state_refused / "kalshi.refused_survived").exists()
+        assert (state_refused / "polymarket.refused_survived").exists()
+        assert not sup_task.done(), "supervisor must not restart-loop on latched refusal"
+        # Cleanly stop the supervisor with SIGTERM (same path as Heroku dyno shutdown).
+        os.kill(os.getpid(), signal.SIGTERM)
+        rc_refused = await asyncio.wait_for(sup_task, timeout=5.0)
+    finally:
+        if not sup_task.done():
+            sup_task.cancel()
+            await asyncio.gather(sup_task, return_exceptions=True)
+
+    assert rc_refused == 0
+    for venue in ("kalshi", "polymarket"):
+        events = [json.loads(line) for line in (state_refused / f"{venue}.jsonl").read_text().splitlines()]
+        committed = [e for e in events if e["event"] == "committed"]
+        assert len(committed) == 3 and all(e["triggered"] is False for e in committed)
+        assert [e["event"] for e in events].count("drained") == 1

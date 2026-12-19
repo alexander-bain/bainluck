@@ -18,6 +18,7 @@ import atexit
 import gc
 import logging
 import os
+import re
 import signal
 import sys
 import time
@@ -319,6 +320,44 @@ def _disarm_identity_changed_restart(controller) -> None:
         pass
 
 
+DNPL_STARTUP_REBIND_OFF_PREFIX = "DNPL_STARTUP_REBIND_OFF"
+_REBIND_REASON_RE = re.compile(r"^[A-Za-z0-9_:-]{1,64}\Z")
+_HEX40_RE = re.compile(r"[0-9a-fA-F]{40}")
+_REBIND_OFF_STATUSES = {
+    "error": "error",
+    "refused": "refused",
+    "uncertain": "uncertain",
+}
+
+
+def _sanitize_rebind_reason(raw: object) -> str:
+    """Allow only short alphanumeric/token reason codes; drop URLs, IDs, and free text."""
+    if not isinstance(raw, str):
+        return "unspecified"
+    if "://" in raw or "@" in raw or _HEX40_RE.search(raw):
+        return "unspecified"
+    if not _REBIND_REASON_RE.fullmatch(raw):
+        return "unspecified"
+    return raw
+
+
+def _emit_startup_rebind_off(
+    code: str,
+    *,
+    reason: object = "unspecified",
+    latch_mode: str = "stay_committed",
+) -> None:
+    """Emit one stable, sanitized ERROR signal whenever startup leaves previews off."""
+    safe_latch = latch_mode if latch_mode in ("stay_committed", "failed_primary") else "stay_committed"
+    logger.error(
+        "%s code=%s reason=%s latch=%s committed_delivery=active",
+        DNPL_STARTUP_REBIND_OFF_PREFIX,
+        code,
+        _sanitize_rebind_reason(reason),
+        safe_latch,
+    )
+
+
 async def run_startup_auto_rebind():
     """#14652: run bounded startup DNPL rebind in a short-lived helper subprocess."""
     if not (os.getenv("DATABASE_URL") and os.getenv("REDIS_URL")):
@@ -345,40 +384,51 @@ async def run_startup_auto_rebind():
             proc.kill()
             await proc.wait()
             os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
-            logger.warning("DNPL startup auto-rebind subprocess timed out; continuing committed WS delivery")
+            _emit_startup_rebind_off("timeout", reason="subprocess_timeout")
             return None
         if proc.returncode not in (0, None):
             os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
-            logger.warning(
-                "DNPL startup auto-rebind subprocess exited %s; continuing committed WS delivery",
-                proc.returncode,
-            )
+            rc_token = f"exit_{abs(int(proc.returncode))}"
+            _emit_startup_rebind_off("abnormal_exit", reason=rc_token)
             return None
         lines = [line.strip() for line in stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
-        if lines:
-            import json
+        if not lines:
+            os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+            _emit_startup_rebind_off("missing_output", reason="empty_stdout")
+            return None
+        import json
 
-            try:
-                summary = json.loads(lines[-1])
-            except ValueError:
-                summary = None
-            if isinstance(summary, dict):
-                failed_primary = summary.get("failed_primary")
-                if isinstance(failed_primary, str) and failed_primary:
-                    os.environ[FAILED_PRIMARY_ENV] = failed_primary
-                elif summary.get("status") not in ("bound", "noop", "disabled"):
-                    os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
-                else:
-                    os.environ.pop(FAILED_PRIMARY_ENV, None)
-                return summary
-        os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
-        return None
+        try:
+            summary = json.loads(lines[-1])
+        except ValueError:
+            summary = None
+        if not isinstance(summary, dict):
+            os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+            _emit_startup_rebind_off("malformed_output", reason="invalid_json")
+            return None
+        failed_primary = summary.get("failed_primary")
+        status = summary.get("status")
+        has_failed_primary = isinstance(failed_primary, str) and bool(failed_primary)
+        if has_failed_primary:
+            os.environ[FAILED_PRIMARY_ENV] = failed_primary
+            latch_mode = (
+                "stay_committed"
+                if failed_primary == STAY_COMMITTED_SENTINEL
+                else "failed_primary"
+            )
+            code = _REBIND_OFF_STATUSES.get(status, "unknown_status")
+            _emit_startup_rebind_off(code, reason=summary.get("reason"), latch_mode=latch_mode)
+            return summary
+        if status not in ("bound", "noop", "disabled"):
+            os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
+            code = _REBIND_OFF_STATUSES.get(status, "unknown_status")
+            _emit_startup_rebind_off(code, reason=summary.get("reason"), latch_mode="stay_committed")
+            return summary
+        os.environ.pop(FAILED_PRIMARY_ENV, None)
+        return summary
     except Exception as exc:
         os.environ[FAILED_PRIMARY_ENV] = STAY_COMMITTED_SENTINEL
-        logger.warning(
-            "DNPL startup auto-rebind subprocess failed (%s); continuing committed WS delivery",
-            type(exc).__name__,
-        )
+        _emit_startup_rebind_off("spawn_error", reason=type(exc).__name__)
         return None
 
 
