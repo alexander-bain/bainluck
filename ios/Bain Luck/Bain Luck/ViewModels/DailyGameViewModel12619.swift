@@ -89,8 +89,12 @@ final class DailyGameViewModel12619: ObservableObject {
     private(set) var restoredAccountGame: DailyGameAccountRead15290.Game?
     @Published private(set) var restoredAccountDaysPlayed: Int?
     @Published private(set) var restoredAccountStreak = 0
+    @Published private(set) var restoredAccountStats15594: DailyGameMyStats15594?
+    @Published private(set) var accountStatsLoadFailed15594 = false
     private var restoredAccountIncludesDayPT: String?
     private var restoredAccountFetchedDayPT: String?
+    private var restoredAccountStatsDayPT15594: String?
+    private var restoredAccountStatsIncludesToday15594 = false
     private var accountUserID: String?
     private var accountAPI = APIClient.shared
     private var midnightTask: Task<Void, Never>?
@@ -420,8 +424,12 @@ final class DailyGameViewModel12619: ObservableObject {
 
     /// True when the active signed-in account or this device has finished at least one Daily game (`#15310`).
     func hasFinishedAnyGame(date: Date = Date()) -> Bool {
-        hasFinishedAnyGameOnDevice(date: date)
-            || (accountUserID != nil && (restoredAccountDaysPlayed ?? 0) > 0)
+        if hasFinishedAnyGameOnDevice(date: date) { return true }
+        guard accountUserID != nil else { return false }
+        if let days = restoredAccountDaysPlayed {
+            return days > 0
+        }
+        return (restoredAccountStats15594?.available == true) && (restoredAccountStats15594?.daysPlayed ?? 0) > 0
     }
 
     /// Returning-player summary on the Play door for signed-in players with finished Daily history (`#15310`).
@@ -475,7 +483,12 @@ final class DailyGameViewModel12619: ObservableObject {
     }
 
     /// Binds the active signed-in account before loading so a finish saved elsewhere opens directly on this phone.
-    func refreshForPlayDoor(accountUserID userID: String?, date: Date = Date(), api: APIClient = .shared) async {
+    func refreshForPlayDoor(
+        accountUserID userID: String?,
+        date: Date = Date(),
+        api: APIClient = .shared,
+        forceStatsRefresh: Bool = false
+    ) async {
         let changedOwner = userID != accountUserID
         accountUserID = userID
         accountAPI = api
@@ -485,12 +498,20 @@ final class DailyGameViewModel12619: ObservableObject {
             restoredAccountStreak = 0
             restoredAccountIncludesDayPT = nil
             restoredAccountFetchedDayPT = nil
+            restoredAccountStats15594 = nil
+            accountStatsLoadFailed15594 = false
+            restoredAccountStatsDayPT15594 = nil
+            restoredAccountStatsIncludesToday15594 = false
         }
+        let completedTodayLocally = hasCompletedTodayOnDevice(date: date)
         if changedOwner, restoredAccountGame != nil {
             restoredAccountGame = nil
             await load(restoreSavedCompletion: true, expectedDayPT: day)
             if userID != nil, restoredAccountFetchedDayPT != day || restoredAccountDaysPlayed == nil {
                 await refreshAccountSummaryOnly(dayPT: day)
+            }
+            if userID != nil {
+                await refreshAccountStats15594IfNeeded(dayPT: day, completedToday: completedTodayLocally, force: forceStatsRefresh)
             }
             return
         }
@@ -501,7 +522,7 @@ final class DailyGameViewModel12619: ObservableObject {
             let needsAccountRead = restoredAccountGame == nil
                 || restoredAccountDaysPlayed == nil
                 || restoredAccountFetchedDayPT != day
-                || (hasCompletedTodayOnDevice(date: date) && restoredAccountIncludesDayPT != day)
+                || (completedTodayLocally && restoredAccountIncludesDayPT != day)
             if needsAccountRead {
                 _ = await restoreAccountResult(for: pack)
             }
@@ -510,8 +531,58 @@ final class DailyGameViewModel12619: ObservableObject {
             if userID != nil,
                restoredAccountFetchedDayPT != day
                 || restoredAccountDaysPlayed == nil
-                || (hasCompletedTodayOnDevice(date: date) && restoredAccountIncludesDayPT != day) {
+                || (completedTodayLocally && restoredAccountIncludesDayPT != day) {
                 await refreshAccountSummaryOnly(dayPT: day)
+            }
+        }
+        if userID != nil {
+            await refreshAccountStats15594IfNeeded(dayPT: day, completedToday: completedTodayLocally, force: forceStatsRefresh)
+        }
+    }
+
+    private func refreshAccountStats15594IfNeeded(
+        dayPT: String,
+        completedToday: Bool,
+        force: Bool
+    ) async {
+        let needsRefresh = force
+            || restoredAccountStats15594 == nil
+            || accountStatsLoadFailed15594
+            || restoredAccountStatsDayPT15594 != dayPT
+            || (completedToday && !restoredAccountStatsIncludesToday15594)
+        guard needsRefresh else { return }
+        await refreshAccountStats15594(dayPT: dayPT, completedToday: completedToday)
+    }
+
+    /// Loads `GET /api/guess/me/stats` for the signed-in account with a stale-owner guard (`#15594`).
+    func refreshAccountStats15594(
+        dayPT: String = DailyGameBadge625A.pacificDayString(),
+        completedToday: Bool? = nil,
+        force: Bool = false
+    ) async {
+        if force {
+            accountStatsLoadFailed15594 = false
+        }
+        let finishedToday = completedToday ?? hasCompletedTodayOnDevice()
+        while let owner = accountUserID {
+            do {
+                let response = try await accountAPI.fetchMyGuessStats15594()
+                guard !Task.isCancelled else { return }
+                guard accountUserID == owner else { continue }
+                restoredAccountStats15594 = response
+                accountStatsLoadFailed15594 = !response.available
+                if response.available {
+                    restoredAccountStatsDayPT15594 = dayPT
+                    restoredAccountStatsIncludesToday15594 = finishedToday || response.recentPlays.contains(where: { $0.day == dayPT })
+                }
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                guard accountUserID == owner else { continue }
+                if restoredAccountStats15594 == nil {
+                    accountStatsLoadFailed15594 = true
+                }
+                return
             }
         }
     }

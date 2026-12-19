@@ -167,20 +167,25 @@ def test_outside_100_mixed_deck_counts_kinds_and_identical_sequence() -> None:
         i["item_key"] for i in payload_helper_b["items"]
     ]
     for item in payload_helper_a["items"]:
-        assert len(item["choices"]) == 3
+        expected_count = 5 if item["kind"] == "keep_fix_drop" else 3
+        assert len(item["choices"]) == expected_count
         assert item["choices"] == list(CHOICES_BY_KIND[item["kind"]])
         assert "check_kind" not in item
         assert "expected_answer" not in item
 
 
 def test_outside_kind_to_db_mapping_roundtrips_without_migration() -> None:
-    valid_db = {"shareable", "interesting", "neither"}
+    three_db = {"shareable", "interesting", "neither"}
+    five_db = {"shareable", "interesting", "neither", "dull", "great"}
     for kind, mapping in OUTSIDE_KIND_TO_DB.items():
+        valid_db = five_db if kind == "keep_fix_drop" else three_db
         assert set(mapping.values()) == valid_db
         for answer in mapping:
             encoded = encode_outside_grade(kind, answer)
             assert encoded in valid_db
             assert decode_outside_grade(kind, encoded) == answer
+    assert encode_outside_grade("keep_fix_drop", "dull") == "dull"
+    assert decode_outside_grade("keep_fix_drop", "dull") == "dull"
     assert encode_outside_grade("grouping_judge", "keep") is None
     assert encode_outside_grade("keep_fix_drop", "amazing") is None
 
@@ -262,6 +267,10 @@ async def test_outside_100_e2e_roundtrip_and_owner_agreement_isolation(
     )
     sync_db.commit()
 
+    from tests.test_daily_real_card_label_set_14562 import _install_empty_label_store
+
+    _install_empty_label_store(monkeypatch)
+
     async def _override_db():
         yield _AsyncSessionAdapter(sync_db)
 
@@ -300,8 +309,8 @@ async def test_outside_100_e2e_roundtrip_and_owner_agreement_isolation(
             assert b_resp.status_code == 200
             b_json = b_resp.json()
             assert b_json["total_items"] == 126
-            assert b_json["title"] == "100 cards"
-            assert b_json["short_label"] == "100 cards"
+            assert b_json["title"] == "126 cards"
+            assert b_json["short_label"] == "126 cards"
             assert b_json["instructions"] == [
                 "Judge each card as it looked on its date, not as things stand today.",
                 "Most cards ask the same question. A few ask a different one, so read the question first.",

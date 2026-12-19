@@ -2,12 +2,30 @@
 """Enrich ALL open markets missing images/hooks — not just recent ones."""
 import asyncio
 import logging
-logging.basicConfig(level=logging.INFO)
+import sys
+from pathlib import Path
 
 from sqlalchemy import select, update, or_
-from app.tasks.base import get_task_session
-from app.tasks.enrich_markets import _fetch_pexels_image, _extract_image_keywords
-from app.utils.image_dimensions import delivered_dimensions
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.services.llm_request import complete_chat  # noqa: E402
+from app.tasks.base import get_task_session  # noqa: E402
+from app.tasks.enrich_markets import _fetch_pexels_image, _extract_image_keywords  # noqa: E402
+from app.utils.async_llm import run_llm_off_loop  # noqa: E402
+from app.utils.image_dimensions import delivered_dimensions  # noqa: E402
+
+
+def _write_hook(client, prompt: str) -> str:
+    response = complete_chat(
+        "hooks",
+        client,
+        messages=[{"role": "user", "content": prompt}],
+        max_output_tokens=50,
+        temperature=0.7,
+    )
+    return response.choices[0].message.content.strip().strip('"\'')
+
 
 async def enrich_all():
     from app.models.models import FuturesMarket, FuturesOutcome
@@ -67,14 +85,11 @@ async def enrich_all():
                     leader = outcomes[0]
                     prob = f"{int((leader.current_probability or 0) * 100)}%"
                     try:
-                        response = client.chat.completions.create(
-                            model="gpt-4o-mini",
-                            messages=[{"role": "user", "content":
-                                f"Write ONE sentence (max 100 chars) about this prediction market. "
-                                f"Be specific.\nMarket: {market.name}\nLeader: {leader.name} at {prob}\nHook:"}],
-                            max_tokens=50, temperature=0.7,
+                        prompt = (
+                            "Write ONE sentence (max 100 chars) about this prediction market. "
+                            f"Be specific.\nMarket: {market.name}\nLeader: {leader.name} at {prob}\nHook:"
                         )
-                        hook = response.choices[0].message.content.strip().strip('"\'')
+                        hook = await run_llm_off_loop(_write_hook, client, prompt)
                         await session.execute(
                             update(FuturesMarket)
                             .where(FuturesMarket.id == market.id)
@@ -94,4 +109,6 @@ async def enrich_all():
 
     print(f"Done: {stats}")
 
-asyncio.run(enrich_all())
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(enrich_all())

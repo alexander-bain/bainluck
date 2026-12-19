@@ -170,3 +170,88 @@ async def test_public_board_hides_typed_names_and_keeps_group_boards_and_old_day
     assert by_id_old[id2]["nickname"] == by_id_anon[id2]["nickname"]
     assert "Maya Lin" not in json.dumps(pub_old)
     db_session.expire_all()
+
+
+@pytest.mark.asyncio
+async def test_call376_typed_names_requires_marker_and_switch_day_and_excludes_hidden(monkeypatch):
+    """Call 376: typed_names marker + switch day gate typed names; hidden rows stay out."""
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.utils.guess_daily import (
+        TYPED_NAMES_SWITCH_DAY,
+        build_public_board_snapshot,
+        slice_public_board_page,
+    )
+
+    assert (TYPED_NAMES_SWITCH_DAY.year, TYPED_NAMES_SWITCH_DAY.month, TYPED_NAMES_SWITCH_DAY.day) == (2026, 12, 15)
+    monkeypatch.setattr(gd_mod, "TYPED_NAMES_SWITCH_DAY", date(2025, 1, 15))
+    monkeypatch.setattr(gd_mod, "today_pt", lambda: date(2025, 1, 15))
+
+    class _FakeDB:
+        def __init__(self, rows):
+            self.rows = rows
+            self.calls = 0
+
+        async def scalars(self, *_args, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(all=lambda: list(self.rows))
+            return SimpleNamespace(all=lambda: [])
+
+        async def execute(self, *_args, **_kwargs):
+            return SimpleNamespace(all=lambda: [])
+
+    pack = {
+        "steps": [{"name": "Easy"}, {"name": "Medium"}, {"name": "Hard"}],
+        "cards": [
+            {"id": f"c{i}", "kind": "side", "answer": 60} for i in range(1, 6)
+        ]
+        + [
+            {"id": f"c{i}", "kind": "side", "answer": 60} for i in range(6, 11)
+        ]
+        + [
+            {"id": f"c{i}", "kind": "chance", "answer": 50} for i in range(11, 16)
+        ],
+    }
+
+    r_typed = SimpleNamespace(
+        id=101,
+        nickname="Maya Lin",
+        answers=[1] * 5 + [0] * 5 + [50] * 5,
+        step_times=[10, 11, 12],
+    )
+    r_blank = SimpleNamespace(
+        id=102,
+        nickname="   ",
+        answers=[1] * 5 + [0] * 5 + [40] * 5,
+        step_times=[13, 14, 15],
+    )
+
+    # 1. Day before switch (2025-01-14): typed_names=True still serves assigned names
+    ed_before = SimpleNamespace(
+        day_pt=date(2025, 1, 14),
+        edition_code="pre1",
+        pack_json=pack,
+    )
+    snap_before = await build_public_board_snapshot(_FakeDB([r_typed, r_blank]), ed_before)
+    page_before = slice_public_board_page(snap_before, include_typed_names=True)
+    assert all(e["nickname"] != "Maya Lin" for e in page_before["entries"])
+    assert all("_typed_nickname" not in e for e in page_before["entries"])
+
+    # 2. Switch day (2025-01-15): without marker -> assigned names; with marker -> typed + Player XXXX
+    ed_on = SimpleNamespace(
+        day_pt=date(2025, 1, 15),
+        edition_code="sw15",
+        pack_json=pack,
+    )
+    snap_on = await build_public_board_snapshot(_FakeDB([r_typed, r_blank]), ed_on)
+    page_no_marker = slice_public_board_page(snap_on, include_typed_names=False)
+    assert all(e["nickname"] != "Maya Lin" for e in page_no_marker["entries"])
+    assert all("_typed_nickname" not in e for e in page_no_marker["entries"])
+
+    page_with_marker = slice_public_board_page(snap_on, include_typed_names=True)
+    by_id = {e["entry_id"]: e["nickname"] for e in page_with_marker["entries"]}
+    assert by_id[101] == "Maya Lin"
+    assert by_id[102] == "Player 0102"
+    assert all("_typed_nickname" not in e for e in page_with_marker["entries"])

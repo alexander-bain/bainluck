@@ -47,10 +47,59 @@ struct UnifiedLabelCard14562: View {
         formatProbability(Double(percent) / 100.0)
     }
 
+    private static let isoDateRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"\b(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?\b"#
+    )
+
+    private nonisolated static func isValidCalendarDate(_ ymd: String) -> Bool {
+        let parts = ymd.split(separator: "-")
+        guard parts.count == 3,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let day = Int(parts[2]) else {
+            return false
+        }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let comps = DateComponents(year: year, month: month, day: day)
+        guard let date = cal.date(from: comps) else { return false }
+        let back = cal.dateComponents([.year, .month, .day], from: date)
+        return back.year == year && back.month == month && back.day == day
+    }
+
+    /// Call 371 item 7: replace raw wire ISO dates (e.g. `2028-07-26`) in a card's
+    /// top line with the reader-facing format (`Jul 26, 2028`), leaving pre-formatted
+    /// labels (`Nov 30, 2025`, `2026–27 Season`) intact. Matches web PR #15803.
+    nonisolated static func formattedEyebrowDate(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty, let regex = isoDateRegex else { return trimmed }
+        let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        let matches = regex.matches(in: trimmed, range: nsRange)
+        guard !matches.isEmpty else { return trimmed }
+
+        var result = trimmed
+        for match in matches.reversed() {
+            guard match.numberOfRanges > 1,
+                  let fullRange = Range(match.range(at: 0), in: result),
+                  let ymdRange = Range(match.range(at: 1), in: result) else {
+                continue
+            }
+            let ymd = String(result[ymdRange])
+            guard isValidCalendarDate(ymd) else { continue }
+            let token = String(result[fullRange])
+            if let formatted = CalendarDeadline.format(token, style: .monthDayYear) {
+                result.replaceSubrange(fullRange, with: formatted)
+            }
+        }
+        return result
+    }
+
     // MARK: - Variants
 
     private var keepFixDropBody: some View {
         discoverPreviewCard(
+            prompt: prompt,
+            source: card.source,
             category: card.category ?? "",
             eyebrowDate: card.dateLine ?? "",
             title: card.title ?? "",
@@ -69,27 +118,42 @@ struct UnifiedLabelCard14562: View {
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach([card.cardA, card.cardB].compactMap { $0 }, id: \.label) { side in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(side.label)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.barTrack.opacity(0.28))
-                        )
+            if card.layout == "fun_pair", let first = card.cardA, let second = card.cardB {
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach([first, second], id: \.label) { side in
+                        Text(side.title)
+                            .font(.body.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(Color.barTrack.opacity(0.28), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+            } else {
+                ForEach([card.cardA, card.cardB].compactMap { $0 }, id: \.label) { side in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(side.label)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.barTrack.opacity(0.28))
+                            )
 
-                    discoverPreviewCard(
-                        category: side.category ?? "",
-                        eyebrowDate: side.eyebrowDate ?? "",
-                        title: side.title,
-                        headline: side.headline,
-                        cardStyle: side.layout ?? "rows",
-                        rows: side.previewRows ?? [],
-                        footerNote: side.footerNote
-                    )
+                        discoverPreviewCard(
+                            prompt: prompt,
+                            source: side.source,
+                            category: side.category ?? "",
+                            eyebrowDate: side.eyebrowDate ?? "",
+                            title: side.title,
+                            headline: side.headline,
+                            cardStyle: side.layout ?? "rows",
+                            rows: side.previewRows ?? [],
+                            footerNote: side.footerNote
+                        )
+                    }
                 }
             }
         }
@@ -98,7 +162,7 @@ struct UnifiedLabelCard14562: View {
     private var claimTruthBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
-                let eyebrow = [card.category ?? "", card.dateLine ?? ""]
+                let eyebrow = [card.category ?? "", Self.formattedEyebrowDate(card.dateLine)]
                     .filter { !$0.isEmpty }
                     .joined(separator: " · ")
                 if !eyebrow.isEmpty {
@@ -173,7 +237,56 @@ struct UnifiedLabelCard14562: View {
 
     // MARK: - Shared Discover Preview Card
 
+    /// Call 380 item 2 (#15876, parity with web `UnifiedLabelCard.tsx` PR #15881):
+    /// distinguishes Rodeo / Daily game cards from regular market cards.
+    nonisolated static func isGameCardLabelFace(
+        prompt: String?,
+        source: String?,
+        category: String?
+    ) -> Bool {
+        if let cleanSource = source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           cleanSource.hasPrefix("guess") {
+            return true
+        }
+        let cleanPrompt = (prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if cleanPrompt.contains("game card") || cleanPrompt.contains("rodeo card") { return true }
+        let cleanCategory = (category ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return cleanCategory == "rodeo"
+            || cleanCategory.hasPrefix("rodeo ·")
+            || cleanCategory.hasPrefix("rodeo ")
+    }
+
+    /// Market cards lead with the plain market name (`title`) and put `headline` second;
+    /// game cards keep the game statement (`headline`) first and `title` second (#15876).
+    nonisolated static func orderedCardLines(
+        prompt: String?,
+        source: String?,
+        category: String?,
+        title: String,
+        headline: String?
+    ) -> (primary: String, secondary: String?) {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedHeadline = headline?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let gameCard = isGameCardLabelFace(prompt: prompt, source: source, category: category)
+
+        if gameCard {
+            let primary = trimmedHeadline.isEmpty ? trimmedTitle : trimmedHeadline
+            let secondary = (!trimmedHeadline.isEmpty && !trimmedTitle.isEmpty && trimmedTitle != primary)
+                ? trimmedTitle
+                : nil
+            return (primary, secondary)
+        }
+
+        let primary = trimmedTitle.isEmpty ? trimmedHeadline : trimmedTitle
+        let secondary = (!trimmedHeadline.isEmpty && !trimmedTitle.isEmpty && trimmedHeadline != primary)
+            ? trimmedHeadline
+            : nil
+        return (primary, secondary)
+    }
+
     private func discoverPreviewCard(
+        prompt: String,
+        source: String?,
         category: String,
         eyebrowDate: String,
         title: String,
@@ -182,8 +295,14 @@ struct UnifiedLabelCard14562: View {
         rows: [ReaderCardRow14562],
         footerNote: String?
     ) -> some View {
-        let eyebrow = [category, eyebrowDate].filter { !$0.isEmpty }.joined(separator: " · ")
-        let hasHeadline = headline.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        let eyebrow = [category, Self.formattedEyebrowDate(eyebrowDate)].filter { !$0.isEmpty }.joined(separator: " · ")
+        let lines = Self.orderedCardLines(
+            prompt: prompt,
+            source: source,
+            category: category,
+            title: title,
+            headline: headline
+        )
 
         return VStack(alignment: .leading, spacing: 8) {
             if !eyebrow.isEmpty {
@@ -193,19 +312,16 @@ struct UnifiedLabelCard14562: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if hasHeadline, let headline {
-                Text(headline)
+            if !lines.primary.isEmpty {
+                Text(lines.primary)
                     .font(.body.weight(.bold))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(title)
+            }
+            if let secondary = lines.secondary, !secondary.isEmpty {
+                Text(secondary)
                     .font(.caption)
                     .foregroundStyle(DS.textSecondaryReadable)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if !title.isEmpty {
-                Text(title)
-                    .font(.body.weight(.bold))
-                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -240,21 +356,29 @@ struct UnifiedLabelCard14562: View {
             } else if !rows.isEmpty {
                 VStack(spacing: 6) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        HStack(spacing: 8) {
-                            Text(row.label)
-                                .font(.subheadline)
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            if let pct = row.percent {
-                                Text(Self.formattedPercent(percent: pct))
-                                    .font(.subheadline.weight(.semibold))
-                                    .monospacedDigit()
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 8) {
+                                Text(row.label)
+                                    .font(.subheadline)
                                     .foregroundStyle(.primary)
-                            } else if let displayValue = row.displayValue, !displayValue.isEmpty {
-                                Text(displayValue)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                if let pct = row.percent {
+                                    Text(Self.formattedPercent(percent: pct))
+                                        .font(.subheadline.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.primary)
+                                } else if let displayValue = row.displayValue, !displayValue.isEmpty {
+                                    Text(displayValue)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                }
+                            }
+                            if cardStyle == "bars", let percent = row.percent {
+                                ProgressView(value: Double(min(100, max(0, percent))), total: 100)
+                                    .progressViewStyle(.linear)
+                                    .tint(.accentColor)
+                                    .accessibilityHidden(true)
                             }
                         }
                         .padding(.horizontal, 10)

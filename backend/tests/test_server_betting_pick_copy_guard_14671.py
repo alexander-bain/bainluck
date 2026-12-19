@@ -73,10 +73,6 @@ ALLOWED_NON_BETTING_STRINGS: dict[tuple[str, str], str] = {
         "backend/app/utils/guess_daily.py",
         "Please pick another nickname for the board.",
     ): "Choosing a board nickname, not a betting pick.",
-    (
-        "backend/app/utils/guess_daily_writer.py",
-        r"\b(?:favor(?:ite|ites|ed)|front[\s-]?runners?|unlikely|likely|expected|leads|leading|top\s+picks?|long[\s-]?shots?|(?:few|most)\s+think|most\s+expect|a\s+lock)\b",
-    ): "Internal lean-word door regex banning 'top pick' in generated /guess copy (#14989).",
 }
 
 _LOG_METHODS = frozenset({"debug", "info", "warning", "warn", "error", "exception", "critical"})

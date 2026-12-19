@@ -937,4 +937,84 @@ final class Rodeo14973Tests: XCTestCase {
         return chunks.joined(separator: " ")
     }
     #endif
+
+    func testItem7DropsPlaceholderAndEmptyCardsAcrossRuleLoadBankDraftAndReveal15868() async throws {
+        // 1. Direct rule parity across all 49 shared cases in shared/text/no_words_cases_call379.json
+        struct Call379Case: Decodable {
+            let subject: String
+            let no_words: Bool
+        }
+        let fixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("shared/text/no_words_cases_call379.json")
+        let fixtureData = try Data(contentsOf: fixtureURL)
+        let sharedCases = try JSONDecoder().decode([Call379Case].self, from: fixtureData)
+        XCTAssertEqual(sharedCases.count, 53, "Expected all 53 Call 379 + 63/65/66/69 shared no-words cases")
+        for item in sharedCases {
+            XCTAssertEqual(
+                RodeoRules14919.hasReadableWords(item.subject),
+                !item.no_words,
+                "Call 379 parity mismatch for \(item.subject.debugDescription)"
+            )
+        }
+        XCTAssertFalse(RodeoRules14919.hasReadableWords("<<title>>"))
+        XCTAssertFalse(RodeoRules14919.hasReadableWords("TBD/N/A"))
+        XCTAssertTrue(RodeoRules14919.hasReadableWords("<2.5 goals"))
+        XCTAssertTrue(RodeoRules14919.hasReadableWords("&lt;3.5 goals"))
+        XCTAssertTrue(RodeoRules14919.hasReadableWords("<3.5>"))
+        XCTAssertTrue(RodeoRules14919.hasReadableWords("7/10"))
+        XCTAssertFalse(RodeoRules14919.hasReadableWords(nil))
+
+        // 2. loadBank filters unreadable cards + clears unreadable saved reveal/draft and deals a valid card
+        let (defaults, suite) = makeDefaults("item7")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let progress = RodeoProgressStore14973(defaults: defaults)
+        let seen = ShowdownSeenStore14973(defaults: defaults)
+
+        let badCard = RodeoCard14919(id: "bad-0", topic: .sports, prompt: "<empty>", sub: "TBD", answer: 50)
+        let goodDeck = [
+            RodeoCard14919(id: "good-1", topic: .sports, prompt: "Team A wins 50+ games.", sub: "empty", answer: 60),
+            RodeoCard14919(id: "good-2", topic: .sports, prompt: "Festival tops 100k tickets.", sub: "Official box office.", answer: 40),
+        ]
+        struct DraftShadow: Codable {
+            let card: RodeoCard14919
+            let guess: Int
+        }
+        defaults.set(try JSONEncoder().encode(DraftShadow(card: badCard, guess: 77)), forKey: RodeoProgressStore14973.defaultKey + ".draft")
+        progress.save(
+            plays: [RodeoPlay14919(cardId: badCard.id, topic: .sports, answer: 50, guess: 55)],
+            best: 1,
+            reveal: RodeoSavedReveal14973(card: badCard, run: 1, readAt: nil),
+            currentRun: 1
+        )
+
+        let vm = RodeoViewModel14973(
+            cardsFetcher: {
+                RodeoCardsResponse14919(
+                    cards: [badCard] + goodDeck,
+                    readAt: "2026-12-15T06:00:00Z",
+                    count: 3,
+                    byTopic: [:],
+                    minPercent: 5,
+                    maxPercent: 95,
+                    readyForSwitch: true
+                )
+            },
+            progressStore: progress,
+            seenStore: seen,
+            randomSource: { 0.0 }
+        )
+        if case .loading = vm.phase { } else {
+            XCTFail("Unreadable saved reveal must be dropped so it never shows, got \(vm.phase)")
+        }
+        await vm.loadIfNeeded()
+        XCTAssertEqual(vm.phase, RodeoPhase14973.guess)
+        XCTAssertEqual(vm.bank.map(\.id), ["good-1", "good-2"])
+        XCTAssertEqual(vm.bank.first?.sub, "", "Placeholder sub line must be cleared")
+        XCTAssertTrue(RodeoRules14919.hasReadableWords(vm.currentCard?.prompt))
+        XCTAssertEqual(vm.guess, RodeoRules14919.luckGuess, "Stale bad draft guess must be reset")
+    }
 }

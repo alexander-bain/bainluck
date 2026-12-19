@@ -233,8 +233,9 @@ async def test_showdown_create_redacted_read_entries_and_rematch_15350(monkeypat
                 },
             )
             assert r_s1_dup.status_code == 409
-            # #15522 pin: a refused entry carries its reason only, never cards, answers or draws.
-            assert set(r_s1_dup.json()) == {"detail"}
+            # #15522 pin: a refused entry carries its message and reason only, never cards, answers or draws.
+            assert set(r_s1_dup.json()) == {"detail", "reason"}
+            assert r_s1_dup.json()["reason"] == "seat_already_submitted"
 
             # Seat 2 submits guesses off by 10 on each card.
             off_guesses = [max(0, min(100, a - 10)) for a in exact_answers]
@@ -340,8 +341,9 @@ async def test_showdown_seat_cap_expiry_retention_and_daily_cap_15350(monkeypatc
                 },
             )
             assert r_7th.status_code == 409
-            # #15522 pin: the full-round refusal carries its reason only.
-            assert set(r_7th.json()) == {"detail"}
+            # #15522 pin: the full-round refusal carries its message and reason only.
+            assert set(r_7th.json()) == {"detail", "reason"}
+            assert r_7th.json()["reason"] == "round_full"
 
             # Expire play window -> unsubmitted GET & new entry return 410,
             # while submitted seat GET & replay still return 200 during retention.
@@ -536,4 +538,224 @@ def test_showdown_routes_mounted_at_api_guess_showdown_15350():
         "/api/guess/showdown/rounds/{round_code}",
         "/api/guess/showdown/rounds/{round_code}/entries",
         "/api/guess/showdown/rounds/{round_code}/rematch",
+        "/api/guess/showdown/admin/finished-rounds",
     } <= paths
+
+
+def test_call378_item8_finished_rounds_stats_readonly_and_zero_pii(monkeypatch):
+    """Call 378 #8: read-only finished rounds endpoint returns seat/win/miss stats with zero PII."""
+    import json
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI, HTTPException
+    from fastapi.testclient import TestClient
+
+    from app.routes import admin_utils, guess_showdown
+    from app.services import get_db
+
+    fake_app = FastAPI()
+    fake_app.include_router(guess_showdown.router)
+
+    cards = [{"prompt": "Secret Owls win?", "answer": 50} for _ in range(10)]
+    luck_guesses = [50, 50, 50, 70, 70, 70, 70, 70, 70, 70]
+    rnd = SimpleNamespace(
+        id=77,
+        round_code="SECRET99",
+        cards_json=cards,
+        luck_guesses=luck_guesses,
+    )
+    seat1 = SimpleNamespace(
+        round_id=77,
+        seat_number=1,
+        nickname="Maya Lin",
+        hidden_at=None,
+        # Misses: [10, 10, 10, 5, 5, 5, 5, 5, 2, 2]
+        guesses_json=[40, 40, 40, 45, 45, 45, 45, 45, 48, 48],
+    )
+    seat2 = SimpleNamespace(
+        round_id=77,
+        seat_number=2,
+        nickname="Jordan Rivera",
+        hidden_at=None,
+        # Misses: [15, 15, 15, 10, 10, 10, 10, 10, 2, 2] (ties seat 1 on cards 9-10)
+        guesses_json=[35, 35, 35, 40, 40, 40, 40, 40, 52, 52],
+    )
+    seat3_unfinished = SimpleNamespace(
+        round_id=77,
+        seat_number=3,
+        nickname="Sam Unfinished",
+        hidden_at=None,
+        guesses_json=[],
+    )
+
+    class _FakeDB:
+        def __init__(self):
+            self.calls = 0
+
+        async def execute(self, *_args, **_kwargs):
+            self.calls += 1
+            rows = [rnd] if self.calls == 1 else [seat1, seat2, seat3_unfinished]
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+
+    async def _override_db():
+        yield _FakeDB()
+
+    fake_app.dependency_overrides[get_db] = _override_db
+    client = TestClient(fake_app)
+
+    def _reject(*_a, **_kw):
+        raise HTTPException(status_code=403, detail="Admin secret required")
+
+    monkeypatch.setattr(admin_utils, "_check_admin_secret", _reject)
+    assert client.get("/api/guess/showdown/admin/finished-rounds").status_code == 403
+
+    seen_allow_ro = []
+
+    def _allow_ro(*_a, allow_readonly=False, **_kw):
+        seen_allow_ro.append(allow_readonly)
+        return True
+
+    monkeypatch.setattr(admin_utils, "_check_admin_secret", _allow_ro)
+    res = client.get("/api/guess/showdown/admin/finished-rounds")
+    assert res.status_code == 200, res.text
+    assert seen_allow_ro == [True]
+    raw = json.dumps(res.json())
+    assert "Maya Lin" not in raw
+    assert "Jordan Rivera" not in raw
+    assert "Sam Unfinished" not in raw
+    assert "SECRET99" not in raw
+    assert "Secret Owls win?" not in raw
+    row = res.json()["rounds"][0]
+    assert row["seats_joined"] == 3
+    assert row["seats_count"] == 2
+    assert row["pure_luck_seat"] == "pure_luck"
+    assert row["cards_won_per_seat"] == {"pure_luck": 3, "1": 7, "2": 2}
+    assert row["misses"] == {
+        "pure_luck": [0, 0, 0, 20, 20, 20, 20, 20, 20, 20],
+        "1": [10, 10, 10, 5, 5, 5, 5, 5, 2, 2],
+        "2": [15, 15, 15, 10, 10, 10, 10, 10, 2, 2],
+    }
+    assert row["miss_per_card"] == {"pure_luck": 14.0, "1": 5.9, "2": 9.9}
+
+
+@pytest.mark.asyncio
+async def test_showdown_entry_refusal_reasons_15642(monkeypatch):
+    """#15642: every Showdown entry refusal returns its explicit reason machine-readable field."""
+    from sqlalchemy.exc import IntegrityError
+
+    engine, _sync_sess, async_db = _make_sqlite_async_session()
+    fake_redis = _FakeRedis()
+
+    async def _override_db():
+        yield async_db
+
+    async def _fake_load_rodeo(db, *, now_utc=None, limit=120, include_all=False):
+        return _sample_rodeo_cards(15)
+
+    monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: fake_redis)
+    monkeypatch.setattr(showdown_routes, "load_served_rodeo_cards", _fake_load_rodeo)
+    monkeypatch.setattr(
+        showdown_routes,
+        "_enforce_showdown_windows",
+        lambda *a, **kw: asyncio.sleep(0),
+    )
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_create = await client.post("/api/guess/showdown/rounds", json={})
+            assert r_create.status_code == 201
+            code = r_create.json()["round_code"]
+            guesses = [50] * 10
+
+            # 1. Reserved / refused nickname -> 422 with reason="nickname_refused"
+            r_bad_name = await client.post(
+                f"/api/guess/showdown/rounds/{code}/entries",
+                json={
+                    "nickname": "Pure Luck",
+                    "guesses": guesses,
+                    "seat_token": "token-bad-name-padding-1234",
+                },
+            )
+            assert r_bad_name.status_code == 422
+            assert set(r_bad_name.json()) == {"detail", "reason"}
+            assert r_bad_name.json()["reason"] == "nickname_refused"
+
+            # 2. Missing seat token -> 422 with reason="seat_token_required"
+            r_bad_tok = await client.post(
+                f"/api/guess/showdown/rounds/{code}/entries",
+                json={"nickname": "Maya", "guesses": guesses},
+            )
+            assert r_bad_tok.status_code == 422
+            assert set(r_bad_tok.json()) == {"detail", "reason"}
+            assert r_bad_tok.json()["reason"] == "seat_token_required"
+
+            # 3. IntegrityError on seat claim -> 409 with reason="seat_not_claimed"
+            orig_commit = async_db.commit
+
+            async def _race_commit():
+                raise IntegrityError("insert", {}, Exception("duplicate key"))
+
+            monkeypatch.setattr(async_db, "commit", _race_commit)
+            r_race = await client.post(
+                f"/api/guess/showdown/rounds/{code}/entries",
+                json={
+                    "nickname": "Maya",
+                    "guesses": guesses,
+                    "seat_token": "token-race-seat-padding-1234",
+                },
+            )
+            assert r_race.status_code == 409
+            assert set(r_race.json()) == {"detail", "reason"}
+            assert r_race.json()["reason"] == "seat_not_claimed"
+
+            monkeypatch.setattr(async_db, "commit", orig_commit)
+
+            # 4. Seat already submitted -> 409 with reason="seat_already_submitted"
+            ok_tok = "token-seat-ok-padding-12345"
+            assert (
+                await client.post(
+                    f"/api/guess/showdown/rounds/{code}/entries",
+                    json={"nickname": "Maya", "guesses": guesses, "seat_token": ok_tok},
+                )
+            ).status_code == 200
+            r_dup = await client.post(
+                f"/api/guess/showdown/rounds/{code}/entries",
+                json={
+                    "nickname": "Maya",
+                    "guesses": [40] * 10,
+                    "seat_token": ok_tok,
+                },
+            )
+            assert r_dup.status_code == 409
+            assert set(r_dup.json()) == {"detail", "reason"}
+            assert r_dup.json()["reason"] == "seat_already_submitted"
+
+            # 5. Round full -> 409 with reason="round_full"
+            for idx in range(2, 7):
+                assert (
+                    await client.post(
+                        f"/api/guess/showdown/rounds/{code}/entries",
+                        json={
+                            "nickname": f"Guest{idx}",
+                            "guesses": guesses,
+                            "seat_token": f"token-seat-{idx}-padding-12345",
+                        },
+                    )
+                ).status_code == 200
+            r_full = await client.post(
+                f"/api/guess/showdown/rounds/{code}/entries",
+                json={
+                    "nickname": "Guest7",
+                    "guesses": guesses,
+                    "seat_token": "token-seat-7-padding-12345",
+                },
+            )
+            assert r_full.status_code == 409
+            assert set(r_full.json()) == {"detail", "reason"}
+            assert r_full.json()["reason"] == "round_full"
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

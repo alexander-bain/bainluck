@@ -7,6 +7,8 @@ import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthPro
 import GameNuggetsDeckView from "@/components/admin/GameNuggetsDeckView";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { saveWithOneRetry } from "@/lib/ranking/gradeSession";
+import { isPlaceholderCardText } from "@/lib/ranking/noWordsRule";
+import { resolveWhoIsGrading } from "@/lib/ranking/whoIsGrading";
 import { handleGradeDeckReadError } from "@/lib/ranking/groupingGradeSession";
 import {
   formatDeckCountLine,
@@ -33,7 +35,11 @@ export default function GameNuggetsGradePage() {
 }
 
 function GameNuggetsGradeSession() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, displayName, clearSecret } = useAdminAuth();
+  const signedInGrader =
+    mode === "account"
+      ? resolveWhoIsGrading({ mode, displayName, email })
+      : null;
   const [deck, setDeck] = useState<GameNuggetsDeckResponse | null>(null);
   const [gamesById, setGamesById] = useState<Record<number, GameNuggetsGame>>({});
   const [loadingEventId, setLoadingEventId] = useState<number | null>(null);
@@ -47,19 +53,26 @@ function GameNuggetsGradeSession() {
   const { notice, startWait, clearNotice } = useRetryNotice();
 
   useEffect(() => {
+    if (signedInGrader) {
+      setNameInput(signedInGrader);
+      setGrader(signedInGrader);
+      return;
+    }
     try {
       const saved = localStorage.getItem(GRADER_STORAGE_KEY);
       if (saved) setNameInput(saved);
     } catch {
       // storage unavailable
     }
-  }, []);
+  }, [signedInGrader]);
 
   const loadDeck = useCallback(
     async (graderHeader: string | null) => {
+      if (!secret) return;
       try {
-        const init = graderHeader
-          ? { headers: { "X-Grader-Name": encodeURIComponent(graderHeader) } }
+        const effectiveGrader = graderHeader || signedInGrader;
+        const init = effectiveGrader
+          ? { headers: { "X-Grader-Name": encodeURIComponent(effectiveGrader) } }
           : undefined;
         const data = await adminFetchJSON<GameNuggetsDeckResponse>(
           "/api/admin/ranking/game-nuggets/deck?limit=20",
@@ -75,7 +88,7 @@ function GameNuggetsGradeSession() {
         });
       }
     },
-    [secret, clearSecret],
+    [secret, clearSecret, signedInGrader],
   );
 
   useEffect(() => {
@@ -135,7 +148,7 @@ function GameNuggetsGradeSession() {
     grade: NuggetGrade,
   ) => {
     const activeGrader = grader || nameInput.trim();
-    if (!deck || !activeGrader || savingKey) return;
+    if (!deck || !activeGrader || savingKey || isPlaceholderCardText(nugget.claim)) return;
     const itemKey = nugget.item_key || `event:${game.event_id}:${nugget.id}`;
     const noteText = (notesByKey[itemKey] || "").trim();
     setSavingKey(itemKey);
@@ -233,11 +246,6 @@ function GameNuggetsGradeSession() {
   if (!grader) {
     return (
       <main className="mx-auto max-w-2xl px-4 py-8">
-        <div className="mb-4 text-xs text-text-muted">
-          <Link href="/grade/groupings" className="hover:underline">
-            ← Grouping grade deck
-          </Link>
-        </div>
         <h1 className="text-xl font-semibold text-text-primary">
           Game Page Nuggets Grading (#13511)
         </h1>

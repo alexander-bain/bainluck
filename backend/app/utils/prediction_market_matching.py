@@ -7,6 +7,7 @@ When matched, the prediction market's probability is written to win_prob_snapsho
 so it appears as a trend line on the OddsChart alongside sportsbooks, ESPN, etc.
 """
 
+from functools import lru_cache
 import re
 import logging
 from typing import Any, Optional
@@ -2999,6 +3000,17 @@ def extract_teams_from_ticker(external_id: str) -> Optional[tuple[str, str]]:
     return (pair[0][1], pair[1][1]) if pair else None
 
 
+def _resolve_ticker_sport_head(head: str) -> tuple[str, Optional[str]]:
+    """Resolve ``(sport_suffix, sport_key)`` for a hyphen-free ticker prefix."""
+    for prefix, suffix in _SPORT_ABBREV_SUFFIX.items():
+        if head.startswith(prefix):
+            return suffix, _TICKER_TO_SPORT_PREFIX.get(prefix)
+    return _ABBREV_NAMESPACE_UNKNOWN, None
+
+
+_resolve_ticker_sport_head_cached = lru_cache(maxsize=2048)(_resolve_ticker_sport_head)
+
+
 def extract_team_codes_from_ticker(
     external_id: str,
     sport_suffix_override: Optional[str] = None,
@@ -3082,12 +3094,13 @@ def extract_team_codes_from_ticker(
         sport_suffix = sport_suffix_override
     else:
         ext_lower = external_id.lower()
-        sport_suffix = _ABBREV_NAMESPACE_UNKNOWN
-        for prefix, suffix in _SPORT_ABBREV_SUFFIX.items():
-            if ext_lower.startswith(prefix):
-                sport_suffix = suffix
-                sport_key = _TICKER_TO_SPORT_PREFIX.get(prefix)
-                break
+        dash_idx = ext_lower.find("-")
+        if dash_idx >= 0:
+            sport_suffix, sport_key = _resolve_ticker_sport_head_cached(
+                ext_lower[:dash_idx]
+            )
+        else:
+            sport_suffix, sport_key = _resolve_ticker_sport_head(ext_lower)
 
     # Try all possible split points (2+2, 2+3, 3+2, 3+3)
     best_pair = None

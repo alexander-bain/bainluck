@@ -132,11 +132,13 @@ final class DailyGameBoardAutoSenderCall211 {
                 }
                 let finalNickname = DailyGameChallengeLink639A.cleanNickname(matched?.nickname)
                     ?? candidateNickname
+                let resolvedEntryId = matched?.entryId ?? board.entryId
                 store.recordSubmitted(
                     groupCode: code,
                     dayPT: trimmedDay,
                     nickname: finalNickname,
-                    entryId: matched?.entryId
+                    entryId: resolvedEntryId,
+                    entryKey: board.entryKey
                 )
                 if !usingGeneratedDefault {
                     store.saveBoardName(finalNickname)
@@ -144,7 +146,7 @@ final class DailyGameBoardAutoSenderCall211 {
                 return .sent(
                     groupCode: code,
                     nickname: finalNickname,
-                    entryId: matched?.entryId
+                    entryId: resolvedEntryId
                 )
             } catch let APIError.httpError(statusCode, body) {
                 if usingGeneratedDefault && statusCode == 409 && attempt + 1 < maxAttempts {

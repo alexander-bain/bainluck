@@ -171,8 +171,8 @@ def test_a_yes_no_card_never_names_its_own_question_as_a_runner():
     # Jan 4 is past the news horizon from NOW, so clause (a) of this very program
     # states the answer first and keeps the dated move as context. The assertions
     # this test exists for — no runner, no "from opening" — are below and unchanged.
-    assert copy.context_summary == "59% chance, up 38 points since Jan 4"
-    assert copy.headline == "Up 38 points since Jan 4"
+    assert copy.context_summary == "Yes is up 38 points since Jan 4"
+    assert copy.headline == "Yes is up 38 points since Jan 4"
     assert PHILIPPINES_OUTCOME not in copy.context_summary
     assert "from opening" not in copy.context_summary
 
@@ -188,7 +188,7 @@ def test_a_yes_no_card_leads_with_today_over_a_lifetime_move():
         now=NOW,
     )
 
-    assert copy.context_summary == "Up 12 points today — now 59% chance"
+    assert copy.context_summary == "Yes is up 12 points today"
 
 
 def test_a_yes_no_card_leads_with_a_catalyst_over_a_lifetime_move():
@@ -204,7 +204,7 @@ def test_a_yes_no_card_leads_with_a_catalyst_over_a_lifetime_move():
     # #4805 reworded the rung: the predicate is a duration, so the copy is one
     # too. The ordering under test here — catalyst over lifetime move — is
     # untouched.
-    assert copy.context_summary == "59% chance, resolving within a week"
+    assert copy.context_summary == "Resolves within a week"
 
 
 def test_an_undated_lifetime_move_is_not_published_on_a_yes_no_card():
@@ -245,7 +245,7 @@ def test_one_point_is_singular():
         now=NOW,
     )
 
-    assert copy.headline == "Up 1 point today"
+    assert copy.headline == "Yes is up 1 point today"
 
 
 # ── The three public generators route to it ──────────────────────────────────
@@ -297,7 +297,8 @@ def test_a_field_market_keeps_its_leads_copy():
     # prints 31 (`rendered_percent`, half-up like web and native). This fixture
     # had pinned the number Python's banker's `round` gave, which is the number
     # the reader could see the card disagreeing with.
-    assert headline == "Los Angeles Dodgers leads at 31%"
+    # Call 383 (822: A): stationary field market with no signal stays empty rather than restating leader%.
+    assert headline == ""
 
 
 # ── The dated baseline itself ────────────────────────────────────────────────

@@ -2,6 +2,7 @@
 /* eslint-disable @next/next/no-img-element */
 
 import Link from "next/link";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import {
   formatDeckBuiltDate,
   formatDeckCountLine,
@@ -11,6 +12,11 @@ import {
   type GameNuggetsGame,
   type NuggetGrade,
 } from "@/lib/ranking/gameNuggetsSession";
+import {
+  filterUsableDeckItems,
+  formatHeldBackNoWordsNotice,
+  isPlaceholderCardText,
+} from "@/lib/ranking/noWordsRule";
 
 export interface GameNuggetsDeckViewProps {
   deck: GameNuggetsDeckResponse;
@@ -49,14 +55,49 @@ export default function GameNuggetsDeckView({
   const pct =
     deck.summary.repeat_rate !== null ? Math.round(deck.summary.repeat_rate * 100) : null;
   const builtLabel = formatDeckBuiltDate(deck.built_at);
+  const usableNuggetsForGame = (g: GameNuggetsGame) =>
+    filterUsableDeckItems(g.nuggets, (n) => isPlaceholderCardText(n.claim));
+  const currentUsableInfo = currentGame ? usableNuggetsForGame(currentGame) : { usable: [], heldBackCount: 0 };
+  const heldBackNuggetsNotice = formatHeldBackNoWordsNotice(currentUsableInfo.heldBackCount, "card");
+  const usableKindCounts = new Map<string, number>();
+  for (const n of currentUsableInfo.usable) {
+    usableKindCounts.set(n.kind, (usableKindCounts.get(n.kind) ?? 0) + 1);
+  }
+  const visibleEverythingMap =
+    !currentGame || currentUsableInfo.heldBackCount === 0
+      ? (currentGame?.everything_map ?? [])
+      : currentGame.everything_map
+          .map((entry) => ({
+            ...entry,
+            count: usableKindCounts.get(entry.kind) ?? 0,
+          }))
+          .filter((entry) => entry.count > 0);
+  const visibleFirstEightKinds =
+    !currentGame || currentUsableInfo.heldBackCount === 0
+      ? (currentGame?.first_eight_kinds ?? 0)
+      : usableKindCounts.size;
+  const gameProgress = deck.games.map((g) => {
+    const loaded = gamesById[g.event_id];
+    const usableLoaded = loaded ? usableNuggetsForGame(loaded).usable : null;
+    const gDone = usableLoaded
+      ? usableLoaded.filter((n) => n.saved_grade).length
+      : (g.graded_count ?? 0);
+    const gTotal = usableLoaded ? usableLoaded.length : (g.nugget_count ?? 8);
+    return {
+      gDone,
+      gTotal,
+      isLoadedAllHeld: usableLoaded !== null && usableLoaded.length === 0,
+    };
+  });
+  const allGamesGraded =
+    deck.games.length > 0 &&
+    gameProgress.some((p) => p.gTotal > 0) &&
+    gameProgress.every((p) => (p.isLoadedAllHeld ? true : p.gTotal > 0 && p.gDone >= p.gTotal));
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-6">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
         <div className="flex flex-wrap items-center gap-3">
-          <Link href="/grade/groupings" className="hover:underline">
-            ← Groupings
-          </Link>
           <span>Slate: {deck.slate_id}</span>
           <span>Grader: {grader}</span>
           {builtLabel && <span>Built {builtLabel}</span>}
@@ -68,6 +109,18 @@ export default function GameNuggetsDeckView({
       </div>
 
       <p className="mb-4 text-xs text-text-secondary">{formatDeckCountLine(deck)}</p>
+
+      {allGamesGraded && (
+        <div
+          data-testid="game-nuggets-complete"
+          className="mb-4 rounded-xl border border-surface-border bg-surface-card p-4 space-y-2.5"
+        >
+          <p className="text-sm font-semibold text-text-primary">
+            All {deck.summary.graded_count} nuggets graded across {deck.games.length} games.
+          </p>
+          <GradeUsedForNotice surface="game_nuggets" />
+        </div>
+      )}
 
       {notice && (
         <p className="mb-3 text-sm text-text-muted" role="status">
@@ -84,11 +137,7 @@ export default function GameNuggetsDeckView({
       ) : (
         <div className="mb-5 flex gap-2 overflow-x-auto pb-2">
           {deck.games.map((g, idx) => {
-            const loaded = gamesById[g.event_id];
-            const gDone = loaded
-              ? loaded.nuggets.filter((n) => n.saved_grade).length
-              : (g.graded_count ?? 0);
-            const gTotal = loaded ? loaded.nuggets.length : (g.nugget_count ?? 8);
+            const { gDone, gTotal } = gameProgress[idx];
             const active = idx === selectedGameIdx;
             return (
               <button
@@ -137,16 +186,21 @@ export default function GameNuggetsDeckView({
                   {currentGame.away_team} at {currentGame.home_team}
                 </h1>
               </div>
-              {currentGame.nuggets.length > 0 && (
+              {currentUsableInfo.usable.length > 0 && (
                 <div className="text-xs text-text-secondary">
-                  {currentGame.first_eight_kinds} kinds represented in top{" "}
-                  {currentGame.nuggets.length}
+                  {visibleFirstEightKinds} kinds represented in top{" "}
+                  {currentUsableInfo.usable.length}
                 </div>
               )}
             </div>
-            {currentGame.nuggets.length > 0 && (
+            {heldBackNuggetsNotice && (
+              <p data-testid="game-nuggets-held-back-notice" className="mt-2 text-xs font-medium text-text-secondary">
+                {heldBackNuggetsNotice}
+              </p>
+            )}
+            {visibleEverythingMap.length > 0 && currentUsableInfo.usable.length > 0 && (
               <div className="mt-3 flex flex-wrap gap-2">
-                {currentGame.everything_map.map((entry) => (
+                {visibleEverythingMap.map((entry) => (
                   <span
                     key={entry.kind}
                     className="rounded-full border border-surface-border bg-surface-elevated px-2.5 py-0.5 text-xs text-text-secondary"
@@ -158,13 +212,17 @@ export default function GameNuggetsDeckView({
             )}
           </header>
 
-          {currentGame.nuggets.length === 0 ? (
-            <div className="rounded-xl border border-surface-border bg-surface-card p-6 text-sm text-text-secondary">
-              Nothing to grade for this game
+          {currentUsableInfo.usable.length === 0 ? (
+            <div
+              data-testid="game-nuggets-nothing-to-grade"
+              className="space-y-3 rounded-xl border border-surface-border bg-surface-card p-6 text-sm text-text-secondary"
+            >
+              <p>Nothing to grade for this game</p>
+              <GradeUsedForNotice surface="game_nuggets" />
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {currentGame.nuggets.map((nugget) => {
+              {currentUsableInfo.usable.map((nugget) => {
                 const itemKey = nugget.item_key || `event:${currentGame.event_id}:${nugget.id}`;
                 const absMove =
                   nugget.change_points !== null ? Math.abs(nugget.change_points) : 0;
@@ -180,6 +238,7 @@ export default function GameNuggetsDeckView({
                     : nugget.pregame_mark_source === "opening"
                       ? "mark: first reading"
                       : null;
+                const claimLacksWords = isPlaceholderCardText(nugget.claim);
                 return (
                   <article
                     key={itemKey}
@@ -226,11 +285,16 @@ export default function GameNuggetsDeckView({
                         value={notesByKey[itemKey] ?? nugget.saved_note ?? ""}
                         onChange={(e) => onChangeNote(itemKey, e.target.value)}
                       />
+                      {claimLacksWords && (
+                        <p className="mb-2 text-xs font-medium text-accent-danger">
+                          This claim has no usable words and cannot be graded.
+                        </p>
+                      )}
                       <div className="flex gap-2">
                         <button
-                          disabled={savingKey === itemKey}
+                          disabled={savingKey === itemKey || claimLacksWords}
                           onClick={() => onSubmitGrade(currentGame, nugget, "yes")}
-                          className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                          className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-semibold disabled:opacity-50 ${
                             nugget.saved_grade === "yes"
                               ? "border-accent-primary bg-accent-primary text-surface-primary"
                               : "border-surface-border bg-surface-elevated text-text-primary"
@@ -239,9 +303,9 @@ export default function GameNuggetsDeckView({
                           Yes — would repeat
                         </button>
                         <button
-                          disabled={savingKey === itemKey}
+                          disabled={savingKey === itemKey || claimLacksWords}
                           onClick={() => onSubmitGrade(currentGame, nugget, "no")}
-                          className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                          className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-semibold disabled:opacity-50 ${
                             nugget.saved_grade === "no"
                               ? "border-accent-primary bg-surface-elevated text-text-primary underline"
                               : "border-surface-border bg-surface-elevated text-text-secondary"

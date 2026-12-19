@@ -499,7 +499,10 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
             let img = h.snapshot()
             let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             let joined = ocr.joined(separator: " | ")
-            XCTAssertTrue(joined.contains("Today's Result"), "Missing result headline: \(ocr)")
+            XCTAssertTrue(
+                joined.contains("beat Pure Luck.") || joined.contains("Pure Luck wins. Ouch.") || joined.contains("tied Pure Luck."),
+                "Missing solo result headline: \(ocr)"
+            )
             XCTAssertTrue(joined.contains("Back tomorrow?"), "Missing 627:A Back tomorrow?: \(ocr)")
             XCTAssertTrue(joined.contains("Yes") && joined.contains("Maybe") && joined.contains("No"), "Missing Yes/Maybe/No buttons: \(ocr)")
             XCTAssertTrue(joined.contains("Which friend could beat"), "Missing 633 challenge heading: \(ocr)")
@@ -570,10 +573,10 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
             let img = h.snapshot()
             let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             let joined = ocr.joined(separator: " | ")
-            XCTAssertTrue(joined.contains("Play again tomorrow"), "Missing reminder heading: \(ocr)")
+            XCTAssertTrue(joined.contains("Tomorrow's game, on time."), "Missing reminder heading: \(ocr)")
             let spaced = ocr.joined(separator: " ")
-            XCTAssertTrue(spaced.contains("One reminder at 9:00 AM on days you have not played."), "Reminder body must match 9:00 AM copy: \(ocr)")
-            XCTAssertTrue(joined.contains("Remind me tomorrow"), "Missing reminder CTA: \(ocr)")
+            XCTAssertTrue(spaced.contains("A reminder at 9:00 AM when the cards are ready"), "Reminder body must match 9:00 AM copy: \(ocr)")
+            XCTAssertTrue(joined.contains("Remind me at 9:00 AM"), "Missing reminder CTA: \(ocr)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("12619-slice1-reminder-default-390.png")) }
             h.tearDown()
         }

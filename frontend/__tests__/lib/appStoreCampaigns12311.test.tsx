@@ -80,6 +80,9 @@ describe("#12311 — the links and the banner, without and with the provider tok
     expect(real.appStoreCampaignUrl(CAMPAIGNS.footerGetTheApp, TOKEN)).toBe(
       `${LISTING}?pt=123456&ct=web-footer-get-the-app&mt=8`,
     );
+    expect(real.appStoreCampaignUrl(CAMPAIGNS.gameGetTheApp, TOKEN)).toBe(
+      `${LISTING}?pt=123456&ct=web-game-get-the-app&mt=8`,
+    );
   });
 
   test("the banner carries the same two tokens in affiliate-data, between app-id and app-argument", () => {

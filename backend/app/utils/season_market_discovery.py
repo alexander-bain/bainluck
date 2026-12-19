@@ -96,10 +96,17 @@ TWO TTLs, WHICH IS A DECISION AND NOT AN OVERSIGHT.
 
 WHAT IS NOT DONE HERE, NAMED SO IT IS A DECISION.
 
-  * **No in-process L1.** The sibling tier keeps one, but that dict predates its
-    Redis layer and was carried across rather than chosen. Here it would buy a
-    ~1 ms round trip against a ~1,061 ms query while adding a second, per-worker
-    staleness horizon to reason about. Not worth the divergence.
+  * **In-process L1 shield (#14074).** Decided originally against an L1 dict
+    because the Redis round trip (~1 ms) is negligible beside a ~1 s query and
+    two caches create a second staleness horizon. Reversed when production
+    measured LRU `evicted-keys` on our 50 MB Redis dropping `TTL_FOUND`/`TTL_EMPTY`
+    discovery keys before their TTL expired, triggering repeated cold scans. Each
+    worker now keeps a small process-local OrderedDict copy (`L1_MAX_ENTRIES =
+    128`) keyed by Redis client instance via `WeakKeyDictionary` and guarded by
+    a `threading.Lock` (so concurrent thread calls stay safe). On `write`, the L1
+    entry mirrors the exact `TTL_FOUND`/`TTL_EMPTY` horizon; on `read`, it caps
+    to `min(L1_READ_CAP_S, remaining Redis PTTL)` so reads never extend a
+    key past its remaining Redis lifetime.
   * **No warmer.** A miss costs what today costs, and the first reader of each
     sport pays it — which is already how the tier behaves.
   * **The series-market query at the bottom of the build shares the same
@@ -143,9 +150,12 @@ migration (P144-1 above).
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import json
 import logging
+import threading
 import time
+import weakref
 
 from app.utils import single_flight as _single_flight
 
@@ -155,6 +165,7 @@ logger = logging.getLogger(__name__)
 #: of what is stored ever changes, bump it rather than teaching the reader to
 #: understand two shapes.
 CACHE_PREFIX = "bainluck:season_markets:v1:"
+SERIES_CACHE_PREFIX = "bainluck:series_markets:v1:"
 
 #: How long a NON-EMPTY discovery stays fresh. See the module docstring.
 TTL_FOUND = 300
@@ -163,6 +174,103 @@ TTL_FOUND = 300
 #: `TTL_FOUND`, so a sport whose markets have just been ingested recovers in a
 #: minute rather than five.
 TTL_EMPTY = 60
+
+#: Shared TTL for sport-level series presence (`_sport_has_open_series_markets`).
+TTL_SERIES_FOUND = 300
+TTL_SERIES_EMPTY = 180
+
+#: Bounded SWR stale mirrors (#14074): preserve the 1-5 min fresh clocks
+#: above while ensuring an expired discovery key serves immediately and
+#: refreshes in the background instead of stalling readers on cold 3-4 s scans.
+STALE_FOUND_TTL = 3600
+STALE_EMPTY_TTL = 600
+STALE_SERIES_FOUND_TTL = 3600
+STALE_SERIES_EMPTY_TTL = 1800
+
+#: In-process L1 shield against Redis LRU evictions (`evicted-keys` on Heroku
+#: Redis) while staying strictly inside `TTL_FOUND`/`TTL_EMPTY` (and inside
+#: Redis's remaining `PTTL` when seeding from `read`). Keyed per Redis client via
+#: WeakKeyDictionary so distinct test clients stay isolated, and serialized with
+#: `_L1_LOCK` because `read`/`write` run in worker threads.
+L1_MAX_ENTRIES = 128
+L1_READ_CAP_S = 120
+_L1_LOCK = threading.Lock()
+_L1_BY_CLIENT: weakref.WeakKeyDictionary[
+    object, OrderedDict[str, tuple[float, list[int]]]
+] = weakref.WeakKeyDictionary()
+
+
+def _reset_l1_for_tests() -> None:
+    """Clear in-process L1 discovery entries (test isolation helper)."""
+    with _L1_LOCK:
+        _L1_BY_CLIENT.clear()
+
+
+def _l1_bucket(client: object, *, create: bool) -> OrderedDict[str, tuple[float, list[int]]] | None:
+    try:
+        bucket = _L1_BY_CLIENT.get(client)
+        if bucket is None and create:
+            bucket = OrderedDict()
+            _L1_BY_CLIENT[client] = bucket
+        return bucket
+    except TypeError:
+        return None
+
+
+def _l1_read(client: object, key: str) -> list[int] | None:
+    with _L1_LOCK:
+        bucket = _l1_bucket(client, create=False)
+        if not bucket:
+            return None
+        entry = bucket.get(key)
+        if entry is None:
+            return None
+        expires_at, ids = entry
+        if time.monotonic() >= expires_at:
+            bucket.pop(key, None)
+            return None
+        if key in bucket:
+            bucket.move_to_end(key)
+        return list(ids)
+
+
+def _l1_write(client: object, key: str, ids: list[int], ttl_s: float) -> None:
+    if ttl_s <= 0:
+        return
+    with _L1_LOCK:
+        bucket = _l1_bucket(client, create=True)
+        if bucket is None:
+            return
+        bucket[key] = (time.monotonic() + ttl_s, list(ids))
+        if key in bucket:
+            bucket.move_to_end(key)
+        while len(bucket) > L1_MAX_ENTRIES:
+            bucket.popitem(last=False)
+
+
+def _read_l1_ttl_s(client: object, key: str, max_ttl_s: int) -> float:
+    """Bound read-seeded L1 TTL to Redis remaining PTTL (never outliving Redis)."""
+    cap = float(min(max_ttl_s, L1_READ_CAP_S))
+    pttl_fn = getattr(client, "pttl", None)
+    if callable(pttl_fn):
+        try:
+            rem_ms = pttl_fn(key)
+            if isinstance(rem_ms, (int, float)) and not isinstance(rem_ms, bool):
+                if rem_ms == -2:
+                    return 0.0
+                if rem_ms > 0:
+                    return min(cap, float(rem_ms) / 1000.0)
+        except Exception as exc:
+            # PTTL is only an upper-bound tightening check: if Redis does not
+            # support it or the call errors, fall back to the bounded local cap
+            # rather than failing the read or re-querying Postgres.
+            logger.debug(
+                "season-market discovery: pttl failed for %s (%s) — falling back to %ss cap",
+                key,
+                type(exc).__name__,
+                cap,
+            )
+    return cap
 
 
 def cache_key(sport_key: str, event_is_finished: bool) -> str:
@@ -174,6 +282,112 @@ def cache_key(sport_key: str, event_is_finished: bool) -> str:
     """
     shape = "final" if event_is_finished else "live"
     return f"{CACHE_PREFIX}{sport_key}:{shape}"
+
+
+def stale_cache_key(sport_key: str, event_is_finished: bool) -> str:
+    """Stale SWR mirror key for one `(sport, finishedness)` discovery slot."""
+    shape = "final" if event_is_finished else "live"
+    return f"{CACHE_PREFIX}stale:{sport_key}:{shape}"
+
+
+def series_cache_key(
+    sport_key: str,
+    event_is_finished: bool,
+    compatible_sport_ids: tuple[int, ...] = (),
+) -> str:
+    """The Redis key for one `(sport, finishedness, compatible_ids)` series check."""
+    shape = "final" if event_is_finished else "live"
+    compat = ",".join(str(sid) for sid in sorted(compatible_sport_ids))
+    return f"{SERIES_CACHE_PREFIX}{sport_key}:{shape}:{compat}"
+
+
+def stale_series_cache_key(
+    sport_key: str,
+    event_is_finished: bool,
+    compatible_sport_ids: tuple[int, ...] = (),
+) -> str:
+    """Stale SWR mirror key for one `(sport, finishedness, compatible_ids)` series check."""
+    shape = "final" if event_is_finished else "live"
+    compat = ",".join(str(sid) for sid in sorted(compatible_sport_ids))
+    return f"{SERIES_CACHE_PREFIX}stale:{sport_key}:{shape}:{compat}"
+
+
+def _decode_series_flag(raw) -> bool | None:
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="ignore")
+    if raw == "1":
+        return True
+    if raw == "0":
+        return False
+    return None
+
+
+def read_series(
+    sport_key: str,
+    event_is_finished: bool,
+    compatible_sport_ids: tuple[int, ...] = (),
+    rc=None,
+) -> bool | None:
+    """Read cached series-market presence (`True`/`False`), or `None` on miss."""
+    client = rc if rc is not None else _client()
+    if client is None:
+        return None
+    key = series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
+    try:
+        raw = client.get(key)
+    except Exception:
+        logger.warning(
+            "series-market discovery: read failed for %s — reader will probe",
+            sport_key,
+        )
+        return None
+    return _decode_series_flag(raw)
+
+
+def read_series_stale(
+    sport_key: str,
+    event_is_finished: bool,
+    compatible_sport_ids: tuple[int, ...] = (),
+    rc=None,
+) -> bool | None:
+    """Read stale SWR mirror for series-market presence, or `None` on miss."""
+    client = rc if rc is not None else _client()
+    if client is None:
+        return None
+    key = stale_series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
+    try:
+        raw = client.get(key)
+    except Exception:
+        return None
+    return _decode_series_flag(raw)
+
+
+def write_series(
+    sport_key: str,
+    event_is_finished: bool,
+    has_series: bool,
+    compatible_sport_ids: tuple[int, ...] = (),
+    rc=None,
+) -> bool:
+    """Persist series-market presence in Redis (`TTL_SERIES_FOUND`/`TTL_SERIES_EMPTY` + stale)."""
+    client = rc if rc is not None else _client()
+    if client is not None:
+        key = series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
+        stale_key = stale_series_cache_key(sport_key, event_is_finished, compatible_sport_ids)
+        ttl = TTL_SERIES_FOUND if has_series else TTL_SERIES_EMPTY
+        stale_ttl = STALE_SERIES_FOUND_TTL if has_series else STALE_SERIES_EMPTY_TTL
+        val = "1" if has_series else "0"
+        try:
+            client.setex(key, ttl, val)
+            try:
+                client.setex(stale_key, stale_ttl, val)
+            except Exception:
+                # Best-effort SWR mirror write; primary cache key is already persisted.
+                logger.debug("series-market discovery: stale mirror write failed for %s", sport_key, exc_info=True)
+            return True
+        except Exception:
+            logger.warning("series-market discovery: write failed for %s", sport_key)
+    return False
 
 
 def _client():
@@ -189,6 +403,19 @@ def _client():
         return get_client()
     except Exception:
         return None
+
+
+def _coerce_int_list(value: object) -> list[int] | None:
+    """Validate and copy a JSON list of non-boolean ints, returning None otherwise."""
+    if not isinstance(value, list):
+        return None
+    out: list[int] = []
+    for item in value:
+        # `True` is an int in Python and would silently become market id 1.
+        if isinstance(item, bool) or not isinstance(item, int):
+            return None
+        out.append(item)
+    return out
 
 
 def decode(raw) -> list[int] | None:
@@ -212,15 +439,7 @@ def decode(raw) -> list[int] | None:
         value = json.loads(raw)
     except Exception:
         return None
-    if not isinstance(value, list):
-        return None
-    out: list[int] = []
-    for item in value:
-        # `True` is an int in Python and would silently become market id 1.
-        if isinstance(item, bool) or not isinstance(item, int):
-            return None
-        out.append(item)
-    return out
+    return _coerce_int_list(value)
 
 
 def ttl_for(market_ids: list[int]) -> int:
@@ -236,6 +455,10 @@ def read(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
     client = rc if rc is not None else _client()
     if client is None:
         return None
+    key = cache_key(sport_key, event_is_finished)
+    cached = _l1_read(client, key)
+    if cached is not None:
+        return cached
     try:
         raw = client.get(cache_key(sport_key, event_is_finished))
     except Exception:
@@ -244,7 +467,89 @@ def read(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
             sport_key,
         )
         return None
-    return decode(raw)
+    decoded = decode(raw)
+    if decoded is not None:
+        _l1_write(client, key, decoded, _read_l1_ttl_s(client, key, ttl_for(decoded)))
+    return decoded
+
+
+def decode_stale(raw, *, now: float | None = None) -> list[int] | None:
+    """Decode a stale SWR mirror payload once its primary freshness window has elapsed."""
+    if raw is None:
+        return None
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8")
+        except Exception:
+            return None
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    stale_after = parsed.get("stale_after")
+    if isinstance(stale_after, bool) or not isinstance(stale_after, (int, float)):
+        return None
+    now_wall = time.time() if now is None else float(now)
+    if now_wall < float(stale_after):
+        return None
+    return _coerce_int_list(parsed.get("ids"))
+
+
+def read_stale(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
+    """Read the bounded stale SWR mirror once the primary freshness window has elapsed."""
+    client = rc if rc is not None else _client()
+    if client is None:
+        return None
+    key = stale_cache_key(sport_key, event_is_finished)
+    cached = _l1_read(client, key)
+    if cached is not None:
+        return cached
+    try:
+        raw = client.get(key)
+    except Exception:
+        return None
+    decoded = decode_stale(raw)
+    if decoded is not None:
+        stale_ttl = STALE_FOUND_TTL if decoded else STALE_EMPTY_TTL
+        _l1_write(client, key, decoded, _read_l1_ttl_s(client, key, stale_ttl))
+    return decoded
+
+
+def _write_redis(
+    client: object, sport_key: str, event_is_finished: bool, market_ids: list[int]
+) -> bool:
+    try:
+        client.setex(
+            cache_key(sport_key, event_is_finished),
+            ttl_for(market_ids),
+            json.dumps(list(market_ids)),
+        )
+    except Exception:
+        logger.warning(
+            "season-market discovery: write failed for %s", sport_key
+        )
+        return False
+    return True
+
+
+def _write_stale_redis(
+    client: object, sport_key: str, event_is_finished: bool, market_ids: list[int]
+) -> None:
+    stale_ttl = STALE_FOUND_TTL if market_ids else STALE_EMPTY_TTL
+    stale_key = stale_cache_key(sport_key, event_is_finished)
+    try:
+        encoded = json.dumps({
+            "ids": [int(mid) for mid in market_ids],
+            "stale_after": time.time() + ttl_for(market_ids),
+        })
+        client.setex(stale_key, stale_ttl, encoded)
+    except Exception:
+        # Best-effort SWR mirror write; primary discovery cache stays intact.
+        logger.debug("season-market discovery: stale mirror write failed for %s", sport_key, exc_info=True)
 
 
 def write(
@@ -261,17 +566,15 @@ def write(
     client = rc if rc is not None else _client()
     if client is None:
         return False
-    try:
-        client.setex(
-            cache_key(sport_key, event_is_finished),
-            ttl_for(market_ids),
-            json.dumps(list(market_ids)),
-        )
-    except Exception:
-        logger.warning(
-            "season-market discovery: write failed for %s", sport_key
-        )
+    if not _write_redis(client, sport_key, event_is_finished, market_ids):
         return False
+    _write_stale_redis(client, sport_key, event_is_finished, market_ids)
+    _l1_write(
+        client,
+        cache_key(sport_key, event_is_finished),
+        market_ids,
+        ttl_for(market_ids),
+    )
     return True
 
 
@@ -312,34 +615,21 @@ def build_task_name(sport_key: str, event_is_finished: bool) -> str:
     return f"season_markets:{shape}:{sport_key}"
 
 
-async def claim_or_await(
-    sport_key: str,
-    event_is_finished: bool,
-    rc=None,
+async def _claim_or_await_slot(
+    task: str,
+    read_fn,
     *,
+    label: str,
+    sport_key: str,
+    rc=None,
     max_wait_seconds: float | None = None,
     sleep=asyncio.sleep,
     clock=time.monotonic,
 ):
-    """After a MISS: take the slot's build lease, or wait for whoever holds it.
-
-    Returns `(market_ids, lease)`:
-
-    * `(ids, None)`  — a peer published while we waited. Use `ids` (possibly
-      `[]`, a real answer — gotcha #53) and do not run the query.
-    * `(None, lease)` — we hold the lease. Run the query, publish, then pass
-      the lease to `release_build` in a `finally`.
-    * `(None, None)` — fail open: no Redis, a lease error, or the wait bound
-      ran out. Run the query exactly as before this lease existed.
-
-    Call it ONLY on a genuine miss. A slot that was read and then rejected
-    (the competition-scope re-check in the route) must not come here: the
-    re-read below would hand back the rejected ids.
-    """
+    """Shared single-flight lease claim / waiter loop for discovery slots."""
     client = rc if rc is not None else await asyncio.to_thread(_client)
     if client is None:
         return None, None
-    task = build_task_name(sport_key, event_is_finished)
     wait_bound = (
         BUILD_LEASE_TTL_SECONDS
         if max_wait_seconds is None
@@ -352,25 +642,21 @@ async def claim_or_await(
         )
         if lease.acquired:
             if lease.token is None:
-                # `redis_unavailable`: acquire failed open, there is no lease.
                 return None, None
-            # A peer can publish and release between our miss and our claim.
-            # One GET here saves a whole scan.
-            market_ids = await asyncio.to_thread(read, sport_key, event_is_finished, rc=client)
-            if market_ids is not None:
+            cached = await asyncio.to_thread(read_fn, client)
+            if cached is not None:
                 await asyncio.to_thread(_single_flight.release, lease, rc=client)
-                return market_ids, None
+                return cached, None
             return None, lease
-        # A peer is building. Wait for its answer while its lease stands.
         while True:
             poll_started = clock()
-            market_ids = await asyncio.to_thread(read, sport_key, event_is_finished, rc=client)
-            if market_ids is not None:
-                return market_ids, None
+            cached = await asyncio.to_thread(read_fn, client)
+            if cached is not None:
+                return cached, None
             if clock() >= deadline:
                 logger.warning(
-                    "season-market discovery: waited %.1fs for a peer's %s build "
-                    "and got nothing — running it here",
+                    "%s: waited %.1fs for a peer's %s build and got nothing — running it here",
+                    label,
                     wait_bound,
                     sport_key,
                 )
@@ -381,20 +667,66 @@ async def claim_or_await(
                 return None, None
             poll_seconds = clock() - poll_started
             if poll_seconds > POLL_REDIS_BUDGET_SECONDS:
-                # Slow without erroring: polling on would stall every request
-                # on this worker. Stop using Redis and run the query here.
                 logger.warning(
-                    "season-market discovery: one poll for %s took %.3fs "
-                    "(budget %ss) — Redis is slow, running the build here",
+                    "%s: one poll for %s took %.3fs (budget %ss) — Redis is slow, running the build here",
+                    label,
                     sport_key,
                     poll_seconds,
                     POLL_REDIS_BUDGET_SECONDS,
                 )
                 return None, None
             if not held:
-                # The holder ended without publishing. Try to take over.
                 break
             await sleep(PEER_POLL_SECONDS)
+
+
+async def claim_or_await(
+    sport_key: str,
+    event_is_finished: bool,
+    rc=None,
+    *,
+    max_wait_seconds: float | None = None,
+    sleep=asyncio.sleep,
+    clock=time.monotonic,
+):
+    """After a MISS: take the slot's build lease, or wait for whoever holds it."""
+    return await _claim_or_await_slot(
+        build_task_name(sport_key, event_is_finished),
+        lambda c: read(sport_key, event_is_finished, rc=c),
+        label="season-market discovery",
+        sport_key=sport_key,
+        rc=rc,
+        max_wait_seconds=max_wait_seconds,
+        sleep=sleep,
+        clock=clock,
+    )
+
+
+async def claim_or_await_series(
+    sport_key: str,
+    event_is_finished: bool,
+    compatible_sport_ids: tuple[int, ...] = (),
+    rc=None,
+    *,
+    max_wait_seconds: float | None = None,
+    sleep=asyncio.sleep,
+    clock=time.monotonic,
+):
+    """After a series-presence MISS: claim lease or await peer result."""
+    compat_tuple = tuple(sorted(compatible_sport_ids))
+    shape = "final" if event_is_finished else "live"
+    compat_tag = ",".join(str(sid) for sid in compat_tuple)
+    task = f"series_markets:{shape}:{sport_key}:{compat_tag}"
+    return await _claim_or_await_slot(
+        task,
+        lambda c: read_series(sport_key, event_is_finished, compat_tuple, rc=c),
+        label="series-market discovery",
+        sport_key=sport_key,
+        rc=rc,
+        max_wait_seconds=max_wait_seconds,
+        sleep=sleep,
+        clock=clock,
+    )
 
 
 def release_build(lease, rc=None) -> bool:

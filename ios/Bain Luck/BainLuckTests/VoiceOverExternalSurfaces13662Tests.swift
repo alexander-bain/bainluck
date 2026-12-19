@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 import XCTest
 @testable import Bain_Luck
 
@@ -232,16 +235,18 @@ final class VoiceOverExternalSurfaces13662Tests: XCTestCase {
         XCTAssertTrue(wristTile.contains("spokenTextExpandingProbabilitySymbols(model.supportingLine)"))
 
         let pinsHome = try String(contentsOf: Self.repoFile("BainLuckWatch Watch App/WatchPinnedHomeView12640.swift"), encoding: .utf8)
+        let futureDetail = try String(contentsOf: Self.repoFile("BainLuckWatch Watch App/WatchFutureDetailView15195.swift"), encoding: .utf8)
         XCTAssertTrue(pinsHome.contains("spokenProbabilityText(formatted.display)"))
         XCTAssertTrue(pinsHome.contains("spokenProbabilityText(probabilityText)"))
-        XCTAssertTrue(pinsHome.contains("WatchRectangularReading.spokenAge"))
+        XCTAssertTrue(pinsHome.contains("WatchRectangularReading.spokenAge") || futureDetail.contains("WatchRectangularReading.spokenAge"))
 
         for rel in [
             "BainLuckWatch Watch App/WatchMatchupGamePageHero297A.swift",
             "BainLuckWatch Watch App/WatchMatchupReading217.swift",
+            "BainLuckWatch Watch App/WatchFutureDetailView15195.swift",
             "BainLuckWatch Watch App/WatchLiveView.swift",
             "BainLuckWatch Watch App/WatchHomeView.swift",
-            "BainLuckWatch Watch App/WatchGlancesView.swift",
+            "BainLuckWatch Watch App/WatchMarquee.swift",
             "BainLuckWatch Watch App/WatchGuessView.swift",
         ] {
             let src = try String(contentsOf: Self.repoFile(rel), encoding: .utf8)
@@ -294,8 +299,13 @@ final class VoiceOverExternalSurfaces13662Tests: XCTestCase {
         XCTAssertEqual(spokenProbabilityText(homeStory.bigNumberText), "less than 1 percent")
 
         let glancesSrc = try String(contentsOf: Self.repoFile("BainLuckWatch Watch App/WatchGlancesView.swift"), encoding: .utf8)
-        XCTAssertTrue(glancesSrc.contains(".accessibilityLabel(spokenProbabilityText(market.probabilityText))"))
+        XCTAssertTrue(glancesSrc.contains("WatchGlanceRowView15205(market: market)"))
         XCTAssertFalse(glancesSrc.contains(#"\(market.probability)%"#))
+
+        let marqueeSrc = try String(contentsOf: Self.repoFile("BainLuckWatch Watch App/WatchMarquee.swift"), encoding: .utf8)
+        XCTAssertTrue(marqueeSrc.contains(".accessibilityLabel(spokenProbabilityText(market.probabilityText))"))
+        XCTAssertTrue(marqueeSrc.contains(".accessibilityLabel(spokenProbabilityText(secondPctText))"))
+        XCTAssertFalse(marqueeSrc.contains(#"\(market.probability)%"#))
 
         let guessSrc = try String(contentsOf: Self.repoFile("BainLuckWatch Watch App/WatchGuessView.swift"), encoding: .utf8)
         XCTAssertTrue(guessSrc.contains(".accessibilityLabel(spokenProbabilityText(q.actualProbabilityText))"))
@@ -307,6 +317,72 @@ final class VoiceOverExternalSurfaces13662Tests: XCTestCase {
         XCTAssertTrue(homeSrc.contains(".accessibilityLabel(spokenProbabilityText(story.bigNumberText))"))
         XCTAssertFalse(homeSrc.contains(#"\(story.bigNumber)%"#))
     }
+
+    #if os(iOS)
+    @MainActor
+    func testWatchGlanceTwoOutcomeRowsSpeakBothProbabilitiesForVoiceOver() throws {
+        let standardMarket = WatchMarket(
+            id: 7004,
+            name: "Will Harbor Ferry keep late night runs?",
+            leader: "Yes",
+            probability: 32,
+            movement: nil,
+            category: "politics",
+            rawProbability: 0.32,
+            secondaryLeader: "No",
+            secondaryProbability: 68,
+            secondaryRawProbability: 0.68
+        )
+        let extremeMarket = WatchMarket(
+            id: 7005,
+            name: "Will Cedar Bridge open before Friday?",
+            leader: "Yes",
+            probability: 0,
+            movement: nil,
+            category: "politics",
+            rawProbability: 0.004,
+            secondaryLeader: "No",
+            secondaryProbability: 100,
+            secondaryRawProbability: 0.996
+        )
+
+        func axStrings(for market: WatchMarket) throws -> [String] {
+            let view = WatchGlanceRowView15205(market: market)
+                .frame(width: 162, height: 197, alignment: .topLeading)
+            let host = hostForMeasurement(view, at: .large)
+            let bounds = CGRect(x: 0, y: 0, width: 162, height: 197)
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            host.view.frame = bounds
+            for _ in 0..<4 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            }
+            return DailyGameAXTreeCall227.strings(in: host)
+        }
+
+        let standardAX = try axStrings(for: standardMarket)
+        let standardJoined = standardAX.joined(separator: " | ")
+        XCTAssertTrue(standardJoined.contains("32 percent"), "Expected '32 percent' in Watch glance AX: \(standardJoined)")
+        XCTAssertTrue(standardJoined.contains("68 percent"), "Expected '68 percent' in Watch glance AX: \(standardJoined)")
+        XCTAssertFalse(standardJoined.contains("%"), "Raw '%' leaked into Watch glance AX: \(standardJoined)")
+
+        let extremeAX = try axStrings(for: extremeMarket)
+        let extremeJoined = extremeAX.joined(separator: " | ")
+        XCTAssertTrue(extremeJoined.contains("less than 1 percent"), "Expected 'less than 1 percent' in Watch glance AX: \(extremeJoined)")
+        XCTAssertTrue(extremeJoined.contains("more than 99 percent"), "Expected 'more than 99 percent' in Watch glance AX: \(extremeJoined)")
+        XCTAssertFalse(extremeJoined.contains("%"), "Raw '%' leaked into extreme Watch glance AX: \(extremeJoined)")
+    }
+    #endif
 }
 
 private extension JSONDecoder {

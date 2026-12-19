@@ -135,6 +135,136 @@ export const PROGRAM_TOP_COPY = {
 } as const;
 
 /**
+ * The owner's Nov 30 list of eight areas Bain Luck needs to get right, how we
+ * know, one plain example each, and only measures that exist today (or "not
+ * measured yet"). Uses "market wording" instead of "question" (`copyRules.ts`)
+ * and writes every copy number as words so every rendered digit comes from
+ * `Figure`, `<time>`, `TruthChip`, or `RepoRefLink`.
+ */
+export const NEEDS_LIST_COPY = {
+  heading: "Eight things we need to be good at, with one plain example each",
+  lead: "Each row says what good looks like, how we check it, one plain example, and today's real number with its date — or not measured yet.",
+  howWeKnowLabel: "How we know:",
+  todayLabel: "Today:",
+  notMeasuredYet: "not measured yet",
+  matchingExamBeforeFound: "On never-seen pairs across three tries, found",
+  matchingExamOf: "of",
+  matchingExamMiddleWrong: "same-market pairs and wrongly joined",
+  matchingExamOr: "or",
+  matchingExamAfterWrong:
+    "pairs that belong apart (fewest and most across three runs on the same pairs; a person still checks every match).",
+  matchingListBefore: "On real markets against our fixed market list, placed",
+  matchingListAfter: "in the right spot.",
+  groupingsExamBefore: "On set-aside grouped cards, a person rated",
+  groupingsExamAfter: "better than a single market alone.",
+  coverageBeforeShown: "NBA points, rebounds and assists ·",
+  coverageShownMiddle: "of",
+  coverageShownAfter: "shown before tip-off.",
+  coverageHeldMiddle: "held and linked across",
+  coverageGamesAfter: "games.",
+  coverageSourceBefore: "Source",
+  cardQualityLeadBefore: "Across fourteen nights, player thumbs up",
+  cardQualityWriterLabel: "on nights the server wrote the set:",
+  cardQualityScheduledLabel: "on scheduled nights:",
+  cardQualityOf: "of",
+  cardQualityRatingsSuffix: "ratings",
+  speedLeadBefore: "Over twenty-four hours, reads taking over two seconds:",
+  speedDiscoverLabel: "Discover and feed reads",
+  speedSearchLabel: "Search",
+  speedRelatedMarketsLabel: "Game page related markets",
+  speedOf: "of",
+  items: {
+    search: {
+      title: "Search",
+      need: "Search puts the team, person, event or market you asked for first, and says plainly when nothing fits.",
+      howWeKnow: "We check how often a fixed search list returns the right page first.",
+      example: "Typing “Lakers” puts the Lakers team page and tonight's game at the top, ahead of minor side props.",
+    },
+    cardQuality: {
+      title: "Card quality",
+      need: "Every card in the games is new, clear and fun to guess.",
+      howWeKnow:
+        "Players rate each card with a thumb, and we read the share of thumbs up by night and by who wrote the set.",
+      example:
+        "A made-up card asking whether Maple Town opens its summer concert hall by June reads clearly in one look and earns thumbs up from players.",
+    },
+    visualVariety: {
+      title: "Visual variety",
+      need: "The home feed shows a varied mix of topics and card shapes, and every card carries a clean, fitting photo or team mark.",
+      howWeKnow: "We count the card shapes in the first ten cards and check sampled cards for wrong or missing pictures.",
+      example: "Scrolling Discover shows game matchups, tournament leaderboards and forecasts with fitting team or topic photos, not ten lookalike text rows.",
+    },
+    discoverOrder: {
+      title: "Discover's order",
+      need: "The biggest stories sit at the top of Discover ahead of minor games.",
+      howWeKnow: "We check how often our order agrees with a person's blind pick between pairs of real cards.",
+      example: "Between a league final tonight and an early-season weekday game, the final comes first.",
+    },
+    groupings: {
+      title: "Grouping creativity",
+      need: "Related markets sit cleanly together on one card with no stray outsider, and grouped cards beat showing just one line on its own.",
+      howWeKnow: "A person grades grouped test cards against their strongest single member, and we inspect live groups for strays.",
+      example: "Contenders for one award or division winner sit together on a single card instead of crowding the feed one by one.",
+    },
+    matching: {
+      title: "Matching",
+      need: "The same event or market across different sites combines into one view, while different markets stay apart so their numbers never mix.",
+      howWeKnow: "We test the matcher on never-seen market pairs across three tries and run real markets against our fixed market list.",
+      example: "Two sites listing “Boston to win the title” combine onto one card, while “Boston to win the first round” stays separate.",
+    },
+    coverage: {
+      title: "Coverage",
+      need: "Every non-crypto game and market a source lists appears on Bain Luck before it begins.",
+      howWeKnow: "We count what a source lists before tip-off against how many markets are held, linked and shown on the site.",
+      example: "Before an NBA tip-off, every player points, rebounds and assists market listed on a prediction site appears on that game's page.",
+    },
+    speed: {
+      title: "Speed",
+      need: "Pages open fast, with at most one read in twenty taking over two seconds (and a tighter bar of one in a hundred after that).",
+      howWeKnow: "We track real page-read wait times across seven nights and check slow spots on browse and search routes.",
+      example: "Tapping a game card or running a search opens the numbers right away instead of sitting behind a spinner.",
+    },
+  },
+} as const;
+
+export const LADDER_COPY = {
+  heading: "The four-step ladder",
+  lead: "Every area goes through the same four steps. Each cell states whether the step is met, under way, tested and not yet met, or not started, along with the total, its date, and what it waits on. Counts are totals only: never a single card, pick, or name.",
+  areaColumnLabel: "Area",
+  stepBadgeLabel: {
+    met: "Met",
+    under_way: "Under way",
+    tested_not_yet: "Tested, not yet",
+    not_started: "Not started",
+    not_applicable: "Does not apply",
+  },
+  waitsOnPrefix: "Waits on:",
+  ofWord: "of",
+  steps: {
+    strongModel: {
+      orderLabel: "Step one",
+      title: "A strong model can do it",
+      metWhen: "On forty blind picks, a person keeps at least as many from the strong model as from what readers see today.",
+    },
+    humanGrades: {
+      orderLabel: "Step two",
+      title: "A person's grades exist",
+      metWhen: "Two hundred graded items for the area, fifty of them held back.",
+    },
+    judgeAgreement: {
+      orderLabel: "Step three",
+      title: "A judge agrees with a person",
+      metWhen: "The judge agrees with a person on eight of ten held-back items.",
+    },
+    cheaperModel: {
+      orderLabel: "Step four",
+      title: "A cheaper model does it",
+      metWhen: "The cheaper model lands within five points of the strong one, and a person confirms on forty blind picks.",
+    },
+  },
+} as const;
+
+/**
  * The story below the top screen (Alex, Nov 6, 2:04 PM: "tell our ENTIRE story
  * to an interested party in approachable language"). The whole stack, one
  * chapter per step: a few plain sentences each, and at most a picture. No word

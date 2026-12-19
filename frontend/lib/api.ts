@@ -343,12 +343,12 @@ async function apiFetch<T>(
         continue;
       }
       if (isTimeout) {
-        throw new Error(`Request timeout: ${endpoint}`);
+        throw new Error("The request timed out. Wait a moment and try again.");
       }
       throw err;
     }
   }
-  throw new Error(`Request failed after ${maxRetries + 1} attempts: ${endpoint}`);
+  throw new Error("We could not reach the server. Check your connection and try again.");
 }
 
 /**
@@ -579,7 +579,7 @@ export async function searchEvents(params: {
   tags?: string[];
   page?: number;
   per_page?: number;
-}, options?: { signal?: AbortSignal }): Promise<SearchResponse> {
+}, options?: { signal?: AbortSignal; cache?: RequestCache }): Promise<SearchResponse> {
   const searchParams = new URLSearchParams();
   searchParams.set("q", params.q);
   if (params.sport) searchParams.set("sport", params.sport);
@@ -597,6 +597,7 @@ export async function searchEvents(params: {
   return apiFetch<SearchResponse>(`/api/events/search?${searchParams.toString()}`, {
     headers,
     signal: options?.signal,
+    ...(options?.cache ? { cache: options.cache } : {}),
   });
 }
 
@@ -694,12 +695,36 @@ export interface TypeaheadResponse {
   did_you_mean?: string;
 }
 
+export interface SearchCompletion {
+  text: string;
+  type: "team" | "futures" | "event";
+  sport_key?: string | null;
+  team_slug?: string | null;
+  event_id?: number | null;
+  market_id?: number | null;
+}
+
+export interface SearchCompletionsResponse {
+  query: string;
+  completions: SearchCompletion[];
+}
+
 export async function fetchTypeahead(
   q: string,
   signal?: AbortSignal
 ): Promise<TypeaheadResponse> {
   return apiFetch<TypeaheadResponse>(
     `/api/events/typeahead?q=${encodeURIComponent(q)}`,
+    { signal }
+  );
+}
+
+export async function fetchSearchCompletions(
+  q: string,
+  signal?: AbortSignal
+): Promise<SearchCompletionsResponse> {
+  return apiFetch<SearchCompletionsResponse>(
+    `/api/events/search/completions?q=${encodeURIComponent(q)}`,
     { signal }
   );
 }
@@ -3173,6 +3198,56 @@ export interface CalibrationNonexclusiveBundleFilter {
 
 export async function fetchCalibration(): Promise<CalibrationData> {
   return apiFetch<CalibrationData>("/api/calibration");
+}
+
+export interface EvalsLadderGradeCount {
+  graded: number;
+  latest_at: string | null;
+}
+
+export interface EvalsLadderGradesResponse {
+  daily_cards: EvalsLadderGradeCount;
+  rodeo_cards: EvalsLadderGradeCount;
+  groupings: EvalsLadderGradeCount;
+}
+
+export async function fetchEvalsLadderGrades(): Promise<EvalsLadderGradesResponse> {
+  return apiFetch<EvalsLadderGradesResponse>("/api/evals/ladder-grades");
+}
+
+export interface EvalsSearchSummary {
+  as_of: string;
+  weighted_by: string;
+  practice: {
+    searches: number;
+    graded: number;
+    excluded?: number;
+    total_weight: number;
+    right_first: number;
+    wrong_first: number;
+    unclear: number;
+    nothing_shown: number;
+  };
+  held_back: {
+    searches: number;
+    graded: number;
+  };
+}
+
+export async function fetchEvalsSearch(): Promise<EvalsSearchSummary> {
+  return apiFetch<EvalsSearchSummary>("/api/evals/search");
+}
+
+export interface EvalsGroupingsSummary {
+  as_of: string;
+  total: number;
+  keep: number;
+  kill: number;
+  keep_rate: number;
+}
+
+export async function fetchEvalsGroupings(): Promise<EvalsGroupingsSummary> {
+  return apiFetch<EvalsGroupingsSummary>("/api/evals/groupings");
 }
 
 /** L2-103 Item 2: a real sample of the outcomes inside one calibration bucket,

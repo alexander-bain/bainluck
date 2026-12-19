@@ -179,7 +179,11 @@ describe("15330 Step 1: own public-board rows matched by entry_id under assigned
     const meRowEl = host.querySelector('[data-testid="public-board-row-me"]');
     expect(meRowEl?.textContent).toContain("Bright Otter");
     expect(meRowEl?.querySelector('[data-testid="public-board-you-badge"]')?.textContent).toBe("You");
+    expect(host.querySelector('[data-testid="public-row-menu-42"]')).toBeNull();
     expect(host.querySelector('[data-testid="public-report-42"]')).toBeNull();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="public-row-menu-43"]')?.click();
+    });
     expect(host.querySelector('[data-testid="public-report-43"]')).not.toBeNull();
     expect(seenBoardEntryIds).toContain("42");
     expect(loadGame(DAILY_PACK)?.here[0]?.entryId).toBe(42);
@@ -253,7 +257,11 @@ describe("15330 Step 1: own public-board rows matched by entry_id under assigned
     const meRowEl = host.querySelector('[data-testid="public-board-row-me"]');
     expect(meRowEl?.textContent).toContain("Bright Otter");
     expect(meRowEl?.querySelector('[data-testid="public-board-you-badge"]')?.textContent).toBe("You");
+    expect(host.querySelector('[data-testid="public-row-menu-42"]')).toBeNull();
     expect(host.querySelector('[data-testid="public-report-42"]')).toBeNull();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="public-row-menu-43"]')?.click();
+    });
     expect(host.querySelector('[data-testid="public-report-43"]')).not.toBeNull();
   });
 
@@ -321,7 +329,11 @@ describe("15330 Step 1: own public-board rows matched by entry_id under assigned
     const meRowEl = host.querySelector('[data-testid="public-board-row-me"]');
     expect(meRowEl?.textContent).toContain("Warm Finch");
     expect(meRowEl?.querySelector('[data-testid="public-board-you-badge"]')?.textContent).toBe("You");
+    expect(host.querySelector('[data-testid="public-row-menu-91"]')).toBeNull();
     expect(host.querySelector('[data-testid="public-report-91"]')).toBeNull();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="public-row-menu-92"]')?.click();
+    });
     expect(host.querySelector('[data-testid="public-report-92"]')).not.toBeNull();
   });
 
@@ -405,7 +417,11 @@ describe("15330 Step 1: own public-board rows matched by entry_id under assigned
     const meRowEl = host.querySelector('[data-testid="public-board-row-me"]');
     expect(meRowEl?.textContent).toContain("Calm Heron");
     expect(meRowEl?.querySelector('[data-testid="public-board-you-badge"]')?.textContent).toBe("You");
+    expect(host.querySelector('[data-testid="public-row-menu-77"]')).toBeNull();
     expect(host.querySelector('[data-testid="public-report-77"]')).toBeNull();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="public-row-menu-78"]')?.click();
+    });
     expect(host.querySelector('[data-testid="public-report-78"]')).not.toBeNull();
   });
 });

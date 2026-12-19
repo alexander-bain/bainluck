@@ -977,136 +977,35 @@ struct WatchSelectedGameView: View {
         let age = WatchObservationAge(observedAt: observed, now: now)
         let reading = currentPickerReading(game)
         let compactUnavailable = dynamicTypeSize.isAccessibilitySize && game.status == nil && game.homeProbabilityText == nil
+        let selectedMetadata = picker.games.first { store.isSelected(eventID: $0.id) }
+        let forecastAgeText = currentPickerForecastAgeText(game, age: age)
+        let fallbackAgeText = currentPickerFallbackAgeText(
+            game,
+            observed: observed,
+            clockName: clockName,
+            age: age,
+            compactUnavailable: compactUnavailable
+        )
+        let spokenValue = currentPickerSpokenValue(game, reading: reading, age: age, clockName: clockName)
         return Button {
             WatchTelemetry.shared.action(.reselectGame, surface: .picker)
             store.select(eventID: rowID)
             choosingGame = false
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize && store.isRestoredReading {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text("Saved · \(game.stateLabel)").foregroundStyle(.orange)
-                                Spacer(minLength: 4)
-                                Text("Return").foregroundStyle(.primary)
-                            }
-                            .fixedSize(horizontal: true, vertical: false)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Saved · \(game.stateLabel)").foregroundStyle(.orange)
-                                Label("Return", systemImage: "arrow.uturn.backward").foregroundStyle(.primary)
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
-                    } else if dynamicTypeSize.isAccessibilitySize {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(compactUnavailable ? "State unavailable" : game.stateLabel)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                Spacer(minLength: 4)
-                                Label("Return", systemImage: "arrow.uturn.backward").foregroundStyle(.primary)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(compactUnavailable ? "State unavailable" : game.stateLabel)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                Spacer(minLength: 4)
-                                Text("Return").foregroundStyle(.primary)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(compactUnavailable ? "State unavailable" : game.stateLabel)
-                                Label("Return", systemImage: "arrow.uturn.backward").foregroundStyle(.primary)
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
-                    } else {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Label(store.isRestoredReading ? "Saved · \(game.stateLabel)" : game.stateLabel,
-                                  systemImage: "bookmark.fill")
-                                .foregroundStyle(store.isRestoredReading ? Color.orange : Color.secondary)
-                            Spacer(minLength: 4)
-                            Label("Return", systemImage: "arrow.uturn.backward").foregroundStyle(.primary)
-                        }
-                    }
-                }
-                .font(.footnote).foregroundStyle(.secondary)
-                if game.status?.lowercased() == "scheduled", let start = game.commenceTime {
-                    Text(start, format: .dateTime.month().day().hour().minute())
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("watch.pick-start.\(rowID)")
-                }
-                if !dynamicTypeSize.isAccessibilitySize || !game.showsForecast || game.homeProbabilityText == nil {
-                    pickerMatchup(away: game.awayTeam, home: game.homeTeam,
-                                  metadata: picker.games.first { store.isSelected(eventID: $0.id) })
-                }
-                if game.showsForecast, let probability = game.homeProbabilityText {
-                    Text("\(game.homeTeam) win probability")
-                        .font(.footnote)
-                        .fixedSize(horizontal: false, vertical: true)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(probability).font(.title2.bold()).monospacedDigit()
-                            Text(age.compactText.map { compact in
-                                if game.isLive, age.isStale, let obs = game.probabilityObservedAt {
-                                    return "As of \(WatchRectangularReading.asOfClock(obs))"
-                                }
-                                return compact
-                            } ?? "Observation time unavailable")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(probability).font(.title2.bold()).monospacedDigit()
-                            Text(age.compactText.map { compact in
-                                if game.isLive, age.isStale, let obs = game.probabilityObservedAt {
-                                    return "As of \(WatchRectangularReading.asOfClock(obs))"
-                                }
-                                return compact
-                            } ?? "Observation time unavailable")
-                                .font(.footnote).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                } else {
-                    Text(compactUnavailable ? game.missingProbabilityText(at: now) : reading).font(.footnote.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if dynamicTypeSize.isAccessibilitySize && game.showsForecast && game.homeProbabilityText != nil {
-                    pickerMatchup(away: game.awayTeam, home: game.homeTeam,
-                                  metadata: picker.games.first { store.isSelected(eventID: $0.id) })
-                }
-                if !game.showsForecast || game.homeProbabilityText == nil {
-                    Text(age.compactText.map { compact in
-                        let obs = game.showsForecast ? game.probabilityObservedAt : game.scoreObservedAt
-                        if game.isLive, age.isStale, let obs {
-                            return "\(clockName) · As of \(WatchRectangularReading.asOfClock(obs))"
-                        }
-                        return "\(clockName) observed \(compact)"
-                    } ?? (compactUnavailable ? "Observation time unavailable" : "\(clockName) observation time unavailable"))
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if store.isRestoredReading {
-                    Text("Refresh to confirm")
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+            currentPickerLabel(
+                game,
+                rowID: rowID,
+                now: now,
+                reading: reading,
+                compactUnavailable: compactUnavailable,
+                forecastAgeText: forecastAgeText,
+                fallbackAgeText: fallbackAgeText,
+                selectedMetadata: selectedMetadata
+            )
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(game.awayTeam) at \(game.homeTeam). \(game.stateLabel). Your game")
-        .accessibilityValue([store.isRestoredReading ? "Saved reading. Refresh to confirm." : nil,
-                             game.status?.lowercased() == "scheduled" ? game.commenceTime.map {
-                                 "Scheduled start " + $0.formatted(.dateTime.month().day().hour().minute())
-                             } : nil,
-                             reading, age.spokenText.map { "\(clockName) observed \($0)" } ?? "\(clockName) observation time unavailable",
-                             game.isLive && age.isStale ? "May be out of date." : nil]
-            .compactMap { $0 }.joined(separator: " "))
+        .accessibilityValue(spokenValue)
         .accessibilityAddTraits(.isSelected)
         .accessibilityIdentifier("watch.pick.\(rowID)")
         .accessibilityHint("Returns to your current game without changing the selection.")
@@ -1122,6 +1021,171 @@ struct WatchSelectedGameView: View {
             return game.isFinal ? "Final score unavailable" : "Last reported score unavailable"
         }
         return "\(game.isFinal ? "Final score" : "Last reported score") · \(away)–\(home)"
+    }
+
+    private func currentPickerForecastAgeText(_ game: WatchSelectedGame, age: WatchObservationAge) -> String {
+        guard let compact = age.compactText else { return "Observation time unavailable" }
+        if game.isLive, age.isStale, let obs = game.probabilityObservedAt {
+            return "As of \(WatchRectangularReading.asOfClock(obs))"
+        }
+        return compact
+    }
+
+    private func currentPickerFallbackAgeText(
+        _ game: WatchSelectedGame,
+        observed: Date?,
+        clockName: String,
+        age: WatchObservationAge,
+        compactUnavailable: Bool
+    ) -> String {
+        guard let compact = age.compactText else {
+            return compactUnavailable ? "Observation time unavailable" : "\(clockName) observation time unavailable"
+        }
+        if game.isLive, age.isStale, let observed {
+            return "\(clockName) · As of \(WatchRectangularReading.asOfClock(observed))"
+        }
+        return "\(clockName) observed \(compact)"
+    }
+
+    private func currentPickerSpokenValue(
+        _ game: WatchSelectedGame,
+        reading: String,
+        age: WatchObservationAge,
+        clockName: String
+    ) -> String {
+        let scheduled = game.status?.lowercased() == "scheduled"
+            ? game.commenceTime.map { "Scheduled start " + $0.formatted(.dateTime.month().day().hour().minute()) }
+            : nil
+        let observation = age.spokenText.map { "\(clockName) observed \($0)" } ?? "\(clockName) observation time unavailable"
+        return [
+            store.isRestoredReading ? "Saved reading. Refresh to confirm." : nil,
+            scheduled,
+            reading,
+            observation,
+            game.isLive && age.isStale ? "May be out of date." : nil,
+        ].compactMap { $0 }.joined(separator: " ")
+    }
+
+    private func currentPickerLabel(
+        _ game: WatchSelectedGame,
+        rowID: Int,
+        now: Date,
+        reading: String,
+        compactUnavailable: Bool,
+        forecastAgeText: String,
+        fallbackAgeText: String,
+        selectedMetadata: WatchFeedEvent?
+    ) -> some View {
+        let accessibilityForecast = dynamicTypeSize.isAccessibilitySize && game.showsForecast && game.homeProbabilityText != nil
+        return VStack(alignment: .leading, spacing: 4) {
+            currentPickerHeader(game, compactUnavailable: compactUnavailable)
+                .font(.footnote).foregroundStyle(.secondary)
+            if game.status?.lowercased() == "scheduled", let start = game.commenceTime {
+                Text(start, format: .dateTime.month().day().hour().minute())
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("watch.pick-start.\(rowID)")
+            }
+            if !accessibilityForecast {
+                pickerMatchup(away: game.awayTeam, home: game.homeTeam, metadata: selectedMetadata)
+            }
+            if game.showsForecast, let probability = game.homeProbabilityText {
+                currentPickerForecast(game, probability: probability, forecastAgeText: forecastAgeText)
+            } else {
+                Text(compactUnavailable ? game.missingProbabilityText(at: now) : reading).font(.footnote.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if accessibilityForecast {
+                pickerMatchup(away: game.awayTeam, home: game.homeTeam, metadata: selectedMetadata)
+            }
+            if !game.showsForecast || game.homeProbabilityText == nil {
+                Text(fallbackAgeText)
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if store.isRestoredReading {
+                Text("Refresh to confirm")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder
+    private func currentPickerHeader(_ game: WatchSelectedGame, compactUnavailable: Bool) -> some View {
+        if dynamicTypeSize.isAccessibilitySize && store.isRestoredReading {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Saved · \(game.stateLabel)").foregroundStyle(.orange)
+                    Spacer(minLength: 4)
+                    Text("Return").foregroundStyle(.primary)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Saved · \(game.stateLabel)").foregroundStyle(.orange)
+                    Label("Return", systemImage: "arrow.uturn.backward").foregroundStyle(.primary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if dynamicTypeSize.isAccessibilitySize {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(compactUnavailable ? "State unavailable" : game.stateLabel)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 4)
+                    Label("Return", systemImage: "arrow.uturn.backward").foregroundStyle(.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(compactUnavailable ? "State unavailable" : game.stateLabel)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 4)
+                    Text("Return").foregroundStyle(.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(compactUnavailable ? "State unavailable" : game.stateLabel)
+                    Label("Return", systemImage: "arrow.uturn.backward").foregroundStyle(.primary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Label(store.isRestoredReading ? "Saved · \(game.stateLabel)" : game.stateLabel,
+                      systemImage: "bookmark.fill")
+                    .foregroundStyle(store.isRestoredReading ? Color.orange : Color.secondary)
+                Spacer(minLength: 4)
+                Label("Return", systemImage: "arrow.uturn.backward").foregroundStyle(.primary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func currentPickerForecast(
+        _ game: WatchSelectedGame,
+        probability: String,
+        forecastAgeText: String
+    ) -> some View {
+        Text("\(game.homeTeam) win probability")
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(probability).font(.title2.bold()).monospacedDigit()
+                Text(forecastAgeText)
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(probability).font(.title2.bold()).monospacedDigit()
+                Text(forecastAgeText)
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
 }

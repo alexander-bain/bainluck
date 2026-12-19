@@ -62,6 +62,15 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "guess_admin_return_counts",
         "guess_admin_quality",
         "funnel_summary",
+        "bug_report_detail",
+        "ranking_label_comparisons_export",
+        "ranking_label_answers_export",
+        "guess_showdown_finished_rounds",
+        "guess_why_not_card",
+        "ranking_label_batch",
+        "ranking_size_pairs_picks",
+        "containers_preview_kit_pages",
+        "ranking_all_grades",
     ]
     assert paths == [
         "/api/admin/ranking/grades",
@@ -76,9 +85,19 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "/api/guess/admin/return-counts",
         "/api/guess/admin/quality",
         "/api/admin/funnel-summary",
+        None,
+        "/api/admin/ranking/label/comparisons-export",
+        "/api/admin/ranking/label/answers-export",
+        "/api/guess/showdown/admin/finished-rounds",
+        "/api/guess/admin/why-not-card",
+        None,
+        "/api/admin/ranking/size-pairs-picks",
+        "/api/containers/preview/kit-pages",
+        "/api/admin/ranking/all-grades",
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
     assert entries[7]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]
+    assert entries[12]["templates"] == ["/api/admin/bug-reports/{report_id}"]
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
@@ -423,3 +442,220 @@ def test_celery_task_metrics_allows_valid_task_names(address):
 def test_celery_task_metrics_refuses_slash_dotdot_and_bare_root(address):
     with pytest.raises(rr.ReadOnlyRefusedError):
         rr.validate_request(address)
+
+
+def test_bug_report_detail_allows_single_report_and_refuses_list_screenshot_and_patch():
+    path, query = rr.validate_request("/api/admin/bug-reports/339")
+    assert path == "/api/admin/bug-reports/339"
+    assert query == ""
+
+    for refused in (
+        "/api/admin/bug-reports",
+        "/api/admin/bug-reports/",
+        "/api/admin/bug-reports/339/screenshot",
+        "/api/admin/bug-reports/../dashboard",
+    ):
+        with pytest.raises(rr.ReadOnlyRefusedError):
+            rr.validate_request(refused)
+
+    with pytest.raises(rr.ReadOnlyRefusedError):
+        rr.validate_request("/api/admin/bug-reports/339", method="PATCH")
+
+
+_COMPARISONS = "/api/admin/ranking/label/comparisons-export"
+
+
+_DRAFTS = "/api/admin/ranking/label/answers-export?batch_id=label-drafts-example"
+_PROTECTED = (
+    _COMPARISONS,
+    _DRAFTS,
+    "/api/admin/ranking/label/answers-export?batch%5Fid=label%2Ddrafts%2Dx",
+)
+
+
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_comparison_reader_uses_only_designated_read_grant(monkeypatch, address):
+    # These exports exclude the general machine credential.
+    sentinel = "r" * 40
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", sentinel)
+    monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
+    sent = []
+
+    def fake_open(req, timeout):
+        sent.append(req)
+        return _FakeResponse(b'{"count": 0, "rows": []}')
+
+    payload, line = rr.readonly_get(
+        address, issue="14083", lane="test", urlopen=fake_open
+    )
+    assert len(sent) == 1
+    assert sent[0].full_url == rr.DEFAULT_API + address
+    assert sent[0].get_method() == "GET"
+    assert sent[0].get_header("Authorization") == "Bearer " + sentinel
+    assert payload == {"count": 0, "rows": []}
+    assert address in line and sentinel not in line and SECRET_TOKEN not in line
+
+
+@pytest.mark.parametrize("configured", ["r" * 31])
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_comparisons_refuse_before_any_connection_without_read_grant(
+    monkeypatch, configured, address
+):
+    monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", configured)
+    with pytest.raises(rr.ReadOnlyRefusedError, match="ADMIN_READONLY_TOKEN"):
+        rr.readonly_get(
+            address,
+            issue="14083",
+            lane="test",
+            urlopen=lambda *a, **kw: pytest.fail("unexpected connection"),
+        )
+
+
+@pytest.mark.parametrize("heroku_value", [None, "", " ", "r" * 31])
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_comparisons_refuse_before_target_request_when_heroku_lacks_read_grant(
+    monkeypatch, heroku_value, address
+):
+    monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
+    monkeypatch.delenv("ADMIN_READONLY_TOKEN", raising=False)
+    heroku_key = "heroku-secret-key-859a"
+    fake_netrc = MagicMock()
+    fake_netrc.authenticators.return_value = ("user", None, heroku_key)
+    monkeypatch.setattr(rr.netrc, "netrc", lambda: fake_netrc)
+
+    urls = []
+
+    def fake_open(req, timeout=30):
+        urls.append(req.full_url)
+        if req.full_url == "https://api.heroku.com/apps/bainluck/config-vars":
+            cfg = {"ADMIN_TOKEN": SECRET_TOKEN}
+            if heroku_value is not None:
+                cfg["ADMIN_READONLY_TOKEN"] = heroku_value
+            return _FakeResponse(json.dumps(cfg).encode("utf-8"))
+        raise AssertionError(f"unexpected request to {req.full_url}")
+
+    with pytest.raises(rr.ReadOnlyRefusedError, match="ADMIN_READONLY_TOKEN"):
+        rr.readonly_get(
+            address,
+            issue="14083",
+            lane="test",
+            urlopen=fake_open,
+        )
+    assert urls == ["https://api.heroku.com/apps/bainluck/config-vars"]
+
+
+@pytest.mark.parametrize("env_value", [None, "", " "])
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_comparisons_read_grant_from_heroku_config_vars_in_memory(
+    monkeypatch, env_value, address
+):
+    ro_token = "r" * 40
+    heroku_key = "heroku-secret-key-859a"
+    monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
+    if env_value is None:
+        monkeypatch.delenv("ADMIN_READONLY_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("ADMIN_READONLY_TOKEN", env_value)
+    fake_netrc = MagicMock()
+    fake_netrc.authenticators.return_value = ("user", None, heroku_key)
+    monkeypatch.setattr(rr.netrc, "netrc", lambda: fake_netrc)
+
+    seen_reqs = []
+
+    def fake_open(req, timeout=60):
+        seen_reqs.append((req.full_url, req.get_method(), req.get_header("Authorization")))
+        if req.full_url == "https://api.heroku.com/apps/bainluck/config-vars":
+            return _FakeResponse(
+                json.dumps({"ADMIN_TOKEN": SECRET_TOKEN, "ADMIN_READONLY_TOKEN": ro_token}).encode("utf-8")
+            )
+        return _FakeResponse(b'{"count": 50, "rows": []}')
+
+    payload, line = rr.readonly_get(
+        address,
+        issue="14083",
+        lane="Atlas",
+        urlopen=fake_open,
+    )
+    assert payload == {"count": 50, "rows": []}
+    assert seen_reqs == [
+        ("https://api.heroku.com/apps/bainluck/config-vars", "GET", f"Bearer {heroku_key}"),
+        (rr.DEFAULT_API + address, "GET", f"Bearer {ro_token}"),
+    ]
+    assert ro_token not in line and heroku_key not in line and SECRET_TOKEN not in line
+
+
+def test_read_admin_readonly_token_never_leaks_heroku_key_on_error(monkeypatch):
+    monkeypatch.delenv("ADMIN_READONLY_TOKEN", raising=False)
+    heroku_key = "heroku-secret-key-xyz987"
+    fake_netrc = MagicMock()
+    fake_netrc.authenticators.return_value = ("user", None, heroku_key)
+
+    def fail_open(req, timeout=30):
+        raise urllib.error.URLError(f"failed with {heroku_key}")
+
+    with pytest.raises(rr.ReadOnlyRequestError) as excinfo:
+        rr.read_admin_readonly_token(urlopen=fail_open, netrc_loader=lambda: fake_netrc)
+    assert heroku_key not in str(excinfo.value)
+    assert "[REDACTED]" in str(excinfo.value)
+
+
+def test_localhost_export_never_fetches_heroku_read_grant(monkeypatch):
+    monkeypatch.delenv("ADMIN_READONLY_TOKEN", raising=False)
+    monkeypatch.setenv("BAINLUCK_API", "http://127.0.0.1:8000")
+    with pytest.raises(rr.ReadOnlyRefusedError, match="test provider"):
+        rr.readonly_get(
+            _COMPARISONS,
+            issue="14083",
+            lane="Atlas",
+            urlopen=lambda *a, **kw: pytest.fail("network must not be called"),
+        )
+
+
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_read_grant_stays_off_other_routes_and_local_hosts(monkeypatch, address):
+    monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", "r" * 40)
+    sent = []
+
+    def fake_open(req, timeout):
+        sent.append(req)
+        return _FakeResponse(b"{}")
+
+    rr.readonly_get(
+        "/api/admin/ranking/label/answers-export",
+        issue="14083",
+        lane="test",
+        urlopen=fake_open,
+    )
+    assert sent[0].get_header("Authorization") == "Bearer " + SECRET_TOKEN
+    with pytest.raises(rr.ReadOnlyRefusedError):
+        rr.readonly_get(
+            address,
+            issue="14083",
+            lane="test",
+            urlopen=fake_open,
+            api_base="http://127.0.0.1:7070",
+        )
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("address", _PROTECTED)
+def test_comparison_failure_never_retries_or_exposes_the_read_grant(
+    monkeypatch, capsys, address
+):
+    sentinel = "r" * 40
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", sentinel)
+    monkeypatch.setenv("ADMIN_TOKEN", SECRET_TOKEN)
+    sent = []
+
+    def fake_open(req, timeout):
+        sent.append(req)
+        raise urllib.error.HTTPError(req.full_url, 403, sentinel, hdrs={}, fp=None)
+
+    monkeypatch.setattr(rr, "_default_no_redirect_urlopen", fake_open)
+    assert rr.main(["--lane", "test", "--issue", "14083", address]) == 2
+    out = capsys.readouterr()
+    assert len(sent) == 1
+    assert sentinel not in out.err + out.out
+    assert "403" in out.err

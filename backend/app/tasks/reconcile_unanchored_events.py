@@ -109,7 +109,7 @@ five careful predicates in five places is what R1–R5 were.
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any
 
 from sqlalchemy import text
 
@@ -147,6 +147,11 @@ DISPOSITION_ANCHORED_NO_DUPLICATE = "ANCHORED_NO_DUPLICATE"
 DISPOSITION_ANCHORED_TWIN_UNSEEN = "ANCHORED_TWIN_UNSEEN"
 DISPOSITION_NO_CHANNEL = "NO_ANCHOR_CHANNEL"
 DISPOSITION_AWAITING = "AWAITING_ANCHOR"
+#: A row carrying ``provenance:duplicate-of:<kept_id>``; counted separately so
+#: it is never reported as ``ANCHORED_NO_DUPLICATE`` and never drained by this
+#: id-keyed pass. The tag has two writers today (the collision channel and hand
+#: corrections), which the census cannot tell apart.
+DISPOSITION_TAGGED_DUPLICATE = "TAGGED_DUPLICATE"
 
 #: The two dispositions the old single bucket collapsed into. Kept as a named pair
 #: rather than left implicit, because the ONE thing a reader must not do with the
@@ -168,6 +173,13 @@ def _creating_sources(event_tags: Any) -> list[str]:
     return [t[len(prefix):] for t in event_tags if isinstance(t, str) and t.startswith(prefix)]
 
 
+def _has_duplicate_of_tag(event_tags: Any) -> bool:
+    """True when the row carries a ``provenance:duplicate-of:*`` tag."""
+    if not isinstance(event_tags, (list, tuple)):
+        return False
+    return any(isinstance(t, str) and t.startswith("provenance:duplicate-of:") for t in event_tags)
+
+
 def classify_row(row: Any) -> str:
     """One disposition per unanchored row. Pure — no DB, no clock.
 
@@ -175,8 +187,13 @@ def classify_row(row: Any) -> str:
     (rows sharing at least one of this row's non-null ids) and
     ``shadow_twin_count`` (rows that look like the same game and share NO id).
     """
+    if _has_duplicate_of_tag(getattr(row, "event_tags", None)):
+        return DISPOSITION_TAGGED_DUPLICATE
+
     ids = {col: getattr(row, col, None) for col in PROVIDER_ID_COLUMNS}
-    anchored = any(v is not None for v in ids.values())
+    anchored = any(v is not None for v in ids.values()) or bool(
+        getattr(row, "has_game_anchor", False)
+    )
 
     if anchored:
         # An id DID arrive. Three separate questions follow, and the old code
@@ -212,18 +229,32 @@ _CENSUS_SQL = text(
            e.external_id,
            e.espn_id,
            e.statpal_fixture_id,
+           EXISTS (
+             SELECT 1 FROM event_provider_anchors a
+              WHERE a.event_id = e.id AND a.id_kind = 'game'
+           ) AS has_game_anchor,
            (
-             SELECT COUNT(*) FROM events o
-              WHERE o.id <> e.id
-                AND (
-                     (e.external_id IS NOT NULL AND o.external_id = e.external_id)
-                  OR (e.espn_id IS NOT NULL AND o.espn_id = e.espn_id)
-                  OR (e.statpal_fixture_id IS NOT NULL
-                      AND o.statpal_fixture_id = e.statpal_fixture_id)
-                )
+             SELECT COUNT(*) FROM (
+               SELECT o.id FROM events o
+                WHERE o.id <> e.id
+                  AND e.external_id IS NOT NULL AND o.external_id = e.external_id
+               UNION
+               SELECT o.id FROM events o
+                WHERE o.id <> e.id
+                  AND e.espn_id IS NOT NULL AND o.espn_id = e.espn_id
+               UNION
+               SELECT o.id FROM events o
+                WHERE o.id <> e.id
+                  AND e.statpal_fixture_id IS NOT NULL
+                  AND o.statpal_fixture_id = e.statpal_fixture_id
+             ) t
            ) AS twin_count,
            CASE WHEN (e.external_id IS NOT NULL OR e.espn_id IS NOT NULL
-                      OR e.statpal_fixture_id IS NOT NULL) THEN (
+                      OR e.statpal_fixture_id IS NOT NULL
+                      OR EXISTS (
+                           SELECT 1 FROM event_provider_anchors a
+                            WHERE a.event_id = e.id AND a.id_kind = 'game'
+                      )) THEN (
              -- The METER, not a merge predicate. See the module docstring: this
              -- is the name-and-time reading ruling 048 deleted, computed here
              -- ONLY so an invisible duplicate stops being counted as a success.
@@ -292,15 +323,22 @@ _TWIN_SQL = text(
     SELECT o.id, o.external_id, o.espn_id, o.statpal_fixture_id,
            o.home_team_name, o.away_team_name, o.commence_time
       FROM events o
-     WHERE o.id <> :eid
-       AND (
-            (CAST(:external_id AS varchar) IS NOT NULL
-             AND o.external_id = CAST(:external_id AS varchar))
-         OR (CAST(:espn_id AS varchar) IS NOT NULL
-             AND o.espn_id = CAST(:espn_id AS varchar))
-         OR (CAST(:statpal_fixture_id AS varchar) IS NOT NULL
-             AND o.statpal_fixture_id = CAST(:statpal_fixture_id AS varchar))
-       )
+     WHERE o.id IN (
+       SELECT o1.id FROM events o1
+        WHERE o1.id <> :eid
+          AND CAST(:external_id AS varchar) IS NOT NULL
+          AND o1.external_id = CAST(:external_id AS varchar)
+       UNION
+       SELECT o2.id FROM events o2
+        WHERE o2.id <> :eid
+          AND CAST(:espn_id AS varchar) IS NOT NULL
+          AND o2.espn_id = CAST(:espn_id AS varchar)
+       UNION
+       SELECT o3.id FROM events o3
+        WHERE o3.id <> :eid
+          AND CAST(:statpal_fixture_id AS varchar) IS NOT NULL
+          AND o3.statpal_fixture_id = CAST(:statpal_fixture_id AS varchar)
+     )
     """
 )
 
@@ -333,6 +371,7 @@ async def reconcile(
         DISPOSITION_ANCHORED_TWIN_UNSEEN: 0,
         DISPOSITION_NO_CHANNEL: 0,
         DISPOSITION_AWAITING: 0,
+        DISPOSITION_TAGGED_DUPLICATE: 0,
     }
     drained: list[dict[str, Any]] = []
     refused: list[dict[str, Any]] = []
@@ -401,22 +440,24 @@ async def reconcile(
             continue
 
         for twin in twins:
+            twin_row = _Row(twin)
+            shared_cols = [
+                col for col in PROVIDER_ID_COLUMNS
+                if getattr(row, col, None) is not None
+                and getattr(row, col, None) == twin[col]
+            ]
             pair = {
                 "unanchored_event_id": row.id,
                 "twin_event_id": twin["id"],
                 "matchup": f"{row.away_team_name} @ {row.home_team_name}",
-                "shared_on": [
-                    col for col in PROVIDER_ID_COLUMNS
-                    if getattr(row, col, None) is not None
-                    and getattr(row, col, None) == twin[col]
-                ],
+                "shared_on": shared_cols,
             }
             try:
                 # The invariant, immediately before any destructive step — even
                 # though the SQL above is already id-keyed. The redundancy is the
                 # design: the query proves the candidate set was chosen correctly,
                 # this proves the row in hand is safe to destroy now.
-                assert_mergeable(row, _Row(twin), context="reconcile_unanchored_events")
+                assert_mergeable(row, twin_row, context="reconcile_unanchored_events")
             except UnanchoredMergeRefused as exc:
                 refused.append({**pair, "reason": str(exc)[:300]})
                 continue
@@ -544,6 +585,7 @@ class _Row:
         "id", "sport_id", "commence_time", "status", "home_team_name",
         "away_team_name", "event_tags", "external_id", "espn_id",
         "statpal_fixture_id", "twin_count", "shadow_twin_count",
+        "has_game_anchor",
     )
 
     def __init__(self, mapping):

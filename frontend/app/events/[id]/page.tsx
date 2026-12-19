@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import dynamic from "next/dynamic";
+import { preloadableDynamic } from "@/lib/preloadDynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
@@ -94,45 +95,62 @@ import {
 import EventPageHeadline199 from "@/components/event/EventPageHeadline199";
 import { isEndedWithoutReportedResult, resolveEventPageHeadline199 } from "@/lib/eventPageHeadline199";
 import FinalGameWinnerQuote from "@/components/event/FinalGameWinnerQuote";
-const ChartSkeleton = () => <div className="animate-pulse h-48 bg-surface-card rounded-xl" />;
-const OddsChart = dynamic(() => import("@/components/OddsChart"), { ssr: false, loading: ChartSkeleton });
-const ScoreDifferentialChart = dynamic(() => import("@/components/ScoreDifferentialChart"), { ssr: false, loading: ChartSkeleton });
+import GamePlayCardPlaceholder from "@/components/event/GamePlayCardPlaceholder";
+const ChartSkeleton = () => <div className="animate-pulse min-h-[412px] bg-surface-card rounded-xl" />;
+const OddsChart = preloadableDynamic(() => import("@/components/OddsChart"), { loading: ChartSkeleton });
+const ScoreDifferentialChart = preloadableDynamic(() => import("@/components/ScoreDifferentialChart"), { loading: ChartSkeleton });
 // #10539: mounted only on the page's own admission decision, so a skeleton holds its place while it loads.
-const ProjectedFinalPointsModule = dynamic(() => import("@/components/event/ProjectedFinalPointsModule"), { ssr: false, loading: ChartSkeleton });
-const BookmakerTable = dynamic(() => import("@/components/BookmakerTable"), { ssr: false });
-const RelatedFutures = dynamic(() => import("@/components/RelatedFutures"), { ssr: false });
-const GamePlayCard = dynamic(() => import("@/components/GamePlayCard"), { ssr: false });
-const SeriesProbability = dynamic(() => import("@/components/SeriesProbability"), { ssr: false });
-const TotalPointsSpectrum = dynamic(() => import("@/components/TotalPointsSpectrum"), { ssr: false });
-const DuringPlayerPropsMatrix = dynamic(() => import("@/components/DuringPlayerPropsMatrix"), { ssr: false, loading: ChartSkeleton });
-const PlayerPropsDashboard = dynamic(() => import("@/components/PlayerPropsDashboard"), { ssr: false, loading: ChartSkeleton });
+const ProjectedFinalPointsModule = preloadableDynamic(() => import("@/components/event/ProjectedFinalPointsModule"), { loading: ChartSkeleton });
+const BookmakerTable = preloadableDynamic(() => import("@/components/BookmakerTable"));
+const RelatedFutures = preloadableDynamic(() => import("@/components/RelatedFutures"));
+const GamePlayCard = preloadableDynamic(() => import("@/components/GamePlayCard"), { loading: GamePlayCardPlaceholder });
+const SeriesProbability = preloadableDynamic(() => import("@/components/SeriesProbability"));
+const DuringPlayerPropsMatrix = preloadableDynamic(() => import("@/components/DuringPlayerPropsMatrix"), { loading: ChartSkeleton });
+const PlayerPropsDashboard = preloadableDynamic(() => import("@/components/PlayerPropsDashboard"), { loading: ChartSkeleton });
 // UX-P098: the rail LEADS the props body, so it is a static import — a dynamic
 // one would paint a skeleton in the one slot the page is supposed to answer first.
 import PropDivergenceRail from "@/components/PropDivergenceRail";
 import OriginBackControl from "@/components/OriginBackControl";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import { gameOrigin } from "@/lib/futuresReturnOrigin";
-const SpecialEventMarkets = dynamic(() => import("@/components/SpecialEventMarkets"), { ssr: false });
-const MarketBrowser = dynamic(() => import("@/components/event/MarketBrowser"), { ssr: false });
-const GameLineBrowser = dynamic(() => import("@/components/event/GameLineBrowser"), { ssr: false });
-const QuestionCatalog = dynamic(() => import("@/components/event/QuestionCatalog"), { ssr: false });
+const SpecialEventMarkets = preloadableDynamic(() => import("@/components/SpecialEventMarkets"));
+const MarketBrowser = preloadableDynamic(() => import("@/components/event/MarketBrowser"));
+const GameLineBrowser = preloadableDynamic(() => import("@/components/event/GameLineBrowser"));
+const QuestionCatalog = preloadableDynamic(() => import("@/components/event/QuestionCatalog"));
 // #10346 pilot: three supported takeaways, only with ?highlights=preview on an event we hold evidence for.
-const EventHighlightsPreview = dynamic(() => import("@/components/event/EventHighlightsPreview"), { ssr: false });
+const EventHighlightsPreview = preloadableDynamic(() => import("@/components/event/EventHighlightsPreview"));
 import { ALL_MARKETS_ANCHOR_ID, HIGHLIGHTS_PREVIEW_PARAM, highlightsPreviewFor } from "@/lib/eventHighlightsPreview";
-const MarketMapSection = dynamic(() => import("@/components/MarketMapSection"), { ssr: false, loading: ChartSkeleton });
+const MarketMapSection = preloadableDynamic(() => import("@/components/MarketMapSection"), { loading: ChartSkeleton });
 // UX-P152: the tournament's sections OF this page. Dynamic and below the fold —
 // 94 events on the whole site render it and none of them should pay for it in
 // the initial bundle.
-const TournamentExtensions = dynamic(() => import("@/components/event/TournamentExtensions"), { ssr: false });
+const TournamentExtensions = preloadableDynamic(() => import("@/components/event/TournamentExtensions"));
 /* #2448: the way back UP the container. Same SWR key as the sections below, so
    the two are one request. Renders nothing off-tournament. */
-const TournamentBackLink = dynamic(
-  () => import("@/components/event/TournamentExtensions").then((m) => m.TournamentBackLink),
-  { ssr: false }
+const TournamentBackLink = preloadableDynamic(
+  () => import("@/components/event/TournamentExtensions").then((m) => m.TournamentBackLink)
 );
 // L2-118 Phase 1: the archetype-agnostic props body (SCRIPT / DIVERGENCE / WHAT HIT).
-const PropsSection = dynamic(() => import("@/components/event/PropsSection"), { ssr: false });
+const PropsSection = preloadableDynamic(() => import("@/components/event/PropsSection"));
 import type { PropMark } from "@/components/event/PropsSection";
+
+const BELOW_HERO_DYNAMIC_COMPONENTS = [
+  ScoreDifferentialChart,
+  ProjectedFinalPointsModule,
+  BookmakerTable,
+  RelatedFutures,
+  SeriesProbability,
+  DuringPlayerPropsMatrix,
+  PlayerPropsDashboard,
+  SpecialEventMarkets,
+  MarketBrowser,
+  GameLineBrowser,
+  QuestionCatalog,
+  EventHighlightsPreview,
+  MarketMapSection,
+  TournamentExtensions,
+  PropsSection,
+];
 import { indexPropRowsByScriptKey, verifyScriptGrade } from "@/lib/propGrade";
 import { isChildTitleMark } from "@/lib/propFamily";
 import { countDrawnPlayerProps, groupPlayerPropsWithCoverage, type BoxScorePlayer } from "@/lib/playerPropsGrouping";
@@ -143,6 +161,7 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import SectionErrorBoundary from "@/components/SectionErrorBoundary";
 import ErrorMessage from "@/components/ErrorMessage";
 import { describeLoadFailure } from "@/lib/loadFailure";
+import EventLoadFailureLinks, { nonDuplicateEventMessage } from "@/components/event/EventLoadFailureCard";
 import Tooltip from "@/components/Tooltip";
 import RelatedByTag from "@/components/RelatedByTag";
 import { getLeagueDisplay } from "@/lib/sportCategories";
@@ -385,7 +404,7 @@ export default function EventPage({ params }: EventPageProps) {
   );
 
   const {
-    data: event,
+    data: servedEvent,
     error: eventError,
     isLoading: eventLoading,
     mutate: refreshEvent,
@@ -419,6 +438,13 @@ export default function EventPage({ params }: EventPageProps) {
       onSuccess: (stored) => { storedEventRef.current = stored; setLastRefresh(Date.now()); },
     }
   );
+  const event =
+    servedEvent &&
+    typeof servedEvent.id === "number" &&
+    typeof servedEvent.home_team === "string" &&
+    typeof servedEvent.away_team === "string"
+      ? servedEvent
+      : undefined;
   // #9051: a ref, so the push effect does not re-run — and re-apply its frame —
   // on every cache write.
   heldEventRef.current = event;
@@ -1030,6 +1056,94 @@ export default function EventPage({ params }: EventPageProps) {
   const quoteHistoryRangeRef = useRef(fullHistoryRequested);
   quoteHistoryRangeRef.current = fullHistoryRequested;
 
+  const hasValidPointTimestamp = (item: unknown): boolean => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const ts = (item as { timestamp?: unknown }).timestamp;
+    return typeof ts === "string" && ts.trim().length > 0 && !Number.isNaN(Date.parse(ts));
+  };
+  const hasValidProbabilityRange = (value: unknown): boolean =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+  const hasValidProbabilityPoint = (item: unknown, mode: "score" | "series" | "aggregate"): boolean => {
+    if (!hasValidPointTimestamp(item)) return false;
+    if (mode === "score") return true;
+    const point = item as Record<string, unknown>;
+    if (mode === "aggregate") {
+      return hasValidProbabilityRange(point.home_probability);
+    }
+    const probKeys = [
+      "home_probability",
+      "away_probability",
+      "draw_probability",
+      "home_win_probability",
+      "away_win_probability",
+      "draw_win_probability",
+    ] as const;
+    let hasProbField = false;
+    for (const key of probKeys) {
+      if (key in point) {
+        hasProbField = true;
+        const val = point[key];
+        if (val !== null && val !== undefined && !hasValidProbabilityRange(val)) {
+          return false;
+        }
+      }
+    }
+    return hasProbField;
+  };
+  const hasInvalidHistoryItem = (arr: unknown, mode: "score" | "series" | "aggregate" = "series"): boolean =>
+    Array.isArray(arr) && arr.some((item) => !hasValidProbabilityPoint(item, mode));
+  const hasNonArrayWhenPresent = (arr: unknown): boolean =>
+    arr !== undefined && arr !== null && !Array.isArray(arr);
+  const hasInvalidHistorySeriesMap = (seriesMap: unknown): boolean =>
+    !!seriesMap &&
+    typeof seriesMap === "object" &&
+    !Array.isArray(seriesMap) &&
+    Object.values(seriesMap).some(
+      (points) => !Array.isArray(points) || hasInvalidHistoryItem(points, "series"),
+    );
+  const isMalformedHistoryPayload = (raw: unknown): boolean => {
+    if (raw === null) return true;
+    if (raw === undefined) return false;
+    if (typeof raw !== "object" || Array.isArray(raw)) return true;
+    const candidate = raw as {
+      history?: unknown;
+      score_history?: unknown;
+      espn_history?: unknown;
+      win_prob_history?: unknown;
+      aggregate_line?: unknown;
+      bookmaker_history?: unknown;
+    };
+    const bookmakerNonMap =
+      candidate.bookmaker_history !== undefined &&
+      candidate.bookmaker_history !== null &&
+      (typeof candidate.bookmaker_history !== "object" || Array.isArray(candidate.bookmaker_history));
+    const winProbNonCollection =
+      candidate.win_prob_history !== undefined &&
+      candidate.win_prob_history !== null &&
+      typeof candidate.win_prob_history !== "object";
+    return (
+      (!Array.isArray(candidate.history) &&
+        !Array.isArray(candidate.score_history) &&
+        !Array.isArray(candidate.espn_history) &&
+        !Array.isArray(candidate.win_prob_history) &&
+        !Array.isArray(candidate.aggregate_line) &&
+        (!candidate.bookmaker_history || typeof candidate.bookmaker_history !== "object" || Array.isArray(candidate.bookmaker_history))) ||
+      hasNonArrayWhenPresent(candidate.history) ||
+      hasNonArrayWhenPresent(candidate.score_history) ||
+      hasNonArrayWhenPresent(candidate.espn_history) ||
+      hasNonArrayWhenPresent(candidate.aggregate_line) ||
+      bookmakerNonMap ||
+      winProbNonCollection ||
+      hasInvalidHistoryItem(candidate.history, "series") ||
+      hasInvalidHistoryItem(candidate.score_history, "score") ||
+      hasInvalidHistoryItem(candidate.espn_history, "series") ||
+      hasInvalidHistoryItem(candidate.win_prob_history, "series") ||
+      hasInvalidHistoryItem(candidate.aggregate_line, "aggregate") ||
+      hasInvalidHistorySeriesMap(candidate.win_prob_history) ||
+      hasInvalidHistorySeriesMap(candidate.bookmaker_history)
+    );
+  };
+
   const {
     data: servedHistory,
     error: historyError,
@@ -1041,13 +1155,18 @@ export default function EventPage({ params }: EventPageProps) {
     // the document parks at parse time are one expression. Two builders that must stay equal is the
     // exact shape of the LAT-P171/P172 duplicate-fetch defect. #6948 puts the range on the same
     // footing — the boot parks `&range=since_start` from this same constant.
-    () =>
-      fetchEventHistory(
+    async () => {
+      const raw = await fetchEventHistory(
         eventId,
         EVENT_BOOT_HISTORY_HOURS,
         historyRangeParam(fullHistoryRequested),
         takeFreshRead(freshNextHistoryReadRef)
-      ),
+      );
+      if (isMalformedHistoryPayload(raw)) {
+        throw { status: 502, message: "History returned an unreadable response." };
+      }
+      return raw;
+    },
     {
       refreshInterval: isLive ? LIVE_REFRESH_INTERVAL : SCHEDULED_REFRESH_INTERVAL,
       // The key changes when the latch flips, and without this the chart would blank to its
@@ -1291,6 +1410,9 @@ export default function EventPage({ params }: EventPageProps) {
      `latestBlendPoint` fallback keep reading the merged array; only the chart's
      "is there a blend to draw" question is re-pointed. */
   const backendBlendServed = (servedHistory?.aggregate_line?.length ?? 0) > 0;
+  const historyMalformed =
+    (!historyLoading && !historyError && historyData === null) ||
+    (!!historyData && isMalformedHistoryPayload(historyData));
 
   /* ── #3612: A GAME THAT HAS BEGUN DOES NOT PROMISE THAT TRACKING WILL BEGIN ──
      No source has ever written a price for this event — no odds history, no
@@ -1329,6 +1451,7 @@ export default function EventPage({ params }: EventPageProps) {
      on the same test would have turned a wrong sentence into a missing chart,
      which is worse. The predicate below asks the question the chart asks. */
   const historyHoldsASeries =
+    !historyMalformed &&
     !!historyData &&
     ((historyData.history?.length ?? 0) > 0 ||
       hasAnyWinProbData(historyData) ||
@@ -1336,11 +1459,19 @@ export default function EventPage({ params }: EventPageProps) {
       Object.values(historyData.bookmaker_history ?? {}).some(
         (points) => Array.isArray(points) && points.length > 0,
       ));
+  /* #14341 Call 365:
+     - When `has_price_history === false`, we know before `/history` returns that
+       nothing will arrive, so on a begun game we suppress the chart card from first
+       paint (no 642 pt mount-then-delete jump).
+     - When `has_price_history === true`, hold the chart card seat at full height;
+       even if `/history` later resolves empty, keep the card and let `OddsChart`
+       show one plain line inside the seat instead of collapsing 642 pt. */
   const hasNoPriceHistoryAtAll =
-    !historyLoading &&
-    !historyError &&
-    !!historyData &&
-    !historyHoldsASeries;
+    !historyHoldsASeries &&
+    !historyMalformed &&
+    event?.has_price_history !== true &&
+    (event?.has_price_history === false ||
+      (!historyLoading && !historyError && !!historyData));
   /* #8800: A FAILED REFRESH IS NOT A MISSING CHART. SWR keeps the last good
      body when a refetch fails, but the chart card used to test the error first,
      so one failed 32-second poll on a live game swapped a drawn chart for
@@ -1348,7 +1479,13 @@ export default function EventPage({ params }: EventPageProps) {
      height change jumped the page under the reader's thumb. The error box is for
      a card with nothing to draw — the same five-series question as above — and
      keeps its Retry there; a curve we hold stays drawn through the failure. */
-  const showHistoryError = !!historyError && !historyHoldsASeries;
+  const showHistoryError = (!!historyError || historyMalformed) && !historyHoldsASeries;
+  const historyFailureDescriptor = historyError
+    ? describeLoadFailure(
+        historyError as { status?: number; message?: string } | null | undefined,
+        "history",
+      )
+    : null;
   const eventHasBegun = hasStarted || !isPregameStatus(event?.status);
   const suppressWinProbabilityCard = hasNoPriceHistoryAtAll && eventHasBegun;
 
@@ -1428,6 +1565,15 @@ export default function EventPage({ params }: EventPageProps) {
 
   // Game-level markets (totals spectrum, player props)
   const { data: servedGameMarkets } = useGameMarketsStream(eventId, event?.id ?? eventId, isFinished);
+  const [gameMarketsFallbackReady, setGameMarketsFallbackReady] = useState(false);
+  useEffect(() => {
+    setGameMarketsFallbackReady(false);
+    if (servedGameMarkets !== undefined) return;
+    const timer = window.setTimeout(() => setGameMarketsFallbackReady(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [eventId, servedGameMarkets]);
+  const gameMarketsReady =
+    typeof window === "undefined" || servedGameMarkets !== undefined || gameMarketsFallbackReady;
 
   // #10294 — the event row's score as of the NEWER of the page's two reads of it.
   // Detail is re-read every 120 s while the stream is connected; game markets every
@@ -1495,11 +1641,55 @@ export default function EventPage({ params }: EventPageProps) {
     { revalidateOnFocus: false, dedupingInterval: 300000 }
   );
 
+  // #14341: warm RelatedFutures and all lazy section chunks at page boot so
+  // sections below the hero paint together once their chunks and game markets arrive.
+  useSWR<RelatedFuturesResponse>(
+    Number.isSafeInteger(eventId) && eventId > 0 ? ["related-futures", eventId] : null,
+    () => fetchRelatedFutures(eventId),
+    { revalidateOnFocus: false, dedupingInterval: 300000 }
+  );
+  const hasPreloadableChunks =
+    typeof window !== "undefined" &&
+    BELOW_HERO_DYNAMIC_COMPONENTS.some((cmp) => {
+      const target = cmp as { preload?: () => unknown; render?: { preload?: () => unknown } } | null;
+      return typeof (target?.preload ?? target?.render?.preload) === "function";
+    });
+  const [belowHeroChunksReady, setBelowHeroChunksReady] = useState(!hasPreloadableChunks);
+  useEffect(() => {
+    let active = true;
+    const preload = (cmp: unknown): Promise<unknown> => {
+      try {
+        const target = cmp as { preload?: () => unknown; render?: { preload?: () => unknown } } | null;
+        const fn = target?.preload ?? target?.render?.preload;
+        if (typeof fn === "function") return Promise.resolve(fn());
+      } catch {
+        // Preload errors must not wedge below-hero sections hidden.
+      }
+      return Promise.resolve();
+    };
+    void preload(OddsChart);
+    void preload(GamePlayCard);
+    void preload(TournamentBackLink);
+    const fallbackTimer = window.setTimeout(() => {
+      if (active) setBelowHeroChunksReady(true);
+    }, 8000);
+    void Promise.allSettled(BELOW_HERO_DYNAMIC_COMPONENTS.map(preload)).then(() => {
+      window.clearTimeout(fallbackTimer);
+      if (active) setBelowHeroChunksReady(true);
+    });
+    return () => {
+      active = false;
+      window.clearTimeout(fallbackTimer);
+    };
+  }, []);
+  const belowHeroReady = belowHeroChunksReady && gameMarketsReady;
+
   // Ranked nuggets strip + map (owner-only preview behind /api/admin/whoami switch)
   const {
     data: eventNuggets,
     isLoading: eventNuggetsLoading,
     error: eventNuggetsError,
+    mutate: refreshEventNuggets,
   } = useSWR<EventNuggetsResponse>(
     ownerNuggets.shouldFetch && event ? ["event-nuggets", event.id] : null,
     () => fetchEventNuggets(event!.id, 12),
@@ -1635,18 +1825,32 @@ export default function EventPage({ params }: EventPageProps) {
   // more than 3 minutes after the nominal start?" test was answered by a market
   // price and always said no. It is removed; every marker now stands at its own
   // evidenced time. See `derivePeriodBoundaries`.
+  const safeScoringPlays = useMemo(() => {
+    const rawPlays = historyData?.scoring_plays;
+    if (!Array.isArray(rawPlays)) return undefined;
+    return rawPlays.filter(
+      (play): play is NonNullable<typeof rawPlays>[number] =>
+        Boolean(play) &&
+        typeof play === "object" &&
+        !Array.isArray(play) &&
+        typeof (play as { timestamp?: unknown }).timestamp === "string" &&
+        (play as { timestamp: string }).timestamp.trim().length > 0 &&
+        Number.isFinite(Date.parse((play as { timestamp: string }).timestamp)),
+    );
+  }, [historyData?.scoring_plays]);
+
   const periodBoundaries = useMemo(() => {
     return derivePeriodBoundaries(
       historyData?.espn_history,
       historyData?.win_prob_history,
-      historyData?.scoring_plays,
+      safeScoringPlays,
       historyData?.period_markers,
       // #4888: ESPN's box-score fallback serves bare digits ("3"), which the
       // chart drew as an unlabelled dashed rule. The sport is what turns that
       // into "Q3" — see BARE_PERIOD_UNIT in lib/periodMarkers.ts.
       event?.sport,
     );
-  }, [historyData?.espn_history, historyData?.win_prob_history, historyData?.scoring_plays, historyData?.period_markers, event?.sport]);
+  }, [historyData?.espn_history, historyData?.win_prob_history, safeScoringPlays, historyData?.period_markers, event?.sport]);
 
   // #10539: the ONE projected-final-points decision. The module draws it and the
   // Score Differential card steps aside on it — never two answers to one question.
@@ -1829,7 +2033,7 @@ export default function EventPage({ params }: EventPageProps) {
   const sharedChartDomain = useMemo(
     () =>
       computeSharedChartDomain(
-        historyData,
+        historyMalformed ? null : historyData,
         chartTimeRange,
         event?.status,
         event?.commence_time,
@@ -1839,7 +2043,7 @@ export default function EventPage({ params }: EventPageProps) {
         previewChartAt,
         endedWithoutResult,
       ),
-    [historyData, chartTimeRange, event?.commence_time, event?.status, event?.sport, periodBoundaries, previewChartAt, endedWithoutResult],
+    [historyMalformed, historyData, chartTimeRange, event?.commence_time, event?.status, event?.sport, periodBoundaries, previewChartAt, endedWithoutResult],
   );
   const lastChartReading = endedWithoutResult && sharedChartDomain ? (
     <span className="text-[11px] text-text-muted">
@@ -2201,7 +2405,7 @@ export default function EventPage({ params }: EventPageProps) {
     // claim is the `!event` branch below, which reads the real failure.
     const loadingView = eventLoadingView(pastSlowLoadMark);
     return (
-      <div className="py-12 flex flex-col items-center gap-4">
+      <div className="min-h-[85vh] py-12 flex flex-col items-center justify-center gap-4">
         <LoadingSpinner
           text={atlasOptIn && !pastSlowLoadMark ? ATLAS_STATE_COPY.loading : loadingView.text}
         />
@@ -2252,14 +2456,17 @@ export default function EventPage({ params }: EventPageProps) {
   if (!event) {
     const failure = describeLoadFailure(eventError, "event");
     return (
-      <ErrorMessage
-        title={failure.title}
-        message={failure.message}
-        onRetry={failure.retryable ? () => refreshEvent() : undefined}
-        // #5857: a retired fixture (410) and a missing one (404) are answers,
-        // not failures, and this card used to paint both in danger red.
-        tone={failure.tone}
-      />
+      <div className="space-y-4" data-testid="event-error-state">
+        <ErrorMessage
+          title={failure.title}
+          message={nonDuplicateEventMessage(failure)}
+          onRetry={failure.retryable ? () => refreshEvent() : undefined}
+          // #5857: a retired fixture (410) and a missing one (404) are answers,
+          // not failures, and this card used to paint both in danger red.
+          tone={failure.tone}
+        />
+        <EventLoadFailureLinks />
+      </div>
     );
   }
 
@@ -2841,7 +3048,7 @@ export default function EventPage({ params }: EventPageProps) {
   // here would open the card over nothing on a game with no played score.
   const hasScoreDiffData = (effectivelyLive || isFinished || hasStarted) && !heroScoreIsStoppageFiller && !!historyData && (
     (sportsbookProjectionDrawable(event?.sport || undefined) && (historyData.history ?? []).some(
-      (p) => p.projected_home_score != null && p.projected_away_score != null
+      (p) => !!p && typeof p === "object" && p.projected_home_score != null && p.projected_away_score != null
     )) ||
     drawsActualScore
   );
@@ -3316,8 +3523,8 @@ export default function EventPage({ params }: EventPageProps) {
         {/* Chart Header — v2: title + freshness. `relative`: the status's tap
             details hang from this row (#10200). */}
         <div className="relative px-4 sm:px-5 py-3 flex items-center justify-between">
-          <div className="flex min-w-0 items-center gap-3">
-            <h2 className="shrink-0 text-[13px] font-semibold text-text-primary">Win Probability</h2>
+          <div className="flex min-w-0 min-h-[36px] items-start gap-3">
+            <h2 className="shrink-0 pt-px text-[13px] font-semibold text-text-primary">Win Probability</h2>
             {/* #10200 — the page's one freshness answer now lives here, beside
                 the chart it describes: a state, never a ticker (#8336). */}
             {connectionStatusVisible && connectionStatus(true, connectionStatusQuiet)}
@@ -3346,21 +3553,34 @@ export default function EventPage({ params }: EventPageProps) {
         {/* Chart Content */}
         <div className="p-4 sm:p-5">
           {historyLoading ? (
-            <div className="h-48 flex items-center justify-center">
+            <div className="min-h-[412px] flex items-center justify-center">
               <LoadingSpinner size="sm" />
             </div>
           ) : showHistoryError ? (
-            <div className="h-48 flex flex-col items-center justify-center text-sm text-text-secondary gap-2">
-              <span>Unable to load history</span>
-              <span className="text-xs text-text-muted">
-                {historyError?.message || 'Unknown error'}
+            <div
+              role={historyFailureDescriptor?.tone === "info" ? "status" : "alert"}
+              data-testid="event-history-error"
+              className="h-48 flex flex-col items-center justify-center text-sm text-text-secondary gap-2 text-center px-4"
+            >
+              <span className="font-medium text-text-primary">
+                {historyFailureDescriptor?.tone === "info"
+                  ? historyFailureDescriptor.title
+                  : "Unable to load history"}
               </span>
-              <button
-                onClick={() => refreshHistory()}
-                className="text-xs text-blue-600 hover:underline mt-2"
-              >
-                Retry
-              </button>
+              <span className="text-xs text-text-muted max-w-sm">
+                {historyFailureDescriptor
+                  ? historyFailureDescriptor.message
+                  : "History data was unreadable. Try again in a moment."}
+              </span>
+              {(historyMalformed || historyFailureDescriptor?.retryable !== false) && (
+                <button
+                  type="button"
+                  onClick={() => void refreshHistory()}
+                  className="min-h-[44px] px-3 text-xs font-medium text-accent-brand hover:underline mt-1"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           ) : (
             /* #3612: THE PAGE NO LONGER KEEPS ITS OWN COPY OF THE EMPTY STATE.
@@ -3390,7 +3610,7 @@ export default function EventPage({ params }: EventPageProps) {
               espnHistory={historyData?.espn_history}
               winProbHistory={historyData?.win_prob_history}
               winProbSources={historyData?.win_prob_sources}
-              scoringPlays={historyData?.scoring_plays}
+              scoringPlays={safeScoringPlays}
               scoreHistory={historyData?.score_history}
               aggregateLine={previewChartLine}
               aggregateEndpointIdentity={chartEndpoint}
@@ -3426,36 +3646,40 @@ export default function EventPage({ params }: EventPageProps) {
             />
           )}
           {/* Game Play Card — shows score/period/play as user hovers the chart */}
-          {!endedWithoutResult && (effectivelyLive || isFinished || hasStarted) && historyData ? (
-            <GamePlayCard
-              activePoint={activeChartPoint}
-              homeTeam={event.home_team}
-              awayTeam={event.away_team}
-              homeTeamColor={effectiveHomePrimary}
-              awayTeamColor={effectiveAwayPrimary}
-              awayTeamSecondaryColor={resolvedAwaySecondary || event.away_team_data?.secondary_color || undefined}
-              homeTeamLogo={event.home_team_data?.logo_small || undefined}
-              awayTeamLogo={event.away_team_data?.logo_small || undefined}
-              lastPoint={restingChartPoint}
-              /* #6238 — the same single derivation the hero reads, handed to
-                 the readout below the chart. On `/events/15305024` (2–2 final)
-                 this card printed `Citizen 1% — Steelers 99%` two cards above
-                 its own "Tie — Won" markets row. */
-              awayWithheld={awaySlotWithheld}
-              /* #6684 — this badge read `Bottom 8th 0:00` on every live MLB
-                 game. The KEY, not a derived boolean: `trustedLiveClock` holds
-                 the other three rules about painting ESPN's clock and holds
-                 this one too. See the prop's own note. */
-              sportKey={event.sport || undefined}
-              /* #9441 — a finished soccer page rested on `—`: its history has
-                 no period, so only the final score can say the game is over. */
-              restingFinalScore={
-                isFinished && event.home_score != null && event.away_score != null
-                  ? { home: event.home_score, away: event.away_score }
-                  : null
-              }
-            />
-          ) : null}
+          {!endedWithoutResult && (effectivelyLive || isFinished || hasStarted) && (
+            historyData ? (
+              <GamePlayCard
+                activePoint={activeChartPoint}
+                homeTeam={event.home_team}
+                awayTeam={event.away_team}
+                homeTeamColor={effectiveHomePrimary}
+                awayTeamColor={effectiveAwayPrimary}
+                awayTeamSecondaryColor={resolvedAwaySecondary || event.away_team_data?.secondary_color || undefined}
+                homeTeamLogo={event.home_team_data?.logo_small || undefined}
+                awayTeamLogo={event.away_team_data?.logo_small || undefined}
+                lastPoint={restingChartPoint}
+                /* #6238 — the same single derivation the hero reads, handed to
+                   the readout below the chart. On `/events/15305024` (2–2 final)
+                   this card printed `Citizen 1% — Steelers 99%` two cards above
+                   its own "Tie — Won" markets row. */
+                awayWithheld={awaySlotWithheld}
+                /* #6684 — this badge read `Bottom 8th 0:00` on every live MLB
+                   game. The KEY, not a derived boolean: `trustedLiveClock` holds
+                   the other three rules about painting ESPN's clock and holds
+                   this one too. See the prop's own note. */
+                sportKey={event.sport || undefined}
+                /* #9441 — a finished soccer page rested on `—`: its history has
+                   no period, so only the final score can say the game is over. */
+                restingFinalScore={
+                  isFinished && event.home_score != null && event.away_score != null
+                    ? { home: event.home_score, away: event.away_score }
+                    : null
+                }
+              />
+            ) : historyLoading ? (
+              <GamePlayCardPlaceholder />
+            ) : null
+          )}
         </div>
 
         {/* Chart footer: the per-sportsbook table's disclosure.
@@ -3533,6 +3757,8 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
 
       <div className="empty:hidden max-lg:order-2 space-y-3 min-w-0" data-testid="event-featured-projection">
+      {belowHeroReady ? (
+      <>
       {/* #10539: projected final points replaces the Score Differential card when — and only when —
           the page's one decision admits it. Every refusal keeps the differential, and a projection
           that fails to load or draw hands its place back to the differential rather than leaving
@@ -3553,10 +3779,25 @@ export default function EventPage({ params }: EventPageProps) {
 
       <FinalGameWinnerQuote quote={servedGameMarkets?.open_winner_quote}
         eventId={event.id} finished={isFinished} closedIds={servedGameMarkets?.closed_winner_market_ids} />
+      </>
+      ) : (
+        <div
+          className="animate-pulse rounded-xl border border-surface-border bg-surface-card p-4 space-y-2.5"
+          data-testid="event-below-hero-placeholder"
+          aria-busy="true"
+          aria-label="Loading more details"
+        >
+          <div className="h-4 w-36 rounded bg-surface-elevated" />
+          <div className="h-3 w-52 rounded bg-surface-elevated" />
+          <div className="h-16 w-full rounded-lg bg-surface-elevated" />
+        </div>
+      )}
       </div>
       </div>
 
       <div className="max-lg:contents lg:flex lg:flex-col lg:gap-3 lg:min-w-0" data-testid="event-side-column">
+      {belowHeroReady && (
+      <>
       <div className="empty:hidden max-lg:order-3 space-y-3 min-w-0" data-testid="event-side-lead">
       {showSharedPinBanner && showConsentBanner && (
         <SharedLinkPinBanner
@@ -3648,6 +3889,7 @@ export default function EventPage({ params }: EventPageProps) {
             data={eventNuggets}
             isLoading={eventNuggetsLoading}
             error={eventNuggetsError}
+            onRetry={() => void refreshEventNuggets()}
             onOpenSection={ownerNuggets.openSection}
             fullListsOpen={ownerNuggets.listsOpen}
             onToggleFullLists={ownerNuggets.toggleLists}
@@ -4038,7 +4280,7 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
 
       {/* League page link */}
-      {event.sport && (() => {
+      {gameMarketsReady && event.sport && (() => {
         const league = SPORT_KEY_TO_LEAGUE_PATH[event.sport!];
         if (!league) return null;
         return (
@@ -4078,7 +4320,7 @@ export default function EventPage({ params }: EventPageProps) {
           #9799: the one filter it does apply — a card naming only the other
           league (AL awards beside Cubs @ Padres) — keys on both sides'
           conferences, so an interleague game keeps every card. */}
-      {(() => {
+      {gameMarketsReady && (() => {
         const rail = relatedRailQuery(event.sport, event.event_tags);
         return rail ? (
           <SectionErrorBoundary label="Related content" resetKey={event.id}>
@@ -4102,6 +4344,8 @@ export default function EventPage({ params }: EventPageProps) {
       </div>
       )}
       </div>
+      </>
+      )}
       </div>
       </div>
 
@@ -4145,7 +4389,7 @@ export default function EventPage({ params }: EventPageProps) {
               espnHistory={historyData?.espn_history}
               winProbHistory={historyData?.win_prob_history}
               winProbSources={historyData?.win_prob_sources}
-              scoringPlays={historyData?.scoring_plays}
+              scoringPlays={safeScoringPlays}
               scoreHistory={historyData?.score_history}
               aggregateLine={previewChartLine}
               aggregateEndpointIdentity={chartEndpoint}

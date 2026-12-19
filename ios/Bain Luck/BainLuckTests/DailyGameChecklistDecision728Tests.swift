@@ -470,7 +470,8 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
                 try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
                 try png.write(to: URL(fileURLWithPath: exportDir).appendingPathComponent("15329-f04-yes-single-invite-390.png"))
             }
-            XCTAssertEqual(labels.contains(where: { $0.contains(heading) }), choice == .maybe)
+            XCTAssertTrue(labels.contains(where: { $0.contains(heading) }), "Send-first top hero stays present on finished view")
+            XCTAssertEqual(labels.filter { $0.contains(DailyGameCopy12619.checklistChallengeTitle) }.count, choice == .yes ? 1 : 0)
         }
     }
 
@@ -649,8 +650,9 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
             matchingAnyOf: [DailyGameCopy12619.checklistChallengeTitle, DailyGameCopy12619.checklistChallengeCTA]
         )
         let soloJoined = "\(soloLabels.joined(separator: " | ")) \(soloOcr)"
-        // #14822 Row 09: 1-person solo board still shows that player's row alongside the invite.
-        XCTAssertTrue(soloJoined.contains("Sam (You)"), "Solo board must still draw 1-person table row: \(soloJoined)")
+        // #14822 Row 09: 1-person solo board still shows that player's row ('You') alongside the invite.
+        XCTAssertTrue(soloJoined.contains("You"), "Solo board must still draw 1-person table row: \(soloJoined)")
+        XCTAssertFalse(soloJoined.contains("Sam (You)"), "Solo board reader row must say 'You': \(soloJoined)")
         XCTAssertTrue(soloJoined.contains("135 points"), "Solo board must still draw player points row: \(soloJoined)")
         XCTAssertTrue(soloJoined.contains(DailyGameCopy12619.checklistChallengeTitle))
         XCTAssertTrue(soloJoined.contains(DailyGameCopy12619.checklistChallengeLine))
@@ -682,7 +684,8 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         )
         let wholeJoined = "\(wholeLabels.joined(separator: " | ")) \(wholeOcr)"
         XCTAssertTrue(wholeJoined.contains(DailyGameCopy12619.soloBoardWaitingLine), "Expected solo waiting line in whole page: \(wholeJoined)")
-        XCTAssertTrue(wholeJoined.contains("Sam (You)"), "Solo board in open checklist must still draw 1-person row: \(wholeJoined)")
+        XCTAssertTrue(wholeJoined.contains("You"), "Solo board in open checklist must still draw 1-person row: \(wholeJoined)")
+        XCTAssertFalse(wholeJoined.contains("Sam (You)"), "Solo board reader row must say 'You': \(wholeJoined)")
         XCTAssertTrue(wholeJoined.contains("135 points"), "Solo board in open checklist must still draw points row: \(wholeJoined)")
         XCTAssertEqual(
             wholeLabels.filter { $0 == DailyGameCopy12619.checklistChallengeTitle }.count,

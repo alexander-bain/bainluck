@@ -23,6 +23,7 @@ from app.utils.deadline_family_story import (
 )
 from app.utils.discover_card_archetypes import _outcomes_are_all_date_buckets
 from app.utils.feed_market_quality import GOLF_TOURNAMENT_STORY_PREFIX
+from app.utils.feed_market_quality import is_non_price_commodity_market
 from app.utils.feed_market_quality import UFC_EVENT_STORY_PREFIX
 from app.utils.feed_market_quality import _story_key as compute_story_key
 from app.utils.feed_market_quality import classify_market_quality
@@ -529,6 +530,8 @@ def _measure_key(theme: str, data: dict[str, Any]) -> str | None:
     theme as their key and their behaviour is unchanged.
     """
     if theme != "weather_distributions":
+        if theme == "commodity_ranges" and is_non_price_commodity_market(data.get("name")):
+            return None
         return theme
 
     name = str(data.get("name") or "")
@@ -1053,12 +1056,17 @@ def _theme_story_key(item: dict[str, Any]) -> str | None:
     carried = item.get("_quality_story_key")
     if isinstance(carried, str) and carried.startswith("story:"):
         if not has_congress_control_story_prefix(carried):
+            if carried == "story:oil" and is_non_price_commodity_market(data.get("name")):
+                return None
             return carried
     name = str(data.get("name") or "")
     if not name:
         return None
     category = data.get("llm_sport_category") or data.get("sport") or ""
-    return compute_story_key(name, str(category))
+    computed = compute_story_key(name, str(category))
+    if computed == "story:oil" and is_non_price_commodity_market(name):
+        return None
+    return computed
 
 
 def _theme_withhold_reason_for(

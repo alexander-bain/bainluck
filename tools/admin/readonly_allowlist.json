@@ -80,6 +80,64 @@
       "path": "/api/admin/funnel-summary",
       "templates": [],
       "description": "Read-only daily anonymous funnel step counts once #14583 is live (620, #14353)."
+    },
+    {
+      "name": "bug_report_detail",
+      "path": null,
+      "templates": [
+        "/api/admin/bug-reports/{report_id}"
+      ],
+      "description": "Read-only single app bug report: words, screenshot, app_state; zero writes (820: A)."
+    },
+    {
+      "name": "ranking_label_comparisons_export",
+      "path": "/api/admin/ranking/label/comparisons-export",
+      "templates": [],
+      "description": "Owner comparison answers, practice market IDs only, read through get_db (852 B, #14083)."
+    },
+    {
+      "name": "ranking_label_answers_export",
+      "path": "/api/admin/ranking/label/answers-export",
+      "templates": [],
+      "description": "Owner-only read-only export of unified labeling answers with item keys and game-card metadata (Call 379 #5, #14562, 823: A)."
+    },
+    {
+      "name": "guess_showdown_finished_rounds",
+      "path": "/api/guess/showdown/admin/finished-rounds",
+      "templates": [],
+      "description": "Read-only finished Showdown link rounds stats without names, round codes, or card words (Call 378 #8, 823: A)."
+    },
+    {
+      "name": "guess_why_not_card",
+      "path": "/api/guess/admin/why-not-card",
+      "templates": [],
+      "description": "Read-only Daily and Rodeo market eligibility trace without card words, outcomes, prices, or future Daily sets (Call 389, #15676, 830: A)."
+    },
+    {
+      "name": "ranking_label_batch",
+      "path": null,
+      "templates": [
+        "/api/admin/ranking/label/batch/{batch_id}"
+      ],
+      "description": "Read-only single labeling batch detail; confirmed DB read-only via get_db (allowed once by 833, #14083)."
+    },
+    {
+      "name": "ranking_size_pairs_picks",
+      "path": "/api/admin/ranking/size-pairs-picks",
+      "templates": [],
+      "description": "Read-only blind size-pairs picks and scores; confirmed DB read-only via get_db (848: A, #11937)."
+    },
+    {
+      "name": "containers_preview_kit_pages",
+      "path": "/api/containers/preview/kit-pages",
+      "templates": [],
+      "description": "Read-only admin preview of dynamic Kit container pages from Redis cache; confirmed read-only via get_db and rc.get (856: A, #14353)."
+    },
+    {
+      "name": "ranking_all_grades",
+      "path": "/api/admin/ranking/all-grades",
+      "templates": [],
+      "description": "Read-only export of every grader's grades across every surface with what was shown and id-only graders; confirmed DB read-only via get_db (861: A)."
     }
   ]
 }

@@ -21,8 +21,15 @@ nonisolated struct GameOrMarketEntity10873: AppEntity {
     let recordID: Int
     let title: String
     let detail: String?
+    /// #12417: the outcome the server's answer named (`kind: outcome`), on a
+    /// market only. "Get Probability" then answers for it without asking
+    /// "Which outcome?".
+    var outcomeID: Int? = nil
 
-    var id: String { Self.identifier(kind: kind, recordID: recordID) }
+    var id: String {
+        if kind == .market, let outcomeID { return Self.outcomeIdentifier(marketID: recordID, outcomeID: outcomeID) }
+        return Self.identifier(kind: kind, recordID: recordID)
+    }
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Game or Market"
     static let defaultQuery = GameOrMarketQuery10873()
@@ -44,6 +51,20 @@ nonisolated struct GameOrMarketEntity10873: AppEntity {
 
     static func identifier(kind: Kind, recordID: Int) -> String {
         "\(kind.rawValue)-\(recordID)"
+    }
+
+    /// #12417: "outcome-<market>-<outcome>". A prefix of its own, so it can
+    /// never be read as a plain market or as an `OutcomeEntity10873` id.
+    static func outcomeIdentifier(marketID: Int, outcomeID: Int) -> String {
+        "outcome-\(marketID)-\(outcomeID)"
+    }
+
+    static func outcomeReference(_ identifier: String) -> (marketID: Int, outcomeID: Int)? {
+        let parts = identifier.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "outcome",
+              let market = Int(parts[1]), market > 0, String(market) == parts[1],
+              let outcome = Int(parts[2]), outcome > 0, String(outcome) == parts[2] else { return nil }
+        return (market, outcome)
     }
 
     /// Parses an identifier back into its kind and id; nil for anything else.
@@ -68,6 +89,17 @@ nonisolated struct GameOrMarketQuery10873: EntityStringQuery {
     func entities(for identifiers: [String]) async throws -> [GameOrMarketEntity10873] {
         var found: [GameOrMarketEntity10873] = []
         for identifier in identifiers {
+            if let named = GameOrMarketEntity10873.outcomeReference(identifier) {
+                do {
+                    if let entity = try await GameOrMarketCatalog10873.entity(
+                        marketID: named.marketID, outcomeID: named.outcomeID) {
+                        found.append(entity)
+                    }
+                } catch APIError.httpError(let status, _) where status == 404 {
+                    continue
+                }
+                continue
+            }
             guard let ref = GameOrMarketEntity10873.reference(identifier) else { continue }
             do {
                 found.append(try await GameOrMarketCatalog10873.entity(kind: ref.kind, recordID: ref.recordID))
@@ -99,18 +131,46 @@ enum GameOrMarketCatalog10873 {
     /// reading a whole results page aloud.
     static let perKindLimit = 10
 
-    static func search(_ text: String) async throws -> [GameOrMarketEntity10873] {
+    static func search(_ text: String, now: Date = Date()) async throws -> [GameOrMarketEntity10873] {
+        try await search(text, now: now) { query in
+            try await APIClient.shared.fetchSearch(query: query)
+        }
+    }
+
+    static func search(
+        _ text: String,
+        now: Date = Date(),
+        responseFetcher: (String) async throws -> SearchResponse
+    ) async throws -> [GameOrMarketEntity10873] {
         let query = spokenQuery(text)
         guard !query.isEmpty else { return [] }
-        let response = try await APIClient.shared.fetchSearch(query: query)
+        let response = try await responseFetcher(query)
+        let facets = response.sports ?? []
+        if WeekendWindow11664.requestsWeekend(text) {
+            let window = WeekendWindow11664.window(at: now)
+            let named = TeamGameResolver208B.namedTeams(response)
+            if !named.isEmpty {
+                let pinnedTeams = TeamGameResolver208B.pinnedGameTeams(in: response.results, pinned: PinManager.storedEventIDs())
+                if let team = TeamGameResolver208B.chooseTeam(named, pinnedGameTeams: pinnedTeams) {
+                    let teamGames = await TeamGameResolver208B.games(for: team, searched: response.results)
+                    let matches = WeekendGamePick11664.weekendCandidates(team: team.name, games: teamGames, window: window)
+                    return matches.prefix(perKindLimit).map { entity(from: $0, facets: facets) }
+                }
+            }
+            let matchingRows = WeekendGamePick11664.sortWeekend(
+                response.results.filter { WeekendGamePick11664.isActiveWeekendEvent($0, window: window) }
+            )
+            let games = matchingRows.prefix(perKindLimit).map { entity(from: $0, facets: facets) }
+            return Array(games) + marketEntities(from: response)
+        }
         // Ruling 208-A (second pass): words that name a team answer with that
         // team's one live or next game, pro team first, so Siri asks nothing
         // more. Alex's "the next Patriots game" listed George Mason before
         // New England because their game was sooner.
-        if let game = await TeamGameResolver208B.game(forSaid: query, response: response) {
-            return [entity(from: game, facets: response.sports ?? [])]
+        if let game = await TeamGameResolver208B.game(forSaid: query, response: response, now: now) {
+            return [entity(from: game, facets: facets)]
         }
-        return entities(from: response)
+        return entities(from: response, now: now)
     }
 
     static func entity(from event: SearchEvent, facets: [SportFacet]) -> GameOrMarketEntity10873 {
@@ -187,11 +247,50 @@ enum GameOrMarketCatalog10873 {
         }.map(\.element)
     }
 
+    /// What Siri and Spotlight offer for one search response: the server's
+    /// answer read as `SearchAnswerPlan12417`, never an answer of our own.
     static func entities(from response: SearchResponse, now: Date = Date()) -> [GameOrMarketEntity10873] {
+        SearchAnswerPlan12417.plan(for: response, now: now).entities
+    }
+
+    /// Today's list: up to ten games (ordered live, then soonest upcoming),
+    /// then up to ten markets as search ranks them.
+    static func listEntities(from response: SearchResponse, now: Date = Date()) -> [GameOrMarketEntity10873] {
         let facets = response.sports ?? []
         let games = gameOrder(response.results, now: now).prefix(perKindLimit).map { event in
             entity(from: event, facets: facets)
         }
+        return Array(games) + marketEntities(from: response)
+    }
+
+    static func marketEntity(_ market: SearchFuturesMarket, outcome: SearchAnswer12417.Outcome? = nil) -> GameOrMarketEntity10873 {
+        GameOrMarketEntity10873(
+            kind: .market,
+            recordID: market.id,
+            title: outcome.map { "\($0.name) · \(market.name)" } ?? market.name,
+            detail: marketDetail(
+                category: market.llmSportCategory ?? market.category,
+                source: market.source,
+                status: market.status,
+                resolutionDate: market.resolutionDate),
+            outcomeID: outcome?.id)
+    }
+
+    /// #12417: a saved "outcome-<market>-<outcome>" reference, rebuilt from the
+    /// market's own page; nil when that outcome is no longer listed.
+    static func entity(marketID: Int, outcomeID: Int) async throws -> GameOrMarketEntity10873? {
+        let market = try await APIClient.shared.fetchFuturesDetail(id: marketID, representation: .verifiedTitle)
+        guard let outcome = market.outcomes.first(where: { $0.id == outcomeID }) else { return nil }
+        let base = entity(from: market)
+        return GameOrMarketEntity10873(
+            kind: .market,
+            recordID: market.id,
+            title: "\(outcome.name) · \(market.name)",
+            detail: base.detail,
+            outcomeID: outcomeID)
+    }
+
+    private static func marketEntities(from response: SearchResponse) -> [GameOrMarketEntity10873] {
         // Families first, as search draws them, then the flat rows; each market once.
         var seen = Set<Int>()
         var markets: [SearchFuturesMarket] = []
@@ -203,18 +302,7 @@ enum GameOrMarketCatalog10873 {
         for market in response.futures where seen.insert(market.id).inserted {
             markets.append(market)
         }
-        let marketEntities = markets.prefix(perKindLimit).map { market in
-            GameOrMarketEntity10873(
-                kind: .market,
-                recordID: market.id,
-                title: market.name,
-                detail: marketDetail(
-                    category: market.llmSportCategory ?? market.category,
-                    source: market.source,
-                    status: market.status,
-                    resolutionDate: market.resolutionDate))
-        }
-        return Array(games) + Array(marketEntities)
+        return markets.prefix(perKindLimit).map { marketEntity($0) }
     }
 
     static func entity(kind: GameOrMarketEntity10873.Kind, recordID: Int) async throws -> GameOrMarketEntity10873 {

@@ -27,6 +27,7 @@ from app.models.models import (
     BugReport,
     DeviceToken,
     DiscoverInteraction,
+    DurableStateSnapshot,
     GuessCardUserRating,
     GuessReturnUserForecast,
     GuessUserAnswer,
@@ -79,6 +80,7 @@ _ALL_TABLES = [
     BugReport.__table__,
     SearchQueryLog.__table__,
     RankingGrade.__table__,
+    DurableStateSnapshot.__table__,
 ]
 
 

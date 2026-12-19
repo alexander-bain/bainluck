@@ -1,4 +1,6 @@
 /** @jest-environment jsdom */
+import { readFileSync } from "fs";
+import { join } from "path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -13,6 +15,7 @@ import {
   _resetFunnelQueueForTest,
   checkAndRecordFunnelReturn,
   flushFunnelCounts,
+  FUNNEL_STEPS,
   inferWebFunnelDoor,
   recordFirstFollowOnce,
   recordFunnelStep,
@@ -432,5 +435,77 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
       ["back_after_all_fifteen_finished", "m07"],
       ["opened_within_week", "m07"],
     ]);
+  });
+
+  it("counts the four #15585 / 779 result taps even when telemetry consent is denied", async () => {
+    window.localStorage.setItem("bainluck_telemetry_consent_v1", "denied");
+    const fetchMock = global.fetch as jest.Mock;
+    fetchMock.mockClear();
+
+    for (const step of ["get_app_tap", "tell_app", "tell_email", "tell_none"] as const) {
+      expect(recordFunnelStep("G", step, { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    }
+    await flushFunnelCounts();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(body.items.map((i: { step: string }) => i.step)).toEqual([
+      "get_app_tap",
+      "tell_app",
+      "tell_email",
+      "tell_none",
+    ]);
+  });
+
+  it("marks a step sent only after the server accepts it, keeping refused or failed steps retriable (Call 306)", async () => {
+    const fetchMock = global.fetch as jest.Mock;
+    fetchMock.mockReset();
+
+    // 1. Before flush resolves or when server returns 422, nothing is marked sent in storage.
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      json: async () => ({ detail: "unknown step" }),
+    } as unknown as Response);
+
+    expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBeNull();
+    await flushFunnelCounts();
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBeNull();
+
+    // 2. Partial refusal in a batch: accepted sibling is marked sent; refused step stays un-marked and retries.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      json: async () => ({ accepted: 1, refused: ["tell_app"] }),
+    } as unknown as Response);
+
+    expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    expect(recordFunnelStep("G", "all_fifteen_finished", { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_all_fifteen_finished")).toBe("1");
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBeNull();
+
+    // 3. Once accepted, tell_app is marked sent and never re-queued.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      json: async () => ({ accepted: 1, refused: [] }),
+    } as unknown as Response);
+    expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBe("1");
+    expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(false);
+  });
+
+  it("matches every step in backend/app/routes/funnel.py FUNNEL_STEPS with zero drift", () => {
+    const backendPath = join(__dirname, "..", "..", "..", "backend", "app", "routes", "funnel.py");
+    const src = readFileSync(backendPath, "utf8");
+    const match = src.match(/FUNNEL_STEPS\s*:\s*Tuple\[str,\s*\.\.\.\]\s*=\s*\(([\s\S]*?)\)/);
+    expect(match).not.toBeNull();
+    const backendSteps = Array.from(match![1].matchAll(/"([^"]+)"/g), (m) => m[1]);
+    expect(backendSteps.length).toBeGreaterThan(20);
+    expect(new Set(FUNNEL_STEPS)).toEqual(new Set(backendSteps));
+    expect(FUNNEL_STEPS.length).toBe(backendSteps.length);
   });
 });

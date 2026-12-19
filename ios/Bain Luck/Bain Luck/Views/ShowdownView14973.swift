@@ -5,16 +5,24 @@ import SwiftUI
 struct ShowdownView14973: View {
     @StateObject private var vm: ShowdownViewModel14973
     @StateObject private var cardRatingController: DailyGameCardRatingController15018
+    @StateObject private var sharePlayVM: ShowdownSharePlayViewModel15250
+    @ObservedObject private var sharePlayCoordinator: ShowdownSharePlayCoordinator15250
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let ratingDay: String
     private let onBack: (() -> Void)?
+    private let sharePlayEnabled: Bool
+    private let isEligibleForSharePlayOverride: Bool?
 
     init(
         viewModel: ShowdownViewModel14973? = nil,
         cardRatingController: DailyGameCardRatingController15018? = nil,
         ratingDay: String? = nil,
+        sharePlayViewModel: ShowdownSharePlayViewModel15250? = nil,
+        sharePlayCoordinator: ShowdownSharePlayCoordinator15250 = .shared,
+        sharePlayEnabled: Bool = ShowdownSharePlayFeature15250.isEnabled,
+        isEligibleForSharePlay: Bool? = nil,
         onBack: (() -> Void)? = nil
     ) {
         _vm = StateObject(wrappedValue: viewModel ?? ShowdownViewModel14973())
@@ -22,18 +30,43 @@ struct ShowdownView14973: View {
             wrappedValue: cardRatingController ?? DailyGameCardRatingController15018()
         )
         self.ratingDay = ratingDay ?? DailyGameBadge625A.pacificDayString()
+        _sharePlayVM = StateObject(wrappedValue: sharePlayViewModel ?? ShowdownSharePlayViewModel15250())
+        self.sharePlayCoordinator = sharePlayCoordinator
+        self.sharePlayEnabled = sharePlayEnabled
+        self.isEligibleForSharePlayOverride = isEligibleForSharePlay
         self.onBack = onBack
     }
 
-    var body: some View {
-        if let linkVM = vm.activeLinkRoundVM {
-            ShowdownLinkRoundView15350(
-                viewModel: linkVM,
-                ratingDay: ratingDay,
-                onStartNewRound: { vm.closeLinkRound() }
-            )
+    private var showsSharePlayEntryCard: Bool {
+        sharePlayEnabled && (isEligibleForSharePlayOverride ?? sharePlayCoordinator.isEligibleForGroupSession)
+    }
+
+    private var isSharePlaySessionViewActive: Bool {
+        sharePlayEnabled && (sharePlayCoordinator.hasActiveSession || sharePlayVM.phase != .lobby)
+    }
+
+    private func leaveSharePlayIfActive() {
+        guard isSharePlaySessionViewActive else { return }
+        if sharePlayVM.usesTransport(sharePlayCoordinator) {
+            let playerID = sharePlayVM.localPlayerID
+            sharePlayVM.leaveGame(notifyTransport: false)
+            sharePlayCoordinator.leaveSession(sending: .playerLeft(playerID: playerID))
         } else {
-        ScrollViewReader { proxy in
+            sharePlayVM.leaveGame()
+            sharePlayCoordinator.leaveSession()
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let linkVM = vm.activeLinkRoundVM, !isSharePlaySessionViewActive {
+                ShowdownLinkRoundView15350(
+                    viewModel: linkVM,
+                    ratingDay: ratingDay,
+                    onStartNewRound: { vm.closeLinkRound() }
+                )
+            } else {
+                ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Color.clear
@@ -42,19 +75,29 @@ struct ShowdownView14973: View {
 
                     headerSection
 
-                    switch vm.phase {
-                    case .loading:
-                        loadingPanel
-                    case .failed(let message):
-                        errorPanel(message: message)
-                    case .setup:
-                        setupPanel
-                    case .guess, .reveal:
-                        if let card = vm.currentCard {
-                            inPlaySection(card: card)
+                    if isSharePlaySessionViewActive {
+                        ShowdownSharePlayGameView15250(
+                            vm: sharePlayVM,
+                            errorMessage: sharePlayCoordinator.lastErrorMessage,
+                            notifyTransportOnLeave: false
+                        ) {
+                            leaveSharePlayIfActive()
                         }
-                    case .final:
-                        finalSection
+                    } else {
+                        switch vm.phase {
+                        case .loading:
+                            loadingPanel
+                        case .failed(let message):
+                            errorPanel(message: message)
+                        case .setup:
+                            setupPanel
+                        case .guess, .reveal:
+                            if let card = vm.currentCard {
+                                inPlaySection(card: card)
+                            }
+                        case .final:
+                            finalSection
+                        }
                     }
 
                     if vm.numbersReadLine != nil {
@@ -85,7 +128,51 @@ struct ShowdownView14973: View {
         }
         .task {
             await vm.loadIfNeeded()
+            if sharePlayEnabled {
+                if sharePlayVM.bank.isEmpty && !vm.bank.isEmpty {
+                    sharePlayVM.updateBank(vm.bank)
+                }
+                if !sharePlayVM.hasTransport {
+                    sharePlayVM.attachTransport(sharePlayCoordinator)
+                }
+                sharePlayCoordinator.onSessionJoined = { [weak sharePlayVM] participantID in
+                    guard let sharePlayVM else { return }
+                    sharePlayVM.adoptSessionParticipantID(participantID)
+                    if sharePlayVM.phase == .lobby {
+                        sharePlayVM.joinLobby()
+                    }
+                }
+                sharePlayCoordinator.onParticipantLeft = { [weak sharePlayVM] leftID in
+                    sharePlayVM?.receive(.playerLeft(playerID: leftID))
+                }
+                sharePlayCoordinator.onSessionEnded = { [weak sharePlayVM] in
+                    sharePlayVM?.resetToLobby()
+                }
+                if let activeParticipantID = sharePlayCoordinator.localParticipantID {
+                    sharePlayVM.adoptSessionParticipantID(activeParticipantID)
+                    if sharePlayVM.phase == .lobby {
+                        sharePlayVM.joinLobby()
+                    }
+                }
+            }
         }
+        .onChange(of: vm.bank) { _, bank in
+            if sharePlayEnabled, !bank.isEmpty {
+                sharePlayVM.updateBank(bank)
+            }
+        }
+        #if os(iOS)
+                .sheet(isPresented: Binding(
+                    get: { sharePlayEnabled && sharePlayCoordinator.isPresentingSharingSheet(on: .showdown) },
+                    set: { sharePlayCoordinator.setPresentingSharingSheet($0, on: .showdown) }
+                )) {
+                    GroupActivitySharingSheet15250(activity: ShowdownSharePlayActivity15250())
+                }
+                #endif
+            }
+        }
+        .onDisappear {
+            leaveSharePlayIfActive()
         }
     }
 
@@ -93,7 +180,7 @@ struct ShowdownView14973: View {
 
     private var headerSection: some View {
         VStack(spacing: 4) {
-            Text(ShowdownCopy14973.tagline)
+            Text(isSharePlaySessionViewActive ? ShowdownSharePlayCopy15250.sharePlayTagline : ShowdownCopy14973.tagline)
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .multilineTextAlignment(.center)
@@ -238,6 +325,14 @@ struct ShowdownView14973: View {
                 }
             }
 
+            if showsSharePlayEntryCard {
+                ShowdownSharePlayEntryCard15250(
+                    errorMessage: sharePlayCoordinator.lastErrorMessage
+                ) {
+                    Task { await sharePlayCoordinator.startSharePlay(from: .showdown) }
+                }
+            }
+
             primaryActionButton(title: ShowdownCopy14973.dealTenCardsButton) {
                 vm.startRound()
             }
@@ -357,11 +452,15 @@ struct ShowdownView14973: View {
                 .font(.title2.weight(.heavy))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("showdown14973.cardPrompt")
 
-            Text(card.sub)
-                .font(.subheadline)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
+            if !card.sub.isEmpty {
+                Text(card.sub)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.cardSub")
+            }
 
             if vm.phase == .guess {
                 Text(ShowdownCopy14973.guessPrompt)
@@ -379,7 +478,7 @@ struct ShowdownView14973: View {
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 12)
-                            PureLuckFaceView716A(pose: .picking, size: 28)
+                            PureLuckFaceView716A(pose: .picking, size: 40)
                                 .accessibilityIdentifier("showdown14973.luckGuess")
                         }
                     } else {
@@ -474,11 +573,17 @@ struct ShowdownView14973: View {
     @ViewBuilder
     private var finalSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(ShowdownCopy14973.finalHeadline(winners: vm.cardWinners))
-                .font(.title2.weight(.heavy))
-                .foregroundStyle(DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("showdown14973.finalHeadline")
+            HStack(alignment: .center, spacing: 10) {
+                if vm.seats.contains(where: \.isLuck) {
+                    PureLuckFaceView716A(pose: vm.finalPureLuckPose, size: 48)
+                        .accessibilityIdentifier("showdown14973.finalLuckFace")
+                }
+                Text(ShowdownCopy14973.finalHeadline(winners: vm.cardWinners))
+                    .font(.title2.weight(.heavy))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.finalHeadline")
+            }
 
             Text(ShowdownCopy14973.cardRuleLine)
                 .font(.subheadline)
@@ -557,6 +662,7 @@ struct ShowdownView14973: View {
             said: said,
             cardsRemain: cardsRemain,
             showSecond: vm.showSecondChanceColumn,
+            pureLuckPose: vm.standingsPureLuckPose,
             displayedChance: { vm.displayedChance(forSeat: $0) },
             chanceDelta: { vm.chanceDelta(forSeat: $0) },
             displayedSecondChance: { vm.displayedSecondChance(forSeat: $0) },
@@ -599,18 +705,30 @@ struct ShowdownView14973: View {
 
     @ViewBuilder
     private var privacyFooter: some View {
-        if let numbersReadLine = vm.numbersReadLine {
-            Text(numbersReadLine)
-                .font(.footnote)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("showdown14973.numbersRead")
+        VStack(alignment: .leading, spacing: 6) {
+            if let numbersReadLine = vm.numbersReadLine {
+                Text(numbersReadLine)
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.numbersRead")
+            }
+
+            if isSharePlaySessionViewActive {
+                Text(ShowdownSharePlayCopy15250.lobbyPrivacyNote)
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.sharePlayPrivacyNote")
+            }
         }
     }
 
     private var backLinkButton: some View {
         Button {
+            leaveSharePlayIfActive()
             if let onBack {
                 onBack()
             } else {
@@ -638,6 +756,7 @@ struct ShowdownStandingsBoardView14973: View {
     let said: [Int]?
     let cardsRemain: Bool
     let showSecond: Bool
+    var pureLuckPose: PureLuckPose716A = .idle
     let displayedChance: (Int) -> Int?
     let chanceDelta: (Int) -> Int?
     let displayedSecondChance: (Int) -> Int?
@@ -664,6 +783,12 @@ struct ShowdownStandingsBoardView14973: View {
             } else {
                 compactStandingsTable
             }
+
+            Text(ShowdownCopy14973.standingsMissRule)
+                .font(.caption)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("showdown14973.missRule")
         }
         .padding(16)
         .background(DS.cardBg)
@@ -690,7 +815,7 @@ struct ShowdownStandingsBoardView14973: View {
                         .frame(width: 52, alignment: .trailing)
                 }
                 Text(ShowdownCopy14973.columnCards)
-                    .frame(width: 44, alignment: .trailing)
+                    .frame(width: 54, alignment: .trailing)
                 if cardsRemain {
                     Text(showSecond ? ShowdownCopy14973.columnChance1st : ShowdownCopy14973.columnChanceToWin)
                         .frame(width: showSecond ? 58 : 74, alignment: .trailing)
@@ -709,11 +834,16 @@ struct ShowdownStandingsBoardView14973: View {
                 Divider()
                     .overlay(DS.border)
                 HStack(alignment: .top, spacing: 4) {
-                    Text(row.name)
-                        .font(.subheadline.weight(.heavy))
-                        .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .center, spacing: 6) {
+                        if row.isLuck {
+                            PureLuckFaceView716A(pose: pureLuckPose, size: 22)
+                        }
+                        Text(row.name)
+                            .font(.subheadline.weight(.heavy))
+                            .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     if let said, row.seat < said.count, let miss = row.last {
                         VStack(alignment: .trailing, spacing: 2) {
@@ -730,9 +860,11 @@ struct ShowdownStandingsBoardView14973: View {
                     }
 
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text("\(row.cardsWon)")
+                        Text(ShowdownCopy14973.cardsWonLabel(row.cardsWon))
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .foregroundStyle(DS.textPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         if hasPlayedCards {
                             Text(ShowdownCopy14973.totalMissSubline(row.totalMiss))
                                 .font(.caption2.monospacedDigit())
@@ -741,7 +873,7 @@ struct ShowdownStandingsBoardView14973: View {
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                     }
-                    .frame(width: 44, alignment: .trailing)
+                    .frame(width: 54, alignment: .trailing)
 
                     if cardsRemain, let shown = displayedChance(row.seat) {
                         chanceCell(shown: shown, delta: chanceDelta(row.seat), width: showSecond ? 58 : 74)
@@ -773,10 +905,15 @@ struct ShowdownStandingsBoardView14973: View {
 
     private func accessibilityStandingRow(row: ShowdownRules14919.CardStanding) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(row.name)
-                .font(.headline.weight(.heavy))
-                .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .center, spacing: 6) {
+                if row.isLuck {
+                    PureLuckFaceView716A(pose: pureLuckPose, size: 24)
+                }
+                Text(row.name)
+                    .font(.headline.weight(.heavy))
+                    .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if let said, row.seat < said.count, let miss = row.last {
                 Text("\(said[row.seat])% (\(ShowdownCopy14973.offByLabel(miss)))")
@@ -785,9 +922,10 @@ struct ShowdownStandingsBoardView14973: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            let cardsLabel = ShowdownCopy14973.cardsWonLabel(row.cardsWon)
             let cardsText = hasPlayedCards
-                ? "Cards: \(row.cardsWon) (\(ShowdownCopy14973.totalMissSubline(row.totalMiss)))"
-                : "Cards: \(row.cardsWon)"
+                ? "Cards: \(cardsLabel) (\(ShowdownCopy14973.totalMissSubline(row.totalMiss)))"
+                : "Cards: \(cardsLabel)"
             Text(cardsText)
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(DS.textPrimary)

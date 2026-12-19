@@ -155,6 +155,8 @@ from app.utils.generic_market_history import (
     TRADE_EXECUTION_TIER,
     captures_are_coarse,
     captures_cover_cell,
+    captures_have_internal_hole,
+    filter_rows_to_internal_holes,
 )
 from app.utils.grid_out_division_legs import drop_out_division_legs, out_legs_by_market
 from app.utils.kalshi_archive_reader import (
@@ -5210,62 +5212,59 @@ def _drop_unsupported_snapshot_points(
     # BOTH — a graded winner keeps every point whatever its stale book says, and
     # only an affirmative loser is asked the question at all. One dict, so an
     # outcome we did not load still fails the `in` test above and keeps its points.
-    grades = {o.id: (o.resolution_source, o.is_winner) for o in outcomes}
-    # #6846. Same premise as #6757's arm below, one rule further on: without this
-    # the 2027 Masters table would print "—" against Ryan Gerard and Tiger Woods
-    # while the Probability Trend above them went on drawing those very legs as a
-    # flat line at 39%. An id we were given no verdict for is not in the set, so
-    # it keeps every point — absence is not evidence, here as everywhere else in
-    # this function.
-    in_field = exclusive_field_outcome_ids or set()
+    grades = {
+        o.id: (
+            o.resolution_source,
+            o.is_winner,
+            row_carries_a_verdict(o.resolution_source),
+            o.id in (exclusive_field_outcome_ids or ()),
+        )
+        for o in outcomes
+    }
+    row_verdict_cache: dict[tuple, bool] = {}
     kept = []
     for snapshot in snapshots:
-        if snapshot.outcome_id in grades:
-            resolution_source, is_winner = grades[snapshot.outcome_id]
-            # #6757. THE LADDER AND THE CHART MUST NOT DISAGREE, which is this
-            # function's whole premise, so the arm lands here in the same change
-            # that adds `_empty_book_outcome_ids` to the detail payload. Without it
-            # that fix would rebuild #5898's defect with its own repair:
-            # `/futures/57777176` would print "—" against Chicago Bulls in the
-            # table while the graph above drew that row's five stored points at
-            # 0.485 on a 0.0100/0.9600 book.
-            #
-            # INSIDE THIS BRANCH AND GATED ON THE GRADE, both deliberately, and an
-            # earlier revision of this arm sat above it and was wrong twice over.
-            # Outside the branch it withheld points from an outcome the caller did
-            # not load, which the docstring above refuses on purpose; ungated it
-            # took the tail off a settled series, and `_REFUSED_TAIL` in #5898's
-            # own tests is exactly that shape — a champion whose journey ran
-            # through midpoints of a 0.002/0.938 book before it was decided.
-            # Settled means settled: the completed journey is shown whole, and the
-            # ladder's arm exempts the grade for the same reason.
-            #
-            # A RETRACTION IS NOT A GRADE (#6757 residual). `ungradeable_result`
-            # asserts no result, so there is no result for the exemption to
-            # protect — only the empty-book midpoint it was written to withhold.
-            # `row_carries_a_verdict` is #6876's canonical spelling of that
-            # question, already asked by `needs_trade_evidence` and
-            # `price_refuted_by_live_book` two calls below; asking it here too is
-            # what stops the ladder, the chart and the price rails disagreeing
-            # about one row. The exemption is only WITHDRAWN: the retracted row
-            # is then judged by the same empty-book predicate as an ungraded one.
-            if not row_carries_a_verdict(resolution_source) and is_empty_book_midpoint(
-                _as_float(snapshot.probability),
-                _as_float(getattr(snapshot, "yes_bid", None)),
-                _as_float(getattr(snapshot, "yes_ask", None)),
-            ):
-                continue
-            if snapshot_price_is_unsupported(
-                snapshot.bookmaker,
-                resolution_source,
-                _as_float(snapshot.probability),
-                _as_float(getattr(snapshot, "yes_bid", None)),
-                _as_float(getattr(snapshot, "yes_ask", None)),
-                _as_float(getattr(snapshot, "last_price", None)),
-                is_winner=is_winner,
-                in_exclusive_field=snapshot.outcome_id in in_field,
-            ):
-                continue
+        grade = grades.get(snapshot.outcome_id)
+        if grade is not None:
+            yes_bid = getattr(snapshot, "yes_bid", None)
+            yes_ask = getattr(snapshot, "yes_ask", None)
+            last_price = getattr(snapshot, "last_price", None)
+            # When orderbook quotes and last trade are all absent, neither empty-book
+            # nor unsupported/refuted predicates can trigger (#14074).
+            if yes_bid is not None or yes_ask is not None or last_price is not None:
+                resolution_source, is_winner, carries_verdict, in_exclusive_field = grade
+                bm = snapshot.bookmaker
+                prob_f = _as_float(snapshot.probability)
+                bid_f = _as_float(yes_bid)
+                ask_f = _as_float(yes_ask)
+                lp_f = _as_float(last_price)
+                if bid_f is not None or ask_f is not None or lp_f is not None:
+                    cache_key = (
+                        snapshot.outcome_id,
+                        bm,
+                        prob_f,
+                        bid_f,
+                        ask_f,
+                        lp_f,
+                    )
+                    refused = row_verdict_cache.get(cache_key)
+                    if refused is None:
+                        refused = (
+                            not carries_verdict
+                            and is_empty_book_midpoint(prob_f, bid_f, ask_f)
+                        ) or snapshot_price_is_unsupported(
+                            bm,
+                            resolution_source,
+                            prob_f,
+                            bid_f,
+                            ask_f,
+                            lp_f,
+                            is_winner=is_winner,
+                            in_exclusive_field=in_exclusive_field,
+                        )
+                        row_verdict_cache[cache_key] = refused
+                    if refused:
+                        continue
         kept.append(snapshot)
     return kept
 
@@ -8406,7 +8405,8 @@ _LEG_ABSENT_BASIS = "fillable_line_absent_beside_dense_sibling"
 
 
 def _leg_absent_beside_dense_sibling(
-    venue: "_GenericVenueHistory", market, capture_rows: list
+    venue: "_GenericVenueHistory", market, capture_rows: list,
+    *, check_attempt: bool = True,
 ) -> bool:
     """#11162 — is one fillable line missing where its sibling was observed?
 
@@ -8443,7 +8443,7 @@ def _leg_absent_beside_dense_sibling(
         if not venue.applicable or venue.state == "unavailable":
             return False
         payload = venue.payload
-        if payload is not None and attempt_reached_the_venue(payload):
+        if check_attempt and payload is not None and attempt_reached_the_venue(payload):
             return False
         now = datetime.now(timezone.utc)
         # The SAME plan the fill would run for a market of this age (#11162 F1):
@@ -8480,12 +8480,59 @@ def _leg_absent_beside_dense_sibling(
         return False
 
 
+#: What `venue_history.fill_trigger` adds when Call 392's internal-hole rule asked.
+_INTERNAL_HOLE_BASIS = "captures_have_internal_hole"
+
+
+def _has_internal_hole(
+    venue: "_GenericVenueHistory", market, capture_rows: list,
+    *, check_attempt: bool = True,
+) -> bool:
+    """#15871 / Call 392 — does any fillable line hold a >2-day internal capture hole?
+
+    Both chart readers ask the same predicate over their capture rows so a busy
+    chart with multi-day missed stretches still triggers a bounded fill while a
+    busy chart with no hole stays untouched. Uses the same `attempt_reached_the_venue`
+    short-circuit as `_leg_absent_beside_dense_sibling` so a silent venue is not
+    re-asked endlessly while a `degraded` / 410-errored fill remains eligible.
+    """
+    try:
+        from app.tasks.generic_market_history_fill import (
+            attempt_reached_the_venue,
+            fillable_outcomes,
+        )
+
+        if not venue.applicable or venue.state == "unavailable":
+            return False
+        payload = venue.payload
+        if check_attempt and payload is not None and attempt_reached_the_venue(payload):
+            return False
+        fillable = fillable_outcomes(market)
+        if not fillable:
+            return False
+        by_line: dict[int, list[datetime]] = defaultdict(list)
+        for row in capture_rows:
+            stamp = getattr(row, "captured_at", None)
+            if stamp is None or getattr(row, "bookmaker", None) == "settlement":
+                continue
+            by_line[row.outcome_id].append(stamp)
+        return captures_have_internal_hole(
+            by_line,
+            fillable_lines={o.id for o in fillable},
+        )
+    except Exception as exc:  # noqa: BLE001 — eligibility never fails a chart
+        logger.warning("generic venue history: internal hole check failed for %s: %s",
+                       getattr(market, "id", None), str(exc)[:200])
+        return False
+
+
 #: What `venue_history.fill_trigger` adds when #10955's moved-price rule asked.
 _HEADLINE_MOVED_BASIS = "stored_price_moved_after_history"
 
 
 def _headline_moved_past_history(
-    venue: "_GenericVenueHistory", market, capture_rows: list
+    venue: "_GenericVenueHistory", market, capture_rows: list,
+    *, check_attempt: bool = True,
 ) -> bool:
     """#10955 — did a charted line's stored price move after its chart's last word?
 
@@ -8508,7 +8555,9 @@ def _headline_moved_past_history(
             payload_attempted_at,
         )
 
-        if not venue.applicable or venue.state == "unavailable" or venue.payload is None:
+        if not venue.applicable or venue.state == "unavailable":
+            return False
+        if check_attempt and venue.payload is None:
             return False
         if (getattr(market, "status", None) or "").lower() in _SETTLED_STATUSES:
             return False
@@ -8527,7 +8576,9 @@ def _headline_moved_past_history(
                     (getattr(row, "captured_at", None), getattr(row, "probability", None))
                 )
         return headline_moved_past_history(
-            captures, lines, bank_attempted_at=payload_attempted_at(venue.payload)
+            captures,
+            lines,
+            bank_attempted_at=payload_attempted_at(venue.payload) if check_attempt else None,
         )
     except Exception as exc:  # noqa: BLE001 — eligibility never fails a chart
         logger.warning("generic venue history: moved-price check failed for %s: %s",
@@ -8538,6 +8589,7 @@ def _headline_moved_past_history(
 def _plan_and_dispatch_generic_history_fill(
     market, charted_outcomes: list, payload: Optional[dict], chart_is_thin: bool,
     chart_is_coarse: bool = False, headline_moved: bool = False,
+    hole_only: bool = False,
 ) -> str:
     """Win the claim, spend it, hand it back if the broker refuses. Sync; run off-loop.
 
@@ -8550,7 +8602,8 @@ def _plan_and_dispatch_generic_history_fill(
     plan = plan_on_demand_fill(
         market, charted_outcomes, payload,
         chart_is_thin=chart_is_thin, chart_is_coarse=chart_is_coarse,
-        headline_moved=headline_moved, rc=_request_path_redis(),
+        headline_moved=headline_moved, hole_only=hole_only,
+        rc=_request_path_redis(),
     )
     if not plan.get("enqueue"):
         return str(plan.get("reason"))
@@ -8618,6 +8671,7 @@ def request_served_trade_refreshes(
 async def _consider_generic_history_fill(
     venue: _GenericVenueHistory, market: FuturesMarket, charted_outcomes: list,
     *, chart_is_thin: bool, chart_is_coarse: bool = False, headline_moved: bool = False,
+    hole_only: bool = False,
 ) -> None:
     """Ask the background lane for this market's venue history, at most once."""
     if not venue.applicable or venue.state == "unavailable":
@@ -8640,11 +8694,21 @@ async def _consider_generic_history_fill(
         outcome_refs = [
             SimpleNamespace(id=o.id, external_id=o.external_id) for o in charted_outcomes
         ]
-        venue.fill = await asyncio.to_thread(
-            _plan_and_dispatch_generic_history_fill,
+        dispatch_args = (
             market_ref, outcome_refs, venue.payload, chart_is_thin,
             chart_is_coarse, headline_moved,
         )
+        if hole_only:
+            venue.fill = await asyncio.to_thread(
+                _plan_and_dispatch_generic_history_fill,
+                *dispatch_args,
+                hole_only=True,
+            )
+        else:
+            venue.fill = await asyncio.to_thread(
+                _plan_and_dispatch_generic_history_fill,
+                *dispatch_args,
+            )
     # (Load bearing for `scan_mutation_residue.py` Pass B — without a line here
     # the closing paren above plus the bare `noqa` below reproduce
     # `typeahead_outcome_arm_mutations:M2-NO-LIMIT`'s replacement literal
@@ -8784,7 +8848,7 @@ async def _serve_shorter_fallback_response(
     fallback_payload["served_hours"] = served_hours
     if is_preparing:
         fallback_payload["retry_after_seconds"] = 20
-        if route_kind == "hist":
+        if route_kind in {"hist", "reghist"}:
             existing_vh = fallback_payload.get("venue_history")
             if isinstance(existing_vh, dict):
                 fallback_payload["venue_history"] = {**existing_vh, "fill": "requested"}
@@ -8794,7 +8858,7 @@ async def _serve_shorter_fallback_response(
                     "status": "preparing",
                 }
 
-    safe_route = "hist" if route_kind == "hist" else "tl"
+    safe_route = "hist" if route_kind in {"hist", "reghist"} else "tl"
     safe_range = "full" if full_range else "window"
     safe_market_id = int(
         getattr(market, "id", 0) or fallback_payload.get("market_id") or 0
@@ -8822,6 +8886,24 @@ async def _serve_shorter_fallback_response(
     )
 
 
+_SHORT_BUILT_AHEAD_MAX_AGE_SECONDS = 60.0
+
+
+def _is_recent_short_built_ahead(
+    resp_res,
+    *,
+    max_age_seconds: float = _SHORT_BUILT_AHEAD_MAX_AGE_SECONDS,
+) -> bool:
+    """Return True when a short-window chart-store response was built within max_age_seconds."""
+    built_at = getattr(resp_res, "built_at", None)
+    if not isinstance(built_at, datetime):
+        return False
+    aware_built_at = (
+        built_at if built_at.tzinfo is not None else built_at.replace(tzinfo=timezone.utc)
+    )
+    return (datetime.now(timezone.utc) - aware_built_at).total_seconds() <= max_age_seconds
+
+
 def _response_from_cached_chart_read(
     *,
     resp_res,
@@ -8830,6 +8912,7 @@ def _response_from_cached_chart_read(
     fresh: bool,
     page_cache_key: tuple,
     market: Optional[FuturesMarket],
+    allow_stale: Optional[bool] = None,
 ) -> Response:
     if not fresh and not resp_res.stale:
         resolved_full = bool(
@@ -8842,7 +8925,21 @@ def _response_from_cached_chart_read(
             if (route_kind == "tl" and resolved_full)
             else _futures_page_cache.SUBROUTE_TTL
         )
-        _futures_page_cache.write(page_cache_key, resp_res.body_bytes, ttl, allow_stale=True)
+        allow_stale_l1 = True if allow_stale is None else bool(allow_stale)
+        if not allow_stale_l1:
+            built_at = getattr(resp_res, "built_at", None)
+            if isinstance(built_at, datetime):
+                aware_built_at = (
+                    built_at if built_at.tzinfo is not None else built_at.replace(tzinfo=timezone.utc)
+                )
+                remaining_ttl = _SHORT_BUILT_AHEAD_MAX_AGE_SECONDS - (
+                    datetime.now(timezone.utc) - aware_built_at
+                ).total_seconds()
+                ttl = min(ttl, remaining_ttl)
+            else:
+                ttl = 0.0
+        if ttl > 0.0:
+            _futures_page_cache.write(page_cache_key, resp_res.body_bytes, ttl, allow_stale=allow_stale_l1)
     return Response(
         content=resp_res.body_bytes,
         media_type="application/json",
@@ -8931,6 +9028,7 @@ async def _handle_chart_budget_fallback(
                     fresh=fresh,
                     page_cache_key=page_cache_key,
                     market=None,
+                    allow_stale=bool(full_range or hours > _SHORTER_FALLBACK_HOURS),
                 )
         terminal_failed = bool(resp_res is not None and resp_res.terminal_failed)
         enqueued = (
@@ -8964,6 +9062,7 @@ async def _serve_or_prepare_off_path_chart_response(
     fresh: bool,
     page_cache_key: tuple,
     fallback_build_for_hours,
+    market_out: Optional[list[FuturesMarket]] = None,
 ) -> Optional[Response]:
     """Serve kept pre-built large/long-range chart JSON or Call 121 shorter fallback.
 
@@ -8974,7 +9073,11 @@ async def _serve_or_prepare_off_path_chart_response(
     full_range = wants_full_range(history_range)
     if not full_range and hours <= _SHORTER_FALLBACK_HOURS:
         if not fresh:
-            return None
+            l1_hit = _futures_page_cache.read(page_cache_key)
+            if l1_hit is not None:
+                return _futures_page_cache._json_response(l1_hit, "hit")
+            if hours != _SHORTER_FALLBACK_HOURS or top_n != 10 or route_kind not in {"hist", "reghist"}:
+                return None
         short_scope = resolve_response_scope_key(
             route_kind, hours=hours, full_range=False, top_n=top_n
         )
@@ -8984,15 +9087,20 @@ async def _serve_or_prepare_off_path_chart_response(
                 db,
                 market_id=market_id,
                 scope_key=short_scope,
-                enqueue_if_stale=True,
-                force_refresh=True,
+                enqueue_if_stale=bool(fresh),
+                force_refresh=bool(fresh),
             )
         except ChartBudgetExceeded:
             await safe_rollback(db)
             return None
         finally:
             _CURRENT_CHART_DEADLINE.reset(dl_token)
-        if short_res.hit and short_res.body_bytes and not short_res.stale:
+        if (
+            short_res.hit
+            and short_res.body_bytes
+            and not short_res.stale
+            and _is_recent_short_built_ahead(short_res)
+        ):
             return _response_from_cached_chart_read(
                 resp_res=short_res,
                 route_kind=route_kind,
@@ -9000,6 +9108,7 @@ async def _serve_or_prepare_off_path_chart_response(
                 fresh=fresh,
                 page_cache_key=page_cache_key,
                 market=None,
+                allow_stale=False,
             )
         return None
 
@@ -9020,6 +9129,8 @@ async def _serve_or_prepare_off_path_chart_response(
         )
         if market is None:
             return None
+        if market_out is not None:
+            market_out.append(market)
 
         resp_scope = resolve_response_scope_key(
             route_kind,
@@ -9517,11 +9628,16 @@ async def get_probability_timeline(
                 FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
                 FuturesOddsSnapshot.captured_at >= cutoff,
             )
-            .order_by(FuturesOddsSnapshot.captured_at)
         )
 
         result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
-        _timeline_rows = list(result.scalars().all())
+        _timeline_rows = sorted(
+            result.scalars().all(),
+            key=lambda r: (
+                r.captured_at,
+                r.id if isinstance(getattr(r, "id", None), int) else 0,
+            ),
+        )
         # #683 — `range=full` reaches OUR captures' lifetime as well as the archive's
         # (`full_range_live`), never on an in-play market, whose window is pinned to
         # the start for its own reason (#1138). Prepended before the support filter
@@ -9578,6 +9694,22 @@ async def get_probability_timeline(
         ARCHIVE_LIFETIME_FLOOR if full_range else cutoff, snapshots, top_outcome_id_list
     )
     venue_rows = _without_unproved_thin_venue_quotes(venue_rows, thin_windows)
+    _thin = len(snapshots) < _VENUE_FILL_THIN_CAPTURES
+    _coarse = captures_are_coarse(
+        _capture_lines(snapshots), window_hours=actual_hours
+    )
+    _leg_absent = _leg_absent_beside_dense_sibling(venue, market, snapshots)
+    _moved = _headline_moved_past_history(venue, market, snapshots)
+    _hole = _has_internal_hole(venue, market, snapshots)
+    _hole_only = (
+        bool(venue_rows)
+        and not (_thin or thin_windows or _coarse or (older_live and older_live.rows))
+        and not _leg_absent_beside_dense_sibling(venue, market, snapshots, check_attempt=False)
+        and not _headline_moved_past_history(venue, market, snapshots, check_attempt=False)
+        and _has_internal_hole(venue, market, snapshots, check_attempt=False)
+    )
+    if _hole_only:
+        venue_rows = filter_rows_to_internal_holes(venue_rows, snapshots)
     # An UNKNOWN venue point (rule 5) is not drawn, but it is a real venue
     # observation, so it still claims the archive interval it sits in.
     venue_unknown: list = []
@@ -9594,36 +9726,12 @@ async def get_probability_timeline(
         since=min(cutoff, now - timedelta(hours=2160)),
         full_range=full_range,
     )
-    # Thin is judged on OUR captures in the window the reader ASKED for — the
-    # same `< 20` this route has always used to call a window sparse — so a
-    # chart our polls already draw densely never spends a venue request.
-    #
-    # ⚠️ IT IS A FETCH TRIGGER, NOT A VERDICT ON THE CHART, and this ship does not
-    # claim otherwise. The count is rows, not lines: twenty captures spread over
-    # twenty outcomes clear the trigger while every individual line is still one
-    # point, and those charts are NOT repaired here. Naming a per-line density
-    # policy is its own question with its own evidence; what this bounds is how
-    # often a public GET may turn into an outbound venue request. Read
-    # `venue_history.fill_trigger` in the response rather than inferring the rule
-    # from the number.
-    #
-    # #7547 — OR the captures are DENSE BUT COARSE. Counting rows cannot see a
-    # window full of hourly captures of a market the venue publishes by the
-    # minute; `captures_are_coarse` asks that second question, per line.
-    _thin = len(snapshots) < _VENUE_FILL_THIN_CAPTURES
-    _coarse = captures_are_coarse(
-        _capture_lines(snapshots), window_hours=actual_hours
-    )
-    # #11162 — OR one fillable line is absent where a dense sibling was observed:
-    # both questions above read the chart through its densest part.
-    _leg_absent = _leg_absent_beside_dense_sibling(venue, market, snapshots)
-    # #10955 — OR a stored price moved after everything this chart can draw.
-    _moved = _headline_moved_past_history(venue, market, snapshots)
     venue.thin_basis = (
         f"captures_in_requested_window<{_VENUE_FILL_THIN_CAPTURES}"
         + (" or captures_coarser_than_fine_tier" if _coarse else "")
         + (f" or {_LEG_ABSENT_BASIS}" if _leg_absent else "")
         + (f" or {_HEADLINE_MOVED_BASIS}" if _moved else "")
+        + (f" or {_INTERNAL_HOLE_BASIS}" if _hole else "")
     )
     # Trade-backed series need the existing background fill even when the
     # site's other outcomes already have enough quotes to draw.
@@ -9633,6 +9741,7 @@ async def get_probability_timeline(
             chart_is_thin=_thin or bool(thin_windows),
             chart_is_coarse=_coarse or _leg_absent or _moved,
             headline_moved=_moved or bool(thin_windows - marked_trade_outcome_ids(market)),
+            hole_only=_hole and not (_thin or bool(thin_windows) or _coarse or _leg_absent or _moved),
         )
     )
 
@@ -9665,6 +9774,7 @@ async def get_probability_timeline(
                     cutoff=extended_cutoff,
                     hours=extended_hours,
                     full_range=False,
+                    enqueue_on_miss=False,
                 )
                 if _ext_tl_cache.hit:
                     _ext_tl_from_cache = True
@@ -9678,10 +9788,15 @@ async def get_probability_timeline(
                         FuturesOddsSnapshot.outcome_id.in_(all_outcome_ids),
                         FuturesOddsSnapshot.captured_at >= extended_cutoff,
                     )
-                    .order_by(FuturesOddsSnapshot.captured_at)
                 )
                 ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
-                _ext_timeline_rows = list(ext_result.scalars().all())
+                _ext_timeline_rows = sorted(
+                    ext_result.scalars().all(),
+                    key=lambda r: (
+                        r.captured_at,
+                        r.id if isinstance(getattr(r, "id", None), int) else 0,
+                    ),
+                )
                 if _session_is_postgres(db):
                     _ext_straddling = await _chart_db_stage(
                         db,
@@ -10621,17 +10736,72 @@ async def get_futures_history_cached(
     """Cached HTTP entry for ``GET /api/futures/{market_id}/history`` (<= 60 s)."""
     pair = get_registered_futures_pair(market_id)
     if pair is not None and representation != REPRESENTATION_SOURCE:
+        canonical_id = int(pair.canonical.market_id)
         key = _futures_page_cache.history_key(
-            pair.canonical.market_id, outcome_id, hours, top_n, champion, history_range
+            canonical_id, outcome_id, hours, top_n, champion, history_range
         )
-        return await _futures_page_cache.serve_cached_or_build(
-            key=f"registered:{key}",
-            fresh=fresh,
-            build=lambda: _registered_history_response(
-                db, pair, outcome_id, hours, top_n, history_range
-            ),
-            ttl_for=_futures_page_cache.history_ttl,
+        reg_key = f"registered:{key}"
+        cacheable_reg = outcome_id is None and not (
+            isinstance(champion, str) and champion.strip()
         )
+        if cacheable_reg:
+            off_path_resp = await _serve_or_prepare_off_path_chart_response(
+                db=db,
+                route_kind="reghist",
+                market_id=canonical_id,
+                hours=hours,
+                top_n=top_n,
+                history_range=history_range,
+                fresh=fresh,
+                page_cache_key=reg_key,
+                fallback_build_for_hours=lambda short_h: _registered_history_response(
+                    db, pair, outcome_id, short_h, top_n, None
+                ),
+            )
+            if off_path_resp is not None:
+                return off_path_resp
+
+        long_range_reg = wants_full_range(history_range) or hours > 168
+
+        async def _refresh_registered() -> dict:
+            from app.services.database import async_session_maker
+
+            async with async_session_maker() as refresh_db:
+                return await _registered_history_response(
+                    refresh_db, pair, outcome_id, hours, top_n, history_range
+                )
+
+        try:
+            return await _futures_page_cache.serve_cached_or_build(
+                key=reg_key,
+                fresh=fresh,
+                build=lambda: _registered_history_response(
+                    db, pair, outcome_id, hours, top_n, history_range
+                ),
+                ttl_for=_futures_page_cache.history_ttl,
+                market_lock_key=("history_market", canonical_id) if long_range_reg else None,
+                allow_stale=long_range_reg,
+                refresh_build=_refresh_registered if (long_range_reg and not fresh) else None,
+            )
+        except (HTTPException, ChartBudgetExceeded) as exc:
+            if BYPASS_OFF_PATH_CHART_GATE.get() or (
+                isinstance(exc, HTTPException) and exc.status_code != 504
+            ):
+                raise
+            return await _handle_chart_budget_fallback(
+                db=db,
+                route_kind="reghist",
+                market_id=canonical_id,
+                hours=hours,
+                top_n=top_n,
+                history_range=history_range,
+                fresh=fresh,
+                page_cache_key=reg_key,
+                cacheable_resp=cacheable_reg,
+                fallback_build_for_hours=lambda short_h: _registered_history_response(
+                    db, pair, outcome_id, short_h, top_n, None
+                ),
+            )
     long_range = wants_full_range(history_range) or hours > 168
     hist_key = _futures_page_cache.history_key(
         market_id,
@@ -10641,6 +10811,19 @@ async def get_futures_history_cached(
         champion,
         history_range,
     )
+    prefetched_market_holder: list[FuturesMarket] = []
+
+    async def _run_history_with_prefetch(**hist_kwargs):
+        if prefetched_market_holder:
+            token = _PREFETCHED_FUTURES_MARKET.set(
+                (int(market_id), prefetched_market_holder[0])
+            )
+            try:
+                return await get_futures_history(**hist_kwargs)
+            finally:
+                _PREFETCHED_FUTURES_MARKET.reset(token)
+        return await get_futures_history(**hist_kwargs)
+
     if outcome_id is None and not (isinstance(champion, str) and champion.strip()):
         off_path_resp = await _serve_or_prepare_off_path_chart_response(
             db=db,
@@ -10660,14 +10843,30 @@ async def get_futures_history_cached(
                 db=db,
                 history_range=None,
             ),
+            market_out=prefetched_market_holder,
         )
         if off_path_resp is not None:
             return off_path_resp
+
+    async def _refresh_standard() -> dict:
+        from app.services.database import async_session_maker
+
+        async with async_session_maker() as refresh_db:
+            return await get_futures_history(
+                market_id=market_id,
+                outcome_id=outcome_id,
+                hours=hours,
+                top_n=top_n,
+                champion=champion,
+                db=refresh_db,
+                history_range=history_range,
+            )
+
     try:
         return await _futures_page_cache.serve_cached_or_build(
             key=hist_key,
             fresh=fresh,
-            build=lambda: get_futures_history(
+            build=lambda: _run_history_with_prefetch(
                 market_id=market_id,
                 outcome_id=outcome_id,
                 hours=hours,
@@ -10679,6 +10878,7 @@ async def get_futures_history_cached(
             ttl_for=_futures_page_cache.history_ttl,
             market_lock_key=("history_market", int(market_id)) if long_range else None,
             allow_stale=long_range,
+            refresh_build=_refresh_standard if (long_range and not fresh) else None,
         )
     except (HTTPException, ChartBudgetExceeded) as exc:
         if BYPASS_OFF_PATH_CHART_GATE.get() or (
@@ -10747,26 +10947,41 @@ async def _registered_history_response(
     actual_hours = hours
     if selected:
         requested_ids = {row["id"] for row in selected}
-        for identity in (pair.canonical, pair.alias):
-            side_ids = (
-                {alias_by_canonical.get(oid, oid) for oid in requested_ids}
-                if identity == pair.alias
-                else requested_ids
-            )
-            source = await get_futures_history(
-                market_id=identity.market_id,
-                outcome_id=next(iter(side_ids)) if outcome_id is not None else None,
-                hours=hours,
-                top_n=top_n,
-                champion=None,
-                db=db,
-                history_range=history_range,
-                selected_outcome_ids=side_ids,
-            )
-            histories[identity.source] = source["outcomes"]
-            actual_hours = max(actual_hours, source.get("actual_hours", hours))
-            if detail_range := source.get("history_range"):
-                ranges.append(detail_range)
+        # Bound both venue reads under ONE cumulative deadline so registered pairs
+        # never spend two 3.5s budgets sequentially (#14074, 112897 504s).
+        share_budget = not BYPASS_OFF_PATH_CHART_GATE.get()
+        dl_tok = (
+            _CURRENT_CHART_DEADLINE.set(_CURRENT_CHART_DEADLINE.get() or new_chart_deadline())
+            if share_budget
+            else None
+        )
+        gate_tok = BYPASS_OFF_PATH_CHART_GATE.set(True) if share_budget else None
+        try:
+            for identity in (pair.canonical, pair.alias):
+                side_ids = (
+                    {alias_by_canonical.get(oid, oid) for oid in requested_ids}
+                    if identity == pair.alias
+                    else requested_ids
+                )
+                source = await get_futures_history(
+                    market_id=identity.market_id,
+                    outcome_id=next(iter(side_ids)) if outcome_id is not None else None,
+                    hours=hours,
+                    top_n=top_n,
+                    champion=None,
+                    db=db,
+                    history_range=history_range,
+                    selected_outcome_ids=side_ids,
+                )
+                histories[identity.source] = source["outcomes"]
+                actual_hours = max(actual_hours, source.get("actual_hours", hours))
+                if detail_range := source.get("history_range"):
+                    ranges.append(detail_range)
+        finally:
+            if gate_tok is not None:
+                BYPASS_OFF_PATH_CHART_GATE.reset(gate_tok)
+            if dl_tok is not None:
+                _CURRENT_CHART_DEADLINE.reset(dl_tok)
 
     lines = merge_registered_pair_history(pair, histories, selected)
     for rank, line in enumerate(lines, 1):
@@ -10977,6 +11192,11 @@ def _with_single_outcome_timing_log(fn):
     return _wrapped
 
 
+_PREFETCHED_FUTURES_MARKET: ContextVar[Optional[tuple[int, FuturesMarket]]] = ContextVar(
+    "_PREFETCHED_FUTURES_MARKET", default=None
+)
+
+
 @_with_single_outcome_timing_log
 @_with_chart_deadline("history")
 async def get_futures_history(
@@ -11016,16 +11236,29 @@ async def get_futures_history(
         _so_state["market_id"] = market_id
     _so_req_t0 = _so_state["req_t0"] if _so_state is not None else perf_counter()
 
-    # Verify market exists
-    result = await _chart_db_stage(
-        db,
-        lambda: db.execute(
-            select(FuturesMarket)
-            .options(selectinload(FuturesMarket.outcomes))
-            .where(FuturesMarket.id == market_id)
-        ),
-    )
-    market = result.scalar_one_or_none()
+    # Verify market exists (reuse preloaded market from off-path candidate probe only
+    # when it is still live and un-expired on the same session; never after a rollback).
+    _prefetched_pair = _PREFETCHED_FUTURES_MARKET.get()
+    _prefetched_usable = False
+    if _prefetched_pair is not None and _prefetched_pair[0] == int(market_id):
+        from sqlalchemy import inspect as _sa_inspect
+
+        _pstate = _sa_inspect(_prefetched_pair[1], raiseerr=False)
+        _prefetched_usable = _pstate is None or (
+            not _pstate.expired and not _pstate.detached
+        )
+    if _prefetched_usable:
+        market = _prefetched_pair[1]
+    else:
+        result = await _chart_db_stage(
+            db,
+            lambda: db.execute(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.id == market_id)
+            ),
+        )
+        market = result.scalar_one_or_none()
 
     if not market:
         raise HTTPException(status_code=404, detail="Market not found")
@@ -11244,17 +11477,28 @@ async def get_futures_history(
                         actual_hours = full_range_hours_since(cutoff)
                         _live_basis = FULL_RANGE_BASIS_LIVE
         if not _hist_from_cache:
-            snapshot_query = (
-                select(FuturesOddsSnapshot)
-                .join(FuturesOutcome, FuturesOutcome.id == FuturesOddsSnapshot.outcome_id)
-                .where(
+            snapshot_query = select(FuturesOddsSnapshot)
+            if _all_field_outcome_ids:
+                snapshot_query = snapshot_query.where(
+                    FuturesOddsSnapshot.outcome_id.in_(_all_field_outcome_ids),
+                    FuturesOddsSnapshot.captured_at >= cutoff,
+                )
+            else:
+                snapshot_query = snapshot_query.join(
+                    FuturesOutcome,
+                    FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
+                ).where(
                     FuturesOutcome.market_id == market.id,
                     FuturesOddsSnapshot.captured_at >= cutoff,
                 )
-                .order_by(FuturesOddsSnapshot.captured_at)
-            )
             result = await _chart_db_stage(db, lambda: db.execute(snapshot_query))
-            field_rows = list(result.scalars().all())
+            field_rows = sorted(
+                result.scalars().all(),
+                key=lambda r: (
+                    r.captured_at,
+                    r.id if isinstance(getattr(r, "id", None), int) else 0,
+                ),
+            )
     # #683 — `range=full` reaches OUR captures' lifetime too, not only the
     # archive's (`full_range_live`). The older instants are prepended to the same
     # field rows, so every rule below runs on them unchanged, and the window then
@@ -11423,6 +11667,34 @@ async def get_futures_history(
         _supported_field, _field_outcome_ids,
     )
     field_venue_rows = _without_unproved_thin_venue_quotes(field_venue_rows, thin_windows)
+    _hist_thin = len(snapshots) < _EXTEND_TIERS[0][0] or bool(thin_windows)
+    _hist_coarse = captures_are_coarse(
+        _capture_lines(snapshots), window_hours=actual_hours
+    )
+    _leg_absent = _leg_absent_beside_dense_sibling(venue, market, snapshots)
+    if _leg_absent:
+        venue.thin_basis = _LEG_ABSENT_BASIS
+    _moved = _headline_moved_past_history(venue, market, _supported_field)
+    if _moved:
+        venue.thin_basis = (
+            f"{venue.thin_basis} or {_HEADLINE_MOVED_BASIS}"
+            if venue.thin_basis else _HEADLINE_MOVED_BASIS
+        )
+    _hole = _has_internal_hole(venue, market, _supported_field)
+    if _hole:
+        venue.thin_basis = (
+            f"{venue.thin_basis} or {_INTERNAL_HOLE_BASIS}"
+            if venue.thin_basis else _INTERNAL_HOLE_BASIS
+        )
+    _hole_only_hist = (
+        bool(field_venue_rows)
+        and not (_hist_thin or _hist_coarse or (older_live and older_live.rows))
+        and not _leg_absent_beside_dense_sibling(venue, market, snapshots, check_attempt=False)
+        and not _headline_moved_past_history(venue, market, _supported_field, check_attempt=False)
+        and _has_internal_hole(venue, market, _supported_field, check_attempt=False)
+    )
+    if _hole_only_hist:
+        field_venue_rows = filter_rows_to_internal_holes(field_venue_rows, _supported_field)
     # An UNKNOWN venue point (rule 5) is not drawn, but it is a real venue
     # observation, so it still claims the archive interval it sits in.
     field_venue_unknown: list = []
@@ -11436,9 +11708,9 @@ async def get_futures_history(
             venue.refusals.append(
                 {**ARCHIVE_OVERLAP_REFUSAL, "points": len(_charted_unknown)}
             )
-    # #683 — the archive store's intervals for the whole field, read ONCE over
-    # the widest window the tiers below may adopt, then cut to the window that
-    # is actually served. Kalshi markets only; every other board issues no query.
+    # #683 — the archive store, read ONCE over the widest window the tiers below
+    # may adopt, then cut to the window that is actually served. Kalshi markets
+    # only; every other board issues no query.
     archive = await load_archive_history(
         db, market, _field_outcome_ids,
         since=min(cutoff, datetime.now(timezone.utc) - timedelta(hours=_EXTEND_TIERS[-1][1])),
@@ -11463,32 +11735,13 @@ async def get_futures_history(
         # #7954's flag, the same one the reader's refusal is asked with below.
         field_complete=_field_complete,
     )
-    # #7547 — the same two questions as the timeline route above: too FEW points,
-    # or enough points spaced too COARSELY to carry the movement the venue holds.
-    # #11162 — and the same third question, from the same helper, so the two
-    # readers cannot disagree about one market's captures.
-    _leg_absent = _leg_absent_beside_dense_sibling(venue, market, snapshots)
-    if _leg_absent:
-        venue.thin_basis = _LEG_ABSENT_BASIS
-    # #10955 — and the same fourth question as the timeline route, asked of the
-    # WHOLE field's captures, not the drawn `snapshots`: the rule judges every
-    # fillable line, so a team page's `outcome_id=` or a golf board's `top_n`
-    # would hand it no capture for an undrawn leg and turn every poll move into
-    # an ask. The timeline route's `snapshots` already span the field.
-    _moved = _headline_moved_past_history(venue, market, _supported_field)
-    if _moved:
-        venue.thin_basis = (
-            f"{venue.thin_basis} or {_HEADLINE_MOVED_BASIS}"
-            if venue.thin_basis else _HEADLINE_MOVED_BASIS
-        )
     await _chart_async_stage(
         lambda: _consider_generic_history_fill(
             venue, market, charted_outcomes,
-            chart_is_thin=len(snapshots) < _EXTEND_TIERS[0][0] or bool(thin_windows),
-            chart_is_coarse=captures_are_coarse(
-                _capture_lines(snapshots), window_hours=actual_hours
-            ) or _leg_absent or _moved,
+            chart_is_thin=_hist_thin,
+            chart_is_coarse=_hist_coarse or _leg_absent or _moved,
             headline_moved=_moved or bool(thin_windows - marked_trade_outcome_ids(market)),
+            hole_only=_hole and not (_hist_thin or _hist_coarse or _leg_absent or _moved),
         )
     )
 
@@ -11547,25 +11800,34 @@ async def get_futures_history(
                         cutoff=extended_cutoff,
                         hours=extended_hours,
                         full_range=False,
+                        enqueue_on_miss=False,
                     )
                     if _ext_hist_cache.hit:
                         _ext_from_cache = True
                         extended_field = _ext_hist_cache.rows
                 if not _ext_from_cache:
-                    ext_query = (
-                        select(FuturesOddsSnapshot)
-                        .join(
+                    ext_query = select(FuturesOddsSnapshot)
+                    if _all_field_outcome_ids:
+                        ext_query = ext_query.where(
+                            FuturesOddsSnapshot.outcome_id.in_(_all_field_outcome_ids),
+                            FuturesOddsSnapshot.captured_at >= extended_cutoff,
+                        )
+                    else:
+                        ext_query = ext_query.join(
                             FuturesOutcome,
                             FuturesOutcome.id == FuturesOddsSnapshot.outcome_id,
-                        )
-                        .where(
+                        ).where(
                             FuturesOutcome.market_id == market.id,
                             FuturesOddsSnapshot.captured_at >= extended_cutoff,
                         )
-                        .order_by(FuturesOddsSnapshot.captured_at)
-                    )
                     ext_result = await _chart_db_stage(db, lambda: db.execute(ext_query))
-                    extended_field = list(ext_result.scalars().all())
+                    extended_field = sorted(
+                        ext_result.scalars().all(),
+                        key=lambda r: (
+                            r.captured_at,
+                            r.id if isinstance(getattr(r, "id", None), int) else 0,
+                        ),
+                    )
             if ext_target_ts is None:
                 if _session_is_postgres(db) and not _ext_from_cache:
                     _ext_hist_straddling = await _chart_db_stage(
@@ -11864,11 +12126,15 @@ async def get_futures_history(
         graded_outcome_ids=_settled_grades,
         outcome_names={o.id: o.name for o in charted_outcomes},
         question=market.name,
-        kalshi_no_bid_by_time=carry_forward_quotes(
-            raw_kalshi_no_bid_by_time,
-            do_not_carry=_never_carried,
-            carry_until=_cleared_until,
-            deadline=_chart_deadline,
+        kalshi_no_bid_by_time=(
+            carry_forward_quotes(
+                raw_kalshi_no_bid_by_time,
+                do_not_carry=_never_carried,
+                carry_until=_cleared_until,
+                deadline=_chart_deadline,
+            )
+            if raw_kalshi_no_bid_by_time
+            else None
         ),
         no_bid_outcome_ids=_no_bid_ids,
         omit_over_sum_cap=_board_uses_scaled,

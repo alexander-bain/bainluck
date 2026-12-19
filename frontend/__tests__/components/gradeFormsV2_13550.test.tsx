@@ -45,34 +45,16 @@ import {
 } from "@/lib/ranking/blindDeckGrade363a";
 
 describe("#13550 (363: A) & #13551 — /grade/forms v2 pile sort", () => {
-  test("renders empty Pile 1, worked example, Start over, Export JSON, and one-sentence instructions on initial load", () => {
+  test("renders Call 411 retirement notice linking to /grade/label without rendering deck cards", () => {
     const html = renderToStaticMarkup(React.createElement(GradeFormsDeckPage));
     const initial = createInitialEmptyPiles();
     expect(initial).toHaveLength(1);
     expect(initial[0].item_ids).toEqual([]);
-
     expect(formsDeck.forms).toHaveLength(11);
-    expect(html).toContain("Forms deck");
-    expect(html).toContain(
-      "Put cards with the same visual layout in the same pile, ignoring the topic, then save once all 11 cards are placed.",
-    );
-    expect(html).toContain("Worked example");
-    expect(html).toContain("Pile 1 · Bars &amp; rows");
-    expect(html).toContain("Pile 2 · Calendar grid");
-    expect(html).toContain("Different layout");
-    expect(html).toContain(`data-testid="start-over-btn"`);
-    expect(html).toContain("Start over");
-    expect(html).toContain(`data-testid="export-piles-btn"`);
-    expect(html).toContain(`data-testid="pile-bucket-${initial[0].pile_id}"`);
-    expect(html).toContain("Pile 1 · 0 cards");
-    expect(html).toContain(`data-testid="save-panel"`);
-    expect(html).toContain(`data-testid="progress-summary"`);
-    expect(html).toContain(`0 of ${formsDeck.forms.length} placed`);
-    expect(html).toContain(`data-testid="new-pile-dropzone"`);
 
-    for (const card of formsDeck.forms) {
-      expect(html).toContain(`data-testid="unsorted-card-${card.item_id}"`);
-    }
+    expect(html).toContain("Forms pile sort retired");
+    expect(html).toContain("Existing stored answers stay intact.");
+    expect(html).toContain('href="/grade/label"');
 
     const forbiddenTokens = [
       "form_id",
@@ -251,35 +233,19 @@ describe("#13550 (363: A) & #13551 — /grade/forms v2 pile sort", () => {
     ).toBe(false);
   });
 
-  test("POST payload strings fit RankingJudgment VARCHAR column limits", () => {
-    const pageSrc = fs.readFileSync(
-      path.resolve(__dirname, "../../app/grade/forms/page.tsx"),
-      "utf-8",
-    );
-    const surfaceMatch = pageSrc.match(/surface:\s*"([^"]+)"/);
-    const itemTypeMatch = pageSrc.match(/item_type:\s*"([^"]+)"/);
-    const reviewerMatch = pageSrc.match(/reviewer:\s*"([^"]+)"/);
-    expect(surfaceMatch?.[1]).toBe("grade_forms_deck");
-    expect(surfaceMatch![1].length).toBeLessThanOrEqual(50);
-    expect(itemTypeMatch?.[1]).toBe("forms_pile_sort");
-    expect(itemTypeMatch![1].length).toBeLessThanOrEqual(20);
-    expect(reviewerMatch![1].length).toBeLessThanOrEqual(100);
-    expect(pageSrc).toContain('label: allPlaced ? "complete" : "draft"');
-    for (const label of ["complete", "draft"]) {
-      expect(label.length).toBeLessThanOrEqual(10);
-    }
-  });
-
-  test("mobile quick-place pile buttons show the first card thumbnail when a pile is non-empty", () => {
-    const pageSrc = fs.readFileSync(
-      path.resolve(__dirname, "../../app/grade/forms/page.tsx"),
-      "utf-8",
-    );
-    expect(pageSrc).toContain("const firstCard = pile.item_ids[0] ? byId[pile.item_ids[0]] : null");
-    expect(pageSrc).toContain('data-testid={`quick-place-${pile.pile_id}`}');
-    expect(pageSrc).toContain('data-testid={`quick-place-thumb-${pile.pile_id}`}');
-    expect(pageSrc).toContain("src={firstCard.image_url}");
-    expect(pageSrc).toContain("draggable={false}");
+  test("reviewer identity helper truncates emails to fit RankingJudgment reviewer VARCHAR(100)", () => {
+    const {
+      RANKING_REVIEWER_MAX_LEN,
+      resolveGradingPostReviewer,
+    } = require("@/lib/ranking/reviewerIdentity");
+    expect(RANKING_REVIEWER_MAX_LEN).toBeLessThanOrEqual(100);
+    expect(
+      resolveGradingPostReviewer({
+        mode: "account",
+        accessLevel: "admin",
+        email: `${"a".repeat(120)}@example.com`,
+      })!.length,
+    ).toBeLessThanOrEqual(100);
   });
 
   test("#13843 all 11 Friday deck cards are self-hosted under public/forms-deck-2026-11-27 with exact PNG dimensions", () => {

@@ -166,7 +166,7 @@ final class SearchCollectionConsumerTests: XCTestCase {
         let helperSection = String(source[helperStart.lowerBound..<helperEnd.lowerBound])
         XCTAssertTrue(helperSection.contains("path.append(route)"))
 
-        let start = try XCTUnwrap(source.range(of: "let collectionEntries = SearchCollectionRows.entries(in: results)"))
+        let start = try XCTUnwrap(source.range(of: "private func searchCollectionsSection("))
         let end = try XCTUnwrap(source.range(of: "// Did you mean", range: start.upperBound..<source.endIndex))
         let section = String(source[start.lowerBound..<end.lowerBound])
         XCTAssertTrue(section.contains("if !collectionEntries.isEmpty"))

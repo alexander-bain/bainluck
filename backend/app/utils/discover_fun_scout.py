@@ -3411,7 +3411,14 @@ def _tag_chunk_recursive(
         )
         return left_tagged + right_tagged, cost + left_cost + right_cost
 
-    payload = _parse_json_object(_extract_response_text(result.response))
+    raw_text = _extract_response_text(result.response)
+    payload = _parse_json_object(raw_text)
+    if not payload and (raw_text or "").strip():
+        logger.warning(
+            "[discover-fun-scout] tagging pass returned unparseable JSON on model %s (%d chars)",
+            result.model,
+            len(raw_text),
+        )
     items_out: list[ScoutTaggedMarket] = []
     for item in payload.get("tagged") or []:
         if not isinstance(item, Mapping):
@@ -3515,6 +3522,7 @@ def run_scout_set_writing_pass(
     job_budget: Optional[JobBudget] = None,
     min_volume: float = FUN_TAG_DEFAULT_MIN_LIFETIME_VOLUME,
     now: Optional[datetime] = None,
+    parse_status: Optional[dict[str, Any]] = None,
 ) -> tuple[list[ScoutProposedSet], str, float]:
     """Run the Claude set-writing pass to propose novel Discover sets."""
     system_prompt = (
@@ -3641,14 +3649,28 @@ def run_scout_set_writing_pass(
         temperature=0.3,
         job_budget=job_budget,
     )
-    if getattr(result.response, "stop_reason", None) == "max_tokens":
+    stop_reason = getattr(result.response, "stop_reason", None)
+    if stop_reason == "max_tokens":
         logger.warning(
             "[discover-fun-scout] set-writing pass hit max_tokens (%d) on model %s; "
             "JSON output may be truncated",
             _DEFAULT_SET_OUTPUT_TOKENS,
             result.model,
         )
-    payload = _parse_json_object(_extract_response_text(result.response))
+    raw_text = _extract_response_text(result.response)
+    payload = _parse_json_object(raw_text)
+    parse_failed = not isinstance(payload.get("sets"), list)
+    if parse_failed:
+        logger.warning(
+            "[discover-fun-scout] set-writing pass returned unparseable JSON on model %s (%d chars, stop_reason=%s)",
+            result.model,
+            len(raw_text),
+            stop_reason,
+        )
+    if parse_status is not None:
+        parse_status["parse_failed"] = parse_failed
+        parse_status["stop_reason"] = stop_reason
+        parse_status["raw_chars"] = len(raw_text)
     proposals: list[ScoutProposedSet] = []
     for raw_set in payload.get("sets") or []:
         if not isinstance(raw_set, Mapping):
@@ -3793,6 +3815,7 @@ def run_nightly_fun_scout(
             job_budget=job_budget,
         )
     normalized_reader_dismissed = _normalize_reader_dismissed_sets(reader_dismissed_sets)
+    set_parse_status: dict[str, Any] = {}
     proposals, set_model_used, set_cost = run_scout_set_writing_pass(
         tagged,
         catalog_by_id,
@@ -3806,6 +3829,7 @@ def run_nightly_fun_scout(
         job_budget=job_budget,
         min_volume=min_volume,
         now=run_now,
+        parse_status=set_parse_status,
     )
 
     retired_slugs = frozenset(
@@ -3891,6 +3915,8 @@ def run_nightly_fun_scout(
         "tagged_count": len(tagged),
         "verified_singles": verified_singles,
         "proposed_set_count": len(proposals),
+        "set_writing_parse_failed": bool(set_parse_status.get("parse_failed", False)),
+        "set_writing_stop_reason": set_parse_status.get("stop_reason"),
         "validated_sets": validated,
         "rejected_sets": rejected,
         "carried_grades": carried_grades,

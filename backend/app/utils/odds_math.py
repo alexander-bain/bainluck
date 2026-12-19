@@ -176,6 +176,15 @@ def devig_consensus(
         both sides of a delta must be the SAME quantity, and changing the live
         side's semantics while fixing the historical side would defeat the fix.
     """
+    if len(book_columns) == 1:
+        only_book, only_column = next(iter(book_columns.items()))
+        if only_column and only_book in already_normalized:
+            return {
+                key: value
+                for key, value in only_column.items()
+                if value is not None and 0 <= value <= 1
+            }
+
     per_outcome: Dict[str, List[float]] = {}
 
     for bookmaker, column in book_columns.items():

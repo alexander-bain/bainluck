@@ -250,6 +250,8 @@ struct Bain_LuckApp: App {
                       !directory.isEmpty {
                 // #10238: the same kind of host for the Game and Series sections.
                 EventQuestionMatrixCurrentnessActivation10238(directory: URL(fileURLWithPath: directory, isDirectory: true))
+            } else if UserDefaults.standard.bool(forKey: "launch_daily_labeling_keyboard_fixture_15800") {
+                DailyLabelingKeyboardFixtureHost15800()
             } else {
                 ContentView()
             }

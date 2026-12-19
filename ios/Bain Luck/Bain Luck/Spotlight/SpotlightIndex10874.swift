@@ -252,3 +252,48 @@ final class SpotlightIndex10874 {
         }
     }
 }
+
+/// `#15578` / `#12297` — Public chance-search shortcuts in Spotlight under
+/// `SpotlightIndexPlan10874.publicShortcutsDomain`, strictly outside account `rootDomain` purges.
+final class PublicSpotlightShortcuts15578 {
+    static let shared = PublicSpotlightShortcuts15578(
+        client: SpotlightIndex10874.isEnabledOnThisPlatform ? SpotlightSystemIndexClient10874.makeIfAvailable() : nil
+    )
+
+    private let client: SpotlightIndexClient10874?
+    private let now: () -> Date
+    private(set) var applied: [String: SpotlightIndexItem10874] = [:]
+    private var tail: Task<Void, Never>?
+
+    init(client: SpotlightIndexClient10874?, now: @escaping () -> Date = Date.init) {
+        self.client = client
+        self.now = now
+    }
+
+    @discardableResult
+    func sync(delay: TimeInterval = 0) -> Task<Void, Never>? {
+        guard let client else { return nil }
+        let previous = tail
+        let desired = SpotlightIndexPlan10874.publicSearchItems(now: now())
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard let self else { return }
+            let (upserts, deletes) = SpotlightIndexPlan10874.diff(applied: self.applied, desired: desired)
+            do {
+                if !upserts.isEmpty {
+                    try await client.index(upserts)
+                    for item in upserts { self.applied[item.identifier] = item }
+                }
+                if !deletes.isEmpty {
+                    try await client.delete(identifiers: deletes)
+                    for identifier in deletes { self.applied[identifier] = nil }
+                }
+            } catch {
+                logger.error("Public Spotlight sync failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        tail = task
+        return task
+    }
+}

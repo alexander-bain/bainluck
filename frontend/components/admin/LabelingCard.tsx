@@ -92,7 +92,7 @@ export function whenLabel(iso: string | null | undefined): string | null {
   });
 }
 
-export default function LabelingCard({ card }: { card: LabelingCardData }) {
+export default function LabelingCard({ card, inbox = false }: { card: LabelingCardData; inbox?: boolean }) {
   const starts = whenLabel(card.commence_time);
   const resolves = whenLabel(card.resolution_date);
   // #2088. The served reason wins, INCLUDING when it is null ("checked, and they
@@ -127,7 +127,7 @@ export default function LabelingCard({ card }: { card: LabelingCardData }) {
           </h2>
           {card.rendered_probability != null && (
             <span
-              className="text-2xl font-bold text-accent-brand shrink-0"
+              className={`text-2xl font-bold shrink-0 ${inbox ? "text-kit-accent" : "text-accent-brand"}`}
               data-testid="card-headline-percent"
             >
               {/* The headline reads the SAME served integer as the first outcome
@@ -152,11 +152,11 @@ export default function LabelingCard({ card }: { card: LabelingCardData }) {
             {card.hook_description}
           </p>
         )}
-        {card.top_outcomes && card.top_outcomes.length > 1 && (
+        {card.top_outcomes && card.top_outcomes.length > (inbox ? 0 : 1) && (
           <div className="space-y-1 pt-1">
-            {card.top_outcomes.slice(0, 4).map((o, i) => (
+            {(inbox ? card.top_outcomes : card.top_outcomes.slice(0, 4)).map((o, i) => (
               <div key={i} className="flex items-center justify-between text-sm">
-                <span className="text-text-secondary truncate flex-1 mr-2">
+                <span className={inbox ? "mr-2 flex-1 text-text-secondary-strong [overflow-wrap:anywhere]" : "text-text-secondary truncate flex-1 mr-2"}>
                   {o.name || "Outcome"}
                 </span>
                 <span className="font-mono text-text-primary" data-testid="card-outcome-percent">
@@ -179,12 +179,14 @@ export default function LabelingCard({ card }: { card: LabelingCardData }) {
           </div>
         )}
         <div className="flex gap-1.5 flex-wrap pt-1">
-          <span className="text-[11px] px-2 py-0.5 rounded-full bg-surface-elevated text-text-muted">
+          <span className={`text-[11px] px-2 py-0.5 rounded-full bg-surface-elevated ${inbox ? "text-text-secondary-strong" : "text-text-muted"}`}>
             {card.category}
           </span>
-          <span className="text-[11px] px-2 py-0.5 rounded-full bg-surface-elevated text-text-muted">
-            {card.source}
-          </span>
+          {!inbox && (
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-surface-elevated text-text-muted">
+              {card.source}
+            </span>
+          )}
         </div>
       </div>
     </div>

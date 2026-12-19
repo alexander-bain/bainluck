@@ -1107,8 +1107,10 @@ export interface AnalyticsEventMap {
   guess_game_finish: GuessGameFinishParams;
   guess_board_open: GuessBoardOpenParams;
   guess_link_share: GuessLinkShareParams;
-  // Daily game /guess rotating post-result check-in (#12619 Item 2, 471: A)
+  // Daily game /guess rotating post-result check-in (#12619 Item 2, 471: A, #15585)
   guess_daily_prompt: GuessDailyPromptParams;
+  guess_get_app_tap: GuessGetAppTapParams;
+  guess_results_tap: GuessResultsTapParams;
 
   // Unlisted /guess/start, /guess/rodeo, /guess/showdown (#14919, #14984)
   guess_start_door_tap: GuessStartDoorTapParams;
@@ -1119,6 +1121,14 @@ export interface AnalyticsEventMap {
   guess_rodeo_start_over: GuessRodeoStartOverParams;
   guess_showdown_start: GuessShowdownStartParams;
   guess_showdown_finish: GuessShowdownFinishParams;
+  // Shared event landing -> Daily game bridge (#14563)
+  shared_landing_daily_tap: SharedLandingDailyTapParams;
+}
+
+export interface SharedLandingDailyTapParams {
+  event_id?: number;
+  from_page: 'shared_event';
+  to_page: '/guess/start';
 }
 
 export interface GuessStartDoorTapParams {
@@ -1127,11 +1137,11 @@ export interface GuessStartDoorTapParams {
 }
 
 export interface GuessSignInGateShownParams {
-  game: 'rodeo' | 'showdown';
+  game: 'daily' | 'rodeo' | 'showdown';
 }
 
 export interface GuessSignInGateTapParams {
-  game: 'rodeo' | 'showdown';
+  game: 'daily' | 'rodeo' | 'showdown';
   action: 'apple' | 'google' | 'daily';
 }
 
@@ -1164,8 +1174,36 @@ export interface GuessShowdownFinishParams {
 
 export interface GuessDailyPromptParams {
   guess_day: string;
-  prompt_topic: 'length' | 'difficulty' | 'reminder';
+  prompt_topic: 'length' | 'difficulty' | 'notify_channel';
   prompt_answer: string;
+  has_group: boolean;
+  is_legacy_pack: boolean;
+}
+
+export interface GuessGetAppTapParams {
+  guess_day: string;
+  surface: 'checklist' | 'results_card';
+  campaign: string;
+  has_group: boolean;
+  is_legacy_pack: boolean;
+}
+
+export interface GuessResultsTapParams {
+  guess_day: string;
+  tap_target:
+    | 'show_all_cards'
+    | 'show_fewer_cards'
+    | 'open_market'
+    | 'open_more_details'
+    | 'jump_everyone_today'
+    | 'open_discover'
+    | 'send_name_save'
+    | 'send_name_skip'
+    | 'card_thumb_up'
+    | 'card_thumb_down'
+    | 'card_down_reason';
+  card_index?: number;
+  market_id?: number;
   has_group: boolean;
   is_legacy_pack: boolean;
 }

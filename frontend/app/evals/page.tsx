@@ -4,7 +4,10 @@ import ContentUnderstandingSection from "@/components/evals/ContentUnderstanding
 import EvalsSection from "@/components/evals/EvalsSection";
 import ExamSection from "@/components/evals/ExamSection";
 import ForwardRecordSection from "@/components/evals/ForwardRecordSection";
+import FunScoreboard, { FUN_TITLE } from "@/components/evals/FunScoreboard";
 import GapList from "@/components/evals/GapList";
+import LadderSection from "@/components/evals/LadderSection";
+import NeedsListSection from "@/components/evals/NeedsListSection";
 import ReadingGuide from "@/components/evals/ReadingGuide";
 import RelationReportCard from "@/components/evals/RelationReportCard";
 import RunTimeline from "@/components/evals/RunTimeline";
@@ -16,6 +19,9 @@ import TopScreen from "@/components/evals/TopScreen";
 import { BreakagesPicture, Chapter, ChecksPicture, ExamPicture, KindsPicture, OddsExample, ReviewerPicture } from "@/components/evals/Topics";
 import Watchers from "@/components/evals/Watchers";
 import { useForwardRecord } from "@/components/evals/useForwardRecord";
+import { useEvalsGroupings } from "@/components/evals/useEvalsGroupings";
+import { useEvalsLadderGrades } from "@/components/evals/useEvalsLadderGrades";
+import { useEvalsSearch } from "@/components/evals/useEvalsSearch";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import {
   CONFUSION_COPY,
@@ -33,6 +39,7 @@ import {
   WATCHERS_COPY,
 } from "@/lib/evals/copy";
 import { loadCuScorecard } from "@/lib/evals/contentUnderstanding";
+import { loadFunBoard } from "@/lib/evals/funScoreboard";
 import { GAPS, GAPS_REVIEWED_AT } from "@/lib/evals/gaps";
 import { loadReviewerResults } from "@/lib/evals/reviewerResults";
 import { loadReviewerStudy } from "@/lib/evals/reviewerStudy";
@@ -79,6 +86,7 @@ const REVIEWER_RESULTS = loadReviewerResults(REVIEWER_STUDY);
 const CU_SCORECARD = loadCuScorecard();
 
 const SECTIONS_ON_PAGE: readonly EvalsSectionId[] = [
+  "fun-picks",
   "forward-record",
   ...(EXAM ? (["exam", "confusion"] as const) : []),
   ...(CU_SCORECARD ? (["market-understanding"] as const) : []),
@@ -90,6 +98,7 @@ const SECTIONS_ON_PAGE: readonly EvalsSectionId[] = [
 ];
 
 const SECTION_TITLES: Record<EvalsSectionId, string> = {
+  "fun-picks": FUN_TITLE,
   exam: EXAM_COPY.title,
   confusion: CONFUSION_COPY.title,
   "market-understanding": CU_SCORECARD_COPY.title,
@@ -108,10 +117,22 @@ export default function EvalsPage() {
   useScrollDepth({ pageType: "evals" });
   useEngagementTime({ pageType: "evals" });
   const forward = useForwardRecord();
+  const ladderGradesState = useEvalsLadderGrades();
+  const searchEvalState = useEvalsSearch();
+  const groupingsState = useEvalsGroupings();
 
   return (
     <div className="max-w-6xl mx-auto space-y-8 pb-12" data-testid="evals-page">
       <TopScreen forward={forward} study={REVIEWER_STUDY} results={REVIEWER_RESULTS} watchers={WATCHERS} board={SCOREBOARD} />
+
+      <NeedsListSection exam={EXAM} siblingExam={SIBLING_EXAM} board={SCOREBOARD} groupingsState={groupingsState} />
+
+      <LadderSection
+        ladderGradesState={ladderGradesState}
+        searchEvalState={searchEvalState}
+      />
+
+      <FunScoreboard board={loadFunBoard()} />
 
       {/* The story, one chapter per step of the stack, in plain words with at
           most a picture each (Alex, Nov 6, 2:04 PM). Every record behind the

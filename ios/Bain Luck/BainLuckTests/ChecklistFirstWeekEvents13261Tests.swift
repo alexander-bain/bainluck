@@ -198,13 +198,13 @@ final class ChecklistFirstWeekEvents13261Tests: XCTestCase {
         _ = followManager.toggle(celtics) // refollow same team in same sitting -> no duplicate follow_team
         await waitUntilChecklistHeld { $0.contains(where: { $0.name == "follow_team" }) }
 
-        // Complete all five checklist rows (including duplicate markCompleted calls).
+        // Complete all six checklist rows (including duplicate markCompleted calls).
         for row in FirstRunChecklistRowID364A.allCases {
             store.markCompleted(row)
             store.markCompleted(row)
         }
         await waitUntilChecklistHeld {
-            $0.filter { $0.name == "onboarding_step" }.count == 5
+            $0.filter { $0.name == "onboarding_step" }.count == 6
         }
 
         // Close completed checklist -> triggers .onDisappear -> onboarding_complete once.
@@ -220,6 +220,7 @@ final class ChecklistFirstWeekEvents13261Tests: XCTestCase {
             [
                 "onboarding_start",
                 "follow_team",
+                "onboarding_step",
                 "onboarding_step",
                 "onboarding_step",
                 "onboarding_step",
@@ -242,6 +243,7 @@ final class ChecklistFirstWeekEvents13261Tests: XCTestCase {
                 "onboarding_step",
                 "onboarding_step",
                 "onboarding_step",
+                "onboarding_step",
                 "onboarding_complete",
             ]
         )
@@ -253,9 +255,9 @@ final class ChecklistFirstWeekEvents13261Tests: XCTestCase {
         let steps = emitted.filter { $0.name == "onboarding_step" }
         XCTAssertEqual(
             steps.map { $0.params["step_name"] as? String ?? "" },
-            ["look_up", "follow", "explore_sets", "sync_devices", "alerts"]
+            ["play_today", "look_up", "follow", "explore_sets", "sync_devices", "alerts"]
         )
-        XCTAssertEqual(steps.map { $0.params["step"] as? Int ?? -1 }, [1, 2, 3, 4, 5])
+        XCTAssertEqual(steps.map { $0.params["step"] as? Int ?? -1 }, [1, 2, 3, 4, 5, 6])
         XCTAssertEqual(emitted.last?.params["teams_count"] as? Int, 1)
         for entry in emitted {
             XCTAssertNotNil(entry.params["occurred_at_epoch"])
@@ -292,9 +294,9 @@ final class ChecklistFirstWeekEvents13261Tests: XCTestCase {
         let emitted = capturedChecklistEvents
         XCTAssertEqual(emitted.map(\.name), ["onboarding_start", "onboarding_step", "onboarding_skip"])
         XCTAssertEqual(emitted[0].params["entry_point"] as? String, "my_stuff_banner")
-        XCTAssertEqual(emitted[1].params["step"] as? Int, 1)
+        XCTAssertEqual(emitted[1].params["step"] as? Int, 2)
         XCTAssertEqual(emitted[1].params["step_name"] as? String, "look_up")
-        XCTAssertEqual(emitted[2].params["last_step_completed"] as? Int, 1)
+        XCTAssertEqual(emitted[2].params["last_step_completed"] as? Int, 2)
         XCTAssertEqual(emitted[2].params["last_step_name"] as? String, "look_up")
     }
 
@@ -366,7 +368,7 @@ final class ChecklistFirstWeekEvents13261Tests: XCTestCase {
         XCTAssertEqual(emitted[0].params["entry_point"] as? String, "preferences")
         XCTAssertEqual(emitted[1].params["step_name"] as? String, "explore_sets")
         XCTAssertEqual(emitted[2].params["sport"] as? String, "icehockey_nhl")
-        XCTAssertEqual(emitted[3].params["last_step_completed"] as? Int, 3)
+        XCTAssertEqual(emitted[3].params["last_step_completed"] as? Int, 4)
         XCTAssertEqual(emitted[3].params["last_step_name"] as? String, "explore_sets")
     }
 

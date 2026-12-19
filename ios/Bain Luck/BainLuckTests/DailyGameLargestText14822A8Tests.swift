@@ -459,7 +459,7 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                 height: 1100
             )
             let joined = lines.joined(separator: " | ")
-            XCTAssertTrue(joined.contains("Group") && joined.contains("standings") && joined.contains("Sam") && joined.contains("Quinn"), "Group board entries missing: \(joined)")
+            XCTAssertTrue(joined.contains("Your group") && joined.contains("You") && joined.contains("Quinn") && joined.contains("Maya"), "Group board entries missing: \(joined)")
             let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
             XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Group Board AX5: \(ellipses)")
         }

@@ -7,6 +7,8 @@ import type { TeamGameBrief } from "@/lib/api";
 import { getSportLabel } from "@/lib/sportCategories";
 import { espnTeamLogoByName } from "@/lib/images";
 import { isStoredOpeningChance, shouldWithholdProbability } from "@/lib/probabilityEvidence";
+import { ATLAS_STATE_COPY } from "@/components/atlas/atlasStateCopy";
+import { isHeldFieldCoverageNotice } from "@/lib/discover/priceRefresh";
 import { awayIsTheComplement, sportPricesADraw } from "@/lib/drawPricedWinner";
 import { extractThreeWaySample, SOCCER_DRAW_LINE_HEX } from "@/lib/chartScaleRule201";
 import { ABOVE_NINETY_NINE_PERCENT, BELOW_ONE_PERCENT } from "@/lib/probabilityDisplay";
@@ -25,13 +27,17 @@ import { renderedThreeWayPercents } from "@/lib/renderedPercent";
 import {
   admittedLiveProjection,
   cardProjectedFinal,
+  hasSportsbookPricingForMissingProj,
+  isPreGameProjectedFinalConflict,
   liveCardProjectedFinal,
   projectedFinalFormat,
   projectedPairConflictsWithChance,
+  showsMissingPreGameProjDash,
   sportsbookProjectedPair,
   type ProjectedChancePair,
   type SportsbookProjectionFields,
 } from "@/lib/projectedFinalPair";
+import type { WinProbabilitySources } from "@/lib/probabilityEvidence";
 import {
   PREGAME_BASIS_CONSENSUS_SPREAD_TOTAL,
   PREGAME_KIND_LAST_BEFORE_SCHEDULED_START,
@@ -108,6 +114,9 @@ export interface UnifiedGameCardData {
   pregame_projected_away?: string | null;
   projected_home: number | string | null;
   projected_away: number | string | null;
+  projected_suppressed_by_conflict?: boolean;
+  has_sportsbook_pricing?: boolean;
+  win_probability_sources?: WinProbabilitySources;
   live_clock_label: string | null;
   stoppage_label?: string | null;
   source_stoppage_label?: string | null;
@@ -1343,6 +1352,18 @@ export function buildUnifiedCardFromEvent(event: Event): UnifiedGameCardData {
     pregame_projected_away: preProj?.away ?? null,
     projected_home: proj?.home ?? null,
     projected_away: proj?.away ?? null,
+    projected_suppressed_by_conflict:
+      !isLive &&
+      event.status !== "completed" &&
+      proj == null &&
+      isPreGameProjectedFinalConflict(
+        event.current_odds as SportsbookProjectionFields | undefined,
+        event.sport,
+        cardChance,
+      ),
+    has_sportsbook_pricing: hasSportsbookPricingForMissingProj(
+      event.win_probability_sources,
+    ),
     live_clock_label: clockLabel,
     stoppage_label: authorityStoppageLabel(event.espn?.period),
     source_stoppage_label: authoritySourceStoppageLabel(event.espn?.period),
@@ -1502,13 +1523,27 @@ export function buildUnifiedCardFromFeed(
     pregame_projected_away: preProj?.away ?? null,
     projected_home: proj?.home ?? null,
     projected_away: proj?.away ?? null,
+    projected_suppressed_by_conflict:
+      !isLive &&
+      data.status !== "completed" &&
+      proj == null &&
+      isPreGameProjectedFinalConflict(
+        data.current_odds as SportsbookProjectionFields | undefined,
+        data.sport,
+        cardChance,
+      ),
+    has_sportsbook_pricing: hasSportsbookPricingForMissingProj(
+      data.win_probability_sources,
+    ),
     live_clock_label: clockLabel,
     stoppage_label: authorityStoppageLabel(data.espn?.period),
     source_stoppage_label: authoritySourceStoppageLabel(data.espn?.period),
     venue_settled: data.venue_settled ?? null,
     venue_settled_result: data.venue_settled_result ?? null,
     venue_closed_no_winner: data.venue_closed_no_winner ?? null,
-    reason_line: item.reason ?? data.highlight?.label ?? null,
+    reason_line: isHeldFieldCoverageNotice(item)
+      ? ATLAS_STATE_COPY.noRecentPrice
+      : (item.reason ?? data.highlight?.label ?? null),
     tennis_sets: tennisExtra.sets,
     tennis_game_points: tennisExtra.gamePoints ?? null,
     serving: tennisExtra.serving ?? null,
@@ -1655,6 +1690,10 @@ export function buildUnifiedCardFromTeamGame(
     pregame_projected_away: null,
     projected_home: null,
     projected_away: null,
+    has_sportsbook_pricing: hasSportsbookPricingForMissingProj(
+      (game as { win_probability_sources?: WinProbabilitySources })
+        .win_probability_sources,
+    ),
     live_clock_label: game.status === "live" ? resolveLiveClock(game, game.sport_key) : null,
     stoppage_label: authorityStoppageLabel(game.stoppage),
     source_stoppage_label: authoritySourceStoppageLabel(game.stoppage),
@@ -1826,7 +1865,7 @@ export default function EventCard183A({
     (card.pregame_away_pct != null ||
       card.pregame_home_pct != null ||
       card.pregame_draw_pct != null);
-  const showProjCol =
+  const hasProjectedScore =
     !tennis &&
     !isDone &&
     !isSuspended &&
@@ -1834,6 +1873,19 @@ export default function EventCard183A({
     card.projected_home != null &&
     card.projected_away !== "" &&
     card.projected_home !== "";
+  const showMissingPregameProjDash =
+    !hasProjectedScore &&
+    !card.projected_suppressed_by_conflict &&
+    !isLive &&
+    !isDone &&
+    !isSuspended &&
+    showsMissingPreGameProjDash(card.sport, {
+      hasSportsbookPricing: card.has_sportsbook_pricing,
+      winProbabilitySources: card.win_probability_sources,
+      commenceTime: card.commence_time,
+      status: card.status,
+    });
+  const showProjCol = hasProjectedScore || showMissingPregameProjDash;
 
   const livePregameLine =
     isLive && !isSuspended
@@ -1889,6 +1941,14 @@ export default function EventCard183A({
   // Direction 199: during and after a game, print no sentence that repeats the card.
   // Before a game, keep the sentence when informative and name each team as its row does.
   const discoverReason = (() => {
+    if (
+      surface === "discover" &&
+      !isDone &&
+      !isSuspended &&
+      card.reason_line === ATLAS_STATE_COPY.noRecentPrice
+    ) {
+      return ATLAS_STATE_COPY.noRecentPrice;
+    }
     if (surface !== "discover" || isLive || isDone || isSuspended) return null;
     const cleaned = cleanDiscoverGameReason(card.reason_line, card.home_team, card.away_team);
     if (!cleaned) return null;
@@ -2239,11 +2299,15 @@ export default function EventCard183A({
                 className={`min-w-[48px] text-right whitespace-nowrap ${
                   isLive
                     ? "ml-[12px] text-[16.5px] font-semibold text-text-primary"
-                    : "text-[16px] font-semibold text-text-secondary"
+                    : showMissingPregameProjDash
+                      ? "text-[16px] font-semibold text-text-muted"
+                      : "text-[16px] font-semibold text-text-secondary"
                 }`}
                 data-testid="proj-score-away"
               >
-                {formatGameCardProjection(card.projected_away, card.sport)}
+                {showMissingPregameProjDash
+                  ? "—"
+                  : formatGameCardProjection(card.projected_away, card.sport)}
               </span>
             )}
             {showPregameCol && (
@@ -2428,11 +2492,15 @@ export default function EventCard183A({
                 className={`min-w-[48px] text-right whitespace-nowrap ${
                   isLive
                     ? "ml-[12px] text-[16.5px] font-semibold text-text-primary"
-                    : "text-[16px] font-semibold text-text-secondary"
+                    : showMissingPregameProjDash
+                      ? "text-[16px] font-semibold text-text-muted"
+                      : "text-[16px] font-semibold text-text-secondary"
                 }`}
                 data-testid="proj-score-home"
               >
-                {formatGameCardProjection(card.projected_home, card.sport)}
+                {showMissingPregameProjDash
+                  ? "—"
+                  : formatGameCardProjection(card.projected_home, card.sport)}
               </span>
             )}
             {showPregameCol && (

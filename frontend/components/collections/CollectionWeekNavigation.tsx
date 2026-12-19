@@ -39,11 +39,37 @@ function ReservedWeekLinks({ navigation }: { navigation: Navigation }) {
   </div>;
 }
 
-export function CollectionWeekNavigation({ slug, read, onNavigate, onSettle }: { slug: string; read: number; onNavigate?: () => void; onSettle?: () => void }) {
-  const [answer, setAnswer] = useState<{ read: number; navigation: Navigation } | null>(null);
+export function CollectionWeekNavigation({
+  slug,
+  read,
+  initialNavigation = null,
+  onNavigate,
+  onSettle,
+}: {
+  slug: string;
+  read: number;
+  initialNavigation?: Navigation | null;
+  onNavigate?: () => void;
+  onSettle?: () => void;
+}) {
+  const hasServerNavigation = initialNavigation !== null && initialNavigation.slug === slug;
+  const [answer, setAnswer] = useState<{ read: number; navigation: Navigation } | null>(() =>
+    hasServerNavigation ? { read, navigation: initialNavigation } : null,
+  );
+  const initialRef = useRef<{ nav: Navigation; slug: string } | null>(null);
   const settled = useRef(onSettle);
   settled.current = onSettle;
   useEffect(() => {
+    if (
+      hasServerNavigation &&
+      read <= 1 &&
+      (initialRef.current === null || (initialRef.current.nav === initialNavigation && initialRef.current.slug === slug))
+    ) {
+      initialRef.current = { nav: initialNavigation, slug };
+      rememberWeekNavigation(initialNavigation);
+      setAnswer({ read, navigation: initialNavigation });
+      return;
+    }
     const controller = new AbortController();
     let active = true;
     const timeout = window.setTimeout(() => controller.abort(), 4000);
@@ -51,12 +77,17 @@ export function CollectionWeekNavigation({ slug, read, onNavigate, onSettle }: {
     void fetchCollectionWeekNavigation(slug, controller.signal).then(settle)
       .catch(() => settle({ slug, state: "unavailable", previous: null, next: null })).finally(() => window.clearTimeout(timeout));
     return () => { active = false; controller.abort(); window.clearTimeout(timeout); };
-  }, [slug, read]);
+  }, [hasServerNavigation, initialNavigation, read, slug]);
   // #11555: the links' final height is in the DOM, before paint.
   useLayoutEffect(() => { if (answer?.read === read) settled.current?.(); }, [answer, read]);
   // A refresh never draws links accepted by an earlier read. Failed metadata
   // is unknown; it cannot replace or erase the independently accepted hub.
   if (answer?.read === read && answer.navigation.slug === slug) return <CollectionWeekLinks navigation={answer.navigation} onNavigate={onNavigate} />;
+  const initialStillFresh =
+    hasServerNavigation &&
+    read <= 1 &&
+    (initialRef.current === null || (initialRef.current.nav === initialNavigation && initialRef.current.slug === slug));
+  if (initialStillFresh) return <CollectionWeekLinks navigation={initialNavigation} onNavigate={onNavigate} />;
   const last = lastWeekNavigation(slug);
   return last && <ReservedWeekLinks navigation={last} />;
 }

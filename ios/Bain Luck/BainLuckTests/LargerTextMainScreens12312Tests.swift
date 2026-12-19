@@ -390,7 +390,9 @@ final class LargerTextMainScreens12312Tests: XCTestCase {
             lines.append(contentsOf: try ocrLines(in: image))
         }
         let joined = lines.joined(separator: " | ")
-        let normalized = OCRTestText.normalize(joined)
+        let normalized = OCRTestText.normalize(
+            joined.replacingOccurrences(of: "Seeall on Discover", with: "See all on Discover", options: .caseInsensitive)
+        )
         print("12312_OCR[\(name)] (w=\(measuredWidth.map { String(format: "%.1f", $0) } ?? "viewport")): \(joined)")
         if captureOnly { return }
 

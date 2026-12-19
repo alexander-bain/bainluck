@@ -2405,3 +2405,141 @@ def test_ruling_385a_cap_is_ten_and_staged_sets_cannot_auto_publish(tmp_path):
     assert all(s["rule_definition"]["stage"] == "preview" for s in artifact["staged_sets"])
 
 
+def test_scout_report_always_prints_proposed_refused_and_staged_counts():
+    from app.tasks import discover_fun_scout as scout_task
+
+    lic = ScoutLicenceState()
+    empty_artifact = scout_task.build_scout_nightly_artifact(
+        {
+            "spend_line": "test",
+            "actual_total_cost_usd": 0.27,
+            "set_model": CLAUDE_SONNET_MODEL,
+            "tagged_count": 34,
+            "proposed_set_count": 0,
+            "validated_sets": [],
+            "rejected_sets": [],
+            "verified_singles": [],
+            "licence_state": lic.to_dict(),
+        },
+        run_now=FROZEN_NOW,
+    )
+    assert empty_artifact["proposed_set_count"] == 0
+    assert empty_artifact["validated_set_count"] == 0
+    assert empty_artifact["rejected_set_count"] == 0
+    assert empty_artifact["set_writing_parse_failed"] is False
+    report_zero = scout_task.format_scout_nightly_comment_markdown(empty_artifact)
+    assert "- **Sets:** proposed `0` · passed `0` · refused `0` · staged `0`" in report_zero
+
+    parse_failed_artifact = scout_task.build_scout_nightly_artifact(
+        {
+            "spend_line": "test",
+            "actual_total_cost_usd": 0.27,
+            "set_model": CLAUDE_SONNET_MODEL,
+            "tagged_count": 34,
+            "proposed_set_count": 0,
+            "set_writing_parse_failed": True,
+            "validated_sets": [],
+            "rejected_sets": [],
+            "verified_singles": [],
+            "licence_state": lic.to_dict(),
+        },
+        run_now=FROZEN_NOW,
+    )
+    assert parse_failed_artifact["set_writing_parse_failed"] is True
+    report_unreadable = scout_task.format_scout_nightly_comment_markdown(parse_failed_artifact)
+    assert "- **Sets:** answer unreadable (parse failed) · passed `0` · refused `0` · staged `0`" in report_unreadable
+    assert "proposed `0`" not in report_unreadable
+
+    from app.utils.discover_fun_scout import ScoutValidatedSet
+
+    sample_sets = [
+        ScoutValidatedSet(
+            slug=f"passed-set-{i}",
+            name=f"Passed Set {i}",
+            kicker="FUN",
+            category="culture",
+            why_better_together="Staged for morning review.",
+            look="bars",
+            members=(_mk(99000 + i * 10 + 1, f"Passed market {i}a?"),),
+            selector_kind="fun_tag",
+            title_ilike=None,
+            template=None,
+            footer=None,
+        )
+        for i in (1, 2)
+    ]
+    refused_artifact = scout_task.build_scout_nightly_artifact(
+        {
+            "spend_line": "test",
+            "actual_total_cost_usd": 0.27,
+            "set_model": CLAUDE_SONNET_MODEL,
+            "tagged_count": 34,
+            "proposed_set_count": 3,
+            "validated_sets": sample_sets,
+            "rejected_sets": [{"slug": "s1", "name": "S1", "reason": "split_set"}],
+            "verified_singles": [],
+            "licence_state": lic.to_dict(),
+        },
+        run_now=FROZEN_NOW,
+        max_new_per_day=0,
+    )
+    assert refused_artifact["proposed_set_count"] == 3
+    assert refused_artifact["validated_set_count"] == 2
+    assert refused_artifact["rejected_set_count"] == 1
+    report_refused = scout_task.format_scout_nightly_comment_markdown(refused_artifact)
+    assert "- **Sets:** proposed `3` · passed `2` · refused `1` · staged `0`" in report_refused
+
+
+def test_run_scout_set_writing_pass_marks_parse_failed_distinct_from_empty_sets(monkeypatch):
+    from types import SimpleNamespace
+    from app.utils import discover_fun_scout as scout_utils
+
+    def _fake_complete_chat(purpose, client, **kwargs):
+        return SimpleNamespace(
+            response=SimpleNamespace(
+                content=[SimpleNamespace(type="text", text='{"sets": [{"slug": "cut-off"')],
+                stop_reason="max_tokens",
+            ),
+            model=CLAUDE_SONNET_MODEL,
+            cost_usd=0.05,
+        )
+
+    monkeypatch.setattr(scout_utils, "complete_chat_detailed", _fake_complete_chat)
+    parse_status = {}
+    proposals, _model, _cost = run_scout_set_writing_pass(
+        [],
+        {},
+        [],
+        anthropic_client=object(),
+        approved_examples=[],
+        parse_status=parse_status,
+        now=FROZEN_NOW,
+    )
+    assert proposals == []
+    assert parse_status["parse_failed"] is True
+
+    def _fake_empty_valid(purpose, client, **kwargs):
+        return SimpleNamespace(
+            response=SimpleNamespace(
+                content=[SimpleNamespace(type="text", text='{"sets": []}')],
+                stop_reason="end_turn",
+            ),
+            model=CLAUDE_SONNET_MODEL,
+            cost_usd=0.01,
+        )
+
+    monkeypatch.setattr(scout_utils, "complete_chat_detailed", _fake_empty_valid)
+    parse_status_ok = {}
+    proposals_ok, _model, _cost = run_scout_set_writing_pass(
+        [],
+        {},
+        [],
+        anthropic_client=object(),
+        approved_examples=[],
+        parse_status=parse_status_ok,
+        now=FROZEN_NOW,
+    )
+    assert proposals_ok == []
+    assert parse_status_ok["parse_failed"] is False
+
+

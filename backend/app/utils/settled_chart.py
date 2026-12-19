@@ -73,7 +73,7 @@ withholds on the CONTRADICTION, so it is correct whichever side of it is wrong.
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Any, Iterable
 
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -113,7 +113,9 @@ def _point_market_id(point) -> int | None:
         return None
 
 
-async def settled_market_ids(db, market_ids: Iterable[int]) -> set[int]:
+async def settled_market_ids(
+    db, market_ids: Iterable[int], *, prefetched_markets: Iterable[Any] | None = None
+) -> set[int]:
     """Of ``market_ids``, the ones our own rows say are settled.
 
     Delegates to :func:`app.utils.settledness.market_assigned_settled` rather
@@ -130,18 +132,27 @@ async def settled_market_ids(db, market_ids: Iterable[int]) -> set[int]:
     ids = {int(m) for m in market_ids if m is not None}
     if not ids:
         return set()
-    rows = (
-        (
-            await db.execute(
-                select(FuturesMarket)
-                .options(selectinload(FuturesMarket.outcomes))
-                .where(FuturesMarket.id.in_(ids))
+    prefetched_by_id = {
+        int(m.id): m
+        for m in (prefetched_markets or ())
+        if getattr(m, "id", None) is not None and int(m.id) in ids
+    }
+    rows = list(prefetched_by_id.values())
+    missing_ids = ids - set(prefetched_by_id)
+    if missing_ids:
+        db_rows = (
+            (
+                await db.execute(
+                    select(FuturesMarket)
+                    .options(selectinload(FuturesMarket.outcomes))
+                    .where(FuturesMarket.id.in_(missing_ids))
+                )
             )
+            .scalars()
+            .unique()
+            .all()
         )
-        .scalars()
-        .unique()
-        .all()
-    )
+        rows.extend(db_rows)
     return {m.id for m in rows if market_assigned_settled(m)}
 
 
@@ -181,7 +192,13 @@ def drop_series_from_markets(
     return dropped
 
 
-async def withhold_settled_market_series(db, win_prob_history: dict, sources_meta: dict):
+async def withhold_settled_market_series(
+    db,
+    win_prob_history: dict,
+    sources_meta: dict,
+    *,
+    prefetched_markets: Iterable[Any] | None = None,
+):
     """The whole pass: find the settled markets behind the chart, drop their points.
 
     Returns ``(dropped_points, settled_market_ids)`` so the caller can log what
@@ -196,5 +213,5 @@ async def withhold_settled_market_series(db, win_prob_history: dict, sources_met
     ids = market_ids_in_series(win_prob_history)
     if not ids:
         return 0, set()
-    settled = await settled_market_ids(db, ids)
+    settled = await settled_market_ids(db, ids, prefetched_markets=prefetched_markets)
     return drop_series_from_markets(win_prob_history, sources_meta, settled), settled

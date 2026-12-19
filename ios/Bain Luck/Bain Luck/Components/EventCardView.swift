@@ -647,8 +647,20 @@ struct EventCardView: View {
         return ScheduledCardProjectedFinal12616.card(event)
     }
 
+    private var isPendingScheduledProjection12616: Bool {
+        guard isScheduled, !isSuspended else { return false }
+        return ScheduledCardProjectedFinal12616.isPendingBeforeKickoff(
+            status: event.status,
+            commenceTime: event.commenceTime?.asDate,
+            sportKey: event.sport,
+            odds: event.currentOdds,
+            winProbabilitySources: event.winProbabilitySources,
+            hasAdmittedProjection: scheduledProjection12616 != nil
+        )
+    }
+
     private var showsScheduledInlineProjectionColumn12616: Bool {
-        guard scheduledProjection12616 != nil, !dynamicTypeSize.isAccessibilitySize else {
+        guard (scheduledProjection12616 != nil || isPendingScheduledProjection12616), !dynamicTypeSize.isAccessibilitySize else {
             return false
         }
         let rowW = measuredCardWidth > 0 ? measuredCardWidth : 318
@@ -935,6 +947,9 @@ struct EventCardView: View {
             if isScheduled, let pair = scheduledProjection12616 {
                 return ["\(pair.away)", "\(pair.home)"]
             }
+            if isScheduled, isPendingScheduledProjection12616 {
+                return ["999", "999"]
+            }
             if isFinished {
                 return [
                     prematch.flatMap { prematchAwayIsWithheld ? nil : $0.awayProbability }.map { formatProbability($0, renderedPercent: prematch?.percents[0]) } ?? "",
@@ -1021,7 +1036,7 @@ struct EventCardView: View {
             if isFinished { return isNarrowFinishedCard ? 52 : min(max(compactPregameWidth, 56), 62) }
             return min(compactLiveScoreWidth, 44)
         }()
-        guard dynamicTypeSize > .large else { return baseW }
+        guard isLive && !isFinished && !isSuspended || dynamicTypeSize > .large else { return baseW }
         let s = columnSamples14200
         let valFont = isFinished ? min(compactPregameSize, 18) : min(compactScoreSize, 20)
         let measured = GameCardAXLayout466A.columnWidth(
@@ -1031,6 +1046,9 @@ struct EventCardView: View {
             valueFontSize: valFont,
             valueWeight: .semibold
         )
+        if isLive && !isFinished && !isSuspended {
+            return max(36, measured)
+        }
         return max(baseW, measured)
     }
 
@@ -1039,7 +1057,7 @@ struct EventCardView: View {
             return axLayout466A.projectedColWidth
         }
         let baseW = min(compactLiveScoreWidth, 44)
-        guard dynamicTypeSize > .large else { return baseW }
+        guard isLive && !isFinished && !isSuspended || dynamicTypeSize > .large else { return baseW }
         let s = columnSamples14200
         let measured = GameCardAXLayout466A.columnWidth(
             header: s.headers.pregame ?? "",
@@ -1048,6 +1066,9 @@ struct EventCardView: View {
             valueFontSize: min(compactScoreSize, 20),
             valueWeight: .semibold
         )
+        if isLive && !isFinished && !isSuspended {
+            return max(42, measured)
+        }
         return max(baseW, measured)
     }
 
@@ -1060,7 +1081,7 @@ struct EventCardView: View {
             if isSuspended { return min(compactPregameWidth, 66) }
             return min(compactLargeChanceWidth, 86)
         }()
-        guard dynamicTypeSize > .large else { return baseW }
+        guard isLive && !isFinished && !isSuspended || dynamicTypeSize > .large else { return baseW }
         let s = columnSamples14200
         let valFont: CGFloat = isFinished
             ? max(min(compactLargeSize, 24), min(compactScoreSize, 20))
@@ -1073,6 +1094,9 @@ struct EventCardView: View {
             valueFontSize: valFont,
             valueWeight: valWeight
         )
+        if isLive && !isFinished && !isSuspended {
+            return max(44, measured)
+        }
         return max(baseW, measured)
     }
 
@@ -1370,7 +1394,7 @@ struct EventCardView: View {
                         .foregroundStyle(DS.textSecondaryReadable)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .frame(width: effectiveLargeColWidth, alignment: .trailing)
+                        .frame(width: effectiveLargeColWidth, alignment: (isLive && !isFinished && !isSuspended) ? .center : .trailing)
                         .padding(.leading, largeColumnLeadingGap12616)
                 }
             }
@@ -1625,6 +1649,18 @@ struct EventCardView: View {
                     .foregroundStyle(DS.textSecondaryReadable)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
+            } else if isPendingScheduledProjection12616 {
+                Text(absentProbabilityMarker)
+                    .font(HeadlineStyleTable199.secondNumbers(
+                        .card,
+                        prominent: false,
+                        scaledSize: usesAccessibilityGrowth466A ? axLayout466A.scoreFontSize : min(compactScoreSize, 20),
+                        uncapped: usesAccessibilityGrowth466A
+                    ))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel("No projected final yet")
             }
         } else if isFinished {
             settledMediumOddsLabel(for: side)

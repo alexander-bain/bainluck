@@ -551,6 +551,66 @@ async def get_discoverable_containers(
     return {"collections": read.collections}
 
 
+def _live_sets_utc_now() -> Any:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc)
+
+
+@router.get("/live-sets")
+async def get_live_kept_collections(response: Response) -> Any:
+    """Return live owner-kept question-kind collections refilled nightly from Redis."""
+    from datetime import datetime, timedelta, timezone
+    from fastapi.responses import JSONResponse
+    from app.utils.container_cache_keys import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
+    from app.tasks.redis_state import get_redis_client
+
+    max_age = timedelta(hours=26)
+
+    def _no_store_response(status_code: int, status_label: str, *, refilled_at: str | None = None) -> JSONResponse:
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "kit_page_version": 1,
+                "status": status_label,
+                "refilled_at": refilled_at,
+                "count": None,
+                "collections": [],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    try:
+        rc = get_redis_client()
+        if rc is None:
+            return _no_store_response(503, "unavailable")
+        raw = rc.get(CONTAINER_LIVE_COLLECTIONS_REDIS_KEY)
+        if not raw:
+            return _no_store_response(200, "not_available")
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            return _no_store_response(503, "unavailable")
+    except Exception:
+        logger.warning("Failed to read live kept collections from Redis", exc_info=True)
+        return _no_store_response(503, "unavailable")
+
+    refilled_raw = payload.get("refilled_at")
+    if not isinstance(refilled_raw, str) or not refilled_raw.strip():
+        return _no_store_response(200, "stale")
+    try:
+        refilled_dt = datetime.fromisoformat(refilled_raw.replace("Z", "+00:00"))
+        if refilled_dt.tzinfo is None:
+            refilled_dt = refilled_dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return _no_store_response(200, "stale")
+
+    if _live_sets_utc_now() - refilled_dt > max_age:
+        return _no_store_response(200, "stale", refilled_at=refilled_raw)
+
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+    return payload
+
+
 @router.get("/sets")
 async def get_container_sets(
     response: Response,
@@ -769,7 +829,7 @@ async def get_kit_container_pages_preview(
 ) -> dict:
     """Admin-only preview of Decision 386: A dynamic Kit container pages (read-only from Redis)."""
     from app.routes.admin_utils import _check_admin_auth
-    from app.tasks.container_proposer import (
+    from app.utils.container_cache_keys import (
         CONTAINER_PREVIEWS_DECK_KEY_PREFIX,
         CONTAINER_PREVIEWS_REDIS_KEY,
     )
