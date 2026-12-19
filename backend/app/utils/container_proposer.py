@@ -460,8 +460,19 @@ _ALBUM_RELEASE_EXCLUDE_RE = re.compile(
     re.IGNORECASE,
 )
 _RUSSIA_INCLUDE_RE = re.compile(r"\b(?:russia|russian|kremlin|moscow)\b", re.IGNORECASE)
+_RUSSIA_ACTOR_RE = re.compile(
+    r"^(?:will\s+)?(?:the\s+)?(?:(?:bank\s+of\s+)?(?:russia|kremlin|moscow)|"
+    r"russian\s+(?:central\s+bank|government|parliament|duma|ministry|state))\b",
+    re.IGNORECASE,
+)
 _RUSSIA_COMBAT_EXCLUDE_RE = re.compile(
-    r"\b(?:combat|nato|war|invade|invasion|nuclear|nuke|attack|strike|troops|missile|ceasefire|military|clash|battlefield|annex)\b",
+    r"\b(?:combat|nato|war|invade|invasion|nuclear|nuke|attack|strike|troops|missile|ceasefire|"
+    r"military|clash|battlefield|annex|capture|seize|occupy|reclaim|retake|advance|encircle|"
+    r"shelling|bomb(?:ing)?|drone|mobilization|conscription|prisoner\s+exchange|"
+    r"cede\s+territory|sovereignty\s+over|coup|plague|out\s+as\s+president|frontline|"
+    r"front\s+line|peace\s+combo)\b"
+    r"|\bwhich\s+cities\s+will\s+russia\s+enter\b"
+    r"|\bwill\s+(?:russia|russian\s+forces?)\s+enter\b",
     re.IGNORECASE,
 )
 _FESTIVAL_NAMES = (
@@ -508,13 +519,17 @@ _BANKRUPTCY_EXCLUDE_RE = re.compile(
     re.IGNORECASE,
 )
 _PRESIDENTIAL_RUN_RE = re.compile(
-    r"\b(?:announce\s+(?:a\s+|his\s+|her\s+)?(?:20\d{2}\s+)?presidential\s+run|run\s+for\s+president|"
-    r"presidential\s+campaign|enter\s+the\s+(?:20\d{2}\s+)?presidential\s+race|"
-    r"file\s+to\s+run\s+for\s+president)\b",
+    r"\b(?:announce\s+(?:a\s+|his\s+|her\s+|their\s+)?(?:20\d{2}\s+)?(?:presidential\s+(?:run|campaign|bid)|run\s+for\s+president|candidacy\s+for\s+president)|"
+    r"launch\s+(?:a\s+|his\s+|her\s+|their\s+)?(?:20\d{2}\s+)?presidential\s+(?:campaign|run|bid)|"
+    r"enter\s+(?:the\s+)?(?:20\d{2}\s+)?presidential\s+race|"
+    r"file\s+(?:paperwork\s+)?to\s+run\s+for\s+president|"
+    r"declare\s+(?:a\s+|his\s+|her\s+|their\s+)?(?:20\d{2}\s+)?(?:presidential\s+run|candidacy\s+for\s+president))\b",
     re.IGNORECASE,
 )
 _PRESIDENTIAL_RUN_EXCLUDE_RE = re.compile(
-    r"\b(?:board|hoa|club|union|student\s+body|fifa|ioc|company)\b",
+    r"\b(?:board|hoa|club|union|student\s+body|fifa|ioc|company|"
+    r"won't|will\s+not|not\s+to|decline(?:s|d)?|refuse(?:s|d)?|rule(?:s|d)?\s+out|"
+    r"drop(?:s|ped)?\s+out|withdraw(?:s|n|al)?|suspend(?:s|ed)?|end(?:s|ed)?|quit(?:s)?|exit(?:s|ed)?)\b",
     re.IGNORECASE,
 )
 _TIME_PERSON_RE = re.compile(r"\btime(?:'s|\u2019s)?\s+person\s+of\s+the\s+year\b", re.IGNORECASE)
@@ -566,6 +581,8 @@ def _market_cats(market: Mapping[str, Any]) -> set[str]:
 
 def _matches_what_russia_will_do(title: str, market: Mapping[str, Any]) -> bool:
     if not _RUSSIA_INCLUDE_RE.search(title):
+        return False
+    if not _RUSSIA_ACTOR_RE.search(title.strip()):
         return False
     if _RUSSIA_COMBAT_EXCLUDE_RE.search(title):
         return False
@@ -1578,11 +1595,17 @@ def propose_top_containers(
                 )
             )
             page_slug_low = str(page.get("slug") or "").strip().lower()
+            spec_excluded = False
+            if fam.kind == "question_kind":
+                q_spec = QUESTION_KIND_BY_KEY.get(fam.key)
+                if q_spec is not None and (_spec_kept_aliases(q_spec) & excluded_slug_set):
+                    spec_excluded = True
             if page["slug"] in used_slugs:
                 entry["accepted"] = False
                 entry["refusal_reason"] = "refused_duplicate_page_slug"
             elif (
-                page_slug_low in excluded_slug_set
+                spec_excluded
+                or page_slug_low in excluded_slug_set
                 or f"roundup:machinery-{page_slug_low}" in excluded_slug_set
             ):
                 entry["accepted"] = False
@@ -1654,6 +1677,27 @@ def _market_has_price(market: Mapping[str, Any]) -> bool:
     return market.get("probability") is not None or market.get("yes_probability") is not None
 
 
+def _spec_kept_aliases(spec: QuestionKindSpec) -> set[str]:
+    """Return every accepted kept/excluded key form for a question-kind spec.
+
+    Preview proposals derive their page slug from ``spec.title`` (e.g.
+    ``relegation-outlook``), while earlier configs/saved keys used ``spec.slug``
+    (e.g. ``relegation``) or ``spec.kind``. Accept all forms so past and new
+    keys refill identically.
+    """
+    cfg_slug = spec.slug.strip().lower()
+    title_slug = re.sub(r"[^a-z0-9]+", "-", spec.title.strip().lower()).strip("-")
+    aliases = {
+        spec.kind.strip().lower(),
+        cfg_slug,
+        f"roundup:machinery-{cfg_slug}",
+    }
+    if title_slug:
+        aliases.add(title_slug)
+        aliases.add(f"roundup:machinery-{title_slug}")
+    return aliases
+
+
 def build_live_kept_collections(
     markets: Iterable[Any],
     *,
@@ -1673,13 +1717,11 @@ def build_live_kept_collections(
             "collections": [],
         }
 
-    # Match kept specs by kind, slug, or roundup:machinery-{slug}
+    # Match kept specs by kind, configured slug, page title slug, or roundup:machinery-* forms.
     active_specs = [
         spec
         for spec in QUESTION_KIND_SPECS
-        if spec.kind.lower() in kept_set
-        or spec.slug.lower() in kept_set
-        or f"roundup:machinery-{spec.slug.lower()}" in kept_set
+        if _spec_kept_aliases(spec) & kept_set
     ]
     has_kept_templates = any("tpl-" in k or k.startswith("roundup:machinery-") for k in kept_set)
     if not active_specs and not has_kept_templates:

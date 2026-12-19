@@ -1812,3 +1812,211 @@ def test_now23_grows_explicit_kind_relationship_precision_and_kept_collections()
         assert kept["count"] == 1 and kept["collections"][0]["question_kind"] == expected_kind
 
 
+def test_call429_preview_to_refill_parity_and_weak_title_rules() -> None:
+    """Call 429 (#14353): all 12 catalogs refill via preview/bare/legacy keys; weak title rules tightened."""
+    from app.tasks.container_proposer import _QUESTION_KIND_SQL_PATTERNS
+    from app.utils.container_proposer import (
+        QUESTION_KIND_BY_KEY,
+        build_live_kept_collections,
+        classify_question_kind,
+        propose_top_containers,
+    )
+
+    now = datetime(2025, 4, 10, 12, 0, tzinfo=timezone.utc)
+    entities = [
+        ("Cascadia", 6),
+        ("Redwood", 12),
+        ("Sonora", 18),
+        ("Highland", 35),
+        ("Boreal", 60),
+        ("Cimarron", 80),
+        ("Alameda", 100),
+        ("Paloma", 120),
+        ("Solstice", 140),
+        ("Ventura", 160),
+        ("Sequoia", 180),
+        ("Klamath", 200),
+        ("Tahoe", 220),
+    ]
+
+    def _build_catalog(start_id: int, tmpl: str, cat: str, *, count: int = 13, res_days_override: int | None = None) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for idx, (entity, rd) in enumerate(entities[:count]):
+            rows.append(
+                _make_market(
+                    start_id + idx,
+                    tmpl.format(name=entity),
+                    category=cat,
+                    group_id=f"c429-{start_id}-{idx}",
+                    prob=0.10 + 0.06 * idx,
+                    res_days=rd if res_days_override is None else res_days_override,
+                    now=now,
+                )
+            )
+        return rows
+
+    def _section_market_ids(page: dict[str, Any]) -> set[int]:
+        out: set[int] = set()
+        for sec in page.get("sections") or ():
+            body = sec.get("body") or {}
+            for coll in ("rows", "items", "series"):
+                for item in body.get(coll) or ():
+                    prov = item.get("provenance") if isinstance(item, dict) else None
+                    if isinstance(prov, dict) and prov.get("market_id") is not None:
+                        out.add(int(prov["market_id"]))
+        return out
+
+    # 12 invented catalogs: 1 existing kind + 7 new kinds (incl. all 3 Call 429 misses) + 4 templates
+    catalogs = [
+        ("release_delays", 12000, "Will {name} movie release be delayed?", "entertainment", "Will Shasta movie release be delayed?"),
+        ("relegation", 12100, "Will {name} FC be relegated from Premier League?", "sports", "Will Shasta FC be relegated from Premier League?"),
+        ("defaults_and_bankruptcies", 12200, "Will {name} Airlines file for Chapter 11 bankruptcy?", "economics", "Will Shasta Airlines file for Chapter 11 bankruptcy?"),
+        ("acquisitions", 12300, "Will {name} Corp be acquired by Apex Holdings?", "economics", "Will Shasta Corp be acquired by Apex Holdings?"),
+        ("album_releases", 12400, "Will {name} Band release a new album before 2027?", "music", "Will Shasta Band release a new album before 2027?"),
+        ("downgrades", 12500, "Will {name} Corp get a credit rating downgrade?", "economics", "Will Shasta Corp get a credit rating downgrade?"),
+        ("festival_performers", 12600, "Will {name} headline Coachella 2027?", "entertainment", "Will Shasta headline Coachella 2027?"),
+        ("presidential_run_announcements", 12700, "Will {name} Reed announce a 2028 presidential run?", "politics", "Will Shasta Reed announce a 2028 presidential run?"),
+        ("question_template", 12800, "Will {name} enact a grid battery mandate?", "tech", "Will Shasta enact a grid battery mandate?"),
+        ("question_template", 12900, "Will {name} enact a grid battery ban?", "tech", "Will Shasta enact a grid battery ban?"),
+        ("question_template", 13000, "Will {name} expand offshore wind permits?", "economics", "Will Shasta expand offshore wind permits?"),
+        ("question_template", 13100, "Will {name} adopt autonomous freight corridors?", "tech", "Will Shasta adopt autonomous freight corridors?"),
+    ]
+
+    for expected_kind, start_id, tmpl, cat, extra_title in catalogs:
+        base = _build_catalog(start_id, tmpl, cat)
+        extra_id = start_id + 99
+        extra_row = _make_market(
+            extra_id,
+            extra_title,
+            category=cat,
+            group_id=f"c429-extra-{start_id}",
+            prob=0.92,
+            res_days=2,
+            now=now,
+        )
+        preview_res = propose_top_containers(base, now=now, min_markets=5, max_proposals=50)
+        matching_pages = [
+            p
+            for p in preview_res["pages"]
+            if (p.get("question_kind") == expected_kind if expected_kind != "question_template" else p.get("kind") == "question_template")
+        ]
+        assert len(matching_pages) == 1, (expected_kind, preview_res["ranked_audit"])
+        preview_page = matching_pages[0]
+        page_slug = str(preview_page["slug"])
+        prefixed_key = f"roundup:machinery-{page_slug}"
+
+        # Both prefixed preview key AND bare page slug refill identically with the new member displayed and recorded
+        expanded = base + [extra_row]
+        for kept_key in (prefixed_key, page_slug):
+            fwd = build_live_kept_collections(expanded, kept_keys=[kept_key], now=now, min_markets=5)
+            rev = build_live_kept_collections(list(reversed(expanded)), kept_keys=[kept_key], now=now, min_markets=5)
+            assert fwd["count"] == 1 and rev["count"] == 1, (expected_kind, kept_key, fwd, rev)
+            col_fwd = fwd["collections"][0]
+            col_rev = rev["collections"][0]
+            assert col_fwd["slug"] == page_slug
+            assert col_rev["slug"] == page_slug
+            for sec in col_fwd["sections"]:
+                assert sec["route"] == {"kind": "collection", "id": None, "slug": page_slug}
+            assert extra_id in set(col_fwd["covered_market_ids"])
+            assert extra_id in _section_market_ids(col_fwd)
+            assert set(col_fwd["covered_market_ids"]) == _section_market_ids(col_fwd)
+            assert set(col_fwd["covered_market_ids"]) == set(col_rev["covered_market_ids"])
+            assert len(col_fwd["covered_market_ids"]) >= len(preview_page["covered_market_ids"])
+
+        # Past configured spec.slug keys keep working and proposal excludes already-answered specs under either form
+        if expected_kind != "question_template":
+            spec = QUESTION_KIND_BY_KEY[expected_kind]
+            legacy_key = f"roundup:machinery-{spec.slug}"
+            legacy = build_live_kept_collections(expanded, kept_keys=[legacy_key], now=now, min_markets=5)
+            assert legacy["count"] == 1 and legacy["collections"][0]["slug"] == page_slug
+            excluded_res = propose_top_containers(base, now=now, min_markets=5, excluded_slugs=[prefixed_key])
+            assert not any(p.get("question_kind") == expected_kind for p in excluded_res["pages"])
+            excluded_legacy = propose_top_containers(base, now=now, min_markets=5, excluded_slugs=[legacy_key])
+            assert not any(p.get("question_kind") == expected_kind for p in excluded_legacy["pages"])
+
+        # Negative checks: too few, expired/settled, unknown key, unrelated replacement pool
+        assert build_live_kept_collections(base[:4], kept_keys=[prefixed_key], now=now, min_markets=5)["count"] == 0
+        expired = _build_catalog(start_id, tmpl, cat, res_days_override=-2)
+        assert build_live_kept_collections(expired, kept_keys=[prefixed_key], now=now, min_markets=5)["count"] == 0
+        assert build_live_kept_collections(expanded, kept_keys=["roundup:machinery-does-not-exist-429"], now=now, min_markets=5)["count"] == 0
+        unrelated = _build_catalog(start_id + 500, "Will {name} bakery open a second patio?", "culture")
+        assert build_live_kept_collections(unrelated, kept_keys=[prefixed_key], now=now, min_markets=5)["count"] == 0
+
+    # Other mismatched specs (casting, time_person_of_the_year, podium_chances) also refill from preview title slug
+    for expected_kind, title_tmpl, cat in [
+        ("casting", "Will {name} Vance be cast as the next James Bond?", "entertainment"),
+        ("time_person_of_the_year", "Who will be Time Person of the Year {name}?", "culture"),
+    ]:
+        pool = _build_catalog(13200 if expected_kind == "casting" else 13300, title_tmpl, cat)
+        prev = propose_top_containers(pool, now=now, min_markets=5, max_proposals=50)
+        pg = next(p for p in prev["pages"] if p.get("question_kind") == expected_kind)
+        ref = build_live_kept_collections(pool, kept_keys=[f"roundup:machinery-{pg['slug']}"], now=now, min_markets=5)
+        assert ref["count"] == 1 and ref["collections"][0]["slug"] == pg["slug"]
+
+    # Weak title rules: what_russia_will_do (wrong actor & territorial combat vs genuine civilian state actions)
+    russia_negatives = [
+        ("US imports Russian diesel by 2027?", "politics"),
+        ("Ukraine signs peace deal with Russia by 2027?", "politics"),
+        ("EU sanctions Russia over pipeline fees?", "politics"),
+        ("Will Russia capture all of Kostyantynivka by 2027?", "politics"),
+        ("Will Russia enter Borova before July?", "politics"),
+        ("Which cities will Russia enter by December 31?", "politics"),
+        ("Will Russia announce a new forced mobilization by 2027?", "politics"),
+        ("Russia x Ukraine major prisoner exchange by 2027?", "politics"),
+        ("Ukraine recognizes Russian sovereignty over its territory by 2027?", "politics"),
+        ("Russia coup attempt by 2027?", "politics"),
+        ("Putin out as President of Russia by December 31, 2026?", "politics"),
+    ]
+    for title, cat in russia_negatives:
+        assert classify_question_kind({"name": title, "category": cat}) is None, (title, cat)
+
+    russia_positives = [
+        ("Will Russia cut gas transit to Central Europe in 2026?", "politics"),
+        ("Will Russia join a new Arctic shipping treaty?", "politics"),
+        ("Bank of Russia decision in December?", "economics"),
+        ("Will the Kremlin suspend grain exports?", "politics"),
+        ("Will Moscow reopen direct flights to Cairo in 2027?", "politics"),
+        ("Will the Russian Central Bank cut rates below 16%?", "economics"),
+    ]
+    sql_by_kind = dict(_QUESTION_KIND_SQL_PATTERNS)
+    for title, cat in russia_positives:
+        spec = classify_question_kind({"name": title, "category": cat})
+        assert spec is not None and spec.kind == "what_russia_will_do", (title, cat, spec)
+        assert all(
+            re.search(p.replace(r"\m", r"\b").replace(r"\M", r"\b"), title, re.IGNORECASE)
+            for p in sql_by_kind["what_russia_will_do"]
+        ), title
+
+    # Weak title rules: presidential_run_announcements (generic candidacy & withdrawal vs explicit announcements)
+    pres_negatives = [
+        ("Who will run for president in 2028?", "politics"),
+        ("Will Bernie Sanders run for President in 2028?", "politics"),
+        ("Will Rubio and Vance run for President?", "politics"),
+        ("Will Dana Brooks's presidential campaign raise $50M?", "politics"),
+        ("Vance announces he won't run for President in 2028 this year?", "politics"),
+        ("Will Jordan Brooks withdraw from the 2028 presidential race?", "politics"),
+        ("Will Morgan Lee suspend a presidential campaign?", "politics"),
+        ("Will Alex Rivera rule out a 2028 presidential run?", "politics"),
+        ("Will Chris Cole announce he will not run for president?", "politics"),
+    ]
+    for title, cat in pres_negatives:
+        assert classify_question_kind({"name": title, "category": cat}) is None, (title, cat)
+
+    pres_positives = [
+        ("Will Morgan Reed announce a 2028 presidential run?", "politics"),
+        ("Who will announce a presidential bid before 2028?", "politics"),
+        ("Will Dana Brooks launch a presidential campaign in 2027?", "politics"),
+        ("Will Taylor Park enter the 2028 presidential race?", "politics"),
+        ("Will Robin Hayes file paperwork to run for president?", "politics"),
+        ("Will Casey Stone declare candidacy for president in 2027?", "politics"),
+    ]
+    for title, cat in pres_positives:
+        spec = classify_question_kind({"name": title, "category": cat})
+        assert spec is not None and spec.kind == "presidential_run_announcements", (title, cat, spec)
+        assert all(
+            re.search(p.replace(r"\m", r"\b").replace(r"\M", r"\b"), title, re.IGNORECASE)
+            for p in sql_by_kind["presidential_run_announcements"]
+        ), title
+
+
+
