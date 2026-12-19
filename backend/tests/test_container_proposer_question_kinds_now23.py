@@ -1354,18 +1354,60 @@ async def test_now23_grows_reviewer_asks_prefilter_counts_and_nine_membership_or
         for i, rd in enumerate(res_schedule)
     ]
     stem_rows = [
-        {**_make_market(9741 + i, f"AcmeMega approve project {i} Before Dec {10 + i} 2024", category="economics", event_title="AcmeMega", prob=0.12 + 0.1 * i, volume=95000.0, res_days=10 + i * 15, now=now), "external_id": f"ACM-{i}"}
+        {
+            **_make_market(
+                9741 + i,
+                f"AcmeMega approve project {i} Before Dec {10 + i} 2025",
+                category="economics",
+                event_title="AcmeMega",
+                prob=0.50,
+                volume=95000.0,
+                res_days=5 + i,
+                now=now,
+            ),
+            "external_id": f"ACM-{i}",
+            "sources_count": 2,
+            "max_movement_24h": 0.25,
+        }
         for i in range(6)
     ]
-    fams_3h, _ = discover_candidate_families(kind_rows + tpl_multi_ev + stem_rows, now=now, min_markets=5)
-    by_id_3h = {m["id"]: m for m in kind_rows + tpl_multi_ev + stem_rows}
-    scored_3h = sorted(
-        [(score_family_interest(f, by_id_3h, now=now), f) for f in fams_3h],
-        key=lambda item: (-item[0], item[1].fingerprint),
+    tpl_low_rows = [
+        {
+            **_make_market(
+                9761 + i,
+                f"Will {muni_names[i]} enact a grid battery mandate?",
+                category="politics",
+                group_id=f"tplow-{i}",
+                prob=0.95,
+                volume=50.0,
+                res_days=180,
+                now=now,
+            ),
+            "sources_count": 1,
+            "max_movement_24h": 0.0,
+        }
+        for i in range(6)
+    ]
+    real_tier_res = propose_top_containers(
+        kind_rows + tpl_low_rows + stem_rows,
+        now=now,
+        min_markets=5,
+        max_proposals=50,
     )
-    ranked_kinds_3h = [f.kind for _sc, f in scored_3h]
-    assert ranked_kinds_3h.index("question_kind") < ranked_kinds_3h.index("question_template")
-    assert ranked_kinds_3h.index("question_template") < ranked_kinds_3h.index("topic_stem")
+    audit_3h = real_tier_res["ranked_audit"]
+    audit_kinds_3h = [entry["kind"] for entry in audit_3h]
+    assert "question_kind" in audit_kinds_3h
+    assert "question_template" in audit_kinds_3h
+    assert "topic_stem" in audit_kinds_3h
+    kind_idx = audit_kinds_3h.index("question_kind")
+    tpl_idx = audit_kinds_3h.index("question_template")
+    stem_idx = audit_kinds_3h.index("topic_stem")
+    assert kind_idx < tpl_idx < stem_idx, audit_3h
+    # Confirm stem actually outscored template via interest_score so removing tier ordering fails this test
+    assert audit_3h[stem_idx]["interest_score"] > audit_3h[tpl_idx]["interest_score"], (
+        audit_3h[stem_idx],
+        audit_3h[tpl_idx],
+    )
 
     # 3i: question_template gets the +18.0 cross_event_bonus compared to a non-kind family over the same markets
     fam_tpl_bonus = Family(
@@ -1394,4 +1436,23 @@ async def test_now23_grows_reviewer_asks_prefilter_counts_and_nine_membership_or
     page_kinds = [p.get("kind") for p in mixed_res["pages"]]
     assert {"question_kind", "question_template"} <= set(page_kinds)
     assert page_kinds.index("question_kind") < page_kinds.index("question_template")
+
+    # Mixed 2-or-more-member podium contest + lone 1st Place markets never raise KeyError
+    mixed_podium_and_solo = (
+        tpl_multi_ev
+        + [
+            _make_market(9801, "Nordic Sprint: 1st Place", category="sports", group_id="p-ns", prob=0.55, res_days=90, now=now),
+            _make_market(9802, "Nordic Sprint: 2nd Place", category="sports", group_id="p-ns", prob=0.35, res_days=90, now=now),
+            _make_market(9803, "Solo Cup 0: 1st Place", category="sports", group_id="p-s0", prob=0.45, res_days=30, now=now),
+            _make_market(9804, "Solo Cup 1: 1st Place", category="sports", group_id="p-s1", prob=0.46, res_days=32, now=now),
+        ]
+    )
+    mixed_pod_res = propose_container_page_for_family(
+        "Mixed Contest Watch",
+        mixed_podium_and_solo,
+        now=now,
+        kicker="SPORTS",
+        family_fingerprint="fp-mixed-pod-solo",
+    )
+    assert mixed_pod_res["accepted"], mixed_pod_res
 

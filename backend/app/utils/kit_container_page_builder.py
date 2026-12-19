@@ -3254,21 +3254,24 @@ def propose_container_page_for_family(
     entity_tokens = _subject_tokens_from_headline(headline)
     seen_base_keys: set[str] = {_heading_base_key(headline, entity_tokens)}
 
-    podium_by_mid: dict[int, tuple[str, int]] = {}
+    raw_podium_by_mid: dict[int, tuple[str, int]] = {}
     all_podium_contests: dict[str, set[int]] = defaultdict(set)
     for cm in clean_markets:
         mid_cm = int(cm["id"])
         parsed_pod = podium_contest_and_place(cm)
         if parsed_pod is not None:
-            podium_by_mid[mid_cm] = parsed_pod
+            raw_podium_by_mid[mid_cm] = parsed_pod
             all_podium_contests[parsed_pod[0]].add(mid_cm)
     podium_contests: dict[str, set[int]] = {
         ckey: mids
         for ckey, mids in all_podium_contests.items()
         if len(mids) >= 2
     }
-    if not podium_contests:
-        podium_by_mid.clear()
+    podium_by_mid: dict[int, tuple[str, int]] = {
+        mid_cm: parsed_pod
+        for mid_cm, parsed_pod in raw_podium_by_mid.items()
+        if parsed_pod[0] in podium_contests
+    }
 
     def _collect_section_market_ids(node: Any) -> set[int]:
         out_mids: set[int] = set()
@@ -3333,7 +3336,8 @@ def propose_container_page_for_family(
             sec_mids = _collect_section_market_ids(sec.get("body"))
             for mid_sec in sec_mids:
                 pod_info = podium_by_mid.get(mid_sec)
-                if pod_info is not None and not (podium_contests[pod_info[0]] <= sec_mids):
+                req_mids = podium_contests.get(pod_info[0]) if pod_info is not None else None
+                if req_mids is not None and not (req_mids <= sec_mids):
                     return _rollback()
         variant = str(sec.get("variant") or "")
         if not variant or variant in seen_variants:
