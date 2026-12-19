@@ -5,6 +5,19 @@ import UIKit
 @testable import Bain_Luck
 #endif
 
+private extension View {
+    /// Suppresses the automatic iOS 26+ Liquid Glass top scroll-edge blur when no translucent
+    /// navigation bar sits above the Messages extension's `ScrollView`.
+    @ViewBuilder
+    func disableTopScrollEdgeBlur15351() -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            self
+        }
+    }
+}
+
 /// Root SwiftUI surface for `BainLuckMessages` (#15351), sharing scoring, dealing,
 /// copy, and standings directly with the main app's `#15350` / `#14919` code.
 struct MessagesShowdownView15351: View {
@@ -118,6 +131,7 @@ struct MessagesShowdownView15351: View {
             .frame(maxWidth: .infinity)
         }
         .accessibilityIdentifier("messagesShowdown15351.launcher")
+        .disableTopScrollEdgeBlur15351()
     }
 
     private var recentRoundsSection: some View {
@@ -195,6 +209,7 @@ struct MessagesShowdownActiveRoundView15351: View {
             .frame(maxWidth: 520, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .disableTopScrollEdgeBlur15351()
         .task(id: vm.roundCode) {
             await vm.loadIfNeeded()
         }

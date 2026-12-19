@@ -751,6 +751,7 @@ final class MessagesShowdown15351Tests: XCTestCase {
         }
         wait(for: [playExp], timeout: 3.0)
         let playShot = try renderExtensionView(playCoord, fileName: "15351-playing-card1-390.png")
+        XCTAssertTrue(playShot.ocr.contains("All rounds"), playShot.ocr)
         XCTAssertTrue(playShot.ocr.contains("Card 1 of 10"), playShot.ocr)
         XCTAssertTrue(playShot.ocr.contains("Harbor Gulls"), playShot.ocr)
 
@@ -771,6 +772,7 @@ final class MessagesShowdown15351Tests: XCTestCase {
         }
         wait(for: [waitExp], timeout: 3.0)
         let waitShot = try renderExtensionView(waitCoord, fileName: "15351-send-waiting-390.png")
+        XCTAssertTrue(waitShot.ocr.contains("All rounds"), waitShot.ocr)
         XCTAssertTrue(waitShot.ocr.contains("Send in Messages"), waitShot.ocr)
 
         // 7d. 2-player Result (Friend "Devon")
