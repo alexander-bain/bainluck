@@ -70,6 +70,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         "ranking_label_batch",
         "ranking_size_pairs_picks",
         "containers_preview_kit_pages",
+        "ranking_all_grades",
     ]
     assert paths == [
         "/api/admin/ranking/grades",
@@ -92,6 +93,7 @@ def test_allowlist_starts_with_exactly_ranking_grades_and_slates():
         None,
         "/api/admin/ranking/size-pairs-picks",
         "/api/containers/preview/kit-pages",
+        "/api/admin/ranking/all-grades",
     ]
     assert entries[1]["templates"] == ["/api/admin/ranking/slates/{ref}"]
     assert entries[7]["templates"] == ["/api/admin/celery/task-metrics/{task_name}"]

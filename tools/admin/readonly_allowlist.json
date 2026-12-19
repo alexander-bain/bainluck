@@ -132,6 +132,12 @@
       "path": "/api/containers/preview/kit-pages",
       "templates": [],
       "description": "Read-only admin preview of dynamic Kit container pages from Redis cache; confirmed read-only via get_db and rc.get (856: A, #14353)."
+    },
+    {
+      "name": "ranking_all_grades",
+      "path": "/api/admin/ranking/all-grades",
+      "templates": [],
+      "description": "Read-only export of every grader's grades across every surface with what was shown and id-only graders; confirmed DB read-only via get_db (861: A)."
     }
   ]
 }
