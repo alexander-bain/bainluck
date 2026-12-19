@@ -161,3 +161,80 @@ def test_quantified_share_passes_when_share_appears_in_corpus() -> None:
     )
     assert ok is True, reasons
     assert reasons == []
+
+
+@pytest.mark.parametrize(
+    ("rules_phrase", "context"),
+    [
+        (
+            "one common certificate",
+            "Northfield receives one common share.",
+        ),
+        (
+            "one preferred certificate",
+            "Northfield receives one preferred share.",
+        ),
+        (
+            "15 percent market slice",
+            "Northfield reached a 15 percent market share.",
+        ),
+        (
+            "one-quarter slice",
+            "Northfield receives one-quarter share.",
+        ),
+        (
+            "a third portion",
+            "Northfield receives a third share.",
+        ),
+        (
+            "two-thirds portion",
+            "Northfield receives two-thirds share.",
+        ),
+        (
+            "quarter of a slice",
+            "Northfield receives a quarter of a share.",
+        ),
+    ],
+)
+def test_modified_and_fractional_quantified_share_fails_without_share_in_source(
+    rules_phrase: str,
+    context: str,
+) -> None:
+    """Source carrying quantity + modifier on another noun must still refuse ungrounded 'share'."""
+    now = datetime(2025, 1, 15, 9, 0, tzinfo=timezone.utc)
+    details = {
+        981104: _detail(
+            981104,
+            now,
+            name="Northfield 2025 Orion Crown",
+            description="Resolves Yes if Northfield wins the 2025 Orion Crown.",
+            rules=f"Resolves Yes if Northfield receives {rules_phrase} for the 2025 Orion Crown.",
+        )
+    }
+
+    ok, reasons = _validate_side(context, market_id=981104, details=details, now=now)
+    assert ok is False, (rules_phrase, context, reasons)
+    assert "context_ungrounded_fact" in reasons
+
+
+def test_supported_modified_share_passes() -> None:
+    """Modified singular 'share' passes when the source explicitly grounds 'share'."""
+    now = datetime(2025, 1, 15, 9, 0, tzinfo=timezone.utc)
+    details = {
+        981105: _detail(
+            981105,
+            now,
+            name="Northfield 2025 Orion Crown",
+            description="Resolves Yes if Northfield wins the 2025 Orion Crown.",
+            rules="Resolves Yes if Northfield receives one common share for the 2025 Orion Crown.",
+        )
+    }
+
+    ok, reasons = _validate_side(
+        "Northfield receives one common share.",
+        market_id=981105,
+        details=details,
+        now=now,
+    )
+    assert ok is True, reasons
+    assert reasons == []

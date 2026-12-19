@@ -2518,8 +2518,12 @@ _SECOND_TIME_UNIT_RE = re.compile(
     re.IGNORECASE,
 )
 _QUANTIFIED_SHARE_UNIT_RE = re.compile(
-    r"(?:\b\d[\d,]*(?:\.\d+)?%\s+(?:[A-Za-z-]+\s+)?share\b"
-    r"|\b(?:\d[\d,]*(?:\.\d+)?|zero|one|single|half(?:\s+a)?|per|each|every)\s+share\b)",
+    r"(?:\b\d[\d,]*(?:\.\d+)?(?:\s*%|\s+percent\b)\s+(?:[A-Za-z-]+\s+)?share\b"
+    r"|\b\d[\d,]*(?:\.\d+)?\s+share\b"
+    r"|\b(?:zero|one|single|per|each|every)\s+(?:[A-Za-z-]+\s+)?share\b"
+    r"|\b(?:(?:a|one|two|three|four|five|six|seven|eight|nine|ten)[\s-]+)?"
+    r"(?:half|halves|quarter|quarters|third|thirds|fourth|fourths|fifth|fifths|sixth|sixths|eighth|eighths|tenth|tenths)"
+    r"(?:\s+of)?(?:\s+a)?\s+(?:[A-Za-z-]+\s+)?share\b)",
     re.IGNORECASE,
 )
 _ONE_WITH_UNIT_RE = re.compile(
