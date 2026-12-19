@@ -439,7 +439,7 @@ _QUESTION_KIND_SQL_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "presidential_run_announcements",
-        (r"\m(?:presidential\s+(?:run|campaign|race)|run\s+for\s+president)\M",),
+        (r"\m(?:presidential\s+(?:run|campaign|race|bid)|run\s+for\s+president|candidacy\s+for\s+president)\M",),
     ),
     (
         "time_person_of_the_year",
