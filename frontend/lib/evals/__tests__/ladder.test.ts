@@ -1,24 +1,37 @@
 import { ALL_COPY_BANS, SUPPLIER_PROSE_BANS, findBannedCopy, type CopyBan } from "@/lib/copyBans";
 import { EVALS_COPY_RULES } from "@/lib/evals/copyRules";
 import { LADDER_COPY } from "@/lib/evals/copy";
-import { LADDER_AREAS, LADDER_STEP_ORDER } from "@/lib/evals/ladder";
+import { LADDER_AREAS, LADDER_STEP_ORDER, type LadderCount } from "@/lib/evals/ladder";
 
 const BANS: CopyBan[] = [...ALL_COPY_BANS, ...SUPPLIER_PROSE_BANS, ...EVALS_COPY_RULES];
+
+function countStrings(count: LadderCount): string[] {
+  if (count.kind === "pair") {
+    return [count.before, count.middle, count.after];
+  }
+  if (count.kind === "comparison") {
+    return [count.before, count.middle, count.after];
+  }
+  return count.before ? [count.before, count.after] : [count.after];
+}
 
 function allLadderStrings(): string[] {
   const out: string[] = [];
   for (const area of LADDER_AREAS) {
     out.push(area.name);
+    if (area.note) {
+      out.push(area.note.truth.source.label);
+      for (const item of area.note.items) {
+        out.push(...countStrings(item));
+      }
+      if (area.note.footnote) out.push(area.note.footnote);
+      if (area.note.footnoteSource) out.push(area.note.footnoteSource.label);
+    }
     for (const key of LADDER_STEP_ORDER) {
       const cell = area.steps[key];
       out.push(cell.summary);
       if (cell.count) {
-        if (cell.count.kind === "pair") {
-          out.push(cell.count.before, cell.count.middle, cell.count.after);
-        } else {
-          if (cell.count.before) out.push(cell.count.before);
-          out.push(cell.count.after);
-        }
+        out.push(...countStrings(cell.count));
       }
       if (cell.waitsOn) out.push(cell.waitsOn);
       if (cell.truth) out.push(cell.truth.source.label);
@@ -28,10 +41,20 @@ function allLadderStrings(): string[] {
 }
 
 describe("Call 362 /evals four-step ladder record", () => {
-  it("lists six active area rows plus one combined row for the four not-started areas, each with all four steps", () => {
-    expect(LADDER_AREAS).toHaveLength(7);
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date("2026-12-14T20:00:00Z") });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("lists eight active area rows (separating singles found, combinations found, and ranking on the same pool) plus one combined row for the four not-started areas, each with all four steps", () => {
+    expect(LADDER_AREAS).toHaveLength(9);
     const byKey = Object.fromEntries(LADDER_AREAS.map((a) => [a.key, a]));
-    expect(byKey["fun-or-not"].name).toBe("Fun or not");
+    expect(byKey["singles-found"].name).toBe("Singles found");
+    expect(byKey["combinations-found"].name).toBe("Combinations found");
+    expect(byKey["ranking-same-pool"].name).toBe("Ranking on the same pool");
     expect(byKey["not-started-areas"].name).toBe("Collections, visual forms, screens, feed order");
     for (const area of LADDER_AREAS) {
       for (const stepKey of LADDER_STEP_ORDER) {
@@ -89,14 +112,46 @@ describe("Call 362 /evals four-step ladder record", () => {
     expect(byKey["content-understanding"].steps.strongModel.truth?.source.href).toContain("7240781956");
     expect(byKey["groupings"].steps.humanGrades.count).toBeUndefined();
     expect(byKey["groupings"].steps.strongModel.status).toBe("not_started");
-    expect(byKey["fun-or-not"].steps.strongModel.status).toBe("not_started");
-    expect(byKey["fun-or-not"].steps.humanGrades.count).toMatchObject({
+    expect(byKey["singles-found"].steps.strongModel.status).toBe("not_started");
+    expect(byKey["singles-found"].steps.humanGrades.count).toMatchObject({
       kind: "pair",
       first: 164,
       second: 125,
     });
-    expect(byKey["fun-or-not"].steps.humanGrades.truth?.source.href).toContain("7807209293");
-    expect(byKey["fun-or-not"].steps.judgeAgreement.status).toBe("not_started");
+    expect(byKey["singles-found"].steps.humanGrades.truth?.source.href).toContain("7807209293");
+    expect(byKey["singles-found"].steps.judgeAgreement.status).toBe("not_started");
+    for (const key of ["combinations-found", "ranking-same-pool"] as const) {
+      for (const stepKey of LADDER_STEP_ORDER) {
+        expect(byKey[key].steps[stepKey].status).toBe("not_started");
+        expect(byKey[key].steps[stepKey].summary).toContain("Not measured");
+        expect(byKey[key].steps[stepKey].count).toBeUndefined();
+        expect(byKey[key].steps[stepKey].truth).toBeUndefined();
+      }
+    }
+    expect(byKey["combinations-found"].steps.strongModel.summary).not.toContain(
+      "no blind trial of real combinations yet",
+    );
+    expect(byKey["combinations-found"].note).toBeDefined();
+    expect(byKey["combinations-found"].note?.truth.asOf).toBe("2026-12-18");
+    expect(byKey["combinations-found"].note?.truth.source.href).toContain("7862190625");
+    expect(byKey["combinations-found"].note?.items).toEqual([
+      expect.objectContaining({
+        kind: "comparison",
+        firstNumerator: 18,
+        firstDenominator: 78,
+        secondNumerator: 8,
+        secondDenominator: 78,
+      }),
+      expect.objectContaining({
+        kind: "comparison",
+        firstNumerator: 2,
+        firstDenominator: 65,
+        secondNumerator: 0,
+        secondDenominator: 63,
+      }),
+    ]);
+    expect(byKey["combinations-found"].note?.footnote).toContain("link recovery only");
+    expect(byKey["combinations-found"].note?.footnoteSource?.href).toContain("7862548817");
   });
 
   it("passes all site-wide and /evals copy bans, uses no bare digits or long dashes, and keeps totals-only wording (804: A)", () => {
