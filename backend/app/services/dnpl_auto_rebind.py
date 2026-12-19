@@ -50,14 +50,13 @@ from app.services.dnpl_authority import (
 )
 from app.services.dnpl_operator_budget import OperatorAuthorityStore, OperatorBudgets
 from app.utils.dnpl_redis_authority import namespace_keys
-from app.utils.dnpl_restart_signal import FAILED_PRIMARY_ENV, format_primary
+from app.utils.dnpl_restart_signal import format_primary
 from app.utils.preview_reservations import ReservationPolicy
 
 logger = logging.getLogger(__name__)
 
 _REDIS_ID = re.compile(r"^[0-9a-f]{40}\Z")
 _ADVISORY_LOCK_KEY = "dnpl_auto_rebind_v3"
-_FAILED_PRIMARY_ENV = FAILED_PRIMARY_ENV
 
 FLAP_COOLDOWN_S = 300.0
 FLAP_MAX_HOURLY = 2
@@ -775,8 +774,10 @@ async def maybe_auto_rebind_on_startup(
 
 _HEALTH_CACHE_TTL_S = 30.0
 _HEALTH_QUERY_TIMEOUT_S = 0.25
-_health_cache_value: tuple[str | None, int] | None = None
-_health_cache_expires_at: float = 0.0
+_HEALTH_CACHE: dict[str, Any] = {
+    "value": None,
+    "expires_at": 0.0,
+}
 
 _HEALTH_SQL = text("""
     SELECT
@@ -790,9 +791,8 @@ _HEALTH_SQL = text("""
 
 
 def reset_auto_rebind_health_cache_for_tests() -> None:
-    global _health_cache_value, _health_cache_expires_at
-    _health_cache_value = None
-    _health_cache_expires_at = 0.0
+    _HEALTH_CACHE["value"] = None
+    _HEALTH_CACHE["expires_at"] = 0.0
 
 
 async def read_auto_rebind_health(
@@ -806,14 +806,14 @@ async def read_auto_rebind_health(
     timeout and a 30s in-process cache on web workers so uptime monitors never
     stall on a slow database.
     """
-    global _health_cache_value, _health_cache_expires_at
     now = time.monotonic()
+    cached_value = _HEALTH_CACHE["value"]
     if (
         session_factory is None
-        and _health_cache_value is not None
-        and now < _health_cache_expires_at
+        and cached_value is not None
+        and now < float(_HEALTH_CACHE["expires_at"])
     ):
-        return _health_cache_value
+        return cached_value
 
     try:
         async with asyncio.timeout(timeout_s):
@@ -856,8 +856,8 @@ async def read_auto_rebind_health(
                 last_str = None
             result = (last_str, int(row.get("count_24h") or 0))
         if session_factory is None:
-            _health_cache_value = result
-            _health_cache_expires_at = time.monotonic() + _HEALTH_CACHE_TTL_S
+            _HEALTH_CACHE["value"] = result
+            _HEALTH_CACHE["expires_at"] = time.monotonic() + _HEALTH_CACHE_TTL_S
         return result
     except Exception:
         return None, 0

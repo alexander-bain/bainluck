@@ -312,6 +312,7 @@ def _disarm_identity_changed_restart(controller) -> None:
         if get_identity_changed_controller() is controller:
             register_identity_changed_controller(None)
     except Exception:
+        # Best-effort cleanup on shutdown; never block worker exit.
         pass
 
 
