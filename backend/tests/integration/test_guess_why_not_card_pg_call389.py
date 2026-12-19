@@ -217,21 +217,29 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
                 assert bool(r["eligible"]) == (mid in rodeo_eligible_ids), (mid, r)
 
             # Phase 2 (Call 421): seed 5 mature-kind ("championship", _maturity_rank=0) open
-            # markets like Call 393's leak and verify global-pool displacement matches the writer.
+            # markets like Call 393's leak plus padded category/type controls (SQL lowercases
+            # without trimming), and verify global-pool displacement matches the writer.
             prior_daily_kept_ids = set(daily_kept_ids)
-            for c_idx in range(5):
+            phase2_specs = [
+                ("championship", "futures", None, f"CALL421-PG-{c_idx}")
+                for c_idx in range(5)
+            ] + [
+                (" championship ", "futures", 1.0, "CALL421-PG-PAD-CAT"),
+                ("championship", " single_game ", 1.0, "CALL421-PG-PAD-TYPE"),
+            ]
+            for c_idx, (cat_val, mtype_val, vol_val, ext_id) in enumerate(phase2_specs):
                 res_dt = now + timedelta(days=30)
                 out_updated = now - timedelta(hours=1)
                 m_name = f"Will Harbor Squad C421-{c_idx} win the 2026 event?"
                 m = FuturesMarket(
                     source="kalshi",
-                    external_id=f"CALL421-PG-{c_idx}",
+                    external_id=ext_id,
                     name=m_name,
-                    category="championship",
+                    category=cat_val,
                     llm_sport_category=None,
-                    market_type="futures",
+                    market_type=mtype_val,
                     status="open",
-                    volume_24h=None,
+                    volume_24h=vol_val,
                     market_tier=None,
                     resolution_date=res_dt,
                     market_metadata={
@@ -262,7 +270,7 @@ async def test_call389_matches_daily_and_rodeo_writers_on_real_postgres(monkeypa
                 db.add(
                     FuturesOutcome(
                         market_id=mid,
-                        external_id=f"CALL421-PG-OUT-{c_idx}",
+                        external_id=f"{ext_id}-OUT",
                         name="Yes",
                         current_probability=0.45,
                         last_updated=out_updated,

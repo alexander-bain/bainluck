@@ -157,8 +157,8 @@ async def _daily_volume_rank(
 ) -> tuple[int, int]:
     """Return 1-based ``(place_in_kind, cut)`` for Daily's per-kind volume cut."""
     kind_label = _row_kind_label(market)
-    cat_low = str(getattr(market, "category", "") or "").strip().lower()
-    mtype_low = str(getattr(market, "market_type", "") or "").strip().lower()
+    cat_low = str(getattr(market, "category", "") or "").lower()
+    mtype_low = str(getattr(market, "market_type", "") or "").lower()
     my_maturity = 0 if (cat_low in _MATURE_MARKET_CATEGORIES and mtype_low not in _SINGLE_GAME_MARKET_TYPES) else 1
     my_vol = getattr(market, "volume_24h", None)
     my_id = int(market.id)
@@ -219,8 +219,8 @@ async def _daily_global_pool_rank(
     my_rn: int,
 ) -> tuple[int, int]:
     """Return 1-based ``(place_in_pool, global_cut)`` for Daily's global pool cap."""
-    cat_low = str(getattr(market, "category", "") or "").strip().lower()
-    mtype_low = str(getattr(market, "market_type", "") or "").strip().lower()
+    cat_low = str(getattr(market, "category", "") or "").lower()
+    mtype_low = str(getattr(market, "market_type", "") or "").lower()
     my_maturity = 0 if (cat_low in _MATURE_MARKET_CATEGORIES and mtype_low not in _SINGLE_GAME_MARKET_TYPES) else 1
     my_vol = getattr(market, "volume_24h", None)
     my_id = int(market.id)
