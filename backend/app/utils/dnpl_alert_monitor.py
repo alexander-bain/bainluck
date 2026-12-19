@@ -5,10 +5,21 @@ receipts (`bainluck:preview_receipt:<source>`) independently of ordinary site
 health (`/api/health` status/db/redis) and independently of the realtime Celery
 heartbeat (`HEARTBEAT_URL_CELERY_REALTIME`).
 
+Also provides a Redis- and Postgres-independent parser/handler for the parent
+startup-failure log records emitted by `#14866` (`ws_runner`):
+- `DNPL_STARTUP_REBIND_OFF code=<code> reason=<reason> latch=<latch> fallback_mode=<mode>`
+  (always alarms; `fallback_mode=committed_only` reports intended mode, NOT
+  confirmed committed delivery).
+- `DNPL_STARTUP_REBIND_DISABLED reason=<reason> fallback_mode=<mode>`
+  (deliberate disabled mode; never alarms).
+
 Alerts via a dedicated Better Stack heartbeat (`HEARTBEAT_URL_DNPL_PREVIEW`):
 - Healthy ticks send GET `<url>`.
-- Outage ticks send GET `<url>/fail` once per outage (deduplicated until
-  recovery), and suppress healthy pings while the outage remains active.
+- Outage ticks track `fail_acknowledged` separately from `active_outage`:
+  every tick retries GET `<url>/fail` until acknowledged (HTTP 2xx), then
+  deduplicates until recovery. If the source recovers before `/fail` is ever
+  acknowledged, the unacknowledged outage is recorded in `last_unacked_outage`,
+  returned as `unacked_fail_delivery`, and logged as a WARNING.
 - Loss of the monitor's own signal is caught by Better Stack's dead-man's
   switch after ``BETTERSTACK_PERIOD_S + BETTERSTACK_GRACE_S`` (240s).
 
@@ -20,6 +31,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -56,6 +69,34 @@ _RECONNECT_FAILURE_REASONS = frozenset(
     }
 )
 
+STARTUP_REBIND_OFF_CODES = frozenset(
+    {
+        "missing_config",
+        "error",
+        "refused",
+        "uncertain",
+        "unknown_status",
+        "timeout",
+        "abnormal_exit",
+        "missing_output",
+        "malformed_output",
+        "spawn_error",
+    }
+)
+
+_STARTUP_REBIND_OFF_RE = re.compile(
+    r"DNPL_STARTUP_REBIND_OFF\s+"
+    r"code=(?P<code>[a-z0-9_:-]+)\s+"
+    r"reason=(?P<reason>[^\s]+)\s+"
+    r"latch=(?P<latch>[a-z0-9_:-]+)\s+"
+    r"fallback_mode=(?P<fallback_mode>[a-z0-9_:-]+)"
+)
+_STARTUP_REBIND_DISABLED_RE = re.compile(
+    r"DNPL_STARTUP_REBIND_DISABLED\s+"
+    r"reason=(?P<reason>[^\s]+)\s+"
+    r"fallback_mode=(?P<fallback_mode>[a-z0-9_:-]+)"
+)
+
 
 def _parse_iso_dt(value: Any) -> Optional[datetime]:
     if not isinstance(value, str) or not value:
@@ -89,16 +130,117 @@ def _nonneg_int(value: Any) -> Optional[int]:
     return None
 
 
+def parse_startup_rebind_log_line(line: str) -> Optional[dict[str, Any]]:
+    """Parse `#14866` parent startup-rebind log records (zero Redis/PG dependency).
+
+    Returns an alarm record for ``DNPL_STARTUP_REBIND_OFF``, a non-alarming info
+    record for ``DNPL_STARTUP_REBIND_DISABLED``, or ``None`` for other lines.
+    """
+    if not isinstance(line, str) or not line:
+        return None
+    m_off = _STARTUP_REBIND_OFF_RE.search(line)
+    if m_off is not None:
+        code = m_off.group("code")
+        return {
+            "event": "DNPL_STARTUP_REBIND_OFF",
+            "alarm": True,
+            "code": code,
+            "known_code": code in STARTUP_REBIND_OFF_CODES,
+            "reason": m_off.group("reason"),
+            "latch": m_off.group("latch"),
+            "fallback_mode": m_off.group("fallback_mode"),
+            "confirmed_committed_delivery": False,
+        }
+    m_dis = _STARTUP_REBIND_DISABLED_RE.search(line)
+    if m_dis is not None:
+        return {
+            "event": "DNPL_STARTUP_REBIND_DISABLED",
+            "alarm": False,
+            "reason": m_dis.group("reason"),
+            "fallback_mode": m_dis.group("fallback_mode"),
+            "confirmed_committed_delivery": False,
+        }
+    return None
+
+
+def handle_startup_rebind_log_line(
+    line: str,
+    *,
+    env_var: str = HEARTBEAT_ENV_VAR,
+    ping_fail: Optional[Callable[[str], bool]] = None,
+    now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Consume one parent log line without Redis or Postgres and page on failure."""
+    t_start = time.monotonic()
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    parsed = parse_startup_rebind_log_line(line)
+    detection_ms = round((time.monotonic() - t_start) * 1000.0, 3)
+
+    base = {
+        "evaluated_at": now.isoformat(),
+        "reader_delivery_verified": False,
+        "ordinary_site_health_coupled": False,
+        "evidence_scope": "startup_log_only",
+        "confirmed_committed_delivery": False,
+        "detection_ms": detection_ms,
+    }
+    if parsed is None:
+        return {
+            **base,
+            "matched": False,
+            "alarm": False,
+            "category": "ignored",
+            "send_ms": None,
+            "confirmed_delivery": False,
+        }
+    if not parsed["alarm"]:
+        return {
+            **base,
+            "matched": True,
+            "alarm": False,
+            "category": "startup_rebind_disabled",
+            "reason": parsed["reason"],
+            "fallback_mode": parsed["fallback_mode"],
+            "send_ms": None,
+            "confirmed_delivery": False,
+        }
+
+    send_fail = ping_fail or ping_heartbeat_fail
+    t_send = time.monotonic()
+    delivered = bool(send_fail(env_var))
+    send_ms = round((time.monotonic() - t_send) * 1000.0, 3)
+    return {
+        **base,
+        "matched": True,
+        "alarm": True,
+        "category": "startup_rebind_off",
+        "code": parsed["code"],
+        "known_code": parsed["known_code"],
+        "reason": parsed["reason"],
+        "latch": parsed["latch"],
+        "fallback_mode": parsed["fallback_mode"],
+        "send_ms": send_ms,
+        "confirmed_delivery": delivered,
+    }
+
+
 def _evaluate_source(
     source_name: str,
     src_health: Any,
     receipt: Optional[dict[str, Any]],
     prev_src: dict[str, Any],
     now: datetime,
+    *,
+    outage_opened_at: Optional[datetime] = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if not isinstance(src_health, dict):
         return (
-            {"source": source_name, "ok": False, "category": "unavailable_evidence", "reason": "missing_source_health"},
+            {
+                "source": source_name,
+                "ok": False,
+                "category": "unavailable_evidence",
+                "reason": "missing_source_health",
+            },
             dict(prev_src),
         )
 
@@ -145,22 +287,37 @@ def _evaluate_source(
         else:
             stop_active = True
 
-    # Check per-source minute receipt freshness and semantics.
-    receipt_fresh = False
+    # Check per-source minute receipt freshness, completeness, and semantics.
+    receipt_present = isinstance(receipt, dict)
+    receipt_ts: Optional[datetime] = None
     receipt_age_s: Optional[float] = None
+    receipt_fresh = False
     r_published: Optional[int] = None
     r_committed: Optional[int] = None
     r_errors: Optional[int] = None
     r_refused: Optional[int] = None
-    if isinstance(receipt, dict):
-        r_ts = _parse_iso_dt(receipt.get("emitted_at")) or _parse_iso_dt(receipt.get("window_end"))
-        if r_ts is not None:
-            receipt_age_s = max(0.0, (now - r_ts).total_seconds())
-            receipt_fresh = receipt_age_s <= MAX_RECEIPT_AGE_S
+    receipt_valid = False
+    if receipt_present:
+        receipt_ts = _parse_iso_dt(receipt.get("emitted_at")) or _parse_iso_dt(receipt.get("window_end"))
         r_published = _nonneg_int(receipt.get("published"))
         r_committed = _nonneg_int(receipt.get("committed"))
         r_errors = _nonneg_int(receipt.get("preview_errors"))
         r_refused = _nonneg_int(receipt.get("authority_refused"))
+        receipt_valid = (
+            receipt_ts is not None
+            and r_published is not None
+            and r_committed is not None
+            and r_errors is not None
+            and r_refused is not None
+        )
+        if receipt_ts is not None:
+            receipt_age_s = max(0.0, (now - receipt_ts).total_seconds())
+            receipt_fresh = receipt_valid and receipt_age_s <= MAX_RECEIPT_AGE_S
+
+    receipt_missing = (not receipt_present) or (not receipt_valid)
+    receipt_stale = receipt_valid and (not receipt_fresh)
+    has_preview_errors = receipt_fresh and r_errors is not None and r_errors > 0
+    has_authority_refused = receipt_fresh and r_refused is not None and r_refused > 0
 
     quiet_period_ok = (
         receipt_fresh
@@ -198,7 +355,6 @@ def _evaluate_source(
             }
             counter_advanced = True
         elif count < prev_count and published_at > prev_published_at:
-            # Clean worker restart / counter reset with strictly newer publish timestamp.
             counter_reset = True
             next_src = {
                 "last_count": count,
@@ -233,12 +389,15 @@ def _evaluate_source(
         "bound": bound,
         "authority_state": authority_state,
         "live_age_s": round(live_age_s, 3) if live_age_s is not None else None,
+        "receipt_present": receipt_present,
+        "receipt_valid": receipt_valid,
         "receipt_fresh": receipt_fresh,
         "receipt_age_s": round(receipt_age_s, 3) if receipt_age_s is not None else None,
         "stop_superseded_by_recovery": stop_superseded_by_recovery,
         "counter_reset": counter_reset,
         "counter_advanced": counter_advanced,
         "preview_errors": r_errors if receipt_fresh else None,
+        "authority_refused": r_refused if receipt_fresh else None,
         "published": r_published if receipt_fresh else None,
         "committed": r_committed if receipt_fresh else None,
     }
@@ -252,17 +411,46 @@ def _evaluate_source(
             cat = "explicit_stop"
         return ({**base_info, "ok": False, "category": cat, "reason": stop_reason or "authority_stopped"}, next_src)
 
+    if has_preview_errors:
+        return ({**base_info, "ok": False, "category": "preview_errors", "reason": "fresh_receipt_preview_errors"}, next_src)
+
     if committed_only_fallback:
         return ({**base_info, "ok": False, "category": "committed_only_fallback", "reason": "committed_without_preview"}, next_src)
+
+    if has_authority_refused:
+        return ({**base_info, "ok": False, "category": "authority_refused", "reason": "fresh_receipt_authority_refused"}, next_src)
 
     if frozen_counter:
         return ({**base_info, "ok": False, "category": "frozen_counter", "reason": "counter_or_marker_stale"}, next_src)
 
-    if not live_fresh and not quiet_period_ok:
-        return ({**base_info, "ok": False, "category": "silent_source", "reason": "no_fresh_live_marker_or_receipt"}, next_src)
+    if receipt_missing:
+        if not live_fresh:
+            return ({**base_info, "ok": False, "category": "silent_source", "reason": "no_fresh_live_marker_or_receipt"}, next_src)
+        return ({**base_info, "ok": False, "category": "missing_receipt", "reason": "minute_receipt_missing_or_invalid"}, next_src)
+
+    if receipt_stale:
+        return ({**base_info, "ok": False, "category": "stale_receipt", "reason": "minute_receipt_stale"}, next_src)
+
+    # An active outage may only be cleared by strictly newer post-outage evidence.
+    if outage_opened_at is not None:
+        receipt_is_post_outage = receipt_ts is not None and receipt_ts > outage_opened_at
+        live_is_post_outage = published_at is not None and published_at > outage_opened_at
+        if not receipt_is_post_outage or (not quiet_period_ok and not (live_fresh and live_is_post_outage)):
+            return (
+                {
+                    **base_info,
+                    "ok": False,
+                    "category": "stale_recovery_marker",
+                    "reason": "no_post_outage_evidence",
+                },
+                next_src,
+            )
 
     if quiet_period_ok and not live_fresh:
         return ({**base_info, "ok": True, "category": "quiet_period_ok", "reason": None}, next_src)
+
+    if not live_fresh:
+        return ({**base_info, "ok": False, "category": "silent_source", "reason": "no_fresh_live_marker"}, next_src)
 
     if counter_reset:
         return ({**base_info, "ok": True, "category": "counter_reset_ok", "reason": None}, next_src)
@@ -281,6 +469,8 @@ def evaluate_dnpl_alert(
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     prev = previous_state if isinstance(previous_state, dict) else {}
     prev_sources = prev.get("sources") if isinstance(prev.get("sources"), dict) else {}
+    prev_active = prev.get("active_outage") is True
+    outage_opened_at = _parse_iso_dt(prev.get("outage_opened_at")) if prev_active else None
     receipts_map = receipts if isinstance(receipts, dict) else {}
 
     base = {
@@ -293,9 +483,13 @@ def evaluate_dnpl_alert(
     if not isinstance(health, dict) or not isinstance(health.get("sources"), dict):
         next_state = {
             "sources": prev_sources,
-            "active_outage": prev.get("active_outage") is True,
+            "active_outage": prev_active,
             "outage_opened_at": prev.get("outage_opened_at"),
+            "outage_category": prev.get("outage_category"),
             "outage_fingerprint": "unavailable_evidence",
+            "fail_acknowledged": prev.get("fail_acknowledged") is True,
+            "fail_attempts": _nonneg_int(prev.get("fail_attempts")) or 0,
+            "last_unacked_outage": prev.get("last_unacked_outage"),
         }
         return {
             **base,
@@ -315,6 +509,7 @@ def evaluate_dnpl_alert(
             _decode_json_dict(receipts_map.get(src)),
             prev_sources.get(src) if isinstance(prev_sources.get(src), dict) else {},
             now,
+            outage_opened_at=outage_opened_at,
         )
         src_results[src] = res
         next_sources[src] = ns
@@ -324,15 +519,19 @@ def evaluate_dnpl_alert(
         cats = {src_results[src]["category"] for src in PREVIEW_AUTHORITY_HEALTH_SOURCES}
         if "counter_reset_ok" in cats:
             overall = "counter_reset_ok"
-        elif cats == {"quiet_period_ok"} or ("quiet_period_ok" in cats and "healthy" in cats):
-            overall = "quiet_period_ok" if cats == {"quiet_period_ok"} else "healthy"
+        elif cats == {"quiet_period_ok"}:
+            overall = "quiet_period_ok"
         else:
             overall = "healthy"
         next_state = {
             "sources": next_sources,
             "active_outage": False,
             "outage_opened_at": None,
+            "outage_category": None,
             "outage_fingerprint": None,
+            "fail_acknowledged": False,
+            "fail_attempts": 0,
+            "last_unacked_outage": prev.get("last_unacked_outage"),
         }
         return {
             **base,
@@ -348,26 +547,39 @@ def evaluate_dnpl_alert(
         overall = "conflict_stop_outlasts_live"
     elif "committed_only_fallback" in fail_cats:
         overall = "committed_only_fallback"
+    elif "preview_errors" in fail_cats:
+        overall = "preview_errors"
+    elif "authority_refused" in fail_cats:
+        overall = "authority_refused"
     elif "failed_reconnect" in fail_cats:
         overall = "failed_reconnect"
     elif "explicit_stop" in fail_cats:
         overall = "explicit_stop" if len(failing) == 1 else "both_sources_stopped"
     elif "frozen_counter" in fail_cats:
         overall = "frozen_counter"
+    elif "stale_recovery_marker" in fail_cats:
+        overall = "stale_recovery_marker"
+    elif len(failing) == len(PREVIEW_AUTHORITY_HEALTH_SOURCES) and all(c == "silent_source" for c in fail_cats):
+        overall = "silent_worker"
+    elif "missing_receipt" in fail_cats:
+        overall = "missing_receipt"
+    elif "stale_receipt" in fail_cats:
+        overall = "stale_receipt"
     elif len(failing) == len(PREVIEW_AUTHORITY_HEALTH_SOURCES):
-        if all(c == "silent_source" for c in fail_cats):
-            overall = "silent_worker"
-        else:
-            overall = "both_sources_stopped"
+        overall = "both_sources_stopped"
     else:
         overall = "single_source_stopped"
 
     fingerprint = f"{overall}:{','.join(sorted(failing))}"
     next_state = {
         "sources": next_sources,
-        "active_outage": prev.get("active_outage") is True,
+        "active_outage": prev_active,
         "outage_opened_at": prev.get("outage_opened_at"),
+        "outage_category": prev.get("outage_category") or overall,
         "outage_fingerprint": fingerprint,
+        "fail_acknowledged": prev.get("fail_acknowledged") is True,
+        "fail_attempts": _nonneg_int(prev.get("fail_attempts")) or 0,
+        "last_unacked_outage": prev.get("last_unacked_outage"),
     }
     return {
         **base,
@@ -387,7 +599,8 @@ def run_dnpl_alert_check(
     ping_ok: Optional[Callable[[str], bool]] = None,
     ping_fail: Optional[Callable[[str], bool]] = None,
 ) -> dict[str, Any]:
-    """Read markers + receipts + monitor state, evaluate, deduplicate, and ping."""
+    """Read markers + receipts + monitor state, evaluate, retry until acked, and ping."""
+    t_start = time.monotonic()
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     send_ok = ping_ok or ping_heartbeat
     send_fail = ping_fail or ping_heartbeat_fail
@@ -419,25 +632,76 @@ def run_dnpl_alert_check(
             previous_state = {}
 
     result = evaluate_dnpl_alert(health, receipts, previous_state, now=now)
+    detection_ms = round((time.monotonic() - t_start) * 1000.0, 3)
+
     prev_active = previous_state.get("active_outage") is True
+    prev_acked = previous_state.get("fail_acknowledged") is True
+    prev_opened_at = previous_state.get("outage_opened_at")
+    prev_category = previous_state.get("outage_category")
+    prev_attempts = _nonneg_int(previous_state.get("fail_attempts")) or 0
     next_state = result["next_state"]
 
     ok_ping_sent = False
-    fail_ping_sent = False
+    fail_ping_attempted = False
+    fail_ping_delivered = False
     deduplicated = False
+    send_ms: Optional[float] = None
+    confirmed_delivery = False
+    unacked_fail_delivery: Optional[dict[str, Any]] = None
 
     if result["status"] == "ok":
+        if prev_active and not prev_acked:
+            unacked_fail_delivery = {
+                "opened_at": prev_opened_at,
+                "recovered_at": now.isoformat(),
+                "category": prev_category,
+                "fail_attempts": prev_attempts,
+                "fail_acknowledged": False,
+            }
+            next_state["last_unacked_outage"] = unacked_fail_delivery
+            logger.warning(
+                "dnpl_alert_monitor: outage recovered before /fail delivery was acknowledged "
+                "(category=%s attempts=%d opened_at=%s recovered_at=%s)",
+                prev_category,
+                prev_attempts,
+                prev_opened_at,
+                now.isoformat(),
+            )
         next_state["active_outage"] = False
         next_state["outage_opened_at"] = None
+        next_state["outage_category"] = None
         next_state["outage_fingerprint"] = None
+        next_state["fail_acknowledged"] = False
+        next_state["fail_attempts"] = 0
+        t_send = time.monotonic()
         ok_ping_sent = bool(send_ok(env_var))
+        send_ms = round((time.monotonic() - t_send) * 1000.0, 3)
+        confirmed_delivery = ok_ping_sent
     else:
-        next_state["active_outage"] = True
         if not prev_active:
+            next_state["active_outage"] = True
             next_state["outage_opened_at"] = now.isoformat()
-            fail_ping_sent = bool(send_fail(env_var))
+            next_state["outage_category"] = result["category"]
+            next_state["fail_acknowledged"] = False
+            next_state["fail_attempts"] = 0
+        else:
+            next_state["active_outage"] = True
+            next_state["outage_opened_at"] = prev_opened_at or now.isoformat()
+            next_state["outage_category"] = prev_category or result["category"]
+            next_state["fail_acknowledged"] = prev_acked
+            next_state["fail_attempts"] = prev_attempts
+
+        if not next_state["fail_acknowledged"]:
+            fail_ping_attempted = True
+            next_state["fail_attempts"] = int(next_state["fail_attempts"]) + 1
+            t_send = time.monotonic()
+            fail_ping_delivered = bool(send_fail(env_var))
+            send_ms = round((time.monotonic() - t_send) * 1000.0, 3)
+            next_state["fail_acknowledged"] = fail_ping_delivered
+            confirmed_delivery = fail_ping_delivered
         else:
             deduplicated = True
+            confirmed_delivery = True
 
     if redis_client is not None:
         try:
@@ -452,6 +716,12 @@ def run_dnpl_alert_check(
     return {
         **result,
         "ok_ping_sent": ok_ping_sent,
-        "fail_ping_sent": fail_ping_sent,
+        "fail_ping_attempted": fail_ping_attempted,
+        "fail_ping_delivered": fail_ping_delivered,
+        "fail_ping_sent": fail_ping_delivered,
         "deduplicated": deduplicated,
+        "unacked_fail_delivery": unacked_fail_delivery,
+        "detection_ms": detection_ms,
+        "send_ms": send_ms,
+        "confirmed_delivery": confirmed_delivery,
     }

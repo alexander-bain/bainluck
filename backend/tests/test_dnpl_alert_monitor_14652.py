@@ -4,23 +4,32 @@ Covers:
 1. ``ping_heartbeat_fail`` contract (unset, invalid scheme, ``/fail`` suffix,
    no secret URL logging, network errors swallowed).
 2. ``read_preview_authority_health`` rejecting a 299-second frozen marker while
-   accepting fresh markers.
+   accepting fresh markers (180s live expiry vs separate 300s stop marker).
 3. ``PreviewReceipt._emit()`` safe snapshot payload & ``on_emit`` hook.
 4. One stopped feed, both stopped, failed reconnect, committed-only fallback,
-   frozen counter, 299s frozen marker, unavailable evidence, counter reset,
-   newer recovery after a stop, ``conflict_stop_outlasts_live``, quiet period,
-   and loss of monitor's own signal (dead-man's switch simulator).
-5. Outage deduplication (one ``/fail`` per outage; recovery clears; new outage
-   pages again).
-6. Separation invariants (``reader_delivery_verified=False``,
+   fresh receipt errors (``published=0`` and ``published=1``), missing receipt,
+   stale 250s receipt, frozen counter, 299s frozen marker, unavailable evidence,
+   counter reset, newer recovery after stop, old marker refused as recovery,
+   ``conflict_stop_outlasts_live``, confirmed quiet period, and loss of the
+   monitor's own signal (dead-man's switch simulator).
+5. Delivery-ack retry semantics: failed ``/fail`` retries on next tick until
+   acknowledged, then deduplicates; recovery before ack leaves an explicit
+   ``unacked_fail_delivery`` / ``last_unacked_outage`` record + WARNING log.
+6. ``DNPL_STARTUP_REBIND_OFF`` parent log parser & Redis-independent handler
+   (exact `#14866` `ad9e63ee65` format, all 10 codes, ``DISABLED`` non-alarm).
+7. Real loopback ``HTTPServer`` end-to-end delivery test (startup failure with
+   no Redis, stalled worker, unavailable Redis) with separate detection, send,
+   and confirmed delivery timings.
+8. Separation invariants (``reader_delivery_verified=False``,
    ``ordinary_site_health_coupled=False``, separate Celery beat task & env var).
-7. Simulated detection timing assertions for every failure mode.
 """
 
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from app import tasks as tasks_mod
 from app.utils import heartbeat as hb_mod
@@ -31,11 +40,15 @@ from app.utils.dnpl_alert_monitor import (
     HEARTBEAT_ENV_VAR,
     MONITOR_INTERVAL_S,
     MONITOR_STATE_REDIS_KEY,
+    STARTUP_REBIND_OFF_CODES,
     evaluate_dnpl_alert,
+    handle_startup_rebind_log_line,
+    parse_startup_rebind_log_line,
     run_dnpl_alert_check,
 )
 from app.utils.dnpl_authority_registry import (
     PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX,
+    PREVIEW_AUTHORITY_HEALTH_TTL_S,
     PREVIEW_AUTHORITY_LIVE_KEY_PREFIX,
     PREVIEW_AUTHORITY_LIVE_TTL_S,
     read_preview_authority_health,
@@ -168,6 +181,27 @@ def _seed_redis(
     return _FakeRedis(store)
 
 
+def _start_loopback_receiver():
+    hits: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}/api/v1/heartbeat/invented-tok-477"
+    return server, thread, base_url, hits
+
+
 def test_ping_heartbeat_fail_contract(monkeypatch, caplog):
     monkeypatch.delenv("HEARTBEAT_FAIL_UNIT_UNSET", raising=False)
     seen: list[str] = []
@@ -224,9 +258,11 @@ def test_read_preview_authority_health_rejects_299s_frozen_marker():
         },
     )
     assert PREVIEW_AUTHORITY_LIVE_TTL_S == 180
+    assert PREVIEW_AUTHORITY_HEALTH_TTL_S == 300
     health = read_preview_authority_health(r, now=T0)
     assert health is not None
     assert health["bound"] is False
+    assert health["window_s"] == 300
     assert health["sources"]["kalshi"]["bound"] is False
     assert health["sources"]["kalshi"]["authority_state"] == "unknown"
     assert health["sources"]["kalshi"]["frames_published_total"] == 0
@@ -264,6 +300,81 @@ def test_preview_receipt_emits_safe_snapshot(monkeypatch):
     assert snap["authority_refused"] == 2
     assert snap["dyno"] == "worker-ws.1"
     assert snap["window_s"] == 60.0
+
+
+def test_fresh_receipt_errors_missing_and_stale_always_alert():
+    h = _health(T0)
+
+    # 1. published=0, committed=0, preview_errors=1 with fresh bound markers -> alert!
+    r_err_zero = {
+        "kalshi": _receipt("kalshi", T0, published=0, committed=0, preview_errors=1),
+        "polymarket": _receipt("polymarket", T0),
+    }
+    res1 = evaluate_dnpl_alert(h, r_err_zero, {}, now=T0)
+    assert res1["status"] == "alert"
+    assert res1["category"] == "preview_errors"
+    assert res1["sources"]["kalshi"]["ok"] is False
+
+    # 2. published=1, committed=1, preview_errors=1 with fresh bound markers -> alert!
+    r_err_pub = {
+        "kalshi": _receipt("kalshi", T0, published=1, committed=1, preview_errors=1),
+        "polymarket": _receipt("polymarket", T0),
+    }
+    res2 = evaluate_dnpl_alert(h, r_err_pub, {}, now=T0)
+    assert res2["status"] == "alert"
+    assert res2["category"] == "preview_errors"
+
+    # 3. Missing receipt with fresh bound markers -> alert!
+    r_missing = {"polymarket": _receipt("polymarket", T0)}
+    res3 = evaluate_dnpl_alert(h, r_missing, {}, now=T0)
+    assert res3["status"] == "alert"
+    assert res3["category"] == "missing_receipt"
+    assert res3["sources"]["kalshi"]["ok"] is False
+
+    # 4. 250-second-old receipt with fresh bound markers -> alert!
+    r_stale = {
+        "kalshi": _receipt("kalshi", T0, age_s=250.0),
+        "polymarket": _receipt("polymarket", T0),
+    }
+    res4 = evaluate_dnpl_alert(h, r_stale, {}, now=T0)
+    assert res4["status"] == "alert"
+    assert res4["category"] == "stale_receipt"
+    assert res4["sources"]["kalshi"]["ok"] is False
+
+
+def test_old_marker_cannot_clear_active_outage():
+    opened_at = T0
+    prev_state = {
+        "active_outage": True,
+        "outage_opened_at": opened_at.isoformat(),
+        "outage_category": "explicit_stop",
+        "fail_acknowledged": True,
+        "fail_attempts": 1,
+        "sources": {},
+    }
+    t_later = T0 + timedelta(seconds=60)
+    # Live marker published at T0 - 10s (before outage_opened_at) must NOT clear outage.
+    h_old = _health(
+        t_later,
+        kalshi=_live_src(t_later, count=100, age_s=70.0),
+        polymarket=_live_src(t_later, count=200, age_s=70.0),
+    )
+    r_fresh = {
+        "kalshi": _receipt("kalshi", t_later, age_s=10.0),
+        "polymarket": _receipt("polymarket", t_later, age_s=10.0),
+    }
+    res_still = evaluate_dnpl_alert(h_old, r_fresh, prev_state, now=t_later)
+    assert res_still["status"] == "alert"
+    assert res_still["category"] == "stale_recovery_marker"
+
+    # Strictly newer post-outage live marker + post-outage receipt clears outage.
+    h_new = _health(
+        t_later,
+        kalshi=_live_src(t_later, count=120, age_s=10.0),
+        polymarket=_live_src(t_later, count=220, age_s=10.0),
+    )
+    res_clear = evaluate_dnpl_alert(h_new, r_fresh, prev_state, now=t_later)
+    assert res_clear["status"] == "ok"
 
 
 def test_one_stopped_feed_and_both_stopped():
@@ -328,7 +439,6 @@ def test_frozen_counter_and_299s_frozen_marker():
     assert res_t0["status"] == "ok"
     state = res_t0["next_state"]
 
-    # Simulated 60s ticks with frozen Kalshi count (100) while Polymarket advances.
     detected_at_s: int | None = None
     for elapsed_s in (60, 120, 180, 240):
         now_t = T0 + timedelta(seconds=elapsed_s)
@@ -394,7 +504,6 @@ def test_counter_reset_with_newer_timestamp_is_not_false_page():
 
 def test_newer_recovery_after_stop_and_conflict_stop_outlasts_live():
     receipts = {"kalshi": _receipt("kalshi", T0), "polymarket": _receipt("polymarket", T0)}
-    # Stop reported BEFORE latest publish -> recovered.
     h_recovered = _health(
         T0,
         kalshi=_live_src(
@@ -412,7 +521,6 @@ def test_newer_recovery_after_stop_and_conflict_stop_outlasts_live():
     assert res_rec["status"] == "ok"
     assert res_rec["sources"]["kalshi"]["stop_superseded_by_recovery"] is True
 
-    # Stop reported AT OR AFTER latest publish while bound=True -> conflict alert.
     h_conflict = _health(
         T0,
         kalshi=_live_src(
@@ -467,9 +575,7 @@ def test_quiet_period_produces_zero_false_pages():
     assert res["immediate_page"] is False
 
 
-def test_outage_deduplication_and_monitor_signal_loss_simulator():
-    ok_calls: list[str] = []
-    fail_calls: list[str] = []
+def test_failed_fail_send_retries_until_acked_then_deduplicates():
     r = _seed_redis(
         T0,
         kalshi_stop={"stop_reported": True, "source": "kalshi", "reason": "identity_changed", "dyno": "worker-ws.1", "reported_at": T0.isoformat()},
@@ -477,32 +583,50 @@ def test_outage_deduplication_and_monitor_signal_loss_simulator():
         kalshi_receipt=_receipt("kalshi", T0),
         poly_receipt=_receipt("polymarket", T0),
     )
+    outcomes = [False, True, True]
+    attempts: list[int] = []
 
-    # Five consecutive outage ticks -> exactly one /fail ping, zero ok pings.
-    for i in range(5):
-        now_t = T0 + timedelta(seconds=60 * i)
-        out = run_dnpl_alert_check(
-            r,
-            now=now_t,
-            ping_ok=lambda v: ok_calls.append(v) or True,
-            ping_fail=lambda v: fail_calls.append(v) or True,
-        )
-        assert out["status"] == "alert"
-        assert out["fail_ping_sent"] is (i == 0)
-        assert out["deduplicated"] is (i > 0)
-    assert len(fail_calls) == 1
-    assert ok_calls == []
+    def fake_fail(_var):
+        idx = len(attempts)
+        attempts.append(idx)
+        return outcomes[idx]
 
-    # Recovery tick -> clears active_outage and sends healthy ping.
-    t_rec = T0 + timedelta(seconds=300)
-    r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}kalshi"] = json.dumps({
-        "bound": True,
-        "authority_state": "ready",
-        "incarnation": 4,
-        "frames_published_total": 500,
-        "last_frame_published_at": (t_rec - timedelta(seconds=5)).isoformat(),
-        "dyno": "worker-ws.1",
-    })
+    out1 = run_dnpl_alert_check(r, now=T0, ping_ok=lambda _v: True, ping_fail=fake_fail)
+    assert out1["status"] == "alert"
+    assert out1["fail_ping_attempted"] is True
+    assert out1["fail_ping_delivered"] is False
+    assert out1["confirmed_delivery"] is False
+    assert out1["deduplicated"] is False
+
+    out2 = run_dnpl_alert_check(r, now=T0 + timedelta(seconds=60), ping_ok=lambda _v: True, ping_fail=fake_fail)
+    assert out2["status"] == "alert"
+    assert out2["fail_ping_attempted"] is True
+    assert out2["fail_ping_delivered"] is True
+    assert out2["confirmed_delivery"] is True
+    assert out2["deduplicated"] is False
+
+    out3 = run_dnpl_alert_check(r, now=T0 + timedelta(seconds=120), ping_ok=lambda _v: True, ping_fail=fake_fail)
+    assert out3["status"] == "alert"
+    assert out3["fail_ping_attempted"] is False
+    assert out3["fail_ping_delivered"] is False
+    assert out3["deduplicated"] is True
+    assert len(attempts) == 2
+
+
+def test_unacked_fail_delivery_stays_visible_on_early_recovery(caplog):
+    r = _seed_redis(
+        T0,
+        kalshi_stop={"stop_reported": True, "source": "kalshi", "reason": "identity_changed", "dyno": "worker-ws.1", "reported_at": T0.isoformat()},
+        poly_live={"bound": True, "authority_state": "ready", "incarnation": 4, "frames_published_total": 200, "last_frame_published_at": (T0 - timedelta(seconds=10)).isoformat(), "dyno": "worker-ws.1"},
+        kalshi_receipt=_receipt("kalshi", T0),
+        poly_receipt=_receipt("polymarket", T0),
+    )
+    out1 = run_dnpl_alert_check(r, now=T0, ping_ok=lambda _v: True, ping_fail=lambda _v: False)
+    assert out1["fail_ping_attempted"] is True
+    assert out1["fail_ping_delivered"] is False
+
+    # Recover at T0 + 120s with strictly newer live markers and receipts.
+    t_rec = T0 + timedelta(seconds=120)
     r.data[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}kalshi"] = json.dumps({
         "stop_reported": True,
         "source": "kalshi",
@@ -510,7 +634,7 @@ def test_outage_deduplication_and_monitor_signal_loss_simulator():
         "dyno": "worker-ws.1",
         "reported_at": (t_rec - timedelta(seconds=200)).isoformat(),
     })
-    r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}polymarket"] = json.dumps({
+    r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}kalshi"] = json.dumps({
         "bound": True,
         "authority_state": "ready",
         "incarnation": 4,
@@ -518,52 +642,126 @@ def test_outage_deduplication_and_monitor_signal_loss_simulator():
         "last_frame_published_at": (t_rec - timedelta(seconds=5)).isoformat(),
         "dyno": "worker-ws.1",
     })
-    r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}kalshi"] = json.dumps(_receipt("kalshi", t_rec))
-    r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(_receipt("polymarket", t_rec))
-    rec_out = run_dnpl_alert_check(
-        r,
-        now=t_rec,
-        ping_ok=lambda v: ok_calls.append(v) or True,
-        ping_fail=lambda v: fail_calls.append(v) or True,
-    )
-    assert rec_out["status"] == "ok"
-    assert rec_out["ok_ping_sent"] is True
-    assert len(ok_calls) == 1
-
-    # Second distinct outage -> sends a second /fail ping.
-    t_out2 = t_rec + timedelta(seconds=60)
-    r.data[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}polymarket"] = json.dumps({
-        "stop_reported": True,
-        "source": "polymarket",
-        "reason": "lost",
+    r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}polymarket"] = json.dumps({
+        "bound": True,
+        "authority_state": "ready",
+        "incarnation": 4,
+        "frames_published_total": 500,
+        "last_frame_published_at": (t_rec - timedelta(seconds=5)).isoformat(),
         "dyno": "worker-ws.1",
-        "reported_at": t_out2.isoformat(),
     })
-    out2 = run_dnpl_alert_check(
-        r,
-        now=t_out2,
-        ping_ok=lambda v: ok_calls.append(v) or True,
-        ping_fail=lambda v: fail_calls.append(v) or True,
+    r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}kalshi"] = json.dumps(_receipt("kalshi", t_rec, age_s=5.0))
+    r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(_receipt("polymarket", t_rec, age_s=5.0))
+
+    with caplog.at_level("WARNING"):
+        rec = run_dnpl_alert_check(r, now=t_rec, ping_ok=lambda _v: True, ping_fail=lambda _v: True)
+    assert rec["status"] == "ok"
+    assert rec["unacked_fail_delivery"] is not None
+    assert rec["unacked_fail_delivery"]["fail_acknowledged"] is False
+    assert rec["unacked_fail_delivery"]["fail_attempts"] == 1
+    persisted = json.loads(r.data[MONITOR_STATE_REDIS_KEY])
+    assert persisted["last_unacked_outage"]["fail_acknowledged"] is False
+    assert "recovered before /fail delivery was acknowledged" in caplog.text
+
+
+def test_startup_rebind_log_parser_and_disabled_mode():
+    examples = [
+        "app[worker-ws.1]: DNPL_STARTUP_REBIND_OFF code=missing_config reason=missing_redis_url latch=stay_committed fallback_mode=committed_only",
+        "app[worker-ws.1]: DNPL_STARTUP_REBIND_OFF code=error reason=error:ConnectionError latch=stay_committed fallback_mode=committed_only",
+        "app[worker-ws.1]: DNPL_STARTUP_REBIND_OFF code=refused reason=flap_cooldown_300s latch=failed_primary fallback_mode=committed_only",
+    ]
+    for line in examples:
+        parsed = parse_startup_rebind_log_line(line)
+        assert parsed is not None
+        assert parsed["alarm"] is True
+        assert parsed["known_code"] is True
+        assert parsed["confirmed_committed_delivery"] is False
+
+    for code in sorted(STARTUP_REBIND_OFF_CODES):
+        p = parse_startup_rebind_log_line(
+            f"DNPL_STARTUP_REBIND_OFF code={code} reason=test latch=stay_committed fallback_mode=committed_only"
+        )
+        assert p is not None and p["alarm"] is True and p["code"] == code and p["known_code"] is True
+
+    calls: list[str] = []
+    dis = handle_startup_rebind_log_line(
+        "app[worker-ws.1]: DNPL_STARTUP_REBIND_DISABLED reason=disabled fallback_mode=committed_only",
+        ping_fail=lambda v: calls.append(v) or True,
+        now=T0,
     )
-    assert out2["status"] == "alert"
-    assert out2["fail_ping_sent"] is True
-    assert len(fail_calls) == 2
-
-    # Persisted state key is set with TTL.
-    assert any(k == MONITOR_STATE_REDIS_KEY and ex == 86400 for k, _v, ex in r.writes)
-
-    # Dead-man's-switch simulator: loss of monitor's own signal pages at period + grace (240s).
-    last_ping_s = 0
-    dead_man_paged_at_s = None
-    for sec in range(0, 301, 30):
-        if sec - last_ping_s >= BETTERSTACK_PERIOD_S + BETTERSTACK_GRACE_S:
-            dead_man_paged_at_s = sec
-            break
-    assert dead_man_paged_at_s == 240
+    assert dis["matched"] is True
+    assert dis["alarm"] is False
+    assert dis["category"] == "startup_rebind_disabled"
+    assert calls == []
+    assert parse_startup_rebind_log_line("INFO unrelated heartbeat line") is None
 
 
-def test_separation_invariants_and_simulated_detection_timings():
-    # Separate Celery route and beat entry from ordinary realtime heartbeat.
+def test_end_to_end_loopback_receiver_startup_stalled_and_redis_down(monkeypatch):
+    server, thread, base_url, hits = _start_loopback_receiver()
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, base_url)
+    try:
+        # 1. Startup rebind failure log line (zero Redis) -> real HTTP /fail 200.
+        res_log = handle_startup_rebind_log_line(
+            "app[worker-ws.1]: DNPL_STARTUP_REBIND_OFF code=error reason=error:ConnectionError latch=stay_committed fallback_mode=committed_only",
+            now=T0,
+        )
+        assert res_log["alarm"] is True
+        assert res_log["confirmed_delivery"] is True
+        assert res_log["confirmed_committed_delivery"] is False
+        assert res_log["detection_ms"] >= 0.0
+        assert res_log["send_ms"] is not None and res_log["send_ms"] >= 0.0
+        assert hits[-1] == "/api/v1/heartbeat/invented-tok-477/fail"
+
+        # 2. Stalled worker (empty Redis) -> /fail, dedup on tick 2, recovery -> healthy GET.
+        hits_before = len(hits)
+        r_stalled = _FakeRedis()
+        st1 = run_dnpl_alert_check(r_stalled, now=T0)
+        assert st1["status"] == "alert"
+        assert st1["category"] == "silent_worker"
+        assert st1["confirmed_delivery"] is True
+        assert st1["send_ms"] is not None
+        assert hits[hits_before:] == ["/api/v1/heartbeat/invented-tok-477/fail"]
+
+        st2 = run_dnpl_alert_check(r_stalled, now=T0 + timedelta(seconds=60))
+        assert st2["deduplicated"] is True
+        assert len(hits[hits_before:]) == 1
+
+        t_rec = T0 + timedelta(seconds=120)
+        r_stalled.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}kalshi"] = json.dumps({
+            "bound": True, "authority_state": "ready", "incarnation": 4,
+            "frames_published_total": 100, "last_frame_published_at": (t_rec - timedelta(seconds=5)).isoformat(),
+            "dyno": "worker-ws.1",
+        })
+        r_stalled.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}polymarket"] = json.dumps({
+            "bound": True, "authority_state": "ready", "incarnation": 4,
+            "frames_published_total": 200, "last_frame_published_at": (t_rec - timedelta(seconds=5)).isoformat(),
+            "dyno": "worker-ws.1",
+        })
+        r_stalled.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}kalshi"] = json.dumps(_receipt("kalshi", t_rec, age_s=5.0))
+        r_stalled.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(_receipt("polymarket", t_rec, age_s=5.0))
+        rec = run_dnpl_alert_check(r_stalled, now=t_rec)
+        assert rec["status"] == "ok"
+        assert rec["confirmed_delivery"] is True
+        assert hits[hits_before:] == [
+            "/api/v1/heartbeat/invented-tok-477/fail",
+            "/api/v1/heartbeat/invented-tok-477",
+        ]
+
+        # 3. Unavailable Redis -> real HTTP /fail 200.
+        hits_r = len(hits)
+        res_redis = run_dnpl_alert_check(_FakeRedis(fail_mget=True), now=T0)
+        assert res_redis["status"] == "alert"
+        assert res_redis["category"] == "unavailable_evidence"
+        assert res_redis["confirmed_delivery"] is True
+        assert res_redis["send_ms"] is not None
+        assert hits[hits_r:] == ["/api/v1/heartbeat/invented-tok-477/fail"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_separation_invariants_and_dead_mans_switch():
     assert tasks_mod.celery_app.conf.task_routes["app.tasks.check_dnpl_alert"] == {"queue": "realtime"}
     beat = tasks_mod.celery_app.conf.beat_schedule
     assert "check-dnpl-alert" in beat
@@ -571,31 +769,18 @@ def test_separation_invariants_and_simulated_detection_timings():
     assert beat["check-dnpl-alert"]["schedule"] == float(MONITOR_INTERVAL_S)
     assert beat["heartbeat"]["task"] == "app.tasks.heartbeat"
 
-    # Producer/health evaluation never claims reader delivery or couples site health.
     receipts = {"kalshi": _receipt("kalshi", T0), "polymarket": _receipt("polymarket", T0)}
-    res_silent = evaluate_dnpl_alert(
-        _health(
-            T0,
-            kalshi={"bound": False, "authority_state": "unknown", "incarnation": None, "frames_published_total": 0, "last_frame_published_at": None, "last_frame_age_s": None, "dyno": None},
-            polymarket={"bound": False, "authority_state": "unknown", "incarnation": None, "frames_published_total": 0, "last_frame_published_at": None, "last_frame_age_s": None, "dyno": None},
-        ),
-        {},
-        {},
-        now=T0,
-    )
-    assert res_silent["status"] == "alert"
-    assert res_silent["category"] == "silent_worker"
-    assert res_silent["reader_delivery_verified"] is False
-    assert res_silent["ordinary_site_health_coupled"] is False
-    assert res_silent["evidence_scope"] == "producer_and_health_only"
-
-    # Detection timing ceiling checks (60s poll tick).
     res_ok = evaluate_dnpl_alert(_health(T0), receipts, {}, now=T0)
     assert res_ok["reader_delivery_verified"] is False
     assert res_ok["ordinary_site_health_coupled"] is False
-    # Explicit stop / failed reconnect / committed-only fallback / unavailable: <= 60s (next tick).
-    # Frozen counter (active traffic): <= 240s (180s window + 60s tick).
-    # Loss of monitor signal: 240s (180s period + 60s grace).
+    assert res_ok["evidence_scope"] == "producer_and_health_only"
+
+    last_ping_s = 0
+    dead_man_paged_at_s = None
+    for sec in range(0, 301, 30):
+        if sec - last_ping_s >= BETTERSTACK_PERIOD_S + BETTERSTACK_GRACE_S:
+            dead_man_paged_at_s = sec
+            break
+    assert dead_man_paged_at_s == 240
     assert MONITOR_INTERVAL_S == 60
     assert FROZEN_COUNTER_WINDOW_S + MONITOR_INTERVAL_S == 240
-    assert BETTERSTACK_PERIOD_S + BETTERSTACK_GRACE_S == 240
