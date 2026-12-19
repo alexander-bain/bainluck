@@ -557,3 +557,371 @@ async def test_startup_error_timeout_and_nonzero_exit_suppress_restart_after_upt
     )
     assert await runner.run_startup_auto_rebind() is None
     assert runner.os.getenv(FAILED_PRIMARY_ENV) == STAY_COMMITTED_SENTINEL
+
+
+def _generate_loopback_tls_cert(tmp_path, name: str, san_dns: str):
+    """Create an ephemeral self-signed CA-capable cert/key pair for loopback TLS tests."""
+    import subprocess
+
+    cert_path = tmp_path / f"{name}.pem"
+    key_path = tmp_path / f"{name}.key"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-sha256",
+            "-days",
+            "1",
+            "-subj",
+            f"/CN={san_dns}",
+            "-addext",
+            f"subjectAltName=DNS:{san_dns}",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign",
+            "-keyout",
+            str(key_path),
+            "-out",
+            str(cert_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return cert_path, key_path
+
+
+async def _read_resp_command(reader: asyncio.StreamReader) -> list[bytes] | None:
+    line = await reader.readline()
+    if not line:
+        return None
+    if line.startswith(b"*"):
+        count = int(line[1:].strip())
+        parts: list[bytes] = []
+        for _ in range(count):
+            bulk_hdr = await reader.readline()
+            if not bulk_hdr.startswith(b"$"):
+                return None
+            length = int(bulk_hdr[1:].strip())
+            data = await reader.readexactly(length)
+            await reader.readexactly(2)  # trailing \r\n
+            parts.append(data)
+        return parts
+    return line.strip().split()
+
+
+def _loopback_redis_tls_server(cert_path, key_path, *, run_id: str, replid: str):
+    """Async context manager serving minimal RESP2 PING/INFO over loopback TLS."""
+    import ssl
+    from contextlib import asynccontextmanager
+
+    info_body = (
+        f"# Server\r\nrun_id:{run_id}\r\n"
+        f"# Replication\r\nrole:master\r\nmaster_replid:{replid}\r\n"
+    ).encode("ascii")
+
+    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        try:
+            while True:
+                cmd = await _read_resp_command(reader)
+                if not cmd:
+                    break
+                op = cmd[0].upper()
+                if op == b"PING":
+                    writer.write(b"+PONG\r\n")
+                elif op == b"HELLO":
+                    writer.write(b"-ERR unknown command 'HELLO'\r\n")
+                elif op == b"CLIENT":
+                    writer.write(b"+OK\r\n")
+                elif op == b"INFO":
+                    writer.write(f"${len(info_body)}\r\n".encode("ascii") + info_body + b"\r\n")
+                elif op == b"QUIT":
+                    writer.write(b"+OK\r\n")
+                    await writer.drain()
+                    break
+                else:
+                    writer.write(b"-ERR unsupported test command\r\n")
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError, OSError):
+            pass
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (ConnectionError, ssl.SSLError, OSError):
+                pass
+
+    @asynccontextmanager
+    async def _serve():
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+        server = await asyncio.start_server(_handle, "127.0.0.1", 0, ssl=ctx)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            yield port
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    return _serve()
+
+
+def _install_stub_pg(monkeypatch, rebind_mod, *, authority=None):
+    """Stub only SQLAlchemy PG engine/sessions so owned Redis TLS runs for real."""
+    from uuid import uuid4
+
+    from app.services.dnpl_authority import Authority
+
+    class _StubResult:
+        def __init__(self, row):
+            self._row = row
+
+        def mappings(self):
+            return self
+
+        def one_or_none(self):
+            return self._row
+
+    class _StubSession:
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+
+        async def execute(self, stmt, *_args, **_kwargs):
+            sql = str(stmt)
+            if "FROM dnpl_authority" in sql and authority is not None:
+                return _StubResult(
+                    {
+                        "protocol": authority.protocol,
+                        "incarnation": authority.incarnation,
+                        "namespace": authority.namespace,
+                        "operation_id": authority.operation_id,
+                        "state": authority.state,
+                        "redis_run_id": authority.redis_run_id,
+                        "redis_master_replid": authority.redis_master_replid,
+                        "policy_fingerprint": authority.policy_fingerprint,
+                    }
+                )
+            return _StubResult(None)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class _StubEngine:
+        async def dispose(self):
+            return None
+
+    monkeypatch.setattr(rebind_mod, "create_async_engine", lambda *_a, **_kw: _StubEngine())
+    monkeypatch.setattr(
+        rebind_mod,
+        "async_sessionmaker",
+        lambda *_a, **_kw: (lambda: _StubSession()),
+    )
+    return Authority(
+        protocol=3,
+        incarnation=3,
+        namespace=uuid4(),
+        operation_id=uuid4(),
+        state="ready",
+        redis_run_id="a" * 40,
+        redis_master_replid="b" * 40,
+        policy_fingerprint="test-policy-fp",
+    )
+
+
+async def _feed_cli_payload_to_runner(monkeypatch, rebind_mod, capsys, result):
+    def _fake_run(coro):
+        coro.close()
+        return result
+
+    monkeypatch.setattr(rebind_mod.asyncio, "run", _fake_run)
+    assert rebind_mod._cli_main() == 0
+    cli_out = capsys.readouterr().out.strip()
+    payload = json.loads(cli_out)
+
+    class _FakeProc:
+        returncode = 0
+
+        async def communicate(self):
+            return cli_out.encode(), b""
+
+    monkeypatch.setattr(
+        runner.asyncio,
+        "create_subprocess_exec",
+        AsyncMock(return_value=_FakeProc()),
+    )
+    summary = await runner.run_startup_auto_rebind()
+    return payload, summary
+
+
+@pytest.mark.asyncio
+async def test_startup_rebind_tls_refuses_untrusted_cert_and_keeps_committed_delivery(
+    tmp_path, monkeypatch, capsys
+):
+    """#14652 / #14866 case 1: cert absent from local trust store fails closed."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    from app.services import dnpl_auto_rebind as rebind_mod
+
+    server_cert, server_key = _generate_loopback_tls_cert(tmp_path, "server", "localhost")
+    unrelated_ca, _ = _generate_loopback_tls_cert(tmp_path, "unrelated", "other-ca.invalid")
+    monkeypatch.setenv("SSL_CERT_FILE", str(unrelated_ca))
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost/db")
+    monkeypatch.delenv(FAILED_PRIMARY_ENV, raising=False)
+    _install_stub_pg(monkeypatch, rebind_mod)
+
+    async with _loopback_redis_tls_server(
+        server_cert, server_key, run_id="a" * 40, replid="b" * 40
+    ) as port:
+        redis_url = f"rediss://localhost:{port}/0"
+        monkeypatch.setenv("REDIS_URL", redis_url)
+
+        with pytest.raises(RedisConnectionError) as exc_info:
+            async with rebind_mod._open_rebind_clients(redis_url=redis_url):
+                pytest.fail("untrusted self-signed cert must not pass TLS verification")
+        assert "certificate verify failed" in str(exc_info.value).lower()
+
+        result = await rebind_mod.maybe_auto_rebind_on_startup(
+            redis_url=redis_url, policy_fingerprint="test-policy-fp"
+        )
+        assert result.status == "error"
+        assert result.failed is True
+        assert result.reason == "error:ConnectionError"
+
+    payload, summary = await _feed_cli_payload_to_runner(
+        monkeypatch, rebind_mod, capsys, result
+    )
+    assert payload["failed_primary"] == STAY_COMMITTED_SENTINEL
+    assert summary is not None and summary["status"] == "error"
+    assert runner.os.getenv(FAILED_PRIMARY_ENV) == STAY_COMMITTED_SENTINEL
+    assert is_stay_committed_latch(runner.os.getenv(FAILED_PRIMARY_ENV)) is True
+    # Confirm restart stays suppressed so committed WS delivery continues.
+    now = [1000.0]
+    with patch("app.utils.dnpl_restart_signal.time.monotonic", lambda: now[0]):
+        ctrl, task = runner._arm_identity_changed_restart()
+        try:
+            now[0] = 1120.0
+            assert ctrl is not None and task is not None
+            assert ctrl.notify("kalshi", current_primary=("c" * 40, "d" * 40)) is False
+            assert not ctrl.restart_event.is_set()
+        finally:
+            if task is not None:
+                task.cancel()
+            runner._disarm_identity_changed_restart(ctrl)
+
+
+@pytest.mark.asyncio
+async def test_startup_rebind_tls_passes_with_trusted_cert_and_matching_hostname(
+    tmp_path, monkeypatch, capsys
+):
+    """#14652 / #14866 case 2: independently trusted cert + matching host allows clean startup."""
+    from uuid import uuid4
+
+    from app.services import dnpl_auto_rebind as rebind_mod
+    from app.services.dnpl_authority import Authority
+
+    run_id, replid = "a" * 40, "b" * 40
+    server_cert, server_key = _generate_loopback_tls_cert(tmp_path, "server", "localhost")
+    monkeypatch.setenv("SSL_CERT_FILE", str(server_cert))
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost/db")
+    # Simulate a prior transport failure latch cleared after repair.
+    monkeypatch.setenv(FAILED_PRIMARY_ENV, STAY_COMMITTED_SENTINEL)
+    ready_auth = Authority(
+        protocol=3,
+        incarnation=3,
+        namespace=uuid4(),
+        operation_id=uuid4(),
+        state="ready",
+        redis_run_id=run_id,
+        redis_master_replid=replid,
+        policy_fingerprint="test-policy-fp",
+    )
+    _install_stub_pg(monkeypatch, rebind_mod, authority=ready_auth)
+
+    async with _loopback_redis_tls_server(
+        server_cert, server_key, run_id=run_id, replid=replid
+    ) as port:
+        redis_url = f"rediss://localhost:{port}/0"
+        monkeypatch.setenv("REDIS_URL", redis_url)
+
+        async with rebind_mod._open_rebind_clients(redis_url=redis_url) as (_, client, _):
+            assert await client.ping() is True
+
+        result = await rebind_mod.maybe_auto_rebind_on_startup(
+            redis_url=redis_url, policy_fingerprint="test-policy-fp"
+        )
+        assert result.status == "noop"
+        assert result.reason == "already_bound"
+        assert result.failed is False
+        assert result.primary == (run_id, replid)
+
+    payload, summary = await _feed_cli_payload_to_runner(
+        monkeypatch, rebind_mod, capsys, result
+    )
+    assert payload["failed_primary"] is None
+    assert summary is not None and summary["status"] == "noop"
+    assert runner.os.getenv(FAILED_PRIMARY_ENV) is None
+
+
+@pytest.mark.asyncio
+async def test_startup_rebind_tls_refuses_wrong_hostname_and_keeps_committed_delivery(
+    tmp_path, monkeypatch, capsys
+):
+    """#14652 / #14866 case 3: trusted cert for wrong hostname fails closed."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    from app.services import dnpl_auto_rebind as rebind_mod
+
+    wrong_cert, wrong_key = _generate_loopback_tls_cert(
+        tmp_path, "wrong-host", "wrong-host.invalid"
+    )
+    monkeypatch.setenv("SSL_CERT_FILE", str(wrong_cert))
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost/db")
+    monkeypatch.delenv(FAILED_PRIMARY_ENV, raising=False)
+    _install_stub_pg(monkeypatch, rebind_mod)
+
+    async with _loopback_redis_tls_server(
+        wrong_cert, wrong_key, run_id="a" * 40, replid="b" * 40
+    ) as port:
+        redis_url = f"rediss://localhost:{port}/0"
+        monkeypatch.setenv("REDIS_URL", redis_url)
+
+        with pytest.raises(RedisConnectionError) as exc_info:
+            async with rebind_mod._open_rebind_clients(redis_url=redis_url):
+                pytest.fail("wrong-hostname cert must not pass TLS verification")
+        err_text = str(exc_info.value).lower()
+        assert "hostname" in err_text or "ip address" in err_text
+
+        result = await rebind_mod.maybe_auto_rebind_on_startup(
+            redis_url=redis_url, policy_fingerprint="test-policy-fp"
+        )
+        assert result.status == "error"
+        assert result.failed is True
+        assert result.reason == "error:ConnectionError"
+
+    payload, summary = await _feed_cli_payload_to_runner(
+        monkeypatch, rebind_mod, capsys, result
+    )
+    assert payload["failed_primary"] == STAY_COMMITTED_SENTINEL
+    assert summary is not None and summary["status"] == "error"
+    assert runner.os.getenv(FAILED_PRIMARY_ENV) == STAY_COMMITTED_SENTINEL
+    assert is_stay_committed_latch(runner.os.getenv(FAILED_PRIMARY_ENV)) is True
+    # Confirm restart stays suppressed so committed WS delivery continues.
+    now = [1000.0]
+    with patch("app.utils.dnpl_restart_signal.time.monotonic", lambda: now[0]):
+        ctrl, task = runner._arm_identity_changed_restart()
+        try:
+            now[0] = 1120.0
+            assert ctrl is not None and task is not None
+            assert ctrl.notify("kalshi", current_primary=("c" * 40, "d" * 40)) is False
+            assert not ctrl.restart_event.is_set()
+        finally:
+            if task is not None:
+                task.cancel()
+            runner._disarm_identity_changed_restart(ctrl)
