@@ -1133,3 +1133,323 @@ async def test_wording_drift_full_matrix_72_states_and_malformed_key(tmp_path: P
     finally:
         session.close()
         engine.dispose()
+
+
+def _pick_unreserved_suffix_pairs(
+    suffix_pairs: list[tuple[int, int]],
+    *,
+    source: str = "imaginary-venue",
+    prefix: str = "object-",
+) -> list[tuple[tuple[str, str], tuple[str, str]]]:
+    pairs = [
+        ((source, f"{prefix}{a}"), (source, f"{prefix}{b}"))
+        for a, b in suffix_pairs
+    ]
+    for left, right in pairs:
+        assert not pair_retro_inbox.is_reserved_market(*left)
+        assert not pair_retro_inbox.is_reserved_market(*right)
+        assert not pair_retro_inbox.is_reserved_pair(left, right)
+    return pairs
+
+
+def _shape(items: list[dict[str, Any]]) -> str:
+    return "".join("P" if it["kind"] == "compare_pair" else "S" for it in items)
+
+
+@pytest.mark.asyncio
+async def test_identical_title_single_case_preserves_both_singles_and_pair_on_load_and_resume(
+    tmp_path: Path, monkeypatch
+):
+    """Builder B 7873092140: two distinct records sharing one title keep all 3 cards (SSP -> SP -> P)."""
+    (left_ext, right_ext) = _pick_unreserved_suffix_pairs([(0, 1)])[0]
+    shared_title = "Will it snow at Paperport 0?"
+
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    _add_market(db, 1, left_ext[0], left_ext[1], shared_title, status="closed", topic="weather")
+    _add_market(db, 2, right_ext[0], right_ext[1], shared_title, status="closed", topic="weather")
+    db.commit()
+
+    manifest = _write_manifest(
+        tmp_path,
+        "v1",
+        [_case_dict(1, left_ext, shared_title, 2, right_ext, shared_title)],
+    )
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+
+    # Direct loader + build_batch_payload check
+    spec = (await pair_retro_inbox.specs(_AsyncSessionAdapter(db), None, manifest_path=manifest))[0]
+    assert spec["allow_market_repeats"] is True
+    payload_init = build_batch_payload("label-pair-retro-v1", spec_override=spec)
+    assert "retro_triples" not in payload_init
+    assert _shape(payload_init["items"]) == "SSP"
+    assert payload_init["total_items"] == 3
+    assert payload_init["already_completed"] == 0
+
+    k0, k1, _k2 = [it["item_key"] for it in payload_init["items"]]
+    payload_after_1 = build_batch_payload(
+        "label-pair-retro-v1",
+        completed_keys={k0},
+        completed_order=[k0],
+        spec_override=spec,
+    )
+    assert _shape(payload_after_1["items"]) == "SP"
+    assert payload_after_1["total_items"] == 3
+    assert payload_after_1["already_completed"] == 1
+
+    payload_after_2 = build_batch_payload(
+        "label-pair-retro-v1",
+        completed_keys={k0, k1},
+        completed_order=[k0, k1],
+        spec_override=spec,
+    )
+    assert _shape(payload_after_2["items"]) == "P"
+    assert payload_after_2["total_items"] == 3
+    assert payload_after_2["already_completed"] == 2
+
+    # HTTP route check (initial GET -> POST first single -> resume GET)
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_get = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_get.status_code == 200
+            body = r_get.json()
+            assert "retro_triples" not in body
+            assert _shape(body["items"]) == "SSP"
+            assert body["total_items"] == 3
+
+            first = body["items"][0]
+            r_post = await client.post(
+                "/api/admin/ranking/label/answers",
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "item_key": first["item_key"],
+                    "position": first["position"],
+                    "answer": "keep",
+                },
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_post.status_code == 200
+
+            r_resume = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_resume.status_code == 200
+            resume_body = r_resume.json()
+            assert _shape(resume_body["items"]) == "SP"
+            assert resume_body["total_items"] == 3
+            assert resume_body["already_completed"] == 1
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_cross_case_title_collision_five_cases_keeps_singles_first_on_load_and_resume(
+    tmp_path: Path, monkeypatch
+):
+    """Builder B 7873092140: 5 cases with title[8] == title[2] keep SSSSSSSSSSPPPPP -> SSSPPPPP."""
+    pairs = _pick_unreserved_suffix_pairs([(0, 1), (2, 7), (3, 8), (5, 9), (10, 13)])
+    titles = [f"Will it snow at Paperport {i}?" for i in range(10)]
+    titles[8] = titles[2]
+
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    cases: list[dict[str, Any]] = []
+    for idx, (left_ext, right_ext) in enumerate(pairs):
+        lm = idx * 2 + 1
+        rm = idx * 2 + 2
+        lt = titles[idx * 2]
+        rt = titles[idx * 2 + 1]
+        _add_market(db, lm, left_ext[0], left_ext[1], lt, status="closed", topic="weather")
+        _add_market(db, rm, right_ext[0], right_ext[1], rt, status="closed", topic="weather")
+        cases.append(_case_dict(lm, left_ext, lt, rm, right_ext, rt))
+    db.commit()
+
+    manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+
+    # Direct loader + build_batch_payload check
+    spec = (await pair_retro_inbox.specs(_AsyncSessionAdapter(db), None, manifest_path=manifest))[0]
+    payload_init = build_batch_payload("label-pair-retro-v1", spec_override=spec)
+    assert _shape(payload_init["items"]) == "SSSSSSSSSSPPPPP"
+    assert payload_init["total_items"] == 15
+
+    first_seven = [it["item_key"] for it in payload_init["items"][:7]]
+    payload_resume = build_batch_payload(
+        "label-pair-retro-v1",
+        completed_keys=set(first_seven),
+        completed_order=first_seven,
+        spec_override=spec,
+    )
+    assert _shape(payload_resume["items"]) == "SSSPPPPP"
+    assert payload_resume["total_items"] == 15
+    assert payload_resume["already_completed"] == 7
+
+    # HTTP route check (GET -> POST first 7 singles -> GET)
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_get = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_get.status_code == 200
+            items = r_get.json()["items"]
+            assert _shape(items) == "SSSSSSSSSSPPPPP"
+
+            for it in items[:7]:
+                r_post = await client.post(
+                    "/api/admin/ranking/label/answers",
+                    json={
+                        "batch_id": "label-pair-retro-v1",
+                        "item_key": it["item_key"],
+                        "position": it["position"],
+                        "answer": "keep",
+                    },
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+                assert r_post.status_code == 200
+
+            r_resume = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_resume.status_code == 200
+            resume_body = r_resume.json()
+            assert _shape(resume_body["items"]) == "SSSPPPPP"
+            assert resume_body["total_items"] == 15
+            assert resume_body["already_completed"] == 7
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_retro_summary_keeps_graders_roles_and_great_vs_plain_keep_distinct(
+    tmp_path: Path, monkeypatch
+):
+    """Builder B 7873092140: separate graders, roles, Great vs plain Keep, and split partials."""
+    (left_ext, right_ext) = _pick_unreserved_suffix_pairs([(0, 1)])[0]
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    _add_market(db, 1, left_ext[0], left_ext[1], "Will it snow at Paperport 0?", status="closed", topic="weather")
+    _add_market(db, 2, right_ext[0], right_ext[1], "Will it snow at Paperport 1?", status="closed", topic="weather")
+    db.commit()
+
+    manifest = _write_manifest(
+        tmp_path,
+        "v1",
+        [
+            _case_dict(
+                1,
+                left_ext,
+                "Will it snow at Paperport 0?",
+                2,
+                right_ext,
+                "Will it snow at Paperport 1?",
+            )
+        ],
+    )
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    monkeypatch.setattr(guess_ideas, "assigned", AsyncMock(return_value=True))
+
+    spec = (await pair_retro_inbox.specs(_AsyncSessionAdapter(db), None, manifest_path=manifest))[0]
+    payload = build_batch_payload("label-pair-retro-v1", spec_override=spec)
+    assert "retro_triples" not in payload
+    s1, s2, p1 = payload["items"]
+
+    # Unit check including split-account partial grades (acct-c: 2 singles, acct-d: 1 pair)
+    decoded_rows = [
+        {"grader": "acct-a", "item_key": s1["item_key"], "grade": "keep", "graded_at": "2026-12-19T10:00:01+00:00"},
+        {"grader": "acct-a", "item_key": s2["item_key"], "grade": "dull", "graded_at": "2026-12-19T10:00:02+00:00"},
+        {"grader": "acct-a", "item_key": p1["item_key"], "grade": "great", "graded_at": "2026-12-19T10:00:03+00:00"},
+        {"grader": "acct-b", "item_key": s1["item_key"], "grade": "great", "graded_at": "2026-12-19T10:01:01+00:00"},
+        {"grader": "acct-b", "item_key": s2["item_key"], "grade": "dull", "graded_at": "2026-12-19T10:01:02+00:00"},
+        {"grader": "acct-b", "item_key": p1["item_key"], "grade": "keep", "graded_at": "2026-12-19T10:01:03+00:00"},
+        {"grader": "acct-c", "item_key": s1["item_key"], "grade": "keep", "graded_at": "2026-12-19T10:02:01+00:00"},
+        {"grader": "acct-c", "item_key": s2["item_key"], "grade": "dull", "graded_at": "2026-12-19T10:02:02+00:00"},
+        {"grader": "acct-d", "item_key": p1["item_key"], "grade": "great", "graded_at": "2026-12-19T10:02:03+00:00"},
+    ]
+    sum_a = pair_retro_inbox.summarize_retro_grades("label-pair-retro-v1", spec, decoded_rows, grader="acct-a")
+    sum_b = pair_retro_inbox.summarize_retro_grades("label-pair-retro-v1", spec, decoded_rows, grader="acct-b")
+    sum_c = pair_retro_inbox.summarize_retro_grades("label-pair-retro-v1", spec, decoded_rows, grader="acct-c")
+    sum_d = pair_retro_inbox.summarize_retro_grades("label-pair-retro-v1", spec, decoded_rows, grader="acct-d")
+
+    assert sum_a["counts"] == {"great": 1, "plain_keep": 1, "fix": 0, "dull": 1, "drop": 0}
+    assert sum_a["by_role"] == {
+        "single": {"great": 0, "plain_keep": 1, "fix": 0, "dull": 1, "drop": 0},
+        "pair": {"great": 1, "plain_keep": 0, "fix": 0, "dull": 0, "drop": 0},
+    }
+    assert sum_a["complete_triples"] == 1
+    assert sum_a["incomplete_triples"] == 0
+
+    assert sum_b["counts"] == {"great": 1, "plain_keep": 1, "fix": 0, "dull": 1, "drop": 0}
+    assert sum_b["by_role"] == {
+        "single": {"great": 1, "plain_keep": 0, "fix": 0, "dull": 1, "drop": 0},
+        "pair": {"great": 0, "plain_keep": 1, "fix": 0, "dull": 0, "drop": 0},
+    }
+    assert sum_b["complete_triples"] == 1
+    assert sum_b["incomplete_triples"] == 0
+
+    assert sum_c["complete_triples"] == 0
+    assert sum_c["incomplete_triples"] == 1
+    assert sum_c["by_role"]["pair"] == {"great": 0, "plain_keep": 0, "fix": 0, "dull": 0, "drop": 0}
+    assert sum_d["complete_triples"] == 0
+    assert sum_d["incomplete_triples"] == 1
+    assert sum_d["by_role"]["single"] == {"great": 0, "plain_keep": 0, "fix": 0, "dull": 0, "drop": 0}
+
+    # HTTP summary route isolation across two separate accounts
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            for tok, answers in (
+                ("owner-tok", ("keep", "dull", "great")),
+                ("helper-tok", ("great", "dull", "keep")),
+            ):
+                for item, ans in zip((s1, s2, p1), answers):
+                    r_post = await client.post(
+                        "/api/admin/ranking/label/answers",
+                        json={
+                            "batch_id": "label-pair-retro-v1",
+                            "item_key": item["item_key"],
+                            "position": item["position"],
+                            "answer": ans,
+                        },
+                        headers={"Authorization": f"Bearer {tok}"},
+                    )
+                    assert r_post.status_code == 200
+
+            r_owner_sum = await client.get(
+                "/api/admin/ranking/label/summary",
+                params={"batch_id": "label-pair-retro-v1"},
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            r_helper_sum = await client.get(
+                "/api/admin/ranking/label/summary",
+                params={"batch_id": "label-pair-retro-v1"},
+                headers={"Authorization": "Bearer helper-tok"},
+            )
+            assert r_owner_sum.status_code == 200
+            assert r_helper_sum.status_code == 200
+            owner_rs = r_owner_sum.json()["retro_summary"]
+            helper_rs = r_helper_sum.json()["retro_summary"]
+            assert owner_rs["by_role"]["pair"] == {"great": 1, "plain_keep": 0, "fix": 0, "dull": 0, "drop": 0}
+            assert owner_rs["by_role"]["single"] == {"great": 0, "plain_keep": 1, "fix": 0, "dull": 1, "drop": 0}
+            assert owner_rs["complete_triples"] == 1
+            assert helper_rs["by_role"]["pair"] == {"great": 0, "plain_keep": 1, "fix": 0, "dull": 0, "drop": 0}
+            assert helper_rs["by_role"]["single"] == {"great": 1, "plain_keep": 0, "fix": 0, "dull": 1, "drop": 0}
+            assert helper_rs["complete_triples"] == 1
+    finally:
+        app.dependency_overrides.clear()
+        db.close()

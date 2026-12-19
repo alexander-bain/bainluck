@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from fastapi import HTTPException, Request
 from sqlalchemy import select
@@ -474,13 +474,98 @@ async def specs(
             "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
             "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],
             "custom_mixer": "sequential",
+            "allow_market_repeats": True,
             "skip_category_filter": True,
+            "retro_triples": [
+                [case["left_key"], case["right_key"], case["pair_key"]]
+                for case in admitted
+            ],
             "examples": [],
             "real_items": [*single_cards[:MAX_SINGLES], *pair_cards[:MAX_PAIRS]],
             "planted_items": [],
             "known_clean_items": [],
         }
     ]
+
+
+_RAW_GRADE_TO_RETRO_BUCKET: dict[str, str] = {
+    "great": "great",
+    "keep": "plain_keep",
+    "fix": "fix",
+    "dull": "dull",
+    "drop": "drop",
+}
+
+
+def _empty_retro_counts() -> dict[str, int]:
+    return {
+        "great": 0,
+        "plain_keep": 0,
+        "fix": 0,
+        "dull": 0,
+        "drop": 0,
+    }
+
+
+def summarize_retro_grades(
+    batch_id: str,
+    spec: Mapping[str, Any],
+    decoded_rows: Sequence[Mapping[str, Any]],
+    *,
+    grader: str | None,
+) -> dict[str, Any]:
+    """Summarize one grader's retrospective answers with roles and Great vs plain Keep apart."""
+    role_by_key: dict[str, str] = {
+        str(it["item_key"]): (
+            "pair" if it.get("kind") == "compare_pair" else "single"
+        )
+        for it in (spec.get("real_items") or ())
+        if it.get("item_key")
+    }
+    clean_grader = str(grader or "").strip()
+    answers_by_key: dict[str, str] = {}
+    if clean_grader:
+        ordered = sorted(
+            decoded_rows,
+            key=lambda row: str(row.get("graded_at") or ""),
+        )
+        for row in ordered:
+            if str(row.get("grader") or "").strip() != clean_grader:
+                continue
+            item_key = str(row.get("item_key") or "")
+            if item_key not in role_by_key:
+                continue
+            raw_grade = str(row.get("grade") or "").strip().lower()
+            if raw_grade in _RAW_GRADE_TO_RETRO_BUCKET:
+                answers_by_key[item_key] = raw_grade
+
+    total_counts = _empty_retro_counts()
+    single_counts = _empty_retro_counts()
+    pair_counts = _empty_retro_counts()
+    for item_key, raw_grade in answers_by_key.items():
+        bucket = _RAW_GRADE_TO_RETRO_BUCKET[raw_grade]
+        total_counts[bucket] += 1
+        if role_by_key[item_key] == "pair":
+            pair_counts[bucket] += 1
+        else:
+            single_counts[bucket] += 1
+
+    triples = list(spec.get("retro_triples") or ())
+    complete_triples = sum(
+        1
+        for triple in triples
+        if len(triple) == 3 and all(str(k) in answers_by_key for k in triple)
+    )
+    incomplete_triples = len(triples) - complete_triples
+    return {
+        "batch_id": batch_id,
+        "grader": clean_grader or None,
+        "counts": total_counts,
+        "by_role": {"single": single_counts, "pair": pair_counts},
+        "complete_triples": complete_triples,
+        "incomplete_triples": incomplete_triples,
+        "total_triples": len(triples),
+    }
 
 
 async def resolve(

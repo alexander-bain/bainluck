@@ -4949,6 +4949,13 @@ async def get_unified_label_summary(
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
+    if batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
+        out["retro_summary"] = pair_retro_inbox.summarize_retro_grades(
+            batch_id,
+            spec,
+            decoded,
+            grader=clean_grader or None,
+        )
     if spec.get("used_for"):
         out["used_for"] = spec["used_for"]
     out["daily_streak"] = (
