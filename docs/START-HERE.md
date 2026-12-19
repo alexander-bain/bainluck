@@ -26,14 +26,14 @@ It runs at [bainluck.com](https://bainluck.com) and as an iPhone app on the App 
 | **Collections** | A landing page for one occasion: an awards night, an NFL week, an election. In code and among ourselves the word is **container** | `backend/app/routes/containers.py`, `frontend/app/containers`, `docs/design/grouping-primitives.md` |
 | **Category pages** | Politics, economics, entertainment, weather | `frontend/app/politics` and its siblings |
 | **Calibration** | How often our numbers turned out right | `/calibration`, `backend/app/routes/calibration.py` |
-| **Evals** | What we have to be good at, and the number today | `/evals`, issue #14083 |
+| **Evals** | What we have to be good at, and the number today | `/evals`, issue #14083, [`EVALUATIONS.md`](EVALUATIONS.md) |
 | **The Factory** | A picture of the work moving through the lanes | `/factory`, `docs/factory/README.md` |
 
 The stack: a FastAPI server with Postgres, Redis and Celery on Heroku; a Next.js website on Vercel; SwiftUI apps. `docs/architecture-reference.md` has the detail.
 
 ## 3. What matters now
 
-Ruled by the owner on Sat Dec 12, 2026 (decision 777: A). The live list of who is doing what is **NOW, issue #11852**, and nothing else.
+Ruled by the owner on Sat Dec 12, 2026 (decision 777: A), with work-record structure set by 870: A on Fri Dec 18, 2026. GitHub Issues are the work record (lead, priority, evidence, next step, completion test), the launch Project is the planning view, and **NOW, issue #11852**, is the short active summary of active priorities and who is doing what.
 
 **The floor under everything: the app does what it is supposed to do.** A broken first run, a missing game or a wrong number goes ahead of any list.
 
@@ -59,7 +59,8 @@ Every piece of work names its **pillar** (MATCHING, DISCOVER, FORMATTING or TRUT
 
 | You want | Go to |
 |---|---|
-| What to work on next | **NOW, #11852**: the only priority list |
+| Work record & active summary | **GitHub Issues** (work record), launch Project (planning view), and **NOW, #11852** (short active summary of active priorities) |
+| Measurement guide | [`EVALUATIONS.md`](EVALUATIONS.md): how we measure discovery, combinations, quality and reliability (#14083) |
 | What a lane just did | The lanes' thread. Its number is in `.github/now-lines-issue.txt` (#16263 today) |
 | What the owner has decided | The decision log, **#12538** (older ones: #12537). By subject: [`STANDING-DECISIONS.md`](STANDING-DECISIONS.md) |
 | The rules | `CLAUDE.md` |
