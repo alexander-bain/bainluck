@@ -504,7 +504,51 @@ async def test_scout_morning_deck_sealed_key_route_reads_without_writing_and_ver
         rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(stored_doc)
         r_tamper = await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
         assert r_tamper.status_code == 200
+        assert r_tamper.json()["status"] == "ready"
         assert r_tamper.json()["hash_verified"] is False
+
+        # Empty object, missing/empty entries, mismatched deck_date, and malformed member_ids -> controlled 503
+        valid_doc = json.loads(rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"])
+        valid_doc["sealed_key_sha256"] = expected_sha
+
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps({})
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps({"deck_date": "2024-06-10"})
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(
+            {"deck_date": "2024-06-10", "entries": {}}
+        )
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        mismatched = json.loads(json.dumps(valid_doc))
+        mismatched["deck_date"] = "2024-06-11"
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(mismatched)
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        bad_member = json.loads(json.dumps(valid_doc))
+        first_id = next(iter(bad_member["entries"]))
+        bad_member["entries"][first_id]["member_ids"] = ["not-an-int"]
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(bad_member)
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        bool_member = json.loads(json.dumps(valid_doc))
+        bool_member["entries"][first_id]["member_ids"] = [True]
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(bool_member)
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
 
         # Redis unavailable returns 503
         monkeypatch.setattr(redis_state, "get_redis_client", lambda fast_fail=True: None)

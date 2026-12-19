@@ -465,33 +465,55 @@ def read_scout_morning_deck_sealed_key(
         }
 
     sealed_doc = _decode_redis_json(raw)
-    if not isinstance(sealed_doc, Mapping):
+    if not isinstance(sealed_doc, Mapping) or not sealed_doc:
         raise ScoutDeckKeyUnavailableError("Corrupt sealed scout deck key payload in Redis")
 
+    doc_date = sealed_doc.get("deck_date")
+    if not isinstance(doc_date, str) or doc_date.strip() != resolved_date:
+        raise ScoutDeckKeyUnavailableError(
+            f"Mismatched sealed scout deck key date in Redis for {resolved_date}"
+        )
+
     raw_entries = sealed_doc.get("entries")
+    if not isinstance(raw_entries, Mapping) or not raw_entries:
+        raise ScoutDeckKeyUnavailableError("Invalid sealed scout deck key payload: missing entries")
+
     entries: dict[str, dict[str, Any]] = {}
-    if isinstance(raw_entries, Mapping):
-        for item_id in sorted(raw_entries):
-            val = raw_entries[item_id]
-            if not isinstance(val, Mapping):
-                continue
-            entries[str(item_id)] = {
-                "origin": str(val.get("origin") or "unknown"),
-                "slug": str(val.get("slug") or ""),
-                "name": str(val.get("name") or ""),
-                "category": str(val.get("category") or ""),
-                "rule_definition": dict(val["rule_definition"])
-                if isinstance(val.get("rule_definition"), Mapping)
-                else None,
-                **(
-                    {"member_ids": [int(mid) for mid in val["member_ids"]]}
-                    if isinstance(val.get("member_ids"), list)
-                    else {}
-                ),
-            }
+    for item_id in sorted(raw_entries):
+        val = raw_entries[item_id]
+        if not isinstance(val, Mapping):
+            raise ScoutDeckKeyUnavailableError("Corrupt sealed scout deck entry in Redis")
+        origin = str(val.get("origin") or "").strip()
+        if not origin:
+            raise ScoutDeckKeyUnavailableError("Corrupt sealed scout deck entry: missing origin")
+        raw_mids = val.get("member_ids")
+        parsed_mids: list[int] | None = None
+        if "member_ids" in val and raw_mids is not None:
+            if not isinstance(raw_mids, list):
+                raise ScoutDeckKeyUnavailableError("Corrupt sealed scout deck member_ids")
+            parsed_mids = []
+            for mid in raw_mids:
+                if isinstance(mid, bool):
+                    raise ScoutDeckKeyUnavailableError("Corrupt sealed scout deck member_id")
+                try:
+                    parsed_mids.append(int(mid))
+                except (TypeError, ValueError) as bad_member_id:
+                    raise ScoutDeckKeyUnavailableError(
+                        "Malformed member_id in sealed scout deck key"
+                    ) from bad_member_id
+        entries[str(item_id)] = {
+            "origin": origin,
+            "slug": str(val.get("slug") or ""),
+            "name": str(val.get("name") or ""),
+            "category": str(val.get("category") or ""),
+            "rule_definition": dict(val["rule_definition"])
+            if isinstance(val.get("rule_definition"), Mapping)
+            else None,
+            **({"member_ids": parsed_mids} if parsed_mids is not None else {}),
+        }
 
     canonical_entries = json.dumps(
-        dict(raw_entries) if isinstance(raw_entries, Mapping) else {},
+        dict(raw_entries),
         separators=(",", ":"),
         sort_keys=True,
     )
@@ -507,7 +529,7 @@ def read_scout_morning_deck_sealed_key(
     )
     return {
         "status": "ready",
-        "deck_date": str(sealed_doc.get("deck_date") or resolved_date),
+        "deck_date": resolved_date,
         "created_at": sealed_doc.get("created_at"),
         "sealed_key_sha256": stored_sha256,
         "computed_key_sha256": computed_sha256,
