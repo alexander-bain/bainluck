@@ -340,51 +340,104 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             return (res.groupCode, store.boardName ?? cleanedName, res.posted, res.blockedByNameError)
         }
 
-        if let entryId = store.submittedEntryId(groupCode: code, dayPT: dayPT),
+        if store.hasSubmitted(groupCode: code, dayPT: dayPT),
+           let entryId = store.submittedEntryId(groupCode: code, dayPT: dayPT),
            let entryKey = store.submittedEntryKey(groupCode: code, dayPT: dayPT) {
-            lastSubmitWasNameRefusal = false
-            isSubmitting = true
-            submissionError = nil
-            defer { isSubmitting = false }
-            do {
-                let requestAtSubmission = requestNumber
-                let board = try await renamer(code, entryId, entryKey, cleanedName)
-                if requestAtSubmission == requestNumber ||
-                    (requestedBoard?.group == board.groupCode && requestedBoard?.day == board.day) {
-                    state = .loaded(board)
-                }
-                let updatedNick = DailyGameChallengeLink639A.cleanNickname(
-                    board.entries.first(where: { $0.entryId == entryId })?.nickname
-                ) ?? cleanedName
-                store.saveBoardName(updatedNick)
-                store.markSendNameAskAnswered()
-                store.recordSubmitted(
-                    groupCode: code,
-                    dayPT: dayPT,
-                    nickname: updatedNick,
-                    entryId: entryId,
-                    entryKey: entryKey
-                )
-                return (code, updatedNick, true, false)
-            } catch let APIError.httpError(statusCode, body) {
-                lastSubmitWasNameRefusal = Self.isNicknameRefusalResponse(statusCode: statusCode, body: body)
-                submissionError = Self.readerSafeSubmitError(
-                    statusCode: statusCode,
-                    body: body,
-                    fallback: "Could not update your name right now."
-                )
-                return (code, cleanedName, false, lastSubmitWasNameRefusal)
-            } catch {
-                submissionError = "Could not update your name right now."
-                return (code, cleanedName, false, false)
-            }
+            return await performEntryRename(
+                groupCode: code,
+                dayPT: dayPT,
+                entryId: entryId,
+                entryKey: entryKey,
+                cleanedName: cleanedName,
+                store: store
+            )
         }
 
-        store.saveBoardName(cleanedName)
-        store.markSendNameAskAnswered()
-        store.recordSubmitted(groupCode: code, dayPT: dayPT, nickname: cleanedName)
+        if store.hasSubmitted(groupCode: code, dayPT: dayPT) {
+            store.saveBoardName(cleanedName)
+            store.markSendNameAskAnswered()
+            store.recordSubmitted(groupCode: code, dayPT: dayPT, nickname: cleanedName)
+            submissionError = nil
+            return (code, cleanedName, true, false)
+        }
+
+        return (code, cleanedName, false, false)
+    }
+
+    /// Renames today's existing stand-in entry inline (`You are on this group's board as Player XXXX` -> `Save`, Ruling `858: A`).
+    func renameBoardEntry(
+        groupCode: String,
+        dayPT: String,
+        rawName: String,
+        store: DailyGameGroupStore12619
+    ) async -> (groupCode: String, nickname: String, renamed: Bool, blockedByNameError: Bool) {
+        guard DailyGameChallengeLink639A.isAllowedNicknameChars(rawName),
+              let cleanedName = DailyGameChallengeLink639A.cleanNickname(rawName),
+              cleanedName.lowercased() != "you" else {
+            lastSubmitWasNameRefusal = true
+            submissionError = DailyGameCopy12619.sendNameInvalidError
+            return (groupCode, "", false, true)
+        }
+        guard let entryId = store.submittedEntryId(groupCode: groupCode, dayPT: dayPT),
+              let entryKey = store.submittedEntryKey(groupCode: groupCode, dayPT: dayPT) else {
+            submissionError = "Could not update your name right now."
+            return (groupCode, cleanedName, false, false)
+        }
+        let result = await performEntryRename(
+            groupCode: groupCode,
+            dayPT: dayPT,
+            entryId: entryId,
+            entryKey: entryKey,
+            cleanedName: cleanedName,
+            store: store
+        )
+        return (result.groupCode, result.nickname, result.posted, result.blockedByNameError)
+    }
+
+    private func performEntryRename(
+        groupCode code: String,
+        dayPT: String,
+        entryId: Int,
+        entryKey: String,
+        cleanedName: String,
+        store: DailyGameGroupStore12619
+    ) async -> (groupCode: String, nickname: String, posted: Bool, blockedByNameError: Bool) {
+        lastSubmitWasNameRefusal = false
+        isSubmitting = true
         submissionError = nil
-        return (code, cleanedName, true, false)
+        defer { isSubmitting = false }
+        do {
+            let requestAtSubmission = requestNumber
+            let board = try await renamer(code, entryId, entryKey, cleanedName)
+            if requestAtSubmission == requestNumber ||
+                (requestedBoard?.group == board.groupCode && requestedBoard?.day == board.day) {
+                state = .loaded(board)
+            }
+            let updatedNick = DailyGameChallengeLink639A.cleanNickname(
+                board.entries.first(where: { $0.entryId == entryId })?.nickname
+            ) ?? cleanedName
+            store.saveBoardName(updatedNick)
+            store.markSendNameAskAnswered()
+            store.recordSubmitted(
+                groupCode: code,
+                dayPT: dayPT,
+                nickname: updatedNick,
+                entryId: entryId,
+                entryKey: entryKey
+            )
+            return (code, updatedNick, true, false)
+        } catch let APIError.httpError(statusCode, body) {
+            lastSubmitWasNameRefusal = Self.isNicknameRefusalResponse(statusCode: statusCode, body: body)
+            submissionError = Self.readerSafeSubmitError(
+                statusCode: statusCode,
+                body: body,
+                fallback: "Could not update your name right now."
+            )
+            return (code, cleanedName, false, lastSubmitWasNameRefusal)
+        } catch {
+            submissionError = "Could not update your name right now."
+            return (code, cleanedName, false, false)
+        }
     }
 
     private func submittedEntryIdInLoadedBoard(groupCode: String, nickname: String) -> Int? {

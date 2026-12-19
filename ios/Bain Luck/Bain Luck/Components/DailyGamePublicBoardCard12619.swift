@@ -226,11 +226,17 @@ struct DailyGamePublicBoardCard12619: View {
                             isHouseRow: false,
                             entryId: entry.entryId
                         )
+                        let isPreTypedDay = board.day < DailyGameCopy12619.typedNamesVisibilityCutoffDay
+                        let isStandInSelf = isMine && (isPreTypedDay || DailyGameCopy12619.isStandInBoardNickname(entry.nickname))
                         return DailyGameStepBoardRowModel15642(
                             id: row.id,
-                            displayName: isMine ? DailyGameCopy12619.selfRowLabel : entry.nickname,
+                            displayName: isStandInSelf
+                                ? DailyGameCopy12619.selfRowLabel
+                                : DailyGameCopy12619.boardDisplayName(forEntryNickname: entry.nickname, isSelf: isMine),
                             subtitle: "#\(entry.rank)",
-                            pillBadge: inGroup ? DailyGameCopy12619.yourGroupRowPill : nil,
+                            pillBadge: isMine
+                                ? (isStandInSelf ? nil : DailyGameCopy12619.publicBoardYouBadge)
+                                : (inGroup ? DailyGameCopy12619.yourGroupRowPill : nil),
                             dotColor: isMine ? DS.blueReadable : DS.textSecondaryReadable,
                             isSelf: isMine,
                             isHouse: false,

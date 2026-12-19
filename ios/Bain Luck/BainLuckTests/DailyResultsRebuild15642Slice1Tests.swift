@@ -182,7 +182,7 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
             let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
             vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished)
 
-            // 1) Before group loads: headline holds height cleanly ("You beat Pure Luck."), Send card sits at fixed Y.
+            // 1) Before group loads: headline holds height cleanly ("Maya beat Pure Luck."), Send card sits at fixed Y.
             let preLoadView = NavigationStack {
                 DailyGameView12619(
                     vm: vm,
@@ -196,7 +196,7 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
             }
             let preRendered = try await Self.render(preLoadView, size: CGSize(width: 390, height: 1500), fileName: nil)
             let preJoined = DailyGameAXTreeCall227.collectScrollAwareStrings(in: preRendered.host).joined(separator: " | ")
-            XCTAssertTrue(preJoined.contains("You beat Pure Luck."), "Alone/loading headline must follow website copy: \(preJoined)")
+            XCTAssertTrue(preJoined.contains("Maya beat Pure Luck."), "Alone/loading headline must follow website copy: \(preJoined)")
             let sendBefore = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.sendHeroCard", in: preRendered.host, window: preRendered.window)
                 ?? Self.frame(matchingText: "Send challenge", in: preRendered.host, window: preRendered.window))
             preRendered.window.isHidden = true
@@ -373,7 +373,7 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
             let rendered = try await Self.render(view, size: CGSize(width: 390, height: 1300), fileName: "slice1-fulloverlap-390.png")
             let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: rendered.host)
             let joined = strings.joined(separator: " | ")
-            XCTAssertTrue(joined.contains("You won your group."), "No-sender winner headline must say 'You won your group.': \(joined)")
+            XCTAssertTrue(joined.contains("Maya won your group."), "No-sender winner headline must use chosen name like website ('Maya won your group.'): \(joined)")
             XCTAssertTrue(joined.contains("You are 1st of 2 today."), "Expected full-overlap rank sentence: \(joined)")
             XCTAssertFalse(joined.contains("Everyone today"), "Full-overlap day must omit Everyone today: \(joined)")
             rendered.window.isHidden = true
@@ -503,7 +503,7 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
             }
             let rendered = try await Self.render(view, size: CGSize(width: 390, height: 1300), fileName: "slice1-tie-for-first-390.png")
             let joined = DailyGameAXTreeCall227.collectScrollAwareStrings(in: rendered.host).joined(separator: " | ")
-            XCTAssertTrue(joined.contains("You and Devon tied for first in your group."), "Expected tie headline: \(joined)")
+            XCTAssertTrue(joined.contains("Maya and Devon tied for first in your group."), "Expected tie headline: \(joined)")
 
             let beatFrame = try XCTUnwrap(Self.frame(matchingIdentifier: "dailyGame12619.pureLuckBeatSentence", in: rendered.host, window: rendered.window)
                 ?? Self.frame(matchingText: "Pure Luck beats", in: rendered.host, window: rendered.window))
@@ -542,8 +542,8 @@ final class DailyResultsRebuild15642Slice1Tests: XCTestCase {
                 ),
                 pureLuckRow: DailyGameStepBoardRowModel15642.pureLuck(from: pack)
             )
-            XCTAssertEqual(tableRows.filter { $0.showCrown }.map { $0.displayName }, ["You", "Devon"])
-            XCTAssertEqual(tableRows.filter { $0.isSelf }.map { $0.displayName }, ["You"])
+            XCTAssertEqual(tableRows.filter { $0.showCrown }.map { $0.displayName }, ["Maya", "Devon"])
+            XCTAssertEqual(tableRows.filter { $0.isSelf }.map { $0.displayName }, ["Maya"])
             XCTAssertFalse(
                 DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
                     entries: entries,
