@@ -8,6 +8,7 @@ import json
 import pytest
 from sqlalchemy import event
 
+from app.services import fun_race
 from app.services.fun_race import Pick, Race, score, evidence
 from app.utils.fun_choices import practice_key
 from app.utils.fresh_picks import closes
@@ -201,6 +202,87 @@ def test_exact_tail_and_identical_top_lists():
     assert evidence(a, b, b)
     assert not evidence(a, set(range(4, 24)), b)
     assert not evidence(a, a, a)
+
+
+def _complete_day(db, r, first, stop):
+    db.add_all(
+        grade(r, i, "great" if first <= i < stop else "shareable")
+        for i in range(len(r.eligible))
+    )
+    db.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gain,decision", [(1, "hold"), (2, "promote")])
+async def test_margin_independent_of_significance(db, monkeypatch, gain, decision):
+    # A one- or two-pick advantage alone cannot clear the exact tail. Fix that
+    # independent gate here only, and exercise it without a stub below.
+    monkeypatch.setattr(fun_race, "evidence", lambda a, b, great: True)
+    r = make()
+    _complete_day(db, r, 20, 20 + gain)
+    report = await result(db, r)
+    assert report["champion"] == dict(great_20=0, great_or_keep_20=20, subjects_20=20)
+    assert report["challenger"] == dict(
+        great_20=gain, great_or_keep_20=20, subjects_20=20
+    )
+    assert report["decision"] == decision
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prior,current,extra,decision",
+    [
+        (15, 15, None, "hold"),
+        (16, 16, None, "promote"),
+        (17, 16, None, "hold"),
+        (15, 15, "team:0", "hold"),
+        (15, 15, "entity:01", "hold"),
+        (15, 15, "entity:7x", "hold"),
+        (15, 15, "unresolved:8", "hold"),
+    ],
+)
+async def test_subject_floor_and_no_loss_are_separate(
+    db, prior, current, extra, decision
+):
+    r = make()
+    picks = dict(r.eligible)
+    for offset, distinct in ((0, prior), (20, current)):
+        for j in range(20):
+            k = r.champion[offset + j]
+            ref = f"team:{1 + j % distinct}"
+            if offset and extra and j == 19:
+                ref = extra
+            picks[k] = replace(picks[k], subject=ref)
+    r = replace(r, eligible=picks)
+    _complete_day(db, r, 20, 30)
+    report = await result(db, r)
+    assert report["champion"] == dict(
+        great_20=0, great_or_keep_20=20, subjects_20=prior
+    )
+    assert report["challenger"] == dict(
+        great_20=10, great_or_keep_20=20, subjects_20=current
+    )
+    assert report["decision"] == decision
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "differing,hits,decision",
+    [(8, 3, "hold"), (8, 4, "promote"), (4, 3, "hold"), (3, 3, "promote")],
+)
+async def test_exact_tail_controls_actual_promotion(db, differing, hits, decision):
+    # With eight unique slots per side, three wins give 56/560, four give
+    # 70/1820. With three slots each, three give exactly 1/20.
+    r = make()
+    keys = r.champion
+    r = replace(r, challenger=keys[differing:] + keys[:differing])
+    _complete_day(db, r, 20, 20 + hits)
+    report = await result(db, r)
+    assert report["challenger"] == dict(
+        great_20=hits, great_or_keep_20=20, subjects_20=20
+    )
+    assert report["champion"] == dict(great_20=0, great_or_keep_20=20, subjects_20=20)
+    assert report["decision"] == decision
 
 
 def test_duplicate_or_unmatched_picks_rejected():

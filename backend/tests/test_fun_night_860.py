@@ -1,9 +1,10 @@
 """The same fictional cards from a nightly freeze through the inbox and totals."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 import json
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
 
 from app.models.models import RankingGrade, RankingSlateSnapshot as Slate, FuturesMarket
 from app.routes import admin_ranking_eval as admin
@@ -38,6 +39,13 @@ def session(fresh):
         row = grade(prior, i, "great" if i % 4 else "dull")
         row.slate_id = fun.IDEAS_PREFIX + "01"
         db.add(row)
+    hidden = grade(prior, 0)
+    hidden.slate_id = fun.IDEAS_PREFIX + "01"
+    hidden.item_key = next(
+        k for i in range(100) if not night.practice_key(k := f"fun:kalshi:lily-{i}")
+    )
+    hidden.served_card_json["item_key"] = hidden.item_key
+    db.add(hidden)
     for m in db.query(FuturesMarket).filter(FuturesMarket.id >= 201):
         m.llm_sport_category = "tech"
         m.market_metadata = {
@@ -47,6 +55,191 @@ def session(fresh):
         }
     db.commit()
     return db, _AsyncSessionAdapter(db)
+
+
+async def test_history_filters_reserved_before_projecting_grades(session):
+    db, adapter = session
+    hidden = (
+        db.query(RankingGrade)
+        .filter(RankingGrade.item_key.like("%lily-%"))
+        .one()
+        .item_key
+    )
+    db.expunge_all()
+    queries = []
+
+    def capture(conn, cursor, sql, params, *args):
+        queries.append((sql, params))
+
+    event.listen(db.bind, "before_cursor_execute", capture)
+    try:
+        history = await night._history(adapter, date.fromisoformat(DAY))
+    finally:
+        event.remove(db.bind, "before_cursor_execute", capture)
+    assert len(history) == 100 and all(night.practice_key(r.item_key) for r in history)
+    assert len(queries) == 2 and "served_card_json" not in queries[0][0]
+    assert "item_key IN" in queries[1][0] and hidden not in queries[1][1]
+    assert (await night.nightly(adapter, NOW))["status"] == "frozen"
+
+
+async def test_real_training_cutoff_and_subject_priority(session):
+    _, adapter = session
+    rows = await night._history(adapter, date.fromisoformat(DAY))
+    keys = [k for i in range(100) if night.practice_key(k := f"fun:kalshi:leaf-{i}")]
+    candidates = [
+        dict(item_key=k, title=f"Will maple {i} flower?", entities=[])
+        for i, k in enumerate(keys[:8])
+    ]
+    previous = "title1@" + DAY
+    original = night.order(rows, previous, candidates)
+    # A saved vote right on the cutoff must be ignored by yesterday's model.
+    # Verify its influence on tomorrow's fit with the same training rows.
+    later = []
+    new_day = make(DAY)
+    target = next(c for c in candidates if c["item_key"] == original[-1])
+    for i, key in enumerate(keys[8:28]):
+        vote = grade(new_day, i, "great", at=night._start(new_day.day))
+        vote.item_key = vote.served_card_json["item_key"] = key
+        vote.served_card_json["card"]["title"] = target["title"] + f" Orchard {i}"
+        later.append(vote)
+    assert night.order(rows + later, previous, candidates) == original
+    assert night.order(rows + later, "title1@2025-03-10", candidates) != original
+    # Assign subjects in actual learned order. A repeat and an unknown come
+    # before a new subject, so returning title order cannot satisfy this.
+    for c in candidates:
+        c["entities"] = [
+            ["entity:1"],
+            ["entity:1"],
+            [],
+            ["team:2"],
+            ["team:2"],
+            ["entity:3"],
+            [],
+            ["entity:1"],
+        ][original.index(c["item_key"])]
+    assert night.order(rows, previous, candidates) == original
+    assert night.order(rows, "breadth1@" + DAY, candidates) == [
+        original[i] for i in (0, 3, 5, 1, 2, 4, 6, 7)
+    ]
+
+
+async def test_hidden_slate_list_and_wrong_day_answer(session):
+    db, adapter = session
+    await night.nightly(adapter, NOW)
+    async with client() as c:
+        for surface in night.SURFACES:
+            response = await c.get(
+                "/api/admin/ranking/slates", params={"surface": surface}
+            )
+            assert (
+                response.status_code == 404
+                and response.json()["detail"] == "No such slate"
+            )
+        today = fun_race.PREFIX + DAY
+        stale = fun_race.PREFIX + "2025-03-08"
+        item = (await c.get(ROOT + "/batch/" + today)).json()["items"][0]
+        assert (await c.get(ROOT + "/batch/" + stale)).status_code == 404
+        response = await c.post(
+            ANSWER,
+            json=dict(
+                batch_id=stale,
+                position=item["position"],
+                item_key=item["item_key"],
+                answer="great",
+            ),
+        )
+        assert response.status_code == 404
+        assert not db.query(RankingGrade).filter_by(slate_id=stale).count()
+
+
+@pytest.mark.parametrize("defect", ["prior_key", "prior_title", "legacy"])
+async def test_no_freeze_on_exposure_or_legacy_collision(session, defect):
+    db, adapter = session
+    folder = fresh_picks.DIRECTORY / "screened"
+    path = next(folder.glob("*.json"))
+    if defect == "legacy":
+        (folder.parent / path.name).write_bytes(path.read_bytes())
+    else:
+        row = grade(make("2025-03-07"), 0)
+        row.slate_id = fun.FUN_SINGLES
+        if defect == "prior_key":
+            row.item_key = next(
+                k for i in range(160) if night.practice_key(k := f"fun:kalshi:plum-{i}")
+            )
+        else:
+            row.item_key = next(
+                k for i in range(100) if night.practice_key(k := f"fun:kalshi:old-{i}")
+            )
+            row.served_card_json["card"]["title"] = "WILL tree 0  bloom in spring!"
+        row.served_card_json["item_key"] = row.item_key
+        db.add(row)
+        db.commit()
+    with pytest.raises(fresh_picks.Incomplete):
+        await night.nightly(adapter, NOW)
+    assert not await night._pair(adapter, DAY)
+
+
+async def test_replacement_list_is_valid_on_its_own_but_not_the_frozen_list(session):
+    db, adapter = session
+    await night.nightly(adapter, NOW)
+    directory = fresh_picks.DIRECTORY / "screened"
+    path = next(directory.glob("*.json"))
+    rows = await fresh_picks.verified_entries(adapter, DAY, directory)
+    changed = "Will the blue tree blossom?"
+    db.query(FuturesMarket).filter_by(id=201).one().name = changed
+    db.commit()
+    edited = [(v, k, i, changed if i == 201 else title) for v, k, i, title in rows]
+    path.rename(directory / fresh_picks.filename(DAY, edited))
+    assert sorted(
+        await fresh_picks.verified_entries(adapter, DAY, directory)
+    ) == sorted(edited)
+    with pytest.raises(fresh_picks.Incomplete):
+        await night.blind_spec(adapter, DAY)
+
+
+@pytest.mark.parametrize(
+    "defect", ["other_champion", "wrong_phase", "unknown_method", "wrong_date"]
+)
+async def test_valid_seals_must_also_form_a_valid_history(session, defect):
+    db, adapter = session
+    await night.nightly(adapter, NOW)
+    pair = await night._pair(adapter, DAY)
+    start = NOW + timedelta(days=1)
+    day = "2025-03-10"
+    # A deliberately incomplete first day leaves the next day a baseline.
+    versions = [pair[0].ranker_version, f"{night.BASELINE}@{day}"]
+    if defect == "other_champion":
+        versions[0] = "title1@" + day
+    elif defect == "wrong_phase":
+        versions[1] = "breadth1@" + day
+    elif defect == "unknown_method":
+        versions[1] = "unrecognized@" + day
+    else:
+        versions[1] = f"{night.BASELINE}@{DAY}"
+    orders = [row.served_order for row in pair]
+    pin = night._seal(day, versions, pair[0].candidates, orders, start)
+    for row, version in zip(pair, versions, strict=True):
+        db.add(
+            Slate(
+                id=row.surface + ":" + day,
+                surface=row.surface,
+                slate_id=pin,
+                captured_at=start,
+                ranker_version=version,
+                served_order=row.served_order,
+                candidates=row.candidates,
+                summary=row.summary,
+            )
+        )
+    # Isolate the challenger version gate. If an earlier baseline survived,
+    # its sequence gate could also reject a bad version, masking a regression.
+    if defect in ("unknown_method", "wrong_date"):
+        for row in pair:
+            db.delete(row)
+    db.commit()
+    night.restore(await night._pair(adapter, day))
+    with pytest.raises(fresh_picks.Incomplete):
+        await night.timeline(adapter, start + timedelta(days=1))
 
 
 async def test_freeze_before_display_then_score_once_and_never_serve_rankings(

@@ -393,7 +393,6 @@ def test_pairs_are_only_evidence_after_the_inbox_can_fill(c):
 
 def test_private_screen_precedes_both_rankings_and_preserves_pairs(c, tmp_path):
     doc, incumbent = example(c)
-    before = deepcopy(doc)
     path = tmp_path / "screen.json"
     path.write_text('[["grove", "violet"]]')
     path.chmod(0o644)
@@ -402,11 +401,13 @@ def test_private_screen_precedes_both_rankings_and_preserves_pairs(c, tmp_path):
     path.chmod(0o600)
     sample = doc["snapshot"]["markets"][0]
     sample.update(title="Will violet-grove bloom?")
+    doc["snapshot"]["markets"][1].update(title="Will the grove bloom?")
+    doc["snapshot"]["markets"][2].update(title="Will a violet bloom?")
     prior = deepcopy(doc)
     filtered = c.screened(doc, c.read_rules(path))
     assert doc == prior
-    assert filtered["comparisons"] == before["comparisons"]
-    assert filtered["snapshot"]["markets"] == before["snapshot"]["markets"][1:]
+    assert filtered["comparisons"] == prior["comparisons"]
+    assert filtered["snapshot"]["markets"] == prior["snapshot"]["markets"][1:]
     assert sample["key"] not in filtered["snapshot"]["daily"]
     assert sample["key"] not in filtered["snapshot"]["code"]
     frozen, ids, _ = c.prepare(filtered, NOW, incumbent)
