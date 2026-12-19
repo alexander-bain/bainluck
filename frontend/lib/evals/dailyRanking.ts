@@ -83,6 +83,27 @@ export function meetsPromoteTotals(
   );
 }
 
+export function fitsSharedPool(
+  graded: number,
+  champion: DailyRankingSide,
+  challenger: DailyRankingSide,
+): boolean {
+  const extra = graded - DAILY_RANKING_TOP;
+  if (extra < 0) {
+    return false;
+  }
+  const champKeepOnly = champion.great_or_keep_20 - champion.great_20;
+  const chalKeepOnly = challenger.great_or_keep_20 - challenger.great_20;
+  const champRest = DAILY_RANKING_TOP - champion.great_or_keep_20;
+  const chalRest = DAILY_RANKING_TOP - challenger.great_or_keep_20;
+  const requiredSubstitutions =
+    Math.max(0, challenger.great_20 - champion.great_20) +
+    Math.max(0, chalKeepOnly - champKeepOnly) +
+    Math.max(0, chalRest - champRest);
+  const subjectDiff = Math.abs(challenger.subjects_20 - champion.subjects_20);
+  return requiredSubstitutions <= extra && subjectDiff <= extra;
+}
+
 export function isValidDailyRankingSide(side: unknown): side is DailyRankingSide | null {
   if (side === null) {
     return true;
@@ -155,6 +176,10 @@ export function readDailyRankingDays(data: unknown): DailyRankingDay[] | null {
     const challenger = d.challenger;
     // A side needs at least 20 answered markets to carry top-20 totals.
     if (graded < DAILY_RANKING_TOP && (champion !== null || challenger !== null)) {
+      return null;
+    }
+    // Two scored twenties draw from one shared pool of graded markets.
+    if (champion !== null && challenger !== null && !fitsSharedPool(graded, champion, challenger)) {
       return null;
     }
     if (decision === "invalid") {

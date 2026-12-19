@@ -245,6 +245,77 @@ describe("DailyRanking (Call 438, offline 860 view)", () => {
     ).toBe("false");
   });
 
+  it("bounds differences between two scored twenties by the extra answers above 20", () => {
+    const sixGreatApart: DailyRankingDay = {
+      ...HOLD_DAY,
+      graded: 20,
+      eligible: 104,
+      decision: "incomplete",
+      champion: { great_20: 4, great_or_keep_20: 15, subjects_20: 16 },
+      challenger: { great_20: 10, great_or_keep_20: 18, subjects_20: 18 },
+    };
+
+    // Reject impossible differences at 20, 21, and 25 graded (needs at least 26).
+    for (const graded of [20, 21, 25]) {
+      expect(readDailyRankingDays({ days: [{ ...sixGreatApart, graded }] })).toBeNull();
+    }
+    const rejectedPage = renderOffline({ data: { days: [sixGreatApart] } });
+    expect(rejectedPage.textContent).toContain("Daily rankings are unavailable.");
+    expect(rejectedPage.querySelector('[data-evals-figure][data-value="10"]')).toBeNull();
+
+    // Reject Keep-only/rest and subject-only violations at 21 graded (extra = 1).
+    const keepOnlyDiffTwo: DailyRankingDay = {
+      ...sixGreatApart,
+      graded: 21,
+      challenger: { great_20: 4, great_or_keep_20: 17, subjects_20: 16 },
+    };
+    const subjectDiffTwo: DailyRankingDay = {
+      ...sixGreatApart,
+      graded: 21,
+      challenger: { great_20: 4, great_or_keep_20: 15, subjects_20: 18 },
+    };
+    expect(readDailyRankingDays({ days: [keepOnlyDiffTwo] })).toBeNull();
+    expect(readDailyRankingDays({ days: [subjectDiffTwo] })).toBeNull();
+
+    // Valid controls: identical twenties at 20, one scored side at 20, enough answers at 26 / 22.
+    const identicalAtTwenty: DailyRankingDay = {
+      ...sixGreatApart,
+      graded: 20,
+      challenger: { ...sixGreatApart.champion! },
+    };
+    const oneScoredAtTwenty: DailyRankingDay = {
+      ...sixGreatApart,
+      graded: 20,
+      challenger: null,
+    };
+    const enoughForSixGreat: DailyRankingDay = { ...sixGreatApart, graded: 26 };
+    const enoughForKeepOnly: DailyRankingDay = { ...keepOnlyDiffTwo, graded: 22 };
+    const enoughForSubjects: DailyRankingDay = { ...subjectDiffTwo, graded: 22 };
+
+    for (const valid of [
+      identicalAtTwenty,
+      oneScoredAtTwenty,
+      enoughForSixGreat,
+      enoughForKeepOnly,
+      enoughForSubjects,
+    ]) {
+      expect(readDailyRankingDays({ days: [valid] })).toEqual([valid]);
+    }
+    const identicalPage = renderOffline({ data: { days: [identicalAtTwenty] } });
+    expect(
+      identicalPage
+        .querySelector('[data-testid="daily-ranking-day-2025-03-09"]')
+        ?.getAttribute("data-daily-ranking-win"),
+    ).toBe("false");
+    const twentySixPage = renderOffline({ data: { days: [enoughForSixGreat] } });
+    expect(twentySixPage.textContent).toContain("26 of 104");
+    expect(
+      twentySixPage
+        .querySelector('[data-testid="daily-ranking-day-2025-03-09"]')
+        ?.getAttribute("data-daily-ranking-win"),
+    ).toBe("false");
+  });
+
   it("rejects visibly contradictory promote verdicts while leaving the statistical test on the server", () => {
     const losingPromote: DailyRankingDay = {
       ...HOLD_DAY,
