@@ -13,13 +13,35 @@ final class MessagesViewController: MSMessagesAppViewController {
         coordinator.onRequestPresentationStyle = { [weak self] style in
             self?.requestPresentationStyle(style)
         }
-        coordinator.onInsertToConversation = { [weak self] prepared in
+        coordinator.onInsertToConversation = { [weak self] prepared, insertBubble, insertLink in
             guard let self, let conversation = self.activeConversation else {
-                return false
+                return MessagesShowdownCoordinator15351.InsertResult(
+                    bubbleInserted: false,
+                    linkInserted: false,
+                    noConversation: true
+                )
             }
-            conversation.insert(prepared.message) { _ in }
-            conversation.insertText(prepared.composerURL.absoluteString) { _ in }
-            return true
+            var bubbleOK = false
+            if insertBubble {
+                bubbleOK = await withCheckedContinuation { continuation in
+                    conversation.insert(prepared.message) { error in
+                        continuation.resume(returning: error == nil)
+                    }
+                }
+            }
+            var linkOK = false
+            if insertLink {
+                linkOK = await withCheckedContinuation { continuation in
+                    conversation.insertText(prepared.composerURL.absoluteString) { error in
+                        continuation.resume(returning: error == nil)
+                    }
+                }
+            }
+            return MessagesShowdownCoordinator15351.InsertResult(
+                bubbleInserted: bubbleOK,
+                linkInserted: linkOK,
+                noConversation: false
+            )
         }
 
         let host = UIHostingController(rootView: MessagesShowdownView15351(coordinator: coordinator))

@@ -92,7 +92,18 @@ enum AnalyticsService {
     nonisolated static func flushMessagesShowdownEventsIfConsented(
         defaults: UserDefaults = ShowdownLinkStore15350.messagesSharedDefaults()
     ) {
+        if case .some(.none) = TelemetryConsent.shared.level {
+            MessagesShowdownTelemetryBridge15351.syncConsentLevelRaw(
+                ConsentLevel.none.rawValue,
+                defaults: defaults
+            )
+            return
+        }
         guard TelemetryConsent.shared.isGranted else { return }
+        MessagesShowdownTelemetryBridge15351.syncConsentLevelRaw(
+            ConsentLevel.analytics.rawValue,
+            defaults: defaults
+        )
         for item in MessagesShowdownTelemetryBridge15351.drain(from: defaults) {
             log(item.name, item.parameters)
         }

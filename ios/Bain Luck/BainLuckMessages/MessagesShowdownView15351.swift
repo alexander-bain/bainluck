@@ -195,11 +195,6 @@ struct MessagesShowdownActiveRoundView15351: View {
             .frame(maxWidth: 520, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .onChange(of: vm.phase) { _, nextPhase in
-            if case .result(let state) = nextPhase {
-                coordinator.recordSubmissionIfNeeded(for: state)
-            }
-        }
         .task(id: vm.roundCode) {
             await vm.loadIfNeeded()
         }
@@ -440,7 +435,9 @@ struct MessagesShowdownActiveRoundView15351: View {
         let evaluation = ShowdownLinkRoundViewModel15350.evaluateStandings(for: state)
         let isWaiting = state.seatCount <= 1
         let phase: ShowdownLinkURL15350.MessagesPhaseCampaign = isWaiting ? .invite : .reply
-        let sendButtonTitle = isWaiting ? "Send in Messages" : "Send reply in Messages"
+            let sendButtonTitle = coordinator.needsInsertRetry
+                ? "Try again"
+                : (isWaiting ? "Send in Messages" : "Send reply in Messages")
 
         VStack(alignment: .leading, spacing: 12) {
             Text(isWaiting ? ShowdownLinkCopy15350.waitingForFriendTitle : evaluation.headline)
@@ -471,8 +468,8 @@ struct MessagesShowdownActiveRoundView15351: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            primaryButton(title: sendButtonTitle) {
-                coordinator.insertPreparedMessage(for: state)
+            primaryButton(title: sendButtonTitle, disabled: coordinator.isInsertingMessage) {
+                Task { await coordinator.insertPreparedMessage(for: state) }
             }
             .accessibilityIdentifier("messagesShowdown15351.sendBubble")
 

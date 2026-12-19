@@ -1905,7 +1905,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.bainluck.Bain-Luck.Messages";
+				PRODUCT_BUNDLE_IDENTIFIER = com.bainluck.Bain-Luck.BainLuckMessages;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1940,7 +1940,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.bainluck.Bain-Luck.Messages";
+				PRODUCT_BUNDLE_IDENTIFIER = com.bainluck.Bain-Luck.BainLuckMessages;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;

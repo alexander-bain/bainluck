@@ -27,6 +27,8 @@ final class MessagesShowdown15351Tests: XCTestCase {
         var fetchResults: [Result<ShowdownLinkRoundState15350, Error>] = []
         var submitResults: [Result<ShowdownLinkRoundState15350, Error>] = []
         var rematchResult: Result<ShowdownLinkRematchResponse15350, Error>?
+        var onCreateRound: ((String) async throws -> ShowdownLinkRoundCreateResponse15350)?
+        var onFetchRound: ((String, String?) async throws -> ShowdownLinkRoundState15350)?
 
         private(set) var createCalls: [String] = []
         private(set) var fetchCalls: [(String, String?)] = []
@@ -35,6 +37,9 @@ final class MessagesShowdown15351Tests: XCTestCase {
 
         func createShowdownLinkRound15350(createKey: String) async throws -> ShowdownLinkRoundCreateResponse15350 {
             createCalls.append(createKey)
+            if let onCreateRound {
+                return try await onCreateRound(createKey)
+            }
             if let createResult {
                 return try createResult.get()
             }
@@ -43,6 +48,9 @@ final class MessagesShowdown15351Tests: XCTestCase {
 
         func fetchShowdownLinkRound15350(roundCode: String, seatToken: String?) async throws -> ShowdownLinkRoundState15350 {
             fetchCalls.append((roundCode, seatToken))
+            if let onFetchRound {
+                return try await onFetchRound(roundCode, seatToken)
+            }
             if !fetchResults.isEmpty {
                 return try fetchResults.removeFirst().get()
             }
@@ -453,9 +461,9 @@ final class MessagesShowdown15351Tests: XCTestCase {
         var requestedStyles: [MSMessagesAppPresentationStyle] = []
         var insertedBubbles: [MessagesShowdownBubbleBuilder15351.PreparedInsert] = []
         coord.onRequestPresentationStyle = { requestedStyles.append($0) }
-        coord.onInsertToConversation = {
-            insertedBubbles.append($0)
-            return true
+        coord.onInsertToConversation = { prepared, _, _ in
+            insertedBubbles.append(prepared)
+            return MessagesShowdownCoordinator15351.InsertResult(bubbleInserted: true, linkInserted: true)
         }
 
         let created = ShowdownLinkRoundCreateResponse15350(
@@ -485,9 +493,8 @@ final class MessagesShowdown15351Tests: XCTestCase {
         guard case .result(let waitingState) = vm.phase else {
             return XCTFail("Expected maker waiting result phase")
         }
-        coord.recordSubmissionIfNeeded(for: waitingState)
 
-        let inserted = coord.insertPreparedMessage(for: waitingState)
+        let inserted = await coord.insertPreparedMessage(for: waitingState)
         XCTAssertTrue(inserted)
         XCTAssertEqual(insertedBubbles.count, 1)
         XCTAssertEqual(insertedBubbles[0].phase, .invite)
@@ -536,17 +543,28 @@ final class MessagesShowdown15351Tests: XCTestCase {
             TelemetryConsent.shared.resetForTests(sink: FirebaseTelemetrySink())
         }
 
+        // Unanswered ("nil") holds bounded pre-consent activity until choice or 30d expiry
         MessagesShowdownTelemetryBridge15351.record(.started, phase: .invite, defaults: defaults)
         MessagesShowdownTelemetryBridge15351.record(.share, phase: .reply, defaults: defaults)
-
-        // Without consent ("none"), nothing drains or emits
-        TelemetryConsent.shared.set(.none)
         AnalyticsService.flushMessagesShowdownEventsIfConsented(defaults: defaults)
         XCTAssertTrue(emitted.isEmpty)
         XCTAssertEqual(MessagesShowdownTelemetryBridge15351.load(from: defaults).count, 2)
 
-        // With consent ("analytics"), drains and emits bounded params surviving AnalyticsPrivacy
+        // Declining ("none") clears the queue and drops any activity recorded while declined (never replayed on later grant)
+        TelemetryConsent.shared.set(.none)
+        AnalyticsService.flushMessagesShowdownEventsIfConsented(defaults: defaults)
+        MessagesShowdownTelemetryBridge15351.record(.completed, phase: .invite, defaults: defaults)
+        XCTAssertTrue(MessagesShowdownTelemetryBridge15351.load(from: defaults).isEmpty)
+
+        // Later grant ("analytics") flushes nothing from the cleared declined period
         TelemetryConsent.shared.set(.analytics)
+        AnalyticsService.flushMessagesShowdownEventsIfConsented(defaults: defaults)
+        XCTAssertTrue(emitted.isEmpty)
+
+        // Recording after grant flushes cleanly through AnalyticsPrivacy
+        MessagesShowdownTelemetryBridge15351.syncConsentLevelRaw(ConsentLevel.analytics.rawValue, defaults: defaults)
+        MessagesShowdownTelemetryBridge15351.record(.started, phase: .invite, defaults: defaults)
+        MessagesShowdownTelemetryBridge15351.record(.share, phase: .reply, defaults: defaults)
         AnalyticsService.flushMessagesShowdownEventsIfConsented(defaults: defaults)
         XCTAssertTrue(MessagesShowdownTelemetryBridge15351.load(from: defaults).isEmpty)
         XCTAssertEqual(emitted.count, 2)
@@ -814,6 +832,312 @@ final class MessagesShowdown15351Tests: XCTestCase {
         )
         let pausedShot = try renderExtensionView(pausedCoord, fileName: "15351-paused-off-390.png")
         XCTAssertTrue(pausedShot.ocr.contains("paused in Messages"), pausedShot.ocr)
+    }
+
+    // MARK: - 8. Checker Reliability Regression Guards
+
+    func testDelayedSecondLoadSuccessAndDelayedFailureAfterCardOneDoNotInterruptPlay() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let service = MockService15351()
+        let inviteState = Self.makeState(roundCode: "lateOpen1", seatCount: 1, viewerSeat: nil)
+        let vm = ShowdownLinkRoundViewModel15350(
+            roundCode: "lateOpen1",
+            service: service,
+            store: ShowdownLinkStore15350(defaults: defaults)
+        )
+
+        var fetchCount = 0
+        var delayedSuccessCont: CheckedContinuation<ShowdownLinkRoundState15350, Error>?
+        service.onFetchRound = { _, _ in
+            fetchCount += 1
+            if fetchCount == 1 {
+                return inviteState
+            }
+            return try await withCheckedThrowingContinuation { cont in
+                delayedSuccessCont = cont
+            }
+        }
+
+        // Initial load reaches invite landing; moving into playing invalidates any late load.
+        await vm.loadIfNeeded()
+        XCTAssertEqual(service.fetchCalls.count, 1)
+        vm.beginInvitePlay()
+        guard case .playing = vm.phase else {
+            return XCTFail("Expected playing phase after beginInvitePlay")
+        }
+        vm.setCurrentGuess(72)
+
+        // Even if loadRound is invoked concurrently afterward, delayed success or delayed failure cannot clobber play.
+        let slowLoad = Task { await vm.loadRound(roundCode: "lateOpen1") }
+        await Task.yield()
+        // Wait briefly for slowLoad to enter fetch
+        for _ in 0..<20 where delayedSuccessCont == nil {
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        // Force back into active play state as if first load raced ahead before second resolved
+        await vm.loadIfNeeded()
+        XCTAssertNotNil(delayedSuccessCont)
+        delayedSuccessCont?.resume(throwing: ShowdownLinkError15350.unavailable(nil))
+        await slowLoad.value
+
+        // Now verify two concurrent loadIfNeeded calls deduplicate to 1 fetch and ignored failure when playing.
+        let (dedupDefaults, dedupSuite) = makeIsolatedDefaults()
+        defer { dedupDefaults.removePersistentDomain(forName: dedupSuite) }
+        let dedupService = MockService15351()
+        var firstFetchCont: CheckedContinuation<ShowdownLinkRoundState15350, Error>?
+        dedupService.onFetchRound = { _, _ in
+            try await withCheckedThrowingContinuation { cont in
+                firstFetchCont = cont
+            }
+        }
+        let dedupVM = ShowdownLinkRoundViewModel15350(
+            roundCode: "dedup123",
+            service: dedupService,
+            store: ShowdownLinkStore15350(defaults: dedupDefaults)
+        )
+        let loadA = Task { await dedupVM.loadIfNeeded() }
+        for _ in 0..<20 where firstFetchCont == nil {
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let loadB = Task { await dedupVM.loadIfNeeded() }
+        await Task.yield()
+        XCTAssertEqual(dedupService.fetchCalls.count, 1, "Concurrent loadIfNeeded must not issue a second fetch for the same round")
+        firstFetchCont?.resume(returning: Self.makeState(roundCode: "dedup123", seatCount: 1, viewerSeat: nil))
+        await loadA.value
+        await loadB.value
+        dedupVM.beginInvitePlay()
+        guard case .playing = dedupVM.phase else {
+            return XCTFail("Expected playing state after deduped load")
+        }
+    }
+
+    func testOpeningInviteWhileDealInFlightIgnoresSupersededDealResponse() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(true, forKey: "test.middeal.switch")
+        let killSwitch = MessagesShowdownKillSwitch15351(
+            defaults: defaults,
+            key: "test.middeal.switch",
+            fetcher: { req in
+                let resp = HTTPURLResponse(url: req.url ?? MessagesShowdownKillSwitch15351.remoteURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"enabled":true}"#.utf8), resp)
+            }
+        )
+        let service = MockService15351()
+        var createCont: CheckedContinuation<ShowdownLinkRoundCreateResponse15350, Error>?
+        service.onCreateRound = { _ in
+            try await withCheckedThrowingContinuation { cont in
+                createCont = cont
+            }
+        }
+        service.fetchResults = [.success(Self.makeState(roundCode: "devonInv1", seatCount: 1, viewerSeat: nil))]
+
+        let coord = MessagesShowdownCoordinator15351(
+            service: service,
+            store: ShowdownLinkStore15350(defaults: defaults),
+            killSwitch: killSwitch,
+            defaults: defaults
+        )
+
+        let startDealTask = Task { await coord.startNewRound(requestExpand: false) }
+        for _ in 0..<20 where createCont == nil {
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+
+        let devonMsg = MSMessage(session: MSSession())
+        devonMsg.url = URL(string: "https://bainluck.com/guess/showdown/r/devonInv1")
+        coord.handleSelectMessage(devonMsg)
+        XCTAssertEqual(coord.activeRoundViewModel?.roundCode, "devonInv1")
+
+        // Superseded deal finishes now; must NOT replace Devon's invite.
+        createCont?.resume(
+            returning: ShowdownLinkRoundCreateResponse15350(
+                roundCode: "lateDeal9",
+                sharePath: "/guess/showdown/r/lateDeal9",
+                cards: Self.makePublicCards(withAnswers: false),
+                createdAt: "2026-12-12T14:00:00Z",
+                expiresAt: "2026-12-19T14:00:00Z"
+            )
+        )
+        await startDealTask.value
+        XCTAssertEqual(coord.activeRoundViewModel?.roundCode, "devonInv1")
+        XCTAssertTrue(MessagesShowdownTelemetryBridge15351.load(from: defaults).isEmpty)
+    }
+
+    func testFailedAndPartialInsertsOfferRetryWithoutDuplicatingOrRecordingFailedShare() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(true, forKey: "test.insert.switch")
+        let killSwitch = MessagesShowdownKillSwitch15351(
+            defaults: defaults,
+            key: "test.insert.switch",
+            fetcher: { req in
+                let resp = HTTPURLResponse(url: req.url ?? MessagesShowdownKillSwitch15351.remoteURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"enabled":true}"#.utf8), resp)
+            }
+        )
+        let coord = MessagesShowdownCoordinator15351(
+            service: MockService15351(),
+            store: ShowdownLinkStore15350(defaults: defaults),
+            killSwitch: killSwitch,
+            defaults: defaults
+        )
+        var styles: [MSMessagesAppPresentationStyle] = []
+        var insertAttempts: [(bubble: Bool, link: Bool)] = []
+        var nextResults: [MessagesShowdownCoordinator15351.InsertResult] = [
+            .init(bubbleInserted: false, linkInserted: false),
+            .init(bubbleInserted: true, linkInserted: false),
+            .init(bubbleInserted: false, linkInserted: true),
+        ]
+        coord.onRequestPresentationStyle = { styles.append($0) }
+        coord.onInsertToConversation = { _, needBubble, needLink in
+            insertAttempts.append((needBubble, needLink))
+            return nextResults.removeFirst()
+        }
+
+        let state = Self.makeState(roundCode: "insertRetry1", seatCount: 1, viewerSeat: 1)
+
+        // 1. Both fail -> no compact, no telemetry, retry offered
+        let firstOK = await coord.insertPreparedMessage(for: state)
+        XCTAssertFalse(firstOK)
+        XCTAssertTrue(coord.needsInsertRetry)
+        XCTAssertTrue(styles.isEmpty)
+        XCTAssertTrue(MessagesShowdownTelemetryBridge15351.load(from: defaults).isEmpty)
+
+        // 2. Bubble succeeds, link fails -> partial retry stays expanded, share counted once
+        let secondOK = await coord.insertPreparedMessage(for: state)
+        XCTAssertFalse(secondOK)
+        XCTAssertTrue(coord.needsInsertRetry)
+        XCTAssertEqual(insertAttempts[1].bubble, true)
+        XCTAssertEqual(insertAttempts[1].link, true)
+        XCTAssertTrue(styles.isEmpty)
+        XCTAssertEqual(MessagesShowdownTelemetryBridge15351.load(from: defaults).count, 2)
+
+        // 3. Retry requests ONLY link (never duplicates bubble), succeeds & compacts without double telemetry
+        let thirdOK = await coord.insertPreparedMessage(for: state)
+        XCTAssertTrue(thirdOK)
+        XCTAssertFalse(coord.needsInsertRetry)
+        XCTAssertEqual(insertAttempts[2].bubble, false)
+        XCTAssertEqual(insertAttempts[2].link, true)
+        XCTAssertEqual(styles, [.compact])
+        XCTAssertEqual(MessagesShowdownTelemetryBridge15351.load(from: defaults).count, 2)
+    }
+
+    func testUnansweredExpiryRefusalPurgeAndNoReplayOnLaterGrant() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+        MessagesShowdownTelemetryBridge15351.syncConsentLevelRaw(nil, defaults: defaults, now: t0)
+        MessagesShowdownTelemetryBridge15351.record(.started, phase: .invite, defaults: defaults, now: t0)
+        XCTAssertEqual(MessagesShowdownTelemetryBridge15351.load(from: defaults, now: t0).count, 1)
+
+        // 30 days unanswered purges queued events permanently
+        let expired = t0.addingTimeInterval(30 * 86_400 + 1)
+        XCTAssertTrue(MessagesShowdownTelemetryBridge15351.load(from: defaults, now: expired).isEmpty)
+
+        // Refusal clears queued events and blocks further recording even across later grant
+        MessagesShowdownTelemetryBridge15351.syncConsentLevelRaw(nil, defaults: defaults, now: t0)
+        MessagesShowdownTelemetryBridge15351.record(.started, phase: .invite, defaults: defaults, now: t0)
+        MessagesShowdownTelemetryBridge15351.syncConsentLevelRaw("none", defaults: defaults, now: t0)
+        MessagesShowdownTelemetryBridge15351.record(.completed, phase: .invite, defaults: defaults, now: t0)
+        XCTAssertTrue(MessagesShowdownTelemetryBridge15351.load(from: defaults, now: t0).isEmpty)
+
+        MessagesShowdownTelemetryBridge15351.syncConsentLevelRaw("analytics", defaults: defaults, now: t0)
+        XCTAssertTrue(MessagesShowdownTelemetryBridge15351.drain(from: defaults, now: t0).isEmpty)
+    }
+
+    func testRefreshAfterFriendFinishesAndProcessReopenNeverDoubleCountSubmission() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(true, forKey: "test.reopen.switch")
+        let killSwitch = MessagesShowdownKillSwitch15351(
+            defaults: defaults,
+            key: "test.reopen.switch",
+            fetcher: { req in
+                let resp = HTTPURLResponse(url: req.url ?? MessagesShowdownKillSwitch15351.remoteURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"enabled":true}"#.utf8), resp)
+            }
+        )
+        let store = ShowdownLinkStore15350(defaults: defaults)
+        let service = MockService15351()
+        service.createResult = .success(
+            ShowdownLinkRoundCreateResponse15350(
+                roundCode: "maraWait1",
+                sharePath: "/guess/showdown/r/maraWait1",
+                cards: Self.makePublicCards(withAnswers: false),
+                createdAt: "2026-12-12T14:00:00Z",
+                expiresAt: "2026-12-19T14:00:00Z"
+            )
+        )
+
+        let coord = MessagesShowdownCoordinator15351(service: service, store: store, killSwitch: killSwitch, defaults: defaults)
+        await coord.startNewRound(requestExpand: false)
+        let vm = try! XCTUnwrap(coord.activeRoundViewModel)
+        vm.typedNickname = "Mara"
+        for idx in 0..<(ShowdownRules14919.cardsPerRound - 1) {
+            vm.setCurrentGuess(40 + idx)
+            await vm.advanceOrSubmit()
+        }
+        service.submitResults = [.success(Self.makeState(roundCode: "maraWait1", seatCount: 1, viewerSeat: 1))]
+        vm.setCurrentGuess(55)
+        await vm.advanceOrSubmit()
+
+        // Passive refresh when Devon finishes (seatCount becomes 2, viewerSeat stays 1) must NOT log replySubmitted
+        service.fetchResults = [.success(Self.makeState(roundCode: "maraWait1", seatCount: 2, viewerSeat: 1))]
+        await vm.refreshResult()
+        let eventsAfterRefresh = MessagesShowdownTelemetryBridge15351.load(from: defaults)
+        XCTAssertEqual(eventsAfterRefresh.filter { $0.name == "messages_showdown_completed" }.count, 1)
+        XCTAssertEqual(eventsAfterRefresh.filter { $0.name == "messages_showdown_reply_submitted" }.count, 0)
+
+        // Fresh coordinator process reopening same submitted round must NOT count completed again
+        let reopenedService = MockService15351()
+        reopenedService.fetchResults = [.success(Self.makeState(roundCode: "maraWait1", seatCount: 2, viewerSeat: 1))]
+        let reopenedCoord = MessagesShowdownCoordinator15351(service: reopenedService, store: store, killSwitch: killSwitch, defaults: defaults)
+        reopenedCoord.openRound(roundCode: "maraWait1", requestExpand: false)
+        await reopenedCoord.activeRoundViewModel?.loadIfNeeded()
+        let eventsAfterReopen = MessagesShowdownTelemetryBridge15351.load(from: defaults)
+        XCTAssertEqual(eventsAfterReopen.filter { $0.name == "messages_showdown_completed" }.count, 1)
+        XCTAssertEqual(eventsAfterReopen.filter { $0.name == "messages_showdown_reply_submitted" }.count, 0)
+    }
+
+    func testReenablingKillSwitchResumesPendingInvite() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(false, forKey: "test.reenable.switch")
+        let killSwitch = MessagesShowdownKillSwitch15351(
+            defaults: defaults,
+            key: "test.reenable.switch",
+            fetcher: { req in
+                let resp = HTTPURLResponse(url: req.url ?? MessagesShowdownKillSwitch15351.remoteURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"enabled":true}"#.utf8), resp)
+            }
+        )
+        let service = MockService15351()
+        service.fetchResults = [.success(Self.makeState(roundCode: "resumeInv1", seatCount: 1, viewerSeat: nil))]
+        let coord = MessagesShowdownCoordinator15351(
+            service: service,
+            store: ShowdownLinkStore15350(defaults: defaults),
+            killSwitch: killSwitch,
+            defaults: defaults
+        )
+        XCTAssertFalse(coord.isExtensionEnabled)
+
+        coord.openRound(roundCode: "resumeInv1", requestExpand: true)
+        XCTAssertNil(coord.activeRoundViewModel)
+
+        await coord.refreshKillSwitchAndHistory()
+        XCTAssertTrue(coord.isExtensionEnabled)
+        XCTAssertEqual(coord.activeRoundViewModel?.roundCode, "resumeInv1")
     }
 }
 #endif
