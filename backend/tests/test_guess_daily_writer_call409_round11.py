@@ -304,3 +304,73 @@ def test_supported_modified_share_passes(rules_phrase: str, context: str) -> Non
     ok, reasons = _validate_side(context, market_id=981105, details=details, now=now)
     assert ok is True, reasons
     assert reasons == []
+
+
+@pytest.mark.parametrize(
+    ("rules_suffix", "context", "expected_ok"),
+    [
+        # Positive source: "Finalists split the title in a tie."
+        ("Finalists split the title in a tie.", "Finalists share the title in a tie.", True),
+        ("Finalists split the title in a tie.", "Finalists cannot share the title in a tie.", False),
+        ("Finalists split the title in a tie.", "Finalists do not share the title in a tie.", False),
+        # Negated / playoff source: "Tied finalists cannot split the title. A playoff selects one winner."
+        (
+            "Tied finalists cannot split the title. A playoff selects one winner.",
+            "Tied finalists cannot share the title.",
+            True,
+        ),
+        (
+            "Tied finalists cannot split the title. A playoff selects one winner.",
+            "Tied finalists can share the title.",
+            False,
+        ),
+        # Sole-winner source.
+        (
+            "Resolves Yes if Northfield is the sole winner of the 2025 Orion Crown title. A playoff selects one winner if finalists tie.",
+            "Tied finalists cannot share the title.",
+            True,
+        ),
+        (
+            "Resolves Yes if Northfield is the sole winner of the 2025 Orion Crown title. A playoff selects one winner if finalists tie.",
+            "Tied finalists can share the title.",
+            False,
+        ),
+        # Unsupported source (no tie/sharing/sole-winner rule in source).
+        ("", "Tied entrants can share the Orion Crown.", False),
+        ("", "Tied entrants cannot share the Orion Crown.", False),
+        ("", "Finalists share the title in a tie.", False),
+        ("", "Finalists cannot share the title in a tie.", False),
+        # Existing co-winner fixture negated opposite.
+        (
+            "If two contenders or finalists tie without a playoff or tiebreaker that splits the spot, co-winners stand together.",
+            "Tied entrants cannot share the Orion Crown.",
+            False,
+        ),
+    ],
+)
+def test_share_verb_preserves_source_support_and_polarity(
+    rules_suffix: str,
+    context: str,
+    expected_ok: bool,
+) -> None:
+    """Verb 'share' passes only when source rules support sharing with matching polarity."""
+    now = datetime(2025, 1, 15, 9, 0, tzinfo=timezone.utc)
+    base_rules = "Resolves Yes if Northfield wins the 2025 Orion Crown title."
+    rules = f"{base_rules} {rules_suffix}".strip()
+    details = {
+        981107: _detail(
+            981107,
+            now,
+            name="Northfield 2025 Orion Crown",
+            description="Resolves Yes if Northfield wins the 2025 Orion Crown.",
+            rules=rules,
+        )
+    }
+
+    ok, reasons = _validate_side(context, market_id=981107, details=details, now=now)
+    if expected_ok:
+        assert ok is True, (rules_suffix, context, reasons)
+        assert reasons == []
+    else:
+        assert ok is False, (rules_suffix, context, reasons)
+        assert "context_ungrounded_fact" in reasons
