@@ -366,5 +366,136 @@ final class ShowdownCardsRule743A15315Tests: XCTestCase {
         let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: image, ignoring: [])
         XCTAssertTrue(ellipses.isEmpty, "Unexpected truncation in \(fileName): \(ellipses)")
     }
+
+    func testCall481ExplainsSharedCardAndHumanTiebreakWithoutChangingRules() throws {
+        // Copy hygiene: no long dashes in updated/new explanations.
+        XCTAssertFalse(ShowdownCopy14973.standingsMissRule.contains("—"))
+        XCTAssertFalse(ShowdownCopy14973.standingsMissRule.contains("–"))
+        XCTAssertTrue(ShowdownCopy14973.standingsMissRule.contains("tied closest players each earn a card"))
+
+        let flatBank = (0..<12).map { idx in
+            RodeoCard14919(
+                id: "sd481-flat-\(idx + 1)",
+                cardId: 900 + idx,
+                marketId: 9000 + idx,
+                outcomeId: 9500 + idx,
+                topic: .sports,
+                prompt: "Synthetic fixture question \(idx + 1)?",
+                sub: "Call 481 invented data.",
+                answer: 50
+            )
+        }
+
+        func playRound(
+            label: String,
+            guesses: [(Int, Int)]
+        ) -> ShowdownViewModel14973 {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let vm = ShowdownViewModel14973(
+                randomSource: { 0.0 },
+                winChanceRounds: 100,
+                seenStore: ShowdownSeenStore14973(defaults: defaults),
+                initialBank: flatBank
+            )
+            vm.updateTypedName(at: 0, value: "Mara")
+            vm.updateTypedName(at: 1, value: "Devon")
+            vm.startRound()
+            for (idx, pair) in guesses.enumerated() {
+                vm.setGuess(pair.0, forSeat: 0)
+                vm.setGuess(pair.1, forSeat: 1)
+                vm.revealCurrentCard()
+                if idx < ShowdownRules14919.cardsPerRound - 1 {
+                    vm.advanceAfterReveal()
+                }
+            }
+            vm.advanceAfterReveal()
+            guard case .final = vm.phase else {
+                XCTFail("Round \(label) did not reach .final: \(vm.phase)")
+                return vm
+            }
+            return vm
+        }
+
+        // 1) Shared closest card (card 5 tied -> 6 + 5 = 11 total cards awarded).
+        let sharedGuesses = (0..<10).map { idx -> (Int, Int) in
+            if idx < 5 { return (40, 20) } // Mara miss 10, Devon miss 30
+            if idx == 5 { return (40, 60) } // Both miss 10 -> shared card
+            return (20, 40) // Mara miss 30, Devon miss 10
+        }
+        let sharedVM = playRound(label: "shared", guesses: sharedGuesses)
+        XCTAssertEqual(sharedVM.cardWinners.map(\.name), ["Mara"])
+        XCTAssertEqual(sharedVM.cardStandings.reduce(0) { $0 + $1.cardsWon }, 11)
+        XCTAssertEqual(
+            ShowdownCopy14973.sharedCardNote(standings: sharedVM.cardStandings),
+            "Cards won add up to 11 because tied closest guesses each earn a card."
+        )
+        XCTAssertNil(ShowdownCopy14973.finalTiebreakNote(standings: sharedVM.cardStandings, winners: sharedVM.cardWinners))
+        try renderAndVerify(
+            view: ShowdownView14973(viewModel: sharedVM),
+            fileName: "call481-shared-card-390.png",
+            height: 980,
+            expectedWords: ["Mara wins with 6 of 10 cards", "Cards won add up to 11", "tied closest players each earn a card"]
+        )
+
+        // 2) Human tiebreak on total miss (5-5, Devon 200 vs Mara 225).
+        let tiebreakGuesses = (0..<10).map { idx -> (Int, Int) in
+            if idx < 5 { return (40, 10) } // Mara miss 10, Devon miss 40
+            return (15, 50) // Mara miss 35, Devon miss 0
+        }
+        let tiebreakVM = playRound(label: "tiebreak", guesses: tiebreakGuesses)
+        XCTAssertEqual(tiebreakVM.cardWinners.map(\.name), ["Devon"])
+        XCTAssertEqual(tiebreakVM.cardStandings.first(where: { $0.name == "Devon" })?.cardsWon, 5)
+        XCTAssertEqual(tiebreakVM.cardStandings.first(where: { $0.name == "Mara" })?.cardsWon, 5)
+        XCTAssertEqual(
+            ShowdownCopy14973.finalTiebreakNote(standings: tiebreakVM.cardStandings, winners: tiebreakVM.cardWinners),
+            "Devon won the tiebreak on total miss (200 vs 225 for Mara)."
+        )
+        XCTAssertNil(ShowdownCopy14973.sharedCardNote(standings: tiebreakVM.cardStandings))
+        try renderAndVerify(
+            view: ShowdownView14973(viewModel: tiebreakVM),
+            fileName: "call481-human-tiebreak-390.png",
+            height: 980,
+            expectedWords: ["Devon wins with 5 of 10 cards", "Devon won the tiebreak on total miss (200 vs 225 for Mara)."]
+        )
+
+        // 3) Exact tie on both cardsWon and totalMiss (5-5, 200 vs 200).
+        let exactTieGuesses = (0..<10).map { idx -> (Int, Int) in
+            idx < 5 ? (40, 20) : (20, 40)
+        }
+        let exactTieVM = playRound(label: "exactTie", guesses: exactTieGuesses)
+        XCTAssertEqual(exactTieVM.cardWinners.map(\.name), ["Mara", "Devon"])
+        XCTAssertNil(ShowdownCopy14973.finalTiebreakNote(standings: exactTieVM.cardStandings, winners: exactTieVM.cardWinners))
+        XCTAssertNil(ShowdownCopy14973.sharedCardNote(standings: exactTieVM.cardStandings))
+        try renderAndVerify(
+            view: ShowdownView14973(viewModel: exactTieVM),
+            fileName: "call481-exact-tie-390.png",
+            height: 980,
+            expectedWords: ["Mara and Devon tie with 5 of 10 cards", "tied closest players each earn a card"]
+        )
+
+        // 4) Clear win (6-4, no tiebreak note and no shared-card note).
+        let clearWinGuesses = (0..<10).map { idx -> (Int, Int) in
+            idx < 6 ? (40, 20) : (20, 40)
+        }
+        let clearWinVM = playRound(label: "clearWin", guesses: clearWinGuesses)
+        XCTAssertEqual(clearWinVM.cardWinners.map(\.name), ["Mara"])
+        XCTAssertEqual(clearWinVM.cardStandings.reduce(0) { $0 + $1.cardsWon }, 10)
+        XCTAssertNil(ShowdownCopy14973.finalTiebreakNote(standings: clearWinVM.cardStandings, winners: clearWinVM.cardWinners))
+        XCTAssertNil(ShowdownCopy14973.sharedCardNote(standings: clearWinVM.cardStandings))
+        try renderAndVerify(
+            view: ShowdownView14973(viewModel: clearWinVM),
+            fileName: "call481-clear-win-390.png",
+            height: 980,
+            expectedWords: ["Mara wins with 6 of 10 cards", "tied closest players each earn a card"]
+        )
+
+        // 5) Pure Luck tiebreak stays covered by pureLuckTookMostCardsNote (no duplicate human tiebreak note).
+        let luckTieStandings = [
+            ShowdownRules14919.CardStanding(seat: 0, name: "Mara", isLuck: false, cardsWon: 5, totalMiss: 110, average: 11.0, last: 10, wonLast: true),
+            ShowdownRules14919.CardStanding(seat: 1, name: ShowdownRules14919.pureLuck, isLuck: true, cardsWon: 5, totalMiss: 175, average: 17.5, last: 20, wonLast: false),
+        ]
+        XCTAssertNil(ShowdownCopy14973.finalTiebreakNote(standings: luckTieStandings, winners: [luckTieStandings[0]]))
+    }
     #endif
 }
