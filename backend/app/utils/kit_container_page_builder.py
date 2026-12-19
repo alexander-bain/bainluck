@@ -40,6 +40,10 @@ from app.utils.outcome_display import (
     is_field_outcome,
     normalize_display_probs,
 )
+from app.utils.question_template_miner import (
+    filter_podium_bundling,
+    podium_contest_and_place,
+)
 
 try:
     from app.utils.kit_v1_spec import _team_logo
@@ -2973,10 +2977,79 @@ def _build_plain_bar_stack_section(
     family_headline: str | None = None,
     seen_headlines: set[str] | frozenset[str] = frozenset(),
     subject_tokens: set[str] | frozenset[str] | None = None,
+    bundle_multi: bool = False,
 ) -> dict[str, Any] | None:
     """388: A last-resort bar stack section, used ONLY when < 3 structured sections fit."""
     ref_now = _parse_iso_dt(now) or datetime.now(timezone.utc)
     eff_subj = set(subject_tokens) if subject_tokens is not None else _subject_tokens_from_headline(family_headline)
+    if bundle_multi:
+        multi_rows = [
+            m
+            for m in sorted(markets, key=lambda x: int(x["id"]))
+            if int(m["id"]) not in used_ids and not _is_binary_market(m)
+        ]
+        if 2 <= len(multi_rows) <= 4:
+            bundle_items: list[dict[str, Any]] = []
+            bundle_titles: list[str] = []
+            bundle_meta: list[dict[str, Any]] = []
+            lead_label = ""
+            lead_pct_label = ""
+            for m in multi_rows:
+                outs = _eligible_multi_contender_outcomes(m, ref_now=ref_now, exclude_other=False)
+                if not outs:
+                    continue
+                top_o = max(outs, key=lambda o: (float(o["prob"]), str(o.get("name") or "")))
+                prob = float(top_o["prob"])
+                pct = int(top_o["rendered_percent"])
+                pct_str = _pct_display(prob, pct)
+                prov_mid = int(top_o.get("provenance_market_id") or m["id"])
+                prov_oid = (
+                    top_o.get("provenance_outcome_id")
+                    if top_o.get("provenance_market_id") is not None
+                    else top_o.get("id")
+                )
+                m_title = str(m.get("name") or m.get("title") or "").strip()
+                out_name = str(top_o.get("name") or "").strip()
+                row_label = f"{m_title}: {out_name}" if out_name and out_name.lower() not in m_title.lower() else m_title
+                if not lead_label:
+                    lead_label = row_label
+                    lead_pct_label = pct_str
+                bundle_items.append({
+                    "id": f"{slug}-bar-pod-{m['id']}",
+                    "provenance": {"market_id": prov_mid, "outcome_id": prov_oid},
+                    "marks": [
+                        _mark_word(row_label, style="row", tone="primary", align="left", width="flex"),
+                        _mark_bar_single(prob, width="sm"),
+                        _mark_number(pct, pct_str, unit="%", tone="primary", prominence="primary", align="right", width="auto"),
+                    ],
+                })
+                bundle_titles.append(m_title)
+                bundle_meta.append({"pct": pct, "deadline_dt": _closing_deadline_dt(m)})
+            if len(bundle_items) == len(multi_rows):
+                bundle_hl = _derive_section_headline(
+                    "plain_bar_stack",
+                    bundle_titles,
+                    family_headline,
+                    seen_headlines,
+                    subject_tokens=eff_subj,
+                    rows_meta=bundle_meta,
+                )
+                bundle_card = _finalize_section(_make_kit_card(
+                    card_id=f"{slug}-plain-bars",
+                    layout="stack",
+                    variant="plain_bar_stack",
+                    kicker=f"{kicker} · PODIUM",
+                    common_headline=bundle_hl,
+                    stat_caption=_caption_for_row(lead_label, f"leads at {lead_pct_label}"),
+                    source_count=max(_sources_count(m) for m in multi_rows),
+                    route_slug=slug,
+                    body={"header_layout": "none", "header_marks": [], "items": bundle_items},
+                ))
+                if bundle_card is not None:
+                    for m in multi_rows:
+                        used_ids.add(int(m["id"]))
+                    _consume_templates(multi_rows, markets, used_ids)
+                    return bundle_card
     # Prefer an unused multi-outcome contender market first, otherwise >= 2 binary markets
     for m in sorted(markets, key=lambda x: (-int(x.get("volume_24h") or 0), int(x["id"]))):
         mid = int(m["id"])
@@ -3147,6 +3220,7 @@ def propose_container_page_for_family(
 
     unlinked_twins: list[dict[str, Any]] = []
     clean_markets = _dedupe_twins(safe_list, unlinked_twins_out=unlinked_twins)
+    clean_markets = filter_podium_bundling(clean_markets)
     if len(clean_markets) < 5:
         return {
             "accepted": False,
@@ -3180,6 +3254,49 @@ def propose_container_page_for_family(
     entity_tokens = _subject_tokens_from_headline(headline)
     seen_base_keys: set[str] = {_heading_base_key(headline, entity_tokens)}
 
+    podium_by_mid: dict[int, tuple[str, int]] = {}
+    all_podium_contests: dict[str, set[int]] = defaultdict(set)
+    for cm in clean_markets:
+        mid_cm = int(cm["id"])
+        parsed_pod = podium_contest_and_place(cm)
+        if parsed_pod is not None:
+            podium_by_mid[mid_cm] = parsed_pod
+            all_podium_contests[parsed_pod[0]].add(mid_cm)
+    podium_contests: dict[str, set[int]] = {
+        ckey: mids
+        for ckey, mids in all_podium_contests.items()
+        if len(mids) >= 2
+    }
+    if not podium_contests:
+        podium_by_mid.clear()
+
+    def _collect_section_market_ids(node: Any) -> set[int]:
+        out_mids: set[int] = set()
+        if isinstance(node, list):
+            for el in node:
+                out_mids |= _collect_section_market_ids(el)
+        elif isinstance(node, Mapping):
+            prov = node.get("provenance")
+            if isinstance(prov, Mapping) and prov.get("market_id") is not None:
+                out_mids.add(int(prov["market_id"]))
+            for val in node.values():
+                if isinstance(val, (dict, list)):
+                    out_mids |= _collect_section_market_ids(val)
+        return out_mids
+
+    def _next_unused_contest_markets() -> Sequence[Mapping[str, Any]]:
+        if not podium_contests:
+            return clean_markets
+        for ckey in sorted(podium_contests):
+            cmids = podium_contests[ckey]
+            if cmids.isdisjoint(used_ids):
+                return [
+                    cm
+                    for cm in clean_markets
+                    if int(cm["id"]) in cmids
+                ]
+        return clean_markets
+
     def _section_row_texts(card_obj: dict[str, Any]) -> list[str]:
         body = card_obj.get("body") or {}
         out_texts: list[str] = []
@@ -3193,9 +3310,10 @@ def propose_container_page_for_family(
                         break
         return out_texts
 
-    def _try_append(builder_fn: Any, *args: Any, **kwargs: Any) -> None:
+    def _try_append(builder_fn: Any, *args: Any, **kwargs: Any) -> bool:
         if len(sections) >= 5:
-            return
+            return False
+        saved_used = set(used_ids)
         sec = builder_fn(
             *args,
             family_headline=headline,
@@ -3204,7 +3322,15 @@ def propose_container_page_for_family(
             **kwargs,
         )
         if sec is None:
-            return
+            return False
+        if podium_by_mid:
+            sec_mids = _collect_section_market_ids(sec.get("body"))
+            for mid_sec in sec_mids:
+                pod_info = podium_by_mid.get(mid_sec)
+                if pod_info is not None and not (podium_contests[pod_info[0]] <= sec_mids):
+                    used_ids.clear()
+                    used_ids.update(saved_used)
+                    return False
         variant = str(sec.get("variant") or "")
         if not variant or variant in seen_variants:
             return
@@ -3248,28 +3374,66 @@ def propose_container_page_for_family(
             seen_base_keys.add(sec_bkey)
         seen_variants.add(variant)
         sections.append(sec)
+        return True
 
     # Order prioritizes structural variety first; plain_bar_stack is strictly last resort (388: A).
-    _try_append(_build_scoreboard_grid_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
-    _try_append(_build_dated_tiles_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
-    _remaining_cnt = sum(1 for m in clean_markets if int(m["id"]) not in used_ids)
-    _ss_limit = 3 if _remaining_cnt <= 5 else 5
-    _try_append(
-        _build_shared_scale_section,
-        slug,
-        resolved_kicker,
-        clean_markets,
-        used_ids,
-        now=ref_now,
-        require_cluster=True,
-        entity_tokens=entity_tokens,
-        max_items=_ss_limit,
-    )
-    _try_append(_build_countdown_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
-    _try_append(_build_one_in_n_section, slug, resolved_kicker, clean_markets, used_ids)
-    _try_append(_build_casting_sheet_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
-
-    if len(sections) < 3 and "shared_scale" not in seen_variants:
+    if podium_contests:
+        _try_append(_build_scoreboard_grid_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
+        if not _try_append(_build_dated_tiles_section, slug, resolved_kicker, _next_unused_contest_markets(), used_ids, now=ref_now):
+            _try_append(_build_dated_tiles_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
+        _rem_pod = _next_unused_contest_markets()
+        if not _try_append(
+            _build_shared_scale_section,
+            slug,
+            resolved_kicker,
+            _rem_pod,
+            used_ids,
+            now=ref_now,
+            require_cluster=False,
+            entity_tokens=entity_tokens,
+            max_items=max(3, len(_rem_pod)),
+        ):
+            _try_append(
+                _build_shared_scale_section,
+                slug,
+                resolved_kicker,
+                clean_markets,
+                used_ids,
+                now=ref_now,
+                require_cluster=True,
+                entity_tokens=entity_tokens,
+                max_items=5,
+            )
+        _try_append(_build_countdown_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
+        _try_append(_build_one_in_n_section, slug, resolved_kicker, clean_markets, used_ids)
+        _try_append(_build_casting_sheet_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
+        if len(sections) < 3 and "shared_scale" not in seen_variants:
+            _try_append(
+                _build_shared_scale_section,
+                slug,
+                resolved_kicker,
+                clean_markets,
+                used_ids,
+                now=ref_now,
+                require_cluster=False,
+                entity_tokens=entity_tokens,
+                max_items=5,
+            )
+        if len(sections) < 3:
+            _rem_pod2 = _next_unused_contest_markets()
+            if not _try_append(
+                _build_plain_bar_stack_section,
+                slug,
+                resolved_kicker,
+                _rem_pod2,
+                used_ids,
+                now=ref_now,
+                bundle_multi=True,
+            ):
+                _try_append(_build_plain_bar_stack_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
+    else:
+        _try_append(_build_scoreboard_grid_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
+        _try_append(_build_dated_tiles_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
         _remaining_cnt = sum(1 for m in clean_markets if int(m["id"]) not in used_ids)
         _ss_limit = 3 if _remaining_cnt <= 5 else 5
         _try_append(
@@ -3279,12 +3443,30 @@ def propose_container_page_for_family(
             clean_markets,
             used_ids,
             now=ref_now,
-            require_cluster=False,
+            require_cluster=True,
             entity_tokens=entity_tokens,
             max_items=_ss_limit,
         )
-    if len(sections) < 3:
-        _try_append(_build_plain_bar_stack_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
+        _try_append(_build_countdown_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
+        _try_append(_build_one_in_n_section, slug, resolved_kicker, clean_markets, used_ids)
+        _try_append(_build_casting_sheet_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
+
+        if len(sections) < 3 and "shared_scale" not in seen_variants:
+            _remaining_cnt = sum(1 for m in clean_markets if int(m["id"]) not in used_ids)
+            _ss_limit = 3 if _remaining_cnt <= 5 else 5
+            _try_append(
+                _build_shared_scale_section,
+                slug,
+                resolved_kicker,
+                clean_markets,
+                used_ids,
+                now=ref_now,
+                require_cluster=False,
+                entity_tokens=entity_tokens,
+                max_items=_ss_limit,
+            )
+        if len(sections) < 3:
+            _try_append(_build_plain_bar_stack_section, slug, resolved_kicker, clean_markets, used_ids, now=ref_now)
 
     if len(sections) < 3:
         return {

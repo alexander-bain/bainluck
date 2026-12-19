@@ -935,3 +935,124 @@ async def test_now23_snapshot_supplements_low_volume_kinds_and_classifies_live_s
         ok, errs = validate_kit_v1_card(sec)
         assert ok, errs
 
+
+def test_now23_grows_ten_new_kinds_podium_bundling_and_question_template_miner() -> None:
+    """NOW 2.3 grows: 10 new explicit kinds, podium bundling invariants, and template mining."""
+    from app.utils.container_proposer import classify_question_kind, propose_top_containers
+    from app.utils.kit_container_page_builder import audit_container_page_invariants
+    from app.utils.kit_v1_spec import validate_kit_v1_card
+    from app.utils.question_template_miner import (
+        extract_question_shape,
+        filter_podium_bundling,
+        mine_question_shapes,
+        split_podium_contests,
+    )
+
+    now = datetime(2025, 4, 10, 12, 0, tzinfo=timezone.utc)
+
+    # 1. All 10 new explicit kinds classify accurately (and combat Russia does not leak)
+    positive_cases = [
+        ("Will Starlight Nova release a new album before 2027?", "music", "album_releases"),
+        ("Will Russia cut gas transit to Central Europe in 2026?", "politics", "what_russia_will_do"),
+        ("Will Northbridge FC be relegated from Premier League?", "sports", "relegation"),
+        ("Will Lunar Pulse headline Coachella 2027?", "entertainment", "festival_performers"),
+        ("Will Meridian Corp get a credit rating downgrade?", "economics", "downgrades"),
+        ("Will Harbor Airlines file for Chapter 11 bankruptcy?", "economics", "defaults_and_bankruptcies"),
+        ("Will Morgan Reed announce a 2028 presidential run?", "politics", "presidential_run_announcements"),
+        ("Who will be Time Person of the Year 2026?", "culture", "time_person_of_the_year"),
+        ("Will CloudForge be acquired by Apex Holdings?", "tech", "acquisitions"),
+        ("Alpine Ski Classic 1st Place", "sports", "podium_chances"),
+        ("Alpine Ski Classic 2nd Place", "sports", "podium_chances"),
+        ("Alpine Ski Classic 3rd Place", "sports", "podium_chances"),
+    ]
+    for title, cat, expected_kind in positive_cases:
+        spec = classify_question_kind({"name": title, "category": cat})
+        assert spec is not None and spec.kind == expected_kind, (title, spec)
+
+    assert classify_question_kind({"name": "Will Russia launch military strikes this winter?", "category": "politics"}) is None
+
+    # 2. Podium bundling: 1st/2nd/3rd stay together; standalone 2nd/3rd never stands alone
+    contest_full = [
+        _make_market(8101, "Nordic Sprint: 1st Place", category="sports", prob=0.55, res_days=90, now=now),
+        _make_market(8102, "Nordic Sprint: 2nd Place", category="sports", prob=0.35, res_days=90, now=now),
+        _make_market(8103, "Nordic Sprint: 3rd Place", category="sports", prob=0.25, res_days=90, now=now),
+    ]
+    standalone_2nd = [
+        _make_market(8104, "Desert Marathon: 2nd Place", category="sports", prob=0.40, res_days=30, now=now),
+        _make_market(8105, "Harbor Regatta: 3rd Place", category="sports", prob=0.20, res_days=35, now=now),
+    ]
+    bundled, rejected = split_podium_contests(contest_full + standalone_2nd)
+    assert [m["id"] for m in bundled] == [8101, 8102, 8103]
+    assert {m["id"] for m in rejected} == {8104, 8105}
+    assert [m["id"] for m in filter_podium_bundling(contest_full + standalone_2nd)] == [8101, 8102, 8103]
+
+    # Across a multi-contest podium_chances proposal, 1st/2nd/3rd never get split across sections
+    contest_two = [
+        _make_market(8111, "River Cup: 1st Place", category="sports", prob=0.61, res_days=14, now=now),
+        _make_market(8112, "River Cup: 2nd Place", category="sports", prob=0.39, res_days=14, now=now),
+    ]
+    contest_three = [
+        _make_market(8121, "Valley Open: 1st Place", category="sports", prob=0.48, res_days=60, now=now),
+        _make_market(8122, "Valley Open: 2nd Place", category="sports", prob=0.31, res_days=60, now=now),
+    ]
+    pod_res = propose_top_containers(contest_full + contest_two + contest_three + standalone_2nd, now=now, min_markets=5)
+    pod_pages = [p for p in pod_res["pages"] if p.get("question_kind") == "podium_chances"]
+    assert len(pod_pages) == 1, pod_res["ranked_audit"]
+    pod_page = pod_pages[0]
+    assert pod_page["section_count"] >= 3
+    all_pod_by_id = {m["id"]: m for m in contest_full + contest_two + contest_three}
+    for sec in pod_page["sections"]:
+        assert audit_container_page_invariants(pod_page, markets_by_id=all_pod_by_id) == []
+        ok, errs = validate_kit_v1_card(sec)
+        assert ok, errs
+    # Every standalone 2nd/3rd market is excluded and contest_full stays whole in one section
+    sec_mid_sets = [
+        {
+            p.get("provenance", {}).get("market_id")
+            for col in ("rows", "items", "series")
+            for p in (sec.get("body") or {}).get(col, [])
+            if isinstance(p, dict) and isinstance(p.get("provenance"), dict)
+        }
+        for sec in pod_page["sections"]
+    ]
+    all_page_mids = set().union(*sec_mid_sets)
+    assert {8104, 8105}.isdisjoint(all_page_mids)
+    assert any({8101, 8102, 8103} <= sm for sm in sec_mid_sets)
+
+    # 3. General question-template miner finds repeated shapes with slots & rejects vacuous catch-alls
+    assert extract_question_shape("Will BetaCloud pass a data privacy audit?") == (
+        "Will ___ pass a data privacy audit?",
+        "BetaCloud",
+    )
+    assert extract_question_shape("Who will be Mayor Example?") is None
+    assert extract_question_shape("Who will win Trophy X?") is None
+
+    templated_pool = [
+        _make_market(8201 + idx, f"Will {entity} enact a grid battery mandate?", category="tech", prob=0.10 + 0.07 * idx, res_days=rd, now=now)
+        for idx, (entity, rd) in enumerate(
+            [
+                ("Cascadia", 6),
+                ("Redwood", 12),
+                ("Sonora", 18),
+                ("Highland", 35),
+                ("Boreal", 60),
+                ("Cimarron", 80),
+                ("Alameda", 100),
+                ("Paloma", 120),
+                ("Solstice", 140),
+                ("Ventura", 160),
+                ("Sequoia", 180),
+            ]
+        )
+    ]
+    mined = mine_question_shapes(templated_pool, min_markets=5)
+    assert len(mined) == 1
+    assert mined[0]["shape"] == "Will ___ enact a grid battery mandate?"
+    assert mined[0]["count"] == 11
+
+    tpl_res = propose_top_containers(templated_pool, now=now, min_markets=5, max_proposals=50)
+    tpl_pages = [p for p in tpl_res["pages"] if p.get("kind") == "question_template"]
+    assert len(tpl_pages) == 1, tpl_res["ranked_audit"]
+    assert tpl_pages[0]["question_shape"] == "Will ___ enact a grid battery mandate?"
+    assert tpl_pages[0]["section_count"] >= 3
+
