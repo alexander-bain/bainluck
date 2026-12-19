@@ -4785,6 +4785,11 @@ async def post_unified_label_answer(
     ):
         raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
 
+    item_kind = str(item.get("kind") or "")
+    encoded_grade = encode_label_grade(surface, answer, item_kind=item_kind)
+    if encoded_grade is None:
+        raise HTTPException(status_code=422, detail="answer is not valid for this card")
+
     if body.batch_id.startswith(guess_ideas.IDEAS_PREFIX):
         current_title = str((item.get("card") or {}).get("title") or "")
         expected_sha = guess_ideas.title_sha256(current_title) if current_title.strip() else ""
@@ -4793,11 +4798,6 @@ async def post_unified_label_answer(
                 status_code=409,
                 detail="This card changed. Reload this set before answering.",
             )
-
-    item_kind = str(item.get("kind") or "")
-    encoded_grade = encode_label_grade(surface, answer, item_kind=item_kind)
-    if encoded_grade is None:
-        raise HTTPException(status_code=422, detail="answer is not valid for this card")
 
     acct_level = account_access_level(request)
     is_expert = (
@@ -4955,13 +4955,6 @@ async def get_unified_label_summary(
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
-    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
-        out["ideas_summary"] = guess_ideas.summarize_grades(
-            batch_id,
-            spec,
-            decoded,
-            grader=clean_grader or None,
-        )
     if spec.get("used_for"):
         out["used_for"] = spec["used_for"]
     out["daily_streak"] = (
@@ -4981,6 +4974,13 @@ async def get_unified_label_summary(
             allowed_categories=allowed_categories,
         )
         out["flagged_changes"] = flags.get("flagged_changes", [])
+    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        out["ideas_summary"] = guess_ideas.summarize_grades(
+            batch_id,
+            spec,
+            decoded,
+            grader=clean_grader or None,
+        )
     return out
 
 

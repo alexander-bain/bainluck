@@ -194,7 +194,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const fixNoteInputRef = useRef<HTMLInputElement | null>(null);
   const comparing = batchDetail?.batch_id === FUN_CHOICE;
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
-  const isGuessIdeas = Boolean(batchDetail?.batch_id.startsWith("label-guess-ideas-v1-"));
   const [staleWordingReload, setStaleWordingReload] = useState(false);
   const visibleItem = stage === "batch" ? batchDetail?.items[itemIdx] : undefined;
   const balance = showEarnings
@@ -675,7 +674,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
           ...(inInbox || showEarnings ? { elapsed_ms: elapsed() } : {}),
         };
-        if (isGuessIdeas && item.card && "title" in item.card && typeof item.card.title === "string" && item.card.title.trim()) {
+        const isIdeasBatch = batchDetail.batch_id.startsWith("label-guess-ideas-v1-");
+        if (isIdeasBatch && item.card && "title" in item.card && typeof item.card.title === "string" && item.card.title.trim()) {
           payloadBody.displayed_title_sha256 = sha256Hex(item.card.title.trim());
         }
         if (!isAccountLabeler) {
@@ -708,7 +708,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             setError("This pair changed. Return to your inbox and reopen the set.");
             return;
           }
-          if (isGuessIdeas && res.status === 409) {
+          if (isIdeasBatch && res.status === 409) {
             setStaleWordingReload(true);
             setError("This card changed. Reload this set before answering.");
             return;
@@ -772,7 +772,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, isGuessIdeas, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
   );
 
   const handleChoiceTrigger = useCallback(
