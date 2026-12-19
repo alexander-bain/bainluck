@@ -18,7 +18,7 @@ from fastapi import HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import FuturesMarket
+from app.models.models import FuturesMarket, RankingGrade
 from app.services import guess_ideas
 from app.utils.daily_label_set import (
     is_placeholder_card_text,
@@ -50,6 +50,63 @@ MarketKey = tuple[str, str]
 
 def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _pair_wording_sha256(left_title: str, right_title: str) -> str:
+    """Bind both card titles in displayed order so any rewrite or swap drifts."""
+    return _sha256_text(
+        json.dumps([left_title.strip(), right_title.strip()], separators=(",", ":"))
+    )
+
+
+def _saved_wording_digest(served_card_json: Any) -> str | None:
+    """Extract the issued wording digest from a stored ``RankingGrade.served_card_json``."""
+    if not isinstance(served_card_json, Mapping):
+        return None
+    card = served_card_json.get("card")
+    if not isinstance(card, Mapping):
+        return None
+    kind = served_card_json.get("kind")
+    if kind == "keep_fix_drop":
+        title = card.get("title")
+        if not isinstance(title, str) or not title.strip():
+            return None
+        return _sha256_text(title.strip())
+    if kind == "compare_pair":
+        card_a = card.get("card_a")
+        card_b = card.get("card_b")
+        if not isinstance(card_a, Mapping) or not isinstance(card_b, Mapping):
+            return None
+        a_title = card_a.get("title")
+        b_title = card_b.get("title")
+        if (
+            not isinstance(a_title, str)
+            or not a_title.strip()
+            or not isinstance(b_title, str)
+            or not b_title.strip()
+        ):
+            return None
+        return _pair_wording_sha256(a_title, b_title)
+    return None
+
+
+async def _load_issued_wording_digests(
+    db: AsyncSession, batch_id: str
+) -> dict[str, set[str | None]]:
+    """Load saved wording digests per item key for ``batch_id`` (no grader/answer leak)."""
+    res = await db.execute(
+        select(RankingGrade.item_key, RankingGrade.served_card_json).where(
+            RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+            RankingGrade.slate_id == batch_id,
+        )
+    )
+    issued: dict[str, set[str | None]] = {}
+    for item_key, served_card_json in res.all():
+        key = str(item_key or "")
+        if not key:
+            continue
+        issued.setdefault(key, set()).add(_saved_wording_digest(served_card_json))
+    return issued
 
 
 def is_reserved_market(source: str, external_id: str) -> bool:
@@ -243,6 +300,8 @@ async def specs(
         for row in res.all()
     }
 
+    issued_by_key = await _load_issued_wording_digests(db, batch_id)
+
     admitted: list[dict[str, Any]] = []
     seen_pairs: set[str] = set()
     seen_components: set[MarketKey] = set()
@@ -255,6 +314,8 @@ async def specs(
         right = case["right"]
         left_ext = (left["source"], left["external_id"])
         right_ext = (right["source"], right["external_id"])
+        left_key = single_item_key(version, *left_ext)
+        right_key = single_item_key(version, *right_ext)
         p_key = pair_item_key(version, left_ext, right_ext)
         if (
             p_key in seen_pairs
@@ -267,6 +328,16 @@ async def specs(
         if not _matches_db_row(left, by_mid.get(left["market_id"]), allowed_categories):
             continue
         if not _matches_db_row(right, by_mid.get(right["market_id"]), allowed_categories):
+            continue
+        expected_digests = (
+            (left_key, left["title_sha256"]),
+            (right_key, right["title_sha256"]),
+            (p_key, _pair_wording_sha256(left["title"], right["title"])),
+        )
+        if any(
+            key in issued_by_key and issued_by_key[key] != {expected_digest}
+            for key, expected_digest in expected_digests
+        ):
             continue
         seen_pairs.add(p_key)
         seen_components.add(left_ext)

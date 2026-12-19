@@ -529,7 +529,7 @@ async def test_route_isolation_for_unassigned_and_two_accounts(tmp_path: Path, m
         ) as client:
             # Unassigned helper gets 404 (no new privileges)
             r_helper = await client.get(
-                "/api/admin/ranking/label/batches/label-pair-retro-v1",
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
                 headers={"Authorization": "Bearer helper-tok"},
             )
             assert r_helper.status_code == 404
@@ -545,6 +545,231 @@ async def test_route_isolation_for_unassigned_and_two_accounts(tmp_path: Path, m
             assert len(retro_rows) == 1
             assert retro_rows[0]["total_items"] == 3
             assert retro_rows[0]["completed_count"] == 0
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "version,manifest_changed,db_changed,saved_mode,expected_outcome",
+    [
+        # v1: 4 combinations x complete vs partial where drift occurs
+        ("v1", False, False, "partial", "resume_2_left"),
+        ("v1", False, False, "complete", "resume_0_left"),
+        ("v1", True, False, "complete", "withheld"),
+        ("v1", False, True, "complete", "withheld"),
+        ("v1", True, True, "complete", "withheld"),
+        ("v1", True, True, "partial", "withheld"),
+        # v2: fresh version starts clean regardless of wording change
+        ("v2", False, False, "none", "fresh_3_left"),
+        ("v2", True, True, "none", "fresh_3_left"),
+        # v2: mismatched manifest vs DB still withheld
+        ("v2", True, False, "none", "withheld"),
+        ("v2", False, True, "none", "withheld"),
+    ],
+)
+async def test_wording_bound_to_version_across_all_combinations(
+    tmp_path: Path,
+    version: str,
+    manifest_changed: bool,
+    db_changed: bool,
+    saved_mode: str,
+    expected_outcome: str,
+):
+    pairs = _pick_unreserved_pairs(1)
+    l0, r0 = pairs[0]
+    orig_left, orig_right = "Original left wording", "Original right wording"
+    new_left = "Rewritten left wording"
+
+    engine, session = _make_db_session()
+    try:
+        # Initially issue v1 with original wording and save either partial (changed single only) or complete (all 3)
+        _add_market(session, 4001, l0[0], l0[1], orig_left)
+        _add_market(session, 4002, r0[0], r0[1], orig_right)
+        session.commit()
+        db = _AsyncSessionAdapter(session)
+
+        initial_manifest = _write_manifest(
+            tmp_path,
+            "v1",
+            [_case_dict(4001, l0, orig_left, 4002, r0, orig_right)],
+        )
+        v1_spec = (await pair_retro_inbox.specs(db, None, manifest_path=initial_manifest))[0]
+        v1_items = v1_spec["real_items"]
+        if saved_mode in ("partial", "complete"):
+            if saved_mode == "partial":
+                to_save = [it for it in v1_items if it["kind"] == "keep_fix_drop" and it["card"]["title"] == orig_left]
+            else:
+                to_save = list(v1_items)
+            for idx, it in enumerate(to_save, 1):
+                session.add(
+                    build_ranking_grade(
+                        slate_id="label-pair-retro-v1",
+                        surface=SURFACE_LABEL_TRIAGE,
+                        grader="acct-a",
+                        expert=True,
+                        item_key=it["item_key"],
+                        position=idx,
+                        grade=encode_label_grade(SURFACE_LABEL_TRIAGE, "keep"),
+                        served_card=it,
+                        graded_at=datetime(2025, 3, 10, 12, idx, tzinfo=timezone.utc),
+                    )
+                )
+            session.commit()
+
+        # Apply manifest and/or DB change
+        if db_changed:
+            mkt = session.execute(select(FuturesMarket).where(FuturesMarket.id == 4001)).scalar_one()
+            mkt.name = new_left
+            session.commit()
+        manifest_left = new_left if manifest_changed else orig_left
+        reloaded_manifest = _write_manifest(
+            tmp_path,
+            version,
+            [_case_dict(4001, l0, manifest_left, 4002, r0, orig_right)],
+        )
+
+        reloaded = await pair_retro_inbox.specs(db, None, manifest_path=reloaded_manifest)
+        if expected_outcome == "withheld":
+            assert reloaded == []
+            return
+
+        assert len(reloaded) == 1
+        completed_keys = set(
+            session.execute(
+                select(RankingGrade.item_key).where(
+                    RankingGrade.slate_id == f"label-pair-retro-{version}",
+                    RankingGrade.grader == "acct-a",
+                )
+            ).scalars().all()
+        )
+        payload = build_batch_payload(
+            f"label-pair-retro-{version}",
+            completed_keys=completed_keys,
+            spec_override=reloaded[0],
+        )
+        if expected_outcome == "resume_2_left":
+            assert payload["already_completed"] == 1
+            assert len(payload["items"]) == 2
+        elif expected_outcome == "resume_0_left":
+            assert payload["already_completed"] == 3
+            assert len(payload["items"]) == 0
+        elif expected_outcome == "fresh_3_left":
+            assert payload["already_completed"] == 0
+            assert len(payload["items"]) == 3
+    finally:
+        session.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_route_blocks_save_and_resume_on_drifted_triple_while_keeping_control(
+    tmp_path: Path, monkeypatch
+):
+    pairs = _pick_unreserved_pairs(2)
+    (l_a, r_a), (l_b, r_b) = pairs
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    _add_market(db, 5001, l_a[0], l_a[1], "Triple A left v1")
+    _add_market(db, 5002, r_a[0], r_a[1], "Triple A right v1")
+    _add_market(db, 5003, l_b[0], l_b[1], "Triple B left control")
+    _add_market(db, 5004, r_b[0], r_b[1], "Triple B right control")
+    db.commit()
+
+    orig_manifest = _write_manifest(
+        tmp_path,
+        "v1",
+        [
+            _case_dict(5001, l_a, "Triple A left v1", 5002, r_a, "Triple A right v1"),
+            _case_dict(5003, l_b, "Triple B left control", 5004, r_b, "Triple B right control"),
+        ],
+    )
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", orig_manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            # First issue and save Triple A's left single under v1 via POST
+            r_init = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_init.status_code == 200
+            items_init = r_init.json()["items"]
+            assert len(items_init) == 6
+            left_a_item = next(it for it in items_init if it["kind"] == "keep_fix_drop" and it["card"]["title"] == "Triple A left v1")
+            pair_a_item = next(it for it in items_init if it["kind"] == "compare_pair" and it["card"]["card_a"]["title"] == "Triple A left v1")
+            r_save_ok = await client.post(
+                "/api/admin/ranking/label/answers",
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "item_key": left_a_item["item_key"],
+                    "position": left_a_item["position"],
+                    "answer": "keep",
+                },
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_save_ok.status_code == 200
+
+            # Now rewrite Triple A left in BOTH DB and v1 manifest (updating digest)
+            mkt = db.execute(select(FuturesMarket).where(FuturesMarket.id == 5001)).scalar_one()
+            mkt.name = "Triple A left rewritten"
+            db.commit()
+            drifted_manifest = _write_manifest(
+                tmp_path,
+                "v1",
+                [
+                    _case_dict(5001, l_a, "Triple A left rewritten", 5002, r_a, "Triple A right v1"),
+                    _case_dict(5003, l_b, "Triple B left control", 5004, r_b, "Triple B right control"),
+                ],
+            )
+            monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", drifted_manifest)
+
+            # Resume hides ALL of Triple A (even the pair and right single) and keeps Triple B intact
+            r_resume = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_resume.status_code == 200
+            resume_body = r_resume.json()
+            assert resume_body["total_items"] == 3
+            assert resume_body["already_completed"] == 0
+            assert all("Triple A" not in json.dumps(it) for it in resume_body["items"])
+
+            # Attempting to save Triple A's pair under drifted v1 is refused (422)
+            r_save_blocked = await client.post(
+                "/api/admin/ranking/label/answers",
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "item_key": pair_a_item["item_key"],
+                    "position": pair_a_item["position"],
+                    "answer": "great",
+                },
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_save_blocked.status_code == 422
+
+            # Single-triple drifted batch refuses save with 404
+            only_a_manifest = _write_manifest(
+                tmp_path,
+                "v1",
+                [_case_dict(5001, l_a, "Triple A left rewritten", 5002, r_a, "Triple A right v1")],
+            )
+            monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", only_a_manifest)
+            r_save_404 = await client.post(
+                "/api/admin/ranking/label/answers",
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "item_key": pair_a_item["item_key"],
+                    "position": pair_a_item["position"],
+                    "answer": "great",
+                },
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_save_404.status_code == 404
     finally:
         app.dependency_overrides.clear()
         db.close()
