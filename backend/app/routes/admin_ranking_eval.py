@@ -4488,7 +4488,14 @@ async def list_unified_label_batches(
         else:
             if trial:
                 extra_specs.append(trial)
-        extra_specs.extend(await guess_ideas.specs(db, allowed_categories))
+        idea_specs = await guess_ideas.specs(db, allowed_categories)
+        for idea_spec in idea_specs:
+            comp_key = (idea_spec["surface"], idea_spec["batch_id"])
+            if comp_key in completed:
+                completed[comp_key] = guess_ideas.match_completed_keys(
+                    idea_spec, completed[comp_key]
+                )
+        extra_specs.extend(idea_specs)
     access = account_access_level(request)
     if access == "owner":
         if cu_inbox is True and fun_compare is True:
@@ -4665,6 +4672,8 @@ async def get_unified_label_batch(
             rows = await filter_valid_game_card_grade_rows(db, rows)
         first_decoded = first_grades(rows, item_kinds_by_key=item_kinds)
         completed_keys = {str(r.item_key) for r in rows}
+        if batch_id.startswith(guess_ideas.IDEAS_PREFIX) and completed_keys:
+            completed_keys = guess_ideas.match_completed_keys(spec, completed_keys)
         completed_order = _ordered_unique_item_keys(rows)
         answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded}
 
@@ -4945,6 +4954,13 @@ async def get_unified_label_summary(
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
+    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        out["ideas_summary"] = guess_ideas.summarize_grades(
+            batch_id,
+            spec,
+            decoded,
+            grader=clean_grader or None,
+        )
     if spec.get("used_for"):
         out["used_for"] = spec["used_for"]
     out["daily_streak"] = (

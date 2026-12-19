@@ -213,7 +213,7 @@ async def test_former_labeler_keeps_history_without_assignment_control(store, ro
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as c:
-        key = fun.fun_item_key(ideas.groups()[SET][0][:2])
+        key = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()["items"][0]["item_key"]
         vote = dict(batch_id=SET, position=1, item_key=key, answer="keep")
         assert (
             await c.post(ROOT + "/answers", headers=auth("f"), json=vote)
@@ -274,7 +274,7 @@ async def test_no_access_on_any_surface(store, case):
         assert (
             await c.get(ROOT + "/summary", params={"batch_id": SET})
         ).status_code == 404
-        key = fun.fun_item_key(ideas.groups()[SET][0][:2])
+        key = (await c.get(ROOT + "/batch/" + SET, headers=auth("o"))).json()["items"][0]["item_key"]
         vote = dict(batch_id=SET, position=1, item_key=key, answer="great")
         assert (await c.post(ROOT + "/answers", json=vote)).status_code == 404
         assert not db.query(RankingGrade).filter_by(slate_id=SET).count()
@@ -306,7 +306,7 @@ async def test_summary_excludes_all_other_votes_even_on_shared_items(store):
             assert all(row["grader"] == data["grader"] for row in data["labelers"])
             return data
 
-        key = fun.fun_item_key(ideas.groups()[SET][0][:2])
+        key = (await c.get(ROOT + "/batch/" + SET, headers=auth("o"))).json()["items"][0]["item_key"]
         vote = dict(batch_id=SET, position=1, item_key=key)
         for token, answer in (("o", "great"), ("f", "dull")):
             assert (await summary(token))["done_count"] == 0
@@ -420,3 +420,259 @@ async def test_practice_export_checks_saved_wording_without_exposing_the_card(
                 ]
                 is None
             )
+
+
+def _setup_40_card_set(db, monkeypatch, titles: list[str], *, batch_id: str | None = None):
+    target_set = batch_id or (fun.IDEAS_PREFIX + "99")
+    rows = []
+    for idx, title in enumerate(titles, 1):
+        mid = 9000 + idx
+        ext = f"paper-{idx}"
+        db.add(
+            FuturesMarket(
+                id=mid,
+                source="kalshi",
+                external_id=ext,
+                name=title,
+                llm_sport_category="weather",
+            )
+        )
+        rows.append(("kalshi", ext, mid))
+    db.commit()
+    monkeypatch.setattr(ideas, "groups", lambda: {target_set: rows})
+    return target_set, rows
+
+
+@pytest.mark.asyncio
+async def test_stale_title_edit_between_open_and_submit_refused_and_export_matches_displayed(
+    store, monkeypatch
+):
+    """Builder B 7873990586 / Checker 7874110383 / Coordinator 7874639393."""
+    db, _, _ = store
+    orig_titles = [f"Will it snow at Paperport {i}?" for i in range(1, 41)]
+    target_set, rows = _setup_40_card_set(db, monkeypatch, orig_titles)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+        r_get = await c.get(ROOT + "/batch/" + target_set, headers=auth("o"))
+        assert r_get.status_code == 200
+        displayed = r_get.json()["items"]
+        assert len(displayed) == 40
+        assert all(len(it["item_key"]) <= 120 for it in displayed)
+
+        # Rewrite all 20 even-position titles in DB without reopening
+        replacement_titles: dict[int, str] = {}
+        for idx in range(1, 40, 2):
+            mid = rows[idx][2]
+            new_title = f"Will it rain at Paperport {idx + 1} rewritten?"
+            db.get(FuturesMarket, mid).name = new_title
+            replacement_titles[idx + 1] = new_title
+        db.commit()
+
+        displayed_sha_by_key: dict[str, str] = {}
+        replacement_shas = {
+            hashlib.sha256(t.encode("utf-8")).hexdigest()
+            for t in replacement_titles.values()
+        }
+        for idx, it in enumerate(displayed):
+            answer = "great" if (idx // 2) % 2 == 0 else "keep"
+            r_post = await c.post(
+                ROOT + "/answers",
+                headers=auth("o"),
+                json={
+                    "batch_id": target_set,
+                    "position": it["position"],
+                    "item_key": it["item_key"],
+                    "answer": answer,
+                },
+            )
+            if it["position"] in replacement_titles:
+                assert r_post.status_code == 422
+            else:
+                assert r_post.status_code == 200
+                displayed_sha_by_key[it["item_key"]] = hashlib.sha256(
+                    it["card"]["title"].encode("utf-8")
+                ).hexdigest()
+
+        saved_rows = db.query(RankingGrade).filter_by(slate_id=target_set).all()
+        assert len(saved_rows) == 20
+
+        # Export matches displayed wording only; zero rows match replacement wording
+        export_rows = (
+            await c.get(
+                ROOT + "/answers-export",
+                params={"batch_id": target_set},
+                headers=auth("o"),
+            )
+        ).json()["rows"]
+        assert len(export_rows) == sum(
+            not fun.fun_reserved(target_set, r.item_key) for r in saved_rows
+        )
+        for row in export_rows:
+            assert row["saved_title_sha256"] == displayed_sha_by_key[row["item_key"]]
+            assert row["saved_title_sha256"] not in replacement_shas
+
+        # Editing the 20 saved control titles AFTER save leaves exported hashes unchanged
+        for idx in range(0, 40, 2):
+            db.get(FuturesMarket, rows[idx][2]).name = f"Edited post-save {idx + 1}"
+        db.commit()
+        export_after = (
+            await c.get(
+                ROOT + "/answers-export",
+                params={"batch_id": target_set},
+                headers=auth("o"),
+            )
+        ).json()["rows"]
+        assert {r["item_key"]: r["saved_title_sha256"] for r in export_after} == {
+            r["item_key"]: r["saved_title_sha256"] for r in export_rows
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dup_count", [2, 3, 4, 5])
+async def test_repeated_titles_preserve_full_40_order_on_load_and_partial_resume(
+    store, monkeypatch, dup_count: int
+):
+    """Checker 7874110383 / Coordinator 7874639393: 2/3/4/5 identical titles keep exact 1..40 order."""
+    db, _, _ = store
+    titles = [
+        "Will it snow at Paperport 0?" if i < dup_count else f"Will it snow at Paperport {i}?"
+        for i in range(40)
+    ]
+    target_set, rows = _setup_40_card_set(db, monkeypatch, titles)
+    expected_bases = [fun.fun_item_key(row[:2]) for row in rows]
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+        r_init = await c.get(ROOT + "/batch/" + target_set, headers=auth("o"))
+        assert r_init.status_code == 200
+        init_body = r_init.json()
+        assert init_body["total_items"] == 40
+        assert init_body["already_completed"] == 0
+        items = init_body["items"]
+        assert len(items) == 40
+        assert [fun.strip_wording_suffix(it["item_key"]) for it in items] == expected_bases
+        assert [it["position"] for it in items] == list(range(1, 41))
+
+        for it in items[:7]:
+            assert (
+                await c.post(
+                    ROOT + "/answers",
+                    headers=auth("o"),
+                    json={
+                        "batch_id": target_set,
+                        "position": it["position"],
+                        "item_key": it["item_key"],
+                        "answer": "keep",
+                    },
+                )
+            ).status_code == 200
+
+        r_resume = await c.get(ROOT + "/batch/" + target_set, headers=auth("o"))
+        assert r_resume.status_code == 200
+        resume_body = r_resume.json()
+        assert resume_body["total_items"] == 40
+        assert resume_body["already_completed"] == 7
+        resume_items = resume_body["items"]
+        assert len(resume_items) == 33
+        assert [fun.strip_wording_suffix(it["item_key"]) for it in resume_items] == expected_bases[7:]
+        assert [it["position"] for it in resume_items] == list(range(8, 41))
+
+
+@pytest.mark.asyncio
+async def test_prior_legacy_answers_preserved_and_two_accounts_report_great_apart_from_plain_keep(
+    store,
+):
+    from datetime import datetime, timezone
+    from app.utils.ranking_grade_card import build_ranking_grade
+    from app.utils.unified_labeling import SURFACE_LABEL_TRIAGE, encode_label_grade
+
+    db, first, books = store
+    books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
+
+    # Pre-insert a legacy un-suffixed RankingGrade row for owner on item 1 of SET
+    legacy_ident = ideas.groups()[SET][0]
+    legacy_key = fun.fun_item_key(legacy_ident[:2])
+    legacy_title = db.get(FuturesMarket, legacy_ident[2]).name
+    legacy_expected_sha = hashlib.sha256(legacy_title.strip().encode("utf-8")).hexdigest()
+    owner_grader = "user:1"
+    db.add(
+        build_ranking_grade(
+            slate_id=SET,
+            surface=SURFACE_LABEL_TRIAGE,
+            grader=owner_grader,
+            expert=True,
+            position=1,
+            item_key=legacy_key,
+            grade=encode_label_grade(SURFACE_LABEL_TRIAGE, "keep"),
+            served_card={
+                "item_key": legacy_key,
+                "position": 1,
+                "kind": "keep_fix_drop",
+                "card": {"title": legacy_title},
+            },
+            graded_at=datetime(2025, 3, 10, 12, 0, tzinfo=timezone.utc),
+        )
+    )
+    db.commit()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+        # Owner listing and batch resume recognize the legacy row as completed (1/6)
+        r_list = await c.get(ROOT + "/batches?cu_inbox=1", headers=auth("o"))
+        assert r_list.status_code == 200
+        set_row = next(b for b in r_list.json()["batches"] if b["batch_id"] == SET)
+        assert set_row["completed_count"] == 1
+        assert set_row["total_items"] == 6
+
+        r_owner_batch = await c.get(ROOT + "/batch/" + SET, headers=auth("o"))
+        assert r_owner_batch.status_code == 200
+        owner_body = r_owner_batch.json()
+        assert owner_body["already_completed"] == 1
+        assert len(owner_body["items"]) == 5
+
+        # First labeler still sees all 6 items (isolated per account)
+        r_first_batch = await c.get(ROOT + "/batch/" + SET, headers=auth("f"))
+        assert r_first_batch.status_code == 200
+        first_items = r_first_batch.json()["items"]
+        assert len(first_items) == 6
+
+        # Export preserves legacy answer's original saved_title_sha256 if unreserved
+        export_rows = (
+            await c.get(ROOT + "/answers-export", params={"batch_id": SET}, headers=auth("o"))
+        ).json()["rows"]
+        if not fun.fun_reserved(SET, legacy_key):
+            legacy_export = next(r for r in export_rows if r["item_key"] == legacy_key)
+            assert legacy_export["saved_title_sha256"] == legacy_expected_sha
+
+        # Two accounts grade items 2 and 3 (owner already has legacy "keep" on item 1)
+        for it, ans in zip(owner_body["items"][:2], ("great", "dull")):
+            assert (
+                await c.post(
+                    ROOT + "/answers",
+                    headers=auth("o"),
+                    json={"batch_id": SET, "position": it["position"], "item_key": it["item_key"], "answer": ans},
+                )
+            ).status_code == 200
+        for it, ans in zip(first_items[:3], ("keep", "keep", "great")):
+            assert (
+                await c.post(
+                    ROOT + "/answers",
+                    headers=auth("f"),
+                    json={"batch_id": SET, "position": it["position"], "item_key": it["item_key"], "answer": ans},
+                )
+            ).status_code == 200
+
+        r_owner_sum = await c.get(ROOT + "/summary", params={"batch_id": SET}, headers=auth("o"))
+        r_first_sum = await c.get(ROOT + "/summary", params={"batch_id": SET}, headers=auth("f"))
+        assert r_owner_sum.status_code == 200
+        assert r_first_sum.status_code == 200
+        owner_is = r_owner_sum.json()["ideas_summary"]
+        first_is = r_first_sum.json()["ideas_summary"]
+        assert owner_is["counts"] == {"great": 1, "plain_keep": 1, "fix": 0, "dull": 1, "drop": 0}
+        assert owner_is["answered_items"] == 3
+        assert first_is["counts"] == {"great": 1, "plain_keep": 2, "fix": 0, "dull": 0, "drop": 0}
+        assert first_is["answered_items"] == 3

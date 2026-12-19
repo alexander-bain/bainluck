@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+from collections.abc import Iterable, Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from fastapi import HTTPException, Request
 from sqlalchemy import select
@@ -19,7 +22,7 @@ from app.utils.daily_label_set import (
     normalize_label_category,
 )
 from app.utils.fun_choices import _CHANCE
-from app.utils.fun_label_batch import IDEAS_PREFIX, fun_item_key
+from app.utils.fun_label_batch import IDEAS_PREFIX, fun_item_key, strip_wording_suffix
 from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INSTRUCTIONS
 from app.utils.unified_labeling import SURFACE_LABEL_TRIAGE, _triage_card
 
@@ -36,6 +39,87 @@ def groups() -> dict[str, tuple]:
     return {
         f"{IDEAS_PREFIX}{i:02d}": tuple(map(tuple, rows))
         for i, rows in enumerate(json.loads(PATH.read_text()), 1)
+    }
+
+
+def worded_item_key(identity: tuple[str, str], title: str) -> str:
+    """Bind exact stripped displayed wording to the underlying practice item key."""
+    base = fun_item_key(identity)
+    digest = hashlib.sha256(title.strip().encode("utf-8")).hexdigest()[:16]
+    return f"{base}@w:{digest}"
+
+
+def match_completed_keys(
+    spec: Mapping[str, Any], saved_keys: Iterable[str]
+) -> set[str]:
+    """Map prior saved keys (legacy or earlier wording) onto matching current spec items."""
+    raw = {str(k) for k in saved_keys if k}
+    if not raw:
+        return set()
+    saved_bases = {strip_wording_suffix(k) for k in raw}
+    matched = set(raw)
+    for it in spec.get("real_items") or ():
+        cur = str(it.get("item_key") or "")
+        if cur and strip_wording_suffix(cur) in saved_bases:
+            matched.add(cur)
+    return matched
+
+
+_RAW_GRADE_TO_IDEAS_BUCKET: dict[str, str] = {
+    "great": "great",
+    "keep": "plain_keep",
+    "fix": "fix",
+    "dull": "dull",
+    "drop": "drop",
+}
+
+
+def summarize_grades(
+    batch_id: str,
+    spec: Mapping[str, Any],
+    decoded_rows: Sequence[Mapping[str, Any]],
+    *,
+    grader: str | None,
+) -> dict[str, Any]:
+    """Summarize one grader's practice singles with Great and plain Keep kept apart."""
+    spec_bases = {
+        strip_wording_suffix(str(it["item_key"]))
+        for it in (spec.get("real_items") or ())
+        if it.get("item_key")
+    }
+    clean_grader = str(grader or "").strip()
+    latest_by_base: dict[str, str] = {}
+    if clean_grader:
+        ordered = sorted(
+            decoded_rows,
+            key=lambda row: str(row.get("graded_at") or ""),
+        )
+        for row in ordered:
+            if str(row.get("grader") or "").strip() != clean_grader:
+                continue
+            base = strip_wording_suffix(str(row.get("item_key") or ""))
+            if base not in spec_bases:
+                continue
+            raw_grade = str(row.get("grade") or "").strip().lower()
+            if raw_grade in _RAW_GRADE_TO_IDEAS_BUCKET:
+                latest_by_base[base] = raw_grade
+
+    counts = {
+        "great": 0,
+        "plain_keep": 0,
+        "fix": 0,
+        "dull": 0,
+        "drop": 0,
+    }
+    for raw_grade in latest_by_base.values():
+        counts[_RAW_GRADE_TO_IDEAS_BUCKET[raw_grade]] += 1
+
+    return {
+        "batch_id": batch_id,
+        "grader": clean_grader or None,
+        "counts": counts,
+        "answered_items": len(latest_by_base),
+        "total_items": len(spec_bases),
     }
 
 
@@ -85,7 +169,7 @@ async def specs(
             if not category or (allowed and category not in allowed):
                 continue
             item = _triage_card(
-                item_key=fun_item_key(identity[:2]),
+                item_key=worded_item_key(identity[:2], title),
                 title=title,
                 headline=None,
                 category=category,
@@ -112,6 +196,7 @@ async def specs(
                 instructions=list(KEEP_FIX_DROP_INSTRUCTIONS),
                 choices=list(KEEP_FIX_DROP_CHOICES),
                 custom_mixer="sequential",
+                allow_market_repeats=True,
                 examples=[],
                 real_items=items,
                 planted_items=[],

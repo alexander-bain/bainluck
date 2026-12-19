@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
@@ -48,11 +49,20 @@ def fun_item_key(*markets: Market) -> str:
     return "fun-" + hashlib.sha256(identity.encode()).hexdigest()
 
 
+_WORDING_SUFFIX_RE = re.compile(r"@w:[0-9a-f]{16}$")
+
+
+def strip_wording_suffix(item_key: str) -> str:
+    """Return the underlying market key without an optional ``@w:<16hex>`` wording tag."""
+    return _WORDING_SUFFIX_RE.sub("", item_key)
+
+
 def fun_reserved(batch_id: str, item_key: str) -> bool:
     """Call 362 split. Only practice readers filter. Product flags use all grades."""
+    base_key = strip_wording_suffix(item_key)
     return (
         batch_id in FUN_BATCHES or batch_id.startswith((FRESH_PREFIX, IDEAS_PREFIX))
-    ) and hashlib.sha256(item_key.encode()).hexdigest()[0] in "0123"
+    ) and hashlib.sha256(base_key.encode()).hexdigest()[0] in "0123"
 
 
 def matching_card_position(position: object, saved_position: object) -> bool:
