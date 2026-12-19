@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Collection, Mapping, Sequence
 
 from fastapi import HTTPException, Request
 from sqlalchemy import select
@@ -63,10 +63,10 @@ def _pair_wording_sha256(left_title: str, right_title: str) -> str:
 
 
 def _triple_wording_sha256(left: Mapping[str, Any], right: Mapping[str, Any]) -> str:
-    """Bind both component identities and titles in displayed order."""
+    """Bind both component identities (incl. market_id) and titles in displayed order."""
     payload = [
-        [left["source"], left["external_id"], left["title"].strip()],
-        [right["source"], right["external_id"], right["title"].strip()],
+        [left["source"], left["external_id"], int(left["market_id"]), left["title"].strip()],
+        [right["source"], right["external_id"], int(right["market_id"]), right["title"].strip()],
     ]
     return _sha256_text(json.dumps(payload, separators=(",", ":")))
 
@@ -570,6 +570,39 @@ def summarize_retro_grades(
         "complete_triples": complete_triples,
         "incomplete_triples": incomplete_triples,
         "total_triples": len(triples),
+    }
+
+
+def singles_complete(
+    spec: Mapping[str, Any], completed_keys: Collection[str]
+) -> bool:
+    """Return True iff every single card in ``spec`` is in ``completed_keys``."""
+    single_keys = [
+        str(it["item_key"])
+        for it in (spec.get("real_items") or ())
+        if it.get("item_key") and it.get("kind") != "compare_pair"
+    ]
+    if not single_keys:
+        return False
+    done = {str(k) for k in completed_keys}
+    return all(k in done for k in single_keys)
+
+
+def gate_payload_pairs(
+    payload: dict[str, Any],
+    spec: Mapping[str, Any],
+    completed_keys: Collection[str],
+) -> dict[str, Any]:
+    """Withhold pair cards from client payloads until all singles are answered."""
+    if singles_complete(spec, completed_keys):
+        return payload
+    return {
+        **payload,
+        "items": [
+            it
+            for it in (payload.get("items") or ())
+            if it.get("kind") != "compare_pair"
+        ],
     }
 
 

@@ -4680,6 +4680,8 @@ async def get_unified_label_batch(
         allowed_categories=allowed_categories,
         completed_order=completed_order,
     )
+    if batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
+        payload = pair_retro_inbox.gate_payload_pairs(payload, spec, completed_keys)
     if spec.get("used_for"):
         payload["used_for"] = spec["used_for"]
     # Only summarize checks that this helper ALREADY answered (never reveal un-answered checks).
@@ -4789,6 +4791,24 @@ async def post_unified_label_answer(
         raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
 
     item_kind = str(item.get("kind") or "")
+    if (
+        body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX)
+        and item_kind == "compare_pair"
+    ):
+        prior_rows = (
+            await db.execute(
+                select(RankingGrade.item_key).where(
+                    RankingGrade.surface == surface,
+                    RankingGrade.slate_id == body.batch_id,
+                    RankingGrade.grader == grader,
+                )
+            )
+        ).scalars().all()
+        if not pair_retro_inbox.singles_complete(spec, {str(k) for k in prior_rows}):
+            raise HTTPException(
+                status_code=422,
+                detail="Complete all single cards before rating pairs.",
+            )
     encoded_grade = encode_label_grade(surface, answer, item_kind=item_kind)
     if encoded_grade is None:
         raise HTTPException(status_code=422, detail="answer is not valid for this card")
