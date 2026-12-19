@@ -345,8 +345,7 @@ def mine_question_shapes(
     for shape, entries in sorted(grouped.items()):
         seen_mids: set[int] = set()
         raw_members: list[dict[str, Any]] = []
-        slots: set[str] = set()
-        events: set[str] = set()
+        meta_by_mid: dict[int, tuple[str, str]] = {}
         for slot_low, ev_key, m in entries:
             mid = m.get("id")
             if mid is None:
@@ -356,10 +355,11 @@ def mine_question_shapes(
                 continue
             seen_mids.add(mid_int)
             raw_members.append(dict(m))
-            slots.add(slot_low)
-            events.add(ev_key)
-        # Never allow standalone 2nd or 3rd place podium markets inside a template bucket.
+            meta_by_mid[mid_int] = (slot_low, ev_key)
+        # Drop standalone 2nd/3rd place podium markets BEFORE counting distinct slots and events.
         members = filter_podium_bundling(raw_members)
+        slots = {meta_by_mid[int(m["id"])][0] for m in members}
+        events = {meta_by_mid[int(m["id"])][1] for m in members}
         if len(members) < min_markets or len(slots) < min_slots or len(events) < min_ev:
             continue
         slug = template_shape_slug(shape)

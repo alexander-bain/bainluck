@@ -424,7 +424,8 @@ _QUESTION_KIND_SQL_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "festival_performers",
         (
             r"\m(?:coachella|glastonbury|lollapalooza|bonnaroo|governors\s+ball|rolling\s+loud|"
-            r"tomorrowland|primavera|austin\s+city\s+limits|stagecoach|music\s+festival|"
+            r"tomorrowland|primavera(?:\s+sound)?|austin\s+city\s+limits|stagecoach|"
+            r"reading\s+(?:and|&)\s+leeds|electric\s+daisy\s+carnival|music\s+festival|"
             r"festival)\M",
         ),
     ),
@@ -438,7 +439,7 @@ _QUESTION_KIND_SQL_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "presidential_run_announcements",
-        (r"\mpresidential\s+(?:run|campaign|race)|\mrun\s+for\s+president\M",),
+        (r"\m(?:presidential\s+(?:run|campaign|race)|run\s+for\s+president)\M",),
     ),
     (
         "time_person_of_the_year",

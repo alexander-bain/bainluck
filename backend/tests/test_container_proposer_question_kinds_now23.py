@@ -1129,3 +1129,269 @@ def test_now23_grows_ten_new_kinds_podium_bundling_and_question_template_miner(
         # Valley Open (8121, 8122) was consumed by the rejected builders yet survives whole in fallback.
         assert any({8121, 8122} <= sm for sm in rb_sec_mids), rb_sec_mids
 
+
+@pytest.mark.asyncio
+async def test_now23_grows_reviewer_asks_prefilter_counts_and_nine_membership_order_rules() -> None:
+    """Pin all three Reviewer asks on #16256: post-filter counts, festival SQL prefilter, and rules 3a-3i."""
+    import re
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+    from app.models.models import FuturesMarket, FuturesOutcome
+    from app.tasks.container_proposer import _QUESTION_KIND_SQL_PATTERNS, load_open_markets_snapshot
+    from app.utils.container_proposer import (
+        Family,
+        classify_question_kind,
+        discover_candidate_families,
+        propose_top_containers,
+        score_family_interest,
+    )
+    from app.utils.kit_container_page_builder import propose_container_page_for_family
+    from app.utils.question_template_miner import (
+        extract_question_shape,
+        mine_question_shapes,
+        split_podium_contests,
+    )
+
+    now = datetime(2025, 4, 10, 12, 0, tzinfo=timezone.utc)
+
+    # Ask 1: Reviewer's exact 7-market "Who will finish ___?" case must drop standalone 2nd/3rd BEFORE counting slots/events
+    ask1_markets = [
+        _make_market(9301, "Who will finish 1st place in Alpine Race?", category="sports", group_id="grp-alpine", prob=0.45, res_days=20, now=now),
+        _make_market(9302, "Who will finish 1st place in Alpine Race?", category="sports", group_id="grp-alpine", prob=0.44, res_days=20, now=now),
+        _make_market(9303, "Who will finish 2nd place in Alpine Race?", category="sports", group_id="grp-alpine", prob=0.32, res_days=20, now=now),
+        _make_market(9304, "Who will finish 2nd place in Alpine Race?", category="sports", group_id="grp-alpine", prob=0.31, res_days=20, now=now),
+        _make_market(9305, "Who will finish top in City Marathon?", category="sports", group_id="grp-marathon", prob=0.50, res_days=30, now=now),
+        _make_market(9306, "Who will finish 2nd place in Desert Race?", category="sports", group_id="grp-desert", prob=0.25, res_days=40, now=now),
+        _make_market(9307, "Who will finish 3rd place in Harbor Race?", category="sports", group_id="grp-harbor", prob=0.20, res_days=50, now=now),
+    ]
+    assert mine_question_shapes(ask1_markets, min_markets=5, min_slots=4, min_events=3) == []
+
+    # Ask 2: Every new explicit kind's classifier positives match its SQL prefilter pattern AND real-SQL loader
+    sql_by_kind = dict(_QUESTION_KIND_SQL_PATTERNS)
+    parity_cases = [
+        ("album_releases", "Will Nova Echo release a new studio album before 2027?", "music"),
+        ("what_russia_will_do", "Will Russia join a new Arctic shipping treaty?", "politics"),
+        ("relegation", "Will Midlands FC be relegated?", "sports"),
+        ("festival_performers", "Will Quill perform at Reading and Leeds 2027?", "entertainment"),
+        ("festival_performers", "Will Arden play Reading & Leeds?", "entertainment"),
+        ("festival_performers", "Will Bram headline Electric Daisy Carnival 2027?", "entertainment"),
+        ("downgrades", "Will Pacific Rail get a credit rating downgrade?", "economics"),
+        ("defaults_and_bankruptcies", "Will Solis Bank file for Chapter 11 bankruptcy?", "economics"),
+        ("presidential_run_announcements", "Will Dana Brooks announce a 2028 presidential run?", "politics"),
+        ("time_person_of_the_year", "Who will be Time Person of the Year 2026?", "culture"),
+        ("acquisitions", "Will TerraGrid be acquired in 2026?", "tech"),
+        ("podium_chances", "Alpine Giant Slalom 2nd Place", "sports"),
+    ]
+    for expected_kind, title, cat in parity_cases:
+        spec = classify_question_kind({"name": title, "category": cat})
+        assert spec is not None and spec.kind == expected_kind, (title, spec)
+        pats = sql_by_kind[expected_kind]
+        assert all(
+            re.search(p.replace(r"\m", r"\b").replace(r"\M", r"\b"), title, re.IGNORECASE)
+            for p in pats
+        ), (expected_kind, title, pats)
+
+    # Real-SQL snapshot prefilter loads low-volume Reading & Leeds / EDC festival titles past high-volume filler
+    engine = create_engine("sqlite:///:memory:")
+
+    @event.listens_for(engine, "connect")
+    def _register_regexp_now23g(dbapi_conn: Any, _conn_record: Any) -> None:
+        dbapi_conn.create_function(
+            "REGEXP",
+            2,
+            lambda pat, val: bool(re.search(pat, val)) if val is not None else False,
+        )
+
+    FuturesMarket.__table__.create(engine)
+    FuturesOutcome.__table__.create(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    with Session() as sync_sess:
+        for i in range(15):
+            mid = 9400 + i
+            sync_sess.add(
+                FuturesMarket(
+                    id=mid,
+                    source="kalshi",
+                    external_id=f"FIL-{mid}",
+                    name=f"Generic high volume tariff policy {i}?",
+                    category="politics",
+                    llm_sport_category="politics",
+                    status="open",
+                    settled_at=None,
+                    event_id=None,
+                    mutually_exclusive=True,
+                    volume_24h=9000.0 + i,
+                    resolution_date=now + timedelta(days=60),
+                )
+            )
+            sync_sess.add(FuturesOutcome(market_id=mid, external_id=f"O-{mid}", name="Yes", current_probability=0.5))
+        fest_ids = set()
+        for idx, (_ek, ft, fcat) in enumerate(parity_cases):
+            fmid = 9500 + idx
+            fest_ids.add(fmid)
+            sync_sess.add(
+                FuturesMarket(
+                    id=fmid,
+                    source="kalshi",
+                    external_id=f"PAR-{fmid}",
+                    name=ft,
+                    category=fcat,
+                    llm_sport_category=fcat,
+                    status="open",
+                    settled_at=None,
+                    event_id=None,
+                    mutually_exclusive=True,
+                    volume_24h=1.0 + idx * 0.1,
+                    resolution_date=now + timedelta(days=60),
+                )
+            )
+            sync_sess.add(FuturesOutcome(market_id=fmid, external_id=f"O-{fmid}", name="Yes", current_probability=0.4))
+        sync_sess.commit()
+
+        class _AsyncWrap:
+            def __init__(self, s):
+                self._s = s
+
+            def get_bind(self):
+                return self._s.get_bind()
+
+            async def execute(self, stmt, *args, **kwargs):
+                return self._s.execute(stmt, *args, **kwargs)
+
+        snap = await load_open_markets_snapshot(_AsyncWrap(sync_sess), limit=3)
+        assert fest_ids <= {int(m["id"]) for m in snap}
+
+    # Ask 3a: slot minimum rejects 5 markets across 3 events when only 3 distinct slots exist
+    few_slots = [
+        _make_market(9601, "Will AlphaCorp build a foundry?", category="tech", group_id="ev-1", prob=0.40, res_days=20, now=now),
+        _make_market(9602, "Will AlphaCorp build a foundry?", category="tech", group_id="ev-2", prob=0.42, res_days=21, now=now),
+        _make_market(9603, "Will BetaCorp build a foundry?", category="tech", group_id="ev-3", prob=0.35, res_days=22, now=now),
+        _make_market(9604, "Will GammaCorp build a foundry?", category="tech", group_id="ev-1", prob=0.50, res_days=23, now=now),
+        _make_market(9605, "Will GammaCorp build a foundry?", category="tech", group_id="ev-3", prob=0.51, res_days=24, now=now),
+    ]
+    assert mine_question_shapes(few_slots, min_markets=5, min_slots=4, min_events=3) == []
+
+    # Ask 3b: event minimum rejects 5 distinct slots across only 2 events
+    few_events = [
+        _make_market(9611 + i, f"Will Firm{i} open a fab?", category="tech", group_id=f"ev-{i % 2}", prob=0.3 + 0.05 * i, res_days=20 + i, now=now)
+        for i in range(5)
+    ]
+    assert mine_question_shapes(few_events, min_markets=5, min_slots=4, min_events=3) == []
+
+    # Ask 3c: standalone 2nd/3rd market stays out of a template bucket while valid siblings form it
+    tpl_with_standalone = [
+        _make_market(9621, "Who will finish 1st place in Alpine Cup?", category="sports", group_id="ev-a", prob=0.50, res_days=20, now=now),
+        _make_market(9622, "Who will finish 2nd place in Alpine Cup?", category="sports", group_id="ev-a", prob=0.35, res_days=20, now=now),
+        _make_market(9623, "Who will finish first in Nordic Gala?", category="sports", group_id="ev-b", prob=0.45, res_days=30, now=now),
+        _make_market(9624, "Who will finish ahead in Desert Dash?", category="sports", group_id="ev-c", prob=0.40, res_days=40, now=now),
+        _make_market(9625, "Who will finish top in River Sprint?", category="sports", group_id="ev-d", prob=0.55, res_days=50, now=now),
+        _make_market(9626, "Who will finish 2nd place in Lone Valley?", category="sports", group_id="ev-z", prob=0.22, res_days=60, now=now),
+    ]
+    mined_3c = mine_question_shapes(tpl_with_standalone, min_markets=5, min_slots=4, min_events=3)
+    assert len(mined_3c) == 1
+    assert 9626 not in mined_3c[0]["member_ids"]
+
+    # Ask 3d: standalone 2nd/3rd stays out of a non-kind family and page builder
+    non_kind_plus_standalone = [
+        _make_market(9631, "Metro Transit build rail Before Jun 18 2025", category="politics", group_id="rg-1", prob=0.35, res_days=8, now=now),
+        _make_market(9632, "Metro Transit build rail Before Jul 02 2025", category="politics", group_id="rg-2", prob=0.68, res_days=22, now=now),
+        _make_market(9633, "Metro Transit pass audit by Jun 28", category="politics", group_id="rg-3", prob=0.72, res_days=18, now=now),
+        _make_market(9634, "Metro Transit launch hub by Jun 25", category="politics", group_id="rg-4", prob=0.44, res_days=15, now=now),
+        _make_market(9635, "Metro Transit acquire depot in 2027", category="politics", group_id="rg-5", prob=0.14, res_days=80, now=now),
+        _make_market(9637, "Metro Transit open bridge in 2027", category="politics", group_id="rg-6", prob=0.08, res_days=120, now=now),
+        _make_market(9638, "Metro Transit split bond in 2027", category="politics", group_id="rg-7", prob=0.06, res_days=130, now=now),
+        _make_market(9630, "Metro Transit 2nd Place", category="politics", group_id="rg-99", prob=0.20, res_days=90, now=now),
+    ]
+    non_kind_res = propose_container_page_for_family("Metro Transit", non_kind_plus_standalone, now=now, kicker="POLITICS")
+    assert non_kind_res["accepted"], non_kind_res
+    non_kind_mids = {
+        p.get("provenance", {}).get("market_id")
+        for sec in non_kind_res["page"]["sections"]
+        for col in ("rows", "items", "series")
+        for p in (sec.get("body") or {}).get(col, [])
+        if isinstance(p, dict) and isinstance(p.get("provenance"), dict)
+    }
+    assert 9630 not in non_kind_mids
+    non_kind_fams, _ = discover_candidate_families(non_kind_plus_standalone, now=now, min_markets=5)
+    assert all(9630 not in f.member_ids for f in non_kind_fams)
+
+    # Ask 3e: lone 1st place (with no 2nd/3rd sibling) is NOT a podium bundle
+    lone_firsts = [
+        _make_market(9641 + i, f"Solo Contest {i}: 1st Place", category="sports", group_id=f"solo-{i}", prob=0.5, res_days=20 + i, now=now)
+        for i in range(5)
+    ]
+    bundled_3e, rejected_3e = split_podium_contests(lone_firsts)
+    assert bundled_3e == []
+    assert len(rejected_3e) == 5
+    fams_3e, _ = discover_candidate_families(lone_firsts, now=now, min_markets=5)
+    assert not any(f.kind == "question_kind" and f.key == "podium_chances" for f in fams_3e)
+
+    # Ask 3f: numeric ladder & percentage markets yield no template shape
+    assert extract_question_shape("Who will close above $50 on Friday?") is None
+    assert extract_question_shape("Will 50%+ of voters back Measure Q?") is None
+
+    # Ask 3g: allow_single_event=True lets single-event podium contest form its kind
+    single_ev_podium = [
+        _make_market(9651, "Single Hub Sprint: 1st Place", category="sports", group_id="hub-one", prob=0.55, res_days=14, now=now),
+        _make_market(9652, "Single Hub Sprint: 2nd Place", category="sports", group_id="hub-one", prob=0.35, res_days=14, now=now),
+        _make_market(9653, "Single Hub Sprint: 3rd Place", category="sports", group_id="hub-one", prob=0.22, res_days=14, now=now),
+        _make_market(9654, "Single Hub Relay: 1st Place", category="sports", group_id="hub-one", prob=0.61, res_days=40, now=now),
+        _make_market(9655, "Single Hub Relay: 2nd Place", category="sports", group_id="hub-one", prob=0.39, res_days=40, now=now),
+    ]
+    fams_3g, _ = discover_candidate_families(single_ev_podium, now=now, min_markets=5)
+    assert any(f.kind == "question_kind" and f.key == "podium_chances" for f in fams_3g)
+
+    # Ask 3h & 3i: ordering (question_kind > question_template > topic_stem) + cross-event bonus for templates
+    studio_names = ["Harbor", "Crest", "Anchor", "Summit", "Vertex", "Horizon", "Granite", "Compass", "Cascade", "Cobalt", "Timber"]
+    muni_names = ["Cascadia", "Redwood", "Sonora", "Highland", "Boreal", "Cimarron", "Alameda", "Paloma", "Solstice", "Ventura", "Sequoia"]
+    res_schedule = [6, 12, 18, 35, 60, 80, 100, 120, 140, 160, 180]
+    kind_rows = [
+        _make_market(9701 + i, f"Will {studio_names[i]} Film be delayed?", category="tech", group_id=f"k-{i}", prob=0.10 + 0.07 * i, volume=500.0, res_days=rd, now=now)
+        for i, rd in enumerate(res_schedule)
+    ]
+    tpl_multi_ev = [
+        _make_market(9721 + i, f"Will {muni_names[i]} enact a grid battery mandate?", category="politics", group_id=f"tp-{i}", prob=0.10 + 0.07 * i, volume=2000.0, res_days=rd, now=now)
+        for i, rd in enumerate(res_schedule)
+    ]
+    stem_rows = [
+        {**_make_market(9741 + i, f"AcmeMega approve project {i} Before Dec {10 + i} 2024", category="economics", event_title="AcmeMega", prob=0.12 + 0.1 * i, volume=95000.0, res_days=10 + i * 15, now=now), "external_id": f"ACM-{i}"}
+        for i in range(6)
+    ]
+    fams_3h, _ = discover_candidate_families(kind_rows + tpl_multi_ev + stem_rows, now=now, min_markets=5)
+    by_id_3h = {m["id"]: m for m in kind_rows + tpl_multi_ev + stem_rows}
+    scored_3h = sorted(
+        [(score_family_interest(f, by_id_3h, now=now), f) for f in fams_3h],
+        key=lambda item: (-item[0], item[1].fingerprint),
+    )
+    ranked_kinds_3h = [f.kind for _sc, f in scored_3h]
+    assert ranked_kinds_3h.index("question_kind") < ranked_kinds_3h.index("question_template")
+    assert ranked_kinds_3h.index("question_template") < ranked_kinds_3h.index("topic_stem")
+
+    # 3i: question_template gets the +18.0 cross_event_bonus compared to a non-kind family over the same markets
+    fam_tpl_bonus = Family(
+        kind="question_template",
+        key="tpl-test",
+        label="Plastic Ban",
+        member_ids=tuple(m["id"] for m in tpl_multi_ev),
+        first_created_at=now,
+    )
+    fam_stem_same = Family(
+        kind="topic_stem",
+        key="stem-test",
+        label="Plastic Ban",
+        member_ids=tuple(m["id"] for m in tpl_multi_ev),
+        first_created_at=now,
+    )
+    tpl_by_id = {m["id"]: m for m in tpl_multi_ev}
+    assert round(
+        score_family_interest(fam_tpl_bonus, tpl_by_id, now=now)
+        - score_family_interest(fam_stem_same, tpl_by_id, now=now),
+        2,
+    ) == 18.0
+
+    # End-to-end check on full mixed pool still produces both kinds & template in order
+    mixed_res = propose_top_containers(kind_rows + tpl_multi_ev, now=now, min_markets=5, max_proposals=50)
+    page_kinds = [p.get("kind") for p in mixed_res["pages"]]
+    assert {"question_kind", "question_template"} <= set(page_kinds)
+    assert page_kinds.index("question_kind") < page_kinds.index("question_template")
+
