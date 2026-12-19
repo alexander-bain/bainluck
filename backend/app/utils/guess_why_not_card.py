@@ -13,6 +13,7 @@ from typing import Any, Mapping, Optional
 
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models.models import (
     Event,
@@ -33,7 +34,6 @@ from app.utils.guess_daily_writer import (
     _classify_market_topic,
     _is_numeric_middle_bracket,
     _parse_utc_datetime,
-    _row_kind_label,
     _target_day_cutoff_utc,
     is_disallowed_daily_subject,
 )
@@ -149,6 +149,14 @@ async def _daily_fun_cap_drop_reason(
     return None
 
 
+def _daily_kind_expr(model: Any = FuturesMarket):
+    return func.coalesce(
+        func.nullif(func.trim(model.llm_sport_category), ""),
+        func.nullif(func.trim(model.category), ""),
+        "other",
+    )
+
+
 async def _daily_volume_rank(
     db: AsyncSession,
     market: FuturesMarket,
@@ -156,17 +164,18 @@ async def _daily_volume_rank(
     per_kind_cut: int = DAILY_PER_KIND_VOLUME_CUT,
 ) -> tuple[int, int]:
     """Return 1-based ``(place_in_kind, cut)`` for Daily's per-kind volume cut."""
-    kind_label = _row_kind_label(market)
-    cat_low = str(getattr(market, "category", "") or "").strip().lower()
-    mtype_low = str(getattr(market, "market_type", "") or "").strip().lower()
+    cat_low = str(getattr(market, "category", "") or "").lower()
+    mtype_low = str(getattr(market, "market_type", "") or "").lower()
     my_maturity = 0 if (cat_low in _MATURE_MARKET_CATEGORIES and mtype_low not in _SINGLE_GAME_MARKET_TYPES) else 1
     my_vol = getattr(market, "volume_24h", None)
     my_id = int(market.id)
 
-    kind_expr = func.coalesce(
-        func.nullif(func.trim(FuturesMarket.llm_sport_category), ""),
-        func.nullif(func.trim(FuturesMarket.category), ""),
-        "other",
+    kind_expr = _daily_kind_expr(FuturesMarket)
+    target_fm = aliased(FuturesMarket)
+    target_kind_expr = (
+        select(_daily_kind_expr(target_fm))
+        .where(target_fm.id == my_id)
+        .scalar_subquery()
     )
     m_cat = func.lower(func.coalesce(FuturesMarket.category, ""))
     m_type = func.lower(func.coalesce(FuturesMarket.market_type, ""))
@@ -202,12 +211,83 @@ async def _daily_volume_rank(
         await db.execute(
             select(func.count(FuturesMarket.id)).where(
                 FuturesMarket.status == "open",
-                kind_expr == kind_label,
+                kind_expr == target_kind_expr,
                 or_(*ahead_filters),
             )
         )
     ).scalar_one()
     return int(ahead_count or 0) + 1, int(per_kind_cut)
+
+
+async def _daily_global_pool_rank(
+    db: AsyncSession,
+    market: FuturesMarket,
+    *,
+    per_kind_cut: int = DAILY_PER_KIND_VOLUME_CUT,
+    global_cut: int = DAILY_GLOBAL_VOLUME_CUT,
+    my_rn: int,
+) -> tuple[int, int]:
+    """Return 1-based ``(place_in_pool, global_cut)`` for Daily's global pool cap."""
+    cat_low = str(getattr(market, "category", "") or "").lower()
+    mtype_low = str(getattr(market, "market_type", "") or "").lower()
+    my_maturity = 0 if (cat_low in _MATURE_MARKET_CATEGORIES and mtype_low not in _SINGLE_GAME_MARKET_TYPES) else 1
+    my_vol = getattr(market, "volume_24h", None)
+    my_id = int(market.id)
+
+    kind_expr = _daily_kind_expr(FuturesMarket)
+    m_cat = func.lower(func.coalesce(FuturesMarket.category, ""))
+    m_type = func.lower(func.coalesce(FuturesMarket.market_type, ""))
+    maturity_expr = case(
+        (and_(m_cat.in_(_MATURE_MARKET_CATEGORIES), m_type.not_in(_SINGLE_GAME_MARKET_TYPES)), 0),
+        else_=1,
+    )
+    ranked = (
+        select(
+            FuturesMarket.id.label("id"),
+            FuturesMarket.volume_24h.label("volume_24h"),
+            maturity_expr.label("_maturity_rank"),
+            func.row_number()
+            .over(
+                partition_by=kind_expr,
+                order_by=[
+                    maturity_expr.asc(),
+                    FuturesMarket.volume_24h.desc().nullslast(),
+                    FuturesMarket.id.asc(),
+                ],
+            )
+            .label("_rn"),
+        )
+        .where(FuturesMarket.status == "open")
+        .subquery()
+    )
+    vol_ahead = (
+        or_(
+            ranked.c.volume_24h > float(my_vol),
+            and_(ranked.c.volume_24h == float(my_vol), ranked.c.id < my_id),
+        )
+        if my_vol is not None
+        else or_(
+            ranked.c.volume_24h.is_not(None),
+            and_(ranked.c.volume_24h.is_(None), ranked.c.id < my_id),
+        )
+    )
+    ahead_count = (
+        await db.execute(
+            select(func.count(ranked.c.id)).where(
+                ranked.c._rn <= int(per_kind_cut),
+                or_(
+                    ranked.c._rn < int(my_rn),
+                    and_(ranked.c._rn == int(my_rn), ranked.c._maturity_rank < my_maturity),
+                    and_(
+                        ranked.c._rn == int(my_rn),
+                        ranked.c._maturity_rank == my_maturity,
+                        vol_ahead,
+                    ),
+                ),
+            )
+        )
+    ).scalar_one()
+    return int(ahead_count or 0) + 1, int(global_cut)
 
 
 async def _rodeo_volume_rank(
@@ -303,6 +383,7 @@ async def diagnose_market_why_not_card(
     *,
     now_utc: Optional[datetime] = None,
     daily_per_kind_limit: int = DAILY_PER_KIND_VOLUME_CUT,
+    daily_pool_limit: int = DAILY_GLOBAL_VOLUME_CUT,
     rodeo_scan_limit: int = RODEO_GLOBAL_VOLUME_CUT,
 ) -> dict[str, Any]:
     """Return read-only Daily and Rodeo step-by-step eligibility for ``market_id``."""
@@ -415,7 +496,31 @@ async def diagnose_market_why_not_card(
                         "cut": cut,
                     }
                 else:
-                    daily_steps["volume_rank"] = {"status": "passed", "place": place, "cut": cut}
+                    global_place, global_cut = await _daily_global_pool_rank(
+                        db,
+                        market,
+                        per_kind_cut=daily_per_kind_limit,
+                        global_cut=daily_pool_limit,
+                        my_rn=place,
+                    )
+                    if global_place > global_cut and int(market_id) in fun_ids:
+                        daily_steps["volume_rank"] = {
+                            "status": "passed",
+                            "reason": "skipped_cut_fun_flag",
+                            "place": place,
+                            "cut": cut,
+                            "global_place": global_place,
+                            "global_cut": global_cut,
+                        }
+                    elif global_place > global_cut:
+                        daily_steps["volume_rank"] = {
+                            "status": "dropped",
+                            "reason": "below_volume_cut",
+                            "place": global_place,
+                            "cut": global_cut,
+                        }
+                    else:
+                        daily_steps["volume_rank"] = {"status": "passed", "place": place, "cut": cut}
                 if daily_steps["volume_rank"]["status"] == "passed":
                     daily_steps["parked_or_refused"] = {"status": "not_applicable"}
 

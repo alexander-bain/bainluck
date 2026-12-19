@@ -3550,9 +3550,13 @@ async def game_markets_pg_db(monkeypatch):
     from app.tasks import base as tasks_base
 
     monkeypatch.setattr(tasks_base, "get_task_session", task_session)
-    async with maker() as session:
-        yield session
-    await engine.dispose()
+    try:
+        async with maker() as session:
+            yield session
+    finally:
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda c: Base.metadata.drop_all(c, tables=subset))
+        await engine.dispose()
 
 
 async def _seed_tierless_market_pg(
