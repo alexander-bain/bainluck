@@ -1369,15 +1369,15 @@ async def test_retro_summary_keeps_graders_roles_and_great_vs_plain_keep_distinc
 
     # Unit check including split-account partial grades (acct-c: 2 singles, acct-d: 1 pair)
     decoded_rows = [
-        {"grader": "acct-a", "item_key": s1["item_key"], "grade": "keep", "graded_at": "2026-12-19T10:00:01+00:00"},
-        {"grader": "acct-a", "item_key": s2["item_key"], "grade": "dull", "graded_at": "2026-12-19T10:00:02+00:00"},
-        {"grader": "acct-a", "item_key": p1["item_key"], "grade": "great", "graded_at": "2026-12-19T10:00:03+00:00"},
-        {"grader": "acct-b", "item_key": s1["item_key"], "grade": "great", "graded_at": "2026-12-19T10:01:01+00:00"},
-        {"grader": "acct-b", "item_key": s2["item_key"], "grade": "dull", "graded_at": "2026-12-19T10:01:02+00:00"},
-        {"grader": "acct-b", "item_key": p1["item_key"], "grade": "keep", "graded_at": "2026-12-19T10:01:03+00:00"},
-        {"grader": "acct-c", "item_key": s1["item_key"], "grade": "keep", "graded_at": "2026-12-19T10:02:01+00:00"},
-        {"grader": "acct-c", "item_key": s2["item_key"], "grade": "dull", "graded_at": "2026-12-19T10:02:02+00:00"},
-        {"grader": "acct-d", "item_key": p1["item_key"], "grade": "great", "graded_at": "2026-12-19T10:02:03+00:00"},
+        {"grader": "acct-a", "item_key": s1["item_key"], "grade": "keep", "graded_at": "2025-03-10T10:00:01+00:00"},
+        {"grader": "acct-a", "item_key": s2["item_key"], "grade": "dull", "graded_at": "2025-03-10T10:00:02+00:00"},
+        {"grader": "acct-a", "item_key": p1["item_key"], "grade": "great", "graded_at": "2025-03-10T10:00:03+00:00"},
+        {"grader": "acct-b", "item_key": s1["item_key"], "grade": "great", "graded_at": "2025-03-10T10:01:01+00:00"},
+        {"grader": "acct-b", "item_key": s2["item_key"], "grade": "dull", "graded_at": "2025-03-10T10:01:02+00:00"},
+        {"grader": "acct-b", "item_key": p1["item_key"], "grade": "keep", "graded_at": "2025-03-10T10:01:03+00:00"},
+        {"grader": "acct-c", "item_key": s1["item_key"], "grade": "keep", "graded_at": "2025-03-10T10:02:01+00:00"},
+        {"grader": "acct-c", "item_key": s2["item_key"], "grade": "dull", "graded_at": "2025-03-10T10:02:02+00:00"},
+        {"grader": "acct-d", "item_key": p1["item_key"], "grade": "great", "graded_at": "2025-03-10T10:02:03+00:00"},
     ]
     sum_a = pair_retro_inbox.summarize_retro_grades("label-pair-retro-v1", spec, decoded_rows, grader="acct-a")
     sum_b = pair_retro_inbox.summarize_retro_grades("label-pair-retro-v1", spec, decoded_rows, grader="acct-b")
@@ -1450,6 +1450,128 @@ async def test_retro_summary_keeps_graders_roles_and_great_vs_plain_keep_distinc
             assert helper_rs["by_role"]["pair"] == {"great": 0, "plain_keep": 1, "fix": 0, "dull": 0, "drop": 0}
             assert helper_rs["by_role"]["single"] == {"great": 1, "plain_keep": 0, "fix": 0, "dull": 1, "drop": 0}
             assert helper_rs["complete_triples"] == 1
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case_count", [5, 11])
+async def test_client_item_keys_hide_pair_membership_on_initial_and_resumed_http_payloads(
+    tmp_path: Path, monkeypatch, case_count: int
+):
+    """Checker 7873676892 & Coordinator 7873868806: keys share no triple field on load or resume."""
+    pairs = _pick_unreserved_pairs(case_count)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    cases: list[dict[str, Any]] = []
+    for idx, (left_ext, right_ext) in enumerate(pairs, 1):
+        lm, rm = idx * 100 + 1, idx * 100 + 2
+        lt, rt = f"Opaque card left {idx}", f"Opaque card right {idx}"
+        _add_market(db, lm, left_ext[0], left_ext[1], lt, status="closed", topic="weather")
+        _add_market(db, rm, right_ext[0], right_ext[1], rt, status="closed", topic="weather")
+        cases.append(_case_dict(lm, left_ext, lt, rm, right_ext, rt))
+    db.commit()
+
+    manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_init = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_init.status_code == 200
+            init_body = r_init.json()
+            assert "retro_triples" not in init_body
+            init_items = init_body["items"]
+            assert len(init_items) == case_count * 3
+            assert _shape(init_items) == ("S" * (case_count * 2)) + ("P" * case_count)
+
+            init_parts = [it["item_key"].split(":") for it in init_items]
+            assert all(len(p) == 5 for p in init_parts)
+            assert len({p[2] for p in init_parts}) == case_count * 3
+            assert len({p[4] for p in init_parts}) == case_count * 3
+            assert all(len(it["item_key"]) <= 120 for it in init_items)
+
+            # Save the first single (belonging to some case in the shuffled set)
+            first_single = init_items[0]
+            r_save = await client.post(
+                "/api/admin/ranking/label/answers",
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "item_key": first_single["item_key"],
+                    "position": first_single["position"],
+                    "answer": "keep",
+                },
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_save.status_code == 200
+
+            # Resume: all remaining keys stay completely unlinkable
+            r_resume = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_resume.status_code == 200
+            resume_body = r_resume.json()
+            assert "retro_triples" not in resume_body
+            resume_items = resume_body["items"]
+            assert len(resume_items) == case_count * 3 - 1
+            resume_parts = [it["item_key"].split(":") for it in resume_items]
+            assert len({p[2] for p in resume_parts}) == case_count * 3 - 1
+            assert len({p[4] for p in resume_parts}) == case_count * 3 - 1
+
+            # Rewrite the partner of the saved single in DB + v1 manifest: whole triple withheld
+            saved_title = first_single["card"]["title"]
+            target_case = next(
+                c
+                for c in cases
+                if c["left"]["title"] == saved_title or c["right"]["title"] == saved_title
+            )
+            partner_side = "right" if target_case["left"]["title"] == saved_title else "left"
+            partner_mid = target_case[partner_side]["market_id"]
+            partner_new_title = f"{target_case[partner_side]['title']} rewritten"
+            mkt = db.execute(
+                select(FuturesMarket).where(FuturesMarket.id == partner_mid)
+            ).scalar_one()
+            mkt.name = partner_new_title
+            db.commit()
+
+            drifted_cases: list[dict[str, Any]] = []
+            for c in cases:
+                if c is target_case:
+                    lt = partner_new_title if partner_side == "left" else c["left"]["title"]
+                    rt = partner_new_title if partner_side == "right" else c["right"]["title"]
+                    drifted_cases.append(
+                        _case_dict(
+                            c["left"]["market_id"],
+                            (c["left"]["source"], c["left"]["external_id"]),
+                            lt,
+                            c["right"]["market_id"],
+                            (c["right"]["source"], c["right"]["external_id"]),
+                            rt,
+                        )
+                    )
+                else:
+                    drifted_cases.append(c)
+            drifted_manifest = _write_manifest(tmp_path, "v1", drifted_cases)
+            monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", drifted_manifest)
+
+            r_after_drift = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_after_drift.status_code == 200
+            drift_body = r_after_drift.json()
+            assert drift_body["total_items"] == (case_count - 1) * 3
+            assert drift_body["already_completed"] == 0
+            assert all(saved_title not in json.dumps(it) for it in drift_body["items"])
+            assert all(partner_new_title not in json.dumps(it) for it in drift_body["items"])
     finally:
         app.dependency_overrides.clear()
         db.close()

@@ -79,6 +79,11 @@ def _pair_id_token(left: MarketKey, right: MarketKey) -> str:
     return _sha256_text(json.dumps(sorted([left, right]), separators=(",", ":")))[:24]
 
 
+def _item_wording_tag(role: str, id_token: str, triple_digest: str) -> str:
+    """Derive an unlinkable per-item wording tag bound to the full triple digest."""
+    return _sha256_text(f"retro-tag:{role}:{id_token}:{triple_digest}")[:16]
+
+
 def _saved_wording_digest(served_card_json: Any) -> str | None:
     """Extract the issued wording digest from a stored ``RankingGrade.served_card_json``."""
     if not isinstance(served_card_json, Mapping):
@@ -152,19 +157,17 @@ def is_reserved_pair(left: MarketKey, right: MarketKey) -> bool:
 def single_item_key(
     version: str, source: str, external_id: str, triple_digest: str
 ) -> str:
-    return (
-        f"retro:{version}:{triple_digest[:16]}:"
-        f"single:{_single_id_token(source, external_id)}"
-    )
+    tok = _single_id_token(source, external_id)
+    tag = _item_wording_tag("single", tok, triple_digest)
+    return f"retro:{version}:{tag}:single:{tok}"
 
 
 def pair_item_key(
     version: str, left: MarketKey, right: MarketKey, triple_digest: str
 ) -> str:
-    return (
-        f"retro:{version}:{triple_digest[:16]}:"
-        f"pair:{_pair_id_token(left, right)}"
-    )
+    tok = _pair_id_token(left, right)
+    tag = _item_wording_tag("pair", tok, triple_digest)
+    return f"retro:{version}:{tag}:pair:{tok}"
 
 
 def load_manifest(path: Path | None = None) -> dict[str, Any] | None:
@@ -369,16 +372,18 @@ async def specs(
         if not _matches_db_row(right, by_mid.get(right["market_id"]), allowed_categories):
             continue
         t_digest = _triple_wording_sha256(left, right)
-        d16 = t_digest[:16]
+        left_tag = _item_wording_tag("single", left_tok, t_digest)
+        right_tag = _item_wording_tag("single", right_tok, t_digest)
+        pair_tag = _item_wording_tag("pair", pair_tok, t_digest)
         left_key = single_item_key(version, *left_ext, t_digest)
         right_key = single_item_key(version, *right_ext, t_digest)
         p_key = pair_item_key(version, left_ext, right_ext, t_digest)
         expected_slots = (
-            (("single", left_tok), (d16, left["title_sha256"])),
-            (("single", right_tok), (d16, right["title_sha256"])),
+            (("single", left_tok), (left_tag, left["title_sha256"])),
+            (("single", right_tok), (right_tag, right["title_sha256"])),
             (
                 ("pair", pair_tok),
-                (d16, _pair_wording_sha256(left["title"], right["title"])),
+                (pair_tag, _pair_wording_sha256(left["title"], right["title"])),
             ),
         )
         if any(
