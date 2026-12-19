@@ -185,6 +185,10 @@ describe("LadderSection (Call 362)", () => {
     expect(combosNote).toContain('data-value="65"');
     expect(combosNote).toContain('data-value="0"');
     expect(combosNote).toContain('data-value="63"');
+    expect(combosNote).toContain("Both AI readers picked the pair as a standout");
+    expect(combosNote).toContain("neither AI reader picked either part alone");
+    expect(combosNote).toContain("Human appeal is unknown");
+    expect(combosNote).not.toContain("Exceptional pairs from ordinary parts");
     expect(combosNote).toContain("7862190625");
     expect(combosNote).toContain("7862548817");
     expect(combosNote).toContain("link recovery only");

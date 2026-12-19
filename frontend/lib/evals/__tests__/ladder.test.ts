@@ -144,12 +144,21 @@ describe("Call 362 /evals four-step ladder record", () => {
       }),
       expect.objectContaining({
         kind: "comparison",
+        before: expect.stringContaining("Both AI readers picked the pair as a standout"),
         firstNumerator: 2,
         firstDenominator: 65,
         secondNumerator: 0,
         secondDenominator: 63,
+        after: expect.stringContaining("Human appeal is unknown."),
       }),
     ]);
+    const secondComboItem = byKey["combinations-found"].note?.items[1];
+    expect(secondComboItem?.before).toContain("neither AI reader picked either part alone");
+    expect(secondComboItem?.after).toContain("shuffled");
+    for (const item of byKey["combinations-found"].note?.items ?? []) {
+      expect(item.before).not.toContain("Exceptional pairs from ordinary parts");
+      expect(item.after).not.toContain("Exceptional pairs from ordinary parts");
+    }
     expect(byKey["combinations-found"].note?.footnote).toContain("link recovery only");
     expect(byKey["combinations-found"].note?.footnoteSource?.href).toContain("7862548817");
   });
