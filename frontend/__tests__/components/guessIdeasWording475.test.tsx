@@ -205,3 +205,134 @@ test("sends canonical item_key with displayed_title_sha256 and prompts reload on
   expect(secondPayload.displayed_title_sha256).toBe(sha256Hex(UPDATED_TITLE));
   expect(write).toHaveBeenCalledTimes(2);
 });
+
+const EXTRA_BATCH_ID = "label-guess-ideas-v1-extra-01";
+const EXTRA_META = {
+  ...META,
+  batch_id: EXTRA_BATCH_ID,
+  title: "Would you play? · Extra 1",
+  short_label: "Would you play? · Extra 1",
+  total_items: 2,
+  completed_count: 0,
+  start_here: false,
+};
+
+function makeExtraDetail(alreadyCompleted: number) {
+  return {
+    ...EXTRA_META,
+    completed_count: alreadyCompleted,
+    already_completed: alreadyCompleted,
+    examples: [],
+    instructions: ["Great and Keep stay separate."],
+    choices: CHOICES,
+    items: [1, 2]
+      .filter((pos) => pos > alreadyCompleted)
+      .map((pos) => ({
+      item_key: `fun:kalshi:extra-${pos}`,
+      position: pos,
+      kind: "keep_fix_drop",
+      prompt: "Would you want to guess the chance?",
+      card: {
+        title: `Will it snow at Paperport Extra ${pos}?`,
+        category: "weather",
+        date_line: "",
+        layout: "bare",
+        preview_rows: [],
+        what_to_check: [],
+        footer_note: "From the archive.",
+      },
+    })),
+  };
+}
+
+test("explicit ?batch= missing from inbox shows notice and never opens another set", async () => {
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  const requestedPaths: string[] = [];
+
+  read.mockImplementation(async (path: string) => {
+    requestedPaths.push(path);
+    if (path.startsWith(batchesPath(true))) {
+      return {
+        batches: [
+          META,
+          {
+            ...META,
+            batch_id: "label-guess-ideas-v1-02",
+            title: "Would you play? · Set 2",
+            short_label: "Would you play? · Set 2",
+            start_here: false,
+          },
+        ],
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+
+  await renderPage();
+
+  const alert = host.querySelector('[data-testid="missing-picked-batch"]');
+  expect(alert).not.toBeNull();
+  expect(alert?.textContent).toContain("This requested set is not in your inbox right now.");
+  expect(host.textContent).not.toContain("Start cards");
+  expect(host.textContent).not.toContain("Continue (");
+  expect(requestedPaths.some((p) => p.includes(`/batch/${BATCH_ID}`))).toBe(false);
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("extra-01 present in inbox opens, saves card 1, pauses, and resumes on card 2", async () => {
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let doneCount = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return {
+        batches: [
+          META,
+          { ...EXTRA_META, completed_count: doneCount },
+        ],
+      };
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      return makeExtraDetail(doneCount);
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+
+  write.mockImplementation(async (_url, _secret, req: RequestInit) => {
+    doneCount = 1;
+    return {
+      ok: true,
+      json: async () => ({
+        ...JSON.parse(String(req.body)),
+        surface: SURFACE,
+        status: "ok",
+      }),
+    };
+  });
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  expect(host.textContent).toContain("Will it snow at Paperport Extra 1?");
+
+  await clickButton("Keep");
+  expect(host.textContent).toContain("Will it snow at Paperport Extra 2?");
+  expect(write).toHaveBeenCalledTimes(1);
+  const payload = JSON.parse(String(write.mock.calls[0][2].body));
+  expect(payload.batch_id).toBe(EXTRA_BATCH_ID);
+  expect(payload.displayed_title_sha256).toBe(sha256Hex("Will it snow at Paperport Extra 1?"));
+
+  // Pause & reopen from inbox: resumes directly on card 2
+  act(() => root.unmount());
+  host.remove();
+  host = document.createElement("main");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  window.history.replaceState({}, "", "/grade/label");
+
+  await renderPage();
+  await clickButton("Would you play? · Extra 1");
+  await clickButton("Continue (1 left)");
+  await dismissGuideIfShown();
+  expect(host.textContent).toContain("Will it snow at Paperport Extra 2?");
+});

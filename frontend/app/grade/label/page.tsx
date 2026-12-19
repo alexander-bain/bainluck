@@ -315,6 +315,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
         }
         setSelectedBatchId((selected) => {
+          if (selected && selected === explicitSelection.current) return selected;
           if (available.some((b) => b.batch_id === selected) &&
               (!res.inbox_order || selected === explicitSelection.current)) return selected;
           if (res.inbox_order) {
@@ -904,20 +905,28 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     // The server may have marked a row now folded into Optional grading.
     // Use the first remaining row in its order for both the mark and the action.
     const startId = (canCompare && inboxOrder) || first?.start_here ? first?.id : undefined;
-    const selectedBatchMeta = byId.get(pickedBatch) ?? (startId ? byId.get(startId) : currentBatch);
+    const missingPickedBatch = Boolean(
+      pickedBatch && initialBatchesLoaded && !batchesError && !byId.has(pickedBatch),
+    );
+    const selectedBatchMeta = missingPickedBatch
+      ? undefined
+      : (byId.get(pickedBatch) ?? (startId ? byId.get(startId) : currentBatch));
     const directStart = selectedBatchMeta != null &&
       selectedBatchMeta.batch_id.startsWith("label-cu-") && selectedBatchMeta.example_count === 0;
     const alreadyDidExamples = Boolean(selectedBatchMeta && examplesDoneMap[selectedBatchMeta.batch_id]);
     const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
     const optionalSelection = selectedBatchMeta && secondary(selectedBatchMeta.batch_id)
       && pickedBatch !== selectedBatchMeta.batch_id;
-    const linkedStart = startId && !byId.has(startId) && !byId.has(pickedBatch) ? startId : undefined;
+    const linkedStart = missingPickedBatch
+      ? undefined
+      : (startId && !byId.has(startId) && !byId.has(pickedBatch) ? startId : undefined);
     const startMark = (
       <span className="mb-1 block text-xs font-bold text-accent-brand">Start here</span>
     );
 
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
-      const active = !linkedStart && !optionalSelection && b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
+      const active = !missingPickedBatch && !linkedStart && !optionalSelection
+        && b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
       const remaining = Math.max(0, b.total_items - b.completed_count);
       const breakdown = inboxBreakdown(b);
       const progressBadge =
@@ -1198,6 +1207,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 : otherById.get(linkedStart);
               if (linked) return <Link data-testid="label-linked-start" className={style}
                 href={linked.href}>Start {linked.title}</Link>;
+            }
+            if (missingPickedBatch) {
+              return (
+                <p
+                  role="alert"
+                  data-testid="missing-picked-batch"
+                  className="mt-5 rounded-lg border border-status-loss/40 bg-surface-elevated p-3 text-sm text-text-primary"
+                >
+                  This requested set is not in your inbox right now.
+                </p>
+              );
             }
             if (optionalSelection) return null;
             if (!selectedBatchMeta) return local ? <p role="status">No local assignments.</p> : null;

@@ -27,6 +27,7 @@ from app.utils.outside_test_set import KEEP_FIX_DROP_CHOICES, KEEP_FIX_DROP_INST
 from app.utils.unified_labeling import SURFACE_LABEL_TRIAGE, _triage_card
 
 PATH = Path(__file__).resolve().parents[2] / "data/labeling/guess_ideas_852.json"
+EXTRA_BATCH_ID = f"{IDEAS_PREFIX}extra-01"
 
 
 # The remaining archive block was offered without a private singles screen.
@@ -210,8 +211,7 @@ async def resolve(
 
 def window(options: list[dict], *, owner: bool = False) -> list[dict]:
     """Keep one next set within reach without filling the screen with the backlog."""
-    waiting = 0
-    visible = []
+    eligible = []
     for option in options:
         if option["batch_id"].startswith(IDEAS_PREFIX):
             if (
@@ -222,9 +222,35 @@ def window(options: list[dict], *, owner: bool = False) -> list[dict]:
                 continue
             if not option["total_items"]:
                 continue
-            if option["completed_count"] < option["total_items"]:
-                waiting += 1
-                if waiting > 2:
-                    continue
-        visible.append(option)
-    return visible
+        eligible.append(option)
+
+    incomplete = [
+        option
+        for option in eligible
+        if option["batch_id"].startswith(IDEAS_PREFIX)
+        and option["completed_count"] < option["total_items"]
+    ]
+    keep_incomplete: list[str] = []
+    for option in incomplete:
+        if option["completed_count"] > 0 and len(keep_incomplete) < 2:
+            keep_incomplete.append(option["batch_id"])
+    if len(keep_incomplete) < 2 and any(
+        option["batch_id"] == EXTRA_BATCH_ID
+        and option["batch_id"] not in keep_incomplete
+        for option in incomplete
+    ):
+        keep_incomplete.append(EXTRA_BATCH_ID)
+    for option in incomplete:
+        if len(keep_incomplete) >= 2:
+            break
+        if option["batch_id"] not in keep_incomplete:
+            keep_incomplete.append(option["batch_id"])
+    keep_set = set(keep_incomplete)
+
+    return [
+        option
+        for option in eligible
+        if not option["batch_id"].startswith(IDEAS_PREFIX)
+        or option["completed_count"] >= option["total_items"]
+        or option["batch_id"] in keep_set
+    ]

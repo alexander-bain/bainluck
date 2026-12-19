@@ -782,3 +782,88 @@ async def test_prior_legacy_answers_preserved_and_two_accounts_report_great_apar
         assert owner_is["answered_items"] == 3
         assert first_is["counts"] == {"great": 1, "plain_keep": 2, "fix": 0, "dull": 0, "drop": 0}
         assert first_is["answered_items"] == 3
+
+
+def _window_rows(
+    *,
+    completed: set[str] = frozenset(),
+    partial: dict[str, int] | None = None,
+    extra: tuple[int, int] | None = (0, 40),
+    include_archive_closed: bool = False,
+) -> list[dict]:
+    partial = partial or {}
+    ids = [f"{fun.IDEAS_PREFIX}{i:02d}" for i in range(1, 6)]
+    if extra is not None:
+        ids.append(ideas.EXTRA_BATCH_ID)
+    ids.extend(f"{fun.IDEAS_PREFIX}{i:02d}" for i in range(6, 16 if include_archive_closed else 11))
+    rows = []
+    for bid in ids:
+        if bid == ideas.EXTRA_BATCH_ID and extra is not None:
+            done, total = extra
+        elif bid in completed:
+            done, total = 40, 40
+        else:
+            done, total = partial.get(bid, 0), 40
+        rows.append({"batch_id": bid, "completed_count": done, "total_items": total})
+    return rows
+
+
+def test_window_gives_extra_slot_when_zero_older_complete():
+    rows = _window_rows()
+    vis = [r["batch_id"] for r in ideas.window(rows, owner=True)]
+    assert vis == [f"{fun.IDEAS_PREFIX}01", ideas.EXTRA_BATCH_ID]
+
+
+def test_window_gives_extra_slot_when_five_older_complete():
+    completed = {f"{fun.IDEAS_PREFIX}{i:02d}" for i in range(1, 6)}
+    rows = _window_rows(completed=completed)
+    vis = [r["batch_id"] for r in ideas.window(rows, owner=True)]
+    assert vis == [
+        *(f"{fun.IDEAS_PREFIX}{i:02d}" for i in range(1, 6)),
+        ideas.EXTRA_BATCH_ID,
+        f"{fun.IDEAS_PREFIX}06",
+    ]
+
+
+def test_window_preserves_one_in_progress_older_set_alongside_extra():
+    in_prog = f"{fun.IDEAS_PREFIX}03"
+    rows = _window_rows(partial={in_prog: 1})
+    vis = [r["batch_id"] for r in ideas.window(rows, owner=True)]
+    assert vis == [in_prog, ideas.EXTRA_BATCH_ID]
+
+
+def test_window_preserves_two_in_progress_older_sets_without_evicting():
+    p1, p2 = f"{fun.IDEAS_PREFIX}01", f"{fun.IDEAS_PREFIX}02"
+    rows = _window_rows(partial={p1: 2, p2: 3})
+    vis = [r["batch_id"] for r in ideas.window(rows, owner=True)]
+    assert vis == [p1, p2]
+
+
+def test_window_keeps_paused_extra_visible_on_resume():
+    rows = _window_rows(extra=(1, 40))
+    vis = [r["batch_id"] for r in ideas.window(rows, owner=True)]
+    assert vis == [f"{fun.IDEAS_PREFIX}01", ideas.EXTRA_BATCH_ID]
+
+
+@pytest.mark.parametrize("extra", [None, (0, 0), (40, 40)])
+def test_window_normal_when_extra_absent_empty_or_complete(extra):
+    rows = _window_rows(extra=extra)
+    vis = [r["batch_id"] for r in ideas.window(rows, owner=True)]
+    if extra == (40, 40):
+        assert vis == [
+            f"{fun.IDEAS_PREFIX}01",
+            f"{fun.IDEAS_PREFIX}02",
+            ideas.EXTRA_BATCH_ID,
+        ]
+    else:
+        assert vis == [f"{fun.IDEAS_PREFIX}01", f"{fun.IDEAS_PREFIX}02"]
+
+
+def test_window_still_filters_archive_closed_for_owner():
+    closed = f"{fun.IDEAS_PREFIX}11"
+    rows = _window_rows(partial={closed: 5}, include_archive_closed=True)
+    vis_owner = [r["batch_id"] for r in ideas.window(rows, owner=True)]
+    assert closed not in vis_owner
+    assert ideas.EXTRA_BATCH_ID in vis_owner
+    vis_other = [r["batch_id"] for r in ideas.window(rows, owner=False)]
+    assert vis_other == [ideas.EXTRA_BATCH_ID, closed]
