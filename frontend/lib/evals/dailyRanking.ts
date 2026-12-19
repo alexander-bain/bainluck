@@ -1,0 +1,169 @@
+export interface DailyRankingSide {
+  great_20: number;
+  great_or_keep_20: number;
+  subjects_20: number;
+}
+
+export type DailyRankingDecision =
+  | "baseline"
+  | "incomplete"
+  | "invalid"
+  | "hold"
+  | "promote";
+
+export interface DailyRankingDay {
+  area: "fun";
+  day: string;
+  decision: DailyRankingDecision;
+  graded: number;
+  eligible: number;
+  champion: DailyRankingSide | null;
+  challenger: DailyRankingSide | null;
+}
+
+export interface DailyRankingResponse {
+  days: DailyRankingDay[];
+}
+
+export const DAILY_RANKING_VERDICTS: Record<DailyRankingDecision, string> = {
+  baseline: "First complete review. The current ranking stays.",
+  hold: "The challenger did not clear every check. The current ranking stays.",
+  promote: "The challenger earned the next turn.",
+  incomplete: "Partial review. The current ranking stays.",
+  invalid: "We could not verify this review. The current ranking stays.",
+};
+
+export const DAILY_RANKING_MEASURES = [
+  ["great_20", "Great"],
+  ["great_or_keep_20", "Great or Keep"],
+  ["subjects_20", "Distinct subjects"],
+] as const;
+
+export const DAILY_RANKING_COPY = {
+  heading: "Daily ranking",
+  caption: "Results among each ranking's top twenty",
+  columnLabel: "Best twenty",
+  championLabel: "Champion",
+  challengerLabel: "Challenger",
+  unscoredLabel: "Unscored",
+  earlierDaysLabel: "Earlier days",
+  emptyLabel: "No blind comparisons have closed yet.",
+  unavailableLabel: "Daily rankings are unavailable.",
+  loadingLabel: "Loading daily rankings…",
+  gradedSuffix: "eligible markets graded.",
+  sourceLabel: "Daily ranking totals",
+  footnote:
+    "The champion picks today's markets. Both rankings share a blind review. Each market counts once. A majority of its graders must agree for it to count as Great.",
+} as const;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isValidIsoDate(day: unknown): day is string {
+  if (typeof day !== "string" || !/^\d{4}-\d\d-\d\d$/.test(day)) {
+    return false;
+  }
+  const parsed = Date.parse(day);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === day;
+}
+
+export function isValidDailyRankingSide(side: unknown): side is DailyRankingSide | null {
+  if (side === null) {
+    return true;
+  }
+  if (!isPlainRecord(side)) {
+    return false;
+  }
+  const great = side.great_20;
+  const greatOrKeep = side.great_or_keep_20;
+  const subjects = side.subjects_20;
+  if (
+    typeof great !== "number" ||
+    typeof greatOrKeep !== "number" ||
+    typeof subjects !== "number"
+  ) {
+    return false;
+  }
+  const counts = [great, greatOrKeep, subjects];
+  return (
+    counts.every((n) => Number.isInteger(n) && n >= 0 && n <= 20) &&
+    great <= greatOrKeep
+  );
+}
+
+export function readDailyRankingDays(data: unknown): DailyRankingDay[] | null {
+  if (!isPlainRecord(data)) {
+    return null;
+  }
+  const days = data.days;
+  if (!Array.isArray(days) || days.length > 7) {
+    return null;
+  }
+
+  for (let i = 0; i < days.length; i += 1) {
+    const d = days[i];
+    if (!isPlainRecord(d)) {
+      return null;
+    }
+    if (d.area !== "fun" || !isValidIsoDate(d.day)) {
+      return null;
+    }
+    if (i > 0 && d.day >= (days[i - 1] as DailyRankingDay).day) {
+      return null;
+    }
+    if (
+      typeof d.decision !== "string" ||
+      !Object.prototype.hasOwnProperty.call(DAILY_RANKING_VERDICTS, d.decision)
+    ) {
+      return null;
+    }
+    const graded = d.graded;
+    const eligible = d.eligible;
+    if (
+      typeof graded !== "number" ||
+      typeof eligible !== "number" ||
+      !Number.isInteger(graded) ||
+      !Number.isInteger(eligible) ||
+      eligible < 100 ||
+      eligible > 500 ||
+      graded < 0 ||
+      graded > eligible
+    ) {
+      return null;
+    }
+    if (!isValidDailyRankingSide(d.champion) || !isValidDailyRankingSide(d.challenger)) {
+      return null;
+    }
+    const decision = d.decision as DailyRankingDecision;
+    const champion = d.champion;
+    const challenger = d.challenger;
+    if (decision === "invalid") {
+      if (champion !== null || challenger !== null) {
+        return null;
+      }
+    } else if (decision === "incomplete") {
+      if (graded >= eligible) {
+        return null;
+      }
+    } else if (decision === "baseline") {
+      if (graded !== eligible || champion === null) {
+        return null;
+      }
+    } else if (graded !== eligible || champion === null || challenger === null) {
+      // hold and promote require full grading and both sides scored.
+      return null;
+    }
+  }
+
+  return days as DailyRankingDay[];
+}
+
+export function isDailyRankingWin(row: DailyRankingDay): boolean {
+  return (
+    row.decision === "promote" &&
+    row.graded === row.eligible &&
+    row.champion !== null &&
+    row.challenger !== null
+  );
+}
