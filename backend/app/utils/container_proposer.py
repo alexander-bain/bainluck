@@ -1438,6 +1438,7 @@ def propose_top_containers(
                 now=ref_now,
                 kicker=kicker,
                 family_fingerprint=fam.fingerprint,
+                slug_override=fam.key if fam.kind == "question_template" else None,
             )
 
         for tw in outcome.get("unlinked_twins") or ():
@@ -1693,6 +1694,7 @@ def build_live_kept_collections(
                 now=ref_now,
                 kicker=str(tpl["kicker"]),
                 family_fingerprint=fam.fingerprint,
+                slug_override=str(tpl["slug"]),
             )
             if not outcome.get("accepted"):
                 continue

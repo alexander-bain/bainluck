@@ -3180,6 +3180,7 @@ def propose_container_page_for_family(
     now: datetime | None = None,
     kicker: str | None = None,
     family_fingerprint: str | None = None,
+    slug_override: str | None = None,
 ) -> dict[str, Any]:
     """Compose a multi-section Kit preview page purely from one family's market structure."""
     ref_now = _parse_iso_dt(now) or datetime.now(timezone.utc)
@@ -3244,7 +3245,11 @@ def propose_container_page_for_family(
             "variants": [],
         }
 
-    slug = _slugify(headline)
+    slug = (
+        str(slug_override).strip().lower()
+        if isinstance(slug_override, str) and slug_override.strip()
+        else _slugify(headline)
+    )
     resolved_kicker = (kicker or resolve_kicker(clean_markets)).upper()
     used_ids: set[int] = set()
     sections: list[dict[str, Any]] = []

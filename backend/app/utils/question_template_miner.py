@@ -111,18 +111,25 @@ def podium_contest_and_place(market_or_title: Mapping[str, Any] | str) -> tuple[
         return f"event:{event_id}", rank
 
     # When no structured id exists, prefer the explicit named contest ("in/at/of the ...")
-    # over a broad leading category prefix such as "Athletics:".
+    # or the distinct post-colon contest clause / event_title over a broad prefix such as "Athletics:".
     contest = ""
     m_in = _PODIUM_IN_CONTEST_RE.search(clean)
     if m_in:
         contest = m_in.group(1).strip(" -–—,:;?")
     if not contest and ":" in clean:
-        prefix, _rest = clean.split(":", 1)
-        cand = _PLACE_ANY_RE.sub("", prefix).strip(" -–—,:;?")
-        if cand:
-            contest = cand
+        prefix, rest = clean.split(":", 1)
+        clean_prefix = _PLACE_ANY_RE.sub("", prefix).strip(" -–—,:;?")
+        clean_rest = _PLACE_ANY_RE.sub("", _PODIUM_TAIL_PAREN_RE.sub("", rest)).strip(" -–—,:;?")
+        if clean_prefix and clean_rest:
+            contest = f"{clean_prefix}: {clean_rest}"
+        elif clean_rest:
+            contest = clean_rest
+        elif event_title and event_title.strip().lower() != clean.lower():
+            contest = _PLACE_ANY_RE.sub("", _PODIUM_TAIL_PAREN_RE.sub("", event_title)).strip(" -–—,:;?")
+        elif clean_prefix:
+            contest = clean_prefix
     if not contest and event_title:
-        contest = _PLACE_ANY_RE.sub("", event_title).strip(" -–—,:;?")
+        contest = _PLACE_ANY_RE.sub("", _PODIUM_TAIL_PAREN_RE.sub("", event_title)).strip(" -–—,:;?")
     if not contest:
         stripped = _PLACE_ANY_RE.sub("", clean)
         stripped = _PODIUM_TAIL_PAREN_RE.sub("", stripped)

@@ -1461,6 +1461,7 @@ def test_now23_grows_podium_contest_identity_and_template_refill_identity() -> N
     """Coordinator CHANGES at e857803367: distinct podium contests & full template refill identity."""
     from app.utils.container_proposer import (
         build_live_kept_collections,
+        discover_candidate_families,
         propose_top_containers,
     )
     from app.utils.question_template_miner import (
@@ -1651,5 +1652,64 @@ def test_now23_grows_podium_contest_identity_and_template_refill_identity() -> N
         "Will ___ enact a grid battery mandate?",
         "Will ___ enact a grid battery ban?",
     }
+
+    # Coordinator CHANGES at 32c0727922 (ask 2): every section's collection route agrees
+    # with the canonical template slug on proposal, exact refill, and sibling shape.
+    for page_obj, expected_slug in [
+        (mandate_pages[0], mandate_slug),
+        (exact_refill["collections"][0], mandate_slug),
+        *[
+            (
+                p,
+                mandate_slug
+                if p["question_shape"] == "Will ___ enact a grid battery mandate?"
+                else ban_slug,
+            )
+            for p in both_tpls
+        ],
+    ]:
+        assert page_obj["slug"] == expected_slug
+        assert len(page_obj["sections"]) >= 3
+        for sec in page_obj["sections"]:
+            assert sec["route"] == {
+                "kind": "collection",
+                "id": None,
+                "slug": expected_slug,
+            }, (expected_slug, sec.get("id"), sec.get("route"))
+
+    # Coordinator CHANGES at 32c0727922 (ask 1): no group_id / event_id, distinct event_titles,
+    # dash-form "Athletics: <Race> - 1st/2nd/3rd place?" -> NOT one podium_chances family.
+    def _no_id_market(mid: int, name: str, event_title: str, res_days: int) -> dict[str, Any]:
+        mk = _make_market(mid, name, category="sports", event_title=event_title, prob=0.45, res_days=res_days, now=now)
+        mk.pop("group_id", None)
+        mk.pop("event_id", None)
+        return mk
+
+    six_unrelated_dash = [
+        _no_id_market(9971, "Athletics: Elm Sprint - 1st place?", "Elm Sprint", 30),
+        _no_id_market(9972, "Athletics: Pine Relay - 2nd place?", "Pine Relay", 32),
+        _no_id_market(9973, "Athletics: Cedar Marathon - 3rd place?", "Cedar Marathon", 34),
+        _no_id_market(9974, "Athletics: Birch Hurdles - 1st place?", "Birch Hurdles", 36),
+        _no_id_market(9975, "Athletics: Maple Mile - 2nd place?", "Maple Mile", 38),
+        _no_id_market(9976, "Athletics: Willow Dash - 3rd place?", "Willow Dash", 40),
+    ]
+    assert len({podium_contest_and_place(m)[0] for m in six_unrelated_dash}) == 6
+    fams_unrelated, _ = discover_candidate_families(six_unrelated_dash, now=now, min_markets=5)
+    assert not any(f.kind == "question_kind" and f.key == "podium_chances" for f in fams_unrelated), fams_unrelated
+
+    # True same-race control (two contests, 1st/2nd/3rd each, no group_id/event_id) DOES form podium_chances
+    six_same_race_dash = [
+        _no_id_market(9981, "Athletics: Elm Sprint - 1st place?", "Elm Sprint", 30),
+        _no_id_market(9982, "Athletics: Elm Sprint - 2nd place?", "Elm Sprint", 30),
+        _no_id_market(9983, "Athletics: Elm Sprint - 3rd place?", "Elm Sprint", 30),
+        _no_id_market(9984, "Athletics: Oak Dash - 1st place?", "Oak Dash", 45),
+        _no_id_market(9985, "Athletics: Oak Dash - 2nd place?", "Oak Dash", 45),
+        _no_id_market(9986, "Athletics: Oak Dash - 3rd place?", "Oak Dash", 45),
+    ]
+    assert len({podium_contest_and_place(m)[0] for m in six_same_race_dash}) == 2
+    fams_same, _ = discover_candidate_families(six_same_race_dash, now=now, min_markets=5)
+    pod_fams_same = [f for f in fams_same if f.kind == "question_kind" and f.key == "podium_chances"]
+    assert len(pod_fams_same) == 1
+    assert set(pod_fams_same[0].member_ids) == {9981, 9982, 9983, 9984, 9985, 9986}
 
 
