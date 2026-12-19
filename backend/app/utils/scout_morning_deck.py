@@ -493,14 +493,11 @@ def read_scout_morning_deck_sealed_key(
                 raise ScoutDeckKeyUnavailableError("Corrupt sealed scout deck member_ids")
             parsed_mids = []
             for mid in raw_mids:
-                if isinstance(mid, bool):
-                    raise ScoutDeckKeyUnavailableError("Corrupt sealed scout deck member_id")
-                try:
-                    parsed_mids.append(int(mid))
-                except (TypeError, ValueError) as bad_member_id:
+                if isinstance(mid, bool) or not isinstance(mid, int) or mid <= 0:
                     raise ScoutDeckKeyUnavailableError(
                         "Malformed member_id in sealed scout deck key"
-                    ) from bad_member_id
+                    )
+                parsed_mids.append(mid)
         entries[str(item_id)] = {
             "origin": origin,
             "slug": str(val.get("slug") or ""),

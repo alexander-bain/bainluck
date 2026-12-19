@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -549,6 +550,28 @@ async def test_scout_morning_deck_sealed_key_route_reads_without_writing_and_ver
         assert (
             await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
         ).status_code == 503
+
+        # Float, negative, zero, and numeric-string member_ids must never be silently coerced
+        for bad_mids in ([678.75], [-5], [0], ["678"]):
+            bad_doc = json.loads(json.dumps(valid_doc))
+            bad_doc["entries"][first_id]["member_ids"] = bad_mids
+            bad_canon = json.dumps(bad_doc["entries"], separators=(",", ":"), sort_keys=True)
+            bad_doc["sealed_key_sha256"] = hashlib.sha256(bad_canon.encode("utf-8")).hexdigest()
+            rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(bad_doc)
+            assert (
+                await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+            ).status_code == 503
+
+        # Valid positive integer member_ids round-trip unchanged with hash_verified=True
+        good_mids = json.loads(json.dumps(valid_doc))
+        good_mids["entries"][first_id]["member_ids"] = [101, 202, 678]
+        good_canon = json.dumps(good_mids["entries"], separators=(",", ":"), sort_keys=True)
+        good_mids["sealed_key_sha256"] = hashlib.sha256(good_canon.encode("utf-8")).hexdigest()
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(good_mids)
+        r_good_mids = await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        assert r_good_mids.status_code == 200
+        assert r_good_mids.json()["hash_verified"] is True
+        assert r_good_mids.json()["entries"][first_id]["member_ids"] == [101, 202, 678]
 
         # Entry checks: missing origin and non-object entry each return 503
         no_origin = json.loads(json.dumps(valid_doc))
