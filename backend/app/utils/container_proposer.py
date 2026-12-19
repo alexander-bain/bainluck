@@ -466,11 +466,11 @@ _RUSSIA_ACTOR_RE = re.compile(
     re.IGNORECASE,
 )
 _RUSSIA_COMBAT_EXCLUDE_RE = re.compile(
-    r"\b(?:combat|nato|war|invade|invasion|nuclear|nuke|attack|strike|troops|missile|ceasefire|"
-    r"military|clash|battlefield|annex|capture|seize|occupy|reclaim|retake|advance|encircle|"
-    r"shelling|bomb(?:ing)?|drone|mobilization|conscription|prisoner\s+exchange|"
-    r"cede\s+territory|sovereignty\s+over|coup|plague|out\s+as\s+president|frontline|"
-    r"front\s+line|peace\s+combo)\b"
+    r"\b(?:combat|nato|war|invade|invasion|nuclear|nuke|attacks?|strikes?|airstrikes?|troops|"
+    r"missiles?|rockets?|artillery|ceasefire|military|clash|battlefield|annex|capture|seize|"
+    r"occupy|reclaim|retake|advance|encircle|shelling|bomb(?:ing|s)?|drones?|target(?:s|ed|ing)?|"
+    r"mobilization|conscription|prisoner\s+exchange|cede\s+territory|sovereignty\s+over|"
+    r"coup|plague|out\s+as\s+president|frontline|front\s+line|peace\s+combo)\b"
     r"|\bwhich\s+cities\s+will\s+russia\s+enter\b"
     r"|\bwill\s+(?:russia|russian\s+forces?)\s+enter\b",
     re.IGNORECASE,

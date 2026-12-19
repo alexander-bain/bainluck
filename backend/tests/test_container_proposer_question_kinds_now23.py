@@ -1966,6 +1966,9 @@ def test_call429_preview_to_refill_parity_and_weak_title_rules() -> None:
         ("Ukraine recognizes Russian sovereignty over its territory by 2027?", "politics"),
         ("Russia coup attempt by 2027?", "politics"),
         ("Putin out as President of Russia by December 31, 2026?", "politics"),
+        ("Will Russia target Lydon tomorrow?", "politics"),
+        ("Will Russia launch drones at Lydon?", "politics"),
+        ("Will Russia fire missiles at Lydon?", "politics"),
     ]
     for title, cat in russia_negatives:
         assert classify_question_kind({"name": title, "category": cat}) is None, (title, cat)
