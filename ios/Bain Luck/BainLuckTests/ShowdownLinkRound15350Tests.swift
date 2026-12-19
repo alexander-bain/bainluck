@@ -1136,10 +1136,10 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
     private func makeWarmPlayDoorWindow(
         coordinator: NavigationCoordinator,
         service: any ShowdownLinkRoundServiceProtocol15350
-    ) -> (UIWindow, UIHostingController<WarmPlayDoorHost16275>) {
+    ) -> (UIWindow, UIViewController) {
         DailyGameAXTreeCall227.ensureAutomationEnabled()
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let host = UIHostingController(rootView: WarmPlayDoorHost16275(coordinator: coordinator, service: service))
+        let host = hostForMeasurement(WarmPlayDoorHost16275(coordinator: coordinator, service: service), at: .large)
         host.overrideUserInterfaceStyle = .light
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
