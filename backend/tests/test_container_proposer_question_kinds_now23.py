@@ -1180,6 +1180,8 @@ async def test_now23_grows_reviewer_asks_prefilter_counts_and_nine_membership_or
         ("presidential_run_announcements", "Will Dana Brooks announce a 2028 presidential run?", "politics"),
         ("time_person_of_the_year", "Who will be Time Person of the Year 2026?", "culture"),
         ("acquisitions", "Will TerraGrid be acquired in 2026?", "tech"),
+        ("acquisitions", "Apex Holdings acquires CloudForge in 2027?", "economics"),
+        ("acquisitions", "Will Apex Holdings announce acquiring CloudForge?", "economics"),
         ("podium_chances", "Alpine Giant Slalom 2nd Place", "sports"),
     ]
     for expected_kind, title, cat in parity_cases:

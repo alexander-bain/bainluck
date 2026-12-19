@@ -447,7 +447,7 @@ _QUESTION_KIND_SQL_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "acquisitions",
-        (r"\m(?:acquir(?:e|ed)|acquisition|acquihir(?:e|ed))\M",),
+        (r"\m(?:acquir(?:e|ed|es|ing)|acquisition|acquihir(?:e|ed|es|ing))\M",),
     ),
     (
         "podium_chances",

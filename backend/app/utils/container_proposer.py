@@ -519,7 +519,7 @@ _PRESIDENTIAL_RUN_EXCLUDE_RE = re.compile(
 )
 _TIME_PERSON_RE = re.compile(r"\btime(?:'s|\u2019s)?\s+person\s+of\s+the\s+year\b", re.IGNORECASE)
 _ACQUISITIONS_RE = re.compile(
-    r"\b(?:acquir(?:e|ed|es|ing)|acquisition\s+of|acquihir(?:e|ed))\b",
+    r"\b(?:acquir(?:e|ed|es|ing)|acquisition\s+of|acquihir(?:e|ed|es|ing))\b",
     re.IGNORECASE,
 )
 _ACQUISITIONS_CORP_CUE_RE = re.compile(
