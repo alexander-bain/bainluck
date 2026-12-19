@@ -408,6 +408,55 @@ _QUESTION_KIND_SQL_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "ipo_and_launches",
         (r"\m(?:ipo|go\s+public|publicly\s+traded|initial\s+public\s+offering)\M",),
     ),
+    (
+        "album_releases",
+        (r"\malbum\M",),
+    ),
+    (
+        "what_russia_will_do",
+        (r"\m(?:russia|russian|kremlin|moscow)\M",),
+    ),
+    (
+        "relegation",
+        (r"\mrelegat(?:ed|es|e|ing|ion)\M",),
+    ),
+    (
+        "festival_performers",
+        (
+            r"\m(?:coachella|glastonbury|lollapalooza|bonnaroo|governors\s+ball|rolling\s+loud|"
+            r"tomorrowland|primavera(?:\s+sound)?|austin\s+city\s+limits|stagecoach|"
+            r"reading\s+(?:and|&)\s+leeds|electric\s+daisy\s+carnival|music\s+festival|"
+            r"festival)\M",
+        ),
+    ),
+    (
+        "downgrades",
+        (r"\mdowngrad(?:ed|e|es|ing)\M",),
+    ),
+    (
+        "defaults_and_bankruptcies",
+        (r"\m(?:bankrupt(?:cy|cies)?|chapter\s+(?:7|11|13)|default)\M",),
+    ),
+    (
+        "presidential_run_announcements",
+        (r"\m(?:presidential\s+(?:run|campaign|race)|run\s+for\s+president)\M",),
+    ),
+    (
+        "time_person_of_the_year",
+        (r"\mperson\s+of\s+the\s+year\M",),
+    ),
+    (
+        "acquisitions",
+        (r"\m(?:acquir(?:e|ed|es|ing)|acquisition|acquihir(?:e|ed|es|ing))\M",),
+    ),
+    (
+        "podium_chances",
+        (
+            r"\m(?:(?:1st|first|2nd|second|3rd|third)\s+place|"
+            r"finish(?:es|ing)?\s+(?:1st|2nd|3rd)|runner[\s-]+up|"
+            r"(?:gold|silver|bronze)\s+medal)\M",
+        ),
+    ),
 )
 
 
