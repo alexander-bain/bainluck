@@ -24,6 +24,10 @@
  */
 
 import { sportVocab } from "@/lib/marketMapUtils";
+import {
+  readSourceValue,
+  type WinProbabilitySources,
+} from "@/lib/probabilityEvidence";
 import { sportsbookProjectionDrawable } from "@/lib/scoreDifferentialHeading";
 
 export interface ProjectedScorePair {
@@ -190,6 +194,116 @@ export function projectedFinalFormat(
 /** The label the event page prints over whichever pair it holds. */
 export function projectedFinalLabel(sportKey: string | null | undefined): string {
   return projectedFinalFormat(sportKey)?.label ?? "Projected final";
+}
+
+/**
+ * Ruling 815: A (#15829) — leagues where the card and event page project a final
+ * once a spread and total are posted (`americanfootball_*`, `basketball_*`,
+ * `soccer_*`). Excludes baseball, hockey, tennis, fighting, golf, and unknown sports.
+ */
+export function projectsPreGameFinalScore(
+  sportKey: string | null | undefined,
+): boolean {
+  return (
+    sportsbookProjectionDrawable(sportKey ?? undefined) &&
+    projectedFinalFormat(sportKey) !== null
+  );
+}
+
+/**
+ * Call 386 (#15829) — the leagues (`SCHEDULED_FULL_MARKET_SPORTS`) for which
+ * the server polls spread and total every hour at any range.
+ */
+export const SCHEDULED_FULL_MARKET_SPORTS_CALL386: ReadonlySet<string> = new Set([
+  "americanfootball_nfl",
+  "basketball_nba",
+]);
+
+/**
+ * True when `win_probability_sources` shows sportsbook pricing (`betting`
+ * entry or `betting_book_count > 0`) in either decorated or bare-number form.
+ */
+export function hasSportsbookPricingForMissingProj(
+  sources: WinProbabilitySources,
+): boolean {
+  if (!sources || typeof sources !== "object") return false;
+  if (readSourceValue(sources.betting) !== null) return true;
+  const bookCount = readSourceValue(sources.betting_book_count);
+  return bookCount !== null && bookCount > 0;
+}
+
+/**
+ * True only when the fixture carries a valid future start time (`startMs > nowMs`).
+ * Matches iOS `EventState.hasStarted(commenceTime:now:)`: a missing, empty, or
+ * unparseable start time, or `startMs <= nowMs`, counts as started so pending
+ * pregame placeholders ("—" / "No projected final yet...") never linger past start.
+ */
+export function isPregameBeforeStart(
+  commenceTime: string | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!commenceTime) return false;
+  const startMs = Date.parse(commenceTime);
+  if (!Number.isFinite(startMs)) return false;
+  return startMs > nowMs;
+}
+
+/**
+ * Call 386 (#15829) — narrows Ruling 815: A so the pregame missing-Proj. dash
+ * and game-page sentence only appear when the fixture is still scheduled and
+ * has not reached its start time, the sport projects a final, AND either a
+ * sportsbook prices the game (`betting` entry or `betting_book_count > 0`)
+ * or the league is in `SCHEDULED_FULL_MARKET_SPORTS`.
+ */
+export function showsMissingPreGameProjDash(
+  sportKey: string | null | undefined,
+  opts?: {
+    winProbabilitySources?: WinProbabilitySources;
+    hasSportsbookPricing?: boolean;
+    commenceTime?: string | null;
+    status?: string | null;
+    nowMs?: number;
+  },
+): boolean {
+  if (opts?.status !== undefined && opts.status !== null) {
+    if (opts.status.trim().toLowerCase() !== "scheduled") return false;
+  }
+  if (!isPregameBeforeStart(opts?.commenceTime, opts?.nowMs)) return false;
+  if (!projectsPreGameFinalScore(sportKey)) return false;
+  const normalized = (sportKey ?? "").trim().toLowerCase();
+  if (SCHEDULED_FULL_MARKET_SPORTS_CALL386.has(normalized)) return true;
+  if (opts?.hasSportsbookPricing === true) return true;
+  return hasSportsbookPricingForMissingProj(opts?.winProbabilitySources);
+}
+
+/**
+ * Returns true when pregame sportsbook spread/total produced a valid projected
+ * pair, yet Ruling 240: A Rule 2 withheld it because the pair favoured the
+ * opposite side from the card's chance.
+ */
+export function isPreGameProjectedFinalConflict(
+  odds: SportsbookProjectionFields | null | undefined,
+  sportKey: string | null | undefined,
+  chance?: ProjectedChancePair | null,
+): boolean {
+  const pair = sportsbookProjectedPair(odds, sportKey);
+  if (!pair) return false;
+  const format = projectedFinalFormat(sportKey);
+  if (!format) return false;
+  if (format.unit === "goals") {
+    if (pair.home <= 0 && pair.away <= 0) return false;
+    const rounded = {
+      home: Math.round(pair.home * 10) / 10,
+      away: Math.round(pair.away * 10) / 10,
+    };
+    return projectedPairConflictsWithChance(rounded, chance, sportKey);
+  }
+  if (pair.home <= 0 || pair.away <= 0) return false;
+  const rounded = {
+    home: Math.round(pair.home),
+    away: Math.round(pair.away),
+  };
+  return projectedPairConflictsWithChance(rounded, chance, sportKey);
 }
 
 /**
@@ -381,18 +495,53 @@ export function liveCardProjectedFinal(
  * one tap back prints nothing. Baseball's run line is not a margin at all, so
  * it keeps its ladder fallback (#8617).
  */
+export interface LadderProjectedPair {
+  home_score: number;
+  away_score: number;
+  spread_source?: string;
+  total_source?: string;
+  spread_sources?: string[];
+  total_sources?: string[];
+}
+
+/**
+ * True when `/history`'s `pm_spread_data.projected_final` was built from
+ * sportsbook spread or total lines (#15527 Call 298).
+ */
+export function ladderPairUsesSportsbooks(
+  ladderPair: LadderProjectedPair | null | undefined,
+): boolean {
+  if (!ladderPair) return false;
+  return (
+    ladderPair.spread_source === "sportsbook" ||
+    ladderPair.total_source === "sportsbook" ||
+    Boolean(ladderPair.spread_sources?.includes("sportsbook")) ||
+    Boolean(ladderPair.total_sources?.includes("sportsbook"))
+  );
+}
+
 export function eventPageProjectedPair(opts: {
   odds: SportsbookProjectionFields | null | undefined;
   sportKey: string | null | undefined;
   /** The row's `commence_time`, which the in-play pair must be measured from. */
   commenceTime: string | null | undefined;
   isLive: boolean;
-  ladderPair: { home_score: number; away_score: number } | null | undefined;
+  /** True when the live blend dropped sportsbooks (Decision 763: A, Call 298). */
+  booksSittingOut?: boolean;
+  ladderPair: LadderProjectedPair | null | undefined;
 }): { home_score: number; away_score: number } | null {
   if (opts.isLive) {
     const live = admittedLiveProjection(opts.odds, opts.sportKey, opts.commenceTime);
     if (live) return { home_score: live.home, away_score: live.away };
     if (opts.odds?.live_projection != null) return null;
+    const withheldByServer =
+      opts.booksSittingOut === true ||
+      (opts.odds != null &&
+        opts.odds.projected_home_score === null &&
+        opts.odds.projected_away_score === null);
+    if (withheldByServer && ladderPairUsesSportsbooks(opts.ladderPair)) {
+      return null;
+    }
   } else {
     const sportsbook = sportsbookProjectedPair(opts.odds, opts.sportKey);
     if (sportsbook) {

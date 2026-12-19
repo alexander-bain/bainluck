@@ -187,10 +187,65 @@ def _normalize_returncode(rc: int) -> int:
     return rc if rc > 0 else 128 + abs(rc)
 
 
+def resolve_shard_files(
+    shard: int,
+    total_shards: int,
+    *,
+    plan_path: Path | None = None,
+    event_name: str | None = None,
+) -> tuple[list[str], str]:
+    """Return `(files, label)` for `--shard`, enforcing PR-only sliced plans and fail-closed checks."""
+    if event_name is None:
+        event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+    if plan_path is not None:
+        if plan_path.is_file():
+            try:
+                plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise SystemExit(f"::error::unreadable PR shard plan {plan_path}: {exc}") from exc
+            mode = plan.get("mode") if isinstance(plan, dict) else None
+            if mode == "sliced":
+                if os.environ.get("CI") == "true" and event_name != "pull_request":
+                    raise SystemExit(
+                        f"::error::refusing sliced PR shard plan outside pull_request (event={event_name!r})"
+                    )
+                bins = plan.get("bins")
+                shards = plan.get("shards")
+                if (
+                    not isinstance(shards, int)
+                    or not isinstance(bins, list)
+                    or shards != len(bins)
+                    or not (1 <= shards < total_shards)
+                ):
+                    raise SystemExit(f"::error::invalid sliced PR shard plan shape: shards={shards!r}")
+                if shard < 1 or shard > len(bins):
+                    raise SystemExit(f"::error::sliced PR shard {shard} exceeds planned shards {len(bins)}")
+                raw_bin = bins[shard - 1]
+                if (
+                    not isinstance(raw_bin, list)
+                    or not raw_bin
+                    or not all(isinstance(item, str) and item.startswith("tests/") for item in raw_bin)
+                ):
+                    raise SystemExit(f"::error::sliced PR shard {shard}/{len(bins)} resolved to empty/invalid files")
+                return sorted(set(raw_bin)), f"sliced PR shard {shard}/{len(bins)}"
+        elif os.environ.get("CI") == "true" and event_name == "pull_request":
+            raise SystemExit(f"::error::missing PR shard plan at {plan_path} on pull_request")
+
+    all_files = ci_shard.discover_test_files()
+    bins = ci_shard.partition(all_files, total_shards)
+    if shard < 1 or shard > len(bins):
+        raise SystemExit(f"invalid --shard {shard} for --of {total_shards}")
+    files = bins[shard - 1]
+    if not files:
+        raise SystemExit(f"::error::shard {shard} of {total_shards} resolved to ZERO test files")
+    return files, f"shard {shard}/{total_shards}"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shard", type=int, help="1-based shard index")
     parser.add_argument("--of", type=int, help="total shards")
+    parser.add_argument("--plan", help="Optional PR shard plan JSON written by pr_impact_tests.py")
     parser.add_argument("--files-json", help="JSON list of backend-relative test paths")
     parser.add_argument("--files", nargs="*", help="explicit backend-relative test paths")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
@@ -204,18 +259,12 @@ def main(argv: list[str] | None = None) -> int:
     elif args.files is not None:
         files = sorted(set(args.files))
     elif args.shard is not None and args.of is not None:
-        all_files = ci_shard.discover_test_files()
-        bins = ci_shard.partition(all_files, args.of)
-        if args.shard < 1 or args.shard > len(bins):
-            raise SystemExit(f"invalid --shard {args.shard} for --of {args.of}")
-        files = bins[args.shard - 1]
-        if not files:
-            print(
-                f"::error::shard {args.shard} of {args.of} resolved to ZERO test files",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"shard {args.shard}/{args.of}: {len(files)} test files")
+        files, label = resolve_shard_files(
+            args.shard,
+            args.of,
+            plan_path=Path(args.plan) if args.plan else None,
+        )
+        print(f"{label}: {len(files)} test files")
     else:
         raise SystemExit("provide either --shard/--of, --files-json, or --files")
 

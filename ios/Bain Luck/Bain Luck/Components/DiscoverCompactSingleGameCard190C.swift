@@ -425,7 +425,7 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
                         .frame(width: effectivePregameWidth, alignment: .trailing)
                         .padding(.leading, model.headers.score != nil ? scoreToPregameGutter : 0)
                         .accessibilityHidden(preText.isEmpty)
-                        .accessibilityLabel(spokenProbabilityText(preText))
+                        .accessibilityLabel(Self.pregameSpokenLabel190C(preText, isProjColumn: isProjColumn, isAccessibilityArm: false))
                 }
 
                 if model.headers.primary != nil {
@@ -500,6 +500,9 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
         }
         if model.headers.pregame != nil {
             let isProjColumn = model.headers.pregame == "Proj."
+            let preSpoken = row.pregameText.map {
+                Self.pregameSpokenLabel190C($0, isProjColumn: isProjColumn, isAccessibilityArm: true)
+            } ?? ""
             Text(row.pregameText ?? "")
                 .font(HeadlineStyleTable199.secondNumbers(
                     .card,
@@ -511,7 +514,7 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(width: effectivePregameWidth, alignment: .trailing)
                 .padding(.leading, model.headers.score != nil ? scoreToPregameGutter : 0)
-                .accessibilityLabel(row.pregameText.map { isProjColumn ? "Projected \(spokenProbabilityText($0))" : "Pregame \(spokenProbabilityText($0))" } ?? "")
+                .accessibilityLabel(preSpoken)
         }
         if let primaryHeader = model.headers.primary {
             primaryCellView(row)
@@ -542,6 +545,20 @@ struct DiscoverCompactSingleGameCard190CView<ProjectionLines: View, FooterRow: V
         case .none:
             return ""
         }
+    }
+
+    nonisolated static func pregameSpokenLabel190C(
+        _ text: String,
+        isProjColumn: Bool,
+        isAccessibilityArm: Bool
+    ) -> String {
+        if isProjColumn && text == absentProbabilityMarker {
+            return "No projected final yet"
+        }
+        if isAccessibilityArm {
+            return isProjColumn ? "Projected \(spokenProbabilityText(text))" : "Pregame \(spokenProbabilityText(text))"
+        }
+        return spokenProbabilityText(text)
     }
 
     @ViewBuilder

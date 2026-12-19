@@ -141,7 +141,13 @@ import copy
 import hashlib
 import json
 import logging
+
+try:
+    import orjson as _orjson
+except ImportError:  # pragma: no cover
+    _orjson = None
 import os
+import re
 import time
 import zlib
 from contextvars import ContextVar
@@ -224,7 +230,10 @@ def _compress_l1_payload_str(payload_str: str) -> _CompressedL1Entry:
 
 def _materialize_l1_value(value: Any) -> Any:
     if isinstance(value, _CompressedL1Entry):
-        return decode_shared_payload(zlib.decompress(value.data).decode("utf-8"))
+        raw_bytes = zlib.decompress(value.data)
+        if _orjson is not None:
+            return decode_shared_payload(raw_bytes)
+        return decode_shared_payload(raw_bytes.decode("utf-8"))
     return copy.deepcopy(value)
 
 #: Default staleness bound. The concept build embeds `now`-derived text and pin
@@ -686,10 +695,38 @@ def assert_plain_data(value: Any) -> int:
     """
     nodes = 0
 
-    def _walk(node: Any, depth: int, path: str) -> None:
+    def _walk_fast(node: Any, depth: int) -> None:
         nonlocal nodes
         nodes += 1
-        if nodes > _MAX_NODES:
+        if nodes > _MAX_NODES or depth > _MAX_DEPTH:
+            raise NotPlainData("bounds")
+        if node is None or isinstance(node, _PLAIN_SCALARS):
+            return
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k is not None and not isinstance(k, _KEY_SCALARS):
+                    raise NotPlainData("key")
+                if v is None or isinstance(v, _PLAIN_SCALARS):
+                    nodes += 1
+                    if nodes > _MAX_NODES or depth + 1 > _MAX_DEPTH:
+                        raise NotPlainData("bounds")
+                else:
+                    _walk_fast(v, depth + 1)
+            return
+        if isinstance(node, (list, tuple)):
+            for v in node:
+                if v is None or isinstance(v, _PLAIN_SCALARS):
+                    nodes += 1
+                    if nodes > _MAX_NODES or depth + 1 > _MAX_DEPTH:
+                        raise NotPlainData("bounds")
+                else:
+                    _walk_fast(v, depth + 1)
+            return
+        raise NotPlainData("type")
+
+    def _walk_with_path(node: Any, depth: int, path: str, counter: list[int]) -> None:
+        counter[0] += 1
+        if counter[0] > _MAX_NODES:
             raise NotPlainData(f"value too large to validate at {path}")
         if depth > _MAX_DEPTH:
             raise NotPlainData(f"value nested deeper than {_MAX_DEPTH} at {path}")
@@ -699,17 +736,21 @@ def assert_plain_data(value: Any) -> int:
             for k, v in node.items():
                 if k is not None and not isinstance(k, _KEY_SCALARS):
                     raise NotPlainData(f"dict key of type {type(k).__name__} at {path}")
-                _walk(v, depth + 1, f"{path}[{k!r}]")
+                _walk_with_path(v, depth + 1, f"{path}[{k!r}]", counter)
             return
         if isinstance(node, (list, tuple)):
             for i, v in enumerate(node):
-                _walk(v, depth + 1, f"{path}[{i}]")
+                _walk_with_path(v, depth + 1, f"{path}[{i}]", counter)
             return
         raise NotPlainData(
             f"{type(node).__name__} at {path} is not shareable across requests"
         )
 
-    _walk(value, 0, "value")
+    try:
+        _walk_fast(value, 0)
+    except NotPlainData:
+        _walk_with_path(value, 0, "value", [0])
+        raise
     return nodes
 
 
@@ -967,15 +1008,18 @@ def _encode(node: Any) -> Any:
     if isinstance(node, Decimal):
         return _SCALAR + _SCALAR_DECIMAL + str(node)
     if isinstance(node, tuple):
-        return {_TAG: "tup", "v": [_encode(v) for v in node]}
+        return {_TAG: "tup", "v": [v if (v is None or isinstance(v, (bool, int, float))) else _encode(v) for v in node]}
     if isinstance(node, list):
-        return [_encode(v) for v in node]
+        return [v if (v is None or isinstance(v, (bool, int, float))) else _encode(v) for v in node]
     if isinstance(node, dict):
         # Fast path: a plain string-keyed dict is itself on the wire — which is
         # every dict the feed's cards actually contain. The escaped form exists
         # so the RARE case cannot corrupt anything, not because it is expected.
         if all(isinstance(k, str) for k in node) and _TAG not in node:
-            return {k: _encode(v) for k, v in node.items()}
+            return {
+                k: (v if (v is None or isinstance(v, (bool, int, float))) else _encode(v))
+                for k, v in node.items()
+            }
         return {
             _TAG: "map",
             "v": [[_encode_key(k), _encode(v)] for k, v in node.items()],
@@ -983,8 +1027,33 @@ def _encode(node: Any) -> Any:
     raise _CodecRefused(f"{type(node).__name__} is not representable on the wire")
 
 
+_LONG_DIGIT_RUN_RE = re.compile(r"[0-9]{19,}")
+_LONG_DIGIT_RUN_BYTES_RE = re.compile(rb"[0-9]{19,}")
+
+
+def _has_long_digit_run(raw: Any) -> bool:
+    if isinstance(raw, str):
+        return _LONG_DIGIT_RUN_RE.search(raw) is not None
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        return _LONG_DIGIT_RUN_BYTES_RE.search(raw) is not None
+    return True
+
+
+def _loads_json(raw: str | bytes) -> Any:
+    """Parse JSON via ``orjson`` when safe, falling back to ``json.loads`` so int types match."""
+    if _orjson is not None and not _has_long_digit_run(raw):
+        try:
+            return _orjson.loads(raw)
+        except (_orjson.JSONDecodeError, TypeError):
+            pass
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        raw = bytes(raw).decode("utf-8")
+    return json.loads(raw)
+
+
 def _decode(node: Any) -> Any:
-    if isinstance(node, str):
+    t = type(node)
+    if t is str:
         if not node.startswith(_SCALAR):
             return node
         kind, rest = node[1:2], node[2:]
@@ -1000,16 +1069,16 @@ def _decode(node: Any) -> Any:
         # the writer had a vocabulary this reader does not, and passing it on
         # would be the exact invisible type failure this codec exists to stop.
         raise _CodecRefused(f"unknown scalar tag {node[:2]!r}")
-    if isinstance(node, list):
-        return [_decode(v) for v in node]
-    if not isinstance(node, dict):
+    if t is list:
+        return [_decode(v) if type(v) in (str, list, dict) else v for v in node]
+    if t is not dict:
         return node
     tag = node.get(_TAG)
     if tag is None:
-        return {k: _decode(v) for k, v in node.items()}
+        return {k: (_decode(v) if type(v) in (str, list, dict) else v) for k, v in node.items()}
     raw = node.get("v")
     if tag == "tup":
-        return tuple(_decode(v) for v in raw)
+        return tuple(_decode(v) if type(v) in (str, list, dict) else v for v in raw)
     if tag == "map":
         return {_decode_key(k): _decode(v) for k, v in raw}
     raise _CodecRefused(f"unknown wire tag {tag!r}")
@@ -1025,14 +1094,26 @@ def encode_shared_payload(value: Any) -> str:
     return json.dumps(_encode(value), separators=(",", ":"), ensure_ascii=False)
 
 
-def decode_shared_payload(raw: str) -> Any:
+def decode_shared_payload(raw: str | bytes) -> Any:
     """Inverse of `encode_shared_payload`."""
-    return _decode(json.loads(raw))
+    return _decode(_loads_json(raw))
 
 
 def wire_encode(envelope_json: str) -> bytes:
     """The bytes that go into Redis for one envelope."""
     return zlib.compress(envelope_json.encode("utf-8", "replace"), WIRE_COMPRESS_LEVEL)
+
+
+def _wire_decode_bytes(raw: Any) -> Optional[bytes]:
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        return None
+    try:
+        inflated = zlib.decompressobj().decompress(bytes(raw), MAX_ENVELOPE_BYTES + 1)
+    except zlib.error:
+        return None
+    if len(inflated) > MAX_ENVELOPE_BYTES:
+        return None
+    return inflated
 
 
 def wire_decode(raw: Any) -> Optional[str]:
@@ -1047,13 +1128,8 @@ def wire_decode(raw: Any) -> Optional[str]:
     stops at `MAX_ENVELOPE_BYTES + 1` bytes, so a foreign entry cannot spend a
     worker's event loop expanding before we get the chance to reject it.
     """
-    if not isinstance(raw, (bytes, bytearray, memoryview)):
-        return None
-    try:
-        inflated = zlib.decompressobj().decompress(bytes(raw), MAX_ENVELOPE_BYTES + 1)
-    except zlib.error:
-        return None
-    if len(inflated) > MAX_ENVELOPE_BYTES:
+    inflated = _wire_decode_bytes(raw)
+    if inflated is None:
         return None
     try:
         return inflated.decode("utf-8")
@@ -1456,12 +1532,12 @@ async def forget_stale_cross_worker(
         )
         if result.is_failure or not result.is_ok:
             continue
-        raw = wire_decode(result.value)
+        raw = _wire_decode_bytes(result.value)
         if raw is None:
             continue
         try:
-            envelope = json.loads(raw)
-        except (ValueError, TypeError):
+            envelope = _loads_json(raw)
+        except (ValueError, TypeError, UnicodeDecodeError):
             continue
         if not isinstance(envelope, dict) or envelope.get("ns") != namespace:
             continue
@@ -2486,13 +2562,16 @@ async def _read_cross_worker_inner(
         _bump(namespace, "cross_worker_misses")
         return False, None, 0.0
 
-    raw = wire_decode(result.value)
+    raw = _wire_decode_bytes(result.value)
     if raw is None:
         _bump_failure(namespace, FAIL_UNDECODABLE_WIRE)
         return False, None, 0.0
 
     try:
-        envelope = json.loads(raw)
+        envelope = _loads_json(raw)
+    except UnicodeDecodeError:
+        _bump_failure(namespace, FAIL_UNDECODABLE_WIRE)
+        return False, None, 0.0
     except (ValueError, TypeError):
         _bump_failure(namespace, FAIL_BAD_JSON)
         return False, None, 0.0
@@ -2660,6 +2739,7 @@ async def get_or_build(
     max_age_s: Optional[float] = None,
     reuse_sink: Optional[list] = None,
     clock: Optional[Callable[[], float]] = None,
+    publish_if: Optional[Callable[[Any], bool]] = None,
 ) -> Any:
     """Return the shared artifact for `(namespace, key)`, building it if needed.
 
@@ -2675,6 +2755,9 @@ async def get_or_build(
     the namespace's own TTL. Defaults to the ambient `bind_max_shared_age`
     bound, which is `None` — the namespace TTL — for every caller that has not
     asked for a narrower one.
+
+    A caller may use `publish_if` to serve a usable partial build to this
+    request while keeping both shared tiers reserved for complete builds.
     """
     _clock = clock or time.monotonic
     _ttl = shared_build_ttl_s(namespace) if ttl_s is None else ttl_s
@@ -2784,6 +2867,10 @@ async def get_or_build(
 
         _stats["builds"] += 1
         built = await builder()
+
+        if publish_if is not None and not publish_if(built):
+            _stats["refused"] += 1
+            return built
 
         try:
             # LAT-P274: the count this walk has always taken and always discarded.

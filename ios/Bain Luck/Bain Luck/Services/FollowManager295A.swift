@@ -332,7 +332,8 @@ final class FollowManager295A: ObservableObject {
     private let defaults: UserDefaults
     private let teamSync: TeamFavoriteSync?
     private let checklistStore: FirstRunChecklistStore364A?
-    private var isAuthenticated: Bool = false
+    private(set) var isAuthenticated: Bool = false
+    private(set) var authenticatedUserID: String?
     /// #14244: Previously saved unsupported category follows preserved verbatim in
     /// `UserDefaults` whenever `save()` runs, while staying hidden from `subjects`.
     private var preservedIgnoredSubjects: [FollowedSubject295A] = []
@@ -365,8 +366,9 @@ final class FollowManager295A: ObservableObject {
         defaults.bool(forKey: Self.serverFavoritesFlagName)
     }
 
-    func setAuthenticated(_ authenticated: Bool) {
+    func setAuthenticated(_ authenticated: Bool, userID: String? = nil) {
         isAuthenticated = authenticated
+        authenticatedUserID = authenticated ? userID : nil
     }
 
     @MainActor

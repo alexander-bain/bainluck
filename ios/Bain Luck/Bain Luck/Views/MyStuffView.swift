@@ -103,19 +103,14 @@ struct MyStuffView: View {
     }
     #endif
 
-    /// Whether the gear that leads to Preferences — and so to Delete Account —
-    /// is offered. Being signed in is the whole test.
+    /// Whether the gear that leads to Preferences is offered.
     ///
-    /// This used to also require `onboardingCompleted`, and on iPhone the gear
-    /// is the ONLY route to Preferences (there is no Preferences tab; iPad has
-    /// a sidebar item instead). So a freshly created account that had not
-    /// finished onboarding could not reach account deletion at all — which is
-    /// what App Review found on 2026-05-25 under Guideline 5.1.1(v) (#678).
-    /// `onboardingCompleted` is taken as a parameter deliberately: it is the
-    /// thing that must NOT matter, and a caller passing either value gets the
-    /// same answer.
+    /// Signed-in players reach Preferences (and Delete Account, #678) regardless of
+    /// `onboardingCompleted`; signed-out guests also reach Preferences here (`#15394`) so they can
+    /// turn off device-local settings like Daily reminder, while account-only actions (Delete Account,
+    /// Morning Digest, teams) remain hidden in `PreferencesView` when nobody is signed in.
     static func showsSettingsEntry(isAuthenticated: Bool, onboardingCompleted: Bool) -> Bool {
-        isAuthenticated
+        true
     }
 
     static let signInMaxWidth: CGFloat = 560
@@ -341,8 +336,9 @@ struct MyStuffView: View {
                             landingVM.removeCommittedPin14337(pin)
                         },
                         showsDailyLabeling14562: authManager.isListedLabeler,
-                        dailyLabelingRemainingCount14562: dailyLabelingStore14562.remainingDailyCount,
-                        dailyLabelingStreak14562: dailyLabelingStore14562.dailyStreak
+                        dailyLabelingRemainingCount14562: dailyLabelingStore14562.nextOpenRemainingCount,
+                        dailyLabelingStreak14562: dailyLabelingStore14562.dailyStreak,
+                        dailyLabelingNextSetLabel14562: dailyLabelingStore14562.nextOpenNonDailyLabel
                     )
                     .onAppear {
                         let hasStrip = hasTopStripForInitialLock14460
@@ -519,13 +515,10 @@ struct MyStuffView: View {
             .navigationBarTitleDisplayMode(myStuffTitleDisplayMode)
             #endif
             .toolbar {
-                // Gated on being SIGNED IN and nothing else. It used to also
-                // require `onboardingCompleted`, which on iPhone hid the only
-                // route to Preferences — and so the only route to Delete
-                // Account — from exactly the account App Review creates: a
-                // brand-new sign-in that has not finished onboarding. That is
-                // the "no option to initiate account deletion was found" of
-                // the May 25 rejection (Guideline 5.1.1(v), #678).
+                // Offered regardless of auth or onboardingCompleted: signed-in accounts
+                // (even before onboarding completes) can reach Delete Account (#678), and
+                // guests can reach device-local settings such as Daily reminder off (#15394)
+                // while account-only rows stay hidden inside PreferencesView.
                 if Self.showsSettingsEntry(
                     isAuthenticated: authManager.isAuthenticated,
                     onboardingCompleted: authManager.user?.onboardingCompleted == true
@@ -845,6 +838,9 @@ struct MyStuffView: View {
             await vm.startLoad()
         }
         .onChange(of: vm.loading) { _, loading in
+            if !loading {
+                vm.noteTeamFeedListAppeared()
+            }
             guard !loading, vm.items.isEmpty else { return }
             ScreenTimingSession.reportOutcome(
                 surface: ScreenTimingSurface.myStuff,
@@ -1086,6 +1082,15 @@ struct MyStuffView: View {
         }
     }
 
+    @ViewBuilder
+    private func teamFuturesOrErrorSection(twoColumns: Bool) -> some View {
+        if let futures = vm.teamFutures, !futures.items.isEmpty {
+            TeamFuturesSection(futures: futures, path: $path, twoColumns: twoColumns)
+        } else if vm.teamFuturesFailed {
+            teamFuturesErrorSection
+        }
+    }
+
 
     private var teamFeedList: some View {
         GeometryReader { geo in
@@ -1165,37 +1170,39 @@ struct MyStuffView: View {
                 if !vm.topMarkets.isEmpty {
                     feedSection(title: "Your Markets", systemImage: "chart.bar.fill", imageColor: .purple, items: vm.topMarkets, twoColumns: twoColumns)
                 }
-                if let futures = vm.teamFutures, !futures.items.isEmpty {
-                    TeamFuturesSection(futures: futures, path: $path, twoColumns: twoColumns)
-                } else if vm.teamFuturesFailed {
-                    teamFuturesErrorSection
+                if !vm.suppressLateTeamFutures {
+                    teamFuturesOrErrorSection(twoColumns: twoColumns)
                 }
 
                 Section {
                     if authManager.isListedLabeler {
                         NavigationLink(value: Route.dailyLabeling14562()) {
                             TodayLabelingRow14562(
-                                remainingCount: dailyLabelingStore14562.remainingDailyCount,
+                                remainingCount: dailyLabelingStore14562.nextOpenRemainingCount,
                                 dailyStreak: dailyLabelingStore14562.dailyStreak,
-                                surfaceStyle: .listRow
+                                surfaceStyle: .listRow,
+                                nextSetLabel: dailyLabelingStore14562.nextOpenNonDailyLabel
                             )
-                        }
-                    }
-                    if authManager.isAdmin {
-                        NavigationLink(value: Route.discoverLabeling) {
-                            Label("Discover Labeling", systemImage: "tag.circle.fill")
                         }
                     }
                     NavigationLink(value: Route.about) {
                         Label("About Bain Luck", systemImage: "info.circle")
                     }
                 }
+
+                if vm.suppressLateTeamFutures {
+                    teamFuturesOrErrorSection(twoColumns: twoColumns)
+                }
+            }
+            .onAppear {
+                vm.noteTeamFeedListAppeared()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             #if os(iOS)
             .listStyle(.insetGrouped)
             #endif
             .refreshable {
+                vm.prepareForExplicitRefresh()
                 async let pins: Void = pinContent.load(pinManager.savedPins, refresh: true)
                 await vm.startLoad()
                 await pins
@@ -1372,7 +1379,11 @@ struct MyStuffView: View {
             } label: {
                 Label("Copy Link", systemImage: "link")
             }
-            ShareLink(item: URL(string: shareURLString) ?? bainLuckFallbackURL) {
+            ShareLink(
+                item: URL(string: shareURLString) ?? bainLuckFallbackURL,
+                subject: Text(eventShareSubject(for: event)),
+                message: Text(eventShareMessage(for: event))
+            ) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
             #if os(macOS)
@@ -1405,7 +1416,11 @@ struct MyStuffView: View {
             } label: {
                 Label("Copy Link", systemImage: "link")
             }
-            ShareLink(item: URL(string: shareURLString) ?? bainLuckFallbackURL) {
+            ShareLink(
+                item: URL(string: shareURLString) ?? bainLuckFallbackURL,
+                subject: Text(futures.name),
+                message: Text(futuresShareMessage(for: futures))
+            ) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
         }
@@ -2330,7 +2345,13 @@ struct MyTeamFuturesCard: View {
                         Spacer()
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if let m = outcome.movement, abs(m) >= 0.005 {
+                        let matchedDisplay = FuturesRungDisplay.value(
+                            isWinner: outcome.isWinner,
+                            resolutionSource: outcome.resolutionSource,
+                            marketResolved: futures.status == "resolved",
+                            probability: outcome.probability
+                        )
+                        if matchedDisplay?.verdict == nil, let m = outcome.movement, abs(m) >= 0.005 {
                             HStack(spacing: 1) {
                                 Image(systemName: m > 0 ? "arrow.up" : "arrow.down")
                                     .font(.system(size: movementArrowSize12312))
@@ -2340,19 +2361,20 @@ struct MyTeamFuturesCard: View {
                             .foregroundStyle(m > 0 ? .green : .red)
                             .fixedSize(horizontal: true, vertical: false)
                         }
-                        if let prob = outcome.probability {
+                        if let matchedDisplay {
                             let resolvedMark = outcome.sourceMark
                                 ?? futures.resolvedSourceMark(
                                     for: futures.topOutcomes?.first(where: { $0.name == outcome.name })
                                 )
                             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                                Text(formatProbability(prob))
+                                Text(matchedDisplay.text)
                                     .font(.subheadline)
                                     .fontWeight(.bold)
                                     .monospacedDigit()
+                                    .foregroundStyle(matchedDisplay.verdict == .won ? DS.emerald : (matchedDisplay.verdict == .lost ? Color.secondary : .primary))
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
-                                if let mark = SourceMarkButton(
+                                if matchedDisplay.verdict == nil, let prob = outcome.probability, let mark = SourceMarkButton(
                                     resolvedMark,
                                     number: prob,
                                     subject: outcome.name,
@@ -2377,6 +2399,13 @@ struct MyTeamFuturesCard: View {
             if let leader = futures.topOutcomes?.first,
                !matchedOutcomes.contains(where: { $0.name == leader.name }) {
                 let leaderMark = futures.resolvedSourceMark(for: leader)
+                let leaderDisplay = FuturesRungDisplay.value(
+                    isWinner: leader.isWinner,
+                    resolutionSource: leader.resolutionSource,
+                    marketResolved: futures.status == "resolved",
+                    probability: leader.probability,
+                    renderedPercent: leader.renderedPercent
+                )
                 if isAX {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Leader: \(leader.name)")
@@ -2384,16 +2413,16 @@ struct MyTeamFuturesCard: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
-                        if let prob = leader.probability {
+                        if let leaderDisplay {
                             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                                Text(formatProbability(prob))
+                                Text(leaderDisplay.text)
                                     .font(.caption)
                                     .fontWeight(.semibold)
                                     .monospacedDigit()
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(leaderDisplay.verdict == .won ? DS.emerald : .secondary)
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
-                                if let mark = SourceMarkButton(
+                                if leaderDisplay.verdict == nil, let prob = leader.probability, let mark = SourceMarkButton(
                                     leaderMark,
                                     number: prob,
                                     subject: leader.name,
@@ -2415,14 +2444,14 @@ struct MyTeamFuturesCard: View {
                             .font(.caption)
                             .lineLimit(1)
                         Spacer()
-                        if let prob = leader.probability {
+                        if let leaderDisplay {
                             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                                Text(formatProbability(prob))
+                                Text(leaderDisplay.text)
                                     .font(.caption)
                                     .fontWeight(.semibold)
                                     .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                if let mark = SourceMarkButton(
+                                    .foregroundStyle(leaderDisplay.verdict == .won ? DS.emerald : .secondary)
+                                if leaderDisplay.verdict == nil, let prob = leader.probability, let mark = SourceMarkButton(
                                     leaderMark,
                                     number: prob,
                                     subject: leader.name,

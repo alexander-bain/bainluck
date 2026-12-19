@@ -27,7 +27,7 @@ enum AccountPitchCopy14536 {
     static let exitButtonTitle = "Not now · keep on this iPhone"
 
     static let emptyMyStuffHeadline = "Follow a team or a market and it lands here."
-    static let emptyMyStuffHelper = "Tap Follow on any team or league — no account needed."
+    static let emptyMyStuffHelper = "Tap Follow on any team or league. No account needed."
 
     static func bullets(leadWithTeamsAndMarkets: Bool) -> [AccountPitchBullet14536] {
         let discover = AccountPitchBullet14536(
@@ -103,31 +103,12 @@ struct MakeBainLuckYoursCard14536: View {
                 }
 
                 VStack(spacing: 10) {
-                    Button(action: onAppleSignIn) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "apple.logo")
-                                .font(.subheadline.weight(.semibold))
-                            Text(AccountPitchCopy14536.appleButtonTitle)
-                                .font(.subheadline.weight(.semibold))
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 14)
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .foregroundStyle(Color.white)
-                        .background(
-                            Color.black,
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.22) : Color.clear, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
+                    SystemAppleSignInButton14822(
+                        minHeight: 50,
+                        accessibilityIdentifier: "earnedSignIn212A.apple",
+                        action: onAppleSignIn
+                    )
                     .disabled(isSigningIn)
-                    .accessibilityIdentifier("earnedSignIn212A.apple")
 
                     Button(action: onGoogleSignIn) {
                         HStack(spacing: 8) {

@@ -71,7 +71,10 @@ SEARCH_RECALL = (
     "!(github.event_name == 'push' && github.ref == 'refs/heads/master' && "
     "(needs.backend-tests.result == 'cancelled' || needs.database-integration.result == 'cancelled' || needs.backend-tests.result == 'skipped' || needs.change-scope.outputs.superseded == 'true')) }}"
 )
-FULL_PR_OR_PUSH = "(github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')"
+FULL_PR_OR_PUSH = (
+    "(github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || "
+    "(needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))"
+)
 RUNS = f"{SCOPE_RUNS} && {REUSE} && {LIVE} && {FULL_PR_OR_PUSH}"
 REUSED = "needs.change-scope.outputs.reuse == 'true'"
 COMPOSE_RECORD = (
@@ -82,10 +85,14 @@ GUARD = "Require this run's change-scope attempt"
 LIVE_ONLY = "needs.change-scope.outputs.live == 'true'"
 MARKER = (
     "needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true' "
-    "|| (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.pr_mode != 'full_pr')"
+    "|| (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && "
+    "!(needs.change-scope.outputs.pr_mode == 'full_pr' || "
+    "(needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards)))"
 )
 NATIVE = "needs.change-scope.outputs.scope == 'native' && needs.change-scope.outputs.live != 'true'"
 NATIVE_STEP = "Native candidate — the full shard is replaced by native-backend-readers"
+WEB_READERS_FAIL = "needs.website-backend-readers.result != 'success' && needs.website-backend-readers.result != 'skipped'"
+WEB_READERS_STEP = "Verify cross-tier website reader tests (#15349)"
 JOB_IF = f"${{{{ !cancelled() && needs.fast-gate.result == 'success' && {NOT_DRAFT} && {NOT_SUPERSEDED_FAST_GATE} }}}}"
 
 
@@ -101,6 +108,8 @@ def _evaluate(
     *,
     event_name: str = "push",
     pr_mode: str = "full_pr",
+    shard: int = 1,
+    pr_shards: str = "",
 ) -> bool:
     """The conditions this job uses, evaluated for a change-scope output.
 
@@ -108,7 +117,8 @@ def _evaluate(
     rather than guessed, so a new condition shape fails here instead of passing.
     """
     value = "" if scope is None else scope
-    full_or_push = event_name != "pull_request" or pr_mode == "full_pr"
+    sliced_active = pr_mode == "sliced" and pr_shards.isdigit() and shard <= int(pr_shards)
+    full_or_push = event_name != "pull_request" or pr_mode == "full_pr" or sliced_active
     if cond is None:
         return True
     if cond.strip() == LIVE_ONLY:
@@ -123,10 +133,12 @@ def _evaluate(
         return (
             value == "frontend"
             or live
-            or (event_name == "pull_request" and value != "native" and pr_mode != "full_pr")
+            or (event_name == "pull_request" and value != "native" and not (pr_mode == "full_pr" or sliced_active))
         )
     if cond.strip() == NATIVE:
         return value == "native" and not live
+    if cond.strip() == WEB_READERS_FAIL:
+        return False
     raise AssertionError(f"unrecognised backend-tests step condition: {cond!r}")
 
 
@@ -207,6 +219,11 @@ def test_every_backend_tests_step_carries_one_of_the_two_scope_conditions():
             assert "native-backend-readers.result" in str(step.get("env"))
             assert "exit 1" in step["run"]
             continue
+        if label == WEB_READERS_STEP:
+            assert step.get("if") == WEB_READERS_FAIL and step.get("working-directory") == "."
+            assert "website-backend-readers.result" in str(step.get("env"))
+            assert "exit 1" in step["run"]
+            continue
         assert step.get("if") in (RUNS, MARKER, REUSED, COMPOSE_RECORD), (
             f"backend-tests step {label!r} has condition {step.get('if')!r}. Every step must "
             f"carry `{RUNS}` (real work) or be the frontend marker; an unconditioned step "
@@ -280,7 +297,12 @@ def test_reuse_never_removes_matrix_contexts_and_missing_decision_runs_tests(reu
     # #10708: the one job-level condition replaces the implicit success() that a
     # skipped `native-backend-readers` need would fail; it never reads the scope.
     assert jobs["backend-tests"]["if"] == JOB_IF
-    assert jobs["backend-tests"]["needs"] == ["change-scope", "fast-gate", "native-backend-readers"]
+    assert jobs["backend-tests"]["needs"] == [
+        "change-scope",
+        "fast-gate",
+        "native-backend-readers",
+        "website-backend-readers",
+    ]
     for scope in ("full", "", None):
         ran = [
             s
@@ -293,11 +315,11 @@ def test_reuse_never_removes_matrix_contexts_and_missing_decision_runs_tests(reu
         assert bool(any(s.get("if") == REUSED for s in ran)) == (reuse == "true")
     assert jobs["frontend-build"]["if"] == (
         f"{LIVE} && needs.change-scope.outputs.scope != 'native' && "
-        "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || (needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true'))) && "
+        "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || (needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.needs_frontend_build != 'true'))) && "
         f"{NOT_SUPERSEDED_ANY}"
     )
     assert jobs["frontend-build"]["needs"] == ["change-scope", "fast-gate"]
-    assert len(jobs["database-integration"]["strategy"]["matrix"]["group"]) == 7  # + shared-middle-2 (332: A)
+    assert len(jobs["database-integration"]["strategy"]["matrix"]["group"]) == 10  # + shared-2 + isolated-2 (#668)
 
 @pytest.mark.parametrize("scope", ["frontend", "native", "full", "", None])
 def test_a_live_candidate_defers_all_full_shard_steps_but_keeps_contexts(scope):

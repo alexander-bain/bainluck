@@ -9,8 +9,15 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
 
     private enum DefaultsName {
         static let boardName = "bl_12619_group_board_name"
+        static let defaultPlayerName = "bl_12619_default_player_name"
         static let keptGroupCode = "bl_12619_group_kept_code"
         static let submittedPairs = "bl_12619_group_submitted_pairs"
+        static let submittedNicknames = "bl_12619_group_submitted_nicknames"
+        static let submittedEntryIds = "bl_12619_group_submitted_entry_ids"
+        static let submittedEntryKeys = "bl_12619_group_submitted_entry_keys"
+        static let senderNicknames = "bl_12619_group_sender_nicknames"
+        static let sendNameAsked = "bainluck_guess_send_name_asked_v1"
+        static let multiPlayerPairs = "bl_12619_group_multi_pairs"
     }
 
     private let defaults: UserDefaults
@@ -27,15 +34,96 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         return DailyGameChallengeLink639A.cleanNickname(raw)
     }
 
+    var hasExplicitBoardName: Bool {
+        boardName != nil
+    }
+
+    var hasAnsweredSendNameAsk: Bool {
+        lock.lock()
+        let answered = defaults.bool(forKey: DefaultsName.sendNameAsked)
+        lock.unlock()
+        return answered
+    }
+
+    func markSendNameAskAnswered() {
+        lock.lock()
+        defaults.set(true, forKey: DefaultsName.sendNameAsked)
+        lock.unlock()
+    }
+
+    /// Stable device default (`"Player XXXX"`) reused across days when the player has not entered
+    /// an explicit board name or account given name (`#15024` promise 2).
+    func ensureDefaultPlayerName(generator: () -> Int = { Int.random(in: 1000...9999) }) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = defaults.string(forKey: DefaultsName.defaultPlayerName),
+           let cleaned = DailyGameChallengeLink639A.cleanNickname(existing),
+           cleaned.hasPrefix("Player ") {
+            return cleaned
+        }
+        let formatted = Self.formatPlayerName(number: generator())
+        defaults.set(formatted, forKey: DefaultsName.defaultPlayerName)
+        return formatted
+    }
+
+    @discardableResult
+    func regenerateDefaultPlayerName(
+        excluding previous: String? = nil,
+        generator: () -> Int = { Int.random(in: 1000...9999) }
+    ) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        var candidate = Self.formatPlayerName(number: generator())
+        var attempts = 0
+        while attempts < 16,
+              let previous,
+              candidate.caseInsensitiveCompare(previous) == .orderedSame {
+            candidate = Self.formatPlayerName(number: generator())
+            attempts += 1
+        }
+        defaults.set(candidate, forKey: DefaultsName.defaultPlayerName)
+        return candidate
+    }
+
+    func effectiveBoardName(
+        generator: () -> Int = { Int.random(in: 1000...9999) }
+    ) -> String {
+        if let explicit = boardName {
+            return explicit
+        }
+        return ensureDefaultPlayerName(generator: generator)
+    }
+
+    /// Pre-filled text when "Change name" opens (`boardName`, else signed-in account given name).
+    /// Call 186: account given names are never posted automatically without confirmation.
+    func prefilledChangeName(signedInGivenName: String?) -> String {
+        if let explicit = boardName {
+            return explicit
+        }
+        return DailyGameChallengeLink639A.cleanNickname(signedInGivenName) ?? ""
+    }
+
+    private static func formatPlayerName(number: Int) -> String {
+        let clamped = (1000...9999).contains(number) ? number : (1000 + (abs(number) % 9000))
+        return "Player \(clamped)"
+    }
+
     @discardableResult
     func saveBoardName(_ raw: String?) -> String? {
-        let cleaned = DailyGameChallengeLink639A.cleanNickname(raw)
-        lock.lock()
-        if let cleaned {
-            defaults.set(cleaned, forKey: DefaultsName.boardName)
-        } else {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            lock.lock()
             defaults.removeObject(forKey: DefaultsName.boardName)
+            lock.unlock()
+            return nil
         }
+        guard DailyGameChallengeLink639A.isAllowedNicknameChars(trimmed),
+              let cleaned = DailyGameChallengeLink639A.cleanNickname(trimmed),
+              cleaned.lowercased() != "you" else {
+            return nil
+        }
+        lock.lock()
+        defaults.set(cleaned, forKey: DefaultsName.boardName)
         lock.unlock()
         return cleaned
     }
@@ -81,7 +169,42 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         return stored.contains(token)
     }
 
-    func recordSubmitted(groupCode: String, dayPT: String) {
+    func submittedNickname(groupCode: String, dayPT: String) -> String? {
+        let token = "\(dayPT)|\(groupCode)"
+        lock.lock()
+        let map = defaults.dictionary(forKey: DefaultsName.submittedNicknames) as? [String: String]
+        let raw = map?[token]
+        lock.unlock()
+        return DailyGameChallengeLink639A.cleanNickname(raw)
+    }
+
+    func submittedEntryId(groupCode: String, dayPT: String) -> Int? {
+        let token = "\(dayPT)|\(groupCode)"
+        lock.lock()
+        let map = defaults.dictionary(forKey: DefaultsName.submittedEntryIds) as? [String: Int]
+        let raw = map?[token]
+        lock.unlock()
+        guard let raw, raw > 0 else { return nil }
+        return raw
+    }
+
+    func submittedEntryKey(groupCode: String, dayPT: String) -> String? {
+        let token = "\(dayPT)|\(groupCode)"
+        lock.lock()
+        let map = defaults.dictionary(forKey: DefaultsName.submittedEntryKeys) as? [String: String]
+        let raw = map?[token]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.unlock()
+        guard let raw, !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    func recordSubmitted(
+        groupCode: String,
+        dayPT: String,
+        nickname: String? = nil,
+        entryId: Int? = nil,
+        entryKey: String? = nil
+    ) {
         let token = "\(dayPT)|\(groupCode)"
         lock.lock()
         var stored = defaults.stringArray(forKey: DefaultsName.submittedPairs) ?? []
@@ -91,6 +214,78 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
                 stored.removeFirst(stored.count - 60)
             }
             defaults.set(stored, forKey: DefaultsName.submittedPairs)
+        }
+        if let cleaned = DailyGameChallengeLink639A.cleanNickname(nickname) {
+            var map = (defaults.dictionary(forKey: DefaultsName.submittedNicknames) as? [String: String]) ?? [:]
+            map[token] = cleaned
+            if map.count > 60 {
+                let keep = Set(stored)
+                map = map.filter { keep.contains($0.key) }
+            }
+            defaults.set(map, forKey: DefaultsName.submittedNicknames)
+        }
+        if let entryId, entryId > 0 {
+            var idMap = (defaults.dictionary(forKey: DefaultsName.submittedEntryIds) as? [String: Int]) ?? [:]
+            idMap[token] = entryId
+            if idMap.count > 60 {
+                let keep = Set(stored)
+                idMap = idMap.filter { keep.contains($0.key) }
+            }
+            defaults.set(idMap, forKey: DefaultsName.submittedEntryIds)
+        }
+        if let cleanedKey = entryKey?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanedKey.isEmpty {
+            var keyMap = (defaults.dictionary(forKey: DefaultsName.submittedEntryKeys) as? [String: String]) ?? [:]
+            keyMap[token] = cleanedKey
+            if keyMap.count > 60 {
+                let keep = Set(stored)
+                keyMap = keyMap.filter { keep.contains($0.key) }
+            }
+            defaults.set(keyMap, forKey: DefaultsName.submittedEntryKeys)
+        }
+        lock.unlock()
+    }
+
+    func senderNickname(forGroupCode groupCode: String) -> String? {
+        guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else { return nil }
+        lock.lock()
+        let map = defaults.dictionary(forKey: DefaultsName.senderNicknames) as? [String: String]
+        let raw = map?[groupCode]
+        lock.unlock()
+        return DailyGameChallengeLink639A.cleanNickname(raw)
+    }
+
+    func saveSenderNickname(_ raw: String?, forGroupCode groupCode: String) {
+        guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else { return }
+        guard let cleaned = DailyGameChallengeLink639A.cleanNickname(raw) else { return }
+        lock.lock()
+        var map = (defaults.dictionary(forKey: DefaultsName.senderNicknames) as? [String: String]) ?? [:]
+        map[groupCode] = cleaned
+        defaults.set(map, forKey: DefaultsName.senderNicknames)
+        lock.unlock()
+    }
+
+    func hasKnownMultiPlayerGroup(groupCode: String, dayPT: String) -> Bool {
+        guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode), !dayPT.isEmpty else { return false }
+        let token = "\(dayPT)|\(groupCode)"
+        lock.lock()
+        let stored = defaults.stringArray(forKey: DefaultsName.multiPlayerPairs) ?? []
+        lock.unlock()
+        return stored.contains(token)
+    }
+
+    func recordMultiPlayerGroup(groupCode: String, dayPT: String, entryCount: Int) {
+        guard entryCount >= 2,
+              DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode),
+              !dayPT.isEmpty else { return }
+        let token = "\(dayPT)|\(groupCode)"
+        lock.lock()
+        var stored = defaults.stringArray(forKey: DefaultsName.multiPlayerPairs) ?? []
+        if !stored.contains(token) {
+            stored.append(token)
+            if stored.count > 60 {
+                stored.removeFirst(stored.count - 60)
+            }
+            defaults.set(stored, forKey: DefaultsName.multiPlayerPairs)
         }
         lock.unlock()
     }

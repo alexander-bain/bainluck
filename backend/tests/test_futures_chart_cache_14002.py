@@ -70,6 +70,7 @@ _ALLOWED_LIVE_OR_EXEMPT_SITES: dict[tuple[str, str], str] = {
     ("app/tasks/datagolf.py", "_poll_datagolf_markets"): "live poll writer (now)",
     ("app/tasks/datagolf.py", "_poll_datagolf_live"): "live in-play writer (now)",
     ("app/tasks/kalshi.py", "_refresh_linked_game_books"): "live poll writer (now)",
+    ("app/tasks/kalshi.py", "_sync_added_options_for_event"): "live additive option sync writer (now)",
     ("app/tasks/polymarket.py", "_process_event_batch"): "live poll writer (now)",
     ("app/tasks/polymarket.py", "_refresh_linked_polymarket_books"): "live poll writer (now)",
     (

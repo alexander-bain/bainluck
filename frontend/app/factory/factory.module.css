@@ -74,6 +74,7 @@
 .updated span:last-child {
   color: var(--secondary);
 }
+.readingTime { white-space: nowrap; }
 .statusDot {
   height: 7px;
   width: 7px;
@@ -289,6 +290,7 @@
   outline: 2px solid var(--green);
   outline-offset: -3px;
 }
+.floorSwipe { display: none; }
 .floorGrid {
   min-width: 820px;
 }
@@ -340,6 +342,8 @@
   align-items: stretch;
 }
 .machine {
+  --bay-caption-size: 10px;
+  --bay-caption-color: rgb(255 255 255 / 0.7);
   background: var(--ink);
   color: var(--paper);
   border: 2px solid var(--ink);
@@ -445,8 +449,8 @@
   background: #334155;
 }
 .machineCaption {
-  color: rgb(255 255 255 / 0.7);
-  font-size: 10px;
+  color: var(--bay-caption-color);
+  font-size: var(--bay-caption-size);
   line-height: 1.5;
   padding: 1px 2px 0;
   margin-top: auto;
@@ -495,6 +499,7 @@
   box-shadow: 0 0 0 3px rgb(11 122 85 / 0.15);
 }
 .backedUp {
+  --bay-caption-color: #ffdb9b;
   border-color: var(--amber);
 }
 .backedUp .lamp,
@@ -502,9 +507,6 @@
   opacity: 1;
   background: var(--amber-light);
   box-shadow: 0 0 0 3px var(--amber);
-}
-.backedUp .machineCaption {
-  color: #ffdb9b;
 }
 .pulse {
   box-shadow: 0 0 0 2px var(--amber-light);
@@ -558,6 +560,7 @@
   margin-top: 8px;
 }
 .detail > button {
+  order: 1;
   background: transparent;
   border: 0;
   align-self: flex-start;
@@ -617,6 +620,8 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
 }
+.roomRecords { display: contents; }
+.roomRecordsToggle { display: none; }
 .records:has(> details[open]) {
   grid-template-columns: 1fr;
 }
@@ -1057,6 +1062,12 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   font-size: 8px;
   line-height: 1.4;
 }
+@media (max-width: 640px) {
+  .baySignals {
+    color: var(--bay-caption-color);
+    font-size: var(--bay-caption-size);
+  }
+}
 .lamp,
 .liveMachine .lamp,
 .backedUp .lamp,
@@ -1162,6 +1173,33 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   width: 34px;
   height: 27px;
 }
+.eventDetails {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+.eventReceipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
+  line-height: 1.2;
+}
+.eventReceipt > svg { flex: none; }
+.crewPlacard {
+  border: 1px solid var(--workshop-copper);
+  border-radius: 4px;
+  padding: 1px 4px;
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 750;
+  line-height: 1.2;
+  white-space: nowrap;
+  animation: liftPlacard var(--event-length) ease-in-out both;
+}
+.eventScene[data-outcome="failed"] .crewPlacard { border-color: var(--red); color: var(--red); }
 .eventCrate {
   border-radius: 3px;
   color: #fff;
@@ -1178,10 +1216,10 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 .eventScene[data-event="merge"] .eventCrate {
   animation: loadTruck var(--event-length) ease-in-out both;
 }
-.eventScene:is([data-event="deploy"], [data-event="live"]) .eventAction > svg {
+.eventScene:is([data-event="deploy"], [data-event="live"]) .eventReceipt > svg {
   animation: driveTruck var(--event-length) ease-in-out both;
 }
-.eventScene[data-event="live"] .eventAction > svg {
+.eventScene[data-event="live"] .eventReceipt > svg {
   animation-direction: reverse;
 }
 .eventScene[data-event="live"] .eventCrate {
@@ -1191,6 +1229,10 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   from { opacity: 0; }
   15%, 85% { opacity: 1; }
   to { opacity: 0; }
+}
+@keyframes liftPlacard {
+  0%, 14%, 100% { opacity: 0; transform: translateY(.45em); }
+  40%, 77% { opacity: 1; transform: translateY(-.38em); }
 }
 @keyframes eventTravel {
   from { transform: translateX(0); }
@@ -1648,8 +1690,9 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   border-radius: 16px 16px 10px 10px;
   background:
     url("/factory/workshop/frame-horizontal.webp") top / 100% 8px no-repeat,
-    url("/factory/workshop/frame-vertical.webp") left top / 7px 136px no-repeat,
-    url("/factory/workshop/frame-vertical.webp") right top / 7px 136px no-repeat,
+    url("/factory/workshop/frame-horizontal.webp") bottom / 100% 8px no-repeat,
+    url("/factory/workshop/frame-vertical.webp") left top / 7px 136px repeat-y,
+    url("/factory/workshop/frame-vertical.webp") right top / 7px 136px repeat-y,
     var(--paper);
   box-shadow: 0 2px 0 color-mix(in srgb, var(--workshop-copper) 20%, transparent);
 }
@@ -1665,7 +1708,9 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 .floorGrid { min-width: 940px; }
 .stationHeadings {
   margin-bottom: 8px;
+  padding-bottom: 6px;
   align-items: start;
+  background: url("/factory/workshop/frame-horizontal.webp") bottom / 100% 5px no-repeat;
 }
 .stationHeadings > span {
   align-self: stretch;
@@ -1795,7 +1840,6 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 }
 
 .builderDay svg { flex: none; color: var(--workshop-copper); }
-.builderDay span { color: var(--secondary); }
 
 .machine {
   position: relative;
@@ -1965,6 +2009,7 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .factory h1 { font-size: clamp(32px, 9.5vw, 43px); }
   .heading {
     grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    align-items: center;
     padding: 8px;
     gap: 6px;
   }
@@ -2131,9 +2176,9 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .injurySign strong { font-size: calc(var(--screen-type) * 1.4); }
   .statusBand {
     display: grid;
-    grid-template-columns: minmax(0, 0.83fr) minmax(0, 1.3fr);
     gap: var(--screen-gap);
   }
+  .statusBand > * { min-width: 0; }
   .verdict,
   .foremanNote { margin-bottom: var(--screen-gap); }
   .verdict > .mascot { width: calc(var(--screen-type) * 1.65); }
@@ -2521,6 +2566,10 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 .worker[data-crew-move="flex"] { --crew-animation: flexPose; }
 .worker[data-crew-move="slide"] { --crew-animation: slideFeet; }
 .worker[data-crew-move="cartwheel"] { --crew-animation: cartwheel; }
+.worker[data-crew-move="settle"] { --crew-animation: chairSettle; }
+.worker[data-crew-move="settle"] .workerCue { animation: chairDoze var(--event-length) ease-in-out both; }
+.worker[data-crew-move="hoist"] { --crew-animation: hoistPose; }
+.worker[data-crew-move="clipboard"] { --crew-animation: clipboardMark; }
 
 @keyframes carrySteps {
   0%, 50%, 100% { transform: none; }
@@ -2536,28 +2585,49 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   35%, 75% { transform: translateY(3px) rotate(-12deg) scaleY(.85); }
 }
 @keyframes fistPump {
-  0%, 65%, 100% { transform: none; }
-  26%, 48% { transform: translateY(-3px) rotate(9deg); }
-  38% { transform: translateY(-1px) rotate(3deg); }
+  0%, 100% { transform: none; }
+  17% { transform: translateX(9%) rotate(7deg) scaleY(.94); }
+  39%, 60% { transform: translateX(-21%) rotate(-18deg); }
+  82% { transform: translateX(10%) rotate(5deg); }
 }
 @keyframes raiseSign {
   0%, 100% { transform: none; }
-  32%, 74% { transform: translateY(-4px) scale(1.12); }
+  18% { transform: translateX(-10%) scaleY(.84); }
+  42%, 76% { transform: translateX(-16%) rotate(-11deg) scaleX(1.16); }
 }
 @keyframes flexPose {
   0%, 100% { transform: none; }
-  30%, 70% { transform: scale(1.14) rotate(3deg); }
-  50% { transform: scale(1.16); }
+  17% { transform: scale(.91, .88); }
+  38%, 74% { transform: scale(1.34, 1) rotate(-5deg); }
 }
 @keyframes slideFeet {
-  0% { transform: translateX(-12px) rotate(-8deg); }
-  80% { transform: translateX(4px); }
-  100% { transform: none; }
+  0%, 100% { transform: none; }
+  32%, 67% { transform: translateX(-27%) rotate(-24deg) scaleY(.88); }
+  87% { transform: translateX(13%) rotate(7deg); }
 }
 @keyframes cartwheel {
   0% { transform: none; }
   50% { transform: translateY(-11px) rotate(180deg); }
   100% { transform: rotate(360deg); }
+}
+@keyframes chairSettle {
+  0%, 45% { transform: none; }
+  77% { transform: translateX(-20%) rotate(-22deg) scale(.90, .81); }
+  100% { transform: translateX(-13%) rotate(-16deg) scale(.93, .87); }
+}
+@keyframes chairDoze {
+  0%, 52% { opacity: 0; scale: .75; }
+  79%, 100% { opacity: 1; scale: 1.15; }
+}
+@keyframes hoistPose {
+  0%, 100% { transform: none; }
+  19% { transform: translateX(12%) rotate(14deg) scaleY(.82); }
+  39%, 71% { transform: translateX(-13%) rotate(-11deg) scaleX(1.11); }
+}
+@keyframes clipboardMark {
+  0%, 100% { transform: none; }
+  28% { transform: translateX(14%) rotate(15deg) scaleY(.91); }
+  50%, 76% { transform: translateX(-12%) rotate(-12deg); }
 }
 
 @media (max-width: 670px) {
@@ -2618,6 +2688,7 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   grid-column: 1 / -1;
   position: relative;
   isolation: isolate;
+  min-height: var(--crew-height);
   overflow: clip;
   padding-block: 4px 1px;
   border-radius: 5px 5px 0 0;
@@ -2626,27 +2697,23 @@ details[open] > .summary > svg { transform: rotate(90deg); }
     color-mix(in srgb, var(--paper) 84%, var(--workshop-rim));
   box-shadow: inset 0 1px 0 var(--edge);
 }
-.crewStops {
+.bayWork:has(> .bayCrew) {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: var(--lane-gap);
-  min-height: var(--crew-height);
+  grid-template-columns: minmax(0, 1fr) fit-content(56%);
+  align-items: center;
+  gap: 5px;
 }
-.crewStrip[data-occupied="false"] {
-  min-height: 4px;
-  padding-block: 0;
+.bayWork:has(> .bayCrew) .crates {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
 }
-.crewStrip[data-occupied="false"] .crewStops { display: none; }
-.crewStop,
+.bayCrew,
 .crewRest > div {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: center;
   gap: 2px;
-}
-.crewStop + .crewStop {
-  border-inline-start: 1px solid color-mix(in srgb, var(--edge) 60%, transparent);
 }
 .crewRest {
   position: relative;
@@ -2792,13 +2859,26 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 .crewStrip .eventScene[data-transfer="true"] { animation-timing-function: linear; }
 .crewStrip .eventAction {
   padding-block: 0;
-  gap: 2px;
+  align-items: flex-end;
+  gap: clamp(5px, calc(var(--crew-height) * .19), 14px);
   flex-wrap: nowrap;
   background: transparent;
   border: 0;
 }
 .crewStrip .eventScene[data-transfer="true"] .eventAction { animation: none; }
-.crewStrip .eventCrate { align-self: flex-end; margin-block-end: 6px; white-space: nowrap; }
+.crewStrip .eventScene:is([data-gesture="sign"], [data-gesture="clipboard"]) .eventAction {
+  padding-inline: 0;
+}
+.crewStrip .eventDetails { padding-block-end: 5px; }
+.crewStrip .eventCrate { white-space: nowrap; }
+.crewStrip .crewPlacard { font-size: clamp(11px, calc(var(--crew-height) * .22), 18px); }
+.crewStrip .eventScene[data-gesture="hoist"] .eventCrate {
+  animation: hoistCrate var(--event-length) ease-in-out both;
+}
+@keyframes hoistCrate {
+  0%, 23%, 100% { transform: none; }
+  43%, 75% { transform: translateY(calc(var(--crew-height) * -.44)); }
+}
 .crewStrip .mascotRoute { bottom: 0; }
 .crewStrip .mascotRoute[data-alongside] { z-index: 2; justify-items: start; }
 .crewStrip .mascotRoute[data-alongside] .mascot { width: calc(var(--crew-height) * .49); }
@@ -2814,8 +2894,11 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   --crew-animation: floorCartwheel;
 }
 @keyframes floorCartwheel {
-  from { rotate: 0deg; }
-  to { rotate: 360deg; }
+  0% { transform: none; }
+  25% { transform: translateX(-13%) rotate(90deg) scale(.86); }
+  50% { transform: rotate(180deg) scale(.9); }
+  75% { transform: translateX(13%) rotate(270deg) scale(.86); }
+  100% { transform: rotate(360deg); }
 }
 
 .speechBubble button {
@@ -2845,26 +2928,12 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 @media (min-width: 1200px) and (min-height: 680px) and (orientation: landscape) {
   .factory:has(> .statusBand) {
     --crew-height: max(46px, calc(var(--screen-type) * 3.6));
-    display: grid;
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-    column-gap: var(--screen-gap);
   }
-  .factory:has(> .statusBand) > * { grid-column: 1 / -1; min-width: 0; }
   .factory:has(> .statusBand) > .heading {
-    grid-area: 1 / 1;
-    grid-template-columns: minmax(0, 1fr) minmax(0, .65fr);
-    gap: 0 var(--screen-gap);
-    align-content: center;
-    min-height: 0;
-    padding-inline-start: clamp(22px, 3vw, 56px);
+    grid-template-columns: minmax(0, 1.17fr) minmax(0, .92fr) minmax(0, .6fr);
   }
-  .factory > .statusBand {
-    grid-area: 1 / 2;
-    grid-template-columns: 1fr;
-    align-content: center;
-  }
-  .titlePlate { grid-row: 1 / 3; }
-  .titlePlate h1 { line-height: 1; }
+  .titlePlate { justify-self: stretch; max-width: calc(var(--screen-type) * 36); }
+  .titlePlate h1 { font-size: calc(var(--screen-type) * 3.15); line-height: 1; }
   .titlePlate, .injurySign, .updated { border-width: 6px; border-image-width: 6px; }
   .injurySign {
     display: grid;
@@ -2872,8 +2941,6 @@ details[open] > .summary > svg { transform: rotate(90deg); }
     column-gap: .3em;
   }
   .injurySign > small { grid-column: 1 / -1; }
-  .heading .updated { grid-column: 2; padding-block: 0; }
-  .heading .updated > div { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .3em; }
   .foremanNote > div { display: block; }
   .foremanNote :is(strong, p, small) { display: inline; }
   .foremanNote :is(p, small)::before { content: " "; white-space: pre; }
@@ -2921,8 +2988,8 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .floorCard { min-height: calc(100svh - var(--screen-type) * 15); }
 }
 @media (max-width: 640px) {
-  .crewStrip .eventAction > svg { width: 12px; }
-  .crewStrip .eventAction { gap: 1px; }
+  .crewStrip .eventReceipt > svg { width: 12px; }
+  .crewStrip .eventReceipt { gap: 0 2px; }
 }
 
 @media (max-width: 720px) {
@@ -2949,7 +3016,8 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 }
 
 
-@media (max-width: 999px) {
+@media (min-width: 641px) and (max-width: 999px),
+  (max-width: 640px) and (max-width: 18em) {
   .floorScroll { overflow: visible; }
   .floorGrid { min-width: 0; }
   .stationHeadings { display: none; }
@@ -2976,6 +3044,141 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .belts { inset-inline: 0; }
 }
 
-@media (max-width: 540px) {
-  .machines { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 640px) and (width > 18em) {
+  .floorSwipe {
+    display: block;
+    margin: 6px var(--floor-inset);
+    color: var(--secondary);
+    font-size: 13px;
+  }
+  .lineRail,
+  .stationHeadings > span {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 2;
+    background-color: var(--paper);
+  }
+}
+
+@media (min-width: 1600px) and (min-height: 900px) and (orientation: landscape) {
+  .floorFooter { grid-template-columns: minmax(0, 2fr) auto minmax(0, 3fr); }
+  .crewStrip .eventAction { font-size: var(--screen-type); }
+  .crewStrip .crewPlacard { font-size: inherit; }
+  .factory:has(> .roomRecords) {
+    position: relative;
+    height: 100dvh;
+    min-height: 0;
+  }
+  .factory:has(> .roomRecords) > :not(.floorCard, .roomRecords) { flex-shrink: 0; }
+  .factory:has(> .roomRecords) > .floorCard {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .roomRecords { display: none; }
+  .roomRecords[data-open="true"] {
+    position: absolute;
+    z-index: 8;
+    inset-inline: calc(var(--screen-type) * .85);
+    bottom: calc(var(--screen-type) * 2.3);
+    display: block;
+    max-height: 56dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 8px;
+    border: 1px solid var(--workshop-copper);
+    border-radius: 8px;
+    background: var(--paper);
+    box-shadow: 0 3px 12px color-mix(in srgb, var(--ink) 20%, transparent);
+  }
+  .roomRecordsToggle {
+    display: flex;
+    align-items: center;
+    align-self: stretch;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: var(--screen-gap);
+    padding: 4px 10px;
+    border: 1px solid var(--workshop-copper);
+    border-radius: 6px;
+    color: var(--ink);
+    background: var(--paper);
+    cursor: pointer;
+  }
+  .roomRecordsToggle:focus-visible { outline: 2px solid var(--green); outline-offset: -3px; }
+  .roomRecordsToggle[aria-expanded="true"] svg { transform: rotate(-90deg); }
+}
+
+/* A phone with a larger browser font has fewer ems of room for the same words. */
+@media (max-width: 640px) and (max-width: 18em) {
+  :global(main):has(.factory) > :global(div) { padding-inline: 0; }
+
+  .crewStrip .eventScene,
+  .crewStrip .eventScene[data-transfer="true"] {
+    position: relative;
+    inset: auto;
+    width: 100%;
+    animation: none;
+  }
+  .crewStrip .eventAction { flex-wrap: wrap; }
+  .crewStrip .crewPlacard { animation: none; white-space: normal; overflow-wrap: anywhere; }
+
+  .factory {
+    margin-inline: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .heading,
+  .bayWork:has(> .bayCrew),
+  .checksQueue,
+  .queueCounts,
+  .machines,
+  .crates,
+  .builders,
+  .builderNameInputs,
+  .shelf,
+  .clipboard,
+  .delivery,
+  .dailyPictures,
+  .groupCrates {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .checksQueue > * { grid-column: 1 / -1; }
+  .sectionHeading > *, .foremanNote > div, .verdict > div, .queueHeading > h3 { min-width: 0; }
+
+  .verdict, .summary, .baySignals, .machineSummary, .machineTop, .crate {
+    flex-wrap: wrap;
+  }
+
+  .machineTop { display: flex; gap: 4px 8px; }
+  .baySignals { flex-direction: row; align-items: baseline; }
+  .baySignals .lamp { flex: none; }
+  .crateLetter, .crateNumber, .unsureMark { line-height: 1.15; }
+  .unsureMark { position: static; width: auto; height: auto; padding-inline: 4px; }
+  .summary .sectionNote { white-space: normal; }
+
+  .floorFooter { padding-inline: 12px; }
+  .detail {
+    width: calc(100% - 24px);
+    max-width: calc(100% - 24px);
+    padding: 12px;
+  }
+  .detail[open] { flex-direction: column; gap: 6px; }
+  .detail > div { flex: none; }
+  .detail > button {
+    order: -1;
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    flex: none;
+    align-self: flex-end;
+    background: var(--paper);
+  }
+
+  .delivery > div + div {
+    border-left: 0;
+    border-top: 1px solid var(--edge);
+    padding: 8px 0 0;
+  }
 }

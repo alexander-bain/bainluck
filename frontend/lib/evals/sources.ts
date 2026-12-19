@@ -8,7 +8,10 @@
  * as the plan on #11951 says.
  */
 
+import { FUN_TARGETS, loadFunBoard } from "@/lib/evals/funScoreboard";
+
 export type EvalsSectionId =
+  | "fun-picks"
   | "exam"
   | "confusion"
   | "market-understanding"
@@ -33,7 +36,28 @@ export interface EvalsSource {
   usedBy: readonly EvalsSectionId[];
 }
 
+const fun = loadFunBoard();
+const funDate = fun?.current?.as_of ?? fun?.baseline?.as_of ?? fun?.unscored?.as_of;
+export const FUN_TOTALS_SOURCE = {
+  label: "Blind reviews of our picks, totals",
+  href: `${REPO}/blob/master/frontend/lib/evals/fun852.json`,
+};
+
 export const EVALS_SOURCES: readonly EvalsSource[] = [
+  {
+    // The NOW table in the issue body, row 2.2, records all four targets.
+    id: "fun-targets",
+    label: "The owner’s targets for finding markets worth guessing",
+    date: FUN_TARGETS.as_of,
+    href: `${REPO}/issues/11852`,
+    usedBy: ["fun-picks"],
+  },
+  ...(funDate ? [{
+    ...FUN_TOTALS_SOURCE,
+    id: "fun-totals",
+    date: funDate,
+    usedBy: ["fun-picks"] as const,
+  }] : []),
   {
     id: "calibration-api",
     label: "The live calibration record",

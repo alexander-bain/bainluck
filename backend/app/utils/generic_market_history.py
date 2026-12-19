@@ -67,6 +67,8 @@ SCHEMA = "generic-market-history"
 #: BUMP when the payload shape changes. A reader that cannot tell v1 from v2
 #: draws last week's shape from this week's code (the concept cache's own rule).
 CACHE_VERSION = "v1"
+# A recent attempt, including an empty one, suppresses another venue request.
+REFRESH_AFTER_SECONDS = 3 * 3600
 
 #: The one scale this cache holds: the venue's raw YES probability for the exact
 #: contract — the same quantity the venue's own `futures_odds_snapshots` rows
@@ -77,6 +79,7 @@ SCALE = "venue_yes_probability_raw"
 #: Sources with a history endpoint. Anything else has no venue series to fetch
 #: and its captures are all there is.
 VENUE_SOURCES = ("kalshi", "polymarket")
+TRADE_EXECUTION_TIER = "venue_trade_execution"
 
 #: A cached point may not claim to have been observed after the payload that
 #: carries it was built. The slack absorbs venue/our clock skew and a candle
@@ -121,6 +124,19 @@ def durable_identity(market_id: int) -> str:
     return f"generic-history:{int(market_id)}"
 
 
+def durable_trade_identity(market_id: int) -> str:
+    """A tape lives under a stable identity the quote-only worker cannot write."""
+    return f"{durable_identity(market_id)}:executions"
+
+
+def payload_has_trade_tape(payload: dict | None) -> bool:
+    outcomes = payload.get("outcomes") if isinstance(payload, dict) else None
+    return isinstance(outcomes, dict) and any(
+        isinstance(entry, dict) and isinstance(entry.get("executions"), list)
+        for entry in outcomes.values()
+    )
+
+
 def claim_key(market_id: int) -> str:
     return f"futures:generic-history-claim:{CACHE_VERSION}:{int(market_id)}"
 
@@ -142,6 +158,13 @@ def coarse_budget_key(hour_stamp: str) -> str:
     population's budget at all, rather than merely unlikely to.
     """
     return f"futures:generic-history-budget-coarse:{CACHE_VERSION}:{hour_stamp}"
+
+
+def hole_budget_key(hour_stamp: str) -> str:
+    """Separate hourly cap key for hole-only fills (#15871 / Call 392) so multi-day
+    capture holes never spend down the coarse / moved-headline lane.
+    """
+    return f"futures:generic-history-budget-hole:{CACHE_VERSION}:{hour_stamp}"
 
 
 # ---------------------------------------------------------------------------
@@ -327,15 +350,19 @@ def build_payload(
     outcomes: dict[str, dict] = {}
     for outcome_id, entry in entries.items():
         points: Sequence[VenuePoint] = entry.get("points") or []
-        if not points:
+        executions = entry.get("executions")
+        if not points and executions is None:
             continue
-        outcomes[str(int(outcome_id))] = {
+        item = {
             "outcome_id": int(outcome_id),
             "contract": entry["contract"],
             "points": [p.as_row() for p in points],
-            "observed_through": points[-1].observed_at.isoformat(),
+            "observed_through": points[-1].observed_at.isoformat() if points else None,
         }
-    status = "degraded" if degraded else ("ok" if outcomes else "empty")
+        if executions is not None:
+            item["executions"] = [trade.as_row() for trade in executions]
+        outcomes[str(int(outcome_id))] = item
+    status = "degraded" if degraded else ("ok" if any(e["points"] for e in outcomes.values()) else "empty")
     return {
         "schema": SCHEMA,
         "version": CACHE_VERSION,
@@ -1144,6 +1171,110 @@ def captures_cover_cell(
         (edges[i + 1] - edges[i]).total_seconds() for i in range(len(edges) - 1)
     )
     return widest < hole_at
+
+
+#: Minimum strictly-internal gap between two recorded captures of one fillable
+#: outcome before a busy chart triggers a venue fill (#15871 / Call 392). Two
+#: days (48 h) clears minor 1-2 day capture jitter while catching multi-day
+#: outages even inside 1W (168 h), and exceeds both venues' coarsest declared
+#: grain (Polymarket `max` 12 h, Kalshi `1440m` 24 h).
+INTERNAL_HOLE_MIN_HOURS = 48.0
+
+
+def _aware_utc(stamp: Any) -> datetime | None:
+    if not isinstance(stamp, datetime):
+        return None
+    if stamp.tzinfo is None:
+        return stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc)
+
+
+def internal_hole_spans(
+    capture_times: Iterable[datetime],
+    *,
+    min_hole_seconds: float = INTERNAL_HOLE_MIN_HOURS * 3600.0,
+) -> list[tuple[datetime, datetime]]:
+    """Return strictly interior `(left, right)` intervals exceeding `min_hole_seconds`.
+
+    Deduplicates and sorts `capture_times` as aware UTC timestamps. Gaps before
+    the first capture or after the last capture are never internal holes.
+    """
+    stamps = sorted({
+        utc for ts in capture_times
+        if (utc := _aware_utc(ts)) is not None
+    })
+    if len(stamps) < 2:
+        return []
+    return [
+        (stamps[i], stamps[i + 1])
+        for i in range(len(stamps) - 1)
+        if (stamps[i + 1] - stamps[i]).total_seconds() > min_hole_seconds
+    ]
+
+
+def captures_have_internal_hole(
+    capture_times_by_line: Mapping[Any, Sequence[datetime]],
+    *,
+    fillable_lines: Iterable[Any],
+    min_hole_seconds: float = INTERNAL_HOLE_MIN_HOURS * 3600.0,
+) -> bool:
+    """True when any fillable outcome has a gap > `min_hole_seconds` between two captures."""
+    fillable = set(fillable_lines)
+    for key, times in capture_times_by_line.items():
+        if key not in fillable:
+            continue
+        if internal_hole_spans(times or (), min_hole_seconds=min_hole_seconds):
+            return True
+    return False
+
+
+def filter_rows_to_internal_holes(
+    venue_rows: Sequence[Any],
+    capture_rows: Sequence[Any],
+    *,
+    min_hole_seconds: float = INTERNAL_HOLE_MIN_HOURS * 3600.0,
+) -> list:
+    """Keep only venue rows strictly inside an internal `> min_hole_seconds` capture hole.
+
+    Per-outcome, against non-settlement capture timestamps. Never replaces a
+    recorded point (`left < t < right`) and admits zero points outside holes.
+    """
+    if not venue_rows or not capture_rows:
+        return []
+    from bisect import bisect_right
+
+    captures_by_outcome: dict[int, list[datetime]] = {}
+    for row in capture_rows:
+        if getattr(row, "bookmaker", None) == "settlement":
+            continue
+        stamp = getattr(row, "captured_at", None)
+        if stamp is None:
+            continue
+        captures_by_outcome.setdefault(int(row.outcome_id), []).append(stamp)
+
+    holes_by_outcome: dict[int, tuple[list[datetime], list[datetime]]] = {}
+    for oid, stamps in captures_by_outcome.items():
+        spans = internal_hole_spans(stamps, min_hole_seconds=min_hole_seconds)
+        if spans:
+            holes_by_outcome[oid] = ([a for a, _ in spans], [b for _, b in spans])
+
+    if not holes_by_outcome:
+        return []
+
+    kept: list = []
+    for row in venue_rows:
+        oid = int(row.outcome_id)
+        bounds = holes_by_outcome.get(oid)
+        if bounds is None:
+            continue
+        ts = _aware_utc(getattr(row, "captured_at", None))
+        if ts is None:
+            continue
+        lefts, rights = bounds
+        idx = bisect_right(lefts, ts) - 1
+        if idx >= 0 and lefts[idx] < ts < rights[idx]:
+            kept.append(row)
+    return kept
 
 
 def as_snapshot_rows(

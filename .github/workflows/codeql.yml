@@ -50,7 +50,65 @@ jobs:
           SECURITY_LANGUAGE: ${{ matrix.language }}
         run: python3 .github/scripts/ci-prior-evidence.py --security-record codeql-provenance.json --language "$SECURITY_LANGUAGE"
 
+      # Decision 668: skip the Python CodeQL autobuild/extraction leg (~8-10m) on
+      # pull requests that touch only `frontend/` with zero `.py` files, failing
+      # closed (`run_scan=true`) on any error, empty list, or non-frontend file.
+      # Pushes (`master`, `integrator/compose-**`) and schedules always scan.
+      - name: Check PR path scope for Python CodeQL (#668)
+        id: pr_scope
+        if: github.event_name == 'pull_request' && matrix.language == 'python'
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          import os
+          import re
+          import subprocess
+
+          output_path = os.environ["GITHUB_OUTPUT"]
+
+          def emit(val: str, reason: str) -> None:
+              print(f"Python CodeQL PR scope: run_scan={val} ({reason})")
+              with open(output_path, "a", encoding="utf-8") as fh:
+                  fh.write(f"run_scan={val}\n")
+
+          repo = os.environ.get("REPO", "")
+          pr_raw = os.environ.get("PR_NUMBER", "")
+          if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or not pr_raw.isdigit():
+              emit("true", "invalid repository or PR metadata")
+              raise SystemExit(0)
+
+          try:
+              proc = subprocess.run(
+                  [
+                      "gh",
+                      "api",
+                      "--paginate",
+                      f"repos/{repo}/pulls/{pr_raw}/files",
+                      "--jq",
+                      ".[].filename",
+                  ],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+                  timeout=30,
+              )
+              files = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+          except Exception as exc:
+              emit("true", f"failed to inspect PR files ({exc.__class__.__name__})")
+              raise SystemExit(0)
+
+          if not files:
+              emit("true", "empty PR file list")
+          elif all(path.startswith("frontend/") and not path.endswith(".py") for path in files):
+              emit("false", f"all {len(files)} changed file(s) under frontend/ with no .py files")
+          else:
+              emit("true", f"non-frontend or Python file in {len(files)} changed file(s)")
+
       - name: Initialize CodeQL
+        if: steps.pr_scope.outputs.run_scan != 'false'
         uses: github/codeql-action/init@v3
         with:
           # PLURAL. `languages:`, not `language:` — #1591.
@@ -92,9 +150,11 @@ jobs:
           config-file: ./.github/codeql/codeql-config.yml
 
       - name: Autobuild
+        if: steps.pr_scope.outputs.run_scan != 'false'
         uses: github/codeql-action/autobuild@v3
 
       - name: Perform CodeQL Analysis
+        if: steps.pr_scope.outputs.run_scan != 'false'
         id: codeql_analysis
         uses: github/codeql-action/analyze@v3
         with:

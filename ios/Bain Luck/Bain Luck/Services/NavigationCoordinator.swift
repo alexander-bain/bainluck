@@ -25,10 +25,17 @@ enum AppTab: Int, Hashable {
 final class NavigationCoordinator: ObservableObject {
     @Published var selectedTab: AppTab = .discover {
         didSet {
-            let normalized = PhoneTabLayout624A.normalizedTab(
-                selectedTab,
-                dailyGameEnabled: dailyGameEnabledForTabRouting && !usesSidebarQuickLinks
-            )
+            let normalized: AppTab
+            if usesSidebarQuickLinks {
+                // On iPad split and Mac sidebars, Browse (.leagues) stays in the sidebar
+                // alongside Play (.play) when dailyGameEnabledForTabRouting is true (#14822 A2).
+                normalized = (!dailyGameEnabledForTabRouting && selectedTab == .play) ? .discover : selectedTab
+            } else {
+                normalized = PhoneTabLayout624A.normalizedTab(
+                    selectedTab,
+                    dailyGameEnabled: dailyGameEnabledForTabRouting
+                )
+            }
             if normalized != selectedTab {
                 selectedTab = normalized
                 return
@@ -62,15 +69,9 @@ final class NavigationCoordinator: ObservableObject {
     /// Defaults to `ReleaseSurfaces.predictionsExperienceEnabled`; settable so
     /// unit tests can exercise both answers.
     var predictionsExperienceEnabled: Bool = ReleaseSurfaces.predictionsExperienceEnabled
-    /// Whether compact iPhone tab routing merges `.leagues` into `.search` (`624: A`).
-    /// Defaults to `ReleaseSurfaces.dailyGameEnabled` on iOS (`false` on macOS).
-    var dailyGameEnabledForTabRouting: Bool = {
-        #if os(iOS)
-        return ReleaseSurfaces.dailyGameEnabled
-        #else
-        return false
-        #endif
-    }()
+    /// Whether compact iPhone tab routing merges `.leagues` into `.search` (`624: A`),
+    /// and whether `.play` is exposed in navigation across iPhone, iPad, and Mac (`#14822 A2`).
+    var dailyGameEnabledForTabRouting: Bool = ReleaseSurfaces.dailyGameEnabled
     /// Whether the active window mounts Quick Links (`Preferences`, `Accuracy`)
     /// directly in its sidebar (Mac and iPad split) rather than pushing them
     /// inside a phone tab's `NavigationStack`. Defaults to `MacMainWindow10878.runsOnMac`;
@@ -85,6 +86,8 @@ final class NavigationCoordinator: ObservableObject {
         dayPT: DailyGameBadge625A.pacificDayString()
     )
     @Published var activeDailyGameGroupCode: String?
+    @Published var linkedEarlierBoard: DailyGameGroupBoardLogic12619.EarlierBoard?
+    @Published var playDoorPath: [PlayDoorRoute14973] = []
     @Published var showBugReport = false
     @Published var liveGameTitle: String = "Bain Luck"
 
@@ -483,12 +486,30 @@ final class NavigationCoordinator: ObservableObject {
 
         case "guess":
             // #12619 Piece 6: route shared `/guess` / `bainluck://guess` group
-            // links inside the app to the Play tab when the switch is on (`#14725`).
-            // Board standings use the loaded game's own day rather than a link `day`.
+            // links inside the app to the Play tab when the switch is on (`#14725`),
+            // and route `/guess/showdown/r/<roundCode>` (#15350) when invoked.
             // Note: `apple-app-site-association` is intentionally left untouched.
             guard dailyGameEnabledForTabRouting else { return false }
+            if pathComponents.count >= 2 && pathComponents[1] == "showdown" {
+                linkedEarlierBoard = nil
+                activeDailyGameGroupCode = nil
+                if let roundCode = ShowdownLinkURL15350.roundCode(from: url) {
+                    playDoorPath = [.showdownLink(roundCode: roundCode)]
+                } else {
+                    playDoorPath = [.showdown]
+                }
+                pendingRoute = nil
+                selectedTab = .play
+                return true
+            }
             let rawGroup = queryItems?.first(where: { $0.name == "group" })?.value
-            activeDailyGameGroupCode = DailyGameGroupBoardLogic12619.isValidGroupCode(rawGroup) ? rawGroup : nil
+            let day = queryItems?.first(where: { $0.name == "day" })?.value
+            linkedEarlierBoard = DailyGameGroupBoardLogic12619.earlierBoard(
+                for: rawGroup, day: day, currentDay: DailyGameBadge625A.pacificDayString()
+            )
+            activeDailyGameGroupCode = linkedEarlierBoard == nil &&
+                DailyGameGroupBoardLogic12619.isValidGroupCode(rawGroup) ? rawGroup : nil
+            playDoorPath = rawGroup == nil && pathComponents.count == 1 ? [.daily] : []
             pendingRoute = nil
             selectedTab = .play
             return true

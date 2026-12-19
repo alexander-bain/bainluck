@@ -341,14 +341,15 @@ def test_pushdown_gating_excludes_venue_exp_twins_range_all_and_live(monkeypatch
 
     assert odds_pushdown_calls == []
     assert wp_pushdown_calls == []
-    # Fable ask B: finished range='all' may use per-book pushdown, while live and
-    # long-open stale branches stay on today's statement (event_id=None).
+    # #13606 gated since_start pushdown away from twins, range=all, and live/stale-open;
+    # #14074 extends per-book composite pushdown (with pre_window_extra preserved)
+    # to live and stale-open single-id reads to eliminate ix_odds_snapshots_captured_at traps.
     assert dict(((eid, cr), kw) for eid, cr, kw in split_by_case) == {
         (901, EVENT_HISTORY_RANGE_SINCE_START): [901],
         (902, EVENT_HISTORY_RANGE_SINCE_START): [None],
         (902, "all"): [902],
-        (903, EVENT_HISTORY_RANGE_SINCE_START): [None],
-        (9040, EVENT_HISTORY_RANGE_SINCE_START): [None],
+        (903, EVENT_HISTORY_RANGE_SINCE_START): [903],
+        (9040, EVENT_HISTORY_RANGE_SINCE_START): [9040],
     }
 
 
@@ -442,3 +443,50 @@ def test_pushdown_fails_open_when_no_post_start_data(monkeypatch):
     assert payload["pre_window_omitted"] is False
     assert payload["points"] == 4
     assert payload["snapshot_count"] == 4
+
+
+def test_pg_window_and_pre_window_count_compile_composite_seeks() -> None:
+    cutoff = datetime(2026, 6, 14, 18, 0, tzinfo=UTC)
+    end_cap = datetime(2026, 6, 15, 0, 55, tzinfo=UTC)
+    dialect = postgresql.dialect()
+
+    wp_win = events_route._build_win_prob_window_query_pg(
+        901, lower_bound=cutoff, upper_le=end_cap
+    )
+    wp_sql = str(wp_win.compile(dialect=dialect, compile_kwargs={"literal_binds": True})).lower()
+    assert "with recursive wp_sources" in wp_sql
+    assert "lateral" in wp_sql
+
+    live_odds = events_route._build_odds_split_budget_combined_query_pg(
+        901,
+        split_at=cutoff,
+        pre_extra_filter=(OddsSnapshot.valid_until >= cutoff) | (OddsSnapshot.valid_until.is_(None)),
+    )
+    odds_sql = str(live_odds.compile(dialect=dialect, compile_kwargs={"literal_binds": True})).lower()
+    assert "with recursive odds_bookmakers" in odds_sql
+    assert "union all" in odds_sql
+    assert "valid_until" in odds_sql
+
+
+def test_plan_on_demand_fill_skips_futures_min_query_when_prefetched() -> None:
+    from unittest.mock import AsyncMock
+    from app.tasks.event_chart_backfill import plan_on_demand_fill
+
+    now_dt = datetime.now(UTC).replace(second=0, microsecond=0)
+    ev = SimpleNamespace(
+        id=905,
+        commence_time=now_dt - timedelta(hours=4),
+        completed_at=now_dt - timedelta(hours=1),
+    )
+    db = SimpleNamespace(execute=AsyncMock(side_effect=AssertionError("should not query DB")))
+    verdict = asyncio.run(
+        plan_on_demand_fill(
+            db,
+            ev,
+            served_points=0,
+            allow_claim=False,
+            prefetched_first_venue_market_at=None,
+        )
+    )
+    assert verdict == {"enqueue": False, "reason": "no_venue_markets"}
+    assert db.execute.await_count == 0

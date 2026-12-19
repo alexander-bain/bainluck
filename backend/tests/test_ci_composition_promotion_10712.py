@@ -62,7 +62,7 @@ DEPLOY_AFTER_FULL_IF = (
 # Exact approved shell grammar prevents overwriting FILES, component-only tests
 # or swallowing assertions while leaving the expected command as a substring.
 BACKEND_COMMAND = """set -o pipefail
-python scripts/ci_shard_parallel.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --workers 4
+python scripts/ci_shard_parallel.py --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} --workers 4 --plan "$RUNNER_TEMP/shard-timings/pr-shard-plan.json"
 """
 
 
@@ -73,7 +73,7 @@ python scripts/ci_shard_parallel.py --shard ${{ matrix.shard }} --of ${{ strateg
 # would deselect tests) is still an unreviewed environment.
 # Fable, Nov 18: the shared tail runs on two runners (split at #4586's full reset); both
 # halves are "the shared tail" and keep the one retry.
-RETRY_ONCE_ADDOPTS = "${{ (matrix.group == 'shared-tail' || matrix.group == 'shared-tail-2') && '--reruns 1 -rR' || '' }}"
+RETRY_ONCE_ADDOPTS = "${{ (matrix.group == 'shared-tail' || matrix.group == 'shared-tail-2' || matrix.group == 'shared-tail-3') && '--reruns 1 -rR' || '' }}"
 
 # #12252 item 2: the quarantine list and the retry file are admitted ONLY at these exact
 # reviewed values (data from change-scope, a fixed path); any other value is unreviewed.
@@ -170,6 +170,9 @@ STEP_ENV_KEYS[("change-scope", "Select impacted backend tests for PR short gate 
 STEP_ENV_KEYS[("fast-gate", "Run impacted PR backend tests (#14355, 553: A)")] = {
     "PR_TESTS",
 }
+STEP_ENV_KEYS[("fast-gate", "Run website tests that read changed server or app files")] = {
+    "FRONTEND_READER_TESTS",
+}
 STEP_ENV_KEYS[("change-scope", "Record the deployed gate for the watchdog")] = {"LIVE_MODE"}
 STEP_ENV_KEYS[("change-scope", "Flaky quarantine (#12252)")] = {"GH_TOKEN"}
 # #3497 / #12797 (Fable, 9:35 PM Nov 17): change-scope decides the shard timings ONCE
@@ -185,7 +188,13 @@ STEP_ENV_KEYS[("fast-gate", "Python 3.11 syntax, smoke test and change-scope sel
 STEP_ENV_KEYS[
     ("backend-tests", "Native candidate — the full shard is replaced by native-backend-readers")
 ] = {"NATIVE_RESULT"}
+STEP_ENV_KEYS[
+    ("backend-tests", "Verify cross-tier website reader tests (#15349)")
+] = {"WEB_READERS_RESULT"}
 STEP_ENV_KEYS[("native-backend-readers", "Run the native backend readers")] = {"NATIVE_TESTS"}
+STEP_ENV_KEYS[
+    ("website-backend-readers", "Run website Jest tests for changed backend files (#15349)")
+] = {"BACKEND_WEB_TESTS"}
 
 # Receipt values are data, never workflow-expression interpolation in shell.
 for _receipt_job in (
@@ -341,6 +350,7 @@ def _validate_current_composed_promotion(
                 and (step.get("id"), step.get("with", {}).get("name")) in (
                     ("db_flaky_retries_upload", "flaky-retries-${{ github.run_attempt }}"),
                     ("db_flaky_retries_upload_2", "flaky-retries-shared-tail-2-${{ github.run_attempt }}"),
+                    ("db_flaky_retries_upload_3", "flaky-retries-shared-tail-3-${{ github.run_attempt }}"),
                 )
                 and {k: v for k, v in step.get("with", {}).items() if k != "name"}
                 == {"path": "/tmp/flaky-retries.txt", "if-no-files-found": "ignore", "retention-days": 8}
@@ -366,7 +376,7 @@ def _validate_current_composed_promotion(
     assert backend["steps"].index(_step(backend, "Install dependencies")) < backend[
         "steps"
     ].index(command)
-    assert len(backend["steps"]) == 13, "new source preparation needs review"  # #12797: download + adopt
+    assert len(backend["steps"]) == 14, "new source preparation needs review"  # #12797 + #15349
     # #3497 (Nov 16), the second reviewed addition: the newest master shard
     # timings. It rewrites only `scripts/ci_shard_durations.json`, the balance
     # hints; the partition is total and disjoint whatever the weights say
@@ -414,12 +424,12 @@ def _validate_current_composed_promotion(
     # 75-A: only the explicitly labelled never-merge study skips this runner.
     # Keep the ordinary scope/live predicates and every master promotion gate.
     assert aggregate["if"] == SEARCH_RECALL
-    for name in ("frontend-build", "e2e-contract", "release-required", "deploy-after-full", "native-backend-readers"):
+    for name in ("frontend-build", "e2e-contract", "release-required", "deploy-after-full", "native-backend-readers", "website-backend-readers"):
         _current_checkout(jobs[name])
     assert jobs["frontend-build"].get("if") == (
         f"{LIVE} && needs.change-scope.outputs.scope != 'native' && "
         "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || "
-        "(needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true'))) && "
+        "(needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.needs_frontend_build != 'true'))) && "
         f"{NOT_SUPERSEDED_ANY}"
     )
     assert jobs["e2e-contract"].get("if") is None

@@ -700,7 +700,7 @@ async def run_morning_return_forecast_grade(
 
     await db.commit()
     return {
-        "terminal": "complete",
+        "terminal": "complete" if n_graded > 0 else "no_work",
         "reason": "graded" if n_graded > 0 else "no_forecasts",
         "graded_day": graded_day.isoformat(),
         "n_graded": n_graded,

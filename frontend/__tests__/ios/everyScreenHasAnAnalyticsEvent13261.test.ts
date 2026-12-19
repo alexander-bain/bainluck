@@ -57,7 +57,6 @@ const IOS_GRANDFATHERED_UNTRACKED_SCREENS: Readonly<Record<string, string>> = {
   "AppIconPickerView423A.swift": "Settings sub-sheet opened from PreferencesView (423-A)",
   "CalibrationView.swift": "Accuracy calibration screen (#13261 follow-up)",
   "DailyChallengeView.swift": "Feature-flagged challenge surface",
-  "DiscoverLabelingView.swift": "Internal dev/curator labeling screen",
   "EventModelsView.swift": "Developer model inspection sheet",
   "FriendChallengeView.swift": "Feature-flagged friend challenge screen",
   "PinManagementView.swift": "Pin management sheet opened from MyStuffView / PreferencesView",
@@ -67,6 +66,7 @@ const IOS_GRANDFATHERED_UNTRACKED_SCREENS: Readonly<Record<string, string>> = {
  * Web `app/<route>/page.tsx` routes that strictly execute a server `redirect(...)` and render no UI.
  */
 const WEB_REDIRECT_ONLY_PAGES: Readonly<Record<string, string>> = {
+  "collections/[slug]/page.tsx": "#15382 permanent 308 redirect from legacy /collections/[slug] to /containers/[slug]",
   "event/[domain]/page.tsx": "L2-113 permanent 308 redirect from legacy encoded event URL to /event/[domain]/[slug]",
   "golf/page.tsx": "#4193 permanent alias redirecting /golf -> /categories/golf",
 };

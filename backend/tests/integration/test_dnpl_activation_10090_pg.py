@@ -300,7 +300,9 @@ async def test_lost_initializer_reply_is_read_back_without_resend(
     assert sent.count(activation.INITIALIZE_ONCE_SCRIPT) == 1
 
 
-async def test_partial_initializer_consumes_send_and_keeps_preparing(recovery, monkeypatch):
+async def test_partial_initializer_consumes_send_and_keeps_preparing(
+    recovery, monkeypatch
+):
     r = recovery
     # #11893: this case checks protocol state after a partial initializer;
     # the authority-store deadline controls retain their separate 150ms bound.
@@ -654,3 +656,98 @@ async def test_operator_plan_real_lifecycle_stops_without_replaying(
         assert (await r.controller.ready(candidate)).state == "ready"
     assert sent.count(activation.INITIALIZE_ONCE_SCRIPT) == 1
     assert await r.controller.read_ready(candidate)
+
+
+async def test_operator_warmed_pool_limits_and_abandoned_call_recovery(
+    rig,  # noqa: F811
+    redis_kwargs,  # noqa: F811
+):
+    import asyncio
+    import time
+    from contextlib import asynccontextmanager
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from app.services.dnpl_operator_budget import (
+        OperatorAuthorityStore,
+        OperatorBudgets,
+        open_operator_clients,
+    )
+
+    budgets = OperatorBudgets(3000, 15000)
+    if "unix_socket_path" in redis_kwargs:
+        redis_url = f"unix://{redis_kwargs['unix_socket_path']}"
+    else:
+        redis_url = f"redis://{redis_kwargs['host']}:{redis_kwargs['port']}/0"
+    async with open_operator_clients(DB_URL, redis_url, budgets) as (engine, _client):
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with sessions() as session:
+            assert (await session.scalar(text("SHOW statement_timeout"))) == "3s"
+            assert (await session.scalar(text("SHOW lock_timeout"))) == "150ms"
+            pid1 = await session.scalar(text("SELECT pg_backend_pid()"))
+
+        # Guarded control writes still enforce SET LOCAL 100ms inside Postgres.
+        observed_local = []
+
+        @asynccontextmanager
+        async def inspecting_sessions():
+            async with rig.maker() as session:
+                orig_execute = session.execute
+
+                async def capture_execute(stmt, *args, **kwargs):
+                    result = await orig_execute(stmt, *args, **kwargs)
+                    if "UPDATE dnpl_authority" in str(stmt):
+                        st = (
+                            await orig_execute(text("SHOW statement_timeout"))
+                        ).scalar()
+                        lt = (await orig_execute(text("SHOW lock_timeout"))).scalar()
+                        observed_local.append((st, lt))
+                    return result
+
+                session.execute = capture_execute
+                yield session
+
+        store = OperatorAuthorityStore(inspecting_sessions, budgets)
+        seed = await rig.store.read()
+        await store.prepare(
+            seed,
+            preparing_candidate(
+                seed,
+                namespace=uuid4(),
+                operation_id=uuid4(),
+                redis_run_id="a" * 40,
+                redis_master_replid="b" * 40,
+                policy_fingerprint=seed.policy_fingerprint or "v1-test",
+            ),
+        )
+        assert observed_local == [("100ms", "100ms")]
+
+        # A statement cancelled client-side while still running on the server
+        # must not make the next checkout/query wait on the single-connection pool.
+        try:
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.3):
+                    async with sessions() as sleeping:
+                        await sleeping.execute(text("SELECT pg_sleep(5)"))
+
+            t0 = time.monotonic()
+            async with sessions() as follow_up:
+                pid2 = await follow_up.scalar(text("SELECT pg_backend_pid()"))
+            elapsed = time.monotonic() - t0
+            assert (
+                elapsed < 1.0
+            ), f"follow-up stalled {elapsed:.2f}s behind abandoned call"
+            assert pid2 != pid1
+
+            # Dead idle connection between steps is transparently replaced at checkout.
+            async with rig.maker() as killer:
+                await killer.execute(
+                    text("SELECT pg_terminate_backend(:pid)"), {"pid": pid2}
+                )
+            async with sessions() as recovered:
+                pid3 = await recovered.scalar(text("SELECT pg_backend_pid()"))
+            assert pid3 != pid2
+        finally:
+            async with rig.maker() as killer:
+                await killer.execute(
+                    text("SELECT pg_cancel_backend(:pid)"), {"pid": pid1}
+                )

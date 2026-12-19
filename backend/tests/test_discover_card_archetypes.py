@@ -37,6 +37,22 @@ def test_commodity_range_market_is_heatmap_candidate():
     assert result["bundle_candidate"] is True
 
 
+def test_commodity_production_output_market_excluded_from_price_ranges_15605():
+    """#15605: output/production commodity markets must not classify as commodity_ranges."""
+    result = classify_discover_card_archetype(
+        name="Will North Dakota crude oil production rise YoY?",
+        category="economics",
+        outcomes=[
+            {"name": "Yes", "probability": 0.335},
+            {"name": "No", "probability": 0.665},
+        ],
+        outcome_count=2,
+    )
+
+    assert result["comparison_theme"] is None
+    assert result["bundle_candidate"] is False
+
+
 def test_rotten_tomatoes_threshold_market_prefers_heatmap():
     result = classify_discover_card_archetype(
         name="Will Dune 3 have a Rotten Tomatoes score above 90%?",

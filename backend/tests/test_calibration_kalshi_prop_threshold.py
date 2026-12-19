@@ -139,8 +139,17 @@ class TestRuleText:
 
 class TestCorrectionsLog:
     def test_kalshi_prop_correction_present(self):
-        titles = [c["title"].lower() for c in CALIBRATION_CORRECTIONS]
-        assert any("kalshi" in t and ("prop" in t or "threshold" in t) for t in titles)
+        # Identify the Kalshi player-prop filter entry by its durable log key
+        # (`date` + Queue #186 / Player: N+ record), not reader-facing title copy.
+        matches = [
+            c
+            for c in CALIBRATION_CORRECTIONS
+            if c.get("date") == "2026-07-13"
+            and "Queue #186" in c.get("description", "")
+            and "Player: N+" in c.get("description", "")
+        ]
+        assert len(matches) == 1
+        assert matches[0]["title"].strip()
 
 
 class TestCanonicalExcludeSql:

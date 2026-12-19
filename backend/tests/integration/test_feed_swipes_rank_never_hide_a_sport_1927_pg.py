@@ -759,9 +759,8 @@ async def test_the_four_preference_states_are_distinct_at_the_route(seed, pg):
         tag: {_matchup(e): e for e in _mlb_events(await _feed(pg, seed.users[tag], mode="sports"))}
         for tag in ("nah", "unset", "wild", "love", "blank")
     }
-    for tag in ("nah", "unset", "love", "blank"):
+    for tag in ("nah", "unset", "wild", "love", "blank"):
         assert sorted(pages[tag]) == MLB_SLATE, f"{tag}: {sorted(pages[tag])}"
-    assert sorted(pages["wild"]) == LIVE_SLATE  # the bar, see the next test
     for name in LIVE_SLATE:
         # Nah and missing rank down; "if it's wild" ranks down less; love ranks
         # up (capped at the display ceiling); a never-onboarded reader is the
@@ -778,11 +777,13 @@ async def test_if_its_wild_keeps_its_bar_at_the_route(seed, pg):
     (67 = 97 * 0.7); the routine scheduled game does not, and is refused — the
     bar is a real rule and this ship did not touch it. The Nah reader, by
     contrast, gets the routine game: ranked at the bottom, not refused."""
-    wild = {_matchup(e) for e in _mlb_events(await _feed(pg, seed.users["wild"], mode="sports"))}
+    wild = {_matchup(e) for e in _mlb_events(await _feed(pg, seed.users["wild"]))}
+    wild_sports = {_matchup(e) for e in _mlb_events(await _feed(pg, seed.users["wild"], mode="sports"))}
     anon = {_matchup(e) for e in _mlb_events(await _feed(pg, None, mode="sports"))}
     nah = {_matchup(e) for e in _mlb_events(await _feed(pg, seed.users["nah"], mode="sports"))}
     assert "Marlins @ Rockies" in anon, "the control game left the anonymous slate — it is testing nothing"
-    assert "Marlins @ Rockies" not in wild, "the 'if it's wild' bar stopped biting"
+    assert "Marlins @ Rockies" not in wild, "the 'if it's wild' bar stopped biting on Discover"
+    assert "Marlins @ Rockies" in wild_sports, "#15300: Sports tab keeps low-score games whole (rank only)"
     assert wild == set(LIVE_SLATE), wild
     assert "Marlins @ Rockies" in nah
 

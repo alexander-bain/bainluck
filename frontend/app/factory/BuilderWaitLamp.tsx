@@ -1,6 +1,7 @@
-import { pacificDay, time } from "./activity";
+import { pacificDay } from "./activity";
 import { defaultNames, type NamedBuilder } from "./builderNames";
 import styles from "./factory.module.css";
+import ReadingTime from "./ReadingTime";
 import type { WaitLamp } from "./waitLamps";
 
 const pacificDate = new Intl.DateTimeFormat("en-US", {
@@ -26,7 +27,7 @@ export default function BuilderWaitLamp({ builder, lamp, now, readAt }: {
       </span>
       <span>{defaultNames[builder]} · <time dateTime={lamp.at}>{minutes} {minutes === 1 ? "minute" : "minutes"}</time></span>
       <span>{lamp.reason}</span>
-      {oldRead && <small>Last read at {time(readAt)} PT{readDate}</small>}
+      {oldRead && <small>Last read at <ReadingTime at={readAt} />{readDate}</small>}
     </div>
   );
 }

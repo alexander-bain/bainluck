@@ -44,6 +44,17 @@ nonisolated enum MyStuffLandingLayout13770 {
     }
 }
 
+private struct MyStuffGroupedRowKey15829: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var myStuffGroupedRow15829: Bool {
+        get { self[MyStuffGroupedRowKey15829.self] }
+        set { self[MyStuffGroupedRowKey15829.self] = newValue }
+    }
+}
+
 struct MyStuffLandingView295A: View {
     @ObservedObject var landingVM: MyStuffLandingViewModel295A
     @Binding var path: NavigationPath
@@ -67,6 +78,7 @@ struct MyStuffLandingView295A: View {
     var showsDailyLabeling14562: Bool = false
     var dailyLabelingRemainingCount14562: Int = 0
     var dailyLabelingStreak14562: Int = 0
+    var dailyLabelingNextSetLabel14562: String? = nil
 
     @Environment(\.followManager295A) private var followManager
     @EnvironmentObject private var pinManager: PinManager
@@ -142,7 +154,11 @@ struct MyStuffLandingView295A: View {
             pinContent: pinContent,
             signedInItemsForPins14337: signedInItemsForPins14337,
             onRetryPins14337: onRetryPins14337,
-            onRemovePin14337: onRemovePin14337
+            onRemovePin14337: onRemovePin14337,
+            showsDailyLabeling14562: showsDailyLabeling14562,
+            dailyLabelingRemainingCount14562: dailyLabelingRemainingCount14562,
+            dailyLabelingStreak14562: dailyLabelingStreak14562,
+            dailyLabelingNextSetLabel14562: dailyLabelingNextSetLabel14562
         )
     }
 }
@@ -172,6 +188,7 @@ private struct MyStuffLandingBody295A: View {
     var showsDailyLabeling14562: Bool = false
     var dailyLabelingRemainingCount14562: Int = 0
     var dailyLabelingStreak14562: Int = 0
+    var dailyLabelingNextSetLabel14562: String? = nil
 
     @AppStorage(FirstRunStorageKeys212A.earnedSignInDismissedKey) private var earnedSignInDismissed = false
     @State private var measuredWidth: CGFloat = 0
@@ -190,15 +207,19 @@ private struct MyStuffLandingBody295A: View {
     }
 
     private var displayedPinnedPins: [SavedPin] {
+        let base: [SavedPin]
         if landingVM.isPreloadedSnapshot {
-            return landingVM.committedPinnedPins ?? []
+            base = landingVM.committedPinnedPins ?? []
+        } else {
+            guard pinsConfirmed14460 else { return [] }
+            let current = Set(pinManager.savedPins)
+            if let committed = landingVM.committedPinnedPins {
+                base = committed.filter { current.contains($0) }
+            } else {
+                base = pinManager.savedPins
+            }
         }
-        guard pinsConfirmed14460 else { return [] }
-        let current = Set(pinManager.savedPins)
-        if let committed = landingVM.committedPinnedPins {
-            return committed.filter { current.contains($0) }
-        }
-        return pinManager.savedPins
+        return SavedPinContent.dedupePins(base, content: pinContent?.content ?? [:])
     }
 
     private var stripPinnedCount: Int {
@@ -298,7 +319,9 @@ private struct MyStuffLandingBody295A: View {
                         tint: .red,
                         count: landingVM.liveEvents.count,
                         identifier: "myStuff295A.section.liveNow",
-                        items: landingVM.liveEvents.map(\.self)
+                        items: landingVM.liveEvents.map(\.self),
+                        id: \.event.id,
+                        groupedSingleColumn: true
                     ) { pair in
                         eventCardButton(pair.event, awayVerified: pair.awayVerified)
                     }
@@ -316,7 +339,9 @@ private struct MyStuffLandingBody295A: View {
                         tint: .blue,
                         count: nextEntries.count,
                         identifier: "myStuff295A.section.nextForYou",
-                        items: nextEntries
+                        items: nextEntries,
+                        id: \.id,
+                        groupedSingleColumn: true
                     ) { entry in
                         switch entry {
                         case .event(let event, let awayVerified):
@@ -336,7 +361,9 @@ private struct MyStuffLandingBody295A: View {
                         tint: colorScheme == .dark ? DS.emerald : DS.greenReadable,
                         count: landingVM.movedEntries.count,
                         identifier: "myStuff295A.section.moved",
-                        items: landingVM.movedEntries
+                        items: landingVM.movedEntries,
+                        id: \.id,
+                        groupedSingleColumn: true
                     ) { entry in
                         movedEntryCard(entry)
                     }
@@ -352,7 +379,7 @@ private struct MyStuffLandingBody295A: View {
                         count: nil,
                         identifier: "myStuff295A.section.fromDiscover"
                     ) {
-                        masonryCards(items: landingVM.discoverItems) { item in
+                        masonryCards(items: landingVM.discoverItems, id: \.id) { item in
                             discoverPreviewCard(item)
                         }
 
@@ -473,7 +500,8 @@ private struct MyStuffLandingBody295A: View {
                         TodayLabelingRow14562(
                             remainingCount: dailyLabelingRemainingCount14562,
                             dailyStreak: dailyLabelingStreak14562,
-                            surfaceStyle: .card
+                            surfaceStyle: .card,
+                            nextSetLabel: dailyLabelingNextSetLabel14562
                         )
                     }
                     .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth)
@@ -630,7 +658,7 @@ private struct MyStuffLandingBody295A: View {
 
     @ViewBuilder
     private func pinnedCardsGrid(content: [SavedPin: SavedPinContent]) -> some View {
-        masonryCards(items: displayedPinnedPins, id: \.id) { pin in
+        masonryCards(items: SavedPinContent.dedupePins(displayedPinnedPins, content: content), id: \.id, groupedSingleColumn: false) { pin in
             let state = MyStuffPinnedSlotState14337.resolve(
                 pin: pin,
                 feed: signedInItemsForPins14337,
@@ -757,9 +785,43 @@ private struct MyStuffLandingBody295A: View {
 
     // MARK: - Section Wrapper
 
-    private enum NextSectionEntry13770 {
+    private enum NextSectionEntry13770: Identifiable {
         case event(FeedEventData, awayVerified: Bool)
         case market(MyStuffMarketItem295A)
+
+        var id: String {
+            switch self {
+            case .event(let event, _): return "event:\(event.id)"
+            case .market(let market): return "market:\(market.id)"
+            }
+        }
+    }
+
+    private func sectionMasonryBlock<Item, ID: Hashable, RowContent: View>(
+        title: String,
+        systemImage: String,
+        tint: Color,
+        count: Int?,
+        identifier: String,
+        items: [Item],
+        id: KeyPath<Item, ID>,
+        groupedSingleColumn: Bool = false,
+        @ViewBuilder rowContent: @escaping (Item) -> RowContent
+    ) -> some View {
+        sectionBlock(
+            title: title,
+            systemImage: systemImage,
+            tint: tint,
+            count: count,
+            identifier: identifier
+        ) {
+            masonryCards(
+                items: items,
+                id: id,
+                groupedSingleColumn: groupedSingleColumn,
+                rowContent: rowContent
+            )
+        }
     }
 
     private func sectionMasonryBlock<Item, RowContent: View>(
@@ -819,6 +881,7 @@ private struct MyStuffLandingBody295A: View {
     private func masonryCards<Item, ID: Hashable, RowContent: View>(
         items: [Item],
         id: KeyPath<Item, ID>,
+        groupedSingleColumn: Bool = true,
         @ViewBuilder rowContent: @escaping (Item) -> RowContent
     ) -> some View {
         let cols = MyStuffLandingLayout13770.columnCount(
@@ -839,6 +902,23 @@ private struct MyStuffLandingBody295A: View {
                     .frame(maxWidth: .infinity)
                 }
             }
+            .environment(\.myStuffGroupedRow15829, false)
+        } else if groupedSingleColumn {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
+                    rowContent(item)
+                        .id(item[keyPath: id])
+                    if idx + 1 < items.count {
+                        Divider()
+                            .padding(.leading, 16)
+                    }
+                }
+            }
+            .environment(\.myStuffGroupedRow15829, true)
+            .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(cardSurface))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(items, id: id) { item in
@@ -846,6 +926,7 @@ private struct MyStuffLandingBody295A: View {
                         .frame(maxWidth: MyStuffLandingLayout13770.singleColumnMaxWidth, alignment: .leading)
                 }
             }
+            .environment(\.myStuffGroupedRow15829, false)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -887,143 +968,77 @@ private struct MyStuffLandingBody295A: View {
 
     // MARK: - Cards (Deterministic Only — Zero Model-Written Text)
 
-    private func eventCardButton(_ event: FeedEventData, awayVerified: Bool) -> some View {
-        Button {
-            path.append(Route.eventDetail(id: event.id))
-        } label: {
-            EventCardView(
-                event: event,
-                reason: nil,
-                personalizationReasons: nil,
-                headline: nil,
-                awayReadingIsServerVerified: awayVerified
-            )
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
+    private static func contextMenuFeedItem(for event: FeedEventData) -> FeedItem {
+        FeedItem(
+            type: "event",
+            score: 0,
+            reason: nil,
+            headline: nil,
+            contextSummary: nil,
+            event: event,
+            futures: nil,
+            tournament: nil,
+            concept: nil,
+            bundle: nil,
+            personalized: nil,
+            baseScore: nil,
+            multiplier: nil,
+            personalizationReasons: nil
+        )
     }
 
-    private func marketCardButton(_ market: MyStuffMarketItem295A, movementBanner: String? = nil) -> some View {
+    private func contextMenuPin(forEventId eventId: Int) -> CardContextMenuPin {
+        CardContextMenuPin(
+            isPinned: pinManager.isPinned(type: "event", id: eventId),
+            toggle: { _ = pinManager.togglePin(type: "event", id: eventId) }
+        )
+    }
+
+    private func eventCardButton(
+        _ event: FeedEventData,
+        awayVerified: Bool
+    ) -> some View {
+        Button {
+            AnalyticsService.trackEventCardClick(eventId: event.id, sport: event.sport, status: event.status)
+            path.append(Route.eventDetail(id: event.id))
+        } label: {
+            MyStuffCardRowShell15829(cardSurface: cardSurface, cardBorder: cardBorder) {
+                EventCardView(
+                    event: event,
+                    reason: nil,
+                    personalizationReasons: nil,
+                    headline: nil,
+                    awayReadingIsServerVerified: awayVerified,
+                    showsTeamFollowBar: false
+                )
+            }
+        }
+        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .contextMenu {
+            CardContextMenu(
+                item: Self.contextMenuFeedItem(for: event),
+                shareSurface: .menu,
+                pin: contextMenuPin(forEventId: event.id)
+            )
+        }
+    }
+
+    private func marketCardButton(
+        _ market: MyStuffMarketItem295A,
+        movementBanner: String? = nil
+    ) -> some View {
         Button {
             path.append(Route.futuresDetail(id: market.marketId))
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                if let movementBanner {
-                    Text(movementBanner)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if dynamicTypeSize >= .xxxLarge {
-                    HStack(alignment: .top, spacing: 10) {
-                        if market.logoUrl != nil || market.subjectName != nil {
-                            TeamLogoView(
-                                url: market.logoUrl,
-                                teamName: market.subjectName ?? market.outcomeLabel,
-                                color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor, colorScheme: colorScheme)),
-                                size: 28
-                            )
-                        }
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(market.outcomeLabel)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text(market.marketTitle)
-                                .font(.caption)
-                                .foregroundStyle(DS.textSecondaryReadable)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(formatProbability(market.probability))
-                            .font(.title3.weight(.bold).monospacedDigit())
-                            .foregroundStyle(
-                                market.primaryColor != nil
-                                    ? Color(hex: MyStuffTeamTextColour.probabilityHex(market.primaryColor, colorScheme: colorScheme))
-                                    : .primary
-                            )
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-
-                        if let mark = SourceMarkButton(
-                            market.sourceMark,
-                            number: market.probability,
-                            subject: market.outcomeLabel,
-                            subtitle: market.marketTitle,
-                            numberSize: 16,
-                            compactRow: true
-                        ) {
-                            mark.buttonStyle(.borderless)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        PinButton(type: "future", id: market.marketId, compact: true)
-                    }
-                } else {
-                    HStack(alignment: .center, spacing: 10) {
-                        if market.logoUrl != nil || market.subjectName != nil {
-                            TeamLogoView(
-                                url: market.logoUrl,
-                                teamName: market.subjectName ?? market.outcomeLabel,
-                                color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor, colorScheme: colorScheme)),
-                                size: 28
-                            )
-                        }
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(market.outcomeLabel)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text(market.marketTitle)
-                                .font(.caption)
-                                .foregroundStyle(DS.textSecondaryReadable)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        Spacer(minLength: 8)
-
-                        HStack(spacing: 4) {
-                            Text(formatProbability(market.probability))
-                                .font(.title3.weight(.bold).monospacedDigit())
-                                .foregroundStyle(
-                                    market.primaryColor != nil
-                                        ? Color(hex: MyStuffTeamTextColour.probabilityHex(market.primaryColor, colorScheme: colorScheme))
-                                        : .primary
-                                )
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-
-                            if let mark = SourceMarkButton(
-                                market.sourceMark,
-                                number: market.probability,
-                                subject: market.outcomeLabel,
-                                subtitle: market.marketTitle,
-                                numberSize: 16,
-                                compactRow: true
-                            ) {
-                                mark.buttonStyle(.borderless)
-                            }
-                        }
-
-                        PinButton(type: "future", id: market.marketId, compact: true)
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
+            MyStuffMarketRowCardContent15205(
+                market: market,
+                movementBanner: movementBanner,
+                cardSurface: cardSurface,
+                cardBorder: cardBorder
+            )
         }
+        .contentShape(Rectangle())
         .buttonStyle(.plain)
     }
 
@@ -1032,28 +1047,36 @@ private struct MyStuffLandingBody295A: View {
         switch entry.payload {
         case .event(let event, let awayVerified):
             Button {
+                AnalyticsService.trackEventCardClick(eventId: event.id, sport: event.sport, status: event.status)
                 path.append(Route.eventDetail(id: event.id))
             } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(entry.movementSummary)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
-                        .fixedSize(horizontal: false, vertical: true)
+                MyStuffCardRowShell15829(cardSurface: cardSurface, cardBorder: cardBorder) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(entry.movementSummary)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                    EventCardView(
-                        event: event,
-                        reason: nil,
-                        personalizationReasons: nil,
-                        headline: nil,
-                        awayReadingIsServerVerified: awayVerified
-                    )
+                        EventCardView(
+                            event: event,
+                            reason: nil,
+                            personalizationReasons: nil,
+                            headline: nil,
+                            awayReadingIsServerVerified: awayVerified,
+                            showsTeamFollowBar: false
+                        )
+                    }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
             }
+            .contentShape(Rectangle())
             .buttonStyle(.plain)
+            .contextMenu {
+                CardContextMenu(
+                    item: Self.contextMenuFeedItem(for: event),
+                    shareSurface: .menu,
+                    pin: contextMenuPin(forEventId: event.id)
+                )
+            }
 
         case .market(let market):
             marketCardButton(market, movementBanner: entry.movementSummary)
@@ -1116,13 +1139,195 @@ private struct MyStuffLandingBody295A: View {
             Button {
                 path.append(Route.futuresDetail(id: futures.id))
             } label: {
-                FuturesCardView(futures: futures)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
+                MyStuffCardRowShell15829(cardSurface: cardSurface, cardBorder: cardBorder) {
+                    FuturesCardView(futures: futures)
+                }
             }
+            .contentShape(Rectangle())
             .buttonStyle(.plain)
+        }
+    }
+}
+
+private struct MyStuffCardRowShell15829<Content: View>: View {
+    let cardSurface: Color
+    let cardBorder: Color
+    var verticalPadding: CGFloat = 10
+    @ViewBuilder let content: () -> Content
+    @Environment(\.myStuffGroupedRow15829) private var isGroupedRow
+
+    var body: some View {
+        content()
+            .padding(.horizontal, isGroupedRow ? 16 : 14)
+            .padding(.vertical, verticalPadding)
+            .background {
+                if !isGroupedRow {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface)
+                }
+            }
+            .overlay {
+                if !isGroupedRow {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1)
+                }
+            }
+    }
+}
+
+/// #15205: renders both outcomes and fitted percentages whenever a My Stuff
+/// market row comes from an open two-outcome market, preserving existing
+/// single-team/award row layout otherwise.
+struct MyStuffMarketRowCardContent15205: View {
+    let market: MyStuffMarketItem295A
+    var movementBanner: String? = nil
+    var cardSurface: Color = DS.cardBg
+    var cardBorder: Color = DS.border
+    var groupedRow: Bool? = nil
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.myStuffGroupedRow15829) private var envGroupedRow
+
+    private var isGroupedRow: Bool { groupedRow ?? envGroupedRow }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let movementBanner {
+                Text(movementBanner)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if market.twoOutcomeRows.count == 2 {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(market.marketTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    PinButton(type: "future", id: market.marketId, compact: true)
+                }
+
+                TwoOutcomeRowsView15205(
+                    rows: market.twoOutcomeRows,
+                    nameFont: .subheadline,
+                    percentFont: .subheadline.weight(.bold),
+                    marketTitleForMark: market.marketTitle,
+                    spacing: 5,
+                    includeSourceMark: true
+                )
+            } else if dynamicTypeSize >= .xxxLarge {
+                HStack(alignment: .top, spacing: 10) {
+                    if market.showsTeamLogo {
+                        TeamLogoView(
+                            url: market.logoUrl,
+                            teamName: market.subjectName ?? market.outcomeLabel,
+                            color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor, colorScheme: colorScheme)),
+                            size: 28
+                        )
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(market.outcomeLabel)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(market.marketTitle)
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(formatProbability(market.probability))
+                        .font(.title3.weight(.bold).monospacedDigit())
+                        .foregroundStyle(
+                            market.primaryColor != nil
+                                ? Color(hex: MyStuffTeamTextColour.probabilityHex(market.primaryColor, colorScheme: colorScheme))
+                                : .primary
+                        )
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    if let mark = SourceMarkButton(
+                        market.sourceMark,
+                        number: market.probability,
+                        subject: market.outcomeLabel,
+                        subtitle: market.marketTitle,
+                        numberSize: 16,
+                        compactRow: true
+                    ) {
+                        mark.buttonStyle(.borderless)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    PinButton(type: "future", id: market.marketId, compact: true)
+                }
+            } else {
+                HStack(alignment: .center, spacing: 10) {
+                    if market.showsTeamLogo {
+                        TeamLogoView(
+                            url: market.logoUrl,
+                            teamName: market.subjectName ?? market.outcomeLabel,
+                            color: Color(hex: MyStuffTeamTextColour.logoTintHex(market.primaryColor, colorScheme: colorScheme)),
+                            size: 28
+                        )
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(market.outcomeLabel)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(market.marketTitle)
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 4) {
+                        Text(formatProbability(market.probability))
+                            .font(.title3.weight(.bold).monospacedDigit())
+                            .foregroundStyle(
+                                market.primaryColor != nil
+                                    ? Color(hex: MyStuffTeamTextColour.probabilityHex(market.primaryColor, colorScheme: colorScheme))
+                                    : .primary
+                            )
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        if let mark = SourceMarkButton(
+                            market.sourceMark,
+                            number: market.probability,
+                            subject: market.outcomeLabel,
+                            subtitle: market.marketTitle,
+                            numberSize: 16,
+                            compactRow: true
+                        ) {
+                            mark.buttonStyle(.borderless)
+                        }
+                    }
+
+                    PinButton(type: "future", id: market.marketId, compact: true)
+                }
+            }
+        }
+        .padding(.horizontal, isGroupedRow ? 16 : 14)
+        .padding(.vertical, isGroupedRow ? 10 : 12)
+        .background {
+            if !isGroupedRow {
+                RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface)
+            }
+        }
+        .overlay {
+            if !isGroupedRow {
+                RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1)
+            }
         }
     }
 }

@@ -123,6 +123,15 @@ const STILL_BYTE_IDENTICAL = [
   "The yes-or-no markets we were throwing away are now scored",
 ];
 
+/** Legacy payload titles cleaned upstream in #14805, mapped here to their clean replacements. */
+const CLEANED_IN_PRODUCER_BY_14805: Readonly<Record<string, string>> = {
+  [SPECIMEN]: "Player-prop probabilities: corrected which entries to drop",
+  "Polymarket hockey sign-flip":
+    "Hockey player props: over and under probabilities were swapped, now re-scored",
+  "Polymarket no-bid placeholder exclusion":
+    "Never-traded outcomes parked near 50% are no longer scored",
+};
+
 /** Re-worded by #7734, listed here so this suite's universe stays the thirteen. */
 const REWORDED_BY_7734 = [
   "Polymarket hockey sign-flip",
@@ -154,7 +163,7 @@ describe("the specimen: what a reader sees on 2026-07-13", () => {
     // Pinned by VALUE, not by a shape test: "does not contain Queue" is also
     // satisfied by the empty string, by the date alone, and by dropping the row.
     expect(correctionTitle(SPECIMEN)).toBe(
-      "Player-prop prices (Kalshi): corrected the test for which prices to drop"
+      "Player-prop probabilities: corrected which entries to drop"
     );
   });
 
@@ -206,7 +215,12 @@ describe("the eight #7734 re-worded still run on the map, not the floor", () => 
     expect(covered.size).toBe(13);
     const produced = new Set(producerCorrectionTitles());
     for (const title of covered) {
-      expect({ title, inProducer: produced.has(title) }).toEqual({ title, inProducer: true });
+      const expectedProducer = CLEANED_IN_PRODUCER_BY_14805[title] ?? title;
+      expect({ title, expectedProducer, inProducer: produced.has(expectedProducer) }).toEqual({
+        title,
+        expectedProducer,
+        inProducer: true,
+      });
     }
   });
 });
@@ -216,10 +230,11 @@ describe("closure against the producer's own source", () => {
     const titles = producerCorrectionTitles();
     // A count assertion would go stale the next time a correction is appended,
     // which is the wrong kind of red. What must hold is that the extraction
-    // found the list and found the specimen in it — if the regex silently
+    // found the list and found the cleaned specimen in it — if the regex silently
     // matched nothing, every closure assertion below would pass vacuously.
     expect(titles.length).toBeGreaterThanOrEqual(13);
-    expect(titles).toContain(SPECIMEN);
+    expect(titles).toContain(CLEANED_IN_PRODUCER_BY_14805[SPECIMEN]);
+    expect(titles).not.toContain(SPECIMEN);
     expect(new Set(titles).size).toBe(titles.length);
   });
 

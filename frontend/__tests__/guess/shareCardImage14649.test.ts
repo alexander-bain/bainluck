@@ -66,7 +66,7 @@ describe("#14649 Decision 642: B /guess share picture", () => {
     );
     expect(html).toContain("Bain Luck");
     expect(html).toContain("No betting.");
-    expect(html).toContain("Guess the Chance");
+    expect(html).toContain("Oddly Fun");
     expect(html).toContain("Brady runs for\u2026");
     expect(html).toContain("Hathaway wins\u2026");
     expect(html).toContain("McIlroy wins\u2026");
@@ -84,7 +84,7 @@ describe("#14649 Decision 642: B /guess share picture", () => {
     );
     expect(html).toContain("Sam · 165");
     expect(html).toContain("Can you beat it?");
-    expect(html).not.toContain("Guess the Chance");
+    expect(html).not.toContain("Oddly Fun");
     expect(html.match(/\?%/g)).toHaveLength(3);
     expect(html.replace(/<[^>]+>/g, " ")).not.toMatch(/\d+\s*%/);
 
@@ -107,7 +107,7 @@ describe("#14649 Decision 642: B /guess share picture", () => {
         challengeScore: null,
       }),
     );
-    expect(html).toContain("Guess the Chance");
+    expect(html).toContain("Oddly Fun");
     expect(html).toContain("Fifteen cards a day");
     expect(html).not.toContain("?%");
   });
@@ -143,7 +143,7 @@ describe("#14649 Decision 642: B /guess share picture", () => {
       renderToStaticMarkup(
         renderGuessShareCard({ halfSentences: null, challengeName: null, challengeScore: null }),
       ),
-    ).toContain("Guess the Chance");
+    ).toContain("Oddly Fun");
 
     // Out-of-bounds score (> max 150) drops back to plain image route.
     const invalidChallenge = buildGuessShareMetadata({ pack, rawName: "Sam", rawScore: "999" });

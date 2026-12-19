@@ -229,12 +229,18 @@ def clean_and_dedupe_outcomes(outcomes: list) -> list:
     )
 
 
+_NUMERIC_DASH_RE = re.compile(r"(?<=\d)[\u2010-\u2015\u2212](?=\d)")
+_NON_NORMALIZED_CHAR_RE = re.compile(r"(?<!\d)[.-]|[.-](?!\d)|[^a-z0-9 .-]+")
+
+
 def normalize_question(q: str) -> str:
     """Normalize a question string for cross-source matching.
 
-    Strips punctuation, lowercases, and trims whitespace.
+    Strips punctuation, lowercases, and trims whitespace while preserving
+    decimal points and numeric hyphens between digits.
     """
-    return re.sub(r"[^a-z0-9 ]+", "", q.lower()).strip()
+    lowered = _NUMERIC_DASH_RE.sub("-", q.lower())
+    return _NON_NORMALIZED_CHAR_RE.sub("", lowered).strip()
 
 
 def _near_match_tokens(q: str) -> set[str]:

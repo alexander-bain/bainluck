@@ -3,6 +3,51 @@ import Foundation
 @testable import Bain_Luck
 #endif
 
+/// Runner-up and settlement metadata for pinned futures complications (#15195 / 846: B).
+/// Absent in older snapshots, which keep single-line compatibility.
+nonisolated struct WatchFutureComplicationFacts15195: Codable, Sendable, Equatable {
+    struct RunnerUp: Codable, Sendable, Equatable {
+        let name: String
+        let percent: Int
+        let subOnePercent: Bool?
+        let aboveNinetyNinePercent: Bool?
+
+        init(
+            name: String,
+            percent: Int,
+            subOnePercent: Bool? = nil,
+            aboveNinetyNinePercent: Bool? = nil
+        ) {
+            self.name = name
+            self.percent = percent
+            self.subOnePercent = subOnePercent
+            self.aboveNinetyNinePercent = aboveNinetyNinePercent
+        }
+
+        var formattedPercent: String? {
+            ExternalSurfaceProbabilityFormat.openWholePercent(
+                percent,
+                subOne: subOnePercent == true,
+                aboveNinetyNine: aboveNinetyNinePercent == true
+            )
+        }
+    }
+
+    let runnerUps: [RunnerUp]
+    let isSettled: Bool
+    let winnerName: String?
+
+    init(
+        runnerUps: [RunnerUp] = [],
+        isSettled: Bool = false,
+        winnerName: String? = nil
+    ) {
+        self.runnerUps = runnerUps
+        self.isSettled = isSettled
+        self.winnerName = winnerName
+    }
+}
+
 /// Public display-only snapshot. Shared access requires the entitled App Group container.
 nonisolated struct WatchComplicationSnapshot: Codable, Sendable {
     static let filename = "selected-game.json"
@@ -18,10 +63,13 @@ nonisolated struct WatchComplicationSnapshot: Codable, Sendable {
     /// Direction 217: colours, crests, pregame chances and the clock for the
     /// Matchup look. Absent in older snapshots, which keep today's card.
     let matchup: WatchMatchupFacts217?
+    /// #15195 / 846: B: runner-up outcomes and settled state for futures complications.
+    let futureFacts: WatchFutureComplicationFacts15195?
 
     init(version: Int = 1, eventID: Int, title: String, detail: String,
          observedAt: Date, savedAt: Date, circularReading: WatchCircularReading? = nil,
-         rectangularReading: WatchRectangularReading? = nil, matchup: WatchMatchupFacts217? = nil) {
+         rectangularReading: WatchRectangularReading? = nil, matchup: WatchMatchupFacts217? = nil,
+         futureFacts: WatchFutureComplicationFacts15195? = nil) {
         self.version = version
         self.eventID = eventID
         self.title = title
@@ -31,10 +79,11 @@ nonisolated struct WatchComplicationSnapshot: Codable, Sendable {
         self.circularReading = circularReading
         self.rectangularReading = rectangularReading
         self.matchup = matchup
+        self.futureFacts = futureFacts
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, eventID, title, detail, observedAt, savedAt, circularReading, rectangularReading, matchup
+        case version, eventID, title, detail, observedAt, savedAt, circularReading, rectangularReading, matchup, futureFacts
     }
 
     init(from decoder: Decoder) throws {
@@ -49,6 +98,7 @@ nonisolated struct WatchComplicationSnapshot: Codable, Sendable {
         circularReading = try? c.decode(WatchCircularReading.self, forKey: .circularReading)
         rectangularReading = try? c.decode(WatchRectangularReading.self, forKey: .rectangularReading)
         matchup = try? c.decode(WatchMatchupFacts217.self, forKey: .matchup)
+        futureFacts = try? c.decode(WatchFutureComplicationFacts15195.self, forKey: .futureFacts)
     }
 
     var validatedCircularReading: WatchCircularReading? {
@@ -170,6 +220,28 @@ nonisolated struct WatchComplicationSnapshot: Codable, Sendable {
                 gaugeShare: share,
                 isGame: false,
                 accessibilityText: spokenTextExpandingProbabilitySymbols("\(reading.homeName). \(outcome) \(fitted). Open in Bain Luck.")
+            )
+        case .futureSettled:
+            let winner = reading.awayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !winner.isEmpty else { return nil }
+            let fitted = LockScreenSmallSlotFit13430.ringValue(
+                phase: .result,
+                headlineExists: true,
+                figure: nil,
+                verdict: "Won",
+                rows: [LockScreenSmallSlotRow13430(label: winner, shortLabel: winner)]
+            )
+            return LockScreenSmallSlotModel13430(
+                subjectLabel: LockScreenSmallSlotFit13430.circularSubjectLabel(
+                    winner,
+                    subject: reading.homeName,
+                    isGame: false
+                ),
+                cornerLabel: winner,
+                value: fitted,
+                gaugeShare: nil,
+                isGame: false,
+                accessibilityText: "\(reading.homeName). Final, \(winner) won. Open in Bain Luck."
             )
         case .finalResult:
             guard now.timeIntervalSince(reading.observedAt) < WatchMatchupReading217.finalHoldSeconds,
@@ -381,6 +453,7 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
         case scheduledForecast
         case finalResult
         case futureForecast
+        case futureSettled
     }
 
     static let maxSingleLineHeaderCharacters = 26
@@ -495,6 +568,13 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
                   !(subOnePercent == true && aboveNinetyNinePercent == true) else { return false }
             guard let pct = formattedHomePercent else { return false }
             return snapshot.title == homeName && snapshot.detail == "\(awayName) \(pct)"
+        case .futureSettled:
+            guard stateLabel == "Settled",
+                  homePercent == nil,
+                  home == nil, away == nil,
+                  homeScore == nil, awayScore == nil,
+                  commenceTime == nil, scoreObservedAt == nil else { return false }
+            return snapshot.title == homeName && snapshot.detail == "\(awayName) · Won"
         }
     }
 
@@ -516,7 +596,7 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
         LockScreenSmallSlotFit13430.looksLikePersonOrTeamName(words)
     }
 
-    private static func leftKeepWords(_ words: [String], fallback: String, maxLength: Int) -> String {
+    private static func wholeWordsLeft(_ words: [String], maxLength: Int) -> String? {
         var kept: [String] = []
         var total = 0
         for word in words {
@@ -528,10 +608,24 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
                 break
             }
         }
-        if !kept.isEmpty {
-            return kept.joined(separator: " ")
+        return kept.isEmpty ? nil : kept.joined(separator: " ")
+    }
+
+    private static func leftKeepWords(_ words: [String], fallback: String, maxLength: Int) -> String {
+        if let whole = wholeWordsLeft(words, maxLength: maxLength) {
+            return whole
         }
         return String(fallback.prefix(maxLength))
+    }
+
+    /// Whole-word shortening for futures runner-up names so a long single-word name is never
+    /// sliced mid-word without a mark; returns `nil` when even one whole word exceeds `maxName`.
+    static func wholeWordFutureOutcome(
+        _ rawOutcome: String,
+        percentText: String,
+        limit: Int = maxCompactFuturePrimaryCharacters
+    ) -> String? {
+        wholeWordCompactFutureOutcome(rawOutcome, percentText: percentText, limit: limit, allowCharacterPrefix: false)
     }
 
     /// #14339 / #14365 — Shortens long futures outcome names using registered
@@ -541,8 +635,17 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
         percentText: String,
         limit: Int = maxCompactFuturePrimaryCharacters
     ) -> String {
+        wholeWordCompactFutureOutcome(rawOutcome, percentText: percentText, limit: limit, allowCharacterPrefix: true) ?? ""
+    }
+
+    private static func wholeWordCompactFutureOutcome(
+        _ rawOutcome: String,
+        percentText: String,
+        limit: Int,
+        allowCharacterPrefix: Bool
+    ) -> String? {
         let trimmed = rawOutcome.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
+        guard !trimmed.isEmpty else { return allowCharacterPrefix ? "" : nil }
         if trimmed.count + 1 + percentText.count <= limit {
             return trimmed
         }
@@ -551,7 +654,9 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
         // Non-person/team phrases (e.g. "Democratic Party", "Before November", "No change", "Rate cut")
         // must keep their distinctive leading words rather than letting `TeamShortName.short` take the last word.
         if rawWords.count > 1 && !Self.looksLikePersonOrTeamName(rawWords) {
-            return Self.leftKeepWords(rawWords, fallback: trimmed, maxLength: maxName)
+            return allowCharacterPrefix
+                ? Self.leftKeepWords(rawWords, fallback: trimmed, maxLength: maxName)
+                : Self.wholeWordsLeft(rawWords, maxLength: maxName)
         }
         let short = TeamShortName.short(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate = (!short.isEmpty && short.count <= trimmed.count) ? short : trimmed
@@ -578,14 +683,16 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
             if !keptReversed.isEmpty {
                 return keptReversed.reversed().joined(separator: " ")
             }
-            return String(lastWord.prefix(maxName))
+            return allowCharacterPrefix ? String(lastWord.prefix(maxName)) : nil
         }
-        return Self.leftKeepWords(words, fallback: candidate, maxLength: maxName)
+        return allowCharacterPrefix
+            ? Self.leftKeepWords(words, fallback: candidate, maxLength: maxName)
+            : Self.wholeWordsLeft(words, maxLength: maxName)
     }
 
     /// Matchup or market header line (Line 1), appending verified live score when present on a live probability reading.
     func headerLine(preferCompact: Bool = false) -> String {
-        if kind == .futureForecast {
+        if kind == .futureForecast || kind == .futureSettled {
             return preferCompact ? Self.compactFutureHeader(homeName) : homeName
         }
         let fullMatchup = "\(awayName) at \(homeName)"
@@ -627,6 +734,9 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
             guard let pct = formattedHomePercent else { return ExternalSurfaceProbabilityFormat.missingProbabilityText }
             let outcome = preferCompact ? Self.compactFutureOutcome(awayName, percentText: pct) : awayName
             return "\(outcome) \(pct)"
+        case .futureSettled:
+            let winner = preferCompact ? Self.compactFutureOutcome(awayName, percentText: "· Won") : awayName
+            return "\(winner) · Won"
         case .finalResult:
             guard let hs = homeScore, let ascore = awayScore else { return "Final score unavailable" }
             let homeLabel = home?.abbreviation ?? homeName
@@ -676,6 +786,9 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
 
     /// Status and observation age line (Line 3). Never uses "Saved", "Stale", or "Checked".
     func metadataLine(at now: Date, timeZone: TimeZone = .current) -> String {
+        if kind == .futureSettled {
+            return "Final result · Settled"
+        }
         if kind == .scheduledForecast, let start = commenceTime {
             if now >= start {
                 return "Open to update"
@@ -727,6 +840,8 @@ nonisolated struct WatchRectangularReading: Codable, Sendable, Equatable {
             }
             let age = Self.spokenAge(observedAt: observedAt, now: now) ?? "time unavailable"
             return "\(homeName). \(awayName) \(pct). \(age). Open in Bain Luck."
+        case .futureSettled:
+            return "\(homeName). Final, \(awayName) won. Open in Bain Luck."
         case .finalResult:
             let hs = homeScore ?? 0
             let ascore = awayScore ?? 0

@@ -1,5 +1,6 @@
 """Verify DELETE /api/auth/me strips user:<id> from RankingGrade.grader (#14679 follow-up)."""
 
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -32,8 +33,14 @@ from app.models.models import (
     BugReport,
     DeviceToken,
     DiscoverInteraction,
+    DurableStateSnapshot,
+    FuturesMarket,
+    FuturesOutcome,
     GuessCardUserRating,
+    GuessGroupEntry,
     GuessReturnUserForecast,
+    GuessUserAnswer,
+    GuessUserGame,
     OscarsPoolMember,
     PredictionChallenge,
     RankingGrade,
@@ -47,6 +54,7 @@ from app.models.models import (
 )
 from app.models.push_device import PushDevice
 from app.services.database import get_db_rw
+from app.utils import cu_label_inbox as inbox
 
 
 class _SyncAsyncSession:
@@ -93,12 +101,18 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
         UserPrediction.__table__,
         UserSeenMarket.__table__,
         DiscoverInteraction.__table__,
+        FuturesMarket.__table__,
+        FuturesOutcome.__table__,
+        GuessGroupEntry.__table__,
         GuessCardUserRating.__table__,
         GuessReturnUserForecast.__table__,
+        GuessUserGame.__table__,
+        GuessUserAnswer.__table__,
         PredictionChallenge.__table__,
         BugReport.__table__,
         SearchQueryLog.__table__,
         RankingGrade.__table__,
+        DurableStateSnapshot.__table__,
     ]
     Base.metadata.create_all(engine, tables=tables)
     session_factory = sessionmaker(engine, expire_on_commit=False)
@@ -133,6 +147,7 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
                     position=1,
                     item_key="card-a",
                     grade="interesting",
+                    note="Ordinary review",
                 ),
                 RankingGrade(
                     id=2,
@@ -156,6 +171,33 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
                 ),
             ]
         )
+        for i, (surface, uid) in enumerate(
+            [(inbox.SURFACE, 42), (inbox.PASS, 42), (inbox.SURFACE, 420)], start=4
+        ):
+            s.add(
+                RankingGrade(
+                    id=i,
+                    slate_id=f"{inbox.PREFIX}example",
+                    surface=surface,
+                    grader=f"user:{uid}",
+                    expert=False,
+                    position=i,
+                    item_key=f"sample-{i}",
+                    grade="shareable",
+                    note=f"Private search {i}",
+                )
+            )
+        for identity in (f"{inbox.ROOT}42", f"{inbox.ROOT}420", "other:42"):
+            s.add(
+                DurableStateSnapshot(
+                    identity=identity,
+                    schema_version="example",
+                    generation=1,
+                    generated_at=datetime.now(timezone.utc),
+                    payload={"signals": {}},
+                    checksum="0" * 64,
+                )
+            )
         s.add(
             User(
                 id=101,
@@ -182,6 +224,7 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
     app.dependency_overrides[get_current_user] = lambda: MagicMock(id=current_uid["id"])
     try:
         with (
+            patch("app.services.apple_account_grant.delete_firebase_user"),
             patch("app.main.init_db", new_callable=AsyncMock),
             patch(
                 "app.routes.auth.secrets.token_hex",
@@ -189,18 +232,24 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
             ),
         ):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                resp = await client.delete("/api/auth/me")
+                resp = await client.request(
+                    "DELETE", "/api/auth/me", json={"manual_if_missing": True}
+                )
                 assert resp.status_code == 200
                 assert resp.json() == {"status": "deleted"}
 
                 current_uid["id"] = 99
-                resp2 = await client.delete("/api/auth/me")
+                resp2 = await client.request(
+                    "DELETE", "/api/auth/me", json={"manual_if_missing": True}
+                )
                 assert resp2.status_code == 200
                 assert resp2.json() == {"status": "deleted"}
 
                 # Account with zero RankingGrade rows deletes cleanly as before.
                 current_uid["id"] = 101
-                resp3 = await client.delete("/api/auth/me")
+                resp3 = await client.request(
+                    "DELETE", "/api/auth/me", json={"manual_if_missing": True}
+                )
                 assert resp3.status_code == 200
                 assert resp3.json() == {"status": "deleted"}
 
@@ -220,6 +269,17 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
             assert g1 != g2
             assert g1 != "deleted_user" and g2 != "deleted_user"
             assert g3 == "staff-reviewer"
+            assert rows_by_id[1].note == "Ordinary review"
+            for i in (4, 5):
+                assert rows_by_id[i].grader == g1
+                assert rows_by_id[i].note is None
+                assert rows_by_id[i].grade == "shareable"
+            assert rows_by_id[6].grader == "user:420"
+            assert rows_by_id[6].note == "Private search 6"
+            assert set(s.scalars(select(DurableStateSnapshot.identity))) == {
+                f"{inbox.ROOT}420",
+                "other:42",
+            }
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

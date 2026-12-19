@@ -16,12 +16,16 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
+
+if TYPE_CHECKING:
+    from app.utils.roundup_containers import RoundupMembers, RoundupRefusal
 
 from app.utils.team_short_name import is_college_sport, school_label
 from app.utils.container_presentation import MEMBER_EVENT, event_destination
 from app.utils.field_band import _validate_narrative_copy
+from app.utils.lopsided_group_guard import repair_lopsided_group
 from app.utils.source_mark import no_source_mark
 from app.utils.tonights_games import _is_eligible, _parse_dt
 
@@ -35,6 +39,7 @@ __all__ = [
     "CLOSEST_GAMES_TONIGHT_ID",
     "CLOSEST_GAMES_TONIGHT_PRODUCER",
     "CLOSEST_GAMES_TONIGHT_SLUG",
+    "MAX_CLOSEST_LEADER_PROBABILITY",
     "PRODUCER_KIND_WINDOW_EVENTS_CLOSEST",
     "SPORTS_DAY_CUTOFF_HOUR_ET",
     "SPORTS_DAY_TZ",
@@ -52,6 +57,7 @@ __all__ = [
 PRODUCER_KIND_WINDOW_EVENTS_CLOSEST = "window_events_closest"
 SPORTS_DAY_TZ = ZoneInfo("America/New_York")
 SPORTS_DAY_CUTOFF_HOUR_ET = 6
+MAX_CLOSEST_LEADER_PROBABILITY = 0.65
 
 CLOSEST_GAMES_TONIGHT_SLUG = "roundup-closest-games-tonight"
 CLOSEST_GAMES_TONIGHT_ID = "roundup:closest-games-tonight"
@@ -262,6 +268,79 @@ class _CandidateGame:
     card: dict[str, Any]
 
 
+_LEAGUE_LABELS: dict[str, str] = {
+    "basketball_nba": "NBA",
+    "icehockey_nhl": "NHL",
+    "americanfootball_nfl": "NFL",
+    "baseball_mlb": "MLB",
+    "basketball_ncaab": "NCAAB",
+    "basketball_wncaab": "WNCAAB",
+    "basketball_wnba": "WNBA",
+    "americanfootball_ncaaf": "NCAAF",
+    "soccer_epl": "Premier League",
+    "soccer_uefa_champs_league": "Champions League",
+    "soccer_usa_mls": "MLS",
+    "soccer_spain_la_liga": "La Liga",
+    "soccer_germany_bundesliga": "Bundesliga",
+    "soccer_italy_serie_a": "Serie A",
+    "soccer_france_ligue_one": "Ligue 1",
+    "mma_mixed_martial_arts": "MMA",
+}
+
+
+def _candidate_sport_key(candidate: _CandidateGame) -> str:
+    return str(candidate.card.get("sport") or candidate.card.get("sport_key") or "").strip().lower()
+
+
+def _league_display_label(sport_key: Optional[str]) -> Optional[str]:
+    clean = str(sport_key or "").strip().lower()
+    return _LEAGUE_LABELS.get(clean) if clean else None
+
+
+def _repair_lopsided_league_group(
+    candidates: list[_CandidateGame],
+    *,
+    fallback_pool: list[_CandidateGame] | tuple[_CandidateGame, ...] = (),
+    target_count: Optional[int] = None,
+) -> tuple[list[_CandidateGame], Optional[str]]:
+    """Call 217: when more than half (not all) share one league, keep that league and refill."""
+    if len(candidates) < 3:
+        return list(candidates), None
+    from collections import Counter
+
+    counts = Counter(_candidate_sport_key(c) for c in candidates)
+    top_sport, top_count = counts.most_common(1)[0]
+    if not top_sport or not (top_count * 2 > len(candidates) and top_count < len(candidates)):
+        return list(candidates), None
+
+    kept = [c for c in candidates if _candidate_sport_key(c) == top_sport]
+    if target_count is not None and len(kept) < target_count:
+        seen_ids = {c.event_id for c in kept}
+        for c in fallback_pool:
+            if c.event_id in seen_ids:
+                continue
+            if _candidate_sport_key(c) == top_sport:
+                kept.append(c)
+                seen_ids.add(c.event_id)
+                if len(kept) >= target_count:
+                    break
+    return kept, top_sport
+
+
+def _drop_singleton_league_outlier(
+    candidates: list[_CandidateGame],
+    *,
+    fallback_pool: list[_CandidateGame] | tuple[_CandidateGame, ...] = (),
+    target_count: Optional[int] = None,
+) -> list[_CandidateGame]:
+    kept, _ = _repair_lopsided_league_group(
+        candidates,
+        fallback_pool=fallback_pool,
+        target_count=target_count,
+    )
+    return kept
+
+
 def select_closest_window_events(
     event_cards: Sequence[Mapping[str, Any]],
     *,
@@ -273,19 +352,26 @@ def select_closest_window_events(
     league: Optional[str] = None,
     footer_template: str = "The 4 closest of {n} games tonight",
     extra_eligible_count: int = 0,
+    extra_window_eligible_count: Optional[int] = None,
+    extra_window_eligible_by_league: Optional[Mapping[str, int]] = None,
+    max_leader_probability: Optional[float] = MAX_CLOSEST_LEADER_PROBABILITY,
 ) -> RoundupMembers | RoundupRefusal:
     """Pure selector for ``window_events_closest``.
 
     Filters ``event_cards`` to games in ``[window_start, window_end)`` passing
     ``tonights_games._is_eligible`` and carrying a two-sided blended win
-    probability. Requires at least ``minimum`` eligible games (refusing with
-    ``RoundupRefusal`` otherwise), selects the ``count`` games with the lowest
-    blended leader probability, and orders them highest leader first.
+    probability at or below ``max_leader_probability`` (65%). Requires at
+    least ``minimum`` close games (refusing with ``RoundupRefusal``
+    otherwise), selects the ``count`` games with the lowest blended leader
+    probability, orders them closest first, and formats ``{n}`` in the footer
+    with all otherwise-eligible games in the window.
     """
     if footer_template:
         _validate_narrative_copy(footer_template)
     required = max(1, int(minimum), int(count))
     eligible: list[_CandidateGame] = []
+    window_eligible_count = 0
+    window_eligible_by_league: dict[str, int] = {}
     seen_ids: set[int] = set()
 
     for raw_card in event_cards:
@@ -303,8 +389,23 @@ def select_closest_window_events(
         leader = _extract_blended_leader(raw_card)
         if leader is None:
             continue
-        leader_prob, _leader_label, row_label, observed_at, source_mark = leader
         seen_ids.add(raw_id)
+        # Count every otherwise-eligible game in the window for '{n}' before
+        # applying the 65% closeness cutoff used for minimum-4 and row selection.
+        window_eligible_count += 1
+        card_sport_key = str(
+            raw_card.get("sport") or raw_card.get("sport_key") or ""
+        ).strip().lower()
+        if card_sport_key:
+            window_eligible_by_league[card_sport_key] = (
+                window_eligible_by_league.get(card_sport_key, 0) + 1
+            )
+        leader_prob, _leader_label, row_label, observed_at, source_mark = leader
+        if (
+            max_leader_probability is not None
+            and leader_prob > float(max_leader_probability) + 1e-9
+        ):
+            continue
 
         card_dict = dict(raw_card)
         if "home_team" not in card_dict and card_dict.get("home_team_name"):
@@ -336,13 +437,45 @@ def select_closest_window_events(
             (("window", f"eligible_{total_eligible}_below_minimum_{required}"),)
         )
 
-    closest = sorted(
+    ranked = sorted(
         eligible,
         key=lambda g: (g.leader_prob, g.commence_iso, g.event_id),
-    )[: int(count)]
+    )
+    repaired, repaired_hit = repair_lopsided_group(
+        ranked[: int(count)],
+        fallback_pool=ranked[int(count) :],
+        traits=("league",),
+        min_members=2,
+        target_count=int(count),
+        id_fn=lambda g: g.event_id,
+    )
+    if repaired is None:
+        assert repaired_hit is not None
+        return _rc().RoundupRefusal(
+            (("window", f"lopsided_{repaired_hit.trait}_{repaired_hit.key}"),)
+        )
+    closest = repaired
+    repaired_league: Optional[str] = (
+        repaired_hit.key
+        if repaired_hit is not None and repaired_hit.trait == "league"
+        else None
+    )
+    repaired_team_label: Optional[str] = (
+        repaired_hit.display_name
+        if repaired_hit is not None and repaired_hit.trait == "team"
+        else None
+    )
+    if repaired_league is not None and not (league and str(league).strip()):
+        repaired_label = _league_display_label(repaired_league)
+        if repaired_label is None:
+            return _rc().RoundupRefusal(
+                (("window", f"lopsided_unlabeled_league_{repaired_league}"),)
+            )
+    else:
+        repaired_label = None
     shown = sorted(
         closest,
-        key=lambda g: (-g.leader_prob, g.commence_iso, g.event_id),
+        key=lambda g: (g.leader_prob, g.commence_iso, g.event_id),
     )
 
     members = [
@@ -365,11 +498,67 @@ def select_closest_window_events(
         }
         for g in shown
     ]
+    if repaired_label is not None and repaired_league is not None:
+        extra_for_league = (
+            max(0, int(extra_window_eligible_by_league.get(repaired_league, 0)))
+            if extra_window_eligible_by_league
+            else 0
+        )
+        league_eligible = (
+            window_eligible_by_league.get(repaired_league, 0) + extra_for_league
+        )
+        title = f"The closest {repaired_label} games tonight"
+        section_title = f"The {len(shown)} closest {repaired_label} games"
+        if league_eligible > len(shown):
+            footer = f"The {len(shown)} closest of {league_eligible} {repaired_label} games tonight"
+        else:
+            footer = f"The {len(shown)} closest {repaired_label} games tonight"
+        return _rc().RoundupMembers(
+            members=members,
+            rows=rows,
+            footer=footer,
+            title=title,
+            sections=(
+                {
+                    "class": "title",
+                    "title": section_title,
+                    "layout": "field",
+                    "members": members,
+                },
+            ),
+        )
+    if repaired_team_label is not None:
+        title = f"Closest {repaired_team_label} games"
+        section_title = f"The {len(shown)} closest {repaired_team_label} games"
+        footer = f"The {len(shown)} closest {repaired_team_label} games tonight"
+        return _rc().RoundupMembers(
+            members=members,
+            rows=rows,
+            footer=footer,
+            title=title,
+            sections=(
+                {
+                    "class": "title",
+                    "title": section_title,
+                    "layout": "field",
+                    "members": members,
+                },
+            ),
+        )
+
+    extra_window = (
+        max(0, int(extra_window_eligible_count))
+        if extra_window_eligible_count is not None
+        else max(0, int(extra_eligible_count))
+    )
+    total_window_eligible = window_eligible_count + extra_window
     footer = (
-        footer_template.replace("{n}", str(total_eligible))
+        footer_template.replace("{n}", str(total_window_eligible))
         if footer_template
         else ""
     )
+    if len(shown) != int(count) and footer.startswith(f"The {int(count)} "):
+        footer = f"The {len(shown)} " + footer[len(f"The {int(count)} ") :]
     return _rc().RoundupMembers(members=members, rows=rows, footer=footer)
 
 
@@ -520,8 +709,16 @@ async def produce_window_events_closest(
     count = int(rule.get("count", 4))
     minimum = int(rule.get("minimum", count))
     league = rule.get("league")
+    max_leader_prob_raw = rule.get("max_leader_probability")
+    max_leader_probability = (
+        float(max_leader_prob_raw)
+        if max_leader_prob_raw is not None
+        else MAX_CLOSEST_LEADER_PROBABILITY
+    )
     footer_template = str(definition.get("footer") or "")
     extra_eligible_count = 0
+    extra_window_eligible_count: Optional[int] = None
+    extra_window_eligible_by_league: Optional[dict[str, int]] = None
 
     if load_cards is not None:
         ordered_cards = list(await load_cards(db, window_start, window_end))
@@ -635,6 +832,9 @@ async def produce_window_events_closest(
             )
             non_draw_ranked: list[tuple[float, str, int]] = []
             draw_ids: list[int] = []
+            total_blended_eligible = 0
+            skipped_above_cap_by_league: dict[str, int] = {}
+            sport_key_by_id: dict[int, str] = {}
             for ev_id, ev, sport_key, commence_iso in pre_eligible:
                 folded = folded_map.get(ev_id)
                 blend_view = (
@@ -656,10 +856,21 @@ async def produce_window_events_closest(
                     and 0.0 < ap < 1.0
                 ):
                     continue
+                total_blended_eligible += 1
+                norm_sk = str(sport_key or "").strip().lower()
+                if norm_sk:
+                    sport_key_by_id[ev_id] = norm_sk
+                leader_prob = max(hp, ap)
+                if leader_prob > max_leader_probability + 1e-9:
+                    if norm_sk:
+                        skipped_above_cap_by_league[norm_sk] = (
+                            skipped_above_cap_by_league.get(norm_sk, 0) + 1
+                        )
+                    continue
                 if sport_key and sport_prices_a_draw(sport_key):
                     draw_ids.append(ev_id)
                 else:
-                    non_draw_ranked.append((max(hp, ap), commence_iso, ev_id))
+                    non_draw_ranked.append((leader_prob, commence_iso, ev_id))
 
             if (len(non_draw_ranked) + len(draw_ids)) < required:
                 return _rc().RoundupRefusal(
@@ -683,7 +894,18 @@ async def produce_window_events_closest(
             ids_to_hydrate = [
                 ev_id for ev_id in candidate_ids if ev_id in selected_set
             ]
+            skipped_above_cap = max(
+                0, total_blended_eligible - len(non_draw_ranked) - len(draw_ids)
+            )
             extra_eligible_count = len(backup_non_draw_ids)
+            extra_window_eligible_count = len(backup_non_draw_ids) + skipped_above_cap
+            extra_window_eligible_by_league = dict(skipped_above_cap_by_league)
+            for ev_id in backup_non_draw_ids:
+                sk = sport_key_by_id.get(ev_id)
+                if sk:
+                    extra_window_eligible_by_league[sk] = (
+                        extra_window_eligible_by_league.get(sk, 0) + 1
+                    )
 
         ordered_cards, refusal = await _hydrate_ordered_cards(
             db, ids_to_hydrate, events_by_id, folded_map
@@ -708,6 +930,8 @@ async def produce_window_events_closest(
                     return extra_refusal
                 ordered_cards.extend(extra_cards or ())
                 extra_eligible_count = 0
+                extra_window_eligible_count = skipped_above_cap
+                extra_window_eligible_by_league = dict(skipped_above_cap_by_league)
 
     return select_closest_window_events(
         ordered_cards,
@@ -719,6 +943,9 @@ async def produce_window_events_closest(
         league=league,
         footer_template=footer_template,
         extra_eligible_count=extra_eligible_count,
+        extra_window_eligible_count=extra_window_eligible_count,
+        extra_window_eligible_by_league=extra_window_eligible_by_league,
+        max_leader_probability=max_leader_probability,
     )
 
 

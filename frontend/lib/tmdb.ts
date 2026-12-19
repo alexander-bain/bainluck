@@ -200,3 +200,21 @@ export function backdropUrl(backdropPath: string | null): string | null {
   if (!backdropPath) return null;
   return `${TMDB_IMG}/w780${backdropPath}`;
 }
+
+const TMDB_FILE_PATH = /^\/[A-Za-z0-9._-]+$/;
+const TMDB_SIZED_URL = /^https:\/\/image\.tmdb\.org\/t\/p\/[^/]+(\/[A-Za-z0-9._-]+)$/;
+
+/** Known For Rodeo artwork URL sized for a 390px screen (w185 portrait, w342 poster). */
+export function tmdbKnownForImageUrl(source: string, kind: "portrait" | "poster"): string | null {
+  const trimmed = source.trim();
+  if (!trimmed) return null;
+  const size = kind === "portrait" ? "w185" : "w342";
+  if (TMDB_FILE_PATH.test(trimmed)) {
+    return `${TMDB_IMG}/${size}${trimmed}`;
+  }
+  const sizedMatch = trimmed.match(TMDB_SIZED_URL);
+  if (sizedMatch) {
+    return `${TMDB_IMG}/${size}${sizedMatch[1]}`;
+  }
+  return null;
+}

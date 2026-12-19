@@ -33,6 +33,7 @@ struct CardContextMenu: View {
         } else if let setSlug = Self.collectionSlug(for: item) {
             CollectionContextMenuItems(
                 slug: setSlug,
+                shareSentence: feedItemShareMessage(item),
                 surface: shareSurface,
                 showsDividerBeforeShareSection: showsShareSectionDivider,
                 onCopyLink: { onCopyLink?(item) },
@@ -110,13 +111,17 @@ struct CardContextMenu: View {
             Label("Copy Link", systemImage: "link")
         }
 
-        ShareLink(item: URL(string: url) ?? bainLuckFallbackURL) {
+        ShareLink(
+            item: URL(string: url) ?? bainLuckFallbackURL,
+            subject: Text("\(event.awayTeam) vs \(event.homeTeam)"),
+            message: Text(eventShareMessage(for: event))
+        ) {
             Label("Share", systemImage: "square.and.arrow.up")
         }
 
-        #if os(iOS)
         // #10880 — a quiet utility item below Share, only on a game whose start
         // came from a schedule. Absent otherwise: no disabled item, no hint.
+        // The Mac opens the game in the reader's calendar app for review.
         if case .offer = CalendarEntry10880.decide(for: event.calendarSubject10880, now: Date()) {
             Button {
                 // Asked again at the tap: a menu built before kick-off can be
@@ -124,13 +129,16 @@ struct CardContextMenu: View {
                 if case .offer(let draft) = CalendarEntry10880.decide(
                     for: event.calendarSubject10880, now: Date()
                 ) {
-                    CalendarEditorPresenter10880.shared.present(draft)
+                    CalendarHandoff10880.add(draft, eventID: event.id)
                 }
             } label: {
+                #if os(macOS)
+                Label("Add to Calendar…", systemImage: "calendar.badge.plus")
+                #else
                 Label("Add to Calendar", systemImage: "calendar.badge.plus")
+                #endif
             }
         }
-        #endif
 
         #if os(macOS)
         if let onOpenEventInNewWindow {
@@ -176,7 +184,11 @@ struct CardContextMenu: View {
             Label("Copy Link", systemImage: "link")
         }
 
-        ShareLink(item: URL(string: url) ?? bainLuckFallbackURL) {
+        ShareLink(
+            item: URL(string: url) ?? bainLuckFallbackURL,
+            subject: Text(futures.name),
+            message: Text(futuresShareMessage(for: futures))
+        ) {
             Label("Share", systemImage: "square.and.arrow.up")
         }
     }
@@ -188,6 +200,7 @@ struct CardContextMenu: View {
 /// callback and `MENU_SITES` (#5525) stays unchanged.
 struct CollectionContextMenuItems: View {
     let slug: String
+    var shareSentence: String? = nil
     var surface: OutgoingShareSurface14758 = .menu
     var showsDividerBeforeShareSection = false
     var onCopyLink: (() -> Void)?
@@ -218,7 +231,7 @@ struct CollectionContextMenuItems: View {
 
         Button {
             onShare?()
-            SetShareSheetPresenter13103.shared.present(urlString: url)
+            SetShareSheetPresenter13103.shared.present(urlString: url, message: shareSentence)
         } label: {
             Label("Share", systemImage: "square.and.arrow.up")
         }

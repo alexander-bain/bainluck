@@ -240,7 +240,7 @@ describe("#14758 — set card links open the set page with short name and canoni
     mockBars.length = 0;
   });
 
-  it("RoundupCard shares /collections/<slug> and uses short collectionRef.name rather than long editorial headline", () => {
+  it("RoundupCard shares /containers/<name> and uses short collectionRef.name rather than long editorial headline", () => {
     renderToStaticMarkup(
       <RoundupCard
         title="Oscars Best Picture"
@@ -274,12 +274,12 @@ describe("#14758 — set card links open the set page with short name and canoni
 
     expect(mockBars.length).toBe(1);
     const url = new URL(mockBars[0].shareUrl);
-    expect(url.pathname).toBe("/collections/machinery-oscars-best-picture");
+    expect(url.pathname).toBe("/containers/oscars-best-picture");
     expect(url.searchParams.get("utm_source")).toBe("share");
     expect(url.searchParams.get("utm_medium")).toBe("web");
     expect(url.searchParams.get("utm_campaign")).toBe("card");
     expect(url.searchParams.get("content_type")).toBe("collection");
-    expect(url.searchParams.get("item_id")).toBe("machinery-oscars-best-picture");
+    expect(url.searchParams.get("item_id")).toBe("oscars-best-picture");
     expect(mockBars[0].shareText).toBe("Oscars Best Picture: The Odyssey, 48% chance.");
 
     // Without server `short_name`, a non-question paired roundup falls back to "<Title> on Bain Luck."
@@ -312,7 +312,7 @@ describe("#14758 — set card links open the set page with short name and canoni
     expect(mockBars[0].shareText).toBe("Oscars Best Picture on Bain Luck.");
   });
 
-  it("ThemeBundleCard with admitted collectionRef shares /collections/<slug> using theme fallback", () => {
+  it("ThemeBundleCard with admitted collectionRef shares /containers/<name> using theme fallback", () => {
     renderToStaticMarkup(
       <ThemeBundleCard
         items={[sampleItem]}
@@ -331,7 +331,7 @@ describe("#14758 — set card links open the set page with short name and canoni
 
     expect(mockBars.length).toBe(1);
     const url = new URL(mockBars[0].shareUrl);
-    expect(url.pathname).toBe("/collections/oscars-2027");
+    expect(url.pathname).toBe("/containers/oscars-2027");
     expect(url.searchParams.get("content_type")).toBe("collection");
     expect(url.searchParams.get("item_id")).toBe("oscars-2027");
     expect(mockBars[0].shareText).toBe("Oscars 2027 on Bain Luck.");

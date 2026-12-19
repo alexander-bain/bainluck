@@ -204,7 +204,7 @@ describe("#14536 Website Account Pitch Card (590: A / Call 139)", () => {
     });
     const container = host.querySelector('[data-testid="first-pin-account-pitch"]');
     expect(container).not.toBeNull();
-    expect(container?.textContent).toContain("Pinned.");
+    expect(container?.textContent).toContain("Pinned: it stays at the top of My Stuff.");
     expect(container?.textContent).not.toContain("Saved in this browser.");
     expect(isMomentDismissed("first_pin")).toBe(true);
 

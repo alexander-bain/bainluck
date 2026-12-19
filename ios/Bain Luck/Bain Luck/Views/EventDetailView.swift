@@ -136,7 +136,10 @@ struct EventDetailView: View {
     init(eventId: Int, viewModel: EventDetailViewModel? = nil, displayAsOf: Date? = nil) {
         self.eventId = eventId
         self.displayAsOf = displayAsOf
-        _ownedVM = StateObject(wrappedValue: viewModel ?? EventDetailViewModel(eventId: eventId))
+        if let viewModel, let displayAsOf {
+            viewModel.displayAsOf = displayAsOf
+        }
+        _ownedVM = StateObject(wrappedValue: viewModel ?? EventDetailViewModel(eventId: eventId, displayAsOf: displayAsOf))
     }
 
     /// The instant the page's freshness readers compare against: the injected
@@ -290,6 +293,7 @@ struct EventDetailView: View {
                 // on one line with short team codes ("SF 24 - WAS 21"), capped at .xxxLarge.
                 ViewThatFits(in: .horizontal) {
                     Text(rungs.compact.text).font(.headline).lineLimit(1)
+                    Text(rungs.compact.text).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
                     scoreProtectedTitle(rungs.compact)
                 }
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -334,18 +338,36 @@ struct EventDetailView: View {
     private func scoreProtectedTitle(_ c: EventNavTitle.Candidate) -> some View {
         HStack(spacing: 4) {
             Text(c.away).lineLimit(1).truncationMode(.tail)
-            Text(c.awayScore).layoutPriority(1)
-            Text("-").layoutPriority(1)
+            Text(c.awayScore).lineLimit(1).layoutPriority(1)
+            Text("-").lineLimit(1).layoutPriority(1)
             Text(c.home).lineLimit(1).truncationMode(.tail)
-            Text(c.homeScore).layoutPriority(1)
+            Text(c.homeScore).lineLimit(1).layoutPriority(1)
         }
         .font(.headline)
+        .lineLimit(1)
         .minimumScaleFactor(0.65)
     }
     #endif
 
+    private var eventShareIconLabel: some View {
+        // #11177 — Pin's 44 pt tap target (`#10880` / `5d3931e735`):
+        // `.plain` escapes the toolbar's 36 pt cap so the control is
+        // 44×44, and `.primary` keeps Share's toolbar ink instead of
+        // accent blue.
+        Image(systemName: "square.and.arrow.up")
+            .font(.system(size: 14))
+            .foregroundStyle(.primary)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
     private var shareURL: URL {
         URL(string: eventShareURL(eventId, surface: .page)) ?? bainLuckFallbackURL
+    }
+
+    private var shareMessage: String? {
+        guard let event = vm.event else { return nil }
+        return eventPageShareMessage(for: event, headlineModel: Self.resolvedHeadlineModel(for: event))
     }
 
     /// #4974 — every page load the reader starts: appearance, pull to refresh
@@ -393,6 +415,7 @@ struct EventDetailView: View {
                     #if os(iOS)
                     ToolbarItem(placement: .principal) {
                         navTitleView
+                            .frame(maxWidth: .infinity)
                             .accessibilityFocused($duringPageTitleFocused)
                     }
                     #endif
@@ -403,23 +426,31 @@ struct EventDetailView: View {
                             Button { Task { await loadPage() } } label: {
                                 Image(systemName: "arrow.clockwise")
                                     .font(.system(size: 13, weight: .medium))
-                                    .frame(width: 22, height: 22)
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .transaction { $0.animation = nil }
                             .accessibilityLabel("Refresh now")
                         }
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         HStack(spacing: 4) {
-                            ShareLink(item: shareURL) {
-                                // #11177 — Pin's 44 pt tap target (`#10880` / `5d3931e735`):
-                                // `.plain` escapes the toolbar's 36 pt cap so the control is
-                                // 44×44, and `.primary` keeps Share's toolbar ink instead of
-                                // accent blue.
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
+                            Group {
+                                if let shareMessage {
+                                    ShareLink(
+                                        item: shareURL,
+                                        subject: Text(vm.event.map { "\($0.awayTeam) vs \($0.homeTeam)" } ?? "Bain Luck"),
+                                        message: Text(shareMessage)
+                                    ) {
+                                        eventShareIconLabel
+                                    }
+                                } else {
+                                    ShareLink(item: shareURL) {
+                                        eventShareIconLabel
+                                    }
+                                }
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Share")
@@ -433,10 +464,9 @@ struct EventDetailView: View {
                                 )
                             }
                             PinButton(type: "event", id: eventId)
-                            #if os(iOS)
-                            // #10880 — present only on an eligible upcoming game.
+                            // #10880 — present only on an eligible upcoming game;
+                            // the system editor on iPhone, Calendar's import on the Mac.
                             CalendarDetailMenu10880(pageEventId: eventId, event: vm.event)
-                            #endif
                         }
                     }
                 }
@@ -588,110 +618,116 @@ struct EventDetailView: View {
             let chartBlock = stackBoundary12278 {
                 VStack(spacing: 0) {
                     TimelineView(.periodic(from: .now, by: 60)) { tick in
-                        let endedNoResult = EventState.isEndedWithoutResult(
-                            event.status,
-                            commenceTime: event.commenceTime?.asDate,
-                            sportKey: event.sport,
-                            venueSettled: event.venueSettled,
-                            venueClosedNoWinner: event.venueClosedNoWinner,
-                            authorityPeriod: event.espn?.period,
-                            now: displayNow(tick.date)
+                        let tickNow = displayNow(tick.date)
+                        let suppressChartSeat365 = Self.shouldSuppressChartFromFirstPaint365(
+                            for: event,
+                            now: tickNow
                         )
-                        OddsChartView(eventId: event.id, teamColors: teamColors(event),
-                                     commenceTime: event.commenceTime, status: event.status,
-                                     // #6381 — so the empty state stops saying
-                                     // "yet" under a hero that says settled.
-                                     venueSettled: event.venueSettled == true,
-                                     homeTeamName: event.homeTeam,
-                                     awayTeamName: event.awayTeam,
-                                     homeTeamLogo: event.homeTeamData?.logoSmall,
-                                     awayTeamLogo: event.awayTeamData?.logoSmall,
-                                     homeTeamAbbrev: event.homeTeamData?.abbreviation,
-                                     awayTeamAbbrev: event.awayTeamData?.abbreviation,
-                                     sportKey: event.sport,
-                                     venueClosedNoWinner: event.venueClosedNoWinner == true,
-                                     authorityPeriod: event.espn?.period,
-                                     // #9483 tennis (Design C3) — the scoreboard,
-                                     // for the full-size header's result line.
-                                     homeScore: event.homeScore,
-                                     awayScore: event.awayScore,
-                                     servedSettledResult: event.heroSettledResult,
-                                     // #8320 — the page's one decision, so the
-                                     // fullscreen dot cannot claim a push the
-                                     // toolbar does not.
-                                     refreshStreaming: refreshIndicator == .streaming,
-                                     liveUpdateStatus: vm.liveUpdateStatus,
-                                     priceActivity: vm.priceActivity,
-                                     // #10090 C2 — the tip slides like the hero.
-                                     liveEdgeShowsPreview: vm.displaysPreview(event),
-                                     // #9436 — the hero's own number, for the
-                                     // dot on the end of the line. #10090: the
-                                     // number the hero prints, preview included.
-                                     liveEdge: endedNoResult ? nil : LiveEdgeReading.current(in: vm.headline(event)),
-                                     // #9483 Argon P1 — the edge, its number and the ring
-                                     // are live only while the headline calls this quote
-                                     // current, on its own clock: the tick ages them out
-                                     // with no new price. A started game the venue has
-                                     // already settled is a verdict, never a live quote,
-                                     // whatever its status still says. #10090 decision J:
-                                     // whatever its status still says. #10090 decision J:
-                                     // aged by a confirmation of the shown price too.
-                                     quoteIsCurrent: !endedNoResult
-                                         && EventHeadlinePhase9483.isCurrent(
-                                             status: event.status, commenceTime: event.commenceTime?.asDate,
-                                             isOpeningLine: event.currentOdds.map {
-                                                 OpeningLineHero.resolve($0, for: event).isOpeningLine } ?? false,
-                                             observedAt: vm.displayedProbabilityAgeClock(event),
-                                             deliveryInterrupted: vm.liveUpdateStatus == .interrupted,
-                                             now: displayNow(tick.date))
-                                         && !EventState.showsVenueSettledVerdict(
-                                             event.status, venueSettled: event.venueSettled,
-                                             commenceTime: event.commenceTime?.asDate, now: displayNow(tick.date)),
-                                      pairedAwayLabel9483: LivePriceActivity.displayedLabels(in: vm.headline(event)).away,
-                                     // #10456 — the served winner pair, both
-                                     // sides: admission for the balance ink.
-                                     servedHomeProbability: event.heroProbabilitySource == OpeningLineHero.openingSource ? nil : event.currentOdds?.homeProbability,
-                                     servedAwayProbability: event.heroProbabilitySource == OpeningLineHero.openingSource ? nil : event.currentOdds?.awayProbability,
-                                     forcedDomain: sharedChartDomain,
-                                     legacyDataDomain: legacyChartDataDomain,
-                                     pageAxisPlotWidth: pageAxisPlotWidth,
-                                     selectedRange: $chartRange,
-                                     preloadedHistory: vm.history,
-                                     // #8651 — its live edge, read once per
-                                     // payload rather than on every rebuild.
-                                     preloadedHistoryEdge: vm.historyDigest.map(\.edge),
-                                     // #10090 — every payload, not only a moved edge.
-                                     preloadedHistoryGeneration: vm.historyGeneration,
-                                     // #920 — the pushed blends the hero is
-                                     // already showing, so the chart's right
-                                     // edge reaches the same moment it does.
-                                     // #10090: plus a displayed preview, at its
-                                     // observation time, never stored.
-                                     liveFrames: endedNoResult ? [] : vm.chartFrames(event),
-                                     // #925 — the scrub readout rides INSIDE the
-                                     // chart, above its plot, so the finger on
-                                     // the chart and the text it rewrites are on
-                                     // screen together (it was below the chart,
-                                     // under the tab bar, in Alex's recording).
-                                     readout: (isLive || isFinished) && vm.history?.scoringPlays?.isEmpty == false
-                                        ? GamePlayCardView(
-                                            homeTeam: event.homeTeam,
-                                            awayTeam: event.awayTeam,
-                                            homeTeamColor: teamColors(event).home,
-                                            awayTeamColor: teamColors(event).away,
-                                            homeTeamLogo: event.homeTeamData?.logoSmall,
-                                            awayTeamLogo: event.awayTeamData?.logoSmall,
-                                            sportKey: event.sport,
-                                            lastPoint: lastPlayPoint(event: event))
-                                        : nil,
-                                     // #4974 — the journey only when page, view
-                                     // model, detail and journey agree on a
-                                     // finished game and this appearance is
-                                     // ready; the chart keeps its own guard.
-                                     publicationJourney: Self.chartPublicationJourney(
-                                        vm.publicationJourney, key: publicationTaskKey),
-                                     expectsLegendWhileLoading: !WinProbSourceCatalog.entries(from: event.winProbabilitySources).isEmpty
-                                        && event.currentOdds?.drawProbability == nil)
+                        if !suppressChartSeat365 {
+                            let endedNoResult = EventState.isEndedWithoutResult(
+                                event.status,
+                                commenceTime: event.commenceTime?.asDate,
+                                sportKey: event.sport,
+                                venueSettled: event.venueSettled,
+                                venueClosedNoWinner: event.venueClosedNoWinner,
+                                authorityPeriod: event.espn?.period,
+                                now: displayNow(tick.date)
+                            )
+                            let legendExpectation = Self.loadingChartLegendExpectation14341(for: event)
+                            OddsChartView(eventId: event.id, teamColors: teamColors(event),
+                                         commenceTime: event.commenceTime, status: event.status,
+                                         // #6381 — so the empty state stops saying
+                                         // "yet" under a hero that says settled.
+                                         venueSettled: event.venueSettled == true,
+                                         homeTeamName: event.homeTeam,
+                                         awayTeamName: event.awayTeam,
+                                         homeTeamLogo: event.homeTeamData?.logoSmall,
+                                         awayTeamLogo: event.awayTeamData?.logoSmall,
+                                         homeTeamAbbrev: event.homeTeamData?.abbreviation,
+                                         awayTeamAbbrev: event.awayTeamData?.abbreviation,
+                                         sportKey: event.sport,
+                                         venueClosedNoWinner: event.venueClosedNoWinner == true,
+                                         authorityPeriod: event.espn?.period,
+                                         // #9483 tennis (Design C3) — the scoreboard,
+                                         // for the full-size header's result line.
+                                         homeScore: event.homeScore,
+                                         awayScore: event.awayScore,
+                                         servedSettledResult: event.heroSettledResult,
+                                         // #8320 — the page's one decision, so the
+                                         // fullscreen dot cannot claim a push the
+                                         // toolbar does not.
+                                         refreshStreaming: refreshIndicator == .streaming,
+                                         liveUpdateStatus: vm.liveUpdateStatus,
+                                         priceActivity: vm.priceActivity,
+                                         // #10090 C2 — the tip slides like the hero.
+                                         liveEdgeShowsPreview: vm.displaysPreview(event),
+                                         // #9436 — the hero's own number, for the
+                                         // dot on the end of the line. #10090: the
+                                         // number the hero prints, preview included.
+                                         liveEdge: endedNoResult ? nil : LiveEdgeReading.current(in: vm.headline(event)),
+                                         // #9483 Argon P1 — the edge, its number and the ring
+                                         // are live only while the headline calls this quote
+                                         // current, on its own clock: the tick ages them out
+                                         // with no new price. A started game the venue has
+                                         // already settled is a verdict, never a live quote,
+                                         // whatever its status still says. #10090 decision J:
+                                         // aged by a confirmation of the shown price too.
+                                         quoteIsCurrent: !endedNoResult
+                                             && EventHeadlinePhase9483.isCurrent(
+                                                 status: event.status, commenceTime: event.commenceTime?.asDate,
+                                                 isOpeningLine: event.currentOdds.map { OpeningLineHero.resolve($0, for: event).isOpeningLine } ?? false,
+                                                 observedAt: vm.displayedProbabilityAgeClock(event), deliveryInterrupted: vm.liveUpdateStatus == .interrupted,
+                                                 now: displayNow(tick.date))
+                                             && !EventState.showsVenueSettledVerdict(
+                                                 event.status, venueSettled: event.venueSettled,
+                                                 commenceTime: event.commenceTime?.asDate, now: displayNow(tick.date)),
+                                          pairedAwayLabel9483: LivePriceActivity.displayedLabels(in: vm.headline(event)).away,
+                                         // #10456 — the served winner pair, both
+                                         // sides: admission for the balance ink.
+                                         servedHomeProbability: event.heroProbabilitySource == OpeningLineHero.openingSource ? nil : event.currentOdds?.homeProbability,
+                                         servedAwayProbability: event.heroProbabilitySource == OpeningLineHero.openingSource ? nil : event.currentOdds?.awayProbability,
+                                         forcedDomain: sharedChartDomain,
+                                         legacyDataDomain: legacyChartDataDomain,
+                                         pageAxisPlotWidth: pageAxisPlotWidth,
+                                         selectedRange: $chartRange,
+                                         preloadedHistory: vm.history,
+                                         // #8651 — its live edge, read once per
+                                         // payload rather than on every rebuild.
+                                         preloadedHistoryEdge: vm.historyDigest.map(\.edge),
+                                         // #10090 — every payload, not only a moved edge.
+                                         preloadedHistoryGeneration: vm.historyGeneration,
+                                         // #920 — the pushed blends the hero is
+                                         // already showing, so the chart's right
+                                         // edge reaches the same moment it does.
+                                         // #10090: plus a displayed preview, at its
+                                         // observation time, never stored.
+                                         liveFrames: endedNoResult ? [] : vm.chartFrames(event),
+                                         // #925 — the scrub readout rides INSIDE the
+                                         // chart, above its plot, so the finger on
+                                         // the chart and the text it rewrites are on
+                                         // screen together (it was below the chart,
+                                         // under the tab bar, in Alex's recording).
+                                         readout: (isLive || isFinished) && vm.history?.scoringPlays?.isEmpty == false
+                                            ? GamePlayCardView(
+                                                homeTeam: event.homeTeam,
+                                                awayTeam: event.awayTeam,
+                                                homeTeamColor: teamColors(event).home,
+                                                awayTeamColor: teamColors(event).away,
+                                                homeTeamLogo: event.homeTeamData?.logoSmall,
+                                                awayTeamLogo: event.awayTeamData?.logoSmall,
+                                                sportKey: event.sport,
+                                                lastPoint: lastPlayPoint(event: event))
+                                            : nil,
+                                         // #4974 — the journey only when page, view
+                                         // model, detail and journey agree on a
+                                         // finished game and this appearance is
+                                         // ready; the chart keeps its own guard.
+                                         publicationJourney: Self.chartPublicationJourney(
+                                            vm.publicationJourney, key: publicationTaskKey),
+                                         expectsLegendWhileLoading: legendExpectation.blendSources,
+                                         expectsThreeLineLegendWhileLoading: legendExpectation.threeLineSoccer,
+                                         holdFullSeatWhenEmpty: event.hasPriceHistory == true || vm.suppressLateSegmentsAfterInitialTimeout)
+                        }
                     }
                     // Bookmaker table (collapsible Sources panel)
                     sourcesToggle(event)
@@ -701,7 +737,8 @@ struct EventDetailView: View {
                     // that is itself empty. With the chart collapsed and
                     // `sourcesToggle` already self-hiding, it was the last
                     // thing left in the card and read as stranded.
-                    if Self.hasAnyProbabilityEvidence(event: event, history: vm.history) {
+                    let evidenceNow = displayNow()
+                    if Self.hasAnyProbabilityEvidence(event: event, history: vm.history, now: evidenceNow, holdPastWaitBudget: vm.suppressLateSegmentsAfterInitialTimeout) {
                         NavigationLink(value: Route.eventModels(id: event.id)) {
                             Group {
                                 if dynamicTypeSize >= .xxxLarge {
@@ -768,7 +805,7 @@ struct EventDetailView: View {
                 // quarter-by-quarter score strip below; every refusal keeps
                 // the differential and segment strip.
                 // Score Differential Chart
-                if let history = vm.history, (isLive || isFinished), event.scoreSourceUnavailable != true, !projectionReplacesDifferential {
+                if !vm.suppressLateSegmentsAfterInitialTimeout, let history = vm.history, (isLive || isFinished), event.scoreSourceUnavailable != true, !projectionReplacesDifferential {
                     ScoreDifferentialChartView(
                         history: history,
                         homeTeam: event.homeTeam,
@@ -844,9 +881,16 @@ struct EventDetailView: View {
                 if (isLive || isFinished),
                    event.scoreSourceUnavailable != true,
                    !projectionReplacesDifferential,
-                   vm.history != nil || event.boxScoreData != nil {
+                   (!vm.suppressLateSegmentsAfterInitialTimeout && vm.history != nil)
+                    || SegmentBreakdown.hasDrawableStoredPeriods(
+                        lineScore: event.boxScoreData,
+                        isFinished: isFinished,
+                        sportKey: event.sport,
+                        finalHomeScore: event.homeScore,
+                        finalAwayScore: event.awayScore
+                    ) {
                     GameSegmentsView(
-                        history: vm.history,
+                        history: vm.suppressLateSegmentsAfterInitialTimeout ? nil : vm.history,
                         lineScore: event.boxScoreData,
                         isFinished: isFinished,
                         sportKey: event.sport,
@@ -1078,6 +1122,15 @@ struct EventDetailView: View {
                         awayTeamColor: teamColors(event).away
                     )
                 }
+                // League link and Game Info sit above the footer discovery sections so late
+                // footer arrivals at the bottom never shift Game Info or anything above it (#15858).
+                leaguePageLink(event)
+                espnSection(event)
+                if vm.showRelatedByTagAboveFutures15858,
+                   let sport = event.sport,
+                   let cat = sportCategoryForKey(sport) {
+                    relatedByTagFooterSection(event, category: cat)
+                }
                 RelatedFuturesView(
                     eventId: event.id,
                     awayTeamColor: teamColors(event).away,
@@ -1088,28 +1141,25 @@ struct EventDetailView: View {
                     preloadedData: vm.relatedFutures,
                     // #10238 — the same payload the Series section above draws.
                     seriesMarketIdsDrawnAbove: EventQuestionMatrixAdapter.drawnMarketIds(
-                        in: vm.relatedFutures?.seriesQuestionMatrix, scope: .series)
+                        in: vm.relatedFutures?.seriesQuestionMatrix, scope: .series),
+                    suppressStandaloneFetchWhenUnpreloaded: vm.initialRevealSettled && vm.relatedFutures == nil
                 )
-                // League page link
-                leaguePageLink(event)
-                // Related by sport tag — cross-content discovery
-                if let sport = event.sport, let cat = sportCategoryForKey(sport) {
-                    RelatedByTagView(
-                        tags: ["sport:\(cat.key)"],
-                        excludeEventId: event.id,
-                        title: "More \(cat.name)",
-                        limit: 4
-                    )
+                .id("\(event.id)-\(vm.relatedFutures == nil ? 0 : 1)")
+                if !vm.showRelatedByTagAboveFutures15858,
+                   let sport = event.sport,
+                   let cat = sportCategoryForKey(sport) {
+                    relatedByTagFooterSection(event, category: cat)
                 }
-                espnSection(event)
             }
             let scrollContent = stackBoundary12278 {
                 ScrollView {
                     VStack(spacing: 12) {
                         heroAndChartCard
-                        postChartBlock
-                        propsAndMapsBlock
-                        footerMarketsBlock
+                        if previewEventForTest12278 != nil || vm.initialRevealSettled {
+                            postChartBlock
+                            propsAndMapsBlock
+                            footerMarketsBlock
+                        }
                     }
                     .padding(.horizontal)
                     .padding(.bottom)
@@ -1568,10 +1618,12 @@ struct EventDetailView: View {
     /// `projected_*` keys are read only before the game, where they are the
     /// sportsbooks' pregame pair the search card prints (#9034).
     private func projectionText(_ event: EventDetail, hasScore: Bool) -> String? {
-        EventDetailView.projectionText(
+        let projectedFinal = vm.history?.pmSpreadData?.projectedFinal
+        return EventDetailView.projectionText(
             event,
-            ladderHome: vm.history?.pmSpreadData?.projectedFinal?.homeScore,
-            ladderAway: vm.history?.pmSpreadData?.projectedFinal?.awayScore,
+            ladderHome: projectedFinal?.homeScore,
+            ladderAway: projectedFinal?.awayScore,
+            ladderUsesSportsbooks: projectedFinal?.usesSportsbooks ?? false,
             hasScore: hasScore)
     }
 
@@ -1597,6 +1649,7 @@ struct EventDetailView: View {
         heroLiveForecast: Bool,
         ladderHome: Double? = nil,
         ladderAway: Double? = nil,
+        ladderUsesSportsbooks: Bool = false,
         hasScore: Bool,
         now: Date = Date()
     ) -> String? {
@@ -1612,6 +1665,7 @@ struct EventDetailView: View {
             event,
             ladderHome: ladderHome,
             ladderAway: ladderAway,
+            ladderUsesSportsbooks: ladderUsesSportsbooks,
             hasScore: hasScore,
             now: now
         )
@@ -1624,6 +1678,7 @@ struct EventDetailView: View {
     static func projectionText(
         _ event: EventDetail,
         ladderHome: Double?, ladderAway: Double?,
+        ladderUsesSportsbooks: Bool = false,
         hasScore: Bool,
         now: Date = Date()
     ) -> String? {
@@ -1636,6 +1691,11 @@ struct EventDetailView: View {
         case .withheld: return nil
         case .absent: projected = (nil, nil)
         }
+        let blockSportsbookLadder = live == .absent
+            && ladderUsesSportsbooks
+            && LiveProjectedFinal2920.liveDetailWithholdsBooksProjection(event)
+        let effectiveLadderHome = blockSportsbookLadder ? nil : ladderHome
+        let effectiveLadderAway = blockSportsbookLadder ? nil : ladderAway
         let score: (home: Int, away: Int)?
         if hasScore, let home = event.homeScore, let away = event.awayScore {
             score = (home, away)
@@ -1650,8 +1710,8 @@ struct EventDetailView: View {
             commenceTime: event.commenceTime?.asDate,
             projectedHome: projected.home,
             projectedAway: projected.away,
-            ladderHome: ladderHome,
-            ladderAway: ladderAway,
+            ladderHome: effectiveLadderHome,
+            ladderAway: effectiveLadderAway,
             ladderWhileLive: live == .absent,
             hasScore: hasScore,
             score: score,
@@ -1814,6 +1874,7 @@ struct EventDetailView: View {
             numberStreams: vm.streamDelivering && (vm.streamHasPushedPrice || vm.displaysPreview(event)),
             ladderHome: vm.history?.pmSpreadData?.projectedFinal?.homeScore,
             ladderAway: vm.history?.pmSpreadData?.projectedFinal?.awayScore,
+            ladderUsesSportsbooks: vm.history?.pmSpreadData?.projectedFinal?.usesSportsbooks ?? false,
             gameMarkets: vm.gameMarkets?.eventId == event.id ? vm.gameMarkets : nil,
             now: displayNow()
         )
@@ -1864,11 +1925,13 @@ struct EventDetailView: View {
     static func liveForecast11296(
         _ event: EventDetail,
         ladderHome: Double?, ladderAway: Double?,
+        ladderUsesSportsbooks: Bool = false,
         hasScore: Bool,
         now: Date = Date()
     ) -> LivePregameComparison11296.Headline? {
         guard case .admitted(let printed) = LiveProjectedFinal2920.page(event, now: now),
               projectionText(event, ladderHome: ladderHome, ladderAway: ladderAway,
+                             ladderUsesSportsbooks: ladderUsesSportsbooks,
                              hasScore: hasScore, now: now) != nil
         else { return nil }
         return LivePregameComparison11296.Headline(
@@ -1879,10 +1942,12 @@ struct EventDetailView: View {
     }
 
     private func liveForecast11296(_ event: EventDetail, hasScore: Bool) -> LivePregameComparison11296.Headline? {
-        EventDetailView.liveForecast11296(
+        let projectedFinal = vm.history?.pmSpreadData?.projectedFinal
+        return EventDetailView.liveForecast11296(
             event,
-            ladderHome: vm.history?.pmSpreadData?.projectedFinal?.homeScore,
-            ladderAway: vm.history?.pmSpreadData?.projectedFinal?.awayScore,
+            ladderHome: projectedFinal?.homeScore,
+            ladderAway: projectedFinal?.awayScore,
+            ladderUsesSportsbooks: projectedFinal?.usesSportsbooks ?? false,
             hasScore: hasScore)
     }
 
@@ -1963,10 +2028,12 @@ struct EventDetailView: View {
     func pageProjectedPointsPair(_ event: EventDetail) -> (away: Int, home: Int)? {
         let hasScore = EventDetailView.showsScore(
             status: event.status, away: event.awayScore, home: event.homeScore) && event.scoreSourceUnavailable != true
+        let projectedFinal = vm.history?.pmSpreadData?.projectedFinal
         return EventDetailView.projectionText(
             event,
-            ladderHome: vm.history?.pmSpreadData?.projectedFinal?.homeScore,
-            ladderAway: vm.history?.pmSpreadData?.projectedFinal?.awayScore,
+            ladderHome: projectedFinal?.homeScore,
+            ladderAway: projectedFinal?.awayScore,
+            ladderUsesSportsbooks: projectedFinal?.usesSportsbooks ?? false,
             hasScore: hasScore,
             now: displayNow()
         )
@@ -3038,6 +3105,25 @@ struct EventDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func relatedByTagFooterSection(_ event: EventDetail, category cat: EventDetailViewModel.SportCategory) -> some View {
+        if let preloadedRelated = vm.relatedByTagItems {
+            RelatedByTagView(
+                preloadedItems: preloadedRelated,
+                excludeEventId: event.id,
+                title: "More \(cat.name)",
+                limit: 4
+            )
+        } else if !vm.initialRevealSettled {
+            RelatedByTagView(
+                tags: ["sport:\(cat.key)"],
+                excludeEventId: event.id,
+                title: "More \(cat.name)",
+                limit: 4
+            )
+        }
+    }
+
     // MARK: - ESPN
 
     @ViewBuilder
@@ -3203,15 +3289,38 @@ struct EventDetailView: View {
     ///
     /// `history == nil` counts as evidence: that is the not-yet-loaded state, and
     /// a link must not flicker away and back while a page settles.
-    static func hasAnyProbabilityEvidence(event: EventDetail, history: EventHistoryResponse?) -> Bool {
+    static func hasAnyProbabilityEvidence(
+        event: EventDetail,
+        history: EventHistoryResponse?,
+        now: Date = Date(),
+        holdPastWaitBudget: Bool = false
+    ) -> Bool {
         if !(event.winProbabilitySources ?? [:]).isEmpty { return true }
         if !(event.bookmakerOdds ?? []).isEmpty { return true }
+        if shouldSuppressChartFromFirstPaint365(for: event, now: now) { return false }
         guard let history else { return true }
+        if holdPastWaitBudget { return true }
         if !(history.history ?? []).isEmpty { return true }
         if !(history.espnHistory ?? []).isEmpty { return true }
         if !(history.winProbHistory ?? [:]).isEmpty { return true }
         if !(history.bookmakerHistory ?? [:]).isEmpty { return true }
         return false
+    }
+
+    /// #14341 Call 365 (#15788) — true once a game has begun (`live` / `completed` / past kickoff),
+    /// matching the website's `hasStarted || !isPregameStatus(event?.status)`.
+    static func eventHasBegunForChartSeat365(_ event: EventDetail, now: Date = Date()) -> Bool {
+        let status = event.status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isPregame = (status == nil || status == "" || status == "scheduled")
+        if !isPregame { return true }
+        guard let commence = event.commenceTime?.asDate else { return false }
+        return commence <= now
+    }
+
+    /// #14341 Call 365 (#15788) — suppress the chart seat on first paint when the detail payload
+    /// explicitly certifies `has_price_history: false` on a begun game.
+    static func shouldSuppressChartFromFirstPaint365(for event: EventDetail, now: Date = Date()) -> Bool {
+        event.hasPriceHistory == false && eventHasBegunForChartSeat365(event, now: now)
     }
 
     /// The disclosure under the chart: what the blended number is made of.
@@ -3322,6 +3431,19 @@ struct EventDetailView: View {
     /// over time, and the two counts are rightly different (Packers: +5 traced
     /// histories, 3 inputs to the latest number), so two bare "Sources" read as
     /// one control disagreeing with itself.
+    /// #14341 — reserve the right legend slot while chart history loads so controls below
+    /// never drop when `SoccerThreeLineLegendView211A` or `+ N sources` appears.
+    static func loadingChartLegendExpectation14341(
+        for event: EventDetail
+    ) -> (blendSources: Bool, threeLineSoccer: Bool) {
+        let expectsThreeLine = DrawPricedWinner.sportPricesADraw(event.sport)
+            && (event.currentOdds?.drawProbability != nil
+                || event.prematchOdds?.drawProbability != nil)
+        let expectsBlendSources = !WinProbSourceCatalog.entries(from: event.winProbabilitySources).isEmpty
+            && !expectsThreeLine
+        return (blendSources: expectsBlendSources, threeLineSoccer: expectsThreeLine)
+    }
+
     static func sourcesToggleLabel(sourceCount: Int) -> String {
         sourceCount > 0 ? "Latest number's sources (\(sourceCount))" : "Individual Sportsbooks"
     }
@@ -3891,21 +4013,8 @@ struct EventDetailView: View {
 
     // MARK: - Sport Category Mapping
 
-    private struct SportCategory {
-        let key: String
-        let name: String
-    }
-
-    private func sportCategoryForKey(_ sportKey: String) -> SportCategory? {
-        let key = sportKey.lowercased()
-        if key.hasPrefix("basketball_") { return SportCategory(key: "basketball", name: "Basketball") }
-        if key.hasPrefix("americanfootball_") { return SportCategory(key: "football", name: "Football") }
-        if key.hasPrefix("baseball_") { return SportCategory(key: "baseball", name: "Baseball") }
-        if key.hasPrefix("icehockey_") { return SportCategory(key: "hockey", name: "Hockey") }
-        if key.hasPrefix("soccer_") { return SportCategory(key: "soccer", name: "Soccer") }
-        if key.hasPrefix("mma_") { return SportCategory(key: "mma", name: "MMA") }
-        if key.hasPrefix("golf_") { return SportCategory(key: "golf", name: "Golf") }
-        return nil
+    private func sportCategoryForKey(_ sportKey: String) -> EventDetailViewModel.SportCategory? {
+        EventDetailViewModel.sportCategoryForKey(sportKey)
     }
 
     // MARK: - Helpers
@@ -4204,6 +4313,42 @@ struct SegmentBreakdown {
     let homeTotal: Int
     let awayTotal: Int
 
+    static func drawableStoredSegments(
+        lineScore: EventBoxScoreData?,
+        isFinished: Bool,
+        sportKey: String?,
+        finalHomeScore: Int?,
+        finalAwayScore: Int?
+    ) -> [GameSegment]? {
+        guard let columns = StoredLineScore.columns(
+            homePeriods: lineScore?.homePeriodScores,
+            awayPeriods: lineScore?.awayPeriodScores,
+            sportKey: sportKey,
+            homeTotal: finalHomeScore,
+            awayTotal: finalAwayScore,
+            isFinished: isFinished
+        ), StoredLineScore.isDrawable(home: columns.map(\.home), away: columns.map(\.away)) else {
+            return nil
+        }
+        return columns.map { GameSegment(label: $0.label, home: $0.home, away: $0.away) }
+    }
+
+    static func hasDrawableStoredPeriods(
+        lineScore: EventBoxScoreData?,
+        isFinished: Bool,
+        sportKey: String?,
+        finalHomeScore: Int?,
+        finalAwayScore: Int?
+    ) -> Bool {
+        drawableStoredSegments(
+            lineScore: lineScore,
+            isFinished: isFinished,
+            sportKey: sportKey,
+            finalHomeScore: finalHomeScore,
+            finalAwayScore: finalAwayScore
+        ) != nil
+    }
+
     init?(
         history: EventHistoryResponse?,
         lineScore: EventBoxScoreData? = nil,
@@ -4212,21 +4357,17 @@ struct SegmentBreakdown {
         finalHomeScore: Int? = nil,
         finalAwayScore: Int? = nil
     ) {
-        if let columns = StoredLineScore.columns(
-            homePeriods: lineScore?.homePeriodScores,
-            awayPeriods: lineScore?.awayPeriodScores,
+        if let segments = Self.drawableStoredSegments(
+            lineScore: lineScore,
+            isFinished: isFinished,
             sportKey: sportKey,
-            homeTotal: finalHomeScore,
-            awayTotal: finalAwayScore,
-            isFinished: isFinished
-        ), StoredLineScore.isDrawable(home: columns.map(\.home), away: columns.map(\.away)) {
-            let segments = columns.map {
-                GameSegment(label: $0.label, home: $0.home, away: $0.away)
-            }
+            finalHomeScore: finalHomeScore,
+            finalAwayScore: finalAwayScore
+        ) {
             let homeTotal = finalHomeScore
-                ?? columns.reduce(0) { $0 + ($1.home.points ?? 0) }
+                ?? segments.reduce(0) { $0 + ($1.home.points ?? 0) }
             let awayTotal = finalAwayScore
-                ?? columns.reduce(0) { $0 + ($1.away.points ?? 0) }
+                ?? segments.reduce(0) { $0 + ($1.away.points ?? 0) }
             self.segments = segments
             self.homeTotal = homeTotal
             self.awayTotal = awayTotal

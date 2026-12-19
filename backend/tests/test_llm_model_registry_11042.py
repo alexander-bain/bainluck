@@ -4,9 +4,8 @@ OpenAI shuts ``gpt-4o-mini`` down on 2027-01-14. Before this, 24 call sites
 hard-coded it and the CU v2 cost cap multiplied by its prices inline. These tests
 pin the three rules in ``app.services.llm_models``:
 
-* the call sites cannot name a model or a token limit themselves (static guard,
-  read from the AST of every ``backend/app`` file, so a new call site is caught
-  the day it lands);
+* the call sites cannot name a model or a token limit themselves. The model
+  literal guard scans both ``backend/app`` and ``backend/scripts`` recursively;
 * with no config var set, every task keeps the model it called before — merging
   changes no production request — and the replacement gets a reasoning-model
   request shape when it is selected;
@@ -34,6 +33,7 @@ from app.services.llm_models import (
     LEGACY_MODEL,
     MODELS,
     REPLACEMENT_MODEL,
+    STRONGEST_MODEL,
     TASKS,
     UnsupportedModelError,
     chat_request_kwargs,
@@ -70,14 +70,28 @@ def _clean_model_env(monkeypatch):
 
 _FORBIDDEN_KWARGS = {"model", "max_tokens", "max_completion_tokens", "reasoning_effort"}
 _MODEL_ID = re.compile(r"(gpt-\d[\w.\-]*|o\d(-mini|-pro)?|chatgpt-[\w.\-]+|claude-[\w.\-]+)")
-#: Slice 3: the one file allowed to send a completion. Everything else calls
-#: ``complete_chat``/``complete_chat_detailed`` with a literal registered task.
+# Scripts also carry CLI examples, serialized payloads, and f-string fragments.
+# Match embedded model IDs there, but leave SQL aliases such as o2.id alone.
+_SCRIPT_MODEL_ID = re.compile(
+    r"\b(?:(?:gpt|chatgpt|claude|gemini|deepseek|mistral|llama|"
+    r"text-embedding|dall-e|whisper|o\d+)-[\w.-]+|o\d+(?=$|['\"]))",
+    re.IGNORECASE,
+)
+# Production calls use the request layer with a literal registered task.
 REQUEST_LAYER = APP / "services" / "llm_request.py"
+# The one-off Rodeo comparison needs both provider clients and a fixed
+# challenger. It checks its own run budget. Keep this exact path separate
+# from the product task inventory and check its two calls independently.
+RODEO_COMPARISON = APP.parent / "scripts" / "rodeo_head_to_head_800.py"
 _ENTRY_POINTS = {"complete_chat", "complete_chat_detailed"}
 
 
 def _app_files():
     return sorted(p for p in APP.rglob("*.py") if p != REGISTRY)
+
+
+def _script_files() -> list[pathlib.Path]:
+    return sorted(p for p in (APP.parent / "scripts").rglob("*.py") if p != RODEO_COMPARISON)
 
 
 def _is_completion_call(node: ast.AST) -> bool:
@@ -96,6 +110,24 @@ def _entry_task(node: ast.AST) -> str | None:
     return None
 
 
+def test_one_off_comparison_is_limited_to_the_two_writers():
+    if not RODEO_COMPARISON.exists():
+        return  # Removing the comparison also removes the exception.
+    tree = ast.parse(RODEO_COMPARISON.read_text())
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    assert sorted(ast.unparse(c.func) for c in calls if _is_completion_call(c)) == [
+        "anth_client.messages.create",
+        "oai_client.chat.completions.create",
+    ]
+    assert [_entry_task(c) for c in calls if ast.unparse(c.func) == "chat_request_kwargs"] == [
+        "guess_rodeo_writer"
+    ]
+    assert any(
+        isinstance(node, ast.If) and ast.unparse(node.test) == "total_spend_usd >= max_usd"
+        for node in ast.walk(tree)
+    )
+
+
 def _completion_sites():
     """(path, line, task-or-None, forbidden kwargs) for every request-layer call.
 
@@ -103,7 +135,7 @@ def _completion_sites():
     it fails the same assertion as an unregistered task.
     """
     sites = []
-    for path in _app_files():
+    for path in [*_app_files(), *_script_files()]:
         for node in ast.walk(ast.parse(path.read_text())):
             if not isinstance(node, ast.Call):
                 continue
@@ -123,7 +155,9 @@ def _completion_sites():
 
 def test_every_completion_call_goes_through_the_request_layer():
     sites = _completion_sites()
-    assert len(sites) >= 23, sites  # the 2026-10-14 inventory; fewer means the walk broke
+    # A working scripts walk must not mask a broken app walk, or vice versa.
+    assert sum(path.startswith("app/") for path, *_ in sites) >= 23, sites
+    assert sum(path.startswith("scripts/") for path, *_ in sites) >= 5, sites
     offenders = [s for s in sites if s[2] is None or s[3]]
     assert offenders == [], (
         "completion calls must be complete_chat(<registered task literal>, client, ...) and pass "
@@ -137,7 +171,7 @@ def test_only_the_request_layer_sends_a_completion():
     assert sum(1 for n in ast.walk(tree) if _is_completion_call(n)) == 2
     callers = [
         (str(p.relative_to(APP.parent)), n.lineno)
-        for p in _app_files() if p != REQUEST_LAYER
+        for p in [*_app_files(), *_script_files()] if p != REQUEST_LAYER
         for n in ast.walk(ast.parse(p.read_text()))
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "chat_request_kwargs"
     ]
@@ -159,12 +193,42 @@ def test_the_task_inventory_matches_the_call_sites_both_ways():
 
 def test_no_model_id_literal_outside_the_registry():
     hits = []
-    for path in [*_app_files(), FACTORY_NOTES]:
+    for path in [*_app_files(), FACTORY_NOTES, *_script_files()]:
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if node.value in MODELS or _MODEL_ID.fullmatch(node.value):
                     hits.append((str(path.relative_to(APP.parents[1])), node.lineno, node.value))
+                elif path.is_relative_to(APP.parent / "scripts"):
+                    match = _SCRIPT_MODEL_ID.search(node.value)
+                    if match:
+                        hits.append((str(path.relative_to(APP.parents[1])), node.lineno, match[0]))
     assert hits == [], f"model ids belong in app/services/llm_models.py only: {hits}"
+
+
+def test_guard_checks_nested_scripts_and_model_ids_inside_strings(tmp_path, monkeypatch):
+    module = __import__(__name__, fromlist=["APP"])
+    monkeypatch.setattr(module, "APP", tmp_path / "backend" / "app")
+    script = tmp_path / "backend" / "scripts" / "nested" / "example.py"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        "# gpt-99-fiction is a comment\n"
+        "model = resolve_model('cu_v2')\n"
+        "sql = 'SELECT o2.id FROM items o2 WHERE o2.id IS NOT NULL'\n"
+    )
+    test_no_model_id_literal_outside_the_registry()
+    script.write_text(f"client.chat.completions.create(model={LEGACY_MODEL!r})\n")
+    assert _completion_sites() == [("scripts/nested/example.py", 1, None, ("model",))]
+    with pytest.raises(AssertionError, match=r"scripts/nested/example\.py"):
+        test_no_model_id_literal_outside_the_registry()
+    copy = script.with_name(RODEO_COMPARISON.name)
+    copy.write_bytes(script.read_bytes())
+    assert copy in _script_files()
+    assert any(site[0] == f"scripts/nested/{copy.name}" for site in _completion_sites())
+    copy.unlink()
+    for model in (LEGACY_MODEL, "gpt-image-99", "claude-future-99", "o9-mini-2099"):
+        script.write_text(f"payload = '{{\"model\": \"{model}\"}}'\n")
+        with pytest.raises(AssertionError, match=r"scripts/nested/example\.py"):
+            test_no_model_id_literal_outside_the_registry()
 
 
 def test_direct_openai_clients_have_a_finite_timeout():
@@ -205,10 +269,15 @@ def test_the_static_guard_bites_on_a_hard_coded_call(tmp_path, monkeypatch):
 def test_with_no_config_every_task_keeps_todays_model_and_request_shape():
     for task in TASKS:
         expected_model = default_model_for_task(task)
-        assert chat_request_kwargs(task, max_output_tokens=50, temperature=0, today=BEFORE_SHUTDOWN) == {
-            "model": expected_model, "max_tokens": 50, "temperature": 0,
-        }
+        spec = MODELS[expected_model]
+        expected = {"model": expected_model, "max_tokens": 50}
+        if spec.supports_sampling:
+            expected["temperature"] = 0
+        if spec.effort is not None:
+            expected["output_config"] = {"effort": spec.effort}
+        assert chat_request_kwargs(task, max_output_tokens=50, temperature=0, today=BEFORE_SHUTDOWN) == expected
     assert default_model_for_task("fun_scout_sets") == CLAUDE_SONNET_MODEL
+    assert default_model_for_task("guess_rodeo_writer") == STRONGEST_MODEL
     assert CLAUDE_OPUS_MODEL in MODELS
 
 
@@ -320,6 +389,86 @@ class _RecordingClient:
                 })()
 
         self.chat = type("Chat", (), {"completions": _Completions()})()
+
+
+@pytest.mark.parametrize("day,expected", [(BEFORE_SHUTDOWN, LEGACY_MODEL), (SHUTDOWN, REPLACEMENT_MODEL)])
+def test_five_scripts_follow_the_registry_and_book_their_own_tasks(monkeypatch, day, expected):
+    from types import SimpleNamespace
+
+    from app.services import llm, llm_request
+    from scripts import (
+        audit_matching_quality,
+        enrich_feed_markets,
+        enrich_ground_truth as sheet,
+        extract_social_ground_truth,
+        run_image_enrichment,
+    )
+
+    monkeypatch.setattr(llm_request, "_utc_now", lambda: SimpleNamespace(date=lambda: day))
+    ledger = llm_request.MemoryBudgetLedger()
+    llm_request.set_ledger(ledger)
+    client = _RecordingClient(
+        SimpleNamespace(prompt_tokens=10, completion_tokens=10),
+        ['"First"', '"Second"', '{"match":true}', '', '{"category":"weather"}'],
+    )
+    monkeypatch.setattr(llm, "_get_client", lambda: client)
+    assert enrich_feed_markets._write_hook(client, "Hook one") == "First"
+    assert run_image_enrichment._write_hook(client, "Hook two") == "Second"
+    assert audit_matching_quality.ask_llm_judge("Compare") == {"match": True}
+    extract_social_ground_truth.extract_rows([{"caption": "No market here."}])
+
+    # One made-up row. Neither Sheets nor a provider is contacted.
+    rows = [[""] * 8 + ["LLM Category"], ["", "", "Rain at Fern Lake?"]]
+    writes = []
+    monkeypatch.setattr(sheet, "_get_sheets_service", object)
+    monkeypatch.setattr(sheet, "_read_sheet", lambda _: rows)
+    monkeypatch.setattr(sheet, "_write_row", lambda _, n, values: writes.append((n, values[0])))
+    monkeypatch.setattr(sheet, "time", SimpleNamespace(sleep=lambda _: None))
+    sheet.enrich_rows()
+    assert writes == [(2, "weather")]
+
+    tasks = ["hooks", "hooks", "audit_match", "social_ground_truth", "enrich_ground_truth"]
+    assert {task for (_, task), spend in ledger.tasks.items() if spend > 0} == set(tasks)
+    assert len(client.calls) == 5
+    for call, limit in zip(client.calls, (150, 50, 800, 4000, 300)):
+        assert call["model"] == expected
+        if expected == LEGACY_MODEL:
+            assert call["max_tokens"] == limit and "max_completion_tokens" not in call
+        else:
+            assert call["max_completion_tokens"] == limit and "max_tokens" not in call
+            assert call["reasoning_effort"] == "none"
+
+
+def test_social_cli_override_must_be_registered_and_priced(monkeypatch):
+    from app.services import llm
+    from scripts.extract_social_ground_truth import extract_rows
+
+    client = _RecordingClient(None, [""])
+    monkeypatch.setattr(llm, "_get_client", lambda: client)
+    posts = [{"caption": "A fictional post."}]
+    with pytest.raises(UnsupportedModelError):
+        extract_rows(posts, model="made-up-model")
+    assert client.calls == []
+    extract_rows(posts, model=REPLACEMENT_MODEL, max_tokens=80)
+    assert client.calls[0]["model"] == REPLACEMENT_MODEL
+    assert client.calls[0]["max_completion_tokens"] == 80
+
+
+def test_social_extraction_cannot_silently_skip_a_missing_ledger(monkeypatch):
+    from app.services import llm, llm_request
+    from scripts.extract_social_ground_truth import extract_rows
+
+    def unavailable(*args):
+        raise ConnectionError("offline")
+
+    ledger = llm_request.MemoryBudgetLedger()
+    monkeypatch.setattr(ledger, "reserve", unavailable)
+    llm_request.set_ledger(ledger)
+    client = _RecordingClient(None)
+    monkeypatch.setattr(llm, "_get_client", lambda: client)
+    with pytest.raises(llm_request.LLMBudgetUnavailable):
+        extract_rows([{"caption": "A fictional post."}])
+    assert client.calls == []
 
 
 @asynccontextmanager

@@ -481,13 +481,51 @@ async def test_342b_feed_route_end_to_end_live_then_final_and_aged_page_base(
     saved_producers = dict(ROUNDUP_PRODUCERS)
 
     def _make_futures_producer(slug: str, title: str, kicker: str, category: str, mid: int, *, rule=None, relations=("same_subject",)):
+        base = mid * 10
+        rows = [
+            {"market_id": base, "outcome_id": base * 10, "label": f"Alpha {mid}", "probability": 0.45},
+            {"market_id": base + 1, "outcome_id": (base + 1) * 10, "label": f"Beta {mid}", "probability": 0.35},
+            {"market_id": base + 2, "outcome_id": (base + 2) * 10, "label": f"Gamma {mid}", "probability": 0.25},
+        ]
+        is_machinery = bool(rule and rule.get("producer") == "container_machinery")
+        machinery_card = (
+            {
+                "slug": slug,
+                "stage": "public",
+                "form_id": "contender_spotlight",
+                "title": title,
+                "kicker": kicker,
+                "footer": "",
+                "destination_href": f"/collections/{slug}",
+                "rows": rows,
+            }
+            if is_machinery
+            else None
+        )
+
         async def _produce(db, *, now=None):
+            obs_iso = datetime.now(timezone.utc).isoformat()
             return RoundupMembers(
-                members=[{"type": "market", "id": mid, "destination": f"/futures/{mid}", "card": {"id": mid, "name": title}}],
-                rows=[{"market_id": mid, "outcome_id": mid * 10, "label": title, "probability": 0.45}],
+                members=[
+                    {
+                        "type": "market",
+                        "id": m,
+                        "destination": f"/futures/{m}",
+                        "card": {
+                            "id": m,
+                            "name": lbl,
+                            "probability": 0.45,
+                            "price_observed_at": obs_iso,
+                        },
+                    }
+                    for m, lbl in ((base, f"Alpha {mid}"), (base + 1, f"Beta {mid}"), (base + 2, f"Gamma {mid}"))
+                ],
+                rows=rows,
                 title=title,
                 kicker=kicker,
                 destination_href=f"/collections/{slug}",
+                machinery_card=machinery_card,
+                covered_market_ids=(base, base + 1, base + 2),
             )
 
         return RoundupProducer(
@@ -531,7 +569,8 @@ async def test_342b_feed_route_end_to_end_live_then_final_and_aged_page_base(
     async def _produce_nfl(db, *, now=None):
         is_live = live_state["nfl_live"]
         members = []
-        for idx, (away, home) in enumerate((("Jets", "Chargers"), ("Raiders", "Broncos")), start=1):
+        rows = []
+        for idx, (away, home) in enumerate((("Jets", "Chargers"), ("Raiders", "Broncos"), ("Bills", "Chiefs")), start=1):
             eid = 9300 + idx
             members.append(
                 {
@@ -550,15 +589,30 @@ async def test_342b_feed_route_end_to_end_live_then_final_and_aged_page_base(
                         "is_major": False,
                         "is_marquee": False,
                         "event_tags": [],
+                        "hero_probability": 0.55,
+                        "hero_probability_away": 0.45,
+                        "hero_probability_observed_at": datetime.now(timezone.utc).isoformat(),
                     },
                 }
             )
+            rows.append({"label": f"{away} @ {home}", "away_team": away, "home_team": home, "away_pct": 45, "home_pct": 55, "event_id": eid})
         return RoundupMembers(
             members=members,
-            rows=[],
+            rows=rows,
             title="Jets at Chargers headlines the Nov 22–29 slate",
             kicker="NFL · THIS SLATE",
             destination_href="/collections/machinery-nfl-week",
+            covered_market_ids=(9301, 9302, 9303),
+            machinery_card={
+                "slug": "machinery-nfl-week",
+                "stage": "public",
+                "form_id": "coin_flip_matchups",
+                "title": "Jets at Chargers headlines the Nov 22–29 slate",
+                "kicker": "NFL · THIS SLATE",
+                "footer": "",
+                "destination_href": "/collections/machinery-nfl-week",
+                "rows": rows,
+            },
         )
 
     test_producers = {

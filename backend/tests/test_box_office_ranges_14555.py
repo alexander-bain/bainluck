@@ -14,6 +14,7 @@ from app.utils.field_leaders import (
     _parse_box_office_weekend_info,
     _short_film_pill_title,
     opening_weekend,
+    select_field_leaders,
 )
 from app.utils.roundup_containers import compose_roundup_feed_item
 
@@ -127,7 +128,19 @@ async def test_opening_weekend_emits_full_ranges_lowest_first_and_survives_compo
         },
     ]
 
-    members = await opening_weekend(fixtures, now=now)
+    # Opening-weekend container refuses non-opening stages (#15605), while
+    # "Weekend box office" preserves 2nd/3rd weekend rows (Ruling 603).
+    assert type(await opening_weekend(fixtures, now=now)).__name__ == "RoundupRefusal"
+    members = select_field_leaders(
+        fixtures,
+        domain="box_office_opening_weekend",
+        order="expected_box_office_desc",
+        section_title="Weekend box office",
+        title="Weekend box office",
+        kicker="WEEKEND BOX OFFICE",
+        footer="Biggest expected weekend gross first.",
+        now=now,
+    )
     assert len(members.rows) == 3
 
     composed = compose_roundup_feed_item(OPENING_WEEKEND_PRODUCER, members)
@@ -240,7 +253,19 @@ async def test_production_box_office_slate_shapes_quotes_lowercase_m_and_dec_wee
         },
     ]
 
-    members = await opening_weekend(fixtures, now=now)
+    # Opening-weekend container refuses non-opening stages (#15605), while
+    # "Weekend box office" preserves 2nd/3rd weekend rows (Ruling 603).
+    assert type(await opening_weekend(fixtures, now=now)).__name__ == "RoundupRefusal"
+    members = select_field_leaders(
+        fixtures,
+        domain="box_office_opening_weekend",
+        order="expected_box_office_desc",
+        section_title="Weekend box office",
+        title="Weekend box office",
+        kicker="WEEKEND BOX OFFICE",
+        footer="Biggest expected weekend gross first.",
+        now=now,
+    )
     assert len(members.rows) == 3
 
     composed = compose_roundup_feed_item(OPENING_WEEKEND_PRODUCER, members)

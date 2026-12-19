@@ -32,6 +32,12 @@ export type CardKind = "side" | "versus" | "four" | "leader" | "chance" | "count
  */
 export type CardFlavor = "side" | "versus" | "four" | "leader" | "straight" | "given" | "rest" | "count" | "duo";
 
+export interface CardFollowTarget {
+  market_id: number;
+  short: string;
+  topic: string;
+}
+
 interface CardBase {
   id: string;
   flavor: CardFlavor;
@@ -46,6 +52,8 @@ interface CardBase {
   short: string;
   /** One plain sentence on what the card is about, shown with the answer. */
   context: string;
+  /** Served market linkage from GET /api/guess/today (`follow_targets`). */
+  follow_targets?: CardFollowTarget[];
 }
 
 /** A named piece of the answer, drawn as a bar when the answer is shown. */
@@ -170,6 +178,12 @@ export interface GamePack {
    * lucky one. A set without this list lets the Coin flip for itself.
    */
   coinTaps?: (number | null)[];
+  /**
+   * What Pure Luck guesses on each slider card, by card (null for a tap). Drawn
+   * once when the day's set is built (#15085, Call 212). Sets without this list
+   * fall back to the middle of each slider.
+   */
+  coinSliders?: (number | null)[];
   topics: string[];
   cards: PackCard[];
 }

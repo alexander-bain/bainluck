@@ -53,6 +53,7 @@ struct TeamLogoView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var image: PlatformImage?
+    @State private var loadedURL: String?
     @State private var needsDarkBacking = false
     @State private var loadFailed = false
     @State private var triedEspnFallback = false
@@ -109,8 +110,16 @@ struct TeamLogoView: View {
         teamAvatarURL(servedURL: url, teamName: teamName, sportKey: sportKey)
     }
 
+    /// Guards `@State image` reuse when SwiftUI updates `resolvedURL` on a recycled cell (#14350).
+    static func shouldDisplayLoadedImage(loadedURL: String?, currentURL: String?) -> Bool {
+        guard let loadedURL, let currentURL else { return false }
+        return loadedURL == currentURL
+    }
+
     private var displayedImage: PlatformImage? {
-        if let image { return image }
+        if let image, Self.shouldDisplayLoadedImage(loadedURL: loadedURL, currentURL: resolvedURL) {
+            return image
+        }
         if let primary = resolvedURL.flatMap(URL.init(string:)),
            let cached = ImageCache.shared.cachedImage(for: primary) {
             return cached
@@ -160,22 +169,34 @@ struct TeamLogoView: View {
             }
         }
         .task(id: resolvedURL) {
-            guard let urlStr = resolvedURL, let imageURL = URL(string: urlStr) else {
+            let currentURL = resolvedURL
+            if loadedURL != currentURL {
+                image = nil
+                loadedURL = nil
+                needsDarkBacking = false
+                loadFailed = false
+                triedEspnFallback = false
+            }
+            guard let urlStr = currentURL, let imageURL = URL(string: urlStr) else {
                 loadFailed = true
                 triedEspnFallback = true
                 return
             }
             let loaded = await ImageCache.shared.image(for: imageURL)
+            guard !Task.isCancelled else { return }
             if let loaded {
                 needsDarkBacking = !isPhotograph && Self.needsDarkSurfaceBacking(loaded)
+                loadedURL = urlStr
                 image = loaded
             } else {
                 // If primary URL failed, try ESPN fallback
                 if !triedEspnFallback, url != nil, let espnURL = espnTeamLogoURL(for: teamName),
                    let espnImageURL = URL(string: espnURL),
                    let fallbackLoaded = await ImageCache.shared.image(for: espnImageURL) {
+                    guard !Task.isCancelled else { return }
                     triedEspnFallback = true
                     needsDarkBacking = !isPhotograph && Self.needsDarkSurfaceBacking(fallbackLoaded)
+                    loadedURL = urlStr
                     image = fallbackLoaded
                 } else {
                     loadFailed = true

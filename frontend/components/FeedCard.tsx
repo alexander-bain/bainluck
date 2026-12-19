@@ -33,6 +33,8 @@ import PersonalizedBadge from "./PersonalizedBadge";
 import EntityImage from "./EntityImage";
 import TournamentCard from "./TournamentCard";
 import { PinButton } from "./PinButton";
+import { FilmPosterThumb } from "./discover/FilmPosterThumb";
+import { verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
 import { isNonSportsCategory, isInternationalSport, flagUrl, espnTeamLogoByName } from "@/lib/images";
 import { useAnalyticsContext } from "@/components/Analytics";
 import { feedContextSnippet, feedItemHasRenderableContent, resolvesLabel, formatConceptMovement, conceptDomainLabel, stripCardTitleHead, stripResolutionWindowClause } from "@/components/discover/utils";
@@ -1784,7 +1786,9 @@ function FuturesFeedCard({
             arm below is untouched and is still what every card that does not
             clear the board's bar renders, so a market with no distribution draws
             exactly what it draws today. */}
-        {board ? (
+        {board ? (() => {
+          const anyBoardRowHasPoster = board.rows.some((r) => Boolean(verifiedFilmPosterUrl(r.art)));
+          return (
           <div
             className="mt-2 pt-2 border-t border-surface-border/50 space-y-1.5"
             data-card-format="board"
@@ -1816,6 +1820,15 @@ function FuturesFeedCard({
               const leads = boardRanks[i] === 1;
               return (
                 <div key={`${row.label}-${i}`} className="flex items-center gap-2">
+                  {anyBoardRowHasPoster && (
+                    <FilmPosterThumb
+                      art={row.art}
+                      widthClass="w-6"
+                      heightClass="h-9"
+                      testId="feed-board-row-poster"
+                      reserveSlot
+                    />
+                  )}
                   <span
                     title={row.label}
                     className={`text-[11px] flex-1 min-w-0 truncate ${leads ? "font-semibold text-text-primary" : "text-text-secondary"}`}
@@ -1856,7 +1869,8 @@ function FuturesFeedCard({
               </div>
             )}
           </div>
-        ) : null}
+          );
+        })() : null}
 
         {/* Top outcomes with probability bars */}
         {/* #2597: the optional read is the point. `top_outcomes` is REQUIRED on

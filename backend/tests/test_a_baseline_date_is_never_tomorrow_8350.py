@@ -63,8 +63,8 @@ def test_the_served_specimen_caption_does_not_cite_sep_24():
         now=SPECIMEN_NOW,
     )
 
-    assert copy.headline == "Down 18 points since Sep 23"
-    assert copy.context_summary == "Down 18 points since Sep 23 — now 32% chance"
+    assert copy.headline == "Yes is down 18 points since Sep 23"
+    assert copy.context_summary == "Yes is down 18 points since Sep 23"
     assert "Sep 24" not in copy.reason
 
 

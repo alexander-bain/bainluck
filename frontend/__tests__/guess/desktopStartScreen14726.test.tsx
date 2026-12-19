@@ -166,9 +166,12 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
     await flushUi();
 
     const text = container.textContent;
-    expect(text).toContain("Who is playing on this phone?");
+    expect(text).toContain("Start");
+    expect(text).toContain("Your name on the board (optional)");
     expect(text).toContain("pass one phone around");
-    expect(text).toContain("Nothing to bet, nothing to buy. Just a fun quiz.");
+    expect(text).toContain("Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.");
+    expect(text).not.toContain("Just for fun");
+    expect(text).toContain("Nothing to bet, nothing to buy.");
     expect(text).toContain("Pure Luck plays too.");
 
     const homeBox = findByTestId(container, "guess-home-container");
@@ -184,9 +187,9 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
     await flushUi();
 
     const text = container.textContent;
-    expect(text).toContain("Who is playing?");
+    expect(text).toContain("Your name on the board (optional)");
     expect(text).toContain("take turns");
-    expect(text).toContain("Nothing to bet, nothing to buy. Just a fun quiz.");
+    expect(text).toContain("Nothing to bet, nothing to buy.");
     expect(text).toContain("Pure Luck plays too.");
     expect(text).not.toMatch(/phone/i);
     expect(text).not.toMatch(/computer/i);
@@ -214,9 +217,10 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
       await flushUi();
     };
 
-    // 1. Legacy pack home copy
+    // 1. Legacy pack home copy (Call 268 removes the trailing "Names stay on ..." sentence)
     await remount(<ChanceGame pack={GUESS_PACK} isLegacyPack={true} isToday={true} />);
-    expect(container.textContent).toContain("Names stay on this device and in the link you send.");
+    expect(container.textContent).toContain("One name to play alone. Add more to take turns.");
+    expect(container.textContent).not.toContain("Names stay on");
     expect(container.textContent).not.toMatch(/phone/i);
 
     // 2. Saved-game banner (multi-player)
@@ -230,7 +234,7 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
     });
     await remount(<ChanceGame pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
     const savedNotice = findByTestId(container, "saved-game")?.textContent ?? "";
-    expect(savedNotice).toContain("A game for Jordan and Taylor is waiting.");
+    expect(savedNotice).toContain("A game for Jordan and Taylor is waiting in this browser.");
     expect(savedNotice).not.toMatch(/phone/i);
 
     // 3. Render card 0 directly for two players to inspect turn banner ("Take turns: ...")
@@ -281,13 +285,13 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
       root!.render(<ChanceGame pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
     });
     await flushUi();
-    expect(container.textContent).toContain("Who is playing on this phone?");
+    expect(container.textContent).toContain("pass one phone around");
 
     await act(async () => {
       fireResize(true);
     });
     await flushUi();
-    expect(container.textContent).toContain("Who is playing?");
+    expect(container.textContent).toContain("take turns");
     expect(container.textContent).not.toMatch(/phone/i);
   });
 
@@ -322,7 +326,7 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
     await flushUi();
 
     expect(effectRanAtCommit).toBe(false);
-    expect(capturedTextBeforeEffects).toContain("Who is playing?");
+    expect(capturedTextBeforeEffects).toContain("Your name on the board (optional)");
     expect(capturedTextBeforeEffects).toContain("take turns");
     expect(capturedTextBeforeEffects).not.toMatch(/phone/i);
   });

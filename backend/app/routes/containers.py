@@ -94,6 +94,14 @@ from app.utils.container_corrections import (
     read_published,
 )
 from app.utils.container_graph import CLASS_UNCLASSIFIED, EDGE_CLASSES
+from app.utils.container_nfl_leaders_cache import (
+    WeekLeaders,
+    decode_week_leaders,
+    unavailable_week_leaders,
+    week_game_ids,
+    week_leaders_key,
+    week_prop_leaders_licensed,
+)
 from app.utils.container_presentation import (
     EDITION_NFL_WEEK,
     MEMBER_EVENT,
@@ -543,6 +551,66 @@ async def get_discoverable_containers(
     return {"collections": read.collections}
 
 
+def _live_sets_utc_now() -> Any:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc)
+
+
+@router.get("/live-sets")
+async def get_live_kept_collections(response: Response) -> Any:
+    """Return live owner-kept question-kind collections refilled nightly from Redis."""
+    from datetime import datetime, timedelta, timezone
+    from fastapi.responses import JSONResponse
+    from app.utils.container_cache_keys import CONTAINER_LIVE_COLLECTIONS_REDIS_KEY
+    from app.tasks.redis_state import get_redis_client
+
+    max_age = timedelta(hours=26)
+
+    def _no_store_response(status_code: int, status_label: str, *, refilled_at: str | None = None) -> JSONResponse:
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "kit_page_version": 1,
+                "status": status_label,
+                "refilled_at": refilled_at,
+                "count": None,
+                "collections": [],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    try:
+        rc = get_redis_client()
+        if rc is None:
+            return _no_store_response(503, "unavailable")
+        raw = rc.get(CONTAINER_LIVE_COLLECTIONS_REDIS_KEY)
+        if not raw:
+            return _no_store_response(200, "not_available")
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            return _no_store_response(503, "unavailable")
+    except Exception:
+        logger.warning("Failed to read live kept collections from Redis", exc_info=True)
+        return _no_store_response(503, "unavailable")
+
+    refilled_raw = payload.get("refilled_at")
+    if not isinstance(refilled_raw, str) or not refilled_raw.strip():
+        return _no_store_response(200, "stale")
+    try:
+        refilled_dt = datetime.fromisoformat(refilled_raw.replace("Z", "+00:00"))
+        if refilled_dt.tzinfo is None:
+            refilled_dt = refilled_dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return _no_store_response(200, "stale")
+
+    if _live_sets_utc_now() - refilled_dt > max_age:
+        return _no_store_response(200, "stale", refilled_at=refilled_raw)
+
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+    return payload
+
+
 @router.get("/sets")
 async def get_container_sets(
     response: Response,
@@ -596,13 +664,14 @@ async def get_container_map_png(
         render_white_christmas_map_png,
     )
 
-    if slug != "machinery-white-christmas":
+    if slug not in ("white-christmas", "machinery-white-christmas"):
         raise HTTPException(status_code=404, detail="Not found")
+    canonical_slug = "machinery-white-christmas"
 
     ensure_optional_roundup_candidates()
 
     now_mono = time.monotonic()
-    cached = _MAP_PNG_CACHE.get(slug)
+    cached = _MAP_PNG_CACHE.get(canonical_slug)
     if cached is not None and (now_mono - cached[0]) < _MAP_PNG_TTL_S:
         return Response(
             content=cached[1],
@@ -612,7 +681,7 @@ async def get_container_map_png(
 
     city_probs: dict[str, float] = {}
     try:
-        producer = ROUNDUP_PRODUCERS.get(slug)
+        producer = ROUNDUP_PRODUCERS.get(canonical_slug)
         if producer is not None:
             cached_tuple = await asyncio.wait_for(
                 _load_last_good_roundup_copy(producer, db),
@@ -640,7 +709,7 @@ async def get_container_map_png(
 
     png_bytes = render_white_christmas_map_png(city_probs)
     if city_probs:
-        _MAP_PNG_CACHE[slug] = (now_mono, png_bytes)
+        _MAP_PNG_CACHE[canonical_slug] = (now_mono, png_bytes)
         cache_control = "public, max-age=300"
     else:
         cache_control = "no-store"
@@ -668,7 +737,7 @@ async def get_container_card_art_jpg(
     """Serve verified first-party static card art for machinery groupings."""
     from pathlib import Path as FilePath
 
-    asset = _CARD_ART_ASSETS.get(slug)
+    asset = _CARD_ART_ASSETS.get(slug) or _CARD_ART_ASSETS.get(f"machinery-{slug}")
     if asset is None:
         raise HTTPException(status_code=404, detail="Not found")
     filename, media_type = asset
@@ -760,7 +829,7 @@ async def get_kit_container_pages_preview(
 ) -> dict:
     """Admin-only preview of Decision 386: A dynamic Kit container pages (read-only from Redis)."""
     from app.routes.admin_utils import _check_admin_auth
-    from app.tasks.container_proposer import (
+    from app.utils.container_cache_keys import (
         CONTAINER_PREVIEWS_DECK_KEY_PREFIX,
         CONTAINER_PREVIEWS_REDIS_KEY,
     )
@@ -1469,6 +1538,7 @@ async def _build_published_payload(
     db: AsyncSession, published, include_children: bool, compact: bool = False,
     week_page: Optional[tuple] = None,
     prepared_preview: PreparedWeekMarketPreview | None = None,
+    week_leaders: WeekLeaders | None = None,
 ) -> dict:
     """The full 200 for a ``published`` / ``empty`` read — the uncached build."""
     payload = _state_payload(published, edition_for_slug(published.slug))
@@ -1618,6 +1688,24 @@ async def _build_published_payload(
         )
         if more_sets:
             result["more_sets"] = more_sets
+    if (
+        week_page is None
+        and (payload["edition"] or {}).get("kind") == EDITION_NFL_WEEK
+        and week_prop_leaders_licensed()
+    ):
+        if week_leaders is None or week_leaders.valid_until <= time.time():
+            game_ids = week_game_ids(published.members, published.container_id)
+            week_leaders = unavailable_week_leaders(game_ids)
+        after_games = max(
+            (
+                index
+                for index, section in enumerate(sections, start=1)
+                if any(member["type"] == MEMBER_EVENT for member in section["members"])
+            ),
+            default=0,
+        )
+        sections[after_games:after_games] = week_leaders.sections
+        result["week_leaders"] = week_leaders.summary
     return result
 
 
@@ -1800,15 +1888,20 @@ def _store_entry(key: str, entry: CachedRead) -> None:
 async def _build_entry(
     db: AsyncSession, published, include_children: bool, compact: bool = False,
     *, prepared_preview: PreparedWeekMarketPreview | None = None,
+    week_leaders: WeekLeaders | None = None,
 ) -> CachedRead:
     # The age origin is when the build STARTED reading, not when it finished.
     built_at = time.time()
     if prepared_preview is not None:
         built_at = min(built_at, prepared_preview.observed_at)
     payload = await _build_published_payload(
-        db, published, include_children, compact=compact, prepared_preview=prepared_preview
+        db, published, include_children, compact=compact,
+        prepared_preview=prepared_preview, week_leaders=week_leaders,
     )
     fresh_until, stale_until = payload_deadlines(payload, built_at)
+    if week_leaders is not None and payload.get("week_leaders") is week_leaders.summary:
+        fresh_until = min(fresh_until, week_leaders.valid_until)
+        stale_until = min(stale_until, week_leaders.valid_until)
     return CachedRead(
         body=_render(payload, compact_week=compact),
         built_at=built_at,
@@ -1817,9 +1910,30 @@ async def _build_entry(
     )
 
 
+async def _read_week_leaders(published) -> WeekLeaders | None:
+    from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
+
+    if (
+        (edition_for_slug(published.slug) or {}).get("kind") != EDITION_NFL_WEEK
+        or not week_prop_leaders_licensed()
+    ):
+        return None
+    try:
+        client = await get_shared_async_redis()
+        key = week_leaders_key(published.slug, published.revision)
+        result = await bounded_redis_call(lambda: client.get(key), deadline_ms=100)
+        if result.is_ok:
+            return decode_week_leaders(result.value, time.time())
+    except Exception:
+        logger.debug("NFL week: prepared leaders unavailable", exc_info=True)
+    return None
+
+
 async def _build_reader_entry(db, published, include_children: bool, compact: bool) -> CachedRead:
     from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
 
+    leaders = await _read_week_leaders(published)
+    build_options = {"week_leaders": leaders} if leaders is not None else {}
     preview = None
     if compact and include_children:
         key = container_read_cache_key(published.slug, published.revision, True, True)
@@ -1835,8 +1949,11 @@ async def _build_reader_entry(db, published, include_children: bool, compact: bo
             market_ids = {int(m["id"]) for m in published.members if m.get("type") == MEMBER_MARKET}
             event_ids = {int(m["id"]) for m in published.members if m.get("type") == MEMBER_EVENT}
             if set(preview.plan.selected) <= market_ids and preview.plan.related_by_event.keys() <= event_ids:
-                return await _build_entry(db, published, include_children, compact, prepared_preview=preview)
-    return await _build_entry(db, published, include_children, compact=compact)
+                return await _build_entry(
+                    db, published, include_children, compact,
+                    prepared_preview=preview, **build_options,
+                )
+    return await _build_entry(db, published, include_children, compact=compact, **build_options)
 
 
 #: Sent with a waiter's 503: by then the owner's build is seconds from landing.

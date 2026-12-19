@@ -33,7 +33,7 @@ from app.routes import activitykit
 from app.routes import devices
 from app.routes import paired_metrics
 from app.routes import metrickit
-from app.routes import containers, events, event_stream, event_publications, market_stream, sports, health, futures, admin, admin_analytics, admin_backfill_linkage, admin_backfill_odds, admin_cu_labeling, admin_judgments, admin_llm_diagnosis, admin_source_health, admin_rate_limit, admin_speed_switch, admin_feed_config, admin_label_pass, admin_team_clusters, admin_cockpit, admin_file_issue, admin_cohort, admin_ranking_eval, auth, user, feed, feed_prices, market_moves, oscars, oscars_pool, golf, event, hub, march_madness, playoffs, tournaments, weather, economics, politics, entertainment, league_futures, predictions, og_image, teams, prop_families, feedback, calibration, source_intelligence, notifications, challenges, unsubscribe, telemetry, guess, guess_quality, funnel
+from app.routes import containers, events, event_stream, event_publications, market_stream, sports, health, futures, admin, admin_analytics, admin_backfill_linkage, admin_backfill_odds, admin_cu_labeling, admin_judgments, admin_llm_diagnosis, admin_source_health, admin_rate_limit, admin_speed_switch, admin_feed_config, admin_label_pass, admin_team_clusters, admin_cockpit, admin_file_issue, admin_cohort, admin_ranking_eval, auth, user, feed, feed_prices, market_moves, oscars, oscars_pool, golf, event, hub, march_madness, playoffs, tournaments, weather, economics, politics, entertainment, league_futures, predictions, og_image, teams, prop_families, feedback, calibration, evals, evals_ladder, source_intelligence, notifications, challenges, unsubscribe, telemetry, guess, guess_quality, guess_showdown, guess_sync, funnel
 from app.services.database import init_db
 
 # Initialize Sentry error tracking
@@ -413,13 +413,17 @@ app.include_router(league_futures.router, prefix="/api/leagues", tags=["Leagues"
 app.include_router(teams.router, prefix="/api/teams", tags=["Teams"])
 app.include_router(prop_families.router, prefix="/api/teams", tags=["Prop Families"])
 app.include_router(calibration.router, prefix="/api", tags=["Calibration"])
+app.include_router(evals.router, prefix="/api", tags=["Evals"])
+app.include_router(evals_ladder.router, prefix="/api", tags=["Evals"])
 app.include_router(source_intelligence.router, prefix="/api", tags=["Source Intelligence"])
 app.include_router(predictions.router)
 app.include_router(feedback.router)
 app.include_router(telemetry.router)
 app.include_router(metrickit.router)
 app.include_router(guess.router)
+app.include_router(guess_sync.router)
 app.include_router(guess_quality.router)
+app.include_router(guess_showdown.router)
 app.include_router(funnel.router)
 app.include_router(funnel.admin_router, dependencies=ADMIN_ROUTER_DEPENDENCIES)
 app.include_router(notifications.router, dependencies=ADMIN_ROUTER_DEPENDENCIES)

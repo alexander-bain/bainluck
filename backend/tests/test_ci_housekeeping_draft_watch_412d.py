@@ -176,18 +176,23 @@ def test_housekeeping_manifest_and_shard_exclusion_are_total_and_disjoint():
 def test_fast_gate_runs_housekeeping_unconditionally_inside_ci_yml():
     ci_wf = yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
     fast_gate = ci_wf["jobs"]["fast-gate"]
+    expected_if = (
+        "github.event_name != 'pull_request' || "
+        "needs.change-scope.outputs.scope != 'frontend' || "
+        "needs.change-scope.outputs.live == 'true'"
+    )
     hk_step = next(
         s for s in fast_gate["steps"] if "run_fast_gate_housekeeping.py" in str(s.get("run", ""))
     )
-    assert "if" not in hk_step
+    assert hk_step.get("if") == expected_if
     setup_py = next(
         s for s in fast_gate["steps"] if str(s.get("uses", "")).startswith("actions/setup-python")
     )
-    assert "if" not in setup_py
+    assert setup_py.get("if") == expected_if
     install_step = next(
         s for s in fast_gate["steps"] if s.get("name") == "Install dependencies"
     )
-    assert "if" not in install_step
+    assert install_step.get("if") == expected_if
 
 
 def test_heavy_ci_jobs_skip_draft_prs_and_run_on_ready_and_master_pushes():

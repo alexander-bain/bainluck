@@ -9,6 +9,7 @@ import PropGroupCard from "./PropGroupCard";
 import QuantityGroup from "./QuantityGroup";
 import { probabilityHeat } from "@/lib/probabilityColors";
 import { cleanMarketName, partitionLeagueMarkets } from "@/lib/leagueCards";
+import { twoOutcomePair } from "@/lib/twoOutcomeDisplay";
 import { earnsSectionHeader, earnsCountChip, type EntityTier } from "@/lib/entityPageChrome";
 
 interface LeagueMarketSectionProps {
@@ -107,13 +108,15 @@ function BinaryRow({ market, answer }: { market: LeagueMarket; answer: { probabi
   const p = answer.probability;
   const heat = probabilityHeat(p);
   const width = p == null ? 0 : Math.max(2, Math.round(p * 100));
+  const yesSide = market.top_outcomes.find((o) => o.name.trim().toLowerCase() === "yes") ?? null;
+  const pair = p == null ? null : twoOutcomePair(market.top_outcomes, yesSide);
 
   return (
     <Link
       href={`/futures/${market.id}`}
-      className="flex items-center gap-3 py-2 px-2 -mx-2 rounded-lg hover:bg-surface-elevated/60 transition-colors"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 px-2 -mx-2 rounded-lg hover:bg-surface-elevated/60 transition-colors"
     >
-      <span className="flex-1 min-w-0 text-sm text-text-primary truncate">
+      <span className="flex-1 min-w-[min(100%,11rem)] text-sm text-text-primary break-words">
         {cleanMarketName(market.name)}
       </span>
       {/* A null probability draws NO track at all — never a 0%-wide bar inside a
@@ -131,9 +134,20 @@ function BinaryRow({ market, answer }: { market: LeagueMarket; answer: { probabi
           {(answer.movement * 100).toFixed(1)}
         </span>
       )}
-      <span className="w-11 shrink-0 text-right font-mono text-sm font-bold tabular-nums text-text-primary">
-        {p == null ? "—" : formatProbability(p)}
-      </span>
+      {pair ? (
+        <span className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 max-w-full font-mono text-sm tabular-nums text-text-primary">
+          <span>
+            {pair[0].name} <span className="font-bold">{pair[0].percentText}</span>
+          </span>
+          <span>
+            {pair[1].name} <span className="font-bold">{pair[1].percentText}</span>
+          </span>
+        </span>
+      ) : (
+        <span className="w-11 shrink-0 text-right font-mono text-sm font-bold tabular-nums text-text-primary">
+          {p == null ? "—" : formatProbability(p)}
+        </span>
+      )}
     </Link>
   );
 }
@@ -242,9 +256,6 @@ export default function LeagueMarketSection({
             <span className="text-xs font-semibold uppercase tracking-wide text-text-muted">
               Yes / no
             </span>
-            {/* The column is the chance the answer is YES. Saying so once is what
-                lets each row be one line instead of two. */}
-            <span className="ml-auto text-[11px] text-text-muted">chance of yes</span>
           </div>
           <div className="divide-y divide-surface-border/60">
             {binaries.map(({ market, answer }) => (

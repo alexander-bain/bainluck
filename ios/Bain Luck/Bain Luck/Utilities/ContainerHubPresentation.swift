@@ -83,6 +83,55 @@ nonisolated struct ContainerHubPresentation: Sendable {
         return nil
     }
 
+    /// Decision 656: A outgoing share sentence for this set page (`ContainerHubView`).
+    @MainActor
+    var shareSentence: String {
+        let bundleMembers: [BundleShareMember656A] = members.compactMap { member -> BundleShareMember656A? in
+            guard case .question(let feed, let search) = member.card else { return nil }
+            let rowName = member.shortLabel ?? search.shortLabel ?? feed.shortLabel ?? feed.name
+            let leaderName: String?
+            let leaderProb: Double?
+            let leaderRendered: Int?
+            if let s = search.topOutcomes?.first {
+                leaderName = s.name
+                leaderProb = s.probability
+                leaderRendered = s.renderedPercent
+            } else if let f = feed.topOutcomes?.first {
+                leaderName = f.name
+                leaderProb = f.probability
+                leaderRendered = f.renderedPercent
+            } else {
+                leaderName = nil
+                leaderProb = nil
+                leaderRendered = nil
+            }
+            let hasWinnerOutcome = (search.topOutcomes?.contains(where: { $0.isWinner == true }) ?? false)
+            let isMemberResolved = isShareMemberSettled656A(
+                status: feed.status,
+                resolved: feed.resolved,
+                winner: feed.winner
+            ) || isShareMemberSettled656A(
+                status: search.status,
+                hasWinnerOutcome: hasWinnerOutcome
+            )
+            let pctText = formatOpenShareProbability656A(leaderProb, renderedPercent: leaderRendered)
+            return BundleShareMember656A(
+                name: rowName,
+                leaderLabel: leaderName,
+                percentText: pctText,
+                isResolved: isMemberResolved,
+                probability: leaderProb
+            )
+        }
+        return buildCollectionPageShareSentence656A(
+            title: title,
+            shortName: response.container?.shortName,
+            isTheme: response.edition?.isTheme == true,
+            isPairedComparison: response.pairedMetricSet != nil,
+            members: bundleMembers
+        )
+    }
+
     /// Bottom pager count for paginated theme sets, matching web's `CollectionHub` footer pager.
     var pagerCountLabel: String? {
         guard response.state == .published,
@@ -173,7 +222,7 @@ nonisolated struct ContainerHubPresentation: Sendable {
         case .unpublished: return response.reason == "building" ? "This collection is being updated. Try again shortly." : "This collection isn't available yet."
         case .withdrawn: return "This collection is no longer available."
         case .empty: return "There are no \(noun) in this collection right now."
-        case .unavailable: return "This collection isn't available right now."
+        case .unavailable: return "Nothing on this list right now."
         case .published:
             if isPartial { return "Some \(noun) aren't available right now." }
             if hasMachinerySections { return nil }

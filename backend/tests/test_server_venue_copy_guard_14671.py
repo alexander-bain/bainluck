@@ -7,6 +7,8 @@ import inspect
 import re
 
 from app.config.win_prob_sources import WIN_PROB_SOURCES
+from app.routes import feed as feed_route
+from app.routes.user import TeamFuturesScreenUnavailableError, TeamFuturesTimeoutError
 from app.tasks import calibration_paired_publication as cpp
 from app.tasks import precompute_calibration as pc
 from app.utils import calibration_coverage_bridge as ccb
@@ -15,18 +17,8 @@ from app.utils.registered_futures_pairs import REGISTERED_FUTURES_PAIRS
 
 _VENUE_RE = re.compile(r"\b(?:kalshi|polymarket)\b", re.IGNORECASE)
 
-# Titles preserved as lookup keys for the website's title override map.
-_ALLOWED_TITLE_KEYS: dict[str, tuple[int, str]] = {
-    "Polymarket hockey sign-flip": (1, "title key used by website title override map"),
-    "Polymarket no-bid placeholder exclusion": (
-        1,
-        "title key used by website title override map",
-    ),
-    "Kalshi player-prop threshold exclusion \u2014 corrected discriminator (Queue #186)": (
-        1,
-        "title key used by website title override map",
-    ),
-}
+# Titles preserved as lookup keys for the website's title override map (cleaned in #14805).
+_ALLOWED_TITLE_KEYS: dict[str, tuple[int, str]] = {}
 
 # Untouched module-level *_RULE_TEXT constants not in List 7.
 _RULE_TEXT_ALLOWLIST: dict[str, tuple[int, str]] = {
@@ -228,3 +220,16 @@ def test_comparative_asymmetry_notes_and_inline_calibration_venue_allowlist():
         expected, reason = _INLINE_BRIDGE_ALLOWLIST[name]
         assert reason
         assert count == expected, f"{name}: count {count} != {expected}"
+
+
+def test_shared_teams_error_and_feed_edition_doc_have_no_venue_names():
+    """Checker #14805 copy guard: shared-teams errors and feed edition docs stay venue-neutral."""
+    edition_doc = inspect.signature(feed_route.get_feed).parameters["edition"].default.description
+    texts = {
+        "TeamFuturesScreenUnavailableError.detail": TeamFuturesScreenUnavailableError().detail,
+        "TeamFuturesTimeoutError.detail": TeamFuturesTimeoutError().detail,
+        "get_feed.edition.description": edition_doc,
+    }
+    for name, text in texts.items():
+        assert text
+        assert not _VENUE_RE.search(text), f"{name} kept venue copy: {text!r}"

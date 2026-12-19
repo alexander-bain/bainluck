@@ -5,8 +5,11 @@
  * - Sends ONLY closed `{ step, door, day_pt, app_version, campaign, count }` increments.
  * - Never sends account IDs, device IDs, session IDs, IP headers, cookies,
  *   card IDs, or guesses (`credentials: "omit"`).
- * - Parses `?c=<name>` against the closed campaign set (`family`, `friends`,
- *   `post1`, `post2`, else `"none"`).
+ * - Parses `?c=<name>` (falling back to `utm_campaign`) against the closed
+ *   campaign set (`family`, `friends`, `post1`, `post2`, `test`, `invite`,
+ *   `m01`..`m40`, else `"none"`).
+ * - Persists the first valid campaign beside the first-open day so later
+ *   return visits without a query campaign stay attributed (#15210).
  * - Coalesces in-session increments and flushes at step boundaries and unload.
  * - Computes `opened_next_day` / `opened_within_week` locally from the
  *   first-open Pacific calendar date stored on device (`569: A`).
@@ -20,6 +23,12 @@ export const FUNNEL_CAMPAIGNS = [
   "friends",
   "post1",
   "post2",
+  "test",
+  "invite",
+  "m01", "m02", "m03", "m04", "m05", "m06", "m07", "m08", "m09", "m10",
+  "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m19", "m20",
+  "m21", "m22", "m23", "m24", "m25", "m26", "m27", "m28", "m29", "m30",
+  "m31", "m32", "m33", "m34", "m35", "m36", "m37", "m38", "m39", "m40",
   "none",
 ] as const;
 
@@ -40,6 +49,10 @@ export const FUNNEL_STEPS = [
   "account_no",
   "bet_check_yes",
   "bet_check_no",
+  "get_app_tap",
+  "tell_app",
+  "tell_email",
+  "tell_none",
   "invite_sent",
   "opened_next_day",
   "opened_within_week",
@@ -61,6 +74,22 @@ export const FUNNEL_STEPS = [
   "back_after_invite_sent",
   "back_after_first_follow",
   "back_after_account_yes",
+  "start_door_today",
+  "start_door_rodeo",
+  "start_door_showdown",
+  "more_ways_door_rodeo",
+  "more_ways_door_showdown",
+  "sign_in_gate_apple",
+  "sign_in_gate_google",
+  "board_open",
+  "showdown_start",
+  "showdown_finish",
+  "check_in_length_shorter",
+  "check_in_length_right",
+  "check_in_length_longer",
+  "check_in_difficulty_easier",
+  "check_in_difficulty_right",
+  "check_in_difficulty_harder",
 ] as const;
 
 export type FunnelStep = (typeof FUNNEL_STEPS)[number];
@@ -106,9 +135,11 @@ const RETURN_BUCKETS_PREFIX = "bl_608a_sent_return_buckets";
 const FIRST_FOLLOW_FLAG = "bl_608a_first_follow_sent";
 const STEP_SENT_PREFIX = "bl_608a_step_sent";
 const SESSION_CAMPAIGN_KEY = "bl_617a_campaign";
+const FIRST_CAMPAIGN_KEY = "bl_617a_first_campaign";
 
 const pendingCounts = new Map<string, FunnelCountPayloadItem>();
-const recordedStepsInMemory = new Set<string>();
+const queuedStepFlags = new Set<string>();
+const confirmedStepFlags = new Set<string>();
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let lifecycleBound = false;
 
@@ -130,29 +161,44 @@ export function resolveWebFunnelCampaign(override?: string | null): FunnelCampai
     return parseFunnelCampaign(override);
   }
   if (typeof window === "undefined") return "none";
-  try {
-    const params = new URLSearchParams(window.location.search || "");
-    const rawC = params.get("c");
-    if (rawC !== null) {
-      const parsed = parseFunnelCampaign(rawC);
-      if (parsed !== "none") {
-        window.sessionStorage?.setItem(SESSION_CAMPAIGN_KEY, parsed);
-      } else {
+  const params = new URLSearchParams(window.location.search || "");
+  const explicitCampaign = params.get("c");
+  const campaign = parseFunnelCampaign(
+    explicitCampaign !== null ? explicitCampaign : params.get("utm_campaign"),
+  );
+  if (explicitCampaign !== null || campaign !== "none") {
+    try {
+      if (campaign === "none") {
         window.sessionStorage?.removeItem(SESSION_CAMPAIGN_KEY);
+      } else {
+        window.sessionStorage?.setItem(SESSION_CAMPAIGN_KEY, campaign);
       }
-      return parsed;
+    } catch {
+      // A URL campaign still counts when the browser restricts session storage.
     }
-    const rawUtm = params.get("utm_campaign");
-    if (rawUtm !== null) {
-      const parsed = parseFunnelCampaign(rawUtm);
-      if (parsed !== "none") {
-        window.sessionStorage?.setItem(SESSION_CAMPAIGN_KEY, parsed);
-        return parsed;
+    if (campaign !== "none") {
+      try {
+        const existingFirst = parseFunnelCampaign(window.localStorage?.getItem(FIRST_CAMPAIGN_KEY));
+        if (existingFirst === "none") {
+          window.localStorage?.setItem(FIRST_CAMPAIGN_KEY, campaign);
+        }
+      } catch {
+        // Ignore restricted localStorage environments.
       }
-      // Unknown utm_campaign values (e.g. utm_campaign=game on #14802) leave the
-      // session's existing campaign intact and fall back to what is stored.
     }
-    return parseFunnelCampaign(window.sessionStorage?.getItem(SESSION_CAMPAIGN_KEY));
+    return campaign;
+  }
+  // Unknown utm_campaign values, such as game, fall back to session or first campaign.
+  try {
+    const sessionCampaign = parseFunnelCampaign(window.sessionStorage?.getItem(SESSION_CAMPAIGN_KEY));
+    if (sessionCampaign !== "none") {
+      return sessionCampaign;
+    }
+  } catch {
+    // Fall through to localStorage first campaign when sessionStorage is restricted.
+  }
+  try {
+    return parseFunnelCampaign(window.localStorage?.getItem(FIRST_CAMPAIGN_KEY));
   } catch {
     return "none";
   }
@@ -202,6 +248,33 @@ function bindLifecycleFlush(): void {
   }
 }
 
+function extractStepNames(raw: unknown): Set<string> {
+  const out = new Set<string>();
+  if (!Array.isArray(raw)) return out;
+  for (const entry of raw) {
+    if (typeof entry === "string" && entry) {
+      out.add(entry);
+    } else if (entry && typeof entry === "object" && typeof (entry as { step?: unknown }).step === "string") {
+      const name = (entry as { step: string }).step;
+      if (name) out.add(name);
+    }
+  }
+  return out;
+}
+
+function markStepAccepted(item: FunnelCountPayloadItem): void {
+  const stepFlagKey = `${STEP_SENT_PREFIX}_${item.door}_${item.step}`;
+  confirmedStepFlags.add(stepFlagKey);
+  try {
+    window.localStorage?.setItem(stepFlagKey, "1");
+    if (item.step === "first_follow") {
+      window.localStorage?.setItem(FIRST_FOLLOW_FLAG, "1");
+    }
+  } catch {
+    // Continue using confirmed in-memory set when storage is unavailable.
+  }
+}
+
 export async function flushFunnelCounts(): Promise<void> {
   if (flushTimer !== null) {
     clearTimeout(flushTimer);
@@ -209,24 +282,71 @@ export async function flushFunnelCounts(): Promise<void> {
   }
   if (pendingCounts.size === 0 || typeof fetch !== "function") return;
 
-  const items = Array.from(pendingCounts.values());
-  pendingCounts.clear();
+  const entries = Array.from(pendingCounts.entries()).slice(0, FUNNEL_STEPS.length);
+  for (const [key] of entries) {
+    pendingCounts.delete(key);
+  }
+  const items = entries.map(([, item]) => item);
 
   const body =
     items.length === 1
       ? JSON.stringify(items[0])
-      : JSON.stringify({ items: items.slice(0, FUNNEL_STEPS.length) });
+      : JSON.stringify({ items });
 
   try {
-    await fetch(`${API_URL}/api/funnel/count`, {
+    const res = await fetch(`${API_URL}/api/funnel/count`, {
       method: "POST",
       credentials: "omit",
       keepalive: true,
       headers: { "Content-Type": "application/json" },
       body,
     });
+    if (!res || !res.ok) return;
+
+    let payload: Record<string, unknown> | null = null;
+    try {
+      if (typeof res.json === "function") {
+        const parsed = await res.json();
+        if (parsed && typeof parsed === "object") {
+          payload = parsed as Record<string, unknown>;
+        }
+      }
+    } catch {
+      // An empty 200/202 body still means the server accepted the request.
+    }
+
+    const refused = new Set<string>([
+      ...extractStepNames(payload?.refused),
+      ...extractStepNames(payload?.refused_steps),
+      ...extractStepNames(payload?.rejected),
+    ]);
+    const explicitAccepted = Array.isArray(payload?.accepted_steps)
+      ? extractStepNames(payload?.accepted_steps)
+      : Array.isArray(payload?.accepted)
+        ? extractStepNames(payload?.accepted)
+        : null;
+    if (
+      payload &&
+      typeof payload.accepted === "number" &&
+      payload.accepted === 0 &&
+      items.length > 0 &&
+      refused.size === 0 &&
+      !explicitAccepted
+    ) {
+      return;
+    }
+
+    for (const item of items) {
+      if (refused.has(item.step)) continue;
+      if (explicitAccepted && !explicitAccepted.has(item.step)) continue;
+      markStepAccepted(item);
+    }
   } catch {
     // Anonymous counter posts fail open and never disturb reader UX.
+  } finally {
+    for (const item of items) {
+      queuedStepFlags.delete(`${STEP_SENT_PREFIX}_${item.door}_${item.step}`);
+    }
   }
 }
 
@@ -238,17 +358,17 @@ export function recordFunnelStep(
   if (typeof window === "undefined" || !isWebFunnelDoor(door)) return false;
 
   const stepFlagKey = `${STEP_SENT_PREFIX}_${door}_${step}`;
-  if (recordedStepsInMemory.has(stepFlagKey)) return false;
+  if (confirmedStepFlags.has(stepFlagKey)) return false;
   try {
     if (window.localStorage?.getItem(stepFlagKey) === "1") {
-      recordedStepsInMemory.add(stepFlagKey);
+      confirmedStepFlags.add(stepFlagKey);
       return false;
     }
-    window.localStorage?.setItem(stepFlagKey, "1");
   } catch {
-    // Continue using in-memory set when storage is unavailable.
+    // Continue using in-memory confirmed set when storage is unavailable.
   }
-  recordedStepsInMemory.add(stepFlagKey);
+  if (queuedStepFlags.has(stepFlagKey)) return false;
+  queuedStepFlags.add(stepFlagKey);
 
   bindLifecycleFlush();
 
@@ -284,7 +404,7 @@ export function recordFunnelStep(
 }
 
 function readStoredFirstDayFacts(): { dayPt: string; facts: FirstDayFactKey[] } | null {
-  if (typeof window === "undefined" || !window.localStorage) return null;
+  if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(D1_FACTS_STORE);
     if (!raw) return null;
@@ -337,7 +457,7 @@ export function recordGuessFirstDayFact(
 }
 
 export function checkAndRecordFunnelReturn(door: WebFunnelDoor, now: Date = new Date()): void {
-  if (typeof window === "undefined" || !window.localStorage || !isWebFunnelDoor(door)) return;
+  if (typeof window === "undefined" || !isWebFunnelDoor(door)) return;
   const todayPt = pacificTodayString(now);
   const openStore = `${FIRST_OPEN_PREFIX}_${door}`;
   const bucketsStore = `${RETURN_BUCKETS_PREFIX}_${door}`;
@@ -409,9 +529,8 @@ export function recordFirstFollowOnce(
   if (!isWebFunnelDoor(activeDoor)) return false;
   try {
     if (window.localStorage?.getItem(FIRST_FOLLOW_FLAG) === "1") return false;
-    window.localStorage?.setItem(FIRST_FOLLOW_FLAG, "1");
   } catch {
-    // Continue even if storage is unavailable; step flag still guards in-memory.
+    // Continue even if storage is unavailable; queued/confirmed step flags still guard in-memory.
   }
   const sentFollow = recordFunnelStep(activeDoor, "first_follow", {
     flushImmediately: true,
@@ -430,7 +549,8 @@ export function recordFirstFollowOnce(
 
 export function _resetFunnelQueueForTest(): void {
   pendingCounts.clear();
-  recordedStepsInMemory.clear();
+  queuedStepFlags.clear();
+  confirmedStepFlags.clear();
   if (flushTimer !== null) {
     clearTimeout(flushTimer);
     flushTimer = null;

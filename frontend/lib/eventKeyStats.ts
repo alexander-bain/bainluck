@@ -91,31 +91,6 @@ export const TAG_LABELS: Record<string, string> = {
   "ei:must_watch": "Must-Watch",
   "ei:incredible": "Incredible",
   "ei:exciting": "Exciting",
-  "stakes:elimination": "Elimination",
-  "stakes:clinch": "Clinch Scenario",
-  "stakes:playoff_race": "Playoff Race",
-  "stakes:title_defense": "Title Defense",
-  "stakes:must_win": "Must-Win",
-  "stakes:record_chase": "Record Chase",
-  "stakes:seeding": "Seeding",
-  "stakes:streak": "Streak",
-  "narrative:rivalry": "Rivalry",
-  "narrative:historic_rivalry": "Historic Rivalry",
-  "narrative:revenge_game": "Revenge Game",
-  "narrative:cinderella": "Cinderella",
-  "narrative:upset_alert": "Upset Alert",
-  "narrative:comeback": "Comeback",
-  "narrative:rematch": "Rematch",
-  "narrative:david_vs_goliath": "David vs. Goliath",
-  "narrative:farewell_tour": "Farewell Tour",
-  "narrative:winning_streak": "Winning Streak",
-  "narrative:losing_streak": "Losing Streak",
-  "narrative:debut": "Debut",
-  "narrative:return_from_injury": "Return from Injury",
-  "audience:national_interest": "National Interest",
-  "audience:crossover_appeal": "Crossover Appeal",
-  "audience:viral_potential": "Viral Potential",
-  "audience:casual_friendly": "Casual-Friendly",
   "competitive_structure:knockout": "Knockout",
   "competitive_structure:single_elimination": "Single Elimination",
   "competitive_structure:bracket": "Bracket",
@@ -131,9 +106,6 @@ export const TAG_COLORS: Record<string, string> = {
   timing: "bg-yellow-50 text-yellow-700",
   tier: "bg-blue-50 text-blue-600",
   ei: "bg-emerald-50 text-emerald-600",
-  stakes: "bg-red-50 text-red-600",
-  narrative: "bg-amber-50 text-amber-600",
-  audience: "bg-cyan-50 text-cyan-600",
   competitive_structure: "bg-indigo-50 text-indigo-600",
 };
 
@@ -144,17 +116,12 @@ const DISPLAY_TAG_NAMESPACES = new Set([
   "timing",
   "tier",
   "ei",
-  "stakes",
-  "narrative",
-  "audience",
   "competitive_structure",
 ]);
 
 /** Tags suppressed from display even when their namespace qualifies */
 const SUPPRESSED_TAGS = new Set([
   "competitive_structure:head_to_head",
-  "audience:local_interest",
-  "stakes:meaningless",
 ]);
 
 // ---------------------------------------------------------------------------
@@ -1469,7 +1436,8 @@ export function computeSharedChartDomain(
     live_edge?: boolean;
     evidence?: WinProbHistoryPoint["evidence"];
     kind?: string;
-  }) => {
+  } | null | undefined) => {
+    if (!pt || typeof pt !== "object" || typeof pt.timestamp !== "string") return;
     if (stopAtLastObservation) {
       const kind = pt.evidence?.kind;
       if (!Number.isFinite(pt.home_probability) || pt.live_edge || pt.kind === "synthetic" ||
@@ -1478,20 +1446,30 @@ export function computeSharedChartDomain(
     const timestamp = Date.parse(pt.timestamp);
     if (Number.isFinite(timestamp)) timestamps.push(timestamp);
   };
-  for (const pt of historyData.history ?? []) {
-    addPoint(pt);
-  }
-  for (const pts of Object.values(historyData.win_prob_history ?? {})) {
-    for (const pt of pts) {
+  if (Array.isArray(historyData.history)) {
+    for (const pt of historyData.history) {
       addPoint(pt);
     }
   }
-  for (const pt of historyData.espn_history ?? []) {
-    addPoint(pt);
+  if (historyData.win_prob_history && typeof historyData.win_prob_history === "object") {
+    for (const pts of Object.values(historyData.win_prob_history)) {
+      if (!Array.isArray(pts)) continue;
+      for (const pt of pts) {
+        addPoint(pt);
+      }
+    }
   }
-  for (const pts of Object.values(historyData.bookmaker_history ?? {})) {
-    for (const pt of pts) {
+  if (Array.isArray(historyData.espn_history)) {
+    for (const pt of historyData.espn_history) {
       addPoint(pt);
+    }
+  }
+  if (historyData.bookmaker_history && typeof historyData.bookmaker_history === "object") {
+    for (const pts of Object.values(historyData.bookmaker_history)) {
+      if (!Array.isArray(pts)) continue;
+      for (const pt of pts) {
+        addPoint(pt);
+      }
     }
   }
   if (!stopAtLastObservation && renderedProbabilityAt && ["live", "scheduled", "suspended"].includes(eventStatus ?? "")) {
@@ -2160,8 +2138,9 @@ export function maxPostStartSeriesPoints(
   const countAtOrAfter = (
     points: { timestamp?: string }[] | null | undefined,
   ): number => {
+    if (!Array.isArray(points)) return 0;
     let n = 0;
-    for (const p of points ?? []) {
+    for (const p of points) {
       if (!p?.timestamp) continue;
       const t = new Date(p.timestamp).getTime();
       if (!isNaN(t) && t >= cutoff) n += 1;
@@ -2173,8 +2152,14 @@ export function maxPostStartSeriesPoints(
   most = Math.max(most, countAtOrAfter(historyData.history));
   most = Math.max(most, countAtOrAfter(historyData.score_history));
   most = Math.max(most, countAtOrAfter(historyData.espn_history));
-  for (const pts of Object.values(historyData.win_prob_history ?? {})) {
-    most = Math.max(most, countAtOrAfter(pts));
+  if (
+    historyData.win_prob_history &&
+    typeof historyData.win_prob_history === "object" &&
+    !Array.isArray(historyData.win_prob_history)
+  ) {
+    for (const pts of Object.values(historyData.win_prob_history)) {
+      most = Math.max(most, countAtOrAfter(pts));
+    }
   }
   return most;
 }
@@ -2415,24 +2400,24 @@ export function computeLastChartPoint(
 ): ActiveChartPoint | null {
   if (!historyData) return null;
 
-  const espn = historyData.espn_history;
+  const espn = Array.isArray(historyData.espn_history) ? historyData.espn_history : null;
   const lastEspn = espn?.length ? espn[espn.length - 1] : null;
 
   const wpHistory = historyData.win_prob_history;
   let lastWp: { home_probability: number | null; timestamp: string } | null =
     null;
-  if (wpHistory) {
+  if (wpHistory && typeof wpHistory === "object" && !Array.isArray(wpHistory)) {
     for (const pts of Object.values(wpHistory)) {
-      if (pts.length) {
+      if (Array.isArray(pts) && pts.length) {
         const last = pts[pts.length - 1];
-        if (!lastWp || last.timestamp > lastWp.timestamp) {
+        if (last?.timestamp && (!lastWp || last.timestamp > lastWp.timestamp)) {
           lastWp = last;
         }
       }
     }
   }
 
-  const hist = historyData.history;
+  const hist = Array.isArray(historyData.history) ? historyData.history : null;
   const lastHist = hist?.length ? hist[hist.length - 1] : null;
 
   // L2-174 Item 1 — THE READOUT INVERSION. The resting readout must agree with
@@ -2482,11 +2467,16 @@ export function computeLastChartPoint(
   // timestamp so an out-of-order plays array can't surface a stale play.
   const plays = historyData.scoring_plays;
   let latestPlay: ScoringPlay | null = null;
-  if (plays && plays.length > 0) {
+  let latestPlayMs = -Infinity;
+  if (Array.isArray(plays) && plays.length > 0) {
     for (const play of plays) {
-      if (!play?.timestamp) continue;
-      if (!latestPlay || play.timestamp > latestPlay.timestamp) {
+      if (!play || typeof play !== "object") continue;
+      if (typeof play.timestamp !== "string" || !play.timestamp) continue;
+      const playMs = Date.parse(play.timestamp);
+      if (!Number.isFinite(playMs)) continue;
+      if (!latestPlay || playMs > latestPlayMs) {
         latestPlay = play;
+        latestPlayMs = playMs;
       }
     }
   }

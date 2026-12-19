@@ -158,7 +158,7 @@ final class ErrorVsEmpty14653Tests: XCTestCase {
         XCTAssertFalse(failedVM.searchCompletedOnce)
         XCTAssertTrue(failedVM.suggestions.isEmpty)
 
-        let followManager = FollowManager295A()
+        let followManager = FollowManager295A(defaults: defaults, initialSubjects: [])
         for (size, tag, h) in [
             (DynamicTypeSize.large, "default", CGFloat(844)),
             (DynamicTypeSize.accessibility5, "largest", CGFloat(1650)),
@@ -174,6 +174,31 @@ final class ErrorVsEmpty14653Tests: XCTestCase {
             XCTAssertTrue(ocr.localizedCaseInsensitiveContains("Try again"), "Missing Try again button [\(tag)]: \(ocr)")
             XCTAssertFalse(ocr.localizedCaseInsensitiveContains("Nothing found"), "Must not print Nothing found when all searches failed [\(tag)]: \(ocr)")
         }
+
+        // Pre-populated chosen teams must never push the search-failed state off the first screen at AX5.
+        let seededDefaultsSuite = "ErrorVsEmpty14653.SeededChips.\(UUID().uuidString)"
+        let seededDefaults = UserDefaults(suiteName: seededDefaultsSuite)!
+        defer { seededDefaults.removePersistentDomain(forName: seededDefaultsSuite) }
+        let seededFollows = FollowManager295A(
+            defaults: seededDefaults,
+            initialSubjects: [
+                .team(slug: "boston-celtics", teamId: 100, name: "Boston Celtics", sportKey: "basketball_nba"),
+                .team(slug: "new-york-knicks", teamId: 101, name: "New York Knicks", sportKey: "basketball_nba"),
+                .team(slug: "boston-bruins", teamId: 102, name: "Boston Bruins", sportKey: "icehockey_nhl"),
+                .team(slug: "boston-red-sox", teamId: 103, name: "Boston Red Sox", sportKey: "baseball_mlb"),
+                .team(slug: "new-england-patriots", teamId: 104, name: "New England Patriots", sportKey: "americanfootball_nfl"),
+                .team(slug: "golden-state-warriors", teamId: 105, name: "Golden State Warriors", sportKey: "basketball_nba"),
+            ]
+        )
+        let seededOCR = try renderAndRecognize(
+            FirstRunFollowStepView364A(vm: failedVM, subjectArtByCategory: [:])
+                .environment(\.followManager295A, seededFollows),
+            dynamicTypeSize: .accessibility5,
+            height: 1650,
+            renderFileName: "14653-follow-failed-seeded-ax5-390.png"
+        )
+        XCTAssertTrue(seededOCR.localizedCaseInsensitiveContains("Couldn't search right now") || seededOCR.localizedCaseInsensitiveContains("Couldn’t search right now"), "Missing error headline when teams already chosen [ax5]: \(seededOCR)")
+        XCTAssertTrue(seededOCR.localizedCaseInsensitiveContains("Try again"), "Missing Try again button when teams already chosen [ax5]: \(seededOCR)")
 
         // (b) One succeeds + two fail -> shows what answered, not searchFailed.
         let partialVM = FirstRunViewModel212A(

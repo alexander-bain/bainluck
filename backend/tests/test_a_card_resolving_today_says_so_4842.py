@@ -205,7 +205,7 @@ def test_a_binary_card_with_nothing_else_to_say_says_the_deadline(code, phrase):
         now=NOW,
     )
     assert phrase in copy.context_summary
-    assert "62% chance" in copy.context_summary
+    assert "%" not in copy.context_summary
     assert copy.reason
 
 
@@ -237,8 +237,8 @@ def test_the_two_rungs_never_disagree_with_the_clock_they_were_classified_on():
     the join is how #4695 happened; #4805 added that assertion for the week and
     month rungs and this is the same assertion for the two day rungs.
     """
-    assert "resolves within a day" in _copy(_highlight(10.0).reasons)["context"]
-    assert "resolves within two days" in _copy(_highlight(30.0).reasons)["context"]
+    assert "within a day" in _copy(_highlight(10.0).reasons)["context"]
+    assert "within two days" in _copy(_highlight(30.0).reasons)["context"]
     # …and the false sentence is absent from the far side of each boundary.
     assert "within a day" not in _copy(_highlight(30.0).reasons)["context"]
     assert "within two days" not in _copy(_highlight(10.0).reasons)["context"]

@@ -1150,7 +1150,7 @@ REPRESENTATIVE_TIE_AUTHORITY = "canonical-outcome-id/v1"
 CALIBRATION_CORRECTIONS = [
     {
         "date": "2026-07-09",
-        "title": "Polymarket hockey sign-flip",
+        "title": "Hockey player props: over and under probabilities were swapped, now re-scored",
         "rows": 36207,
         "description": "Player-threshold props stored the OVER probability against "
                        "the Under/No side (gotcha #17). Re-graded the affected prediction-market half "
@@ -1172,7 +1172,7 @@ CALIBRATION_CORRECTIONS = [
     },
     {
         "date": "2026-07-09",
-        "title": "Polymarket no-bid placeholder exclusion",
+        "title": "Never-traded outcomes parked near 50% are no longer scored",
         "rows": None,  # live count in payload.poly_placeholder_filter.excluded
         "description": "Illiquid poly props stamped a no-signal ~0.50 midpoint "
                        "(Gamma synthetic probabilities, gotcha #19). #151's census proved "
@@ -1264,7 +1264,7 @@ CALIBRATION_CORRECTIONS = [
     },
     {
         "date": "2026-07-13",
-        "title": "Kalshi player-prop threshold exclusion — corrected discriminator (Queue #186)",
+        "title": "Player-prop probabilities: corrected which entries to drop",
         "rows": None,  # live count in payload.kalshi_prop_threshold_filter.excluded
         "description": "Player-prop 'Player: N+' OVER markets (points/"
                        "assists/goals/total-bases/hits/HR/strikeouts/rebounds/"
@@ -6489,21 +6489,22 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
     )
 
     # -- Stage 1: freeze the generation ---------------------------------------
+    take_plan_fn = getattr(runner, "take_deferred_rebuild_plan", None)
+    handoff = take_plan_fn() if (rebuild_only and callable(take_plan_fn)) else None
     roster_timings: dict = {}
     try:
-        with runner.stage("read:futures_generation"):
-            roster = await _read_futures_roster(db, roster_timings)
+        if handoff is None:
+            with runner.stage("read:futures_generation"):
+                roster = await _read_futures_roster(db, roster_timings)
+        else:
+            with runner.stage("read:futures_generation"):
+                gen_digest, chunks, assignment = handoff
+            roster = None
     finally:
         _record_roster_timings(runner, roster_timings)
-    await runner.commit(db)
-
-    gen_digest = generation_fingerprint(roster)
-    # market_id -> its FROZEN assignment. The chunk knows which markets it owns;
-    # this is what each one was assigned to when the generation was taken, and
-    # it is what gets replayed into the chunk statement instead of re-derived.
-    assignment = {
-        int(row.market_id): (str(row.vm_id), bool(row.is_grouped)) for row in roster
-    }
+    if handoff is None:
+        await runner.commit(db)
+        gen_digest = generation_fingerprint(roster)
 
     # CAL-P1301 (#6599): THE CURSOR IS READ BEFORE THE PLAN IS CUT, and that
     # ordering is the only structural change this queue makes to the beat. The
@@ -6560,9 +6561,10 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
     # CAL-P1301: the plan, cut with whatever refinements the cursor carries. A
     # cursor with none — every cursor before this deploy, and every one after it
     # whose slots all fit — plans exactly the 128 units it always did.
-    chunks = plan_units(
-        roster, buckets=STAGED_FUTURES_BUCKETS, refinements=cursor.unit_splits
-    )
+    if handoff is None:
+        chunks = plan_units(
+            roster, buckets=STAGED_FUTURES_BUCKETS, refinements=cursor.unit_splits
+        )
     # Gauges, not stages: these are LEVELS (CAL-P024c). ``units_planned_total``
     # is read back by ``_unit_costs_from``, which until now published the
     # partition CONSTANT as ``units_total`` — true only while the plan is exactly
@@ -6593,11 +6595,108 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
     # answer ``capture_did_not_retain`` on every row already in the ring. That
     # rung needs its own capture floor and is owed a week of rows first.
     runner.ledger.record_gauge("staged:units_refined_slots", len(cursor.unit_splits))
+    _planned_markets = (
+        len(roster) if roster is not None else sum(len(chunk.market_ids) for chunk in chunks)
+    )
     logger.info(
         "calibration staged futures: generation %s — %d markets in %d units "
         "(%d refined slot(s))",
-        gen_digest, len(roster), len(chunks), len(cursor.unit_splits),
+        gen_digest, _planned_markets, len(chunks), len(cursor.unit_splits),
     )
+
+    defer_rebuild = False
+    planned_order: tuple = ()
+    if chunks:
+        # CAL-P016: the roster moves between every pair of hourly beats, so a cursor
+        # is now kept and pruned per unit instead of discarded whole. Only units the
+        # new plan still asks for survive; the rest are recomputed. ``dropped`` is
+        # the drift cost of this beat and is recorded, because "how many units did
+        # the arrival cost us" is exactly the number that says whether the build is
+        # converging or thrashing.
+        cursor, dropped = retain_planned_units(cursor, chunks)
+        if dropped:
+            runner.ledger.record_stage("staged:units_dropped", len(dropped))
+            logger.info(
+                "calibration staged futures: roster drift dropped %d/%d banked units",
+                len(dropped), len(dropped) + len(cursor.committed_units),
+            )
+
+        # -- CAL-P994 / D45(A): publish first, rebuild with what is left ------
+        #
+        # The whole reorder is this predicate. Both clauses are load-bearing:
+        #
+        # * ``served_covers`` — there must ALREADY be a complete census to publish.
+        #   Without it, skipping Stage 2 would publish nothing at all, which is the
+        #   opposite of the ship. On a cold cursor this is False and the beat runs
+        #   exactly as it did before.
+        # * ``not covers`` — if the bank being BUILT is already complete, Stage 2
+        #   has no units to run, so there is nothing to defer and deferring would
+        #   only cost a second roster read. ``collect_unit_results`` prefers the
+        #   built bank in that case and this must not take that away from it.
+        #
+        # ``rebuild_only`` short-circuits it because the rebuild pass IS the
+        # deferred work: it must never defer itself a second time.
+        defer_rebuild = (
+            not rebuild_only
+            and cursor.served_covers(chunks)
+            and not cursor.covers(chunks)
+        )
+        # CAL-P1301 (#6599): the ATTEMPT order, which is the plan re-sorted so slots
+        # this build has recorded cancelling come last. Not a filter — every planned
+        # unit is in it — and identical to ``chunks`` until a cancellation is
+        # recorded against a slot. Computed here so ``assignment`` covers both
+        # currently-unbanked units AND any trailing slots that become runnable if
+        # completing the last unbanked unit triggers rolling ``promote_if_complete``
+        # mid-loop (#14845).
+        planned_order = attempt_order(chunks, cursor)
+        if handoff is None:
+            unbanked_indices = [
+                idx for idx, ch in enumerate(planned_order) if not cursor.has(ch.key)
+            ]
+            if unbanked_indices:
+                last_unbanked = unbanked_indices[-1]
+                runnable_chunks = [
+                    planned_order[idx] for idx in unbanked_indices
+                ] + list(planned_order[last_unbanked + 1:])
+            else:
+                runnable_chunks = []
+            needed_market_ids = {
+                int(mid)
+                for ch in runnable_chunks
+                for mid in ch.market_ids
+            }
+            del unbanked_indices, runnable_chunks
+            if defer_rebuild:
+                # #14845: Stage 2 will not run in this call, so do not retain a
+                # full 2M-entry assignment dict across finalize/publish. Stash
+                # only the unbanked markets when bounded so _deferred_rebuild_pass
+                # skips re-streaming the full roster.
+                assignment = {}
+                can_stash_fn = getattr(runner, "should_stash_deferred_plan", None)
+                stash_plan_fn = getattr(runner, "stash_deferred_rebuild_plan", None)
+                if (
+                    callable(can_stash_fn)
+                    and can_stash_fn(len(needed_market_ids))
+                    and callable(stash_plan_fn)
+                ):
+                    handoff_assignment = {
+                        int(row.market_id): (str(row.vm_id), bool(row.is_grouped))
+                        for row in roster
+                        if int(row.market_id) in needed_market_ids
+                    }
+                    stash_plan_fn(gen_digest, chunks, handoff_assignment)
+            elif needed_market_ids:
+                assignment = {
+                    int(row.market_id): (str(row.vm_id), bool(row.is_grouped))
+                    for row in roster
+                    if int(row.market_id) in needed_market_ids
+                }
+            else:
+                assignment = {}
+            del needed_market_ids
+    else:
+        assignment = {}
+
     # #12340: nothing below reads the roster. The units run off ``assignment`` and
     # ``chunks``, so the list is released here instead of living through the unit
     # loop and ``staged:finalize``, whose allocations then reuse its space rather
@@ -6611,40 +6710,6 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
         # honest empty curve rather than stalling forever on zero units.
         return []
 
-    # CAL-P016: the roster moves between every pair of hourly beats, so a cursor
-    # is now kept and pruned per unit instead of discarded whole. Only units the
-    # new plan still asks for survive; the rest are recomputed. ``dropped`` is
-    # the drift cost of this beat and is recorded, because "how many units did
-    # the arrival cost us" is exactly the number that says whether the build is
-    # converging or thrashing.
-    cursor, dropped = retain_planned_units(cursor, chunks)
-    if dropped:
-        runner.ledger.record_stage("staged:units_dropped", len(dropped))
-        logger.info(
-            "calibration staged futures: roster drift dropped %d/%d banked units",
-            len(dropped), len(dropped) + len(cursor.committed_units),
-        )
-
-    # -- CAL-P994 / D45(A): publish first, rebuild with what is left ----------
-    #
-    # The whole reorder is this predicate. Both clauses are load-bearing:
-    #
-    # * ``served_covers`` — there must ALREADY be a complete census to publish.
-    #   Without it, skipping Stage 2 would publish nothing at all, which is the
-    #   opposite of the ship. On a cold cursor this is False and the beat runs
-    #   exactly as it did before.
-    # * ``not covers`` — if the bank being BUILT is already complete, Stage 2
-    #   has no units to run, so there is nothing to defer and deferring would
-    #   only cost a second roster read. ``collect_unit_results`` prefers the
-    #   built bank in that case and this must not take that away from it.
-    #
-    # ``rebuild_only`` short-circuits it because the rebuild pass IS the
-    # deferred work: it must never defer itself a second time.
-    defer_rebuild = (
-        not rebuild_only
-        and cursor.served_covers(chunks)
-        and not cursor.covers(chunks)
-    )
     if defer_rebuild:
         runner.defer_rebuild()
         runner.ledger.record_stage("staged:rebuild_deferred", 0)
@@ -6679,11 +6744,6 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
         # Ruling 075, second clause: "we have no carried cost" must not render
         # identically to "the carried cost is zero".
         runner.ledger.record_gauge("staged:prior_unit_reason:unmeasured", 1)
-    # CAL-P1301 (#6599): the ATTEMPT order, which is the plan re-sorted so slots
-    # this build has recorded cancelling come last. Not a filter — every planned
-    # unit is in it — and identical to ``chunks`` until a cancellation is
-    # recorded against a slot. See :func:`attempt_order` for the livelock.
-    planned_order = attempt_order(chunks, cursor)
     # Recorded on EVERY beat, including as a zero: "no slot is deferred" and "the
     # beat never got as far as sorting" must not render the same (gotcha #53).
     runner.ledger.record_gauge(
@@ -6801,6 +6861,24 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
         # Three PARALLEL arrays, one entry per market, unnest-ed back into the
         # (market_id, vm_id, is_grouped) roster the chunk statement joins to.
         market_ids = list(chunk.market_ids)
+        missing_market_ids = [m for m in market_ids if m not in assignment]
+        if missing_market_ids:
+            # #14845: never crash the whole beat on a bare KeyError if a unit
+            # reaches Stage 2 without its assignment; record loudly and advance.
+            runner.ledger.record_stage("staged:unit_missing_assignment", 1)
+            runner.ledger.record_gauge(
+                f"staged:unit_missing_assignment:{chunk.key}",
+                len(missing_market_ids),
+            )
+            logger.error(
+                "calibration staged futures: unit %s missing %d/%d market assignment(s) "
+                "(first=%s) — skipping unit, the beat continues (#14845)",
+                chunk.key,
+                len(missing_market_ids),
+                len(market_ids),
+                missing_market_ids[0],
+            )
+            continue
         try:
             with runner.stage("read:futures_unit"):
                 result = await db.execute(
@@ -7269,6 +7347,10 @@ async def _run_staged_futures(db, runner, sql_builder, *, rebuild_only=False):
                         "remembered",
                         packing_applied,
                     )
+    # #14845: release Stage 2 assignment map and ordering before finalize or
+    # early exits so staged:finalize never stacks on a full population map.
+    del assignment
+    del planned_order
     if defer_rebuild:
         # NOT the projection. This pass ran no unit loop, so every input it takes
         # is structurally zero, and a projection built from them would report the
@@ -9770,76 +9852,84 @@ async def _deferred_rebuild_pass(runner) -> dict:
     Returns a small status dict for the run summary. Never raises.
     """
     from app.tasks.base import get_task_session
-    from app.tasks.calibration_main_build import is_runtime_interruption
+    from app.tasks.calibration_main_build import is_runtime_interruption, is_statement_timeout
     from app.tasks.task_checkpoint import release_overlap_lock, try_acquire_overlap_lock
     from app.utils.calibration_phase_ledger import MAIN_BUILD_TASK
 
-    if not getattr(runner, "rebuild_deferred", False):
-        # The overwhelmingly common shape for every build that is NOT the
-        # scheduled producer, and the shape of a producer beat whose served bank
-        # did not cover the plan. Named rather than left as a bare early return:
-        # "the rebuild ran and banked nothing" and "there was no deferral" are
-        # different facts about a beat.
-        return {"status": "not_deferred"}
-
-    window_ms = runner.ledger.remaining_ms(elapsed_ms=runner.elapsed_ms())
-    if window_ms <= 0:
-        # The publish itself used the whole window. Not a failure — it is the
-        # reorder working and finding nothing left to give — but it must be
-        # visible, because a beat that never rebuilds forever is a stalled census
-        # wearing a green terminal.
-        runner.ledger.record_stage("staged:rebuild_stop:no_window_after_publish", 0)
-        return {"status": "no_window", "window_ms": 0}
-
-    runner.ledger.record_gauge("staged:rebuild_window_ms", int(window_ms))
-    started = time.monotonic()
-    status = "ran"
+    clear_plan_fn = getattr(runner, "clear_deferred_rebuild_plan", None)
     try:
-        async with get_task_session() as db:
-            if not await try_acquire_overlap_lock(db, MAIN_BUILD_TASK):
-                runner.ledger.record_stage("staged:rebuild_stop:overlap_lock", 0)
-                logger.info(
-                    "calibration deferred rebuild: another run holds the lock — "
-                    "standing down (the curve already published)"
-                )
-                return {"status": "overlap_lock_not_acquired"}
-            try:
-                await db.execute(
-                    text(f"SET LOCAL statement_timeout = {_MAIN_COMPUTE_STMT_TIMEOUT_MS}")
-                )
-                # Its OWN identity field: this is a second backend, and the one
-                # the build published from must stay named (see
-                # ``PhaseRunner.tag_rebuild_session``).
-                await runner.tag_rebuild_session(db)
-                await _run_staged_futures(
-                    db, runner, _main_futures_sql, rebuild_only=True
-                )
-            finally:
-                await release_overlap_lock(db, MAIN_BUILD_TASK)
-    except asyncio.CancelledError as exc:
-        status = _record_rebuild_interruption(runner, exc, started)
-    except Exception as exc:  # noqa: BLE001 — a failed rebuild is not a failed publish
-        if is_runtime_interruption(exc):
-            # CERT-821's follow-up, ``CAL-P994-SOFT-TIME-LIMIT-CLASSIFICATION``.
-            # Celery's ``SoftTimeLimitExceeded`` is a plain ``Exception``, so
-            # the ordinary soft kill was landing below, in ``rebuild_error`` —
-            # the gauge that says the unit loop is BROKEN — and the interruption
-            # share this queue promised to measure was short by exactly the
-            # deploys it exists to count. A predicate rather than a second
-            # ``except`` clause listing the class, so the two interruption
-            # shapes cannot come to be recorded differently.
+        if not getattr(runner, "rebuild_deferred", False):
+            # The overwhelmingly common shape for every build that is NOT the
+            # scheduled producer, and the shape of a producer beat whose served bank
+            # did not cover the plan. Named rather than left as a bare early return:
+            # "the rebuild ran and banked nothing" and "there was no deferral" are
+            # different facts about a beat.
+            return {"status": "not_deferred"}
+
+        window_ms = runner.ledger.remaining_ms(elapsed_ms=runner.elapsed_ms())
+        if window_ms <= 0:
+            # The publish itself used the whole window. Not a failure — it is the
+            # reorder working and finding nothing left to give — but it must be
+            # visible, because a beat that never rebuilds forever is a stalled census
+            # wearing a green terminal.
+            runner.ledger.record_stage("staged:rebuild_stop:no_window_after_publish", 0)
+            return {"status": "no_window", "window_ms": 0}
+
+        runner.ledger.record_gauge("staged:rebuild_window_ms", int(window_ms))
+        started = time.monotonic()
+        status = "ran"
+        try:
+            async with get_task_session() as db:
+                if not await try_acquire_overlap_lock(db, MAIN_BUILD_TASK):
+                    runner.ledger.record_stage("staged:rebuild_stop:overlap_lock", 0)
+                    logger.info(
+                        "calibration deferred rebuild: another run holds the lock — "
+                        "standing down (the curve already published)"
+                    )
+                    return {"status": "overlap_lock_not_acquired"}
+                try:
+                    stmt_timeout_ms = max(
+                        1_000, min(_MAIN_COMPUTE_STMT_TIMEOUT_MS, int(window_ms))
+                    )
+                    await db.execute(
+                        text(f"SET LOCAL statement_timeout = {stmt_timeout_ms}")
+                    )
+                    # Its OWN identity field: this is a second backend, and the one
+                    # the build published from must stay named (see
+                    # ``PhaseRunner.tag_rebuild_session``).
+                    await runner.tag_rebuild_session(db)
+                    await _run_staged_futures(
+                        db, runner, _main_futures_sql, rebuild_only=True
+                    )
+                finally:
+                    await release_overlap_lock(db, MAIN_BUILD_TASK)
+        except asyncio.CancelledError as exc:
             status = _record_rebuild_interruption(runner, exc, started)
-        else:
-            status = "error"
-            runner.ledger.record_stage("staged:rebuild_stop:error", 0)
-            runner.ledger.record_gauge("staged:rebuild_error", 1)
-            logger.error(
-                "calibration deferred rebuild failed after the publish: %s", exc,
-                exc_info=True,
-            )
-    elapsed_ms = int((time.monotonic() - started) * 1000)
-    runner.ledger.record_gauge("staged:rebuild_elapsed_ms", elapsed_ms)
-    return {"status": status, "window_ms": int(window_ms), "elapsed_ms": elapsed_ms}
+        except Exception as exc:  # noqa: BLE001 — a failed rebuild is not a failed publish
+            if is_runtime_interruption(exc) or is_statement_timeout(exc):
+                # CERT-821's follow-up, ``CAL-P994-SOFT-TIME-LIMIT-CLASSIFICATION``.
+                # Celery's ``SoftTimeLimitExceeded`` is a plain ``Exception``, so
+                # the ordinary soft kill was landing below, in ``rebuild_error`` —
+                # the gauge that says the unit loop is BROKEN — and the interruption
+                # share this queue promised to measure was short by exactly the
+                # deploys it exists to count. A predicate rather than a second
+                # ``except`` clause listing the class, so the two interruption
+                # shapes cannot come to be recorded differently.
+                status = _record_rebuild_interruption(runner, exc, started)
+            else:
+                status = "error"
+                runner.ledger.record_stage("staged:rebuild_stop:error", 0)
+                runner.ledger.record_gauge("staged:rebuild_error", 1)
+                logger.error(
+                    "calibration deferred rebuild failed after the publish: %s", exc,
+                    exc_info=True,
+                )
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        runner.ledger.record_gauge("staged:rebuild_elapsed_ms", elapsed_ms)
+        return {"status": status, "window_ms": int(window_ms), "elapsed_ms": elapsed_ms}
+    finally:
+        if callable(clear_plan_fn):
+            clear_plan_fn()
 
 
 async def _run_calibration_main_build(runner=None):

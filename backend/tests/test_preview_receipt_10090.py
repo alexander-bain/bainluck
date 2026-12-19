@@ -545,7 +545,7 @@ def test_observation_timeouts_and_read_required_phases_reach_the_line(caplog, cl
     f = fields(lines(caplog)[0])
     assert f["refused"] == "bucket_full:1,read_required:3"  # unchanged field
     assert f["read_required"] == "propose:2,retire_missing:1"  # this arm's only
-    assert (f["observation_timeouts"], f["publish_errors"]) == ("4", "0")
+    assert (f["observation_timeouts"], f["preview_errors"]) == ("4", "0")
     assert reg.read_required_phases == {("kalshi", "propose"): 2,
                                         ("kalshi", "retire_missing"): 1,
                                         ("polymarket", "propose"): 1}
@@ -557,7 +557,7 @@ def test_the_line_format_is_pinned():
     keys = re.findall(r"(\w+)=", pr.PREVIEW_RECEIPT_FORMAT)
     assert keys == [
         "run", "window_start", "window_s", "published", "revoked", "recomposed",
-        "superseded", "withdrawn", "fenced", "authority_refused", "publish_errors",
+        "superseded", "withdrawn", "fenced", "authority_refused", "preview_errors",
         "no_reading", "refused", "committed", "measured", "coalesced", "unpreviewed",
         "latency_clock", "p50_ms", "p90_ms", "p99_ms", "max_ms", "latency_dropped", "worst",
         "capacity_passes", "capacity_error", "capacity_end",
@@ -566,5 +566,67 @@ def test_the_line_format_is_pinned():
         "moved_measured", "moved_p50_ms", "moved_p90_ms", "moved_p99_ms", "moved_max_ms",
         "live_moved_measured", "live_moved_p50_ms", "live_moved_p90_ms",
         "live_moved_p99_ms", "live_moved_max_ms", "live_moved_worst", "live_moved_late",
+        "error_at",
     ]
     assert pr.PREVIEW_RECEIPT_FORMAT.startswith("blend_preview[%s]: preview-receipt run=%s ")
+
+
+def test_close_emits_partial_minute_once_and_ignores_unopened_receipt(caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    clock = Clock()
+    counts = {}
+
+    empty = receipt(clock, counts)
+    empty.close()
+    assert lines(caplog) == []
+    assert empty.lines == 0
+
+    r = receipt(clock, counts)
+    r.committed({1: mark(1, clock.mono, seq=1)})
+    counts["published"] = 3
+    clock.advance(0.125)
+    r.published(valued(1, 0.55), None, ("published",))
+    clock.advance(24.875)  # 25 s into the open minute, 30 s before rollover
+    r.close()
+
+    emitted = lines(caplog)
+    assert len(emitted) == 1
+    assert r.lines == 1
+    f = fields(emitted[0])
+    assert f["window_s"] == "25.000"
+    assert (f["published"], f["committed"], f["measured"], f["max_ms"]) == ("3", "1", "1", "125")
+
+    # Idempotent: a second close (or teardown after close) never double-prints.
+    clock.advance(5.0)
+    r.close()
+    assert len(lines(caplog)) == 1
+    assert r.lines == 1
+
+
+def test_close_crossing_minute_boundary_flushes_full_minute_then_tail(caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    clock = Clock()
+    counts = {}
+    r = receipt(clock, counts)
+    r.committed({1: mark(1, clock.mono, seq=1)})  # starts at T0 (+5 s into minute)
+    clock.advance(60.0)  # now +5 s into the next minute without an intermediate roll()
+    r.close()
+
+    emitted = lines(caplog)
+    assert len(emitted) == 2
+    assert fields(emitted[0])["window_s"] == "55.000"
+    assert fields(emitted[1])["window_s"] == "5.000"
+
+
+def test_ws_shutdown_closes_preview_receipt_alongside_tail_receipts():
+    from pathlib import Path
+
+    tasks_dir = Path(__file__).resolve().parent.parent / "app" / "tasks"
+    for name in ("kalshi_ws.py", "polymarket_ws.py"):
+        src = (tasks_dir / name).read_text()
+        tail_idx = src.index("tail_receipts.close_all(")
+        close_idx = src.index("preview_receipt.close()", tail_idx)
+        assert close_idx > tail_idx
+        span_idx = src.index("observed_spans.close_all(", tail_idx)
+        assert close_idx < span_idx
+

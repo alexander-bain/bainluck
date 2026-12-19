@@ -86,10 +86,13 @@ def test_a_withheld_field_is_not_squeezed():
 
     moved = normalize_display_probs(outcomes, field_complete=False)
 
-    assert moved is False
-    assert [o["probability"] for o in outcomes] == [0.870, 0.225, 0.010, 0.010, 0.010, 0.010]
-    # The honest leg keeps the only price anything bounded, not 0.767.
-    assert outcomes[0]["probability"] != pytest.approx(0.767, abs=1e-3)
+    assert moved is True
+    assert sum(o["rendered_percent"] for o in outcomes) <= 100
+    assert [o["rendered_percent"] for o in outcomes] == [77, 20, 0, 0, 0, 0]
+
+    under = [{"probability": 0.65}, {"probability": 0.25}]
+    assert normalize_display_probs(under, field_complete=False) is False
+    assert [o["probability"] for o in under] == [0.65, 0.25]
 
 
 def test_the_same_field_IS_squeezed_when_nothing_was_withheld():
@@ -139,13 +142,13 @@ def test_the_gate_sits_below_the_untraded_placeholder_strip():
     just whether they are scaled. Twelve placeholders plus two real legs: the
     placeholders still go, and the two real legs still print raw."""
     outcomes = [{"probability": 0.5} for _ in range(12)]
-    outcomes += [{"probability": 0.62}, {"probability": 0.44}]
+    outcomes += [{"probability": 0.51}, {"probability": 0.39}]
 
     moved = normalize_display_probs(outcomes, field_complete=False)
 
     assert moved is False
     assert len(outcomes) == 2, "the untraded-midpoint strip must still run"
-    assert [o["probability"] for o in outcomes] == [0.62, 0.44]
+    assert [o["probability"] for o in outcomes] == [0.51, 0.39]
 
 
 def test_a_non_exclusive_family_is_still_refused_first():
@@ -160,16 +163,8 @@ def test_a_non_exclusive_family_is_still_refused_first():
 # ── the surfaces: the hub, and its agreement with the detail route ──────────
 
 
-def test_the_hub_prints_the_survivors_raw():
-    """`/hub/boxing` is where #7103's reader stood.
-
-    THE SURVIVORS MUST LAND IN THE BAND OR THIS GUARD PROVES NOTHING. The first
-    draft used the specimen's own tail (0.225 + 0.04), which sums to 0.265 —
-    under the band, where the squeeze never fires anyway — so it passed with the
-    gate severed. Here the refused 0.9 leaves 0.7 + 0.45 = **1.15**, inside the
-    band, so an ungated hub squeezes these two to sum 1.0 and a gated one prints
-    the prices the books bound.
-    """
+def test_the_hub_caps_over_100_survivors():
+    """Call 299 (#15539): `/hub/boxing` caps > 100% survivors (0.7 + 0.45 = 1.15) even with a refused leg."""
     rows = lf._serialize_outcomes(
         _field(("Refused", 0.9), ("Kabayel", 0.7), ("Vacant", 0.45)),
         _Market(),
@@ -178,8 +173,8 @@ def test_the_hub_prints_the_survivors_raw():
 
     by_id = {r["id"]: r["probability"] for r in rows}
     assert by_id[1] is None, "the refused leg still prints nothing"
-    assert [by_id[2], by_id[3]] == [0.7, 0.45]
-    assert sum(v for v in by_id.values() if v is not None) != pytest.approx(1.0, abs=1e-2)
+    assert [by_id[2], by_id[3]] == [round(0.7 / 1.15, 8), round(0.45 / 1.15, 8)]
+    assert sum(v for v in by_id.values() if v is not None) == pytest.approx(1.0, abs=1e-6)
 
 
 def test_the_hub_still_squeezes_a_complete_field():

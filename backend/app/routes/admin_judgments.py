@@ -3,14 +3,15 @@
 import csv
 import hashlib
 import io
+import asyncio
 import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, desc, func, or_, select
@@ -22,10 +23,13 @@ from app.routes.admin_utils import (
     _check_admin_auth,
     _check_admin_destructive,
     _check_admin_secret,
+    _resolve_account_identity,
     _resolve_admin_email,
     resolve_bearer_user_email,
 )
+from app.services import discover_round as rounds
 from app.services import get_db, get_db_rw
+from app.utils.ranking_slate_capture import read_served_discover_deck
 from app.utils.card_integrity import display_scale, field_coherence, is_unlabelable
 from app.utils.sport_keys import NON_SPORT_LLM_CATEGORIES
 from app.utils.discover_reason_tags import canonical_reason_tags
@@ -61,7 +65,7 @@ from app.utils.machinery_proposal_feedback import (
     review_day_pt,
     sync_killed_machinery_grouping_slugs_cache,
 )
-from app.utils.reviewer_tier import TIER_ALEX
+from app.utils.reviewer_tier import TIER_ALEX, TIER_KID
 
 #: Alex's timezone. The gold-set day boundary, and the only place it is written.
 GOLD_PROGRESS_TIMEZONE = "America/Los_Angeles"
@@ -1060,6 +1064,62 @@ def _build_fixable_clusters(rows: list[RankingJudgment]) -> list[dict[str, Any]]
     return clusters
 
 
+class DiscoverVote(BaseModel):
+    model_config = {"extra": "forbid", "strict": True}
+
+    market_id: int = Field(gt=0)
+    card_fingerprint: str = Field(min_length=1, max_length=128)
+    rank_seen: int = Field(gt=0)
+    label: Literal["great", "keep", "fix", "dull", "drop"]
+
+
+def _discover_owner(request: Request, response: Response) -> rounds.Owner:
+    from app.routes.admin_utils import require_owner_account
+    from app.services.cu_label_search_local import catalog
+
+    _check_admin_secret(request=request, min_level="owner")
+    owner = require_owner_account(request)
+    if not owner[1] or catalog(request) is not None:
+        raise HTTPException(403, "A signed-in owner account is required.")
+    response.headers["Cache-Control"] = "private, no-store"
+    return rounds.Owner(*owner, frozenset(_UNATTRIBUTED_REVIEWERS))
+
+
+_DECK_TIMEOUT_SECONDS = 10
+
+
+@router.get("/discover-round")
+async def discover_round(
+    owner: rounds.Owner = Depends(_discover_owner),
+    db: AsyncSession = Depends(get_db),
+):
+    # Use the full page limit so the random draw can reach the tail of the deck.
+    try:
+        deck = await asyncio.wait_for(
+            read_served_discover_deck(db, limit=5000), timeout=_DECK_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(503, "Could not check the full Discover list. Try again.") from exc
+    return await rounds.draw(db, owner, deck, _serialize_labeling_candidate)
+
+
+@router.get("/discover-round/counts")
+async def discover_counts(
+    owner: rounds.Owner = Depends(_discover_owner),
+    db: AsyncSession = Depends(get_db),
+):
+    return (await rounds.history(db, owner)).counts()
+
+
+@router.post("/discover-round")
+async def save_discover_vote(
+    vote: DiscoverVote,
+    owner: rounds.Owner = Depends(_discover_owner),
+    db: AsyncSession = Depends(get_db_rw),
+):
+    return await rounds.save(db, owner, _serialize_labeling_candidate, **vote.model_dump())
+
+
 @router.post("")
 async def create_judgment(
     request: Request,
@@ -1188,11 +1248,21 @@ async def create_judgment(
     if gate["status"] == "conflict":
         raise HTTPException(status_code=409, detail=gate)
 
-    # Resolve reviewer identity: when the caller passes "native" (iOS default)
-    # and is authenticated via Bearer token, persist the admin user's email so
-    # server-side reviewed-state is per-user rather than a shared pool.
+    # Resolve reviewer identity: for a signed-in non-owner account, who graded
+    # always comes from the account and the row takes the helper tier (Call 377 #4).
+    # For the owner (or admin-secret callers), "native" resolves to the account
+    # email and any explicit reviewer name / owner tier is preserved as before.
     reviewer_value = _merged_value(body, "reviewer", reviewer, "alex")
-    if reviewer_value == "native":
+    identity = await _resolve_account_identity(request, db=db)
+    tier_value = TIER_ALEX
+    if identity is not None:
+        uid, account_email, access_level, _display_name = identity
+        if access_level != "owner":
+            reviewer_value = account_email or f"user:{uid}"
+            tier_value = TIER_KID
+        elif reviewer_value == "native" and account_email:
+            reviewer_value = account_email
+    elif reviewer_value == "native":
         admin_email = await _resolve_admin_email(request, db)
         if admin_email:
             reviewer_value = admin_email
@@ -1232,11 +1302,8 @@ async def create_judgment(
         ),
         headline_at_review=_merged_value(body, "headline_at_review", headline_at_review),
         feed_request_id=_merged_value(body, "feed_request_id", feed_request_id),
-        # Every write carries a tier (Queue 311 B1 / #1170). This admin surface
-        # is Alex's, so it writes `alex` — the kid surface gets its own route
-        # with no code path that can write anything but `kid`, rather than a
-        # flag on this one that a caller has to remember to set.
-        tier=TIER_ALEX,
+        # Every write carries a tier (Queue 311 B1 / #1170, Call 377 #4).
+        tier=tier_value,
         metadata=_structured_label_metadata(
             body,
             _merged_value(body, "label_metadata", None),
@@ -2547,6 +2614,7 @@ async def get_machinery_proposal_feedback(
     return {
         "today": today,
         "today_verdicts": today_verdicts,
+        "latest_verdicts": summary["latest_by_grouping"],
         "by_day": summary["by_day"],
         "overall": summary["overall"],
         "total_rows": len(raw_rows),

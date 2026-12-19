@@ -44,6 +44,7 @@ from zoneinfo import ZoneInfo
 
 from app.utils.container_presentation import MEMBER_MARKET, market_destination
 from app.utils.field_band import _iso_utc, _validate_narrative_copy
+from app.utils.film_poster_art import _extract_year, lookup_film_poster_art
 from app.utils.futures_liveness import leg_is_graded
 from app.utils.ladder_monotonicity import DEC, INC, parse_threshold
 from app.utils.outcome_display import (
@@ -242,6 +243,7 @@ def _extract_subject(market: Mapping[str, Any], domain: str) -> str:
         )
         if m:
             return m.group("city").strip()
+        return ""
     elif domain == "box_office_opening_weekend":
         m = re.search(
             r"^(?P<film>.+?)\s+(?:(?:\d{1,2}(?:st|nd|rd|th)|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+weekend(?:\s+box\s+office)?|opening\s+weekend|domestic\s+opening|box\s+office)\b",
@@ -332,18 +334,56 @@ _BOX_OFFICE_TITLE_RE = re.compile(
     r"\b(?:opening\s+weekend|domestic\s+opening|opening\s+gross|box\s+office)\b",
     re.IGNORECASE,
 )
+_WEATHER_HIGH_EXTREME_RE = re.compile(
+    r"\b(?:high(?:est)?\s+temperature|daily\s+high|high\s+temp|high\s+in|max(?:imum)?\s+temperature)\b",
+    re.IGNORECASE,
+)
+_WEATHER_LOW_EXTREME_RE = re.compile(
+    r"\b(?:low(?:est)?\s+temperature|daily\s+low|low\s+temp|low\s+in|min(?:imum)?\s+temperature|coldest)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_weather_daily_high_market(market: Mapping[str, Any]) -> bool:
+    """Return True only when the market explicitly measures a high temperature."""
+    name = str(market.get("name") or "").strip()
+    if not name or _WEATHER_LOW_EXTREME_RE.search(name):
+        return False
+    return bool(_WEATHER_HIGH_EXTREME_RE.search(name))
+
+
+def _heading_promises_opening_stage(
+    *,
+    domain: str,
+    section_title: str,
+    title: Optional[str],
+    kicker: Optional[str],
+    footer: str,
+) -> bool:
+    if domain != "box_office_opening_weekend":
+        return False
+    heading_text = " ".join(
+        str(part or "") for part in (section_title, title, kicker, footer)
+    ).lower()
+    return "opening" in heading_text
 
 
 def _is_box_office_opening_weekend_market(
     market: Mapping[str, Any],
     outcome_mappings: Sequence[Mapping[str, Any]],
+    *,
+    require_opening_stage: bool = False,
 ) -> bool:
-    """Return True only for theatrical box-office opening gross bracket markets (#14372)."""
+    """Return True only for theatrical box-office weekend gross bracket markets (#14372, #15605)."""
     name = str(market.get("name") or "").strip()
     if not name or _AWARDS_MARKET_RE.search(name):
         return False
     if not _BOX_OFFICE_TITLE_RE.search(name):
         return False
+    if require_opening_stage:
+        weekend_number, _, _ = _parse_box_office_weekend_info(name)
+        if weekend_number != 1:
+            return False
     gross_bucket_count = 0
     for o in outcome_mappings:
         label = str(o.get("name") or o.get("label") or "").strip()
@@ -622,7 +662,9 @@ def _build_box_office_card_payload(member: _CoherentFieldMember) -> dict[str, An
     )
     weekend_number, weekend_label, truth_kicker = _parse_box_office_weekend_info(member.name)
     film_title = _clean_box_office_film_title(member.subject)
-    return {
+    film_year = _extract_year(member.resolution_date) or _extract_year(member.name)
+    art = lookup_film_poster_art(film_title, year=film_year)
+    payload: dict[str, Any] = {
         "market_id": member.market_id,
         "film_title": film_title,
         "short_pill_title": _short_film_pill_title(film_title),
@@ -647,6 +689,9 @@ def _build_box_office_card_payload(member: _CoherentFieldMember) -> dict[str, An
             for b in ordered_buckets
         ],
     }
+    if art is not None:
+        payload["art"] = art
+    return payload
 
 
 def _build_field_leader_card(member: _CoherentFieldMember) -> dict[str, Any]:
@@ -742,10 +787,22 @@ def select_field_leaders(
     seen_subjects: set[str] = set()
     dropped_reasons: list[tuple[str, str]] = []
 
+    require_opening_stage = _heading_promises_opening_stage(
+        domain=domain,
+        section_title=section_title,
+        title=title,
+        kicker=kicker,
+        footer=footer,
+    )
+
     for m in raw_list:
         mid = int(m["id"])
         status = str(m.get("status") or "open").strip().lower()
         if status != "open":
+            continue
+
+        if domain == "weather_daily_highs" and not _is_weather_daily_high_market(m):
+            dropped_reasons.append(("field_leaders", f"wrong_weather_extreme:{mid}"))
             continue
 
         subject = _extract_subject(m, domain)
@@ -811,7 +868,9 @@ def select_field_leaders(
 
         outcome_mappings = [o for o in outcomes if isinstance(o, Mapping)]
         if domain == "box_office_opening_weekend" and not _is_box_office_opening_weekend_market(
-            m, outcome_mappings
+            m,
+            outcome_mappings,
+            require_opening_stage=require_opening_stage,
         ):
             dropped_reasons.append(("field_leaders", f"not_box_office_opening_weekend:{mid}"))
             continue
@@ -896,7 +955,7 @@ def select_field_leaders(
             for oid, label, p_val, obs in raw_buckets
         ]
         prices_scaled = False
-        if require_guard_11995:
+        if require_guard_11995 and not m.get("has_dated_trade_prices"):
             divisor = display_probability_divisor(
                 outcome_dicts,
                 mutually_exclusive=True,
@@ -1087,6 +1146,59 @@ def select_field_leaders(
     )
 
 
+def _is_postgres_session(db: Any) -> bool:
+    """Return True when ``db`` is bound to PostgreSQL without triggering mocks."""
+    bind = getattr(db, "bind", None)
+    if getattr(getattr(bind, "dialect", None), "name", None) == "postgresql":
+        return True
+    if callable(getattr(type(db), "get_bind", None)):
+        try:
+            bind = db.get_bind()
+        except Exception:
+            bind = None
+        return getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+    return False
+
+
+def _orm_market_needs_price_screen(
+    m: Any, *, domain: str, effective_now: datetime
+) -> bool:
+    """Return True when an ORM market can pass domain/window filters and needs price screening."""
+    if getattr(m, "mutually_exclusive", None) is not True:
+        return False
+    outcomes = getattr(m, "outcomes", None)
+    if not outcomes or len(outcomes) < 2:
+        return False
+    res_dt = _parse_dt(getattr(m, "resolution_date", None))
+    if domain == "weather_daily_highs":
+        if res_dt is None:
+            return False
+        return "high" in str(getattr(m, "name", "") or "").lower()
+    if domain == "box_office_opening_weekend":
+        if res_dt is None:
+            return False
+        res_utc = res_dt.astimezone(timezone.utc)
+        return effective_now < res_utc <= effective_now + timedelta(days=6)
+    if domain == "economic_releases_week":
+        if res_dt is not None:
+            res_utc = res_dt.astimezone(timezone.utc)
+            if res_utc <= effective_now or res_utc > effective_now + timedelta(days=7):
+                return False
+        meta = getattr(m, "market_metadata", None)
+        release_raw = (
+            getattr(m, "release_at", None)
+            or getattr(m, "release_time", None)
+            or (meta.get("release_at") if isinstance(meta, Mapping) else None)
+            or (meta.get("release_time") if isinstance(meta, Mapping) else None)
+        )
+        release_dt = _parse_dt(release_raw)
+        if release_dt is None:
+            return False
+        release_utc = release_dt.astimezone(timezone.utc)
+        return effective_now < release_utc <= effective_now + timedelta(days=7)
+    return True
+
+
 async def _load_field_leaders_from_db(
     db: Any,
     *,
@@ -1097,16 +1209,18 @@ async def _load_field_leaders_from_db(
     if not hasattr(db, "execute") or not callable(db.execute):
         return {}, {}
 
-    from sqlalchemy import and_, or_, select
+    from sqlalchemy import and_, func, or_, select
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm import selectinload
 
     from app.models import FuturesMarket
     from app.routes.futures import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import project_dated_trade_market
 
     effective_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     window_floor = effective_now - timedelta(days=1)
     window_ceil = effective_now + timedelta(days=8)
+    is_pg = _is_postgres_session(db)
 
     if domain == "weather_daily_highs":
         cat_filter = and_(
@@ -1114,6 +1228,7 @@ async def _load_field_leaders_from_db(
                 FuturesMarket.category == "weather",
                 FuturesMarket.llm_sport_category == "weather",
             ),
+            FuturesMarket.name.ilike("%high%"),
             FuturesMarket.resolution_date >= window_floor,
             FuturesMarket.resolution_date <= window_ceil,
         )
@@ -1137,7 +1252,7 @@ async def _load_field_leaders_from_db(
             FuturesMarket.resolution_date <= window_ceil,
         )
     else:
-        cat_filter = and_(
+        econ_clauses: list[Any] = [
             or_(
                 FuturesMarket.category == "economics",
                 FuturesMarket.llm_sport_category == "economics",
@@ -1149,17 +1264,28 @@ async def _load_field_leaders_from_db(
                     FuturesMarket.resolution_date <= window_ceil,
                 ),
             ),
-        )
+        ]
+        if is_pg:
+            # #14074: skip the 95% of open economics markets lacking a release timestamp
+            # instead of eager-loading their outcomes and calling price screens before refusal.
+            econ_clauses.append(
+                and_(
+                    func.jsonb_typeof(FuturesMarket.market_metadata) == "object",
+                    or_(
+                        func.jsonb_exists(FuturesMarket.market_metadata, "release_at"),
+                        func.jsonb_exists(FuturesMarket.market_metadata, "release_time"),
+                    ),
+                )
+            )
+        cat_filter = and_(*econ_clauses)
 
     stmt = (
         select(FuturesMarket)
-        .options(
-            selectinload(FuturesMarket.sport),
-            selectinload(FuturesMarket.outcomes),
-        )
+        .options(selectinload(FuturesMarket.outcomes))
         .where(
             and_(
                 FuturesMarket.status == "open",
+                FuturesMarket.mutually_exclusive.is_(True),
                 cat_filter,
             )
         )
@@ -1182,6 +1308,9 @@ async def _load_field_leaders_from_db(
         if not isinstance(m, Mapping)
         and isinstance(getattr(m, "id", None), int)
         and not isinstance(getattr(m, "id", None), bool)
+        and _orm_market_needs_price_screen(
+            m, domain=domain, effective_now=effective_now
+        )
     ]
     withheld: dict[int, set[int]] = {}
     if isinstance(db, AsyncSession) and orm_rows:
@@ -1200,6 +1329,7 @@ async def _load_field_leaders_from_db(
         if not isinstance(raw_mid, int) or isinstance(raw_mid, bool) or raw_mid <= 0:
             continue
         mid = int(raw_mid)
+        m = project_dated_trade_market(m, withheld.get(mid))
         outcomes_list = [
             {
                 "id": int(o.id),
@@ -1233,6 +1363,7 @@ async def _load_field_leaders_from_db(
             "updated_at": getattr(m, "updated_at", None),
             "prices_updated_at": getattr(m, "prices_updated_at", None),
             "market_metadata": getattr(m, "market_metadata", None),
+            "has_dated_trade_prices": getattr(m, "has_dated_trade_prices", False),
             "outcomes": outcomes_list,
         }
     return by_id, {int(k): set(v) for k, v in (withheld or {}).items()}

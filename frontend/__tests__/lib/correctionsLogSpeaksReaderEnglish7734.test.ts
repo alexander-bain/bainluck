@@ -130,7 +130,26 @@ const READER_READY_TITLES: ReadonlyArray<readonly [string, string]> = [
     "Soccer probabilities since September 16 are scored as home, draw or away",
     "Written for a reader when the rule shipped (#1011); a date a reader can place and the three answers, in words.",
   ],
+  [
+    "Hockey player props: over and under probabilities were swapped, now re-scored",
+    "Cleaned upstream in #14805: venue-neutral probability wording, no tracker id or shorthand.",
+  ],
+  [
+    "Never-traded outcomes parked near 50% are no longer scored",
+    "Cleaned upstream in #14805: venue-neutral probability wording, no shorthand, no 'bid'/'unbid'.",
+  ],
+  [
+    "Player-prop probabilities: corrected which entries to drop",
+    "Cleaned upstream in #14805: venue-neutral probability wording, no Queue #186 or discriminator jargon.",
+  ],
 ];
+
+/** Historical producer titles kept in CORRECTION_TITLE_OVERRIDES for pre-rebuild / dated fallback payloads (#14805). */
+const LEGACY_PAYLOAD_OVERRIDE_KEYS = new Set([
+  "Polymarket hockey sign-flip",
+  "Polymarket no-bid placeholder exclusion",
+  "Kalshi player-prop threshold exclusion — corrected discriminator (Queue #186)",
+]);
 
 const READER_READY = new Set(READER_READY_TITLES.map(([title]) => title));
 
@@ -167,14 +186,15 @@ describe("the producer's list is what this suite is closed over", () => {
     expect(titles.length).toBeGreaterThanOrEqual(13);
     expect(new Set(titles).size).toBe(titles.length);
     for (const specimen of [
-      "Polymarket hockey sign-flip",
+      "Hockey player props: over and under probabilities were swapped, now re-scored",
       "DataGolf survivorship exclusion",
-      "Polymarket no-bid placeholder exclusion",
+      "Never-traded outcomes parked near 50% are no longer scored",
       "Malformed-binary exclusion",
       "Golf FIELD one-sided-ask placeholder exclusion",
       "Multi-candidate probability normalization",
       "Soccer 2-way (draw-omission) historical exclusion",
       "Esports match-bundle exclusion",
+      "Player-prop probabilities: corrected which entries to drop",
     ]) {
       expect(titles).toContain(specimen);
     }
@@ -207,13 +227,32 @@ describe("every producer title is either mapped or declared reader-ready", () =>
     }
   });
 
-  it("every map key is a title the producer actually publishes", () => {
+  it("every map key is a title the producer publishes or an approved historical payload key", () => {
     // The same staleness in the other direction: an override keyed on a string
-    // nobody sends is words the page will never print, and it reads in a diff as
-    // a row that has been handled.
+    // nobody sends is words the page will never print, except the 3 legacy keys
+    // retained for stored pre-rebuild / dated fallback payloads (calibration.py:1392).
     const titles = new Set(producerCorrectionTitles());
     for (const key of Object.keys(CORRECTION_TITLE_OVERRIDES)) {
-      expect({ key, inProducer: titles.has(key) }).toEqual({ key, inProducer: true });
+      expect({
+        key,
+        valid: titles.has(key) || LEGACY_PAYLOAD_OVERRIDE_KEYS.has(key),
+      }).toEqual({ key, valid: true });
+    }
+    // Copy guard (#14805): none of the 3 cleaned overrides carries venue names, "price", or tracker IDs;
+    // and no title or override value carries "bid"/"unbid" (owner language ruling).
+    for (const key of LEGACY_PAYLOAD_OVERRIDE_KEYS) {
+      const clean = CORRECTION_TITLE_OVERRIDES[key];
+      expect(clean).toBeDefined();
+      expect(clean).not.toMatch(/\b(?:kalshi|polymarket)\b/i);
+      expect(clean).not.toMatch(/\bpric(?:e|es|ed)\b/i);
+      expect(clean).not.toMatch(/\b(?:un)?bid(?:s|ding)?\b/i);
+      expect(clean).not.toMatch(/Queue\s*#/i);
+    }
+    for (const title of producerCorrectionTitles()) {
+      expect(title).not.toMatch(/\b(?:un)?bid(?:s|ding)?\b/i);
+    }
+    for (const rendered of Object.values(CORRECTION_TITLE_OVERRIDES)) {
+      expect(rendered).not.toMatch(/\b(?:un)?bid(?:s|ding)?\b/i);
     }
   });
 });
@@ -224,7 +263,7 @@ describe("what the eight specimens now say", () => {
   const EXPECTED: ReadonlyArray<readonly [string, string]> = [
     [
       "Polymarket hockey sign-flip",
-      "Hockey player props (Polymarket): over and under prices were the wrong way round, now re-scored",
+      "Hockey player props: over and under probabilities were swapped, now re-scored",
     ],
     [
       "DataGolf survivorship exclusion",
@@ -232,7 +271,7 @@ describe("what the eight specimens now say", () => {
     ],
     [
       "Polymarket no-bid placeholder exclusion",
-      "Polymarket prices with no offer behind them, parked near 50%, are no longer scored",
+      "Never-traded outcomes parked near 50% are no longer scored",
     ],
     [
       "Malformed-binary exclusion",

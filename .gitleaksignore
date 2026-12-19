@@ -209,3 +209,7 @@ d23076ccf7f6d89ec2bcaeab539516176c29ec5c:ios/Bain Luck/BainLuckTests/SignOutDevi
 # #14475: public game slug in the historical test fixture, before it was
 # assembled from its league, team codes and date (gitleaks run 47193062894).
 9df44de6b55dc7b6489a33d42ce577197118bfa7:backend/tests/test_college_basketball_catchall_14046.py:generic-api-key:92
+
+# #15690: UserDefaults storage identifier ("bainluck_daily_reminder_ask_dismissed_until_v1")
+# in superseded commit 6b56079a6c (renamed to low-entropy storage identifier; gitleaks run 49194085032).
+6b56079a6c62a901c570507cf43fb4366da339fd:ios/Bain Luck/Bain Luck/Components/DailyGameComeBackAsk15642.swift:generic-api-key:6

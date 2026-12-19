@@ -1,4 +1,4 @@
-import { generateMetadata } from "@/app/guess/page";
+import { generateMetadata } from "@/app/guess/shared/page";
 import {
   buildGuessShareMetadata,
   cutToHalfSentence,
@@ -189,7 +189,7 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
     expect(meta.openGraph?.title).toBe("Sam scored 165. Can you beat it?");
     expect(meta.twitter?.title).toBe("Sam scored 165. Can you beat it?");
     expect(meta.openGraph?.description).toBe(
-      "Today: Brady runs for president, McIlroy wins the Open, Hathaway wins an Oscar and 12 more. Guess the Chance on Bain Luck. No betting.",
+      "Today: Brady runs for president, McIlroy wins the Open, Hathaway wins an Oscar and 12 more. Oddly Fun on Bain Luck. No betting.",
     );
     expect(meta.twitter?.description).toBe(meta.openGraph?.description);
     expect(meta.openGraph?.images).toEqual([
@@ -206,7 +206,7 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
       expect(meta.openGraph?.title).toBe("Can you beat 165 today?");
       expect(meta.twitter?.title).toBe("Can you beat 165 today?");
       expect(meta.openGraph?.description).toBe(
-        "Today: Brady runs for president, McIlroy wins the Open, Hathaway wins an Oscar and 12 more. Guess the Chance on Bain Luck. No betting.",
+        "Today: Brady runs for president, McIlroy wins the Open, Hathaway wins an Oscar and 12 more. Oddly Fun on Bain Luck. No betting.",
       );
     }
   });
@@ -593,5 +593,24 @@ describe("#14649 /guess dynamic share words (639: A + 641: C)", () => {
     const halves = picked?.halfSentences ?? [];
     expect(halves).toHaveLength(3);
     expect(halves.filter((h) => h.startsWith("Celtics") || h.startsWith("Chiefs"))).toHaveLength(1);
+  });
+
+  test("preserves c=invite on /guess/shared canonical metadata URL (#15210)", () => {
+    const pack = makeStandard15Pack();
+    const meta = buildGuessShareMetadata({
+      pack,
+      rawC: "invite",
+      rawUtmSource: "share",
+      rawUtmMedium: "web",
+      rawUtmCampaign: "game",
+      rawContentType: "game",
+      rawItemId: "2024-06-15",
+    });
+    expect(meta.alternates?.canonical).toBe(
+      "/guess?c=invite&utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2024-06-15",
+    );
+    expect(meta.openGraph?.url).toBe(
+      "/guess?c=invite&utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2024-06-15",
+    );
   });
 });

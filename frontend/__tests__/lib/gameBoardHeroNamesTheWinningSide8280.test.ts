@@ -63,13 +63,13 @@ describe("#8280 what the rule must not move", () => {
     expect(pickHeroOutcome(rows, leaderOf(rows), true)?.id).toBe(1);
   });
 
-  it("a threshold ladder keeps its loosest graded rung (#6032)", () => {
+  it("a threshold ladder picks its tightest graded rung (#15366)", () => {
     const rows: Row[] = [
       { id: 1, name: "77° or above", is_winner: true, probability: 1 },
       { id: 2, name: "78° or above", is_winner: true, probability: 1 },
       { id: 3, name: "82° or above", is_winner: true, probability: 1 },
     ];
-    expect(pickHeroOutcome(rows, leaderOf(rows), true)?.id).toBe(1);
+    expect(pickHeroOutcome(rows, leaderOf(rows), true)?.id).toBe(3);
   });
 
   it("a board with nothing graded still falls back to the leader", () => {

@@ -8,7 +8,8 @@ and one set of catch-rate / false-alarm-rate / peer-agreement calculations.
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Iterable, Mapping
+import re
+from typing import Any, Iterable, Mapping, Sequence
 
 _CHECK_SECRET_FIELDS: tuple[str, ...] = (
     "check_kind",
@@ -16,7 +17,16 @@ _CHECK_SECRET_FIELDS: tuple[str, ...] = (
     "accepted_catch_answers",
     "false_alarm_answers",
     "check_explanation",
+    "_market_keys",
 )
+
+
+def fold_great_answer(answer: str | None) -> str:
+    """Call 387 Rule 4: fold ``great`` to ``keep`` for shared readers."""
+    norm = str(answer or "").strip().lower()
+    if norm == "great":
+        return "keep"
+    return norm
 
 
 def _deterministic_sort_token(item_key: str, seed: str) -> str:
@@ -41,6 +51,218 @@ def _interleave_spread_indices(total_slots: int, check_count: int) -> list[int]:
         used.add(idx)
         indices.append(idx)
     return sorted(indices)
+
+
+MIN_MARKET_REPEAT_DISTANCE = 13
+_STRUCTURED_MARKET_ITEM_KEY_RE = re.compile(
+    r"^(?:outside:)?(?:claim|triage|compare|futures|market):(\d+)(?:$|:)"
+)
+_BUNDLE_MARKET_IDS_RE = re.compile(r"^bundle:(?:[^:]+:)+([0-9][0-9-]*|-[0-9-]+)$")
+_EVENT_ITEM_KEY_RE = re.compile(r"^(?:outside:)?event:(\d+)(?:$|:)")
+
+
+def parse_positive_int_id(raw: Any) -> int | None:
+    """Return a positive integer ID or None if empty, bool, or non-numeric."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text.isdigit():
+            return None
+        val = int(text)
+        return val if val > 0 else None
+    return None
+
+
+def extract_bundle_key_market_ids(item_key: str) -> set[str]:
+    """Extract valid ``mid:<id>`` tokens from a structured bundle item key."""
+    m_bundle = _BUNDLE_MARKET_IDS_RE.match(item_key.strip())
+    if not m_bundle:
+        return set()
+    keys: set[str] = set()
+    for mid_str in m_bundle.group(1).split("-"):
+        parsed = parse_positive_int_id(mid_str)
+        if parsed is not None:
+            keys.add(f"mid:{parsed}")
+    return keys
+
+
+def extract_item_market_keys(item: Mapping[str, Any]) -> set[str]:
+    """Return normalized market identity tokens referenced by one labeling item."""
+    keys: set[str] = set()
+
+    def _walk(node: Any, parent_key: str = "") -> None:
+        if isinstance(node, Mapping):
+            for k, v in node.items():
+                if k in ("market_id", "source_market_id", "original_market_id") and v is not None:
+                    if not isinstance(v, bool):
+                        text = str(v).strip()
+                        if text:
+                            keys.add(f"mid:{text}")
+                elif k in ("market_ids", "member_ids") and isinstance(v, (list, tuple)):
+                    for mid in v:
+                        parsed = parse_positive_int_id(mid)
+                        if parsed is not None:
+                            keys.add(f"mid:{parsed}")
+                elif k == "id" and parent_key == "data" and v is not None:
+                    parsed = parse_positive_int_id(v)
+                    if parsed is not None:
+                        if str(node.get("type") or "").strip().lower() == "event":
+                            keys.add(f"event:{parsed}")
+                        else:
+                            keys.add(f"mid:{parsed}")
+                else:
+                    _walk(v, str(k))
+        elif isinstance(node, (list, tuple)):
+            for elem in node:
+                _walk(elem, parent_key)
+
+    _walk(item)
+    for raw_key in item.get("_market_keys") or ():
+        if raw_key:
+            keys.add(str(raw_key))
+
+    item_key = str(item.get("item_key") or "").strip()
+    if item_key:
+        if item_key.startswith("rodeo:srv-"):
+            srv_id = item_key[len("rodeo:srv-") :].split(":", 1)[0]
+            if srv_id:
+                keys.add(f"rodeo_srv:{srv_id}")
+        else:
+            # Always merge valid member IDs from a structured roundup key even when
+            # another member already populated ``keys`` (Checker #14562).
+            keys.update(extract_bundle_key_market_ids(item_key))
+            if not any(k.startswith(("mid:", "rodeo_srv:", "event:")) for k in keys):
+                m_key = _STRUCTURED_MARKET_ITEM_KEY_RE.match(item_key)
+                if m_key:
+                    keys.add(f"mid:{m_key.group(1)}")
+                else:
+                    m_ev = _EVENT_ITEM_KEY_RE.match(item_key)
+                    if m_ev:
+                        keys.add(f"event:{m_ev.group(1)}")
+
+    card = item.get("card")
+    if isinstance(card, Mapping) and not keys:
+        title = " ".join(str(card.get("title") or "").split()).strip().lower()
+        if len(title) >= 12:
+            keys.add(f"title:{title}")
+
+    return keys
+
+
+def find_market_repeat_conflicts(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    min_distance: int = MIN_MARKET_REPEAT_DISTANCE,
+) -> list[tuple[int, int, str]]:
+    """Return ``(i, j, key)`` pairs where two items share a market within ``min_distance`` slots."""
+    if min_distance <= 1 or len(items) <= 1:
+        return []
+    key_sets = [extract_item_market_keys(it) for it in items]
+    conflicts: list[tuple[int, int, str]] = []
+    for i in range(len(items)):
+        ki = key_sets[i]
+        if not ki:
+            continue
+        upper = min(len(items), i + min_distance)
+        for j in range(i + 1, upper):
+            overlap = sorted(ki & key_sets[j])
+            if overlap:
+                conflicts.append((i, j, overlap[0]))
+    return conflicts
+
+
+def _slot_conflicts(
+    key_sets: Sequence[set[str]],
+    candidate_keys: set[str],
+    slot: int,
+    *,
+    min_distance: int,
+    skip_index: int | None = None,
+) -> bool:
+    if not candidate_keys:
+        return False
+    lo = max(0, slot - (min_distance - 1))
+    hi = min(len(key_sets), slot + min_distance)
+    for idx in range(lo, hi):
+        if idx == slot or idx == skip_index:
+            continue
+        if candidate_keys & key_sets[idx]:
+            return True
+    return False
+
+
+def separate_market_repeats(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    min_distance: int = MIN_MARKET_REPEAT_DISTANCE,
+    keep_first_fixed: bool = True,
+    prefix_items: Sequence[Mapping[str, Any]] = (),
+) -> list[dict[str, Any]]:
+    """Deterministically swap items so no shared market appears within ``min_distance`` slots.
+
+    When ``prefix_items`` (ordered oldest -> newest completed items ahead of ``items``)
+    is given, items within ``min_distance - 1`` slots of the tail of ``prefix_items``
+    are also spaced away or dropped rather than served back-to-back across a resume.
+    When a conflicting card cannot be placed at least ``min_distance`` slots away
+    from an earlier card on the same market (such as a thin pool), the later card
+    is dropped rather than served as a repeat.
+    """
+    out = [dict(it) for it in items]
+    if min_distance <= 1 or not out or (len(out) <= 1 and not prefix_items):
+        return out
+    prefix_tail = list(prefix_items)[-(min_distance - 1) :] if prefix_items else []
+    prefix_key_sets = [extract_item_market_keys(it) for it in prefix_tail]
+    prefix_len = len(prefix_key_sets)
+    key_sets = [extract_item_market_keys(it) for it in out]
+    combined_keys = [*prefix_key_sets, *key_sets]
+    start_idx = 1 if keep_first_fixed else 0
+
+    i = 0 if prefix_len else start_idx
+    while i < len(out):
+        ki = key_sets[i]
+        slot_idx = prefix_len + i
+        if not ki or not any(
+            ki & combined_keys[prev]
+            for prev in range(max(0, slot_idx - (min_distance - 1)), slot_idx)
+        ):
+            i += 1
+            continue
+        n = len(out)
+        swap_floor = 0 if i == 0 else start_idx
+        # Search nearest valid swap partner (first forward, then any distance).
+        best_j: int | None = None
+        for offset in range(1, n):
+            for j in (i + offset, i - offset):
+                if j < swap_floor or j >= n or j == i:
+                    continue
+                kj = key_sets[j]
+                if abs(i - j) < min_distance and (ki & kj):
+                    continue
+                if not _slot_conflicts(
+                    combined_keys, ki, prefix_len + j, min_distance=min_distance, skip_index=slot_idx
+                ) and not _slot_conflicts(
+                    combined_keys, kj, slot_idx, min_distance=min_distance, skip_index=prefix_len + j
+                ):
+                    best_j = j
+                    break
+            if best_j is not None:
+                break
+        if best_j is not None:
+            out[i], out[best_j] = out[best_j], out[i]
+            key_sets[i], key_sets[best_j] = key_sets[best_j], key_sets[i]
+            combined_keys[slot_idx], combined_keys[prefix_len + best_j] = (
+                combined_keys[prefix_len + best_j],
+                combined_keys[slot_idx],
+            )
+            i += 1
+        else:
+            out.pop(i)
+            key_sets.pop(i)
+            combined_keys.pop(slot_idx)
+    return out
 
 
 def mix_batch_items(
@@ -134,9 +356,9 @@ def score_labeler_checks(
         raw_ans = answers_by_key.get(item_key)
         if not raw_ans:
             continue
-        ans = str(raw_ans).strip().lower()
+        ans = fold_great_answer(raw_ans)
         kind = str(spec.get("check_kind") or "").strip().lower()
-        expected = str(spec.get("expected_answer") or "").strip().lower()
+        expected = fold_great_answer(spec.get("expected_answer"))
         if expected:
             known_total += 1
             if ans == expected:
@@ -145,7 +367,7 @@ def score_labeler_checks(
         if kind == "planted":
             planted_seen += 1
             caught_set = {
-                str(a).strip().lower()
+                fold_great_answer(a)
                 for a in (spec.get("accepted_catch_answers") or (() if not expected else (expected,)))
             }
             if ans in caught_set:
@@ -153,7 +375,7 @@ def score_labeler_checks(
         elif kind == "known_clean":
             known_clean_seen += 1
             alarm_set = {
-                str(a).strip().lower()
+                fold_great_answer(a)
                 for a in (spec.get("false_alarm_answers") or ())
             }
             if ans in alarm_set:
@@ -201,8 +423,8 @@ def evaluate_single_check_answer(
     if kind not in ("planted", "known_clean"):
         return {"is_check": False}
 
-    ans = str(answer or "").strip().lower()
-    expected = str(item.get("expected_answer") or "").strip().lower()
+    ans = fold_great_answer(answer)
+    expected = fold_great_answer(item.get("expected_answer"))
     raw_expl = str(item.get("check_explanation") or "").strip()
     for prefix in ("Planted mistake:", "Known clean:"):
         if raw_expl.lower().startswith(prefix.lower()):
@@ -213,7 +435,7 @@ def evaluate_single_check_answer(
 
     if kind == "planted":
         caught_set = {
-            str(a).strip().lower()
+            fold_great_answer(a)
             for a in (item.get("accepted_catch_answers") or (() if not expected else (expected,)))
         }
         caught = ans in caught_set
@@ -224,13 +446,13 @@ def evaluate_single_check_answer(
         )
     else:
         alarm_set = {
-            str(a).strip().lower()
+            fold_great_answer(a)
             for a in (item.get("false_alarm_answers") or ())
         }
         caught = ans not in alarm_set
         line = (
             "This card was fine, and you kept it."
-            if caught
+            if caught and ans == "keep"
             else "This card was fine."
         )
 
@@ -276,7 +498,7 @@ def compute_peer_agreement(
     for row in rows:
         g = str(row.get("grader") or "").strip()
         key = str(row.get("item_key") or "").strip()
-        ans = str(row.get("grade") or row.get("answer") or "").strip().lower()
+        ans = fold_great_answer(row.get("grade") or row.get("answer"))
         if not g or not key or not ans or key in excluded:
             continue
         by_grader.setdefault(g, {})[key] = ans

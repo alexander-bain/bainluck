@@ -46,6 +46,7 @@ final class MyStuffViewModel: ObservableObject {
     @Published private(set) var teamFutures: TeamFuturesResponse?
     @Published private(set) var teamFuturesFailed = false
     @Published private(set) var teamFuturesLoading = false
+    @Published private(set) var suppressLateTeamFutures = false
     @Published private(set) var loading = true
     @Published private(set) var error: String?
     /// True when the most recent refresh failed after cards were already on screen (#13634).
@@ -98,6 +99,7 @@ final class MyStuffViewModel: ObservableObject {
     /// superseded by a newer one (navigation, refresh, auth change) discards its
     /// late responses instead of overwriting the current session's state.
     private var loadGeneration = 0
+    private let lateFuturesHoldDelay: Duration
 
     init(
         client: MyStuffFeedProviding = APIClient.shared,
@@ -106,7 +108,8 @@ final class MyStuffViewModel: ObservableObject {
         autoRefreshEnabled: Bool = true,
         optionalDeadline: TimeInterval = 10,
         requiredAttempts: Int = 3,
-        retryBackoff: TimeInterval = 1.5
+        retryBackoff: TimeInterval = 1.5,
+        lateFuturesHoldDelay: Duration = .milliseconds(80)
     ) {
         self.client = client
         self.telemetry = telemetry
@@ -115,6 +118,7 @@ final class MyStuffViewModel: ObservableObject {
         self.optionalDeadline = optionalDeadline
         self.requiredAttempts = requiredAttempts
         self.retryBackoff = retryBackoff
+        self.lateFuturesHoldDelay = lateFuturesHoldDelay
     }
 
     /// live/048 + CERT-786 — the three buckets read ONE ladder
@@ -274,6 +278,9 @@ final class MyStuffViewModel: ObservableObject {
         optionalTask?.cancel()
         optionalTask = nil
         teamFuturesLoading = false
+        lateFuturesHoldTask?.cancel()
+        lateFuturesHoldTask = nil
+        suppressLateTeamFutures = false
         stopRefresh()
     }
 
@@ -293,10 +300,58 @@ final class MyStuffViewModel: ObservableObject {
         teamFutures = nil
         teamFuturesFailed = false
         teamFuturesLoading = false
+        lateFuturesHoldTask?.cancel()
+        lateFuturesHoldTask = nil
+        suppressLateTeamFutures = false
         error = nil
         lastRefreshFailed = false
         firstRenderGeneration = nil
         loading = true
+    }
+
+    private var explicitRefreshGeneration = 0
+    private var lateFuturesHoldTask: Task<Void, Never>? = nil
+
+    /// Called once the team feed list has painted without team-futures data:
+    /// if the optional futures request does not resolve before the screen settles,
+    /// late team-futures content (or failure) renders below `About Bain Luck` until
+    /// explicit refresh so rows already on screen never shift (#14341).
+    func noteTeamFeedListAppeared() {
+        guard !loading,
+              !items.isEmpty,
+              (teamFutures?.items.isEmpty ?? true),
+              !teamFuturesFailed,
+              !suppressLateTeamFutures,
+              lateFuturesHoldTask == nil else {
+            return
+        }
+        let capturedRefreshGen = explicitRefreshGeneration
+        let delay = lateFuturesHoldDelay
+        lateFuturesHoldTask = Task { @MainActor [weak self] in
+            defer { self?.lateFuturesHoldTask = nil }
+            if delay > .zero {
+                try? await Task.sleep(for: delay)
+            } else {
+                await Task.yield()
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.explicitRefreshGeneration == capturedRefreshGen,
+                  !self.loading,
+                  !self.items.isEmpty,
+                  (self.teamFutures?.items.isEmpty ?? true),
+                  !self.teamFuturesFailed else {
+                return
+            }
+            self.suppressLateTeamFutures = true
+        }
+    }
+
+    func prepareForExplicitRefresh() {
+        explicitRefreshGeneration &+= 1
+        lateFuturesHoldTask?.cancel()
+        lateFuturesHoldTask = nil
+        suppressLateTeamFutures = false
     }
 
     // MARK: - Load

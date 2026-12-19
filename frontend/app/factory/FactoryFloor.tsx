@@ -33,6 +33,8 @@ import Worker from "./Worker";
 import EventScene from "./EventScene";
 import BuilderNamePanel from "./BuilderNamePanel";
 import BuilderWaitLamp from "./BuilderWaitLamp";
+import PreviewAuthorityLamp from "./PreviewAuthorityLamp";
+import ReadingTime from "./ReadingTime";
 import CrewCard from "./CrewCard";
 import DailyPictures from "./DailyPictures";
 import { crewAction, crewPose, placeCrew, type FloorCrew } from "./crewMotion";
@@ -240,6 +242,7 @@ export default function FactoryFloor(initial: {
   activity?: GitHubActivity;
   waitReading?: WaitLampReading;
   renderedAt: string;
+  requestWindowPreview?: ReactNode;
 }) {
   usePageTracking({ pageType: "home", pageTitle: "The Factory" });
   useScrollDepth({ pageType: "home" });
@@ -258,6 +261,8 @@ export default function FactoryFloor(initial: {
   const [selectedCrew, selectCrew] = useState<CrewIdentity | null>(null);
   const [followed, setFollowed] = useState<number[]>([]);
   const [speaker, setSpeaker] = useState<NamedBuilder>();
+  const [roomRecordsOpen, setRoomRecordsOpen] = useState(false);
+  const roomRecordsToggle = useRef<HTMLButtonElement>(null);
   const { names, ...nameEditor } = useBuilderNames();
   const [knownGoodAt, setKnownGoodAt] = useState(readAt ?? lastGoodAt);
   const [lastShown, setLastShown] = useState<FloorCopy>({ data: snapshot, readAt });
@@ -330,7 +335,10 @@ export default function FactoryFloor(initial: {
   );
   const playing = replay.session ? replay.playing : transfer ?? livePlaying;
   const sceneVisible = motion && !selectedCrate && !selectedGroup && !selectedCrew;
-  const sceneActor = sceneVisible && playing ? crewAction(playing.event)?.identity : undefined;
+  const sceneCrew = sceneVisible && playing
+    ? crewAction(playing.event, replay.session ? undefined : data ?? undefined)
+    : undefined;
+  const sceneActor = sceneCrew?.identity;
   const mascotMove = sceneVisible && playing ? mascotAction(playing.event) : undefined;
   const quiet = Boolean(data && !behind && !data.changes.some(change =>
     onActiveFloor(change) && (change.checks_running || recentlyActive(change.last_activity, now))) &&
@@ -442,6 +450,7 @@ export default function FactoryFloor(initial: {
         <StackLight verdict={verdict} names={names} now={now}>
           <FactoryMascot level={verdict.level} pose="asleep" />
         </StackLight>
+        <PreviewAuthorityLamp now={now} />
         <section className={styles.unavailable}>
           <h2>{"The floor can't be read right now"}</h2>
           <p>
@@ -466,7 +475,7 @@ export default function FactoryFloor(initial: {
     quiet: "Quiet floor",
     waiting: "Waiting for a machine",
     "last-known": "Last published floor",
-    current: shownReadAt ? `Read at ${time(shownReadAt)} PT` : "Read from GitHub",
+    current: shownReadAt ? <>Read at <ReadingTime at={shownReadAt} /></> : "Read from GitHub",
   }[readingState ?? "current"];
   const onFloor = data.changes.filter(onActiveFloor);
   const lesson = lessonForFloor(data, now);
@@ -717,11 +726,13 @@ export default function FactoryFloor(initial: {
                 day: "numeric",
               }).format(new Date(data.generated_at))}
               {(behind || !shownReadAt || time(shownReadAt) !== time(data.generated_at)) &&
-                ` at ${time(data.generated_at)} PT`}
+                <> at <ReadingTime at={data.generated_at} /></>}
             </span>
           </div>
         </div>
       </header>
+
+      {initial.requestWindowPreview}
 
       <div className={styles.statusBand}>
         <StackLight
@@ -751,6 +762,7 @@ export default function FactoryFloor(initial: {
             {(floorNote || Object.keys(notes?.stations ?? {}).length > 0) && <small>{noteCredit}</small>}
           </div>
         </aside>
+        <PreviewAuthorityLamp now={now} />
       </div>
       {replay.session && (
         <div className={styles.replayBar}>
@@ -866,6 +878,7 @@ export default function FactoryFloor(initial: {
             </dl>
           </details>
         )}
+        <p className={styles.floorSwipe}>Scroll across to follow the line.</p>
         <div className={styles.floorScroll} tabIndex={0} role="region" aria-label="Factory floor">
           <div className={styles.floorGrid}>
             <div className={styles.stationHeadings}>
@@ -935,6 +948,7 @@ export default function FactoryFloor(initial: {
                   <div className={styles.machines}>
                     {stations.map((station) => {
                       const Icon = stationIcons[station];
+                      const stationCrew = crewHere.filter(person => person.position?.station === station);
                       const changes = bayCrates(visible, line, station);
                       const crates = changes.slice(0, bayLimit);
                       const more = changes.length - crates.length;
@@ -1034,16 +1048,19 @@ export default function FactoryFloor(initial: {
                               </span>
                             </span>
                           </div>
-                          <div className={styles.crates}>
-                            {crates.map(crate)}
-                            {!changes.length && (
-                              <span className={styles.emptySlot}>
-                                {station === "Live" ? (
-                                  <Check size={19} />
-                                ) : (
-                                  <span />
-                                )}
-                              </span>
+                          <div className={styles.bayWork}>
+                            <div className={styles.crates}>
+                              {crates.map(crate)}
+                              {!changes.length && (
+                                <span className={styles.emptySlot}>
+                                  {station === "Live" ? <Check size={19} /> : <span />}
+                                </span>
+                              )}
+                            </div>
+                            {stationCrew.length > 0 && (
+                              <div className={styles.bayCrew} data-crew-station={station}>
+                                {stationCrew.map(workerFigure)}
+                              </div>
                             )}
                           </div>
                           <div className={styles.machineCaption}>
@@ -1075,27 +1092,19 @@ export default function FactoryFloor(initial: {
                             {inspection?.approvals?.bot && <span>Bot approved #{inspection.number}</span>}
                             {inspection?.approvals?.fable && <span>{names.Fable} cleared #{inspection.number}</span>}
                           </div>
-                          {crewHere.filter(person => person.position?.station === station)
-                            .map(person => waitLampFor(person.identity))}
+                          {stationCrew.map(person => waitLampFor(person.identity))}
                           {factoryBay?.line === line && factoryBay.station === station && waitLampFor("Factory")}
                         </div>
                       );
                     })}
-                    <div className={styles.crewStrip} data-crew-strip={line} data-occupied={Boolean(crewHere.length || eventHere)}>
-                      <div className={styles.crewStops}>
-                        {stations.map(station => (
-                          <div key={station} className={styles.crewStop} data-crew-station={station}>
-                            {crewHere.filter(person => person.position?.station === station).map(workerFigure)}
-                          </div>
-                        ))}
+                    {eventHere && (
+                      <div className={styles.crewStrip} data-crew-strip={line}>
+                        <EventScene key={eventHere.event.id} {...eventHere} crew={sceneCrew} foreman={names.Fable} />
+                        {mascotMove && (
+                          <MascotMove key={`mascot-${eventHere.event.id}`} {...eventHere} pose={mascotMove} alongside={Boolean(sceneActor)} />
+                        )}
                       </div>
-                      {eventHere && (
-                        <EventScene key={eventHere.event.id} {...eventHere} foreman={names.Fable} />
-                      )}
-                      {mascotMove && eventHere && (
-                        <MascotMove key={`mascot-${eventHere.event.id}`} {...eventHere} pose={mascotMove} alongside={Boolean(sceneActor)} />
-                      )}
-                    </div>
+                    )}
                     <div
                       className={styles.belts}
                       data-belts="true"
@@ -1145,6 +1154,13 @@ export default function FactoryFloor(initial: {
             ref={detail}
             onCancel={closeDetail}
           >
+            <button
+              type="button"
+              aria-label={selectedCrew ? "Close crew card" : "Close change details"}
+              onClick={closeDetail}
+            >
+              <X size={18} />
+            </button>
             {selectedCrew ? crewCard(selectedCrew, "factory-crew-title") : selected ? (
               <div>
                 {group && (
@@ -1221,234 +1237,251 @@ export default function FactoryFloor(initial: {
                 )}
               </div>
             )}
-            <button
-              type="button"
-              aria-label={selectedCrew ? "Close crew card" : "Close change details"}
-              onClick={closeDetail}
-            >
-              <X size={18} />
-            </button>
           </dialog>
         )}
       </section>
 
-      <aside className={styles.wordLesson} aria-label="Word of the day" data-factory-lesson>
-        <p><strong>Word of the day</strong> <dfn>{lesson.word}</dfn> {lesson.definition}</p>
-        <span>{lesson.count}</span>
-        {checkLesson && <p className={styles.checkLesson} data-check-lesson>{testDefinition} {checkLesson}</p>}
-      </aside>
-      {builderDay && <BuilderDay day={builderDay} names={names} current={canRankDeliveries} leader={dayLeader} />}
-      <LiveToday shipped={shipped} names={names} />
-      {data.test_wait && <TestWaitHistory history={data.test_wait} today={pacificDay(now)} />}
-      <div className={styles.records}>
-        <div className={styles.shelfGroup}>
-          <section className={styles.shelf} aria-label="Side shelves">
-            {shelfKeys.map((shelf) => (
-              <button
-                key={shelf}
-                type="button"
-                aria-haspopup="dialog"
-                onClick={() => selectGroup({ shelf })}
-              >
-                {shelves[shelf].title} <strong>{shelves[shelf].changes.length}</strong>
+      <button
+        ref={roomRecordsToggle}
+        type="button"
+        className={styles.roomRecordsToggle}
+        aria-expanded={roomRecordsOpen}
+        aria-controls="factory-records"
+        onClick={() => setRoomRecordsOpen(open => !open)}
+      >
+        Today’s records <ChevronRight size={17} aria-hidden="true" />
+      </button>
+      <div
+        id="factory-records"
+        className={styles.roomRecords}
+        role="region"
+        aria-label="Today’s records"
+        data-open={roomRecordsOpen}
+        onKeyDown={event => {
+          if (event.key === "Escape" && roomRecordsOpen) {
+            setRoomRecordsOpen(false);
+            roomRecordsToggle.current?.focus();
+          }
+        }}
+      >
+        <aside className={styles.wordLesson} aria-label="Word of the day" data-factory-lesson>
+          <p><strong>Word of the day</strong> <dfn>{lesson.word}</dfn> {lesson.definition}</p>
+          <span>{lesson.count}</span>
+          {checkLesson && <p className={styles.checkLesson} data-check-lesson>{testDefinition} {checkLesson}</p>}
+        </aside>
+        {builderDay && <BuilderDay day={builderDay} names={names} current={canRankDeliveries} leader={dayLeader} />}
+        <LiveToday shipped={shipped} names={names} />
+        {data.test_wait && <TestWaitHistory history={data.test_wait} today={pacificDay(now)} />}
+        <div className={styles.records}>
+          <div className={styles.shelfGroup}>
+            <section className={styles.shelf} aria-label="Side shelves">
+              {shelfKeys.map((shelf) => (
+                <button
+                  key={shelf}
+                  type="button"
+                  aria-haspopup="dialog"
+                  onClick={() => selectGroup({ shelf })}
+                >
+                  {shelves[shelf].title} <strong>{shelves[shelf].changes.length}</strong>
+                </button>
+              ))}
+            </section>
+            {followed.length > 0 && (
+              <button type="button" className={styles.followedCrates} aria-haspopup="dialog" onClick={() => selectGroup({ following: true })}>
+                <Flag size={14} aria-hidden="true" /> Followed crates <strong>{followed.length}</strong>
               </button>
-            ))}
-          </section>
-          {followed.length > 0 && (
-            <button type="button" className={styles.followedCrates} aria-haspopup="dialog" onClick={() => selectGroup({ following: true })}>
-              <Flag size={14} aria-hidden="true" /> Followed crates <strong>{followed.length}</strong>
-            </button>
-          )}
-        </div>
-        <details className={styles.panel} aria-labelledby="jams-heading">
-          <summary className={styles.summary}>
-            <ChevronRight size={14} aria-hidden="true" />
-            <h2 id="jams-heading">Where it jammed today</h2>
-            <span className={styles.sectionNote}>{jams.length}</span>
-          </summary>
-          {jams.length ? (
-            <div className={styles.jams}>
-              {jams.map((jam) => (
-                <div key={`${jam.key}-${jam.started_at}`} className={styles.jam}>
-                  <span
-                    className={`${styles.jamDot} ${!jam.ended_at ? styles.pulse : ""}`}
-                  />
-                  <div>
-                    <strong>{jamTitle(jam)}</strong>
-                    <span>
-                      {time(jam.started_at)} PT{" "}
-                      {jam.ended_at ? `to ${time(jam.ended_at)} PT` : "to now"} ·{" "}
-                      {duration(
-                        (Date.parse(jam.ended_at || now) -
-                          Date.parse(jam.started_at)) /
-                          1000,
+            )}
+          </div>
+          <details className={styles.panel} aria-labelledby="jams-heading">
+            <summary className={styles.summary}>
+              <ChevronRight size={14} aria-hidden="true" />
+              <h2 id="jams-heading">Where it jammed today</h2>
+              <span className={styles.sectionNote}>{jams.length}</span>
+            </summary>
+            {jams.length ? (
+              <div className={styles.jams}>
+                {jams.map((jam) => (
+                  <div key={`${jam.key}-${jam.started_at}`} className={styles.jam}>
+                    <span
+                      className={`${styles.jamDot} ${!jam.ended_at ? styles.pulse : ""}`}
+                    />
+                    <div>
+                      <strong>{jamTitle(jam)}</strong>
+                      <span>
+                        {time(jam.started_at)} PT{" "}
+                        {jam.ended_at ? `to ${time(jam.ended_at)} PT` : "to now"} ·{" "}
+                        {duration(
+                          (Date.parse(jam.ended_at || now) -
+                            Date.parse(jam.started_at)) /
+                            1000,
+                        )}
+                      </span>
+                    </div>
+                    <span
+                      className={jam.ended_at ? styles.cleared : styles.ongoing}
+                    >
+                      {jam.ended_at ? (
+                        <>
+                          <CheckCheck size={14} /> Cleared
+                        </>
+                      ) : (
+                        "Ongoing"
                       )}
                     </span>
                   </div>
-                  <span
-                    className={jam.ended_at ? styles.cleared : styles.ongoing}
-                  >
-                    {jam.ended_at ? (
-                      <>
-                        <CheckCheck size={14} /> Cleared
-                      </>
-                    ) : (
-                      "Ongoing"
-                    )}
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className={styles.noJams}>
-              <CircleCheck size={22} />
-              <div>
-                <strong>No jams recorded today</strong>
-                <span>
-                  Recording began{" "}
-                  {new Intl.DateTimeFormat("en-US", {
-                    timeZone: "America/Los_Angeles",
-                    month: "short",
-                    day: "numeric",
-                  }).format(new Date(data.observed_since))}{" "}
-                  at {time(data.observed_since)} PT.
-                </span>
+                ))}
               </div>
-            </div>
-          )}
-        </details>
-
-        <details className={styles.panel} aria-labelledby="builders-heading">
-          <summary className={styles.summary}>
-            <ChevronRight size={14} aria-hidden="true" />
-            <h2 id="builders-heading">Time clock</h2>
-            <span className={styles.sectionNote}>
-              {clockedIn.size} clocked in
-            </span>
-          </summary>
-          <BuilderNamePanel {...nameEditor} />
-          {data.crew_week && (
-            <p className={styles.crewRecordNote}>Weekly tracking started {pacificPostingTime.format(
-              new Date(data.crew_week.since),
-            )} PT. Busiest hours use recorded commits, deliveries and looks.</p>
-          )}
-          <div className={styles.builders}>
-            {crewIdentities.map(id => crewCard(id))}
-          </div>
-        </details>
-
-        <DailyPictures pictures={data.pictures} artist={names.F} />
-
-        <details className={styles.panel} aria-labelledby="last-step-heading">
-          <summary className={styles.summary}>
-            <ChevronRight size={14} aria-hidden="true" />
-            <h2 id="last-step-heading">Engineer clipboard</h2>
-          </summary>
-          <dl className={styles.clipboard}>
-            <div>
-              <dt>Median from Bench to Live</dt>
-              <dd>{engineeringRecords.benchMedian === null ? "No complete trips timed yet" : duration(engineeringRecords.benchMedian)}</dd>
-            </div>
-            <div>
-              <dt>Longest known wait</dt>
-              <dd>{engineeringRecords.longest
-                ? `#${engineeringRecords.longest.change.number} · ${duration(engineeringRecords.longest.seconds)}`
-                : "No wait time recorded"}</dd>
-            </div>
-            <div>
-              <dt>Merges today</dt>
-              <dd>{mergesToday.size}</dd>
-            </div>
-          </dl>
-          <p className={styles.timingNote}>Bench timing starts when the change is first seen there.</p>
-          <div className={styles.delivery}>
-            {lines.map((line) => {
-              const delivered = shipped.filter(
-                (c) =>
-                  c.line === line &&
-                  c.merged_at &&
-                  c.live_at &&
-                  Date.parse(c.merged_at) >= Date.parse(data.observed_since),
-              );
-              const timings = delivered.map(
-                (c) => (Date.parse(c.live_at!) - Date.parse(c.merged_at!)) / 1000,
-              );
-              const elapsed = median(timings);
-              const upperBound = delivered.some((c) => c.timing === "observed");
-              const last = [...delivered].sort((a, b) =>
-                b.live_at!.localeCompare(a.live_at!),
-              )[0];
-              return (
-                <div key={line}>
-                  <span className={styles.deliveryLabel}>
-                    {line} <ArrowRight size={15} /> Live
-                  </span>
-                  <strong>
-                    {elapsed !== null
-                      ? `${upperBound ? "Within " : ""}${duration(elapsed)}`
-                      : "Not timed yet"}
-                  </strong>
+            ) : (
+              <div className={styles.noJams}>
+                <CircleCheck size={22} />
+                <div>
+                  <strong>No jams recorded today</strong>
                   <span>
-                    {timings.length
-                      ? `Median of ${timings.length} ${timings.length === 1 ? "change" : "changes"}`
-                      : "Timing starts with an observed merge"}
+                    Recording began{" "}
+                    {new Intl.DateTimeFormat("en-US", {
+                      timeZone: "America/Los_Angeles",
+                      month: "short",
+                      day: "numeric",
+                    }).format(new Date(data.observed_since))}{" "}
+                    at {time(data.observed_since)} PT.
                   </span>
-                  {last && (
-                    <span className={styles.lastDelivery}>
-                      Last at {time(last.live_at!)} PT · #{last.number}
-                    </span>
-                  )}
                 </div>
-              );
-            })}
-          </div>
-          <p className={styles.timingNote}>
-            Only changes merged since recording began are timed. “Within” uses the
-            first confirmed sighting.
+              </div>
+            )}
+          </details>
+
+          <details className={styles.panel} aria-labelledby="builders-heading">
+            <summary className={styles.summary}>
+              <ChevronRight size={14} aria-hidden="true" />
+              <h2 id="builders-heading">Time clock</h2>
+              <span className={styles.sectionNote}>
+                {clockedIn.size} clocked in
+              </span>
+            </summary>
+            <BuilderNamePanel {...nameEditor} />
+            {data.crew_week && (
+              <p className={styles.crewRecordNote}>Weekly tracking started {pacificPostingTime.format(
+                new Date(data.crew_week.since),
+              )} PT. Busiest hours use recorded commits, deliveries and looks.</p>
+            )}
+            <div className={styles.builders}>
+              {crewIdentities.map(id => crewCard(id))}
+            </div>
+          </details>
+
+          <DailyPictures pictures={data.pictures} artist={names.F} />
+
+          <details className={styles.panel} aria-labelledby="last-step-heading">
+            <summary className={styles.summary}>
+              <ChevronRight size={14} aria-hidden="true" />
+              <h2 id="last-step-heading">Engineer clipboard</h2>
+            </summary>
+            <dl className={styles.clipboard}>
+              <div>
+                <dt>Median from Bench to Live</dt>
+                <dd>{engineeringRecords.benchMedian === null ? "No complete trips timed yet" : duration(engineeringRecords.benchMedian)}</dd>
+              </div>
+              <div>
+                <dt>Longest known wait</dt>
+                <dd>{engineeringRecords.longest
+                  ? `#${engineeringRecords.longest.change.number} · ${duration(engineeringRecords.longest.seconds)}`
+                  : "No wait time recorded"}</dd>
+              </div>
+              <div>
+                <dt>Merges today</dt>
+                <dd>{mergesToday.size}</dd>
+              </div>
+            </dl>
+            <p className={styles.timingNote}>Bench timing starts when the change is first seen there.</p>
+            <div className={styles.delivery}>
+              {lines.map((line) => {
+                const delivered = shipped.filter(
+                  (c) =>
+                    c.line === line &&
+                    c.merged_at &&
+                    c.live_at &&
+                    Date.parse(c.merged_at) >= Date.parse(data.observed_since),
+                );
+                const timings = delivered.map(
+                  (c) => (Date.parse(c.live_at!) - Date.parse(c.merged_at!)) / 1000,
+                );
+                const elapsed = median(timings);
+                const upperBound = delivered.some((c) => c.timing === "observed");
+                const last = [...delivered].sort((a, b) =>
+                  b.live_at!.localeCompare(a.live_at!),
+                )[0];
+                return (
+                  <div key={line}>
+                    <span className={styles.deliveryLabel}>
+                      {line} <ArrowRight size={15} /> Live
+                    </span>
+                    <strong>
+                      {elapsed !== null
+                        ? `${upperBound ? "Within " : ""}${duration(elapsed)}`
+                        : "Not timed yet"}
+                    </strong>
+                    <span>
+                      {timings.length
+                        ? `Median of ${timings.length} ${timings.length === 1 ? "change" : "changes"}`
+                        : "Timing starts with an observed merge"}
+                    </span>
+                    {last && (
+                      <span className={styles.lastDelivery}>
+                        Last at {time(last.live_at!)} PT · #{last.number}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <p className={styles.timingNote}>
+              Only changes merged since recording began are timed. “Within” uses the
+              first confirmed sighting.
+            </p>
+          </details>
+          <details className={styles.eventLog}>
+            <summary className={styles.summary}>
+              <ChevronRight size={13} aria-hidden="true" />
+              {livePlaying && !replay.session ? `${livePlaying.event.line} · ${eventText(livePlaying.event, names.Fable)}` : "Events from the last read"}
+              {data.events && <span className={styles.sectionNote}>{data.events.length}</span>}
+            </summary>
+            {data.events?.length ? (
+              <ol>
+                {data.events.map((event) => (
+                  <li key={event.id}>{time(event.at)} PT · {event.line} · {eventText(event, names.Fable)}</li>
+                ))}
+              </ol>
+            ) : <p>{data.events ? "No new events in this read." : "Event details are missing from this read."}</p>}
+          </details>
+        </div>
+        <footer className={styles.notes}>
+          <p>
+            GitHub re-reads the floor after shared tests finish and when the main
+            branch changes. Its timer can run between changes. This page checks for
+            a new floor once a minute while visible. All times are Pacific.
           </p>
-        </details>
-        <details className={styles.eventLog}>
-          <summary className={styles.summary}>
-            <ChevronRight size={13} aria-hidden="true" />
-            {livePlaying && !replay.session ? `${livePlaying.event.line} · ${eventText(livePlaying.event, names.Fable)}` : "Events from the last read"}
-            {data.events && <span className={styles.sectionNote}>{data.events.length}</span>}
-          </summary>
-          {data.events?.length ? (
-            <ol>
-              {data.events.map((event) => (
-                <li key={event.id}>{time(event.at)} PT · {event.line} · {eventText(event, names.Fable)}</li>
-              ))}
-            </ol>
-          ) : <p>{data.events ? "No new events in this read." : "Event details are missing from this read."}</p>}
-        </details>
+          {data.coverage.map((note) => (
+            <p key={note}>{note}</p>
+          ))}
+          <details>
+            <summary>About this floor</summary>
+            <p>
+              {data.model_usage?.day === today
+                ? `${data.model_usage.calls} of 200 model calls made today.`
+                : "Today’s model call count is missing."}
+            </p>
+            <p>
+              Open changes include drafts. A change stays at the earlier station
+              whenever the evidence is incomplete.
+            </p>
+            <p>
+              Jam times begin and end with observed updates. A quiet page can cross
+              a waiting-time threshold between updates.
+            </p>
+            <p>The TestFlight number comes from a build report matched to a successful build on the main branch.</p>
+          </details>
+        </footer>
       </div>
-      <footer className={styles.notes}>
-        <p>
-          GitHub re-reads the floor after shared tests finish and when the main
-          branch changes. Its timer can run between changes. This page checks for
-          a new floor once a minute while visible. All times are Pacific.
-        </p>
-        {data.coverage.map((note) => (
-          <p key={note}>{note}</p>
-        ))}
-        <details>
-          <summary>About this floor</summary>
-          <p>
-            {data.model_usage?.day === today
-              ? `${data.model_usage.calls} of 200 model calls made today.`
-              : "Today’s model call count is missing."}
-          </p>
-          <p>
-            Open changes include drafts. A change stays at the earlier station
-            whenever the evidence is incomplete.
-          </p>
-          <p>
-            Jam times begin and end with observed updates. A quiet page can cross
-            a waiting-time threshold between updates.
-          </p>
-          <p>The TestFlight number comes from a build report matched to a successful build on the main branch.</p>
-        </details>
-      </footer>
     </article>
   );
 }

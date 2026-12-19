@@ -793,7 +793,7 @@ def ladder_report(
 # what the pattern admits, so the refusals are readable and testable on their
 # own. The safety argument of the section above is untouched: a leg that fails
 # here still disqualifies its whole market.
-_AFFIX = r"(?:\s*°[A-Za-z]|\s*[A-Za-z][A-Za-z.\-]*){0,3}"
+_AFFIX = r"(?:\s*°[A-Za-z]|\s*(?<![A-Za-z])[A-Za-z][A-Za-z.\-]*+){0,3}"
 
 #: What an affix may never contain. The direction words come from the SAME
 #: constants the grammar is built from, so widening those cannot silently widen
@@ -857,6 +857,16 @@ _CUMULATIVE_POST_RE = re.compile(
     rf"^\s*(?P<label>{_AFFIX})\s*\$?\s*(?P<val>\d[\d,]*(?:\.\d+)?)"
     rf"\s?(?P<unit>bn|[kmbt])?\b%?(?P<affix>{_AFFIX})\s*"
     r"or\s+(?P<word>above|higher|more|greater|over|below|lower|less|under)\s*$", re.I)
+
+#: ``20.5+ passing TDs``, ``3,299.5+ passing yards`` — a bare ``X+`` threshold
+#: with a trailing inert unit (#15189). Separated from :data:`PLUS_BRACKET_RE`
+#: so bare ``X+`` callers keep their contract while threshold boards carrying
+#: unit suffixes sort and validate monotonically.
+_CUMULATIVE_PLUS_RE = re.compile(
+    rf"^\s*\$?\s*(?P<val>\d[\d,]*(?:\.\d+)?)\s?(?P<unit>bn|[kmbt])?\s*\+"
+    rf"(?P<affix>{_AFFIX})\s*$",
+    re.I,
+)
 
 _POST_DOWN = {"below", "lower", "less", "under"}
 
@@ -1277,6 +1287,13 @@ def _cumulative_leg_parts(
     if plus is not None:
         _, value, direction = plus
         return value, direction, ""
+    m = _CUMULATIVE_PLUS_RE.match(text)
+    if m and _affix_is_inert(m.group("affix")):
+        return (
+            _magnitude(m.group("val"), m.group("unit")),
+            DEC,
+            _affix_key(m.group("affix")),
+        )
     if dates:
         dated = _cumulative_date_leg_parts(text)
         if dated is not None:
@@ -1286,6 +1303,41 @@ def _cumulative_leg_parts(
     if question_date_word is not None:
         return _bare_date_leg_parts(text, question_date_word)
     return None
+
+
+@lru_cache(maxsize=8192)
+def _classify_outcome_ladder_names(
+    names: tuple[str | None, ...],
+    dates: bool,
+    question_direction: str | None,
+    question_date_word: str | None,
+) -> tuple[tuple[tuple[float, int], ...], str] | None:
+    """Cacheable pure core of :func:`cumulative_outcome_ladder` over outcome names."""
+    indexed: list[tuple[float, int]] = []
+    directions = set()
+    affixes: set[str] = set()
+    seen: set[float] = set()
+    for idx, name in enumerate(names):
+        parsed = _cumulative_leg_parts(
+            name,
+            dates=dates,
+            question_direction=question_direction,
+            question_date_word=question_date_word,
+        )
+        if parsed is None:
+            return None
+        value, direction, affix = parsed
+        rung = round(float(value), 6)
+        if rung in seen:
+            return None
+        seen.add(rung)
+        directions.add(direction)
+        affixes.add(affix)
+        indexed.append((rung, idx))
+    if len(directions) != 1 or len(affixes) != 1:
+        return None
+    indexed.sort(key=lambda pair: pair[0])
+    return tuple(indexed), directions.pop()
 
 
 def cumulative_outcome_ladder(
@@ -1336,37 +1388,19 @@ def cumulative_outcome_ladder(
     """
     if len(outcomes) < 2:
         return None
+    names = tuple(
+        v if isinstance((v := row.get(name_key)), str) else None
+        for row in outcomes
+    )
     question_direction = question_ladder_direction(question)
     question_date_word = question_ladder_date_word(question)
-    out: list[tuple[float, Mapping[str, object]]] = []
-    directions = set()
-    affixes: set[str] = set()
-    seen: set[float] = set()
-    for row in outcomes:
-        name = row.get(name_key)
-        parsed = _cumulative_leg_parts(
-            name if isinstance(name, str) else None, dates=dates,
-            question_direction=question_direction,
-            question_date_word=question_date_word)
-        if parsed is None:
-            return None
-        value, direction, affix = parsed
-        rung = round(float(value), 6)
-        if rung in seen:
-            return None
-        seen.add(rung)
-        directions.add(direction)
-        affixes.add(affix)
-        out.append((rung, row))
-    if len(directions) != 1:
+    classified = _classify_outcome_ladder_names(
+        names, bool(dates), question_direction, question_date_word
+    )
+    if classified is None:
         return None
-    # #5777: rungs on ONE quantity carry ONE affix. See :func:`_affix_key` — the
-    # liberal affix grammar is what makes this check load-bearing rather than
-    # decorative, and without it two opposite-meaning legs that happen to share
-    # a direction would read as a ladder.
-    if len(affixes) != 1:
-        return None
-    return sorted(out), directions.pop()
+    indexed, direction = classified
+    return [(rung, outcomes[idx]) for rung, idx in indexed], direction
 
 
 def cumulative_ladder_is_dated(

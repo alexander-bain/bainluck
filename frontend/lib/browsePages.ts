@@ -15,6 +15,6 @@ export const BROWSE_PAGES: readonly BrowsePageLink[] = [
   { label: "Entertainment", href: "/entertainment", emoji: "🎬" },
   { label: "Economics", href: "/economics", emoji: "📈" },
   { label: "Weather", href: "/weather", emoji: "🌤" },
-  { label: "AI", href: "/collections/ai", emoji: "🤖" },
+  { label: "AI", href: "/containers/ai", emoji: "🤖" },
   { label: "About", href: "/about", brandMark: true },
 ];

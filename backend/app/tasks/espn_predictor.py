@@ -533,6 +533,7 @@ async def _run_refresh_espn_predictor() -> dict:
                     last_modified = evidence.get("last_modified")
                     await write_nonvenue_probability(
                         session, target, "espn", probability, evidence=evidence,
+                        publication_writer="espn_predictor",
                         price_read_at=read_at,
                         entry_extra=(
                             {"predictor_last_modified": last_modified}
@@ -545,6 +546,7 @@ async def _run_refresh_espn_predictor() -> dict:
                 else:
                     await write_nonvenue_probability(
                         session, target, "espn", None,
+                        publication_writer="espn_predictor",
                         evidence={"basis": "espn_predictor", "withdrawn": plan[1]},
                     )
                     stats["removed"] += 1

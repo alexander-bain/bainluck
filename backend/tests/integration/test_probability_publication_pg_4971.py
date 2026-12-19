@@ -22,12 +22,14 @@ from app.utils.nonvenue_live_push import (
     publish_committed_nonvenue_frames,
     write_nonvenue_probability,
 )
+from app.utils.publication_coverage import COVERAGE_SQL
 from app.utils.probability_publication import (
     BLEND_METHOD,
     COVERAGE_COMPLETE,
     COVERAGE_PRIOR_UNESTABLISHED,
     COVERAGE_UNCOVERED,
     RECORDING_FLAG,
+    build_publication,
 )
 from tests.integration.test_live_blend_concurrent_stamp_pg import (
     MARKER,
@@ -153,11 +155,67 @@ async def test_flag_off_records_nothing(engine, monkeypatch):
     assert await _publications(engine, event_id) == []
 
 
+async def test_coverage_counts_numeric_publications_at_their_own_horizons(engine):
+    start = datetime(2000, 1, 2, 12, tzinfo=timezone.utc)
+    empty, by_start, by_hour = [await _seed_event(engine) for _ in range(3)]
+    snapshots = {
+        empty: [(-120, None), (1, 0.4)],
+        by_start: [(-120, None), (-30, 0.4)],
+        by_hour: [(-60, 0.0)],
+    }
+    publications = []
+    for event_id, series in snapshots.items():
+        for rev, (minutes, probability) in enumerate(series, start=1):
+            recorded_at = start + timedelta(minutes=minutes)
+            sources = {} if probability is None else {"betting": probability}
+            publication = build_publication(
+                event_id=event_id,
+                sources=sources,
+                rev=rev,
+                status="scheduled",
+                espn_win_prob_home=None,
+                opening_home_probability=None,
+                observations=[{
+                    "source": "betting",
+                    "value": probability,
+                    "removed": probability is None,
+                    "rev": rev,
+                    "returned_sources": sources,
+                    "stamped_at": recorded_at.isoformat(),
+                }],
+                queued_frame=None,
+            )
+            assert publication["blend_probability"] == probability
+            publications.append({
+                **publication,
+                "recorded_at": recorded_at,
+                "txn_started_at": recorded_at,
+            })
+
+    async with engine.begin() as conn:
+        await conn.execute(
+            update(Event)
+            .where(Event.id.in_(tuple(snapshots)))
+            .values(commence_time=start)
+        )
+        await conn.execute(ProbabilityPublication.__table__.insert(), publications)
+        counts = (
+            await conn.execute(text(COVERAGE_SQL), {"now": start + timedelta(hours=1)})
+        ).mappings().one()
+    assert dict(counts) == {
+        "events_with_line": 3,
+        "with_row_by_t_minus_1h": 1,
+        "with_row_by_start": 2,
+    }
+
+
 async def test_one_write_records_the_committed_bag_rev_and_blend(engine, sink):
     event_id = await _seed_event(engine)
     async with _sessions(engine)() as session:
         event = await session.get(Event, event_id)
-        await write_nonvenue_probability(session, event, "mlb", 0.6)
+        await write_nonvenue_probability(
+            session, event, "mlb", 0.6, publication_writer="mlb_sync"
+        )
         assert await _publications(engine, event_id) == []
         await session.commit()
         await publish_committed_nonvenue_frames(session)
@@ -176,6 +234,7 @@ async def test_one_write_records_the_committed_bag_rev_and_blend(engine, sink):
     }
     assert [o["source"] for o in pub.observations] == ["mlb"]
     assert pub.observations[0]["rev"] == rev
+    assert "publication_writer" not in pub.observations[0]
     assert pub.recorded_at >= pub.txn_started_at
     # The frame recorded is the frame fanout sent, and it carries this state.
     assert len(sink) == 1

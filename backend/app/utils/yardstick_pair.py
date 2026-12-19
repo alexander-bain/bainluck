@@ -20,7 +20,7 @@ import math
 import os
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time as dtime, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
@@ -802,6 +802,7 @@ async def _load_markets_from_db(
 
     from app.models import FuturesMarket
     from app.routes.futures import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import project_dated_trade_market
 
     clean_ids = [
         int(mid)
@@ -837,7 +838,9 @@ async def _load_markets_from_db(
 
     mapped: dict[int, dict[str, Any]] = {}
     for m in orm_rows:
-        conv = _orm_market_to_dict(m)
+        conv = _orm_market_to_dict(
+            project_dated_trade_market(m, withheld.get(getattr(m, "id", None)))
+        )
         if conv is not None:
             mapped[int(conv["id"])] = conv
     return mapped, withheld
@@ -982,6 +985,19 @@ def build_yardstick_pair_producer(
 
     rule_dict = dict(rule)
     rule_dict["cache"] = "none"
+    if rule_dict.get("valid_until") is None:
+        anchor_cfg = rule_dict.get("anchor")
+        anchor_deadline = _parse_deadline_date(
+            anchor_cfg.get("deadline") if isinstance(anchor_cfg, Mapping) else None
+        )
+        if anchor_deadline is not None:
+            # #14880: retire deadline-bound yardstick containers automatically once
+            # the anchor's deadline day in Eastern Time closes (same cutoff as
+            # `anchor_deadline_passed` inside `_qualify_yardstick_member`).
+            cutoff_et = datetime.combine(
+                anchor_deadline + timedelta(days=1), dtime.min, tzinfo=_ET_ZONE
+            )
+            rule_dict["valid_until"] = cutoff_et.isoformat()
 
     return RoundupProducer(
         slug=slug,

@@ -769,10 +769,14 @@ describe("the calibration page renders these strings and not its own", () => {
 
     // And the repair: the card names the asymmetry it used to deny. Without
     // this, deleting the sentence outright would pass the bans above.
-    // #8955: "placeholder band" became "near its 50% stand-in price" — the same
-    // asymmetry in a reader's words.
-    expect(card).toMatch(/near its 50% stand-in price/i);
+    // #8955 -> #14805: "stand-in price" became "stand-in probability" — same
+    // asymmetry in reader-facing probability words.
+    expect(card).toMatch(/near its 50% stand-in probability/i);
     expect(card).toMatch(/still counted/i);
+    expect(card).not.toMatch(/stand-in price/i);
+    expect(card).not.toMatch(/A price without participants/i);
+    expect(SOURCE).not.toMatch(/stand-in price/i);
+    expect(SOURCE).not.toMatch(/priced away from 50%/i);
 
     // Keyed on the asymmetry being LIVE. While the page publishes the residual
     // count, the card above it cannot claim the opposite. If the asymmetry is

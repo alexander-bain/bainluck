@@ -14,14 +14,21 @@ Reuses the existing ``ranking_grades`` table without new schema or auth changes:
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Mapping
+import json
+from pathlib import Path
+from typing import Any, Mapping, Sequence
 
 from app.utils.daily_label_set import (
     filter_batch_spec_by_categories,
+    is_placeholder_card_text as is_placeholder_card_text,
+    item_lacks_card_words as item_lacks_card_words,
+    item_matches_allowed_categories,
     mix_spec_items,
 )
 from app.utils.outside_test_set import (
     BATCH_OUTSIDE_TEST_100,
+    KEEP_FIX_DROP_CHOICES,
+    KEEP_FIX_DROP_INSTRUCTIONS,
     SURFACE_LABEL_OUTSIDE_100,
     build_outside_100_batch_spec,
     choices_for_kind,
@@ -33,8 +40,10 @@ from app.utils.label_batch_mixing import (
     compute_check_score,
     compute_peer_agreement,
     evaluate_single_check_answer as evaluate_single_check_answer,
+    fold_great_answer,
     is_signed_in_grader,
     score_labeler_checks,
+    separate_market_repeats,
     strip_check_answers,
 )
 
@@ -63,9 +72,11 @@ _COMPARE_TO_DB: dict[str, str] = {
     "b": "neither",
 }
 _TRIAGE_TO_DB: dict[str, str] = {
+    "great": "great",
     "keep": "shareable",
     "fix": "interesting",
     "drop": "neither",
+    "dull": "dull",
 }
 _DISCOVER_SINGLE_TO_DB: dict[str, str] = {
     "shareable": "shareable",
@@ -235,7 +246,7 @@ def _triage_card(
     return {
         "item_key": item_key,
         "kind": "keep_fix_drop",
-        "prompt": "Should a reader see this card as-is, fix a detail, or drop it?",
+        "prompt": "Great, keep, fix, dull, or drop this card?",
         "card": {
             "title": title,
             "headline": headline,
@@ -423,7 +434,7 @@ _CLAIM_REAL_ITEMS: tuple[dict[str, Any], ...] = (
         date_line="Snapshot date Nov 30, 2026",
         outcomes=["NVIDIA", "Microsoft", "Alphabet", "TSMC"],
         rules_note="Global market-cap ranking at market close on Nov 30, 2026.",
-        claim_text="No company name appears in the market title itself — companies appear only as candidates.",
+        claim_text="No company name appears in the market title itself: companies appear only as candidates.",
         what_to_check=["Read the title '3rd Largest Company end of November 2026?' to see if any company name is written in it."],
     ),
 )
@@ -646,7 +657,7 @@ _COMPARE_EXAMPLES: tuple[dict[str, Any], ...] = (
         ),
         what_to_check=["Check which card uses plain percentages instead of -180/+240 betting numbers."],
         correct_answer="b",
-        rule_tip="Bain Luck always shows plain percentages and everyday words — never -180/+240 or betting slang.",
+        rule_tip="Bain Luck always shows plain percentages and everyday words, never -180/+240 or betting slang.",
         explanation="Card B is better: readers see clear percentages and a plain headline instead of -180/+240 odds.",
     ),
 )
@@ -860,6 +871,7 @@ _COMPARE_KNOWN_CLEAN_ITEMS: tuple[dict[str, Any], ...] = (
     _compare_card(
         item_key="compare:voice_season_30_70160372",
         prompt="Which Voice Season 30 card is ready for readers?",
+        _market_keys=["mid:70160372"],
         card_a=_reader_card_side(
             label="Card A",
             category="Entertainment",
@@ -893,6 +905,7 @@ _COMPARE_PLANTED_ITEMS: tuple[dict[str, Any], ...] = (
     _compare_card(
         item_key="compare:china_philippines_57017758",
         prompt="Which China-Philippines card is written for casual readers?",
+        _market_keys=["mid:57017758"],
         card_a=_reader_card_side(
             label="Card A",
             category="World",
@@ -924,6 +937,7 @@ _COMPARE_PLANTED_ITEMS: tuple[dict[str, Any], ...] = (
     _compare_card(
         item_key="compare:spx_close_114285",
         prompt="Which S&P 500 card matches its own date?",
+        _market_keys=["mid:114285"],
         card_a=_reader_card_side(
             label="Card A",
             category="Economics",
@@ -1195,9 +1209,10 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
         "question_kind": "claim_truth",
         "title": "Check a card claim",
         "short_label": "True / False / Can't tell",
+        "used_for": "Your checks measure how well we catch a card that says something its market does not.",
         "intro": "Read the market card and decide whether the claim underneath matches what is printed on the card.",
         "instructions": [
-            "Judge strictly from what is printed on the card — never look up dates or facts elsewhere.",
+            "Judge strictly from what is printed on the card, and never look up dates or facts elsewhere.",
             "Choose Can't tell whenever an example leaves out the key date or fact needed to decide.",
         ],
         "choices": [
@@ -1216,6 +1231,7 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
         "question_kind": "compare_pair",
         "title": "Pick the better card",
         "short_label": "Which of two is better",
+        "used_for": "Your picks show which way of writing a card is clearer to a reader.",
         "intro": "Compare Card A and Card B as a casual reader seeing them on a phone, and pick which one is clearer.",
         "instructions": [
             "Prefer plain English, exact context (dates, seats, contenders), and clean ordering.",
@@ -1235,19 +1251,12 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
         "batch_id": "label-triage-v1",
         "surface": SURFACE_LABEL_TRIAGE,
         "question_kind": "keep_fix_drop",
-        "title": "Keep, fix, or drop a card",
-        "short_label": "Keep / Fix / Drop",
-        "intro": "Decide if a Discover card is ready for readers as-is, needs a headline/detail fix, or should be dropped.",
-        "instructions": [
-            "Keep: clear, accurate, interesting to a casual reader.",
-            "Fix: real topic worth showing, but the headline is broken, cut off, or too vague.",
-            "Drop: personal gossip, spam, or empty filler.",
-        ],
-        "choices": [
-            {"value": "keep", "label": "Keep", "hint": "Good for readers right now"},
-            {"value": "fix", "label": "Fix", "hint": "Worth keeping once wording or detail is fixed"},
-            {"value": "drop", "label": "Drop", "hint": "Does not belong in the feed"},
-        ],
+        "title": "Rate a Discover card",
+        "short_label": "Discover cards",
+        "used_for": "Your answers measure how many Discover cards a reader would keep.",
+        "intro": "Decide if a Discover card is great, keep it as-is, fix a headline/detail, mark it dull, or drop it.",
+        "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
+        "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],
         "examples": list(_TRIAGE_EXAMPLES),
         "real_items": list(_TRIAGE_REAL_ITEMS),
         "planted_items": list(_TRIAGE_PLANTED_ITEMS),
@@ -1260,9 +1269,105 @@ UNIFIED_LABEL_BATCHES: dict[str, dict[str, Any]] = {
 }
 
 
+_RODEO_H2H_BATCH_PATH = (
+    Path(__file__).resolve().parents[2] / "data" / "guess" / "rodeo_h2h_eval_batch.json"
+)
+_RODEO_H2H_PART2_BATCH_PATH = (
+    Path(__file__).resolve().parents[2] / "data" / "guess" / "rodeo_h2h_eval_part2_batch.json"
+)
+
+
+def _load_rodeo_h2h_items(path: Path) -> list[dict[str, Any]]:
+    """Load a shuffled blind keep/fix/drop Rodeo comparison batch (#800 / Call 364)."""
+    if not path.exists():
+        return []
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    items = payload.get("items") if isinstance(payload, Mapping) else None
+    return [dict(it) for it in (items or ()) if isinstance(it, Mapping)]
+
+
+def _load_rodeo_h2h_eval_items() -> list[dict[str, Any]]:
+    """Load Part 1 of the shuffled blind keep/fix/drop Rodeo comparison batch (#800)."""
+    return _load_rodeo_h2h_items(_RODEO_H2H_BATCH_PATH)
+
+
+_RODEO_DEFAULT_INTRO = (
+    "Some markets appear twice with different wording. Judge each card on its own. "
+    "Decide if each Rodeo card is great, keep it as-is, fix its wording, mark it dull, or drop it."
+)
+_RODEO_PART2_INTRO = (
+    "Some markets appear twice with different wording, and each is graded on its own. "
+    "Decide if each Rodeo card is great, keep it as-is, fix its wording, mark it dull, or drop it."
+)
+
+
+def _register_rodeo_h2h_batch(
+    *,
+    batch_id: str,
+    title: str,
+    short_label: str,
+    intro: str = _RODEO_DEFAULT_INTRO,
+    items: list[dict[str, Any]],
+) -> None:
+    """Register one owner-graded Rodeo keep/fix/dull/drop batch without practice cards."""
+    if not items:
+        return
+    UNIFIED_LABEL_BATCHES[batch_id] = {
+        "batch_id": batch_id,
+        "surface": SURFACE_LABEL_TRIAGE,
+        "question_kind": "keep_fix_drop",
+        "title": title,
+        "short_label": short_label,
+        "used_for": "Your answers compare two ways of writing Rodeo cards, so players get the clearer ones.",
+        "intro": intro,
+        "allow_market_repeats": True,
+        "instructions": list(KEEP_FIX_DROP_INSTRUCTIONS),
+        "choices": [dict(c) for c in KEEP_FIX_DROP_CHOICES],
+        "custom_mixer": "sequential",
+        "skip_category_filter": True,
+        # Call 369: owner-graded Rodeo batches carry no practice step.
+        "examples": [],
+        "real_items": items,
+        "planted_items": [],
+        "known_clean_items": [],
+    }
+
+
+_RODEO_H2H_ITEMS = _load_rodeo_h2h_eval_items()
+_register_rodeo_h2h_batch(
+    batch_id="label-rodeo-pair-v1",
+    title="Rodeo card check",
+    short_label="Rodeo cards",
+    items=_RODEO_H2H_ITEMS,
+)
+
+_RODEO_H2H_PART2_ITEMS = _load_rodeo_h2h_items(_RODEO_H2H_PART2_BATCH_PATH)
+_register_rodeo_h2h_batch(
+    batch_id="label-rodeo-pair-v2",
+    title="Rodeo card check (Part 2)",
+    short_label="Rodeo Part 2",
+    intro=_RODEO_PART2_INTRO,
+    items=_RODEO_H2H_PART2_ITEMS,
+)
+
+
 def get_batch_spec(batch_id: str) -> dict[str, Any] | None:
     """Return raw batch specification (with check keys) or None if unknown."""
     return UNIFIED_LABEL_BATCHES.get(batch_id)
+
+
+def _enforce_market_spacing(
+    items: Sequence[Mapping[str, Any]],
+    spec: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Space same-market items at least 12 cards apart unless repeats are declared."""
+    if spec.get("allow_market_repeats"):
+        return [dict(item) for item in items]
+    spaced = separate_market_repeats(
+        items,
+        keep_first_fixed=(spec.get("custom_mixer") != "sequential"),
+    )
+    return [{**item, "position": idx} for idx, item in enumerate(spaced, start=1)]
 
 
 def get_mixed_batch_items(
@@ -1273,22 +1378,122 @@ def get_mixed_batch_items(
 ) -> list[dict[str, Any]]:
     """Return deterministically mixed batch items including server-side check metadata."""
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
-    if allowed_categories:
+    if allowed_categories and not spec.get("skip_category_filter"):
         spec = filter_batch_spec_by_categories(spec, allowed_categories)
-    if spec.get("custom_mixer") == "outside_100":
-        return mix_outside_100_items(spec)
-    return mix_spec_items(spec, seed_override=f"506a:{batch_id}")
+    else:
+        spec = dict(spec)
+    # Call 372: never serve any item whose title and headline are both empty or '<...>' placeholders.
+    for bucket in ("real_items", "planted_items", "known_clean_items"):
+        if bucket in spec and spec[bucket] is not None:
+            spec[bucket] = [
+                it for it in spec[bucket] if not item_lacks_card_words(it)
+            ]
+    if spec.get("custom_mixer") == "sequential":
+        mixed = [
+            {**item, "position": idx + 1}
+            for idx, item in enumerate((spec.get("real_items") or ())[:500])
+        ]
+    elif spec.get("custom_mixer") == "outside_100":
+        mixed = mix_outside_100_items(spec)
+    else:
+        mixed = mix_spec_items(spec, seed_override=f"506a:{batch_id}")
+    return _enforce_market_spacing(mixed, spec)
+
+
+def _is_rodeo_card_batch(spec: Mapping[str, Any]) -> bool:
+    """Return True for owner-graded Rodeo batches (Call 369: no practice step)."""
+    if "rodeo" in str(spec.get("batch_id") or "").lower():
+        return True
+    for item in spec.get("real_items") or ():
+        if not isinstance(item, Mapping):
+            continue
+        if str(item.get("item_key") or "").startswith("rh2h-"):
+            return True
+        card = item.get("card")
+        if isinstance(card, Mapping) and str(card.get("category") or "").startswith("Rodeo"):
+            return True
+    return False
+
+
+def _visible_examples(
+    spec: Mapping[str, Any], allowed_categories: list[str] | None
+) -> list[dict[str, Any]]:
+    """Practice follows the reviewer's limits, including examples inherited by surface."""
+    examples = _batch_examples(spec)
+    allowed = allowed_categories or spec.get("allowed_categories")
+    if not allowed:
+        return examples
+
+    visible = []
+    for example in examples:
+        if not item_matches_allowed_categories(example, allowed):
+            continue
+        card = example["card"]
+        # One classified side cannot vouch for its unclassified partner.
+        if "card_a" in card or "card_b" in card:
+            if not all(
+                item_matches_allowed_categories({"card": card.get(key)}, allowed)
+                for key in ("card_a", "card_b")
+            ):
+                continue
+        visible.append(example)
+    return visible
 
 
 def _batch_examples(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
-    examples = spec.get("examples")
-    if examples:
-        return list(examples)
-    surface = str(spec.get("surface") or "")
-    for static_spec in UNIFIED_LABEL_BATCHES.values():
-        if static_spec.get("surface") == surface and static_spec.get("examples"):
-            return list(static_spec["examples"])
-    return []
+    if _is_rodeo_card_batch(spec):
+        return []
+    examples: list[dict[str, Any]] = []
+    if "examples" in spec and spec["examples"] is not None:
+        examples = list(spec["examples"])
+    else:
+        surface = str(spec.get("surface") or "")
+        for static_spec in UNIFIED_LABEL_BATCHES.values():
+            if static_spec.get("surface") == surface and static_spec.get("examples"):
+                examples = list(static_spec["examples"])
+                break
+    return [ex for ex in examples if not item_lacks_card_words(ex)]
+
+
+def resolve_resume_batch_items(
+    mixed: Sequence[Mapping[str, Any]],
+    *,
+    spec: Mapping[str, Any],
+    completed_keys: set[str] | None = None,
+    include_completed: bool = False,
+    completed_order: Sequence[str] | None = None,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Return ``(visible_items, total_eligible_items, already_completed)`` consistently.
+
+    Every caller that serves remaining cards or reports totals/completion uses
+    this one eligible list so dropping an unplaceable repeat on resume never
+    leaves ``already_completed + len(visible_items) < total_items`` or re-exposes
+    a recently answered market on reopen (#14562).
+    """
+    done_keys = completed_keys or set()
+    done_set = {str(item["item_key"]) for item in mixed} & done_keys
+    already_completed = len(done_set)
+    if include_completed:
+        all_items = [dict(item) for item in mixed]
+        return all_items, len(all_items), already_completed
+
+    visible_raw = [dict(item) for item in mixed if str(item["item_key"]) not in done_keys]
+    if done_keys and not spec.get("allow_market_repeats") and visible_raw:
+        if completed_order:
+            by_key = {str(item["item_key"]): item for item in mixed}
+            prefix_items = [
+                by_key[k] for k in completed_order if k in done_set and k in by_key
+            ]
+        else:
+            prefix_items = [item for item in mixed if str(item["item_key"]) in done_set]
+        # Keep original canonical `position` values intact for POST /label/answers
+        # while re-spacing only the remaining visible slice on resume (#14562).
+        visible_raw = separate_market_repeats(
+            visible_raw,
+            keep_first_fixed=(spec.get("custom_mixer") != "sequential"),
+            prefix_items=prefix_items,
+        )
+    return visible_raw, already_completed + len(visible_raw), already_completed
 
 
 def build_batch_payload(
@@ -1298,6 +1503,7 @@ def build_batch_payload(
     include_completed: bool = False,
     spec_override: Mapping[str, Any] | None = None,
     allowed_categories: list[str] | None = None,
+    completed_order: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Build client-safe payload for ``GET /api/admin/ranking/label/batch/{batch_id}``."""
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
@@ -1306,11 +1512,12 @@ def build_batch_payload(
         spec_override=spec,
         allowed_categories=allowed_categories,
     )
-    done_keys = completed_keys or set()
-    visible_raw = (
-        mixed
-        if include_completed
-        else [item for item in mixed if item["item_key"] not in done_keys]
+    visible_raw, total_items, already_completed = resolve_resume_batch_items(
+        mixed,
+        spec=spec,
+        completed_keys=completed_keys,
+        include_completed=include_completed,
+        completed_order=completed_order,
     )
     items = strip_check_answers(visible_raw)
     if spec["surface"] == SURFACE_LABEL_OUTSIDE_100:
@@ -1322,74 +1529,102 @@ def build_batch_payload(
         "question_kind": spec["question_kind"],
         "title": spec["title"],
         "short_label": spec["short_label"],
+        "used_for": str(spec.get("used_for") or "").strip(),
         "intro": spec["intro"],
         "instructions": list(spec["instructions"]),
         "choices": list(spec["choices"]),
-        "examples": _batch_examples(spec),
+        "examples": _visible_examples(spec, allowed_categories),
         "allowed_categories": allowed_categories if allowed_categories else spec.get("allowed_categories"),
-        "total_items": len(mixed),
-        "already_completed": len({item["item_key"] for item in mixed} & done_keys),
+        "total_items": total_items,
+        "already_completed": already_completed,
         "items": items,
     }
+
+
+def _summarize_batch_option(
+    spec: Mapping[str, Any],
+    *,
+    counts: dict[tuple[str, str], set[str]],
+    completed_orders: dict[tuple[str, str], Sequence[str]],
+    allowed_categories: list[str] | None,
+    include_allowed_categories: bool,
+) -> dict[str, Any]:
+    spec_id = str(spec["batch_id"])
+    mixed = get_mixed_batch_items(
+        spec_id,
+        spec_override=spec,
+        allowed_categories=allowed_categories,
+    )
+    key = (str(spec["surface"]), spec_id)
+    _, total_items, done = resolve_resume_batch_items(
+        mixed,
+        spec=spec,
+        completed_keys=counts.get(key),
+        include_completed=False,
+        completed_order=completed_orders.get(key),
+    )
+    summary: dict[str, Any] = {
+        "batch_id": spec_id,
+        "surface": spec["surface"],
+        "question_kind": spec["question_kind"],
+        "title": spec["title"],
+        "short_label": spec["short_label"],
+        "used_for": str(spec.get("used_for") or "").strip(),
+        "intro": spec["intro"],
+        "example_count": len(_visible_examples(spec, allowed_categories)),
+        "total_items": total_items,
+        "completed_count": done,
+    }
+    if include_allowed_categories:
+        summary["allowed_categories"] = (
+            None
+            if spec.get("skip_category_filter")
+            else (allowed_categories if allowed_categories else spec.get("allowed_categories"))
+        )
+    return summary
 
 
 def list_batches_payload(
     completed_by_surface_slate: dict[tuple[str, str], set[str]] | None = None,
     *,
     daily_spec: Mapping[str, Any] | None = None,
+    extra_specs: Sequence[Mapping[str, Any]] | None = None,
     allowed_categories: list[str] | None = None,
+    completed_order_by_surface_slate: dict[tuple[str, str], Sequence[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Build lightweight catalog summary for the batch picker."""
     counts = completed_by_surface_slate or {}
+    completed_orders = completed_order_by_surface_slate or {}
     out: list[dict[str, Any]] = []
     if daily_spec is not None:
-        daily_id = str(daily_spec["batch_id"])
-        mixed_daily = get_mixed_batch_items(
-            daily_id,
-            spec_override=daily_spec,
-            allowed_categories=allowed_categories,
-        )
-        done_daily = len(
-            counts.get((str(daily_spec["surface"]), daily_id), set())
-            & {m["item_key"] for m in mixed_daily}
-        )
         out.append(
-            {
-                "batch_id": daily_id,
-                "surface": daily_spec["surface"],
-                "question_kind": daily_spec["question_kind"],
-                "title": daily_spec["title"],
-                "short_label": daily_spec["short_label"],
-                "intro": daily_spec["intro"],
-                "example_count": len(_batch_examples(daily_spec)),
-                "allowed_categories": (
-                    allowed_categories
-                    if allowed_categories
-                    else daily_spec.get("allowed_categories")
-                ),
-                "total_items": len(mixed_daily),
-                "completed_count": done_daily,
-            }
+            _summarize_batch_option(
+                daily_spec,
+                counts=counts,
+                completed_orders=completed_orders,
+                allowed_categories=allowed_categories,
+                include_allowed_categories=True,
+            )
+        )
+    for extra_spec in extra_specs or ():
+        out.append(
+            _summarize_batch_option(
+                extra_spec,
+                counts=counts,
+                completed_orders=completed_orders,
+                allowed_categories=allowed_categories,
+                include_allowed_categories=True,
+            )
         )
     for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
-        mixed = get_mixed_batch_items(
-            batch_id,
-            spec_override=spec,
-            allowed_categories=allowed_categories,
-        )
-        done = len(counts.get((spec["surface"], batch_id), set()) & {m["item_key"] for m in mixed})
         out.append(
-            {
-                "batch_id": batch_id,
-                "surface": spec["surface"],
-                "question_kind": spec["question_kind"],
-                "title": spec["title"],
-                "short_label": spec["short_label"],
-                "intro": spec["intro"],
-                "example_count": len(_batch_examples(spec)),
-                "total_items": len(mixed),
-                "completed_count": done,
-            }
+            _summarize_batch_option(
+                spec,
+                counts=counts,
+                completed_orders=completed_orders,
+                allowed_categories=allowed_categories,
+                include_allowed_categories=False,
+            )
         )
     return out
 
@@ -1407,6 +1642,7 @@ def _parse_graded_at(raw: Any) -> tuple[float, str]:
 
 _ANSWER_REVIEW_PRIORITY: dict[str, int] = {
     "drop": 0,
+    "dull": 0,
     "no": 0,
     "neither": 1,
     "fix": 1,
@@ -1419,9 +1655,24 @@ _ANSWER_REVIEW_PRIORITY: dict[str, int] = {
     "a": 6,
     "keep": 7,
     "amazing": 7,
+    "great": 8,
     "shareable": 8,
     "true": 8,
 }
+
+
+def _summarize_answer_counts(answers_by_key: Mapping[str, str]) -> dict[str, int]:
+    """Count answers by folded choice, with ``great`` counted both in ``keep`` and apart."""
+    counts: dict[str, int] = {"great": 0, "keep": 0, "fix": 0, "dull": 0, "drop": 0}
+    for raw_ans in answers_by_key.values():
+        raw = str(raw_ans or "").strip().lower()
+        if not raw:
+            continue
+        if raw == "great":
+            counts["great"] += 1
+        folded = fold_great_answer(raw)
+        counts[folded] = counts.get(folded, 0) + 1
+    return counts
 
 
 def compute_owner_agreement(
@@ -1444,8 +1695,8 @@ def compute_owner_agreement(
     for key, owner_raw in owner_answers.items():
         if key not in answers_by_key:
             continue
-        helper_ans = str(answers_by_key[key] or "").strip().lower()
-        owner_ans = str(owner_raw or "").strip().lower()
+        helper_ans = fold_great_answer(answers_by_key[key])
+        owner_ans = fold_great_answer(owner_raw)
         if not helper_ans or not owner_ans:
             continue
         overlap += 1
@@ -1482,10 +1733,13 @@ def summarize_batch_rows(
 ) -> dict[str, Any]:
     """Summarize completion, peer agreement, check metrics, and expert-vs-helper split."""
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
-    mixed = get_mixed_batch_items(
-        batch_id,
-        spec_override=spec,
-        allowed_categories=allowed_categories,
+    mixed = _enforce_market_spacing(
+        get_mixed_batch_items(
+            batch_id,
+            spec_override=spec,
+            allowed_categories=allowed_categories,
+        ),
+        spec,
     )
     mixed_by_key = {item["item_key"]: item for item in mixed}
     check_specs = {
@@ -1525,12 +1779,16 @@ def summarize_batch_rows(
         checks = score_labeler_checks(bucket["answers"], check_specs)
         peer = compute_peer_agreement(g, valid_rows)
         owner_stats = compute_owner_agreement(bucket["answers"], owner_answers)
+        ans_counts = _summarize_answer_counts(bucket["answers"])
         labeler_rows.append(
             {
                 "grader": g,
                 "expert": bucket["expert"],
                 "pool": "expert_gold" if bucket["expert"] else "helper_separate",
                 "done_count": len(bucket["answers"]),
+                "great_count": ans_counts["great"],
+                "keep_count": ans_counts["keep"],
+                "answer_counts": ans_counts,
                 "last_answered_at": bucket["last_answered_at"],
                 "peer_overlap_items": peer["peer_overlap_items"],
                 "peer_matched_items": peer["peer_matched_items"],
@@ -1566,12 +1824,26 @@ def summarize_batch_rows(
         else [row for row in labeler_rows if focus_grader and row["grader"] == focus_grader]
     )
 
+    if focus_grader:
+        focus_counts = _summarize_answer_counts(
+            by_labeler[focus_grader]["answers"] if focus_grader in by_labeler else {}
+        )
+    else:
+        focus_counts = {"great": 0, "keep": 0, "fix": 0, "dull": 0, "drop": 0}
+        for lrow in labeler_rows:
+            for k, v in lrow["answer_counts"].items():
+                focus_counts[k] = focus_counts.get(k, 0) + v
+
     return {
         "batch_id": batch_id,
         "surface": spec["surface"],
         "question_kind": spec["question_kind"],
         "title": spec["title"],
+        "used_for": str(spec.get("used_for") or "").strip(),
         "total_items": len(mixed),
+        "great_count": focus_counts["great"],
+        "keep_count": focus_counts["keep"],
+        "answer_counts": focus_counts,
         "grader": focus_grader,
         "grader_expert": focus_expert,
         "grader_pool": "expert_gold" if focus_expert else "helper_separate",

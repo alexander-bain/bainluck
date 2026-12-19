@@ -1095,6 +1095,24 @@ async def _folded_briefs(
     # read leaves the books rung.
     prematch = await settled_prematch_odds_by_event(db, rows, surface="team page")
 
+    team_ids_needed = sorted(
+        {
+            int(tid)
+            for ev in rows
+            for tid in (getattr(ev, "home_team_id", None), getattr(ev, "away_team_id", None))
+            if tid is not None
+        }
+    )
+    teams_by_id: dict[int, Team] = {}
+    if team_ids_needed:
+        try:
+            team_rows = (
+                await db.execute(select(Team).where(Team.id.in_(team_ids_needed)))
+            ).scalars().all()
+            teams_by_id = {int(t.id): t for t in team_rows}
+        except Exception:
+            logger.warning("GET /api/teams/{slug}: batch team lookup failed", exc_info=True)
+
     return [
         [
             _format_event_brief(
@@ -1108,6 +1126,7 @@ async def _folded_briefs(
                 club_names,
                 prematch=prematch.get(int(event.id)),
                 unified_read=unified_by_id.get(int(event.id)),
+                teams_by_id=teams_by_id,
             )
             for event in rail
         ]
@@ -1143,6 +1162,7 @@ def _format_event_brief(
     club_names=None,
     prematch=None,
     unified_read: object | None = None,
+    teams_by_id: dict[int, Team] | None = None,
 ) -> dict:
     """Compact event format for team page game lists."""
     sport = event.sport
@@ -1193,6 +1213,7 @@ def _format_event_brief(
     from app.utils.source_mark import headline_source_marks
 
     _bk_count = None
+    _uc = None
     if unified_read is not None:
         from app.utils.unified_game_read import resolve_unified_card_chance
 
@@ -1321,6 +1342,73 @@ def _format_event_brief(
         getattr(event, "win_probability_sources", None),
         now,
     )
+
+    from app.routes.events import _format_team_data
+    from app.utils.aggregation import (
+        parse_source_entry as _parse_src,
+        sportsbooks_sitting_out_live_blend,
+    )
+    from app.utils.card_projected_pair import withhold_live_projected_score
+    from app.utils.game_state import normalize_live_game_state
+    from app.utils.hero_probability import resolve_hero
+    from app.utils.settled_hero import apply_settled_current_odds
+
+    espn_data: dict[str, Any] = {}
+    if getattr(event, "espn_id", None):
+        espn_data["espn_id"] = event.espn_id
+    display_period, display_clock = normalize_live_game_state(
+        sport_key,
+        getattr(event, "period", None),
+        getattr(event, "game_clock", None),
+        status=getattr(event, "status", None),
+    )
+    if display_clock:
+        espn_data["game_clock"] = display_clock
+    if display_period:
+        espn_data["period"] = display_period
+    if getattr(event, "broadcast_info", None):
+        espn_data["broadcast"] = event.broadcast_info
+    if getattr(event, "espn_win_prob_home", None) is not None:
+        espn_data["win_probability"] = float(event.espn_win_prob_home)
+    _wps = getattr(event, "win_probability_sources", None)
+    if isinstance(_wps, dict):
+        _norm_sources = {}
+        for _sk, _sv in _wps.items():
+            _num, _ = _parse_src(_sv)
+            if _num is not None:
+                _norm_sources[_sk] = _num
+        if _norm_sources:
+            espn_data["probability_sources"] = _norm_sources
+
+    current_odds = None
+    _raw_odds = getattr(unified_read, "odds_data", None) if unified_read is not None else None
+    if isinstance(_raw_odds, dict):
+        current_odds = dict(_raw_odds)
+        if sportsbooks_sitting_out_live_blend(event, status):
+            withhold_live_projected_score(current_odds)
+        if is_finished_status(status):
+            _settled_hero = _uc.hero if _uc is not None else resolve_hero(event)
+            current_odds = apply_settled_current_odds(
+                current_odds,
+                _settled_hero,
+                sport_key=sport_key,
+                include_rendered=True,
+            )
+
+    tmap = teams_by_id or {}
+    home_team_obj = tmap.get(getattr(event, "home_team_id", None))
+    away_team_obj = tmap.get(getattr(event, "away_team_id", None))
+    home_team_data = (
+        _format_team_data(home_team_obj)
+        if home_team_obj and (home_team_obj.primary_color or home_team_obj.logo_url_small)
+        else None
+    )
+    away_team_data = (
+        _format_team_data(away_team_obj)
+        if away_team_obj and (away_team_obj.primary_color or away_team_obj.logo_url_small)
+        else None
+    )
+
     return {
         "id": event.id,
         "home_team": event.home_team_name,
@@ -1362,6 +1450,10 @@ def _format_event_brief(
             if status == "suspended"
             else None
         ),
+        **({"current_odds": current_odds} if current_odds is not None else {}),
+        **({"espn": espn_data} if espn_data else {}),
+        **({"home_team_data": home_team_data} if home_team_data is not None else {}),
+        **({"away_team_data": away_team_data} if away_team_data is not None else {}),
     }
 
 
@@ -1451,6 +1543,8 @@ _NOT_A_TITLE_QUESTION: tuple[str, ...] = (
     "advance to",
     "to make ",
     "undefeated",  # "Pro Football Teams to go Undefeated in their Division" at tier 4
+    "runner-up",  # finishing second is not a stage toward winning the title (#14356)
+    "runner up",
     # Awards that sit at tier 1/2 and printed as the hero: "MLB: NL Platinum Glove
     # Winner" was the Giants' "Championship" (0.3%), "AFC Defensive Player of the
     # Month" the Steelers' "Conference".
@@ -1577,7 +1671,7 @@ def _championship_path_stmt(team_id: int, market_ids: Sequence[int] | None = Non
         [
             FuturesMarket.status == "open",
             FuturesMarket.event_id.is_(None),
-            FuturesMarket.market_tier.in_([1, 2, 4]),
+            FuturesMarket.market_tier.in_([1, 2, 4, 5]),
             ~graded.exists(),
         ]
     )
@@ -1594,7 +1688,55 @@ def _championship_path_stmt(team_id: int, market_ids: Sequence[int] | None = Non
     )
 
 
-_TIER_LABELS = {1: "Championship", 2: "Conference", 4: "Division"}
+_TIER_LABELS = {1: "Championship", 2: "Conference", 4: "Division", 5: "Playoffs"}
+_PATH_STAGE_ORDER: tuple[int, ...] = (1, 2, 4, 5)
+
+_MAKE_PLAYOFFS_STAGE_RE = re.compile(
+    r"\b(?:make|reach)(?:\s+the)?\s+(?:playoffs|postseason)\b",
+    re.IGNORECASE,
+)
+_PRO_CONFERENCE_TITLE_RE = re.compile(
+    r"\b(?:eastern conference|western conference|afc|nfc|american league|national league)\b",
+    re.IGNORECASE,
+)
+_TITLE_WORD_RE = re.compile(r"\b(?:champion|winner|title|pennant)\b", re.IGNORECASE)
+_NON_PATH_FRAGMENTS: tuple[str, ...] = tuple(
+    frag
+    for frag in _NOT_A_TITLE_QUESTION
+    if frag not in ("advance to", "to make ")
+)
+
+
+def _championship_path_stage(
+    market_tier: int | None, market_name: str | None
+) -> int | None:
+    """Map an open futures market to its Championship Path stage tier (#14356).
+
+    Emitted title-first (`1` Championship -> `2` Conference/Pennant -> `4` Division ->
+    `5` Playoffs) so first-N consumers (My Stuff prefix(3), headline fallback) keep
+    seeing Championship first, excluding runner-up, award, qualifier, seed, matchup,
+    Cup, and college-conference-as-tier-1 markets.
+    """
+    name = market_name or ""
+    lowered = name.lower()
+    if any(frag in lowered for frag in _NON_PATH_FRAGMENTS):
+        return None
+    if market_tier in (4, 5) and _MAKE_PLAYOFFS_STAGE_RE.search(name):
+        return 5
+    if market_tier in (1, 2, 5) and (
+        (_PRO_CONFERENCE_TITLE_RE.search(name) and _TITLE_WORD_RE.search(name))
+        or (market_tier == 2 and _answers_its_tier(name))
+    ):
+        return 2
+    if market_tier == 4 and _answers_its_tier(name):
+        return 4
+    if (
+        market_tier == 1
+        and _answers_its_tier(name)
+        and not _is_a_conference_title_at_tier_one(1, name)
+    ):
+        return 1
+    return None
 
 _AMERICAN_LEAGUE = re.compile(r"\b(?:(?i:american league)|AL)\b")
 _NATIONAL_LEAGUE = re.compile(r"\b(?:(?i:national league)|NL)\b")
@@ -1686,7 +1828,7 @@ async def _get_championship_path(
         title_filters = (
             FuturesMarket.status == open_status,
             FuturesMarket.event_id.is_(None),
-            FuturesMarket.market_tier.in_([1, 2, 4]),
+            FuturesMarket.market_tier.in_([1, 2, 4, 5]),
         )
         open_title_ids = list(
             (await db.execute(select(FuturesMarket.id).where(*title_filters))).scalars().all()
@@ -1726,12 +1868,9 @@ async def _get_championship_path(
         if _is_future_season(market.name or "", max_year):
             continue
 
-        # Skip markets whose question is not the one this tier would label them
-        # with (#1752) — a qualification or award market rendered as "Win
-        # Division" / "Win Championship" is a claim the team never made.
-        if not _answers_its_tier(market.name):
-            continue
-        if _is_a_conference_title_at_tier_one(market.market_tier, market.name):
+        # Map each market into its ordered Championship Path stage (#14356).
+        tier = _championship_path_stage(market.market_tier, market.name)
+        if tier is None:
             continue
 
         # #2593: another sport's market linked to this team by city name.
@@ -1759,11 +1898,12 @@ async def _get_championship_path(
         if prob is None:
             continue
 
-        tier = market.market_tier
         tier_candidates.setdefault(tier, []).append((prob, outcome, market))
 
     path = []
-    for tier in sorted(tier_candidates.keys()):
+    for tier in _PATH_STAGE_ORDER:
+        if tier not in tier_candidates:
+            continue
         candidates = tier_candidates[tier]
         tier_market_ids = sorted(
             {m.id for _, _, m in candidates if getattr(m, "id", None) is not None}

@@ -1846,6 +1846,7 @@ async def _prewarm_feed_shape(
     except (TypeError, ValueError):
         pass
     _shape_killed_slugs: frozenset[str] | None = None
+    _shape_killed_member_sets: dict[str, frozenset[int]] = {}
     _is_machinery_shape = bool(
         shape.get("mode") is None
         and shape.get("include_events")
@@ -1891,11 +1892,12 @@ async def _prewarm_feed_shape(
                 timeout=deadline_s,
             )
             if _is_machinery_shape:
-                from app.utils.machinery_proposal_feedback import _query_killed_machinery_grouping_slugs
+                from app.utils.machinery_proposal_feedback import _query_killed_machinery_state
 
-                killed_set, killed_ok = await _query_killed_machinery_grouping_slugs(db)
+                killed_set, killed_members, killed_ok, _ = await _query_killed_machinery_state(db)
                 if killed_ok:
                     _shape_killed_slugs = killed_set
+                    _shape_killed_member_sets = killed_members
     except asyncio.TimeoutError:
         logger.error(
             "Feed pre-warm TIMEOUT for %s after %.1fs — the request path will "
@@ -2173,10 +2175,15 @@ async def _prewarm_feed_shape(
                 if _shape_killed_slugs is not None:
                     from app.utils.machinery_proposal_feedback import (
                         store_killed_machinery_grouping_slugs_sync,
+                        store_killed_machinery_state_sync,
                     )
 
                     store_killed_machinery_grouping_slugs_sync(rc, _shape_killed_slugs)
+                    store_killed_machinery_state_sync(
+                        rc, _shape_killed_slugs, _shape_killed_member_sets
+                    )
                     _pub_kwargs["killed_slugs"] = _shape_killed_slugs
+                    _pub_kwargs["killed_member_sets"] = _shape_killed_member_sets
                 _mach_pub_res = _publish_machinery_feed_from_prewarm_base(
                     rc,
                     mach_base=_mach_base_ctx,
@@ -2201,6 +2208,7 @@ async def _prewarm_feed_shape(
                     _pending_sink[label] = {
                         "mach_base": _mach_base_ctx,
                         "killed_slugs": _shape_killed_slugs,
+                        "killed_member_sets": _shape_killed_member_sets,
                         "force_retry": (
                             not isinstance(_mach_pub_res, dict)
                             or _mach_pub_res.get("outcome") != "ok"
@@ -3049,6 +3057,7 @@ def _publish_machinery_feed_from_prewarm_base(
     mach_base: dict,
     label: str,
     killed_slugs: frozenset[str] | set[str] | None = None,
+    killed_member_sets: dict[str, frozenset[int]] | None = None,
 ) -> dict:
     """Splice cached machinery groupings onto a freshly built Discover base via sync Redis (#12288).
 
@@ -3059,13 +3068,21 @@ def _publish_machinery_feed_from_prewarm_base(
     """
     import copy
     import time as _time
+    from datetime import datetime, timezone
 
     from app.routes.containers import containers_read_enabled
     from app.utils.container_machinery import container_machinery_enabled
+    from app.utils.container_nfl_leaders_cache import (
+        WEEK_LEADERS_DISCOVER_KEY,
+        decode_week_leader_card,
+        week_prop_leaders_licensed,
+    )
+    from app.utils.machinery_auto_promote import filter_machinery_groupings_by_gate
     from app.utils.machinery_proposal_feedback import (
         MACHINERY_KILLED_SLUGS_KEY,
-        machinery_feed_item_has_percentage_title,
+        MACHINERY_KILLED_STATE_KEY,
         parse_killed_machinery_grouping_slugs_raw,
+        parse_killed_machinery_state_raw,
     )
     from app.utils.roundup_containers import (
         ROUNDUP_MACHINERY_NON_LIVE_STALE_TTL_S,
@@ -3087,20 +3104,50 @@ def _publish_machinery_feed_from_prewarm_base(
         if _is_machinery_producer_slug(p.slug)
         and (p.enabled is None or p.enabled())
     ]
-    if not candidate_machinery:
+    leaders_licensed = week_prop_leaders_licensed()
+    if not candidate_machinery and not leaders_licensed:
         return {"outcome": "empty"}
 
-    extra_keys = () if killed_slugs is not None else (MACHINERY_KILLED_SLUGS_KEY,)
-    parsed_by_slug, extras_raw = _load_machinery_snapshots(
-        rc,
-        candidate_machinery,
-        extra_keys=extra_keys,
-    )
-    resolved_killed = (
-        frozenset(str(s) for s in killed_slugs if s)
+    extra_keys = (
+        ()
         if killed_slugs is not None
-        else parse_killed_machinery_grouping_slugs_raw(extras_raw.get(MACHINERY_KILLED_SLUGS_KEY))
+        else (MACHINERY_KILLED_SLUGS_KEY, MACHINERY_KILLED_STATE_KEY)
     )
+    if leaders_licensed:
+        extra_keys += (WEEK_LEADERS_DISCOVER_KEY,)
+    redis_read_ok = True
+    try:
+        parsed_by_slug, extras_raw = _load_machinery_snapshots(
+            rc,
+            candidate_machinery,
+            extra_keys=extra_keys,
+        )
+    except Exception:
+        logger.warning(
+            "Machinery snapshot read failed in %s; failing closed on auto-promotion",
+            label,
+            exc_info=True,
+        )
+        return {"outcome": "error"}
+
+    killed_state_ok = True
+    if killed_slugs is not None:
+        resolved_killed = frozenset(str(s) for s in killed_slugs if s)
+        resolved_killed_members = dict(killed_member_sets or {})
+    else:
+        raw_state = extras_raw.get(MACHINERY_KILLED_STATE_KEY)
+        if raw_state is not None:
+            resolved_killed, resolved_killed_members, killed_state_ok = (
+                parse_killed_machinery_state_raw(raw_state)
+            )
+        else:
+            raw_legacy = extras_raw.get(MACHINERY_KILLED_SLUGS_KEY)
+            if raw_legacy is not None:
+                resolved_killed = parse_killed_machinery_grouping_slugs_raw(raw_legacy)
+            else:
+                resolved_killed = frozenset()
+            resolved_killed_members = {}
+            killed_state_ok = redis_read_ok
     all_machinery = [p for p in candidate_machinery if p.slug not in resolved_killed]
     producers = [
         p for p in all_machinery if getattr(p, "stage", "public") != "preview"
@@ -3108,7 +3155,7 @@ def _publish_machinery_feed_from_prewarm_base(
     preview_producers = [
         p for p in all_machinery if getattr(p, "stage", "public") == "preview"
     ]
-    if not producers and not preview_producers:
+    if not producers and not preview_producers and not leaders_licensed:
         return {"outcome": "empty"}
     produced: list[dict] = []
     clean_empty_slugs: list[str] = []
@@ -3165,9 +3212,6 @@ def _publish_machinery_feed_from_prewarm_base(
             if not best_effort:
                 absent_slugs.append(prod.slug)
             return
-        if machinery_feed_item_has_percentage_title(fi):
-            logger.info("machinery_grouping_held_percentage_title slug=%s", prod.slug)
-            return
         if _roundup_payload_has_live_event(cp):
             if oldest_live_built_at is None or float(built_at) < oldest_live_built_at:
                 oldest_live_built_at = float(built_at)
@@ -3200,6 +3244,25 @@ def _publish_machinery_feed_from_prewarm_base(
             "need": len(producers),
         }
 
+    if leaders_licensed and killed_state_ok:
+        week_card = decode_week_leader_card(
+            extras_raw.get(WEEK_LEADERS_DISCOVER_KEY), now_ts
+        )
+        if week_card is not None:
+            produced.append(week_card)
+
+    # Call 239 (#15196): single fail-closed promotion gate before splicing onto public Discover.
+    produced, _gate_decisions = filter_machinery_groupings_by_gate(
+        produced,
+        existing_feed_items=(mach_base.get("page_base_body") or {}).get("items") or (),
+        killed_slugs=resolved_killed,
+        killed_member_sets=resolved_killed_members,
+        killed_state_ok=killed_state_ok,
+        now=datetime.fromtimestamp(now_ts, tz=timezone.utc),
+    )
+    if not produced:
+        return {"outcome": "empty"}
+
     bundle = render_machinery_prewarm_bundle(
         mach_base=mach_base,
         produced=produced,
@@ -3223,6 +3286,7 @@ def _publish_machinery_feed_from_prewarm_base(
         )
     _redis_setex_batch(rc, write_entries)
 
+    public_kind_count = len(producers) + int(leaders_licensed)
     if clean_empty_slugs:
         clean_empty_desc = ", ".join(
             f"{slug}({clean_empty_reasons.get(slug, 'unspecified')})"
@@ -3232,7 +3296,7 @@ def _publish_machinery_feed_from_prewarm_base(
             "Pre-warmed machinery Discover %s (%d/%d groupings active, %d cleanly empty: %s, live=%s, ttl=%ds/%ds)",
             label,
             len(produced),
-            len(producers),
+            public_kind_count,
             len(clean_empty_slugs),
             clean_empty_desc,
             bundle["live"],
@@ -3244,7 +3308,7 @@ def _publish_machinery_feed_from_prewarm_base(
             "Pre-warmed machinery Discover %s (%d/%d groupings, live=%s, ttl=%ds/%ds)",
             label,
             len(produced),
-            len(producers),
+            public_kind_count,
             bundle["live"],
             m_ttl,
             m_stale_ttl,
@@ -3909,7 +3973,7 @@ async def _prewarm_live_standing_roundups(rc, *, deadline_s: float = 15.0) -> di
     }
 
 
-async def _prewarm_live_feed_shapes():
+async def _prewarm_live_feed_shapes(report_out: dict[str, Any] | None = None):
     """Republish live shapes (#2236) and rebuild any shape that has GONE (LAT-P112).
 
     The narrow half of the warm rail. Where `_prewarm_discover_feed_responses`
@@ -4019,7 +4083,6 @@ async def _prewarm_live_feed_shapes():
     import time as _time
     from datetime import datetime, timezone
 
-    from app.routes.title_feed_projection import warm_registered_futures_projections
     from app.tasks.redis_state import get_redis_client
     from app.utils.feed_cache import (
         FEED_LIVE_REPUBLISH_BUDGET_S,
@@ -4194,6 +4257,8 @@ async def _prewarm_live_feed_shapes():
     outer_timeout_s = max(1.0, pass_wall_cap_s - (_time.monotonic() - pass_started))
     pass_wall_capped = False
     try:
+        from app.routes.title_feed_projection import warm_registered_futures_projections
+
         gather_fut = asyncio.gather(
             *(_republish(label, shape) for label, shape in targets),
             _run_machinery_live(),
@@ -4244,6 +4309,9 @@ async def _prewarm_live_feed_shapes():
                     _retry_killed = pending_entry.get("killed_slugs")
                     if _retry_killed is not None:
                         _retry_pub_kwargs["killed_slugs"] = _retry_killed
+                    _retry_killed_members = pending_entry.get("killed_member_sets")
+                    if _retry_killed_members is not None:
+                        _retry_pub_kwargs["killed_member_sets"] = _retry_killed_members
                     retry_res = _publish_machinery_feed_from_prewarm_base(
                         rc,
                         mach_base=pending_entry["mach_base"],
@@ -4304,6 +4372,8 @@ async def _prewarm_live_feed_shapes():
         report["standing"] = standing_live_result
     if pass_wall_capped:
         report["pass_wall_capped"] = True
+    if report_out is not None:
+        report_out.update(report)
     try:
         rc.setex(
             FEED_LIVE_PREWARM_STATUS_KEY,
@@ -4323,6 +4393,54 @@ async def _prewarm_live_feed_shapes():
         # still be legible, and it is, in the status payload).
         return "no_live_shapes"
     return sum(1 for s in shapes.values() if s.get("outcome") == "ok")
+
+
+async def _prewarm_live_feed_shapes_task_result() -> dict[str, Any]:
+    """Run live-feed republish and return a contract-bearing verdict dict (#14183)."""
+    report_out: dict[str, Any] = {}
+    raw = await _prewarm_live_feed_shapes(report_out=report_out)
+    if isinstance(raw, dict):
+        return raw
+    if raw == "disabled":
+        return {
+            "terminal": "skipped",
+            "reason": "disabled",
+            "shapes_published": 0,
+            "shapes_targeted": 0,
+        }
+    if raw == "no_live_shapes":
+        return {
+            "terminal": "complete",
+            "reason": "no_live_shapes",
+            "shapes_published": 0,
+            "shapes_targeted": 0,
+            "pass_wall_capped": False,
+            "budget_left_s": report_out.get("budget_left_s"),
+        }
+    shapes = report_out.get("shapes") or {}
+    total_targets = len(shapes)
+    published = int(raw) if isinstance(raw, (int, float)) else 0
+    pass_wall_capped = bool(report_out.get("pass_wall_capped"))
+    if total_targets == 0:
+        terminal, reason = "complete", "no_live_shapes"
+    elif published == total_targets and not pass_wall_capped:
+        terminal, reason = "complete", "all_shapes_published"
+    elif published > 0:
+        terminal = "partial"
+        reason = "pass_wall_cap" if pass_wall_capped else "partial_shapes_published"
+    else:
+        terminal = "failed"
+        reason = "pass_wall_cap_zero_published" if pass_wall_capped else "zero_shapes_published"
+    return {
+        "terminal": terminal,
+        "reason": reason,
+        "shapes_published": published,
+        "shapes_targeted": total_targets,
+        "pass_wall_capped": pass_wall_capped,
+        "budget_left_s": report_out.get("budget_left_s"),
+        "live_labels": report_out.get("live_labels", []),
+        "absent_labels": report_out.get("absent_labels", []),
+    }
 
 
 async def _warm_season_answers(rc, slug: str, grid: dict, session) -> dict:

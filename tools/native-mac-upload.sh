@@ -1210,6 +1210,7 @@ LOG_DIR="${NATIVE_MAC_UPLOAD_LOG_DIR:-/tmp}"
 ARCHIVE="${NATIVE_MAC_UPLOAD_ARCHIVE:-/tmp/BainLuck-macos-appstore.xcarchive}"
 EXPORT_DIR="${NATIVE_MAC_UPLOAD_EXPORT_DIR:-/tmp/BainLuck-macos-appstore-export}"
 ARCHIVE_LOG="$LOG_DIR/native-mac-upload-archive.txt"
+ARCHIVE_DERIVED_DATA="${NATIVE_MAC_UPLOAD_DERIVED_DATA:-$LOG_DIR/BainLuck-macos-appstore-deriveddata}"
 EXPORT_LOG="$LOG_DIR/native-mac-upload-export.txt"
 DELIVER_LOG="$LOG_DIR/native-mac-upload-deliver.txt"
 SCHEME="${NATIVE_MAC_UPLOAD_SCHEME:-Bain Luck}"
@@ -1401,8 +1402,9 @@ fi
 SPM_STORE="${BAINLUCK_SPM_STORE:-$HOME/Library/Developer/Xcode/DerivedData/Bain_Luck-cwkxplfeuucvrvbplvqqlcgmpcgx/SourcePackages}"
 SPM_FLAGS=()
 if [ -d "$SPM_STORE" ]; then
-  SPM_FLAGS=(-clonedSourcePackagesDirPath "$SPM_STORE")
+  SPM_FLAGS=(-derivedDataPath "$ARCHIVE_DERIVED_DATA" -clonedSourcePackagesDirPath "$SPM_STORE")
   note "spm     : borrowing $SPM_STORE"
+  note "derived : $ARCHIVE_DERIVED_DATA (SourcePackages linked before archive)"
 else
   note "spm     : no store at $SPM_STORE — archive will resolve packages itself"
 fi
@@ -1455,6 +1457,12 @@ if [ "$REUSE_ARCHIVE" = "1" ]; then
   step "reusing macOS archive at $ARCHIVE"
 else
   step "archiving (Release, generic/platform=macOS, $MARKETING_VERSION ($EFFECTIVE_BUILD)); log: $ARCHIVE_LOG"
+  if [ -n "$SPM_STORE" ] && [ -d "$SPM_STORE" ]; then
+    mkdir -p "$ARCHIVE_DERIVED_DATA"
+    if [ ! -d "$ARCHIVE_DERIVED_DATA/SourcePackages" ] || [ -L "$ARCHIVE_DERIVED_DATA/SourcePackages" ]; then
+      ln -sfn "$SPM_STORE" "$ARCHIVE_DERIVED_DATA/SourcePackages"
+    fi
+  fi
   if ! run_archive_step "$PROJECT" "$SCHEME" "$ARCHIVE" "$EFFECTIVE_BUILD" "$MARKETING_VERSION" "$ARCHIVE_LOG" ${SPM_FLAGS[@]+"${SPM_FLAGS[@]}"}; then
     echo; echo "ARCHIVE: FAIL  (log: $ARCHIVE_LOG)"
     if /usr/bin/grep -q "error: " "$ARCHIVE_LOG" 2>/dev/null; then

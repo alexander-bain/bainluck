@@ -320,35 +320,71 @@ struct MediumLiveGamesView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
 
-                HStack(alignment: .top, spacing: 4) {
-                    VStack(alignment: .leading, spacing: 1) {
+                if let secondName = item.secondaryLeader,
+                   let secondPctText = item.secondaryProbabilityText {
+                    Text(item.name)
+                        .font(.system(size: nameSize, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(item.leader)
-                            .font(.system(size: leaderSize, weight: .semibold))
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(nil)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(item.name)
-                            .font(.system(size: nameSize))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(nil)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    VStack(alignment: .trailing, spacing: 1) {
+                            .font(.system(size: leaderSize, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
                         Text(item.probabilityText)
-                            .font(.system(size: 13, weight: .heavy, design: .rounded).monospacedDigit())
+                            .font(.system(size: leaderSize, weight: .heavy, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.primary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
+                    }
 
-                        if let movement = item.movement, movement != 0 {
-                            Text("\(movement > 0 ? "+" : "")\(movement)")
-                                .font(.system(size: 8, weight: .semibold, design: .rounded))
-                                .foregroundStyle(movement > 0 ? .green : .red)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(secondName)
+                            .font(.system(size: leaderSize, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(secondPctText)
+                            .font(.system(size: leaderSize, weight: .heavy, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.leader)
+                                .font(.system(size: leaderSize, weight: .semibold))
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(item.name)
+                                .font(.system(size: nameSize))
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(item.probabilityText)
+                                .font(.system(size: 13, weight: .heavy, design: .rounded).monospacedDigit())
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
+
+                            if let movement = item.movement, movement != 0 {
+                                Text("\(movement > 0 ? "+" : "")\(movement)")
+                                    .font(.system(size: 8, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(movement > 0 ? .green : .red)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
                     }
                 }
@@ -356,6 +392,7 @@ struct MediumLiveGamesView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(LiveGamesWidgetVoiceOver13662.discoverSummary(item))
         }
+        .buttonStyle(.plain)
     }
 
     private var emptyView: some View {
@@ -570,40 +607,64 @@ struct LargeDashboardView: View {
                     .padding(.vertical, 2)
                     .background(Color.secondary.opacity(0.6), in: Capsule())
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(item.leader)
-                        .font(.system(size: 12, weight: .semibold))
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(nil)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(item.name)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(nil)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                if let secondName = item.secondaryLeader,
+                   let secondPctText = item.secondaryProbabilityText {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 12) {
+                            Text("\(item.leader) \(item.probabilityText)")
+                                .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text("\(secondName) \(secondPctText)")
+                                .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                } else {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.leader)
+                            .font(.system(size: 12, weight: .semibold))
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(item.name)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
 
-                Spacer(minLength: 4)
+                    Spacer(minLength: 4)
 
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(item.probabilityText)
-                        .font(.system(size: 14, weight: .heavy, design: .rounded).monospacedDigit())
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-
-                    if let movement = item.movement, movement != 0 {
-                        Text("\(movement > 0 ? "+" : "")\(movement)")
-                            .font(.system(size: 9, weight: .semibold, design: .rounded))
-                            .foregroundStyle(movement > 0 ? .green : .red)
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(item.probabilityText)
+                            .font(.system(size: 14, weight: .heavy, design: .rounded).monospacedDigit())
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
+
+                        if let movement = item.movement, movement != 0 {
+                            Text("\(movement > 0 ? "+" : "")\(movement)")
+                                .font(.system(size: 9, weight: .semibold, design: .rounded))
+                                .foregroundStyle(movement > 0 ? .green : .red)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
                 }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(LiveGamesWidgetVoiceOver13662.discoverSummary(item))
         }
+        .buttonStyle(.plain)
     }
 
     private var emptyView: some View {
@@ -642,7 +703,10 @@ enum LiveGamesWidgetVoiceOver13662 {
     }
 
     static func discoverSummary(_ item: WidgetDiscoverItem) -> String {
-        liveGamesWidgetDiscoverVoiceOverSummary(
+        if let secondName = item.secondaryLeader, let secondPct = item.secondaryProbabilityText {
+            return "\(item.category): \(item.name). \(item.leader) \(item.probabilityText), \(secondName) \(secondPct)"
+        }
+        return liveGamesWidgetDiscoverVoiceOverSummary(
             category: item.category,
             name: item.name,
             leader: item.leader,

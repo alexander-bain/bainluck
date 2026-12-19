@@ -15,6 +15,16 @@
 
 **How supremacy is actually exercised** — it is not a preamble, it has a mechanism. `CLAUDE.md`'s QUEUE LAW binds every queue to name the pillar it serves and the user-visible ship it delivers, and confines architecture work to the substrate of a ship already queued (the RIDER RULE). That is where a pillar stops being a value and starts being a gate: a queue that cannot name its pillar does not run, and a program whose only output is architecture is forbidden regardless of how good the architecture is. The pillars are the WHAT; `CLAUDE.md`'s PROGRESS, NOT MEASUREMENT section is the HOW; ruling 134 governs which lane may measure.
 
+## WHERE JUDGMENT LIVES NOW — read this before the sections below (added 2026-12-12)
+This file holds two kinds of thing, and only one of them is still in force.
+
+- **Still in force:** the four pillars above; THE ONE RULE ABOVE ALL; the eight STANDING RULINGS; the six reliability failure classes; and every product ruling below, meaning what the product shows and why.
+- **History:** the process mechanics below. The lanes called triage, ops and lane4, the Integrator and its lock, the handoff inbox, the staging rules, `YOUR-TURN.md` and operating models v3 to v5 all describe how work ran before Nov 2, 2026. Since then: one branch and one pull request per change, an installed review at the head, and CI as the only integrator (`CLAUDE.md`, "Development Workflow"; `docs/START-HERE.md`). Where a section below says how to hand off, lock, merge or stage, do not follow it.
+
+**Where decisions go now.** Since Nov 2, 2026 the owner's decisions are numbered on the decision log (issue #12538; decisions 1 to 88 are on #12537) and sorted by subject in `docs/STANDING-DECISIONS.md`. Nothing new is appended to this file's body.
+
+**What comes first now.** Decision 777: A (Dec 12, 2026, after version 1.1 was released): reliability is the floor under everything; above it, in order, come users, the evals story, and world-class Content Understanding (`docs/PRD.md` section 2). The headings below that say "CURRENT ARC" or "priority 1" are dated and are kept as the record.
+
 ## HOW TO USE THIS
 The queue-file mechanics live in `.claude/handoff/README.md` + `FABLE-STANDIN.md`. THIS doc is the judgment layer: the standing rulings, the reasoning behind them, and the failure modes to avoid. **The ordered backlog is [GitHub Issues](https://github.com/alexander-bain/bainluck/issues) and nothing else** — priority, status and completion live there, per "Board = the SOLE record" below. `plan_next_10_queues.md` is a retired local snapshot and is not consulted for ordering. Pre-written specs are in `READY-FIXES.md`; deep strategy in `.claude/handoff/strategy_*.md`.
 

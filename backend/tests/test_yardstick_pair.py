@@ -330,7 +330,7 @@ class TestYardstickPairSelection:
         ]
         snow_in_dc = _on_the_fixture_clock(FOR_SCALE_SNOW_IN_DC_DEFINITION)
         feed_1, container_1 = await evaluate_roundup_producer(
-            snow_in_dc, pool_v1
+            snow_in_dc, pool_v1, now=NOW_NOV_4
         )
         assert feed_1 is not None and container_1 is not None
         assert (
@@ -366,7 +366,7 @@ class TestYardstickPairSelection:
             ),
         ]
         feed_2, container_2 = await evaluate_roundup_producer(
-            snow_in_dc, pool_v2
+            snow_in_dc, pool_v2, now=NOW_NOV_4
         )
         assert feed_2 is not None and container_2 is not None
         assert (
@@ -402,7 +402,7 @@ class TestYardstickPairSelection:
             ),
         ]
         feed_3, container_3 = await evaluate_roundup_producer(
-            snow_in_dc, pool_v3
+            snow_in_dc, pool_v3, now=NOW_NOV_4
         )
         assert feed_3 is None and container_3 is None
 
@@ -754,7 +754,9 @@ class TestYardstickPairRefusals:
             ),
         ]
         feed_item, container = await evaluate_roundup_producer(
-            _on_the_fixture_clock(FOR_SCALE_SNOW_IN_BUFFALO_DEFINITION), pool
+            _on_the_fixture_clock(FOR_SCALE_SNOW_IN_BUFFALO_DEFINITION),
+            pool,
+            now=NOW_NOV_4,
         )
         assert feed_item is not None and container is not None
 

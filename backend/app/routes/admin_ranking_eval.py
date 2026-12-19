@@ -30,10 +30,12 @@ and ``ranking_grades``; the writes go only there.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -43,7 +45,7 @@ import urllib.parse
 from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import DBAPIError, OperationalError
@@ -53,7 +55,13 @@ from sqlalchemy.orm import selectinload
 from app.models.models import Event, FuturesMarket, RankingGrade, RankingSlateSnapshot, User
 from app.routes.admin_utils import _check_admin_secret
 from app.services.database import get_db, get_db_rw
+from app.services import cu_label_inbox as cu_inbox_service
+from app.services import guess_ideas
+from app.services import cu_label_search_local, discover_round, fun_choices as choice_service
+from app.utils import fun_choices
+from app.utils import cu_label_inbox as cu_inbox_types
 from app.utils.game_nuggets import reader_league_name
+from app.utils.ranking_grade_card import build_ranking_grade
 from app.utils.sport_keys import SPORT_PREFIX_TO_LLM_CATEGORY
 from app.utils.ranking_eval import (
     OPENING_CARDS,
@@ -66,6 +74,7 @@ from app.utils.ranking_slate_capture import snapshot_ranking_slate
 from app.utils.daily_label_set import (
     DAILY_TRIAGE_CLEAN_CHECKS,
     DAILY_TRIAGE_PLANTED_CHECKS,
+    DAILY_TRIAGE_PREFIX,
     MAX_DAILY_SLATE_AGE_HOURS,
     STALE_SLATE_REFUSAL_MESSAGE,
     build_daily_triage_spec,
@@ -96,6 +105,34 @@ from app.utils.unified_labeling import (
     score_labeler_checks,
     summarize_batch_rows,
 )
+from app.services import private_card_drafts as drafts
+from app.utils import fresh_picks
+from app.utils.fun_label_batch import (
+    FRESH_PREFIX,
+    FUN_BASELINE,
+    FUN_BATCHES,
+    FUN_SECOND_LOOK,
+    fun_reserved,
+    load_fun_specs,
+    saved_title_sha256,
+    second_look_receipt,
+)
+from app.utils.game_cards_label_batch import (
+    BATCH_GAME_CARDS_TRIAGE,
+    OWNER_GAME_CARDS_MAX_ITEMS,
+    _is_missing_table_error,
+    filter_valid_game_card_grade_rows,
+    load_game_cards_triage_spec,
+)
+from app.utils.card_lines_writer import (
+    BATCH_CARD_LINES_PAIR,
+    load_card_lines_pair_spec,
+)
+from app.utils.rodeo_in_play_label_batch import (
+    BATCH_RODEO_IN_PLAY,
+    load_rodeo_in_play_spec,
+)
+from app.utils.label_inbox_order import inbox_list
 from app.utils.label_flagged_list import (
     build_daily_flagged_list,
     count_helper_resolved_flags,
@@ -189,7 +226,10 @@ async def list_ranking_slates(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request, allow_readonly=True)
+    if surface == "label_search":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, allow_readonly=True)
     rows = (
         await db.execute(
             select(
@@ -229,7 +269,10 @@ async def get_ranking_slate(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request, allow_readonly=True)
+    if surface == "label_search":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, allow_readonly=True)
     return slate_row_dict(await _slate_row(db, ref, surface))
 
 
@@ -242,7 +285,10 @@ async def get_grading_sheet(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request, allow_readonly=True)
+    if surface == "label_search":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, allow_readonly=True)
     return grading_sheet(slate_row_dict(await _slate_row(db, slate, surface)), top=top)
 
 
@@ -434,7 +480,10 @@ async def get_grade_deck(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    _check_admin_secret(secret, request=request)
+    if surface == "label_search":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request)
     # Called directly (tests, other handlers), unset params arrive as Query objects.
     slate = slate if isinstance(slate, str) and slate.strip() else None
     size = size if isinstance(size, int) else SPREAD_DECK_SIZE
@@ -522,6 +571,8 @@ async def post_grade(
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict:
     _check_admin_secret(secret, request=request)
+    if body.surface == "label_search":
+        raise HTTPException(status_code=403, detail="Use /search-eval/grade for label_search")
     if not ranking_snapshots_enabled():
         raise HTTPException(status_code=409, detail="RANKING_SNAPSHOTS is off")
     if body.grade not in GRADES:
@@ -535,20 +586,21 @@ async def post_grade(
     order = candidate_order(slate)
     if body.position > len(order) or order[body.position - 1]["item_key"] != body.item_key:
         raise HTTPException(status_code=422, detail="that card is not at that position in the slate")
-    if not has_drawing(order[body.position - 1]["card"]):
+    served_card = order[body.position - 1].get("card")
+    if not has_drawing(served_card):
         raise HTTPException(status_code=422, detail="that card has no stored drawing, so it can't be graded")
-    db.add(
-        RankingGrade(
-            slate_id=body.slate_id,
-            surface=body.surface,
-            grader=grader,
-            expert=not body.kid,
-            position=body.position,
-            item_key=body.item_key,
-            grade=body.grade,
-            note=(body.note or "").strip() or None,
-        )
+    grade_row = build_ranking_grade(
+        slate_id=body.slate_id,
+        surface=body.surface,
+        grader=grader,
+        expert=not body.kid,
+        position=body.position,
+        item_key=body.item_key,
+        grade=body.grade,
+        note=(body.note or "").strip() or None,
+        served_card=served_card,
     )
+    db.add(grade_row)
     await db.commit()
     return {"status": "ok"}
 
@@ -557,6 +609,7 @@ def _decode_grade_row(
     r,
     *,
     item_kinds_by_key: Mapping[str, str] | None = None,
+    include_served_card: bool = False,
 ) -> dict[str, Any]:
     raw_grade = str(r.grade or "")
     item_key = str(r.item_key or "")
@@ -572,7 +625,7 @@ def _decode_grade_row(
         if r.surface in LABEL_SURFACES
         else raw_grade
     )
-    return {
+    row_out = {
         "slate_id": r.slate_id,
         "surface": r.surface,
         "grader": r.grader,
@@ -583,18 +636,24 @@ def _decode_grade_row(
         "note": r.note or "",
         "graded_at": r.graded_at.isoformat() if r.graded_at else None,
     }
+    if include_served_card and getattr(r, "served_card_json", None) is not None:
+        row_out["served_card"] = r.served_card_json
+    return row_out
 
 
 def latest_grades(
     rows,
     *,
     item_kinds_by_key: Mapping[str, str] | None = None,
+    include_served_card: bool = False,
 ) -> list[dict]:
     """One grade per (slate, grader, card): the most recent wins."""
     latest: dict[tuple, dict] = {}
     for r in sorted(rows, key=lambda r: (r.graded_at, r.id or 0)):
         latest[(r.slate_id, r.grader, r.item_key)] = _decode_grade_row(
-            r, item_kinds_by_key=item_kinds_by_key
+            r,
+            item_kinds_by_key=item_kinds_by_key,
+            include_served_card=include_served_card,
         )
     return list(latest.values())
 
@@ -650,6 +709,7 @@ async def get_grades(
     request: Request,
     slate_id: str | None = Query(None, max_length=64),
     days: int = Query(14, ge=1, le=90),
+    include_served_card: bool = Query(False),
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -667,7 +727,10 @@ async def get_grades(
         RankingGrade.surface != SURFACE_SCREENS,
         RankingGrade.surface != SURFACE_SCREENS_UNDONE,
         # #11996 (506: A): unified phone labeling rows stay on /label/* and never mix into /grade card tallies.
-        RankingGrade.surface.notin_(LABEL_SURFACES),
+        RankingGrade.surface.notin_((*LABEL_SURFACES, cu_inbox_types.SURFACE, cu_inbox_types.PASS, cu_inbox_types.PLAYED_UP, cu_inbox_types.PLAYED_DOWN)),
+        RankingGrade.surface != "label_search",
+        RankingGrade.surface != fun_choices.SURFACE,
+        RankingGrade.surface != drafts.SURFACE,
     )
     if slate_id:
         stmt = stmt.where(RankingGrade.slate_id == slate_id)
@@ -676,7 +739,10 @@ async def get_grades(
             RankingGrade.surface != SURFACE_GROUPING,
             RankingGrade.surface != SURFACE_GAME_NUGGETS,
         )
-    grades = latest_grades((await db.execute(stmt)).scalars().all())
+    grades = latest_grades(
+        (await db.execute(stmt)).scalars().all(),
+        include_served_card=include_served_card,
+    )
     return {"grades": grades, "tally": family_tally(grades, now)}
 
 
@@ -1462,18 +1528,18 @@ async def post_grouping_grade(
     if body.position > len(items) or items[body.position - 1]["item_key"] != body.item_key:
         raise HTTPException(status_code=422, detail="that proposed card is not at that position in the deck")
 
-    db.add(
-        RankingGrade(
-            slate_id=body.slate_id,
-            surface=SURFACE_GROUPING,
-            grader=stored_grader,
-            expert=not body.kid,
-            position=body.position,
-            item_key=body.item_key,
-            grade=_GROUPING_TO_DB_GRADE[body.grade],
-            note=(body.note or "").strip() or None,
-        )
+    grade_row = build_ranking_grade(
+        slate_id=body.slate_id,
+        surface=SURFACE_GROUPING,
+        grader=stored_grader,
+        expert=not body.kid,
+        position=body.position,
+        item_key=body.item_key,
+        grade=_GROUPING_TO_DB_GRADE[body.grade],
+        note=(body.note or "").strip() or None,
+        served_card=items[body.position - 1],
     )
+    db.add(grade_row)
     await db.commit()
     return {"status": "ok", "grader": stored_grader}
 
@@ -1654,7 +1720,10 @@ async def get_pair(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """#11937 (171-A): two first tens for one slate, unlabelled, sides random."""
-    _check_admin_secret(secret, request=request)
+    if surface == "label_search":
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request)
     # #13100 (Ruling 277: A): Candidate 2 ended after one morning; the default
     # morning link says nothing is open to grade until Candidate 3 is declared.
     if (
@@ -1714,13 +1783,39 @@ async def post_pair_pick(
     grader = " ".join(body.grader.split())
     if not grader:
         raise HTTPException(status_code=422, detail="grader needs a name")
-    if load_pairs().get(body.slate_id, {}).get(body.pair) is None:
+    explicit_pair = load_pairs().get(body.slate_id, {}).get(body.pair)
+    pair_card: dict[str, Any]
+    missing_reason = "card_unavailable"
+    if explicit_pair is None:
         if body.pair not in _frozen_pair_rankers():
             raise HTTPException(status_code=404, detail="no such pair for this slate")
         # Verify the slate exists before accepting a server-computed morning pair pick.
         row = slate_row_dict(await _slate_row(db, body.slate_id, SURFACE_DISCOVER))
-        if _resolve_pair_keys(row, body.pair) is None:
+        resolved_keys = _resolve_pair_keys(row, body.pair)
+        if resolved_keys is None:
             raise HTTPException(status_code=404, detail="no such pair for this slate")
+        try:
+            served_cards, candidate_cards = _pair_sides(row, list(resolved_keys))
+            pair_card: dict[str, Any] | None = {
+                "pair": body.pair,
+                "keys": list(resolved_keys),
+                "served": served_cards,
+                "candidate": candidate_cards,
+            }
+        except HTTPException:
+            pair_card = None
+            missing_reason = "pair_sides_unavailable"
+    else:
+        pair_card = {"pair": body.pair, "keys": list(explicit_pair)}
+        try:
+            row = slate_row_dict(await _slate_row(db, body.slate_id, SURFACE_DISCOVER))
+            served_cards, candidate_cards = _pair_sides(row, list(explicit_pair))
+            pair_card["served"] = served_cards
+            pair_card["candidate"] = candidate_cards
+        except HTTPException:
+            # Explicit-pair unit tests may omit a stored slate snapshot; record missing-snapshot marker.
+            pair_card = None
+            missing_reason = "pair_slate_unavailable"
     # The first saved pick stands: a pick made again after grading that morning's
     # deck is no longer blind.
     earlier = (await db.execute(
@@ -1738,18 +1833,19 @@ async def post_pair_pick(
     else:
         left_is_candidate = candidate_on_left(body.slate_id, body.pair)
         meaning = "candidate" if (body.choice == "left") == left_is_candidate else "served"
-    db.add(
-        RankingGrade(
-            slate_id=body.slate_id,
-            surface=SURFACE_PAIR,
-            grader=grader,
-            expert=True,
-            position=1,
-            item_key=f"pair:{body.pair}",
-            grade=_PAIR_TO_DB_GRADE[meaning],
-            note=OPENED_NOTE.format("yes" if body.opened_discover_today else "no"),
-        )
+    grade_row = build_ranking_grade(
+        slate_id=body.slate_id,
+        surface=SURFACE_PAIR,
+        grader=grader,
+        expert=True,
+        position=1,
+        item_key=f"pair:{body.pair}",
+        grade=_PAIR_TO_DB_GRADE[meaning],
+        note=OPENED_NOTE.format("yes" if body.opened_discover_today else "no"),
+        served_card=pair_card,
+        missing_reason=missing_reason,
     )
+    db.add(grade_row)
     await db.commit()
     return {"status": "ok"}
 
@@ -1995,18 +2091,18 @@ async def post_size_pair_pick(
         left_is_a = size_pair_a_on_left(body.slate_id, body.pair_id)
         meaning = "a" if (body.choice == "left") == left_is_a else "b"
 
-    db.add(
-        RankingGrade(
-            slate_id=body.slate_id,
-            surface=SURFACE_SIZE_PAIRS,
-            grader=grader,
-            expert=True,
-            position=int(pair.get("index") or 1),
-            item_key=item_key,
-            grade=_SIZE_PAIR_TO_DB_GRADE[meaning],
-            note=None,
-        )
+    grade_row = build_ranking_grade(
+        slate_id=body.slate_id,
+        surface=SURFACE_SIZE_PAIRS,
+        grader=grader,
+        expert=True,
+        position=int(pair.get("index") or 1),
+        item_key=item_key,
+        grade=_SIZE_PAIR_TO_DB_GRADE[meaning],
+        note=None,
+        served_card=pair,
     )
+    db.add(grade_row)
     await db.commit()
     return {"status": "ok", "pair_id": body.pair_id}
 
@@ -2298,17 +2394,17 @@ async def post_screen_grade(
     )).scalars().all()
     if earlier:
         raise HTTPException(status_code=409, detail="already graded")
-    db.add(
-        RankingGrade(
-            slate_id=_screen_slate(body.week),
-            surface=SURFACE_SCREENS,
-            grader=grader,
-            expert=True,
-            position=body.n,
-            item_key=f"screen:{screen_id}",
-            grade=_SCREEN_TO_DB_GRADE[body.grade],
-        )
+    grade_row = build_ranking_grade(
+        slate_id=_screen_slate(body.week),
+        surface=SURFACE_SCREENS,
+        grader=grader,
+        expert=True,
+        position=body.n,
+        item_key=f"screen:{screen_id}",
+        grade=_SCREEN_TO_DB_GRADE[body.grade],
+        served_card=screens[body.n - 1],
     )
+    db.add(grade_row)
     await db.commit()
     return {"status": "ok"}
 
@@ -2587,7 +2683,16 @@ def _select_eval_events(events: list[Event], *, limit: int) -> list[Event]:
 
 def _summarize_game_nugget_grades(rows: list[RankingGrade]) -> dict[str, Any]:
     latest_by_pair: dict[tuple[str, str], RankingGrade] = {}
-    for r in sorted(rows, key=lambda x: (x.graded_at or datetime.min.replace(tzinfo=timezone.utc), x.id or 0)):
+
+    def _sort_key(x: RankingGrade) -> tuple[datetime, int]:
+        dt = x.graded_at
+        if dt is None:
+            dt = datetime.min.replace(tzinfo=timezone.utc)
+        elif dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (dt, x.id or 0)
+
+    for r in sorted(rows, key=_sort_key):
         latest_by_pair[(str(r.grader or "").lower(), str(r.item_key or ""))] = r
 
     yes_count = 0
@@ -3041,18 +3146,38 @@ async def post_game_nugget_grade(
     slate_id = _game_nugget_slate_id(body.slate_id, now)
     item_key = _game_nugget_item_key(body.event_id, body.nugget_id)
 
-    db.add(
-        RankingGrade(
-            slate_id=slate_id,
-            surface=SURFACE_GAME_NUGGETS,
-            grader=grader,
-            expert=True,
-            position=body.position,
-            item_key=item_key,
-            grade=_GAME_NUGGET_TO_DB_GRADE[grade_val],
-            note=(body.note or "").strip() or None,
-        )
+    from app.routes.events import build_event_nuggets
+
+    served_nugget: Mapping[str, Any] | None = None
+    missing_reason = "nugget_not_in_rebuilt_list"
+    try:
+        payload = await build_event_nuggets(int(body.event_id), db, now=now)
+    except HTTPException as err:
+        payload = None
+        missing_reason = f"game_nuggets_rebuild_http_{err.status_code}"
+    except Exception:
+        payload = None
+        missing_reason = "game_nuggets_rebuild_failed"
+    if isinstance(payload, Mapping):
+        for candidate in payload.get("nuggets") or ():
+            if str(candidate.get("id")) == str(body.nugget_id):
+                served_nugget = candidate
+                break
+
+    grade_row = build_ranking_grade(
+        slate_id=slate_id,
+        surface=SURFACE_GAME_NUGGETS,
+        grader=grader,
+        expert=True,
+        position=body.position,
+        item_key=item_key,
+        grade=_GAME_NUGGET_TO_DB_GRADE[grade_val],
+        note=(body.note or "").strip() or None,
+        served_card=served_nugget,
+        missing_reason=missing_reason,
+        rebuilt_at_answer=(served_nugget is not None),
     )
+    db.add(grade_row)
     await db.commit()
     return {"status": "ok", "item_key": item_key, "grade": grade_val, "grader": grader}
 
@@ -3158,6 +3283,220 @@ def _is_missing_slate_table_error(exc: Exception) -> bool:
     )
 
 
+_LABEL_SLATE_CACHE_MAX = 32
+_LABEL_SLATE_CACHE_MAX_BYTES = 8 * 1024 * 1024  # 8 MiB serialized slim-slate ceiling
+_LABEL_OWNER_KEPT_CACHE_MAX = 8
+_LABEL_GAME_CARDS_CACHE_MAX = 4
+_LABEL_GAME_CARDS_CACHE_TTL_S = 30.0
+_LABEL_OFFERED_DAYS_CACHE_MAX = 4
+
+# Process-memory bounded L1 caches for /api/admin/ranking/label/* (#14074).
+# Every entry is keyed/validated by cheap immutable DB metadata stamps so new
+# slates, cards, or owner Keep grades invalidate immediately, and disabled under
+# PYTEST_CURRENT_TEST unless a test explicitly enables `_LABEL_L1_CACHE_OVERRIDE`.
+# Slates are projected to the exact fields read by daily/flagged label builders
+# before caching and bounded by both entry count (32) and total bytes (8 MiB).
+_DISCOVER_SLATE_BY_ID_L1: OrderedDict[str, tuple[str, int, dict[str, Any]]] = OrderedDict()
+_OWNER_KEPT_CARDS_L1: OrderedDict[tuple[Any, ...], list[dict[str, Any]]] = OrderedDict()
+_GAME_CARDS_SPEC_L1: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]] = OrderedDict()
+_OFFERED_DAYS_L1: OrderedDict[tuple[Any, ...], set[str]] = OrderedDict()
+_LABEL_L1_CACHE_OVERRIDE: bool | None = None
+
+
+def _label_l1_cache_enabled() -> bool:
+    if _LABEL_L1_CACHE_OVERRIDE is not None:
+        return bool(_LABEL_L1_CACHE_OVERRIDE)
+    return not bool(os.getenv("PYTEST_CURRENT_TEST"))
+
+
+def _reset_label_l1_caches_for_tests() -> None:
+    _DISCOVER_SLATE_BY_ID_L1.clear()
+    _OWNER_KEPT_CARDS_L1.clear()
+    _GAME_CARDS_SPEC_L1.clear()
+    _OFFERED_DAYS_L1.clear()
+
+
+def _slim_slate_candidate_for_label(cand: Any) -> Any:
+    """Keep only the fields read by daily triage and flagged-card builders."""
+    if not isinstance(cand, dict):
+        return cand
+    out: dict[str, Any] = {}
+    for key in ("item_key", "type", "headline", "title", "category", "date_line", "source", "probability"):
+        if key in cand and cand[key] is not None:
+            out[key] = cand[key]
+    src_card = cand.get("card")
+    if not isinstance(src_card, dict):
+        return out
+    c_out: dict[str, Any] = {}
+    for key in (
+        "type",
+        "headline",
+        "title",
+        "category",
+        "date_line",
+        "source",
+        "layout",
+        "footer_note",
+        "preview_rows",
+    ):
+        if key in src_card and src_card[key] is not None:
+            c_out[key] = src_card[key]
+    kind = str(src_card.get("type") or cand.get("type") or "").strip().lower()
+    data = src_card.get("data")
+    if isinstance(data, dict):
+        d_out: dict[str, Any] = {}
+        for key in ("id", "key"):
+            if key in data and data[key] is not None:
+                d_out[key] = data[key]
+        if kind == "futures":
+            for key in ("name", "llm_sport_category", "sport_name", "sport", "sources", "resolution_date"):
+                if key in data and data[key] is not None:
+                    d_out[key] = data[key]
+            raw_outcomes = data.get("top_outcomes") if data.get("top_outcomes") else data.get("outcomes")
+            if isinstance(raw_outcomes, list):
+                out_key = "top_outcomes" if data.get("top_outcomes") else "outcomes"
+                d_out[out_key] = [
+                    {
+                        ok: o[ok]
+                        for ok in ("name", "label", "probability", "rendered_percent")
+                        if ok in o
+                    }
+                    for o in raw_outcomes[:4]
+                    if isinstance(o, dict)
+                ]
+        elif kind == "event":
+            for key in (
+                "home_team",
+                "away_team",
+                "sport_label",
+                "sport_name",
+                "sport",
+                "hero_probability",
+                "commence_time",
+            ):
+                if key in data and data[key] is not None:
+                    d_out[key] = data[key]
+        elif kind == "bundle":
+            for key in ("title", "category"):
+                if key in data and data[key] is not None:
+                    d_out[key] = data[key]
+            members = data.get("items") or ()
+            slim_members: list[dict[str, Any]] = []
+            found_cat = bool(cand.get("category") or data.get("category"))
+            for idx, member in enumerate(members):
+                if not isinstance(member, dict):
+                    continue
+                md = member.get("data") or {}
+                if not isinstance(md, dict):
+                    continue
+                if idx < 3 or (not found_cat and md.get("llm_sport_category")):
+                    s_md: dict[str, Any] = {
+                        key: md[key]
+                        for key in ("name", "llm_sport_category")
+                        if key in md and md[key] is not None
+                    }
+                    if idx < 3:
+                        mo = md.get("top_outcomes") or ()
+                        if isinstance(mo, list) and mo and isinstance(mo[0], dict):
+                            s_md["top_outcomes"] = [
+                                {
+                                    ok: mo[0][ok]
+                                    for ok in ("probability", "rendered_percent")
+                                    if ok in mo[0]
+                                }
+                            ]
+                    slim_members.append({"data": s_md})
+                    if md.get("llm_sport_category"):
+                        found_cat = True
+                    if idx >= 2 and found_cat:
+                        break
+            d_out["items"] = slim_members
+        elif kind == "tournament":
+            for key in ("name", "start_date", "commence_time"):
+                if key in data and data[key] is not None:
+                    d_out[key] = data[key]
+            golfers = data.get("golfers")
+            if isinstance(golfers, list):
+                d_out["golfers"] = [
+                    {
+                        gk: g[gk]
+                        for gk in ("name", "probability", "win_probability")
+                        if gk in g
+                    }
+                    for g in golfers[:3]
+                    if isinstance(g, dict)
+                ]
+        c_out["data"] = d_out
+    out["card"] = c_out
+    return out
+
+
+def _slim_slate_for_label_l1(slate: dict[str, Any]) -> dict[str, Any]:
+    """Strip unreferenced blob fields from a Discover slate snapshot before L1 caching."""
+    return {
+        "id": slate.get("id"),
+        "surface": slate.get("surface"),
+        "slate_id": slate.get("slate_id"),
+        "captured_at": slate.get("captured_at"),
+        "ranker_version": slate.get("ranker_version"),
+        "served_order": list(slate.get("served_order") or ()),
+        "candidates": [_slim_slate_candidate_for_label(c) for c in (slate.get("candidates") or ())],
+    }
+
+
+def _l1_get_slate_by_id(row_id: str, cap_stamp: str) -> dict[str, Any] | None:
+    if not _label_l1_cache_enabled():
+        return None
+    cached = _DISCOVER_SLATE_BY_ID_L1.get(row_id)
+    if cached is None or cached[0] != cap_stamp:
+        return None
+    _DISCOVER_SLATE_BY_ID_L1.move_to_end(row_id)
+    return cached[2]
+
+
+def _l1_put_slate_by_id(row_id: str, cap_stamp: str, slate: dict[str, Any]) -> dict[str, Any]:
+    slim_slate = _slim_slate_for_label_l1(slate)
+    if not _label_l1_cache_enabled():
+        return slim_slate
+    entry_bytes = len(json.dumps(slim_slate, separators=(",", ":"), default=str).encode("utf-8"))
+    if entry_bytes > _LABEL_SLATE_CACHE_MAX_BYTES:
+        _DISCOVER_SLATE_BY_ID_L1.pop(row_id, None)
+        return slim_slate
+    _DISCOVER_SLATE_BY_ID_L1[row_id] = (cap_stamp, entry_bytes, slim_slate)
+    _DISCOVER_SLATE_BY_ID_L1.move_to_end(row_id)
+    total_bytes = sum(entry[1] for entry in _DISCOVER_SLATE_BY_ID_L1.values())
+    while _DISCOVER_SLATE_BY_ID_L1 and (
+        len(_DISCOVER_SLATE_BY_ID_L1) > _LABEL_SLATE_CACHE_MAX
+        or total_bytes > _LABEL_SLATE_CACHE_MAX_BYTES
+    ):
+        _, (_, evicted_bytes, _) = _DISCOVER_SLATE_BY_ID_L1.popitem(last=False)
+        total_bytes -= evicted_bytes
+    return slim_slate
+
+
+def _cap_stamp_str(captured_at: Any) -> str:
+    if captured_at is None:
+        return ""
+    if isinstance(captured_at, datetime):
+        return captured_at.isoformat()
+    return str(captured_at)
+
+
+def _record_slate_in_request_cache(
+    slate_cache: dict[str, dict[str, Any] | None] | None,
+    slate: dict[str, Any],
+    *,
+    is_latest: bool = False,
+) -> None:
+    if slate_cache is None:
+        return
+    if is_latest:
+        slate_cache.setdefault("__latest__", slate)
+    day_key = slate_day_str(slate, today_daily_date_str())
+    if day_key:
+        slate_cache.setdefault(day_key, slate)
+
+
 async def _load_discover_slate_for_day(
     db: AsyncSession,
     day_str: str | None = None,
@@ -3165,52 +3504,104 @@ async def _load_discover_slate_for_day(
     allow_fallback_within_48h: bool = False,
     enforce_freshness: bool = True,
     now: datetime | None = None,
+    slate_cache: dict[str, dict[str, Any] | None] | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Load the requested day's Discover slate or fallback (<=48h only).
 
     Returns ``(slate_dict_or_None, refused_as_stale)``. Raises HTTP 503 on database errors
     so outages never disguise themselves as an empty/missing slate.
     """
+    def _finish(slate_obj: dict[str, Any] | None) -> tuple[dict[str, Any] | None, bool]:
+        if slate_obj is None:
+            return None, False
+        if enforce_freshness and not slate_age_ok(
+            slate_obj, now=now, max_age_hours=MAX_DAILY_SLATE_AGE_HOURS
+        ):
+            return None, True
+        return slate_obj, False
+
+    if slate_cache is not None:
+        if day_str and day_str in slate_cache:
+            day_cached = slate_cache[day_str]
+            if day_cached is not None:
+                return _finish(day_cached)
+            if not allow_fallback_within_48h:
+                return None, False
+            if "__latest__" in slate_cache:
+                return _finish(slate_cache["__latest__"])
+        elif not day_str and "__latest__" in slate_cache:
+            return _finish(slate_cache["__latest__"])
+
     try:
         base_stmt = select(RankingSlateSnapshot).where(
             RankingSlateSnapshot.surface == SURFACE_DISCOVER
         )
-        if day_str:
-            bounds = slate_date_bounds(day_str)
-            if bounds is not None:
-                row = (
+        use_l1 = _label_l1_cache_enabled()
+
+        async def _load_one(where_stmt) -> dict[str, Any] | None:
+            if use_l1:
+                meta = (
                     await db.execute(
-                        base_stmt.where(
-                            RankingSlateSnapshot.captured_at >= bounds[0],
-                            RankingSlateSnapshot.captured_at < bounds[1],
+                        select(
+                            RankingSlateSnapshot.id,
+                            RankingSlateSnapshot.captured_at,
                         )
+                        .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
+                        .where(where_stmt)
                         .order_by(RankingSlateSnapshot.captured_at.desc())
                         .limit(1)
                     )
+                ).first()
+                if meta is None:
+                    return None
+                rid, rcap = str(meta[0]), _cap_stamp_str(meta[1])
+                cached = _l1_get_slate_by_id(rid, rcap)
+                if cached is not None:
+                    return cached
+                full_row = (
+                    await db.execute(
+                        select(RankingSlateSnapshot).where(RankingSlateSnapshot.id == meta[0])
+                    )
                 ).scalars().first()
-                if row is not None:
-                    slate = slate_row_dict(row)
-                    if enforce_freshness and not slate_age_ok(
-                        slate, now=now, max_age_hours=MAX_DAILY_SLATE_AGE_HOURS
-                    ):
-                        return None, True
-                    return slate, False
+                if full_row is None:
+                    return None
+                slate_dict = _l1_put_slate_by_id(rid, rcap, slate_row_dict(full_row))
+                return slate_dict
+
+            full_row = (
+                await db.execute(
+                    base_stmt.where(where_stmt)
+                    .order_by(RankingSlateSnapshot.captured_at.desc())
+                    .limit(1)
+                )
+            ).scalars().first()
+            if full_row is None:
+                return None
+            return slate_row_dict(full_row)
+
+        if day_str:
+            bounds = slate_date_bounds(day_str)
+            if bounds is not None:
+                slate = await _load_one(
+                    (RankingSlateSnapshot.captured_at >= bounds[0])
+                    & (RankingSlateSnapshot.captured_at < bounds[1])
+                )
+                if slate_cache is not None:
+                    slate_cache[day_str] = slate
+                if slate is not None:
+                    return _finish(slate)
                 if not allow_fallback_within_48h:
                     return None, False
 
-        row = (
-            await db.execute(
-                base_stmt.order_by(RankingSlateSnapshot.captured_at.desc()).limit(1)
-            )
-        ).scalars().first()
-        if row is None:
-            return None, False
-        slate = slate_row_dict(row)
-        if enforce_freshness and not slate_age_ok(
-            slate, now=now, max_age_hours=MAX_DAILY_SLATE_AGE_HOURS
-        ):
-            return None, True
-        return slate, False
+        if slate_cache is not None and "__latest__" in slate_cache:
+            return _finish(slate_cache["__latest__"])
+
+        slate = await _load_one(text("1=1"))
+        if slate_cache is not None:
+            slate_cache["__latest__"] = slate
+            if slate is not None:
+                _record_slate_in_request_cache(slate_cache, slate, is_latest=True)
+        return _finish(slate)
     except (OperationalError, DBAPIError) as err:
         if _is_missing_slate_table_error(err):
             return None, False
@@ -3240,16 +3631,27 @@ async def _prior_triage_answered_keys(
     return {str(k) for k in rows if k}
 
 
-async def _load_owner_kept_triage_cards(db: AsyncSession) -> list[dict[str, Any]]:
-    """Load real cards recently marked Keep by the owner for known-clean checks."""
-    keep_grade = SURFACE_TO_DB_MAP[SURFACE_LABEL_TRIAGE]["keep"]
+async def _load_owner_kept_triage_cards(
+    db: AsyncSession,
+    *,
+    slate_cache: dict[str, dict[str, Any] | None] | None = None,
+) -> list[dict[str, Any]]:
+    """Load real cards recently marked Keep or Great by the owner for known-clean checks."""
+    keep_grades = (
+        SURFACE_TO_DB_MAP[SURFACE_LABEL_TRIAGE]["keep"],
+        SURFACE_TO_DB_MAP[SURFACE_LABEL_TRIAGE]["great"],
+    )
     kept_keys_rows = (
         await db.execute(
             select(RankingGrade.item_key)
             .where(
                 RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                or_(
+                    RankingGrade.slate_id == "label-triage-v1",
+                    RankingGrade.slate_id.like(f"{DAILY_TRIAGE_PREFIX}%"),
+                ),
                 RankingGrade.expert.is_(True),
-                RankingGrade.grade == keep_grade,
+                RankingGrade.grade.in_(keep_grades),
             )
             .order_by(RankingGrade.graded_at.desc())
             .limit(120)
@@ -3265,15 +3667,73 @@ async def _load_owner_kept_triage_cards(db: AsyncSession) -> list[dict[str, Any]
     if not wanted_keys:
         return []
 
+    use_l1 = _label_l1_cache_enabled()
     try:
-        slate_rows = (
-            await db.execute(
-                select(RankingSlateSnapshot)
-                .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
-                .order_by(RankingSlateSnapshot.captured_at.desc())
-                .limit(7)
-            )
-        ).scalars().all()
+        if use_l1:
+            meta_rows = (
+                await db.execute(
+                    select(
+                        RankingSlateSnapshot.id,
+                        RankingSlateSnapshot.captured_at,
+                    )
+                    .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
+                    .order_by(RankingSlateSnapshot.captured_at.desc())
+                    .limit(7)
+                )
+            ).all()
+            meta_stamps = [(str(rid), _cap_stamp_str(cap)) for rid, cap in meta_rows]
+            slates_by_id: dict[str, dict[str, Any]] = {}
+            missing_ids: list[str] = []
+            for rid, cap_stamp in meta_stamps:
+                cached_slate = _l1_get_slate_by_id(rid, cap_stamp)
+                if cached_slate is not None:
+                    slates_by_id[rid] = cached_slate
+                else:
+                    missing_ids.append(rid)
+            if missing_ids:
+                fetched_rows = (
+                    await db.execute(
+                        select(RankingSlateSnapshot).where(
+                            RankingSlateSnapshot.id.in_(missing_ids)
+                        )
+                    )
+                ).scalars().all()
+                for row in fetched_rows:
+                    rid = str(row.id)
+                    cap_stamp = _cap_stamp_str(row.captured_at)
+                    sdict = _l1_put_slate_by_id(rid, cap_stamp, slate_row_dict(row))
+                    slates_by_id[rid] = sdict
+
+            slates_ordered: list[dict[str, Any]] = []
+            for idx, (rid, _cap_stamp) in enumerate(meta_stamps):
+                sdict = slates_by_id.get(rid)
+                if sdict is not None:
+                    slates_ordered.append(sdict)
+                    _record_slate_in_request_cache(
+                        slate_cache, sdict, is_latest=(idx == 0)
+                    )
+
+            owner_cache_key = (tuple(wanted_keys), tuple(meta_stamps))
+            cached_kept = _OWNER_KEPT_CARDS_L1.get(owner_cache_key)
+            if cached_kept is not None:
+                _OWNER_KEPT_CARDS_L1.move_to_end(owner_cache_key)
+                return list(cached_kept)
+        else:
+            slate_rows = (
+                await db.execute(
+                    select(RankingSlateSnapshot)
+                    .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
+                    .order_by(RankingSlateSnapshot.captured_at.desc())
+                    .limit(7)
+                )
+            ).scalars().all()
+            slates_ordered = []
+            for idx, row in enumerate(slate_rows):
+                sdict = slate_row_dict(row)
+                slates_ordered.append(sdict)
+                _record_slate_in_request_cache(
+                    slate_cache, sdict, is_latest=(idx == 0)
+                )
     except (OperationalError, DBAPIError) as err:
         if _is_missing_slate_table_error(err):
             return []
@@ -3283,8 +3743,7 @@ async def _load_owner_kept_triage_cards(db: AsyncSession) -> list[dict[str, Any]
         ) from err
 
     cand_by_key: dict[str, dict[str, Any]] = {}
-    for row in slate_rows:
-        slate = slate_row_dict(row)
+    for slate in slates_ordered:
         for cand in slate.get("candidates") or ():
             if not isinstance(cand, dict):
                 continue
@@ -3293,7 +3752,60 @@ async def _load_owner_kept_triage_cards(db: AsyncSession) -> list[dict[str, Any]
                 card_item = feed_candidate_to_triage_card(cand)
                 if card_item is not None:
                     cand_by_key[ckey] = card_item
-    return [cand_by_key[k] for k in wanted_keys if k in cand_by_key]
+    result = [cand_by_key[k] for k in wanted_keys if k in cand_by_key]
+    if use_l1:
+        _OWNER_KEPT_CARDS_L1[owner_cache_key] = result
+        _OWNER_KEPT_CARDS_L1.move_to_end(owner_cache_key)
+        while len(_OWNER_KEPT_CARDS_L1) > _LABEL_OWNER_KEPT_CACHE_MAX:
+            _OWNER_KEPT_CARDS_L1.popitem(last=False)
+    return list(result)
+
+
+async def _load_offered_days(db: AsyncSession, today_day: str) -> set[str] | None:
+    try:
+        if _label_l1_cache_enabled():
+            head = (
+                await db.execute(
+                    select(
+                        RankingSlateSnapshot.id,
+                        RankingSlateSnapshot.captured_at,
+                    )
+                    .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
+                    .order_by(RankingSlateSnapshot.captured_at.desc())
+                    .limit(1)
+                )
+            ).first()
+            head_key = (
+                today_day,
+                str(head[0]) if head is not None else "",
+                _cap_stamp_str(head[1]) if head is not None else "",
+            )
+            cached_days = _OFFERED_DAYS_L1.get(head_key)
+            if cached_days is not None:
+                _OFFERED_DAYS_L1.move_to_end(head_key)
+                return set(cached_days)
+
+        slate_ts_rows = (
+            await db.execute(
+                select(RankingSlateSnapshot.captured_at)
+                .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
+                .order_by(RankingSlateSnapshot.captured_at.desc())
+                .limit(180)
+            )
+        ).scalars().all()
+        days = {
+            slate_day_str({"captured_at": ts}, today_day)
+            for ts in slate_ts_rows
+            if ts is not None
+        }
+        if _label_l1_cache_enabled():
+            _OFFERED_DAYS_L1[head_key] = set(days)
+            _OFFERED_DAYS_L1.move_to_end(head_key)
+            while len(_OFFERED_DAYS_L1) > _LABEL_OFFERED_DAYS_CACHE_MAX:
+                _OFFERED_DAYS_L1.popitem(last=False)
+        return days
+    except (OperationalError, DBAPIError):
+        return None
 
 
 async def _compute_helper_daily_streak(
@@ -3302,18 +3814,24 @@ async def _compute_helper_daily_streak(
     *,
     allowed_categories: list[str] | None = None,
     owner_kept_cards: list[dict[str, Any]] | None = None,
+    triage_rows: Sequence[tuple[str, str]] | None = None,
+    slate_cache: dict[str, dict[str, Any] | None] | None = None,
 ) -> int:
     """Count consecutive Pacific calendar days where `clean_grader` finished their set."""
     if not clean_grader:
         return 0
     rows = (
-        await db.execute(
-            select(RankingGrade.slate_id, RankingGrade.item_key).where(
-                RankingGrade.surface == SURFACE_LABEL_TRIAGE,
-                RankingGrade.grader == clean_grader,
+        list(triage_rows)
+        if triage_rows is not None
+        else (
+            await db.execute(
+                select(RankingGrade.slate_id, RankingGrade.item_key).where(
+                    RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                    RankingGrade.grader == clean_grader,
+                )
             )
-        )
-    ).all()
+        ).all()
+    )
     answered_by_day: dict[str, set[str]] = {}
     for slate_id, item_key in rows:
         day_str = parse_daily_triage_date(str(slate_id or ""))
@@ -3325,24 +3843,61 @@ async def _compute_helper_daily_streak(
     kept_cards = (
         owner_kept_cards
         if owner_kept_cards is not None
-        else await _load_owner_kept_triage_cards(db)
+        else await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
     )
     today_day = today_daily_date_str()
+    offered_days = await _load_offered_days(db, today_day)
+
+    if offered_days is not None:
+        walk_days = sorted(
+            (d for d in (set(answered_by_day) | offered_days) if d <= today_day),
+            reverse=True,
+        )
+    else:
+        walk_days = sorted((d for d in answered_by_day if d <= today_day), reverse=True)
+
     completed_days: list[str] = []
-    # Check most recent days first until we break streak.
-    for day_str in sorted(answered_by_day.keys(), reverse=True):
+    sorted_asc_days = sorted(answered_by_day.keys())
+    suffix_union: dict[str, set[str]] = {}
+    acc: set[str] = set()
+    for d in sorted_asc_days:
+        suffix_union[d] = set(acc)
+        acc |= answered_by_day[d]
+
+    local_slate_cache = slate_cache if slate_cache is not None else {}
+    today_dt = date.fromisoformat(today_day)
+
+    # Walk newest-first and break as soon as the consecutive streak ends so
+    # historical slates behind a broken day never trigger extra Postgres reads.
+    for day_str in walk_days:
+        if offered_days is None:
+            day_dt = date.fromisoformat(day_str)
+            min_expected_dt = (
+                date.fromisoformat(completed_days[-1]) - timedelta(days=1)
+                if completed_days
+                else today_dt - timedelta(days=1)
+            )
+            if day_dt < min_expected_dt:
+                break
+
+        if day_str not in answered_by_day:
+            if day_str == today_day:
+                continue
+            break
+
         slate, _ = await _load_discover_slate_for_day(
-            db, day_str, allow_fallback_within_48h=False, enforce_freshness=False
+            db,
+            day_str,
+            allow_fallback_within_48h=False,
+            enforce_freshness=False,
+            slate_cache=local_slate_cache,
         )
         if slate is None:
+            if day_str != today_day and (offered_days is None or day_str in offered_days):
+                break
             continue
         batch_id = daily_triage_batch_id(day_str)
-        prior_done = {
-            ikey
-            for other_day, ikeys in answered_by_day.items()
-            if other_day < day_str
-            for ikey in ikeys
-        }
+        prior_done = suffix_union.get(day_str, set())
         day_spec = build_daily_triage_spec(
             slate,
             day_str=day_str,
@@ -3360,28 +3915,98 @@ async def _compute_helper_daily_streak(
         expected_keys = {item["item_key"] for item in day_items}
         if expected_keys and expected_keys.issubset(answered_by_day[day_str]):
             completed_days.append(day_str)
-
-    offered_days: set[str] | None = None
-    try:
-        slate_ts_rows = (
-            await db.execute(
-                select(RankingSlateSnapshot.captured_at)
-                .where(RankingSlateSnapshot.surface == SURFACE_DISCOVER)
-                .order_by(RankingSlateSnapshot.captured_at.desc())
-                .limit(180)
-            )
-        ).scalars().all()
-        offered_days = {
-            slate_day_str({"captured_at": ts}, today_day)
-            for ts in slate_ts_rows
-            if ts is not None
-        }
-    except (OperationalError, DBAPIError):
-        offered_days = None
+        elif day_str != today_day and (offered_days is None or day_str in offered_days):
+            break
 
     return compute_daily_completion_streak(
         completed_days, today_str=today_day, offered_days=offered_days
     )
+
+
+async def _load_cached_game_cards_triage_spec(
+    db: AsyncSession,
+    *,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Load Game cards batch spec with a stamp-validated short L1 cache (#14074)."""
+    if not _label_l1_cache_enabled():
+        if limit is None:
+            return await load_game_cards_triage_spec(db)
+        return await load_game_cards_triage_spec(db, limit=limit)
+
+    from app.models.models import GuessDailyEdition, GuessRodeoCard
+    from app.utils.owner_card_ratings import OWNER_CARD_RATINGS_PATH
+
+    ed_stamp = None
+    try:
+        ed_stamp = (
+            await db.execute(
+                select(
+                    func.count(GuessDailyEdition.day_pt),
+                    func.max(GuessDailyEdition.day_pt),
+                    func.max(GuessDailyEdition.frozen_at),
+                )
+            )
+        ).first()
+    except (OperationalError, DBAPIError) as err:
+        if not _is_missing_table_error(err):
+            raise
+
+    rodeo_stamp = None
+    try:
+        rodeo_stamp = (
+            await db.execute(
+                select(
+                    func.count(GuessRodeoCard.id),
+                    func.max(GuessRodeoCard.id),
+                    func.max(GuessRodeoCard.updated_at),
+                )
+            )
+        ).first()
+    except (OperationalError, DBAPIError) as err:
+        if not _is_missing_table_error(err):
+            raise
+    try:
+        ratings_mtime = OWNER_CARD_RATINGS_PATH.stat().st_mtime_ns
+    except OSError:
+        ratings_mtime = 0
+
+    cache_key = (
+        today_daily_date_str(),
+        limit,
+        (int(ed_stamp[0] or 0), str(ed_stamp[1] or ""), _cap_stamp_str(ed_stamp[2]))
+        if ed_stamp is not None
+        else (0, "", ""),
+        (
+            int(rodeo_stamp[0] or 0),
+            int(rodeo_stamp[1] or 0),
+            _cap_stamp_str(rodeo_stamp[2]),
+        )
+        if rodeo_stamp is not None
+        else (0, 0, ""),
+        int(ratings_mtime),
+    )
+    now_mono = time.monotonic()
+    cached = _GAME_CARDS_SPEC_L1.get(cache_key)
+    if cached is not None and (now_mono - cached[0]) < _LABEL_GAME_CARDS_CACHE_TTL_S:
+        _GAME_CARDS_SPEC_L1.move_to_end(cache_key)
+        return dict(cached[1])
+
+    spec = (
+        await load_game_cards_triage_spec(db)
+        if limit is None
+        else await load_game_cards_triage_spec(db, limit=limit)
+    )
+    _GAME_CARDS_SPEC_L1[cache_key] = (now_mono, spec)
+    _GAME_CARDS_SPEC_L1.move_to_end(cache_key)
+    while len(_GAME_CARDS_SPEC_L1) > _LABEL_GAME_CARDS_CACHE_MAX:
+        _GAME_CARDS_SPEC_L1.popitem(last=False)
+    return dict(spec)
+
+
+OWNER_LABEL_BATCHES = (
+    "search-first-200-v1", BATCH_RODEO_IN_PLAY, BATCH_CARD_LINES_PAIR, *FUN_BATCHES, fun_choices.BATCH,
+)
 
 
 async def _resolve_label_batch_spec(
@@ -3391,8 +4016,48 @@ async def _resolve_label_batch_spec(
     clean_grader: str,
     allowed_categories: list[str] | None,
     owner_kept_cards: list[dict[str, Any]] | None = None,
+    slate_cache: dict[str, dict[str, Any] | None] | None = None,
+    include_rodeo_grade_retired: bool = False,
+    owner: bool = False,
+    request: Request | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return ``(spec, daily_spec_override_or_None)`` for static or daily batches."""
+    if batch_id.startswith(FRESH_PREFIX):
+        if not owner:
+            raise HTTPException(403, "Owner access required.")
+        if batch_id != FRESH_PREFIX + today_daily_date_str():
+            raise HTTPException(404, "no such labeling batch")
+        try:
+            spec = await fresh_picks.load(db)
+        except fresh_picks.Incomplete:
+            raise HTTPException(409, "This set is unavailable. Your saved choices are safe.") from None
+        if not spec or spec["batch_id"] != batch_id:
+            raise HTTPException(404, "no such labeling batch")
+        return spec, spec
+    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        spec = await guess_ideas.resolve(db, request, batch_id, allowed_categories)
+        return spec, spec
+    if batch_id in FUN_BATCHES:
+        owner_grader = clean_grader if owner and batch_id == FUN_SECOND_LOOK else None
+        spec = (await load_fun_specs(db, owner_grader=owner_grader))[batch_id]
+        return spec, spec
+    if batch_id == BATCH_GAME_CARDS_TRIAGE:
+        game_spec = await _load_cached_game_cards_triage_spec(
+            db, limit=OWNER_GAME_CARDS_MAX_ITEMS if owner else None
+        )
+        return game_spec, game_spec
+    if batch_id == BATCH_RODEO_IN_PLAY:
+        rodeo_spec = await load_rodeo_in_play_spec(
+            db,
+            include_grade_retired=include_rodeo_grade_retired,
+        )
+        return rodeo_spec, rodeo_spec
+    if batch_id == BATCH_CARD_LINES_PAIR:
+        card_lines_spec = load_card_lines_pair_spec()
+        if card_lines_spec is None:
+            raise HTTPException(status_code=404, detail="no such labeling batch")
+        return card_lines_spec, card_lines_spec
+
     static_spec = get_batch_spec(batch_id)
     if static_spec is not None:
         return static_spec, None
@@ -3402,7 +4067,11 @@ async def _resolve_label_batch_spec(
         raise HTTPException(status_code=404, detail="no such labeling batch")
 
     slate, refused_stale = await _load_discover_slate_for_day(
-        db, day_str, allow_fallback_within_48h=False, enforce_freshness=True
+        db,
+        day_str,
+        allow_fallback_within_48h=False,
+        enforce_freshness=True,
+        slate_cache=slate_cache,
     )
     if refused_stale:
         raise HTTPException(status_code=404, detail=STALE_SLATE_REFUSAL_MESSAGE)
@@ -3415,7 +4084,7 @@ async def _resolve_label_batch_spec(
     kept_cards = (
         owner_kept_cards
         if owner_kept_cards is not None
-        else await _load_owner_kept_triage_cards(db)
+        else await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
     )
     daily_spec = build_daily_triage_spec(
         slate,
@@ -3429,7 +4098,106 @@ async def _resolve_label_batch_spec(
     return daily_spec, daily_spec
 
 
+class LabelSettlement(BaseModel):
+    settlement_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    model_config = {"extra": "forbid"}
+
+
+@router.get("/label/progress")
+async def get_label_progress(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    personal_only: bool = False,
+) -> dict[str, Any]:
+    _check_admin_secret(request=request, min_level="labeler")
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.report(db, request, personal_only=personal_only)
+
+
+def _label_owner(request: Request) -> int:
+    from app.routes.admin_utils import require_owner_account
+    from app.services.cu_label_search_local import catalog
+
+    _check_admin_secret(request=request, min_level="owner")
+    owner, _ = require_owner_account(request)
+    if catalog(request) is not None:
+        raise HTTPException(403, "Unavailable during practice.")
+    return owner
+
+
+class IdeasAssignment(BaseModel):
+    model_config = {"extra": "forbid", "strict": True}
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    active: bool
+
+
+@router.post("/label/drafts/import")
+async def import_private_drafts(
+    request: Request, response: Response, db: AsyncSession = Depends(get_db_rw),
+) -> dict:
+    """Machine-admin write only. The signed-in owner reads through the inbox."""
+    _check_admin_secret(request=request, allow_account=False)
+    response.headers.update(drafts.PRIVATE)
+    return await drafts.import_batch(db, request)
+
+
+@router.post("/label/guess-ideas")
+async def assign_guess_ideas(
+    request: Request,
+    response: Response,
+    body: IdeasAssignment,
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, str]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.assign_ideas(db, _label_owner(request), body.revision, body.active)
+
+
+@router.post("/label/terms")
+async def save_label_terms(
+    request: Request, response: Response, db: AsyncSession = Depends(get_db_rw)
+) -> dict[str, str]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.save_terms(db, request, _label_owner(request))
+
+
+@router.post("/label/plan")
+async def set_label_plan(
+    request: Request, response: Response, db: AsyncSession = Depends(get_db_rw)
+) -> dict[str, str]:
+    _label_owner(request)
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.save_plan(db, request)
+
+
+class LabelCatch(BaseModel):
+    receipt: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    model_config = {"extra": "forbid"}
+
+
+@router.post("/label/catch")
+async def accept_label_catch(
+    request: Request, response: Response, body: LabelCatch, db: AsyncSession = Depends(get_db_rw)
+) -> dict[str, str]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.confirm_catch(db, _label_owner(request), body.receipt)
+
+
+@router.post("/label/paid")
+async def record_label_payment(
+    request: Request, response: Response, body: LabelSettlement, db: AsyncSession = Depends(get_db_rw)
+) -> dict[str, str]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.record_paid(db, _label_owner(request), body.settlement_id)
+
+
 class UnifiedLabelAnswerIn(BaseModel):
+    comparison_omit: int | None = Field(None, ge=1, le=5, strict=True)
+    played_reason: str | None = Field(None, max_length=32)
+    preview_receipt: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
+    elapsed_ms: int | None = Field(None, ge=1, le=60000, strict=True)
     batch_id: str = Field(..., min_length=1, max_length=64)
     grader: str | None = Field(None, max_length=40)
     expert: bool = False
@@ -3439,39 +4207,174 @@ class UnifiedLabelAnswerIn(BaseModel):
     note: str | None = Field(None, max_length=300)
 
 
+@router.post("/label/search-preview")
+async def preview_label_search(
+    request: Request, response: Response, db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    _check_admin_secret(request=request, min_level="labeler")
+    response.headers["Cache-Control"] = "private, no-store"
+    return await cu_inbox_service.search_preview(
+        db, request, await _caller_allowed_categories(db, request)
+    )
+
+
+def _grade_sort_key(row: Any) -> tuple[float, int]:
+    """Chronological sort key handling both aware and SQLite naive datetimes."""
+    dt = getattr(row, "graded_at", None)
+    if dt is None:
+        ts = 0.0
+    elif dt.tzinfo is None:
+        ts = dt.replace(tzinfo=timezone.utc).timestamp()
+    else:
+        ts = dt.timestamp()
+    return (ts, int(getattr(row, "id", 0) or 0))
+
+
+def _ordered_unique_item_keys(rows: Sequence[Any]) -> list[str]:
+    """Return item keys ordered chronologically by latest recorded grade."""
+    seen: dict[str, None] = {}
+    for row in sorted(rows, key=_grade_sort_key):
+        key = str(getattr(row, "item_key", "") or "")
+        if not key:
+            continue
+        seen.pop(key, None)
+        seen[key] = None
+    return list(seen.keys())
+
+
+def _add_finished_check_scores(
+    batches: list[dict[str, Any]],
+    rows: Sequence[Any],
+    *,
+    dynamic_specs: dict[str, dict[str, Any]],
+    allowed_categories: list[str] | None,
+) -> None:
+    """Use only this account's already loaded grades. Leave unfinished sets opaque."""
+    finished = {
+        (b["surface"], b["batch_id"]): b
+        for b in batches
+        if b["total_items"] and b["completed_count"] == b["total_items"]
+    }
+    if not finished:
+        return
+    grouped: dict[tuple[str, str], list[Any]] = {}
+    for row in rows:
+        key = row.surface, row.slate_id
+        if key in finished:
+            grouped.setdefault(key, []).append(row)
+
+    for (surface, batch_id), grades in grouped.items():
+        mixed = get_mixed_batch_items(
+            batch_id,
+            spec_override=dynamic_specs.get(batch_id),
+            allowed_categories=allowed_categories,
+        )
+        checks = {
+            item["item_key"]: item
+            for item in mixed
+            if item.get("check_kind") in ("planted", "known_clean")
+        }
+        if not checks:
+            continue
+        kinds = {key: item.get("kind", "") for key, item in checks.items()}
+        # Never substitute a retry for an unrecognizable first answer.
+        scored = [r for r in grades if r.item_key in checks]
+        if any(
+            encode_label_grade(
+                surface,
+                decode_label_grade(surface, r.grade, item_kind=kinds[r.item_key]),
+                item_kind=kinds[r.item_key],
+            ) != r.grade
+            for r in scored
+        ):
+            continue
+        answers = {
+            entry["item_key"]: entry["grade"]
+            for entry in first_grades(scored, item_kinds_by_key=kinds)
+        }
+        if answers.keys() == checks.keys():
+            finished[(surface, batch_id)]["check_score"] = compute_check_score(
+                score_labeler_checks(answers, checks)
+            )
+
+
 @router.get("/label/batches")
 async def list_unified_label_batches(
     request: Request,
+    cu_inbox: bool = Query(False),
     grader: str | None = Query(None, max_length=40),
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
+    response: Response = None,
+    waiting_links: str = Query("", max_length=256),
+    finished_links: str = Query("", max_length=256),
+    fun_compare: bool = Query(False),
 ) -> dict[str, Any]:
     """List the daily Discover card set (when captured) plus static 506: A sets (#11996, #14562)."""
     _check_admin_secret(secret, request=request, min_level="labeler")
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+    from app.routes.admin_utils import account_access_level
+
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
 
+    # Rehearsals need only the assigned inbox. Never open unrelated decks.
+    if cu_inbox is True and cu_label_search_local.catalog(request) is not None:
+        option = await cu_inbox_service.option(db, request, allowed_categories)
+        return {"grader": clean_grader, **inbox_list([option] if option else [], "labeler")}
+
     completed: dict[tuple[str, str], set[str]] = {}
-    all_triage_rows: list[tuple[str, str]] = []
+    completed_orders: dict[tuple[str, str], list[str]] = {}
+    all_triage_pairs: list[tuple[str, str]] = []
+    all_triage_grade_rows: list[Any] = []
+    rows: Sequence[Any] = ()
 
     if clean_grader:
         rows = (
             await db.execute(
-                select(RankingGrade).where(
+                select(
+                    RankingGrade.id,
+                    RankingGrade.surface,
+                    RankingGrade.slate_id,
+                    RankingGrade.grader,
+                    RankingGrade.expert,
+                    RankingGrade.position,
+                    RankingGrade.item_key,
+                    RankingGrade.grade,
+                    RankingGrade.note,
+                    RankingGrade.graded_at,
+                ).where(
                     RankingGrade.surface.in_(LABEL_SURFACES),
                     RankingGrade.grader == clean_grader,
                 )
             )
-        ).scalars().all()
+        ).all()
+        rows_by_key: dict[tuple[str, str], list[Any]] = {}
         for r in rows:
             surface_str = str(r.surface)
             slate_str = str(r.slate_id)
             item_str = str(r.item_key)
             completed.setdefault((surface_str, slate_str), set()).add(item_str)
+            rows_by_key.setdefault((surface_str, slate_str), []).append(r)
             if surface_str == SURFACE_LABEL_TRIAGE:
-                all_triage_rows.append((slate_str, item_str))
+                all_triage_pairs.append((slate_str, item_str))
+                all_triage_grade_rows.append(r)
+        completed_orders = {
+            k: _ordered_unique_item_keys(k_rows) for k, k_rows in rows_by_key.items()
+        }
 
-    owner_kept_cards = await _load_owner_kept_triage_cards(db)
+    if (SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE) in completed:
+        game_card_grade_rows = [
+            r for r in all_triage_grade_rows if str(r.slate_id) == BATCH_GAME_CARDS_TRIAGE
+        ]
+        valid_game_rows = await filter_valid_game_card_grade_rows(db, game_card_grade_rows)
+        game_key = (SURFACE_LABEL_TRIAGE, BATCH_GAME_CARDS_TRIAGE)
+        completed[game_key] = {str(r.item_key) for r in valid_game_rows}
+        completed_orders[game_key] = _ordered_unique_item_keys(valid_game_rows)
+
+    slate_cache: dict[str, dict[str, Any] | None] = {}
+    owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
     daily_spec: dict[str, Any] | None = None
     today_day = today_daily_date_str()
     slate, refused_stale = await _load_discover_slate_for_day(
@@ -3479,13 +4382,14 @@ async def list_unified_label_batches(
         today_day,
         allow_fallback_within_48h=True,
         enforce_freshness=True,
+        slate_cache=slate_cache,
     )
     if slate is not None:
         actual_day = slate_day_str(slate, today_day)
         actual_batch_id = daily_triage_batch_id(actual_day)
         prior_triage_done = {
             item_str
-            for slate_str, item_str in all_triage_rows
+            for slate_str, item_str in all_triage_pairs
             if slate_str != actual_batch_id
         }
         daily_spec = build_daily_triage_spec(
@@ -3504,15 +4408,108 @@ async def list_unified_label_batches(
             clean_grader,
             allowed_categories=allowed_categories,
             owner_kept_cards=owner_kept_cards,
+            triage_rows=all_triage_pairs,
+            slate_cache=slate_cache,
         )
         if clean_grader
         else 0
     )
     resolved_summary = (
-        await _helper_flagged_resolution_summary(db, clean_grader)
+        await _helper_flagged_resolution_summary(
+            db,
+            clean_grader,
+            triage_rows=all_triage_grade_rows,
+            personal=account_access_level(request) is not None,
+            allowed_categories=allowed_categories,
+            slate_cache=slate_cache,
+        )
         if clean_grader
         else {"resolved_count": 0, "banner_message": None}
     )
+
+    extra_specs: list[dict[str, Any]] = []
+    daily_status = [STALE_SLATE_REFUSAL_MESSAGE] if refused_stale else []
+    if cu_inbox is True and await guess_ideas.assigned(db, request):
+        extra_specs.extend(await guess_ideas.specs(db, allowed_categories))
+    access = account_access_level(request)
+    if access == "owner":
+        if cu_inbox is True and fun_compare is True:
+            uid = _label_owner(request)
+            extra_specs.extend(await drafts.listing(db, uid, completed))
+            try:
+                picks = await fresh_picks.load(db)
+            except fresh_picks.Incomplete:
+                daily_status.append("New picks is unavailable. Your saved answers are safe.")
+                logging.getLogger(__name__).warning("Withheld an incomplete New picks set")
+            else:
+                if picks:
+                    extra_specs.append(picks)
+            comparisons = await choice_service.load(db, uid)
+            if comparisons.unavailable_reason:
+                comparisons.spec["unavailable_reason"] = comparisons.unavailable_reason
+                extra_specs.append(comparisons.spec)
+            elif comparisons.spec["real_items"]:
+                completed[fun_choices.SURFACE, fun_choices.BATCH] = comparisons.completed()
+                extra_specs.append(comparisons.spec)
+        fun = await load_fun_specs(db, owner_grader=clean_grader)
+        second = fun[FUN_SECOND_LOOK]
+        if second["real_items"]:
+            receipt = second_look_receipt(
+                second,
+                latest_grades([r for r in all_triage_grade_rows if r.slate_id == FUN_SECOND_LOOK]),
+            )
+            if receipt:
+                second["used_for"] = receipt
+        extra_specs.extend(spec for spec in fun.values() if spec["real_items"])
+        rodeo_in_play_spec = await load_rodeo_in_play_spec(db)
+        if rodeo_in_play_spec.get("real_items"):
+            extra_specs.append(rodeo_in_play_spec)
+        card_lines_spec = load_card_lines_pair_spec()
+        if card_lines_spec and card_lines_spec.get("real_items"):
+            extra_specs.append(card_lines_spec)
+    game_cards_spec = await _load_cached_game_cards_triage_spec(
+        db, limit=OWNER_GAME_CARDS_MAX_ITEMS if access == "owner" else None
+    )
+    if game_cards_spec.get("real_items"):
+        extra_specs.append(game_cards_spec)
+
+    batches = list_batches_payload(
+        completed,
+        daily_spec=daily_spec,
+        extra_specs=extra_specs or None,
+        allowed_categories=allowed_categories,
+        completed_order_by_surface_slate=completed_orders,
+    )
+    batches = guess_ideas.window(batches)
+    dynamic_specs = {spec["batch_id"]: spec for spec in extra_specs}
+    if daily_spec is not None:
+        dynamic_specs[daily_spec["batch_id"]] = daily_spec
+    for option in batches:
+        key = option["batch_id"]
+        source = dynamic_specs.get(key) or get_batch_spec(key)
+        if source and source.get("used_for"):
+            option["used_for"] = source["used_for"]
+        if key == fun_choices.BATCH and source and source.get("unavailable_reason"):
+            option["unavailable_reason"] = source["unavailable_reason"]
+    discover_finished = None
+    if cu_inbox is True:
+        if access == "owner":
+            from app.routes.admin_utils import require_owner_account
+
+            _, reviewer = require_owner_account(request)
+            bounds = slate_date_bounds(today_day)
+            if reviewer and bounds:
+                discover_finished = await discover_round.answered_between(db, reviewer, *bounds)
+        if clean_grader and account_access_level(request) is not None:
+            _add_finished_check_scores(
+                batches,
+                rows,
+                dynamic_specs=dynamic_specs,
+                allowed_categories=allowed_categories,
+            )
+        option = await cu_inbox_service.option(db, request, allowed_categories)
+        if option:
+            batches.append(option)
 
     return {
         "grader": clean_grader or None,
@@ -3520,11 +4517,18 @@ async def list_unified_label_batches(
         "daily_streak": daily_streak,
         "flagged_resolved_count": resolved_summary["resolved_count"],
         "flagged_resolved_message": resolved_summary["banner_message"],
-        "daily_status_message": STALE_SLATE_REFUSAL_MESSAGE if refused_stale else None,
-        "batches": list_batches_payload(
-            completed,
-            daily_spec=daily_spec,
-            allowed_categories=allowed_categories,
+        "flagged_changes": resolved_summary.get("flagged_changes", []),
+        "daily_status_message": " ".join(daily_status) or None,
+        **(
+            inbox_list(
+                batches,
+                access,
+                discover_finished=discover_finished,
+                waiting_links=waiting_links,
+                finished_links=finished_links,
+            )
+            if cu_inbox is True
+            else {"batches": batches}
         ),
     }
 
@@ -3537,18 +4541,42 @@ async def get_unified_label_batch(
     include_completed: bool = Query(False),
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
+    response: Response = None,
 ) -> dict[str, Any]:
     """Return instructions, 5 worked examples, and check-mixed cards for one 506: A or daily batch."""
-    _check_admin_secret(secret, request=request, min_level="labeler")
+    if batch_id.startswith(FRESH_PREFIX):
+        _label_owner(request)
+    elif batch_id in OWNER_LABEL_BATCHES:
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, min_level="labeler")
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+    from app.routes.admin_utils import account_access_level
+
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
-    owner_kept_cards = await _load_owner_kept_triage_cards(db)
+    if batch_id == fun_choices.BATCH:
+        return await choice_service.detail(
+            db, _label_owner(request), include_completed=include_completed is True
+        )
+    if batch_id.startswith(drafts.PREFIX):
+        return await drafts.detail(
+            db, _label_owner(request), batch_id, include_completed=include_completed is True
+        )
+    if batch_id.startswith(cu_inbox_types.PREFIX):
+        return await cu_inbox_service.detail(db, request, batch_id, allowed_categories)
+    slate_cache: dict[str, dict[str, Any] | None] = {}
+    owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
     spec, spec_override = await _resolve_label_batch_spec(
         db,
         batch_id,
+        owner=account_access_level(request) == "owner",
+        request=request,
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
+        slate_cache=slate_cache,
     )
 
     mixed = get_mixed_batch_items(
@@ -3563,6 +4591,7 @@ async def get_unified_label_batch(
     )
 
     completed_keys: set[str] = set()
+    completed_order: list[str] = []
     answered_map: dict[str, str] = {}
     if clean_grader:
         rows = (
@@ -3574,8 +4603,11 @@ async def get_unified_label_batch(
                 )
             )
         ).scalars().all()
+        if batch_id == BATCH_GAME_CARDS_TRIAGE and rows:
+            rows = await filter_valid_game_card_grade_rows(db, rows)
         first_decoded = first_grades(rows, item_kinds_by_key=item_kinds)
         completed_keys = {str(r.item_key) for r in rows}
+        completed_order = _ordered_unique_item_keys(rows)
         answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded}
 
     payload = build_batch_payload(
@@ -3584,7 +4616,10 @@ async def get_unified_label_batch(
         include_completed=include_completed is True,
         spec_override=spec_override,
         allowed_categories=allowed_categories,
+        completed_order=completed_order,
     )
+    if spec.get("used_for"):
+        payload["used_for"] = spec["used_for"]
     # Only summarize checks that this helper ALREADY answered (never reveal un-answered checks).
     answered_check_specs = {
         item["item_key"]: item
@@ -3601,17 +4636,23 @@ async def get_unified_label_batch(
             clean_grader,
             allowed_categories=allowed_categories,
             owner_kept_cards=owner_kept_cards,
+            slate_cache=slate_cache,
         )
         if clean_grader
         else 0
     )
     resolved_summary = (
-        await _helper_flagged_resolution_summary(db, clean_grader)
+        await _helper_flagged_resolution_summary(
+            db, clean_grader, slate_cache=slate_cache,
+            personal=account_access_level(request) is not None,
+            allowed_categories=allowed_categories,
+        )
         if clean_grader
         else {"resolved_count": 0, "banner_message": None}
     )
     payload["flagged_resolved_count"] = resolved_summary["resolved_count"]
     payload["flagged_resolved_message"] = resolved_summary["banner_message"]
+    payload["flagged_changes"] = resolved_summary.get("flagged_changes", [])
     return payload
 
 
@@ -3623,19 +4664,43 @@ async def post_unified_label_answer(
     db: AsyncSession = Depends(get_db_rw),
 ) -> dict[str, Any]:
     """Save one unified 506: A or daily #14562 labeling answer to ``ranking_grades``."""
-    _check_admin_secret(secret, request=request, min_level="labeler")
+    from app.routes.admin_utils import account_access_level
+
+    if body.batch_id.startswith(drafts.PREFIX):
+        return await drafts.submit(db, _label_owner(request), body)
+    if body.batch_id.startswith(FRESH_PREFIX):
+        _label_owner(request)
+    elif body.batch_id in OWNER_LABEL_BATCHES:
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, min_level="labeler")
     grader = _resolve_label_grader(request, body.grader)
     if not grader:
         raise HTTPException(status_code=422, detail="grader needs a name")
 
     allowed_categories = await _caller_allowed_categories(db, request)
-    owner_kept_cards = await _load_owner_kept_triage_cards(db)
+    if body.batch_id == fun_choices.BATCH:
+        _label_owner(request)
+        return await choice_service.submit(db, request, body)
+    if body.comparison_omit is not None:
+        raise HTTPException(422, "Only a group comparison accepts a marked member.")
+    if body.batch_id.startswith(cu_inbox_types.PREFIX):
+        return await cu_inbox_service.submit(db, request, body, allowed_categories)
+    if body.played_reason is not None:
+        raise HTTPException(422, "This assignment has no card rating.")
+    if body.preview_receipt is not None:
+        raise HTTPException(422, "This assignment has no search preview.")
+    slate_cache: dict[str, dict[str, Any] | None] = {}
+    owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
     spec, spec_override = await _resolve_label_batch_spec(
         db,
         body.batch_id,
+        owner=account_access_level(request) == "owner",
+        request=request,
         clean_grader=grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
+        slate_cache=slate_cache,
     )
 
     answer = body.answer.strip().lower()
@@ -3648,15 +4713,23 @@ async def post_unified_label_answer(
     )
     by_key = {item["item_key"]: item for item in mixed}
     item = by_key.get(body.item_key)
-    if item is None or item["position"] != body.position:
+    if item is None and body.batch_id == BATCH_RODEO_IN_PLAY:
+        fallback_spec = await load_rodeo_in_play_spec(db, include_grade_retired=True)
+        fallback_mixed = get_mixed_batch_items(
+            body.batch_id,
+            spec_override=fallback_spec,
+            allowed_categories=allowed_categories,
+        )
+        item = {it["item_key"]: it for it in fallback_mixed}.get(body.item_key)
+    if item is None or (
+        body.batch_id != BATCH_RODEO_IN_PLAY and item["position"] != body.position
+    ):
         raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
 
     item_kind = str(item.get("kind") or "")
     encoded_grade = encode_label_grade(surface, answer, item_kind=item_kind)
     if encoded_grade is None:
         raise HTTPException(status_code=422, detail="answer is not valid for this card")
-
-    from app.routes.admin_utils import account_access_level
 
     acct_level = account_access_level(request)
     is_expert = (
@@ -3665,19 +4738,20 @@ async def post_unified_label_answer(
         else bool(body.expert)
     )
 
-    db.add(
-        RankingGrade(
-            slate_id=body.batch_id,
-            surface=surface,
-            grader=grader,
-            expert=is_expert,
-            position=body.position,
-            item_key=body.item_key,
-            grade=encoded_grade,
-            note=(body.note or "").strip() or None,
-        )
+    grade = build_ranking_grade(
+        slate_id=body.batch_id,
+        surface=surface,
+        grader=grader,
+        expert=is_expert,
+        position=body.position,
+        item_key=body.item_key,
+        grade=encoded_grade,
+        note=(body.note or "").strip() or None,
+        served_card=item,
     )
-    await db.commit()
+    credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
+    db.add(grade)
+    await cu_inbox_service.commit_answer(db)
 
     item_kinds = (
         {str(it["item_key"]): str(it.get("kind") or "") for it in mixed}
@@ -3712,6 +4786,7 @@ async def post_unified_label_answer(
         grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
+        slate_cache=slate_cache,
     )
     return {
         "status": "ok",
@@ -3723,6 +4798,7 @@ async def post_unified_label_answer(
         "grader": grader,
         "expert": is_expert,
         "check_feedback": check_feedback,
+        **credit,
         "check_score": running_score,
         "daily_streak": daily_streak,
     }
@@ -3735,32 +4811,53 @@ async def get_unified_label_summary(
     grader: str | None = Query(None, max_length=40),
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
+    response: Response = None,
 ) -> dict[str, Any]:
     """Return batch completion, peer match rate, check metrics, and expert-vs-helper split."""
     from app.routes.admin_utils import account_access_level
 
-    _check_admin_secret(secret, request=request, min_level="labeler")
+    if batch_id.startswith(FRESH_PREFIX):
+        _label_owner(request)
+    elif batch_id in OWNER_LABEL_BATCHES:
+        _check_admin_secret(secret, request=request, min_level="owner")
+    else:
+        _check_admin_secret(secret, request=request, min_level="labeler")
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
     clean_grader = _resolve_label_grader(request, grader)
     allowed_categories = await _caller_allowed_categories(db, request)
-    owner_kept_cards = await _load_owner_kept_triage_cards(db)
+    if batch_id == fun_choices.BATCH:
+        return await choice_service.detail(db, _label_owner(request), summary=True)
+    if batch_id.startswith(drafts.PREFIX):
+        return await drafts.detail(db, _label_owner(request), batch_id, summary=True)
+    if batch_id.startswith(cu_inbox_types.PREFIX):
+        return await cu_inbox_service.detail(db, request, batch_id, allowed_categories, summary=True)
+    slate_cache: dict[str, dict[str, Any] | None] = {}
+    owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
     spec, spec_override = await _resolve_label_batch_spec(
         db,
         batch_id,
+        owner=account_access_level(request) == "owner",
+        request=request,
         clean_grader=clean_grader,
         allowed_categories=allowed_categories,
         owner_kept_cards=owner_kept_cards,
+        slate_cache=slate_cache,
+        include_rodeo_grade_retired=(batch_id == BATCH_RODEO_IN_PLAY),
     )
 
     acct_level = account_access_level(request)
     include_all_labelers = acct_level is None or acct_level in ("admin", "owner")
-    rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == spec["surface"],
-                RankingGrade.slate_id == batch_id,
-            )
-        )
-    ).scalars().all()
+    query = select(RankingGrade).where(
+        RankingGrade.surface == spec["surface"],
+        RankingGrade.slate_id == batch_id,
+    )
+    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        include_all_labelers = False
+        query = query.where(RankingGrade.grader == clean_grader)
+    rows = (await db.execute(query)).scalars().all()
+    if batch_id == BATCH_GAME_CARDS_TRIAGE and rows:
+        rows = await filter_valid_game_card_grade_rows(db, rows)
     check_keys = {
         str(chk.get("item_key") or "")
         for chk in (
@@ -3790,16 +4887,25 @@ async def get_unified_label_summary(
         spec_override=spec_override,
         allowed_categories=allowed_categories,
     )
+    if spec.get("used_for"):
+        out["used_for"] = spec["used_for"]
     out["daily_streak"] = (
         await _compute_helper_daily_streak(
             db,
             clean_grader,
             allowed_categories=allowed_categories,
             owner_kept_cards=owner_kept_cards,
+            slate_cache=slate_cache,
         )
         if clean_grader
         else 0
     )
+    if acct_level is not None and clean_grader and spec["surface"] == SURFACE_LABEL_TRIAGE:
+        flags = await _helper_flagged_resolution_summary(
+            db, clean_grader, slate_cache=slate_cache, personal=True,
+            allowed_categories=allowed_categories,
+        )
+        out["flagged_changes"] = flags.get("flagged_changes", [])
     return out
 
 
@@ -3816,13 +4922,17 @@ async def _build_daily_owner_result_specs(
 
     today_day = today_daily_date_str()
     today_id = daily_triage_batch_id(today_day)
+    slate_cache: dict[str, dict[str, Any] | None] = {}
+    owner_kept_cards = await _load_owner_kept_triage_cards(db, slate_cache=slate_cache)
     today_slate, _ = await _load_discover_slate_for_day(
-        db, today_day, allow_fallback_within_48h=False, enforce_freshness=True
+        db,
+        today_day,
+        allow_fallback_within_48h=False,
+        enforce_freshness=True,
+        slate_cache=slate_cache,
     )
     if today_slate is not None and today_id not in daily_rows_by_id:
         daily_rows_by_id[today_id] = []
-
-    owner_kept_cards = await _load_owner_kept_triage_cards(db)
     grader_uids: list[int] = sorted(
         {
             int(str(r.grader).removeprefix("user:"))
@@ -3849,7 +4959,11 @@ async def _build_daily_owner_result_specs(
             slate = today_slate
         else:
             slate, _ = await _load_discover_slate_for_day(
-                db, day_str, allow_fallback_within_48h=False, enforce_freshness=False
+                db,
+                day_str,
+                allow_fallback_within_48h=False,
+                enforce_freshness=False,
+                slate_cache=slate_cache,
             )
         if slate is None and not batch_rows:
             continue
@@ -3969,6 +5083,11 @@ def _daily_cutoff_day_str(anchor_day: str, days: int) -> str:
 async def _helper_flagged_resolution_summary(
     db: AsyncSession,
     clean_grader: str,
+    *,
+    triage_rows: Sequence[Any] | None = None,
+    personal: bool = False,
+    allowed_categories: list[str] | None = None,
+    slate_cache: dict[str, dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     """Count real cards flagged Drop/Fix by ``clean_grader`` whose wording/shape changed in the last 7 days."""
     empty = {
@@ -3976,6 +5095,7 @@ async def _helper_flagged_resolution_summary(
         "fixed_count": 0,
         "removed_count": 0,
         "banner_message": None,
+        "flagged_changes": [],
     }
     if not clean_grader:
         return empty
@@ -3984,56 +5104,83 @@ async def _helper_flagged_resolution_summary(
         today_day, HELPER_FLAGGED_LOOKBACK_DAYS
     )
     cutoff_day = _daily_cutoff_day_str(today_day, HELPER_FLAGGED_LOOKBACK_DAYS)
-    triage_rows = (
-        await db.execute(
-            select(RankingGrade).where(
-                RankingGrade.surface == SURFACE_LABEL_TRIAGE,
-                RankingGrade.grader == clean_grader,
-                RankingGrade.slate_id.in_(recent_batch_ids),
+    if triage_rows is not None:
+        recent_batch_set = set(recent_batch_ids)
+        filtered_triage_rows = [
+            r for r in triage_rows if str(getattr(r, "slate_id", "") or "") in recent_batch_set
+        ]
+    else:
+        filtered_triage_rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == SURFACE_LABEL_TRIAGE,
+                    RankingGrade.grader == clean_grader,
+                    RankingGrade.slate_id.in_(recent_batch_ids),
+                )
             )
-        )
-    ).scalars().all()
-    if not triage_rows:
+        ).scalars().all()
+    if not filtered_triage_rows:
         return empty
 
-    decoded = latest_grades(triage_rows)
+    decoded = latest_grades(filtered_triage_rows)
+    static_check_keys = {
+        chk["item_key"]
+        for chk in (*DAILY_TRIAGE_PLANTED_CHECKS, *DAILY_TRIAGE_CLEAN_CHECKS)
+    }
     by_day: dict[str, list[dict[str, Any]]] = {}
+    flagged_days: set[str] = set()
     for entry in decoded:
         day_str = parse_daily_triage_date(str(entry.get("slate_id") or ""))
         if day_str is not None and day_str >= cutoff_day:
             by_day.setdefault(day_str, []).append(entry)
-    if not by_day:
+            item_key = str(entry.get("item_key") or "").strip()
+            grade_str = str(entry.get("grade") or "").strip().lower()
+            if (
+                item_key
+                and item_key not in static_check_keys
+                and not item_key.startswith(("triage:", "chk-"))
+                and grade_str in ("drop", "fix", "neither", "interesting", "dull")
+            ):
+                flagged_days.add(day_str)
+    if not flagged_days:
         return empty
 
+    local_slate_cache = slate_cache if slate_cache is not None else {}
     latest_slate, _ = await _load_discover_slate_for_day(
-        db, today_day, allow_fallback_within_48h=True, enforce_freshness=False
+        db,
+        today_day,
+        allow_fallback_within_48h=True,
+        enforce_freshness=False,
+        slate_cache=local_slate_cache,
     )
     if latest_slate is None:
         return empty
     latest_day = slate_day_str(latest_slate, today_day)
 
     slates_by_day: dict[str, dict[str, Any] | None] = {}
-    for day_str in sorted(by_day.keys()):
+    for day_str in sorted(flagged_days):
         if latest_day and day_str > latest_day:
             continue
         if day_str == latest_day:
             slates_by_day[day_str] = latest_slate
             continue
         slate, _ = await _load_discover_slate_for_day(
-            db, day_str, allow_fallback_within_48h=False, enforce_freshness=False
+            db,
+            day_str,
+            allow_fallback_within_48h=False,
+            enforce_freshness=False,
+            slate_cache=local_slate_cache,
         )
         slates_by_day[day_str] = slate
 
-    static_check_keys = {
-        chk["item_key"]
-        for chk in (*DAILY_TRIAGE_PLANTED_CHECKS, *DAILY_TRIAGE_CLEAN_CHECKS)
-    }
     return count_helper_resolved_flags(
         by_day,
         slates_by_day,
         latest_slate,
         latest_day=latest_day,
         check_keys=static_check_keys,
+        grader=clean_grader if personal else None,
+        allowed_categories=allowed_categories,
     )
 
 
@@ -4243,6 +5390,34 @@ async def get_unified_label_results(
     daily_decoded, daily_specs = await _build_daily_owner_result_specs(db, rows)
     rows_by_batch.update(daily_decoded)
 
+    extra_owner_specs: dict[str, Any] = dict(daily_specs or {})
+    rodeo_in_play_spec = await load_rodeo_in_play_spec(db, include_grade_retired=True)
+    rodeo_in_play_rows = [r for r in rows if str(r.slate_id or "") == BATCH_RODEO_IN_PLAY]
+    if rodeo_in_play_spec.get("real_items") or rodeo_in_play_rows:
+        rows_by_batch[BATCH_RODEO_IN_PLAY] = grades_for_label_scoring(
+            rodeo_in_play_rows, set(), item_kinds_by_key=None
+        )
+        extra_owner_specs[BATCH_RODEO_IN_PLAY] = rodeo_in_play_spec
+    card_lines_spec = load_card_lines_pair_spec()
+    card_lines_rows = [r for r in rows if str(r.slate_id or "") == BATCH_CARD_LINES_PAIR]
+    if (card_lines_spec and card_lines_spec.get("real_items")) or card_lines_rows:
+        rows_by_batch[BATCH_CARD_LINES_PAIR] = grades_for_label_scoring(
+            card_lines_rows, set(), item_kinds_by_key=None
+        )
+        if card_lines_spec is not None:
+            extra_owner_specs[BATCH_CARD_LINES_PAIR] = card_lines_spec
+    game_cards_spec = await _load_cached_game_cards_triage_spec(
+        db, limit=OWNER_GAME_CARDS_MAX_ITEMS
+    )
+    game_card_rows = [r for r in rows if str(r.slate_id or "") == BATCH_GAME_CARDS_TRIAGE]
+    if game_card_rows:
+        game_card_rows = await filter_valid_game_card_grade_rows(db, game_card_rows)
+    if game_cards_spec.get("real_items") or game_card_rows:
+        rows_by_batch[BATCH_GAME_CARDS_TRIAGE] = grades_for_label_scoring(
+            game_card_rows, set(), item_kinds_by_key=None
+        )
+        extra_owner_specs[BATCH_GAME_CARDS_TRIAGE] = game_cards_spec
+
     outside_spec = get_batch_spec(BATCH_OUTSIDE_TEST_100) or {}
     expected_slate_by_key = {
         str(it["item_key"]): str(it["slate_id"])
@@ -4305,10 +5480,401 @@ async def get_unified_label_results(
     out = build_owner_label_results(
         rows_by_batch,
         user_labels=user_labels,
-        extra_specs=daily_specs or None,
+        extra_specs=extra_owner_specs or None,
         owner_answers_by_batch=owner_answers_by_batch or None,
     )
     out["flagged_lists"] = flagged_lists
     return out
+
+
+class SearchEvalGradeRequest(BaseModel):
+    item_key: str = Field(..., min_length=1, max_length=32)
+    answer: str = Field(..., pattern="^(pick|nothing_fits|unclear|something_should_have_come_up)$")
+    chosen_card_id: str | None = Field(None, max_length=120)
+    note: str | None = Field(None, max_length=160)
+
+
+def _serialize_search_eval_note(
+    payload_dict: dict[str, Any],
+    clean_note: str,
+    *,
+    max_len: int = 300,
+) -> str:
+    """Serialize SearchEval note JSON within `max_len` by shortening `note`, never JSON."""
+    note_text = clean_note[:160]
+    while True:
+        candidate = dict(payload_dict)
+        if note_text:
+            candidate["note"] = note_text
+        serialized = json.dumps(candidate, sort_keys=True, ensure_ascii=False)
+        if len(serialized) <= max_len or not note_text:
+            return serialized
+        note_text = note_text[:-1]
+
+
+def _decode_search_eval_grade_row(
+    row: RankingGrade,
+    candidate_by_key: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Decode a SearchEval RankingGrade row and flag pre-Call-388 empty-search grades."""
+    from app.utils.search_eval_batch import decode_search_eval_grade_row
+
+    return decode_search_eval_grade_row(row, candidate_by_key)
+
+
+@router.get("/search-eval")
+async def get_owner_search_eval_batch(
+    request: Request,
+    include_completed: bool = Query(False),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Owner-only 200-search grading deck (#15675, Call 363)."""
+    from app.utils.search_eval_batch import SEARCH_EVAL_SLATE_ID, SEARCH_EVAL_SURFACE
+
+    _check_admin_secret(secret, request=request, min_level="owner")
+    snap = (
+        await db.execute(
+            select(RankingSlateSnapshot)
+            .where(
+                RankingSlateSnapshot.surface == SEARCH_EVAL_SURFACE,
+                RankingSlateSnapshot.slate_id == SEARCH_EVAL_SLATE_ID,
+            )
+            .order_by(RankingSlateSnapshot.captured_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if snap is None:
+        return {"slate_id": SEARCH_EVAL_SLATE_ID, "total": 0, "graded": 0, "items": []}
+
+    graded_rows = (
+        await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == SEARCH_EVAL_SURFACE,
+                RankingGrade.slate_id == SEARCH_EVAL_SLATE_ID,
+            )
+        )
+    ).scalars().all()
+    candidate_by_key = {str(c.get("item_key")): c for c in (snap.candidates or [])}
+    latest_by_key: dict[str, dict[str, Any]] = {}
+    graded_history_keys: list[str] = []
+    for r in sorted(graded_rows, key=lambda x: (x.graded_at or datetime.min, x.id or 0)):
+        decoded = _decode_search_eval_grade_row(r, candidate_by_key)
+        ikey = str(r.item_key)
+        latest_by_key[ikey] = decoded
+        if not decoded.get("pre_call388_empty"):
+            if ikey in graded_history_keys:
+                graded_history_keys.remove(ikey)
+            graded_history_keys.append(ikey)
+    completed_keys = {
+        k for k, g in latest_by_key.items() if not g.get("pre_call388_empty")
+    }
+    candidates = list(snap.candidates or [])
+    from app.utils.search_eval_batch import _search_item_card_keys, space_search_eval_items
+
+    previous_history: list[set[str]] = []
+    if not include_completed and graded_history_keys:
+        for ikey in reversed(graded_history_keys[-12:]):
+            if ikey in candidate_by_key:
+                previous_history.append(_search_item_card_keys(candidate_by_key[ikey]))
+
+    items = space_search_eval_items(
+        [
+            {
+                k: v
+                for k, v in c.items()
+                if k not in ("served_first_card_id", "served_incomplete")
+            }
+            for c in candidates
+            if include_completed or str(c.get("item_key")) not in completed_keys
+        ],
+        min_distance=13,
+        keep_first_fixed=True,
+        previous_history=previous_history,
+    )
+    return {
+        "slate_id": SEARCH_EVAL_SLATE_ID,
+        "pass_day_pt": (snap.summary or {}).get("pass_day_pt"),
+        "total": len(candidates),
+        "graded": len(completed_keys),
+        "items": items,
+    }
+
+
+@router.post("/search-eval/grade")
+async def submit_owner_search_eval_grade(
+    body: SearchEvalGradeRequest,
+    request: Request,
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, Any]:
+    """Owner-only grade submission for the 200-search eval (#15675, Call 363)."""
+    from app.utils.search_eval_batch import SEARCH_EVAL_SLATE_ID, SEARCH_EVAL_SURFACE
+
+    _check_admin_secret(secret, request=request, min_level="owner")
+    snap = (
+        await db.execute(
+            select(RankingSlateSnapshot)
+            .where(
+                RankingSlateSnapshot.surface == SEARCH_EVAL_SURFACE,
+                RankingSlateSnapshot.slate_id == SEARCH_EVAL_SLATE_ID,
+            )
+            .order_by(RankingSlateSnapshot.captured_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if snap is None:
+        raise HTTPException(status_code=404, detail="Search eval snapshot not loaded")
+
+    candidate_by_key = {str(c.get("item_key")): c for c in (snap.candidates or [])}
+    item_entry = candidate_by_key.get(body.item_key)
+    if item_entry is None:
+        raise HTTPException(status_code=404, detail="Unknown search eval item_key")
+    if body.answer == "pick":
+        if not item_entry.get("cards"):
+            raise HTTPException(status_code=400, detail="pick not valid when search has no cards")
+        if not body.chosen_card_id:
+            raise HTTPException(status_code=400, detail="chosen_card_id required when answer is pick")
+        valid_card_ids = {str(card.get("card_id")) for card in (item_entry.get("cards") or [])}
+        if body.chosen_card_id not in valid_card_ids:
+            raise HTTPException(status_code=400, detail="chosen_card_id not in item cards")
+        chosen_id: str | None = body.chosen_card_id
+    elif body.answer == "something_should_have_come_up":
+        if item_entry.get("cards"):
+            raise HTTPException(
+                status_code=400,
+                detail="something_should_have_come_up only valid when search has no cards",
+            )
+        chosen_id = None
+    else:
+        chosen_id = None
+
+    grader = _resolve_label_grader(request, None) or "owner"
+    grade_map = {
+        "pick": "shareable",
+        "nothing_fits": "neither",
+        "unclear": "interesting",
+        "something_should_have_come_up": "dull",
+    }
+    payload_dict: dict[str, Any] = {
+        "answer": body.answer,
+        "chosen_card_id": chosen_id,
+    }
+    if not item_entry.get("cards"):
+        payload_dict["empty_search_v2"] = True
+    clean_note = " ".join(str(body.note or "").split())[:160]
+    note_payload = _serialize_search_eval_note(payload_dict, clean_note)
+    row = build_ranking_grade(
+        slate_id=SEARCH_EVAL_SLATE_ID,
+        surface=SEARCH_EVAL_SURFACE,
+        grader=grader[:40],
+        expert=True,
+        position=int(body.item_key) if body.item_key.isdigit() else 0,
+        item_key=body.item_key,
+        grade=grade_map[body.answer],
+        note=note_payload,
+        served_card=item_entry,
+    )
+    db.add(row)
+    await db.commit()
+    return {"ok": True, "item_key": body.item_key, "answer": body.answer, "chosen_card_id": chosen_id}
+
+
+@router.get("/search-eval/scores")
+async def get_owner_search_eval_scores(
+    request: Request,
+    include_held_back: bool = Query(False),
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return only per-group totals and count-weighted headline (#15675, Call 363 Rule 10)."""
+    from app.utils.search_eval_batch import (
+        SEARCH_EVAL_SLATE_ID,
+        SEARCH_EVAL_SURFACE,
+        score_search_eval_grades,
+    )
+
+    _check_admin_secret(secret, request=request, min_level="owner")
+    snap = (
+        await db.execute(
+            select(RankingSlateSnapshot)
+            .where(
+                RankingSlateSnapshot.surface == SEARCH_EVAL_SURFACE,
+                RankingSlateSnapshot.slate_id == SEARCH_EVAL_SLATE_ID,
+            )
+            .order_by(RankingSlateSnapshot.captured_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    graded_rows = (
+        await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == SEARCH_EVAL_SURFACE,
+                RankingGrade.slate_id == SEARCH_EVAL_SLATE_ID,
+            )
+        )
+    ).scalars().all()
+    if snap is None:
+        if graded_rows:
+            raise HTTPException(
+                status_code=409,
+                detail="Search eval grades exist but snapshot is missing",
+            )
+        return {"slate_id": SEARCH_EVAL_SLATE_ID, "per_group": {}, "weighted_headline": {}}
+    candidate_by_key = {str(c.get("item_key")): c for c in (snap.candidates or [])}
+    latest_by_key: dict[str, dict[str, Any]] = {}
+    for r in sorted(graded_rows, key=lambda x: (x.graded_at or datetime.min, x.id or 0)):
+        latest_by_key[str(r.item_key)] = _decode_search_eval_grade_row(r, candidate_by_key)
+    decoded_grades: list[dict[str, Any]] = list(latest_by_key.values())
+
+    return {
+        "slate_id": SEARCH_EVAL_SLATE_ID,
+        "include_held_back": include_held_back,
+        **score_search_eval_grades(
+            snap.candidates or [],
+            decoded_grades,
+            include_held_back=include_held_back,
+        ),
+    }
+
+
+def _parse_game_card_answer_meta(slate_id: str, item_key: str) -> dict[str, Any] | None:
+    """Extract `(game, day, card_or_roast, served_or_draft)` for game-card answers (Call 379 #5)."""
+    key = str(item_key or "")
+    bid = str(slate_id or "")
+    game: str | None = None
+    day: str | None = None
+    served_or_draft = "served"
+    if key.startswith("daily-draft:"):
+        game = "daily"
+        served_or_draft = "draft"
+        parts = key.split(":", 2)
+        if len(parts) >= 2 and re.match(r"^\d{4}-\d{2}-\d{2}$", parts[1]):
+            day = parts[1]
+    elif key.startswith("daily:"):
+        game = "daily"
+        parts = key.split(":", 2)
+        if len(parts) >= 2 and re.match(r"^\d{4}-\d{2}-\d{2}$", parts[1]):
+            day = parts[1]
+    elif key.startswith("rodeo:"):
+        game = "rodeo"
+        if not key.startswith("rodeo:srv-"):
+            served_or_draft = "draft"
+    elif key.startswith("showdown:"):
+        game = "showdown"
+    elif bid.startswith("label-triage-daily-"):
+        game = "daily"
+        cand = bid.removeprefix("label-triage-daily-")
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", cand):
+            day = cand
+    else:
+        return None
+    card_or_roast = "roast" if (":roast" in key or "roast" in bid) else "card"
+    return {
+        "game": game,
+        "day": day,
+        "card_or_roast": card_or_roast,
+        "served_or_draft": served_or_draft,
+    }
+
+
+@router.get("/label/comparisons-export")
+async def export_fun_comparisons(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Read-only comparison evidence. No titles, account identifiers or single grades."""
+    from app.routes import admin_utils
+
+    response.headers["Cache-Control"] = "private, no-store"
+    if admin_utils.account_access_level(request) is not None:
+        uid = _label_owner(request)
+    else:
+        # Only the designated read-only credential may replace an owner session.
+        if not admin_utils._tokens_match(
+            admin_utils.bearer_credentials(request), admin_utils._valid_readonly_token()
+        ):
+            raise HTTPException(403, "Owner access required.")
+        _check_admin_secret(request=request, allow_account=False, allow_readonly=True)
+        uid = None
+    return await choice_service.export(db, uid)
+
+
+@router.get("/label/answers-export")
+async def export_unified_label_answers_with_keys(
+    request: Request,
+    grader: str | None = Query(None, max_length=120),
+    batch_id: str | None = Query(None, max_length=120),
+    db: AsyncSession = Depends(get_db),
+    response: Response = None,
+) -> dict[str, Any]:
+    """Owner-only, read-only export of unified labeling answers with stable item keys (Call 379 #5)."""
+    from app.routes.admin_utils import account_access_level, require_owner_account
+
+    if account_access_level(request) is not None:
+        require_owner_account(request)
+    else:
+        _check_admin_secret(None, request=request, allow_readonly=True)
+
+    if response is not None:
+        response.headers.update(drafts.PRIVATE)
+    if isinstance(batch_id, str) and batch_id.startswith(drafts.PREFIX):
+        return await drafts.export(db, request, batch_id)
+    stmt = select(RankingGrade).where(RankingGrade.surface.in_(LABEL_SURFACES))
+    clean_grader = str(grader or "").strip() or None
+    clean_batch = str(batch_id or "").strip() or None
+    if clean_grader is not None:
+        stmt = stmt.where(func.lower(RankingGrade.grader) == clean_grader.lower())
+    if clean_batch is not None:
+        stmt = stmt.where(RankingGrade.slate_id == clean_batch)
+    stmt = stmt.order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+    rows = (await db.execute(stmt)).scalars().all()
+
+    outside_item_kinds = {
+        str(it["item_key"]): str(it.get("kind") or "")
+        for it in get_mixed_batch_items(BATCH_OUTSIDE_TEST_100)
+        if it.get("item_key")
+    }
+
+    exported: list[dict[str, Any]] = []
+    for r in rows:
+        sid = str(r.slate_id or "")
+        ikey = str(r.item_key or "")
+        bspec = get_batch_spec(sid) or {}
+        if fun_reserved(sid, ikey):
+            continue
+        item_kind = (
+            outside_item_kinds.get(ikey)
+            if (r.surface == SURFACE_LABEL_OUTSIDE_100 or bspec.get("surface") == SURFACE_LABEL_OUTSIDE_100)
+            else None
+        )
+        entry: dict[str, Any] = {
+            "set": sid,
+            "item_key": ikey,
+            "answer": decode_label_grade(r.surface, r.grade, item_kind=item_kind),
+            "note": str(r.note) if getattr(r, "note", None) else None,
+            "time": r.graded_at.isoformat() if r.graded_at else None,
+            "grader": str(r.grader or ""),
+        }
+        # Only explicit, practice-filtered single-market reads need a wording check.
+        if clean_batch == sid and (
+            sid == FUN_BASELINE
+            or sid.startswith((FRESH_PREFIX, guess_ideas.IDEAS_PREFIX))
+        ):
+            entry["saved_title_sha256"] = saved_title_sha256(r)
+        if item_kind:
+            entry["kind"] = item_kind
+        game_meta = _parse_game_card_answer_meta(sid, ikey)
+        if game_meta is not None:
+            entry.update(game_meta)
+        exported.append(entry)
+
+    return {
+        "grader": clean_grader,
+        "batch_id": clean_batch,
+        "count": len(exported),
+        "rows": exported,
+    }
 
 

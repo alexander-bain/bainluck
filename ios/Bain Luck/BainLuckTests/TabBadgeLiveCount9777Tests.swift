@@ -54,6 +54,6 @@ final class TabBadgeLiveCount9777Tests: XCTestCase {
             encoding: .utf8)
         XCTAssertFalse(src.contains("liveCount = liveNow.count"))
         XCTAssertEqual(
-            src.components(separatedBy: "liveCount = Self.tabBadgeLiveCount(items)").count - 1, 2)
+            src.components(separatedBy: "liveCount = Self.tabBadgeLiveCount(items)").count - 1, 3)
     }
 }

@@ -55,12 +55,20 @@ from app.utils.cu_frame import (
     sanitize_cu_frame,
 )
 from app.utils.cu_junk_flags import cu_junk_flags
+from app.utils.discover_llm_view import (
+    CU_V2_SCHEMA_VERSION,
+    DISCOVER_LLM_METADATA_KEY,
+    DISCOVER_LLM_SCHEMA_VERSION,
+    clean_profile_string_list as _clean_string_list,
+    get_cu_v2_profile,
+    get_discover_llm_metadata,
+    get_discover_llm_view,
+    v2_profile_as_v1_shape,
+)
 
 logger = logging.getLogger(__name__)
 
 PEXELS_API_KEY = os.getenv("PEXELS_API_KEY")
-DISCOVER_LLM_METADATA_KEY = "discover_llm"
-DISCOVER_LLM_SCHEMA_VERSION = 1
 
 # CU v2 writer revision. Bump this (NOT schema_version) to force a re-tag of
 # existing schema_version=2 profiles when the writer logic changes but the
@@ -89,7 +97,6 @@ DISCOVER_LLM_SCHEMA_VERSION = 1
 # rev 9 (#1809): use schedule-backed local game dates, state districts, and drop payout-date copies.
 # rev 10 (#1809): ground election days and fixture geography, and reject settlement-day copies in sports too.
 CU_WRITER_REV = 10
-CU_V2_SCHEMA_VERSION = 2
 #: Per-run spend ceiling for ``enrich_cu_v2_profiles`` (USD).
 CU_V2_COST_CAP_USD = 30.0
 # How long a CU v2 profile keeps ownership of the shared key without being
@@ -114,25 +121,6 @@ def _json_from_llm_response(text: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("LLM response must be a JSON object")
     return data
-
-
-def _clean_string_list(value: Any, *, max_items: int = 8, max_len: int = 60) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    cleaned: list[str] = []
-    seen: set[str] = set()
-    for item in value:
-        if not isinstance(item, str):
-            continue
-        token = re.sub(r"\s+", " ", item.strip().lower())
-        token = re.sub(r"[^a-z0-9 &'/:._-]", "", token)
-        if not token or token in seen:
-            continue
-        seen.add(token)
-        cleaned.append(token[:max_len])
-        if len(cleaned) >= max_items:
-            break
-    return cleaned
 
 
 def _sanitize_discover_llm_metadata(
@@ -233,145 +221,23 @@ def _discover_llm_feature_tokens(metadata: dict[str, Any] | None) -> list[str]:
     return tokens[:20]
 
 
-def _get_discover_llm_metadata(market_metadata: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not isinstance(market_metadata, dict):
-        return None
-    metadata = market_metadata.get(DISCOVER_LLM_METADATA_KEY)
-    if not isinstance(metadata, dict):
-        return None
-    if metadata.get("schema_version") != DISCOVER_LLM_SCHEMA_VERSION:
-        return None
-    return metadata
+def _get_discover_llm_metadata(
+    market_metadata: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Adapter wrapper delegating to ``app.utils.discover_llm_view.get_discover_llm_metadata``."""
+    return get_discover_llm_metadata(market_metadata)
 
 
-def _get_cu_v2_profile(market_metadata: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Return the discover_llm profile only when it is a CU v2 (schema_version=2)
-    profile. The judge consumes v2 fields (temporal_class, liveness) natively (#596).
-
-    Feed consumers must NOT call this directly — they go through
-    `_get_discover_llm_view`, the single version-aware decision (#1808)."""
-    if not isinstance(market_metadata, dict):
-        return None
-    metadata = market_metadata.get(DISCOVER_LLM_METADATA_KEY)
-    if not isinstance(metadata, dict):
-        return None
-    if metadata.get("schema_version") != CU_V2_SCHEMA_VERSION:
-        return None
-    return metadata
-
-
-# v2 `breadth` ("how many ORDINARY people know/care about THIS market's subject",
-# 1-5) is the closest analogue of v1's audience_scope bucket.
-_V2_BREADTH_TO_AUDIENCE_SCOPE = {
-    5: "broad",
-    4: "mainstream",
-    3: "mainstream",
-    2: "niche",
-    1: "niche",
-}
-
-
-def _coerce_v2_rating(value: Any) -> int | None:
-    """Coerce a v2 1-5 rating (stakes/breadth/oddity) or return None."""
-    try:
-        rating = int(round(float(value)))
-    except (TypeError, ValueError):
-        return None
-    return max(1, min(5, rating))
+def _get_cu_v2_profile(
+    market_metadata: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Adapter wrapper delegating to ``app.utils.discover_llm_view.get_cu_v2_profile``."""
+    return get_cu_v2_profile(market_metadata)
 
 
 def _v2_profile_as_v1_shape(profile: dict[str, Any]) -> dict[str, Any]:
-    """Synthesize the v1-shaped fields the feed reads out of a CU v2 profile.
-
-    The feed's three consumers (score adjustment, personalization feature tokens,
-    public card payload) were written against the v1 field set. v2 renamed or
-    split several of those fields, so a v2-tagged market read as "no profile" and
-    silently lost its LLM signal entirely (#1808). This adapter restores the v1
-    contract without changing any ranking formula.
-
-    Field mapping, and why:
-
-    - `salience_score` <- the mean of `stakes` and `breadth`, rounded up on a
-      half, clamped 1-5.
-      v1 asked one question ("would a normal curious person care?", 1-5); v2 split
-      it into consequence magnitude (`stakes`) and subject reach (`breadth`). The
-      mean reproduces v1's endpoints — an esports match (S1 B1) lands on 1, the
-      World Cup final (S4 B5) on 5 — and keeps the v1 neutral point at 3, so an
-      ordinary market gets the same 0 nudge it got before. When only one of the
-      two is present it is used alone; when neither is, v1's default of 3 applies.
-    - `audience_scope` <- `geography` == "local" -> "local", else the breadth
-      bucket above. Reach, not the topic's global fame, is what v1's scope buckets
-      priced. Two deliberate asymmetries: "local" (v1's harshest penalty, -25) is
-      only ever asserted from an explicit v2 `geography: local`, never inferred
-      from a low breadth; and "specialist" has no v2 analogue, so it is never
-      synthesized rather than guessed.
-    - `junk_flags` map 1:1 — the strings pass through untouched. v2's vocabulary
-      (ladder / dated_bucket / social_count / duplicate_phrasing) is not in v1's
-      named-penalty table, so each one costs the generic unknown-flag penalty
-      (-6) in `_discover_llm_score_adjustment`. That is intentional: they are real
-      junk signals, priced conservatively, not silently dropped.
-    - `entities` <- the `name` of each v2 entity object (v2 carries {name, type};
-      v1 carried bare strings). Keeps `llm_entity:*` personalization tokens and
-      the +2 named-card bonus alive.
-    - `archetype` <- `arc` when it names one ("race", "comeback", ...); v2's
-      "none"/missing maps to v1's "other" default.
-    - `topic` / `subtopic` pass through unchanged (same names, same meaning).
-    - `comparison_axes` -> [] — v2 has no analogue, so a v2 profile contributes no
-      pairing axes (it never did; this just makes the absence explicit).
-    - `why_interesting` <- the first `hook_facts` entry's text, truncated to v1's
-      240 chars.
-    """
-    stakes = _coerce_v2_rating(profile.get("stakes"))
-    breadth = _coerce_v2_rating(profile.get("breadth"))
-    if stakes is not None and breadth is not None:
-        # Integer half-up, NOT round() — round(4.5) is 4 under banker's rounding,
-        # which would quietly demote an S4/B5 card.
-        salience_score = (stakes + breadth + 1) // 2
-    else:
-        salience_score = stakes if stakes is not None else breadth
-        if salience_score is None:
-            salience_score = 3
-    salience_score = max(1, min(5, salience_score))
-
-    geography = profile.get("geography")
-    if isinstance(geography, str) and geography.strip().lower() == "local":
-        audience_scope = "local"
-    elif breadth is not None:
-        audience_scope = _V2_BREADTH_TO_AUDIENCE_SCOPE[breadth]
-    else:
-        audience_scope = "broad"
-
-    entity_names: list[Any] = []
-    for entity in profile.get("entities") or []:
-        if isinstance(entity, dict):
-            entity_names.append(entity.get("name"))
-        else:
-            entity_names.append(entity)
-
-    arc = profile.get("arc")
-    archetype = arc if isinstance(arc, str) and arc and arc != "none" else "other"
-
-    why_interesting = ""
-    for fact in profile.get("hook_facts") or []:
-        if isinstance(fact, dict) and str(fact.get("text") or "").strip():
-            why_interesting = str(fact["text"]).strip()[:240]
-            break
-
-    return {
-        "schema_version": DISCOVER_LLM_SCHEMA_VERSION,
-        "adapted_from_schema_version": CU_V2_SCHEMA_VERSION,
-        "generated_at": profile.get("generated_at"),
-        "model": profile.get("model"),
-        "topic": profile.get("topic"),
-        "subtopic": profile.get("subtopic"),
-        "archetype": archetype,
-        "audience_scope": audience_scope,
-        "salience_score": salience_score,
-        "entities": _clean_string_list(entity_names, max_items=8),
-        "junk_flags": _clean_string_list(profile.get("junk_flags"), max_items=6),
-        "comparison_axes": [],
-        "why_interesting": why_interesting,
-    }
+    """Adapter wrapper delegating to ``app.utils.discover_llm_view.v2_profile_as_v1_shape``."""
+    return v2_profile_as_v1_shape(profile)
 
 
 def _get_discover_llm_view(
@@ -379,34 +245,8 @@ def _get_discover_llm_view(
     *,
     outcome_names: Iterable[str | None] = (),
 ) -> dict[str, Any] | None:
-    """The ONE decision about what a feed consumer reads out of `discover_llm`.
-
-    Two writers own this key (v1 `enrich_discover_llm_metadata`, v2
-    `enrich_cu_v2_profiles`), so any consumer that hard-codes a schema version
-    sees roughly half the enriched population as unenriched. Ruling 021: when two
-    consumers must agree about one input, the unit to share is the DECISION, not
-    the ingredient — so every feed consumer (score adjustment, feature tokens,
-    public payload, card archetypes) reads through this function and none of them
-    branches on `schema_version` itself.
-
-    v1 profiles are returned natively; v2 profiles are adapted to the v1 shape by
-    `_v2_profile_as_v1_shape`. Anything else (no profile, an unknown version)
-    reads as None, exactly as before.
-    """
-    if not isinstance(market_metadata, dict):
-        return None
-    metadata = market_metadata.get(DISCOVER_LLM_METADATA_KEY)
-    if not isinstance(metadata, dict):
-        return None
-    version = metadata.get("schema_version")
-    if version == DISCOVER_LLM_SCHEMA_VERSION:
-        return metadata
-    if version == CU_V2_SCHEMA_VERSION:
-        view = _v2_profile_as_v1_shape(metadata)
-        # Existing profiles get the flags from the outcomes already loaded for ranking.
-        view["junk_flags"] = cu_junk_flags(outcome_names, view["junk_flags"])
-        return view
-    return None
+    """Adapter wrapper delegating to ``app.utils.discover_llm_view.get_discover_llm_view``."""
+    return get_discover_llm_view(market_metadata, outcome_names=outcome_names)
 
 
 def _cu_v2_profile_owns_key(
@@ -1002,6 +842,14 @@ async def enrich_market_hooks(limit: int = 50):
             ),
             else_=1,
         )
+        from app.utils.fun_flag import load_fun_flagged_market_ids
+
+        fun_ids = await load_fun_flagged_market_ids(session)
+        fun_priority = (
+            case((FuturesMarket.id.in_(fun_ids), 0), else_=1)
+            if fun_ids
+            else case((FuturesMarket.id < 0, 0), else_=1)
+        )
         liquidity_priority = case(
             (FuturesMarket.volume_24h >= 5_000, 0),
             else_=1,
@@ -1011,6 +859,7 @@ async def enrich_market_hooks(limit: int = 50):
             FuturesMarket.llm_sport_category.in_(feed_categories),
             FuturesMarket.volume_24h >= 5_000,
             FuturesMarket.market_tier <= 3,
+            *((FuturesMarket.id.in_(fun_ids),) if fun_ids else ()),
         )
 
         # #5531: the candidate window holds only markets the evidence gate below
@@ -1046,6 +895,7 @@ async def enrich_market_hooks(limit: int = 50):
                 ),
             )
             .order_by(
+                fun_priority.asc(),
                 FuturesMarket.hook_description.is_(None).desc(),
                 feed_category_priority.asc(),
                 liquidity_priority.asc(),
@@ -1270,6 +1120,44 @@ async def enrich_market_hooks(limit: int = 50):
     return stats
 
 
+async def _discover_served_market_ids(session, now: datetime) -> list[int]:
+    """Return Discover-served open futures market IDs in descending score order (#14875)."""
+    from app.routes.feed import _score_futures
+    from app.utils.personalization import PersonalizationContext
+
+    try:
+        items = await _score_futures(
+            session,
+            now,
+            sport_filter=None,
+            ctx=PersonalizationContext(),
+            my_teams_only=False,
+        )
+    except Exception as exc:
+        logger.warning("Discover LLM served-priority lookup failed; falling back to backlog order: %s", exc)
+        try:
+            await session.rollback()
+        except Exception as rollback_exc:
+            logger.debug("Rollback after Discover LLM priority lookup failure ignored: %s", rollback_exc)
+        return []
+
+    ranked = sorted(items or (), key=lambda item: item.get("score") or 0, reverse=True)
+    ordered_ids: list[int] = []
+    seen: set[int] = set()
+    for item in ranked:
+        raw_id = (item.get("data") or {}).get("id")
+        if raw_id is None:
+            continue
+        try:
+            market_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if market_id not in seen:
+            seen.add(market_id)
+            ordered_ids.append(market_id)
+    return ordered_ids
+
+
 async def enrich_discover_llm_metadata(limit: int = 100):
     """Generate cached structured Discover metadata for feed-shaped markets."""
     from app.models.models import FuturesMarket, FuturesOutcome
@@ -1307,6 +1195,31 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             "soccer",
             "golf",
         ]
+        from sqlalchemy import text as _text
+        from app.utils.fun_flag import load_fun_flagged_market_ids
+        from app.utils.guess_rodeo_rules import RODEO_MARKET_SCAN_LIMIT
+
+        fun_ids = await load_fun_flagged_market_ids(session)
+        fun_priority = (
+            case((FuturesMarket.id.in_(fun_ids), 0), else_=1)
+            if fun_ids
+            else case((FuturesMarket.id < 0, 0), else_=1)
+        )
+        open_status = "open"
+        non_crypto_filter = or_(
+            FuturesMarket.llm_sport_category.is_(None),
+            FuturesMarket.llm_sport_category != "crypto",
+        )
+        rodeo_pool_ids_subq = (
+            select(FuturesMarket.id)
+            .where(FuturesMarket.status == open_status, non_crypto_filter)
+            .order_by(
+                FuturesMarket.volume_24h.desc().nullslast(),
+                FuturesMarket.market_tier.asc().nullslast(),
+                FuturesMarket.id.asc(),
+            )
+            .limit(RODEO_MARKET_SCAN_LIMIT)
+        )
         feed_category_priority = case(
             (FuturesMarket.llm_sport_category.in_(feed_categories), 0),
             else_=1,
@@ -1315,16 +1228,70 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             FuturesMarket.llm_sport_category.in_(feed_categories),
             FuturesMarket.volume_24h >= 5_000,
             FuturesMarket.market_tier <= 3,
+            *((FuturesMarket.id.in_(fun_ids),) if fun_ids else ()),
+            FuturesMarket.id.in_(rodeo_pool_ids_subq),
         )
+
+        # #14875: prioritize futures Discover is actually serving right now
+        # ahead of the general volume-sorted backlog, so unprofiled first-page
+        # markets are enriched before unserved higher-volume rows.
+        served_ids = await _discover_served_market_ids(session, now)
+        served_candidates: list[FuturesMarket] = []
+        if served_ids:
+            served_rank = {mid: idx for idx, mid in enumerate(served_ids)}
+            served_result = await session.execute(
+                select(FuturesMarket).where(
+                    FuturesMarket.id.in_(served_ids),
+                    FuturesMarket.status == open_status,
+                    non_crypto_filter,
+                )
+            )
+            served_candidates = sorted(
+                served_result.scalars().all(),
+                key=lambda m: served_rank.get(m.id, len(served_ids)),
+            )
+
+        backlog_filters = [
+            FuturesMarket.status == open_status,
+            feed_candidate_scope,
+            non_crypto_filter,
+        ]
+        if served_ids:
+            backlog_filters.append(FuturesMarket.id.notin_(served_ids))
+        bind = getattr(session, "bind", None)
+        if bind is None and hasattr(session, "get_bind"):
+            try:
+                bind = session.get_bind()
+            except Exception:
+                bind = None
+        _ISO_TS_RE = (
+            r"^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
+            r"T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$"
+        )
+        if getattr(getattr(bind, "dialect", None), "name", "") == "postgresql":
+            # Exclude already-fresh discover_llm rows in Postgres BEFORE `.limit(limit * 4)` so
+            # ranks 501..1500 in Rodeo's open-market scan are not starved behind top-500 fresh rows.
+            backlog_filters.append(
+                _text(
+                    """
+                    NOT (
+                        COALESCE(market_metadata->'discover_llm'->>'schema_version', '') IN ('2', :v1_schema)
+                        AND COALESCE(market_metadata->'discover_llm'->>'generated_at', '') ~ :iso_ts_re
+                        AND (market_metadata->'discover_llm'->>'generated_at')::timestamptz >= :fresh_cutoff
+                    )
+                    """
+                ).bindparams(
+                    v1_schema=str(DISCOVER_LLM_SCHEMA_VERSION),
+                    iso_ts_re=_ISO_TS_RE,
+                    fresh_cutoff=now - timedelta(days=30),
+                )
+            )
 
         result = await session.execute(
             select(FuturesMarket)
-            .where(
-                FuturesMarket.status == "open",
-                feed_candidate_scope,
-                FuturesMarket.llm_sport_category != "crypto",
-            )
+            .where(*backlog_filters)
             .order_by(
+                fun_priority.asc(),
                 feed_category_priority.asc(),
                 FuturesMarket.volume_24h.desc().nullslast(),
                 FuturesMarket.updated_at.desc().nullslast(),
@@ -1332,7 +1299,14 @@ async def enrich_discover_llm_metadata(limit: int = 100):
             )
             .limit(limit * 4)
         )
-        candidates = result.scalars().all()
+        backlog_candidates = result.scalars().all()
+        candidates = []
+        seen_candidate_ids: set[int] = set()
+        for m in (*served_candidates, *backlog_candidates):
+            if m.id in seen_candidate_ids:
+                continue
+            seen_candidate_ids.add(m.id)
+            candidates.append(m)
         # #963 / gotcha #6: the per-item rollback below (on an LLM error) EXPIRES
         # every ORM object in `candidates`; the next iteration's attribute access
         # then triggers a lazy refresh on the async greenlet path ->
@@ -1428,20 +1402,13 @@ async def enrich_discover_llm_metadata(limit: int = 100):
                 next_metadata = dict(market["market_metadata"] or {})
                 next_metadata[DISCOVER_LLM_METADATA_KEY] = metadata
 
-                # Persist story_key alongside LLM metadata
-                from app.utils.feed_market_quality import _story_key
-                computed_story_key = _story_key(
-                    market["name"] or "",
-                    market["llm_sport_category"] or market["category"] or "other",
-                )
-
+                # #14875: FuturesMarket maps `market_metadata` only (`story_key`
+                # is unmapped on the ORM model; Core `update(FuturesMarket)`
+                # fails every write with `Unconsumed column names: story_key`).
                 await session.execute(
                     update(FuturesMarket)
                     .where(FuturesMarket.id == market["id"])
-                    .values(
-                        market_metadata=next_metadata,
-                        story_key=computed_story_key,
-                    )
+                    .values(market_metadata=next_metadata)
                 )
                 await session.commit()
                 usage = getattr(response, "usage", None)
@@ -1462,8 +1429,27 @@ async def enrich_discover_llm_metadata(limit: int = 100):
 
         await session.commit()
 
+    if stats["processed"] > 0 and stats["generated"] == 0:
+        stats["terminal"] = "failed"
+        stats["reason"] = "zero_generated"
+    elif stats["errors"] > 0:
+        stats["terminal"] = "partial"
+        stats["reason"] = f"errors:{stats['errors']}/{stats['processed']}"
+    else:
+        stats["terminal"] = "complete"
+        if stats["processed"] == 0:
+            stats["reason"] = "no_stale_candidates"
+
     logger.info("Discover LLM metadata enrichment: %s", stats)
     return stats
+
+
+async def _enrich_discover_llm_metadata_task_result(limit: int = 100) -> dict[str, Any]:
+    """Run Discover LLM enrichment and ensure contract-bearing terminals for _tracked_run (#14875)."""
+    result = await enrich_discover_llm_metadata(limit=limit)
+    if isinstance(result, dict) and result.get("skipped") and "terminal" not in result:
+        return {**result, "terminal": "skipped", "reason": "openai_unavailable"}
+    return result
 
 
 _CU_V2_PROMPT = """You are classifying a prediction-market card for a casual audience's Discover feed. Return ONLY valid JSON matching the schema below — no extra keys, no prose.
@@ -1772,6 +1758,12 @@ async def enrich_cu_v2_profiles(limit: int = 125):
             "football", "hockey", "soccer", "golf", "culture", "mma",
         ]
         from sqlalchemy import text as _text
+        from app.utils.guess_rodeo_rules import RODEO_MARKET_SCAN_LIMIT
+
+        _CU_ISO_TS_RE = (
+            r"^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
+            r"T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$"
+        )
         rows = await read_session.execute(_text("""
             SELECT fm.id, fm.name, fm.source, fm.status,
                    COALESCE(fm.llm_sport_category, fm.category, 'other') AS category,
@@ -1797,10 +1789,36 @@ async def enrich_cu_v2_profiles(limit: int = 125):
             LEFT JOIN sports away_league ON away_league.id = away_team.sport_id
             WHERE fm.status = 'open'
               AND fm.llm_sport_category IS DISTINCT FROM 'crypto'
-              AND (fm.llm_sport_category = ANY(:cats) OR fm.volume_24h >= 5000 OR fm.market_tier <= 3)
+              AND (
+                  fm.llm_sport_category = ANY(:cats)
+                  OR fm.volume_24h >= 5000
+                  OR fm.market_tier <= 3
+                  OR fm.id IN (
+                      SELECT id
+                      FROM futures_markets
+                      WHERE status = 'open'
+                        AND llm_sport_category IS DISTINCT FROM 'crypto'
+                      ORDER BY volume_24h DESC NULLS LAST, market_tier ASC NULLS LAST, id ASC
+                      LIMIT :rodeo_scan_limit
+                  )
+              )
+              AND NOT (
+                  COALESCE(fm.market_metadata->'discover_llm'->>'schema_version', '') = :cu_schema_v2
+                  AND COALESCE(fm.market_metadata->'discover_llm'->>'writer_rev', '') = :cu_writer_rev
+                  AND COALESCE(fm.market_metadata->'discover_llm'->>'generated_at', '') ~ :iso_ts_re
+                  AND (fm.market_metadata->'discover_llm'->>'generated_at')::timestamptz >= :fresh_cutoff
+              )
             ORDER BY fm.volume_24h DESC NULLS LAST, fm.updated_at DESC NULLS LAST
             LIMIT :lim
-        """), {"cats": feed_categories, "lim": limit * 4})
+        """), {
+            "cats": feed_categories,
+            "lim": limit * 4,
+            "rodeo_scan_limit": RODEO_MARKET_SCAN_LIMIT,
+            "cu_schema_v2": str(CU_V2_SCHEMA_VERSION),
+            "cu_writer_rev": str(CU_WRITER_REV),
+            "iso_ts_re": _CU_ISO_TS_RE,
+            "fresh_cutoff": now - timedelta(seconds=86400),
+        })
 
         for r in rows.mappings().all():
             meta = r["market_metadata"] or {}

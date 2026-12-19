@@ -13,6 +13,7 @@ definition so moving from code to data is a storage change, not a shape change.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import copy
 import inspect
 import json
@@ -29,10 +30,18 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 from uuid import UUID
 
+from app.utils.container_nfl_leaders_cache import (
+    WEEK_LEADERS_DISCOVER_KEY,
+    decode_week_leader_card,
+    is_week_leader_card,
+    week_prop_leaders_licensed,
+)
 from app.utils.container_presentation import (
     MEMBER_MARKET,
     container_destination,
+    container_public_href,
     market_destination,
+    normalize_container_web_href,
 )
 
 __all__ = [
@@ -994,10 +1003,9 @@ def compose_roundup_feed_item(
     footer = members.footer or producer.footer
     effective_title = members.title or producer.name
     effective_kicker = members.kicker or producer.kicker
-    effective_href = (
-        members.destination_href
-        or producer.destination_href
-        or f"/collections/{producer.slug}"
+    effective_href = normalize_container_web_href(
+        members.destination_href or producer.destination_href,
+        producer.slug,
     )
     base_score = (
         float(members.feed_item.get("score", producer.score) or 0.0)
@@ -1137,6 +1145,11 @@ _roundup_read_failures: deque[tuple[float, str, str, str]] = deque(maxlen=5000)
 _roundup_nothing_to_show_local: dict[tuple[str, Any], tuple[float, Optional[str]]] = {}
 #: Local companion marker for fixed-member settled round-ups retired from Discover (#13718).
 _roundup_settled_retired_local: dict[tuple[str, Any], float] = {}
+#: Local companion marker for computed round-ups whose anchor itself settled (#14880).
+_roundup_settled_anchor_retired_local: dict[tuple[str, Any], float] = {}
+#: Deduplicated `(slug, reason_text)` refusal warnings emitted by `_produce_and_store` (#14880).
+_LOGGED_ROUNDUP_REFUSALS: set[tuple[str, str]] = set()
+_MAX_LOGGED_ROUNDUP_REFUSALS = 2000
 #: Local per-key cooldown timestamp recorded on producer timeout (#11259).
 #: Kept separate from ``_roundup_local_cache`` so an expired valid local copy
 #: remains intact while still throttling repeat Postgres attempts on this dyno
@@ -1272,9 +1285,34 @@ def reset_roundup_cache_for_tests() -> None:
     _roundup_local_cache.clear()
     _roundup_nothing_to_show_local.clear()
     _roundup_settled_retired_local.clear()
+    _roundup_settled_anchor_retired_local.clear()
+    _LOGGED_ROUNDUP_REFUSALS.clear()
     _roundup_timeout_cooldown_local.clear()
     _roundup_read_failures.clear()
     _reset_roundup_swr_state_for_tests()
+
+
+_ANCHOR_SETTLED_REASONS = frozenset({
+    "anchor_deadline_passed",
+    "status_resolved",
+    "status_settled",
+    "status_completed",
+    "status_final",
+    "status_finished",
+    "status_graded",
+})
+
+
+def _is_settled_anchor_refusal(reasons: Sequence[Any]) -> bool:
+    """Return True when a roundup refused because its anchor market settled/expired (#14880)."""
+    for item in reasons:
+        if isinstance(item, str) and item.strip().lower() == "anchor_deadline_passed":
+            return True
+        if isinstance(item, (tuple, list)) and len(item) >= 2 and item[0] == "anchor":
+            reason_code = str(item[-1] or "").strip().lower()
+            if reason_code in _ANCHOR_SETTLED_REASONS:
+                return True
+    return False
 
 
 _TRANSIENT_REFUSAL_TOKENS = (
@@ -2658,6 +2696,18 @@ async def _singleflight_roundup_build(
     return copy.deepcopy(fi), copy.deepcopy(cp)
 
 
+_OMIT_CONTAINER_PAYLOAD_COPY: contextvars.ContextVar[bool] = (
+    contextvars.ContextVar("roundup_omit_container_payload_copy", default=False)
+)
+
+
+def _copy_roundup_hit(fi: Any, cp: Any) -> tuple[Any, Any]:
+    """Copy a cached roundup result, omitting deep copy of ``cp`` when only presence is checked."""
+    if _OMIT_CONTAINER_PAYLOAD_COPY.get():
+        return copy.deepcopy(fi), ({} if cp is not None else None)
+    return copy.deepcopy(fi), copy.deepcopy(cp)
+
+
 async def evaluate_roundup_producer(
     producer: RoundupProducer,
     db: Any,
@@ -2732,6 +2782,16 @@ async def evaluate_roundup_producer(
         "live" if isinstance(db, AsyncSession) else id(db),
     )
 
+    if not force_refresh and not is_fixture_seq and isinstance(db, AsyncSession):
+        settled_anchor_ts = _roundup_settled_anchor_retired_local.get(cache_key)
+        if settled_anchor_ts is not None:
+            if (ts - float(settled_anchor_ts)) < ROUNDUP_SETTLED_RETIRED_TTL_S:
+                if outcome_meta is not None:
+                    outcome_meta["clean_empty"] = True
+                    outcome_meta["reason"] = "anchor_settled_retired"
+                return None, None
+            _roundup_settled_anchor_retired_local.pop(cache_key, None)
+
     swr_limit = (
         float(stale_while_revalidate_seconds)
         if stale_while_revalidate_seconds is not None and stale_while_revalidate_seconds > 0
@@ -2777,7 +2837,7 @@ async def evaluate_roundup_producer(
                     local_timeout_cooldown = cached
                 else:
                     _record_roundup_live_origin(cached[0], producer.slug, cached[2])
-                    return copy.deepcopy(cached[1]), copy.deepcopy(cached[2])
+                    return _copy_roundup_hit(cached[1], cached[2])
             is_local_nts_cached = bool(is_local_nts and cached[2] is not None)
             if (
                 allow_stale
@@ -2885,7 +2945,7 @@ async def evaluate_roundup_producer(
                             elif fi is not None:
                                 _roundup_settled_retired_local.pop(cache_key, None)
                             _record_roundup_live_origin(built_at, producer.slug, cp)
-                            return copy.deepcopy(fi), copy.deepcopy(cp)
+                            return _copy_roundup_hit(fi, cp)
                         if allow_stale and cooldown_superseded:
                             if (fi is None and not (is_sr and cp is not None)) or cp is None:
                                 if (
@@ -2917,7 +2977,7 @@ async def evaluate_roundup_producer(
                                     _record_roundup_live_origin(
                                         built_at, producer.slug, cp
                                     )
-                                    return copy.deepcopy(fi), copy.deepcopy(cp)
+                                    return _copy_roundup_hit(fi, cp)
                         elif swr_limit is not None and cooldown_superseded:
                             if (fi is None and not (is_sr and cp is not None)) or cp is None:
                                 if (
@@ -2950,8 +3010,8 @@ async def evaluate_roundup_producer(
             _record_roundup_live_origin(
                 local_stale_fallback[0], producer.slug, local_stale_fallback[2]
             )
-            return copy.deepcopy(local_stale_fallback[1]), copy.deepcopy(
-                local_stale_fallback[2]
+            return _copy_roundup_hit(
+                local_stale_fallback[1], local_stale_fallback[2]
             )
         swr_entry = chosen_swr or local_swr_fallback
         if swr_entry is not None:
@@ -2965,7 +3025,7 @@ async def evaluate_roundup_producer(
                     licences_registry=licences_registry,
                     licences_path=licences_path,
                 )
-            return copy.deepcopy(swr_entry[1]), copy.deepcopy(swr_entry[2])
+            return _copy_roundup_hit(swr_entry[1], swr_entry[2])
         if local_timeout_cooldown is not None:
             return None, None
 
@@ -2989,17 +3049,31 @@ async def evaluate_roundup_producer(
         if outcome is None or isinstance(outcome, RoundupRefusal):
             reasons = list(outcome.reasons) if isinstance(outcome, RoundupRefusal) else []
             cacheable = _is_cacheable_refusal(reasons)
+            settled_anchor = _is_settled_anchor_refusal(reasons)
             reason_text = ",".join(str(r) for r in reasons if r) or (
                 "clean_empty_refusal" if cacheable else "transient_refusal"
             )
             if local_meta is not None:
                 local_meta["clean_empty"] = bool(cacheable)
                 local_meta["reason"] = reason_text
-            logger.warning(
-                "flow_sentinel matching_defect: roundup %s refused reasons=%s",
-                producer.slug,
-                reasons,
-            )
+            if settled_anchor and not is_fixture_seq and isinstance(db, AsyncSession):
+                _roundup_settled_anchor_retired_local[cache_key] = ts
+            refusal_log_key = (producer.slug, reason_text)
+            if refusal_log_key not in _LOGGED_ROUNDUP_REFUSALS:
+                if len(_LOGGED_ROUNDUP_REFUSALS) >= _MAX_LOGGED_ROUNDUP_REFUSALS:
+                    _LOGGED_ROUNDUP_REFUSALS.clear()
+                _LOGGED_ROUNDUP_REFUSALS.add(refusal_log_key)
+                logger.warning(
+                    "flow_sentinel matching_defect: roundup %s refused reasons=%s",
+                    producer.slug,
+                    reasons,
+                )
+            else:
+                logger.debug(
+                    "flow_sentinel matching_defect: roundup %s refused reasons=%s",
+                    producer.slug,
+                    reasons,
+                )
             if use_cache and cacheable:
                 await _store_roundup_cache_entry(
                     cache_key,
@@ -3062,10 +3136,10 @@ async def evaluate_roundup_producer(
             feed_item = None
 
         if producer_kind:
+            from app.utils.grouping_licence_registry import record_runtime_kind_suspension
             from app.utils.grouping_licences import (
                 detect_served_card_violation,
                 load_grouping_licences,
-                record_runtime_kind_suspension,
             )
 
             active_licences = (
@@ -3184,6 +3258,9 @@ async def evaluate_roundup_producer(
                 cache_key, producer.slug, ts, feed_item, container_payload, db
             )
 
+        for logged_key in [k for k in _LOGGED_ROUNDUP_REFUSALS if k[0] == producer.slug]:
+            _LOGGED_ROUNDUP_REFUSALS.discard(logged_key)
+
         return feed_item, container_payload, local_meta
 
     if use_cache and not force_refresh:
@@ -3195,6 +3272,9 @@ async def evaluate_roundup_producer(
     if outcome_meta is not None and isinstance(meta_out, Mapping):
         outcome_meta.update(meta_out)
     return fi_out, cp_out
+
+
+_DEFAULT_EVALUATE_ROUNDUP_PRODUCER = evaluate_roundup_producer
 
 
 def _strip_parent_from_payload(out: dict[str, Any]) -> None:
@@ -3418,7 +3498,7 @@ def summarize_more_set_card(
     out: dict[str, Any] = {
         "slug": slug,
         "name": name,
-        "href": f"/collections/{slug}",
+        "href": container_public_href(slug),
         "destination": container_destination(slug),
         "category": category,
         "dek": dek,
@@ -3711,6 +3791,199 @@ async def serve_roundup(
     return out
 
 
+def is_read_time_roundup_producer(producer: RoundupProducer) -> bool:
+    """Return True when a non-machinery producer must match ``serve_roundup`` on Discover."""
+    if _is_machinery_producer_slug(producer.slug):
+        return False
+    rule = producer.rule if isinstance(producer.rule, Mapping) else {}
+    return (
+        str(rule.get("materialize") or "").strip().lower() == "read-time"
+        or str(producer.membership or "").strip().lower() == "time-boxed-tonight"
+    )
+
+
+def _roundup_producer_index() -> dict[str, RoundupProducer]:
+    index: dict[str, RoundupProducer] = {}
+    for producer in ROUNDUP_PRODUCERS.values():
+        keys = [
+            producer.slug,
+            f"roundup:{producer.slug}",
+            f"roundup:{producer.slug.removeprefix('roundup-')}",
+        ]
+        if producer.story_key:
+            keys.insert(0, producer.story_key)
+        for raw_key in keys:
+            norm = str(raw_key or "").strip().lower()
+            if norm and norm not in index:
+                index[norm] = producer
+    return index
+
+
+def _match_roundup_producer_for_card(
+    card: Mapping[str, Any],
+    index: Mapping[str, RoundupProducer],
+) -> Optional[RoundupProducer]:
+    data = card.get("data") if isinstance(card.get("data"), Mapping) else {}
+    coll_ref = (
+        data.get("collection_ref")
+        if isinstance(data.get("collection_ref"), Mapping)
+        else {}
+    )
+    for raw_key in (coll_ref.get("slug"), data.get("slug")):
+        norm = str(raw_key or "").strip().lower()
+        if norm and norm in index:
+            return index[norm]
+    for cand in sorted(_roundup_card_candidate_keys(card)):
+        norm = str(cand or "").strip().lower()
+        if norm and norm in index:
+            return index[norm]
+    return None
+
+
+async def filter_available_read_time_roundups(
+    items: Sequence[dict[str, Any]],
+    db: Any,
+    *,
+    now: Optional[float | datetime] = None,
+) -> Sequence[dict[str, Any]]:
+    """Enforce ``serve_roundup`` availability/content on Discover read-time cards."""
+    if not items or db is None:
+        return items
+    index = _roundup_producer_index()
+    if not index:
+        return items
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    is_async_db = isinstance(db, AsyncSession)
+    can_prefetch = evaluate_roundup_producer is _DEFAULT_EVALUATE_ROUNDUP_PRODUCER and is_async_db
+    matched_producers: dict[str, RoundupProducer] = {}
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        producer = _match_roundup_producer_for_card(item, index)
+        if producer is not None and is_read_time_roundup_producer(producer):
+            matched_producers.setdefault(producer.slug, producer)
+    if not matched_producers:
+        return items
+
+    prefetched_shared_map: dict[str, Any] = {}
+    prefetched_ok = False
+    if can_prefetch:
+        ts_now, _ = _normalize_roundup_now(now)
+        redis_slugs: list[str] = []
+        for slug, producer in matched_producers.items():
+            rule_cfg = producer.rule if isinstance(producer.rule, Mapping) else {}
+            if rule_cfg.get("cache") == "none" or rule_cfg.get("producer") == "yardstick_pair":
+                continue
+            cached = _roundup_local_cache.get((slug, "live"))
+            if cached is not None:
+                local_ttl = _roundup_cache_ttl_seconds(slug, cached[2])
+                if (ts_now - cached[0]) < local_ttl and (cached[1] is not None or cached[2] is not None):
+                    continue
+            redis_slugs.append(slug)
+        if redis_slugs:
+            try:
+                from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
+
+                client = await get_shared_async_redis()
+                if len(redis_slugs) == 1:
+                    res = await bounded_redis_call(
+                        lambda: client.get(_redis_cache_key(redis_slugs[0]))
+                    )
+                    if res.is_ok:
+                        prefetched_ok = True
+                        prefetched_shared_map[redis_slugs[0]] = res.value
+                else:
+                    redis_keys = [_redis_cache_key(s) for s in redis_slugs]
+                    res = await bounded_redis_call(lambda: client.mget(redis_keys))
+                    if res.is_ok and isinstance(res.value, (list, tuple)) and len(res.value) == len(redis_slugs):
+                        prefetched_ok = True
+                        prefetched_shared_map = dict(zip(redis_slugs, res.value))
+            except Exception:  # noqa: BLE001 — fall back to per-producer path
+                prefetched_ok = False
+                prefetched_shared_map = {}
+
+    verdicts: dict[str, Any] = {}
+    out_items: list[dict[str, Any]] = []
+    changed = False
+    _omit_token = _OMIT_CONTAINER_PAYLOAD_COPY.set(True)
+    try:
+        for item in items:
+            if not isinstance(item, Mapping):
+                out_items.append(item)
+                continue
+            producer = _match_roundup_producer_for_card(item, index)
+            if producer is None or not is_read_time_roundup_producer(producer):
+                out_items.append(item)
+                continue
+            verdict = verdicts.get(producer.slug)
+            if verdict is None:
+                try:
+                    eval_kwargs: dict[str, Any] = {
+                        "now": now,
+                        "stale_while_revalidate_seconds": ROUNDUP_PAGE_SWR_MAX_AGE_S,
+                    }
+                    if can_prefetch and prefetched_ok and producer.slug in prefetched_shared_map:
+                        eval_kwargs["prefetched_shared"] = prefetched_shared_map[producer.slug]
+                        eval_kwargs["shared_read_ok"] = True
+                    fresh_item, fresh_payload = await asyncio.wait_for(
+                        evaluate_roundup_producer(producer, db, **eval_kwargs),
+                        timeout=ROUNDUP_PRODUCER_TIMEOUT_SECONDS,
+                    )
+                    verdict = (
+                        fresh_item
+                        if fresh_item is not None and fresh_payload is not None
+                        else False
+                    )
+                except asyncio.TimeoutError:
+                    if hasattr(db, "rollback") and callable(db.rollback):
+                        try:
+                            await db.rollback()
+                        except Exception:  # noqa: BLE001
+                            logger.debug(
+                                "roundup_containers: rollback after read-time verdict timeout failed for %s",
+                                producer.slug,
+                            )
+                    logger.warning(
+                        "Discover read-time container check timed out for %s; hiding card",
+                        producer.slug,
+                    )
+                    verdict = False
+                except Exception:  # noqa: BLE001
+                    if hasattr(db, "rollback") and callable(db.rollback):
+                        try:
+                            await db.rollback()
+                        except Exception:  # noqa: BLE001
+                            logger.debug(
+                                "roundup_containers: rollback after read-time verdict error failed for %s",
+                                producer.slug,
+                            )
+                    logger.warning(
+                        "Discover read-time container check errored for %s; hiding card",
+                        producer.slug,
+                        exc_info=True,
+                    )
+                    verdict = False
+                verdicts[producer.slug] = verdict
+            if verdict is False:
+                changed = True
+                continue
+            assert isinstance(verdict, Mapping)
+            if verdict.get("data") is not None and item.get("data") != verdict.get("data"):
+                merged = dict(item)
+                merged["data"] = copy.deepcopy(verdict["data"])
+                if "headline" in verdict and verdict["headline"]:
+                    merged["headline"] = verdict["headline"]
+                out_items.append(merged)
+                changed = True
+            else:
+                out_items.append(item)
+        return out_items if changed else items
+    finally:
+        _OMIT_CONTAINER_PAYLOAD_COPY.reset(_omit_token)
+
+
 async def roundup_feed_items(
     db: Any,
     *,
@@ -3785,8 +4058,11 @@ def _project_public_set_summary(
     raw_cat = producer.category if producer is not None else data.get("category")
     category = str(raw_cat).strip().lower() if isinstance(raw_cat, str) and raw_cat.strip() else None
 
-    raw_href = collection_ref.get("href") or f"/collections/{slug}"
-    href = str(raw_href).strip() or f"/collections/{slug}"
+    raw_href = collection_ref.get("href")
+    href = normalize_container_web_href(
+        str(raw_href) if raw_href is not None else None,
+        slug,
+    )
 
     from app.utils.discover_image_policy import filter_refused_image_url
 
@@ -4614,7 +4890,9 @@ def _roundup_item_slug(item: Mapping[str, Any]) -> str:
 
 
 def _is_machinery_roundup_item(item: Mapping[str, Any]) -> bool:
-    """Return True only for container-machinery groupings (#12288), never standing round-ups."""
+    """True for grouping-form cards versioned with the machinery feed."""
+    if is_week_leader_card(item):
+        return True
     slug = _roundup_item_slug(item)
     if not slug:
         return False
@@ -5328,6 +5606,24 @@ def _is_machinery_producer_slug(slug: Any) -> bool:
     return isinstance(slug, str) and slug.strip().lower().startswith("machinery-")
 
 
+async def _read_cached_week_leader_card(*, deadline_ms: int) -> dict | None:
+    """Read the prepared week card within the remaining roundup budget."""
+    from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
+
+    if not week_prop_leaders_licensed():
+        return None
+    try:
+        client = await get_shared_async_redis()
+        result = await bounded_redis_call(
+            lambda: client.get(WEEK_LEADERS_DISCOVER_KEY), deadline_ms=deadline_ms
+        )
+        if result.is_ok:
+            return decode_week_leader_card(result.value, time.time())
+    except Exception:
+        logger.debug("Week prop leaders Discover read failed", exc_info=True)
+    return None
+
+
 async def add_roundup_feed_items(
     db: Any,
     items: list[dict[str, Any]],
@@ -5395,7 +5691,7 @@ async def add_roundup_feed_items(
         ]
     if not include_preview:
         producers = [p for p in producers if not _is_preview_producer(p)]
-    if not producers:
+    if not producers and not machinery_only:
         return _maybe_defer_odd(items)
     # Keep public producers strictly ahead of preview producers so a slow or
     # cold preview set can never consume the public stage budget or trigger
@@ -5408,10 +5704,15 @@ async def add_roundup_feed_items(
         preview_producers = []
     now_ts, _ = _normalize_roundup_now(now)
     killed_slugs: frozenset[str] = frozenset()
+    killed_member_sets: dict[str, frozenset[int]] = {}
+    killed_state_ok = True
     if include_machinery or machinery_only:
-        from app.utils.machinery_proposal_feedback import load_killed_machinery_grouping_slugs
+        from app.utils.machinery_proposal_feedback import _query_killed_machinery_state
 
-        killed_slugs = await load_killed_machinery_grouping_slugs(db)
+        killed_slugs, killed_member_sets, state_ok, is_real_db = (
+            await _query_killed_machinery_state(db)
+        )
+        killed_state_ok = state_ok or not is_real_db
         if killed_slugs:
             public_producers = [
                 p
@@ -5520,16 +5821,24 @@ async def add_roundup_feed_items(
                     rem_producers, db
                 )
             for rem_idx, rem_producer in rem_entries:
+                is_rem_time_boxed = (
+                    str(rem_producer.membership or "").strip().lower()
+                    == "time-boxed-tonight"
+                )
                 quiet_meta: dict[str, Any] = {}
-                last_good = await _load_last_good_roundup_copy(
-                    rem_producer,
-                    db,
-                    now=now,
-                    local_only=False,
-                    fail_closed_on_shared_error=True,
-                    prefetched_shared=prefetched_shared.get(rem_producer.slug),
-                    shared_read_ok=shared_read_ok,
-                    quiet_out=quiet_meta,
+                last_good = (
+                    None
+                    if is_rem_time_boxed
+                    else await _load_last_good_roundup_copy(
+                        rem_producer,
+                        db,
+                        now=now,
+                        local_only=False,
+                        fail_closed_on_shared_error=True,
+                        prefetched_shared=prefetched_shared.get(rem_producer.slug),
+                        shared_read_ok=shared_read_ok,
+                        quiet_out=quiet_meta,
+                    )
                 )
                 if last_good is not None:
                     fi_lg, _cp_lg, _age_lg, _keep_lg = last_good
@@ -5605,8 +5914,12 @@ async def add_roundup_feed_items(
         # On a fresh process after a restart (`_roundup_local_cache` empty for
         # this slug), let standing round-ups reuse their warm shared Redis copy
         # immediately rather than burning DB budget and dropping cards.
+        is_time_boxed = (
+            str(producer.membership or "").strip().lower() == "time-boxed-tonight"
+        )
         standing_cold_restart = (
             not is_mach_prod
+            and not is_time_boxed
             and public_shared_ok
             and pref_val is not None
             and (producer.slug, "live") not in _roundup_local_cache
@@ -5619,6 +5932,9 @@ async def add_roundup_feed_items(
                 allow_stale=(
                     _is_machinery_producer_slug(producer.slug)
                     or standing_cold_restart
+                ),
+                stale_while_revalidate_seconds=(
+                    ROUNDUP_PAGE_SWR_MAX_AGE_S if is_time_boxed else None
                 ),
                 prefetched_shared=pref_val if public_shared_ok else _PREFETCH_UNSET,
                 shared_read_ok=public_shared_ok,
@@ -5637,13 +5953,17 @@ async def add_roundup_feed_items(
                         producer.slug,
                     )
             timeout_quiet: dict[str, Any] = {}
-            last_good = await _load_last_good_after_failure(
-                producer,
-                db,
-                now=now,
-                pref_val=pref_val,
-                public_shared_ok=public_shared_ok,
-                quiet_out=timeout_quiet,
+            last_good = (
+                None
+                if is_time_boxed
+                else await _load_last_good_after_failure(
+                    producer,
+                    db,
+                    now=now,
+                    pref_val=pref_val,
+                    public_shared_ok=public_shared_ok,
+                    quiet_out=timeout_quiet,
+                )
             )
             if last_good is not None:
                 fi_lg, _cp_lg, age_lg, keep_lg = last_good
@@ -5717,13 +6037,17 @@ async def add_roundup_feed_items(
                         producer.slug,
                     )
             error_quiet: dict[str, Any] = {}
-            last_good = await _load_last_good_after_failure(
-                producer,
-                db,
-                now=now,
-                pref_val=pref_val,
-                public_shared_ok=public_shared_ok,
-                quiet_out=error_quiet,
+            last_good = (
+                None
+                if is_time_boxed
+                else await _load_last_good_after_failure(
+                    producer,
+                    db,
+                    now=now,
+                    pref_val=pref_val,
+                    public_shared_ok=public_shared_ok,
+                    quiet_out=error_quiet,
+                )
             )
             if last_good is not None:
                 fi_lg, _cp_lg, age_lg, keep_lg = last_good
@@ -5903,34 +6227,26 @@ async def add_roundup_feed_items(
                 if prev_fi is not None and prev_cp is not None:
                     produced.append(prev_fi)
 
-    if produced and (include_machinery or machinery_only):
-        from app.utils.machinery_proposal_feedback import (
-            machinery_feed_item_has_percentage_title,
-        )
-
-        filtered_produced: list[dict[str, Any]] = []
-        held_pct_slugs: list[str] = []
-        for cand_fi in produced:
-            if _is_machinery_roundup_item(cand_fi):
-                cand_data = cand_fi.get("data") if isinstance(cand_fi.get("data"), Mapping) else {}
-                cand_slug = str(
-                    (cand_data.get("collection_ref") or {}).get("slug")
-                    or ((cand_data.get("roundup") or {}).get("machinery_card") or {}).get("slug")
-                    or str(cand_data.get("id") or "").removeprefix("roundup:")
-                ).strip()
-                if killed_slugs and cand_slug in killed_slugs:
-                    continue
-                if machinery_feed_item_has_percentage_title(cand_fi):
-                    held_pct_slugs.append(cand_slug)
-                    continue
-            filtered_produced.append(cand_fi)
-        if held_pct_slugs:
-            logger.info(
-                "machinery_grouping_held_percentage_title count=%d slugs=%s",
-                len(held_pct_slugs),
-                held_pct_slugs,
+    if machinery_only and killed_state_ok:
+        remaining_ms = int(1000 * (stage_budget - (time.perf_counter() - started)))
+        if remaining_ms > 0:
+            leader_card = await _read_cached_week_leader_card(
+                deadline_ms=min(100, remaining_ms)
             )
-        produced = filtered_produced
+            if leader_card is not None:
+                produced.append(leader_card)
+
+    if produced and (include_machinery or machinery_only):
+        from app.utils.machinery_auto_promote import filter_machinery_groupings_by_gate
+
+        produced, _gate_decisions = filter_machinery_groupings_by_gate(
+            produced,
+            existing_feed_items=items,
+            killed_slugs=killed_slugs,
+            killed_member_sets=killed_member_sets,
+            killed_state_ok=killed_state_ok,
+            now=now,
+        )
 
     if not produced:
         if apply_opening_mix:
@@ -5992,6 +6308,10 @@ async def add_roundup_feed_items(
         )
     else:
         result = _maybe_defer_odd(result)
+    if include_machinery or machinery_only:
+        from app.utils.machinery_auto_promote import enforce_first_page_grouping_cap
+
+        result = enforce_first_page_grouping_cap(result, page_window=page_window)
     return result
 
 
@@ -6060,6 +6380,12 @@ def render_machinery_prewarm_bundle(
         from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
 
         spliced_items = defer_odd_cards_from_first_seats(spliced_items)
+    from app.utils.machinery_auto_promote import enforce_first_page_grouping_cap
+
+    spliced_items = enforce_first_page_grouping_cap(
+        spliced_items,
+        page_window=DISCOVER_COMPOSITION_WINDOW,
+    )
     for item in spliced_items:
         _publish_feed_item(item)
 
@@ -6809,6 +7135,10 @@ _KIND_TO_MODULE_BUILDER: dict[str, tuple[str, str]] = {
         "app.utils.discover_fun_scout",
         "build_fun_scout_set_producer",
     ),
+    "biggest_movers": (
+        "app.utils.biggest_movers",
+        "build_biggest_movers_producer",
+    ),
 }
 
 
@@ -6916,6 +7246,18 @@ _BUILTIN_SLUG_TO_MODULE_ATTR: dict[str, tuple[str, str]] = {
         "app.utils.series_hub",
         "MLB_2026_ALWC_BOS_NYY_PRODUCER",
     ),
+    "biggest-movers-today": (
+        "app.utils.biggest_movers",
+        "BIGGEST_MOVERS_TODAY_PRODUCER",
+    ),
+    "biggest-movers-this-week": (
+        "app.utils.biggest_movers",
+        "BIGGEST_MOVERS_THIS_WEEK_PRODUCER",
+    ),
+    "biggest-movers-this-month": (
+        "app.utils.biggest_movers",
+        "BIGGEST_MOVERS_THIS_MONTH_PRODUCER",
+    ),
 }
 
 
@@ -7006,6 +7348,10 @@ def _register_builtin_producers() -> None:
         named_producer = getattr(mod, attr_name, None)
         if named_producer is not None:
             register_roundup_producer(named_producer)
+        elif not getattr(getattr(mod, "__spec__", None), "_initializing", False):
+            raise RuntimeError(
+                f"Built-in roundup producer {attr_name!r} missing from {mod_name!r} for slug {_slug!r}"
+            )
 
     register_roundup_definitions_from_dir(CONTAINERS_DATA_DIR, replace=False)
 

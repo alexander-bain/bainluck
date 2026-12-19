@@ -4,6 +4,12 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CollectionWeekNavigation } from "./CollectionWeekNavigation";
 import { CollectionMemberCard } from "./CollectionMemberCard";
+import { KitContainerPageView } from "./KitContainerPageView";
+import {
+  fetchLiveKeptCollection,
+  liveCollectionMatchesSlug,
+  type LiveKeptCollectionSpec,
+} from "@/lib/liveCollections";
 import PartyControlRow from "@/components/politics/PartyControlRow";
 import { MidtermsAtlasChamberControl, MidtermsAtlasMemberCard } from "./MidtermsAtlasSection";
 import { useAtlasPageOptIn } from "@/components/atlas/CategoryAtlasComponents";
@@ -28,10 +34,12 @@ import { usePairedMetricSetStream } from "@/hooks/usePairedMetricSetStream";
 import { usePriceVisibility } from "@/hooks/usePriceVisibility";
 import { patchMachineryVisualBlock } from "@/lib/machineryVisualBlockPatch";
 import { priceKey } from "@/lib/discover/priceRefresh";
+import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import {
-  acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, fetchCollection, openCollectionRead, reconcileCollectionContext,
+  acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, containerPath, fetchCollection, MACHINERY_SLUG_PREFIX, openCollectionRead, publicContainerSlug, reconcileCollectionContext,
   isNflWeekCollectionSlug, pricedCollectionMember, relatedMarketLinks, servedSettledMember, settleCollectionPage, settleCollectionRead,
   type CollectionHub as Hub, type CollectionMember, type CollectionPageRequest, type CollectionReadingContext,
+  type CollectionWeekNavigation as WeekNavigation,
 } from "@/lib/collections";
 
 const storageKey = (slug: string) => `collection-reading:${slug}`;
@@ -62,12 +70,29 @@ function PricedSectionShell({ owner, members, report, children }: {
   return <div ref={ref}>{children}</div>;
 }
 
-export default function CollectionHub({ slug, initialHub = null }: { slug: string; initialHub?: Hub | null }) {
+export default function CollectionHub({
+  slug,
+  initialHub = null,
+  initialLiveCollection = null,
+  initialNavigation = null,
+}: {
+  slug: string;
+  initialHub?: Hub | null;
+  initialLiveCollection?: LiveKeptCollectionSpec | null;
+  initialNavigation?: WeekNavigation | null;
+}) {
   const atlasEnabled = useAtlasPageOptIn();
   const seededHub = initialHub?.slug === slug ? initialHub : acceptedCollection(slug);
+  const seededLive =
+    initialLiveCollection && liveCollectionMatchesSlug(initialLiveCollection, slug)
+      ? initialLiveCollection
+      : null;
   const [hub, setHub] = useState<Hub | null>(() => seededHub);
+  const [liveCollection, setLiveCollection] = useState<LiveKeptCollectionSpec | null>(() => seededLive);
   const [error, setError] = useState<string | null>(null);
-  const [fetching, setFetching] = useState(() => !(initialHub?.slug === slug && initialHub.state === "published"));
+  const [fetching, setFetching] = useState(
+    () => !(initialHub?.slug === slug && initialHub.state === "published") && !seededLive,
+  );
   const [isAndroid, setIsAndroid] = useState(false);
   const [navigationRead, setNavigationRead] = useState(0);
   const [paging, setPaging] = useState(false);
@@ -75,11 +100,13 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
   const request = useRef<AbortController | null>(null);
   const pageRequest = useRef<AbortController | null>(null);
   const latest = useRef<Hub | null>(hub);
+  const latestLive = useRef<LiveKeptCollectionSpec | null>(liveCollection);
   const restoredRevision = useRef<string | null>(null);
   const restoredMember = useRef<string | null>(null);
   const userMoved = useRef(false);
   const pendingRestore = useRef<{ memberKey: string; offset: number } | null>(null);
   const consumedInitialHub = useRef<Hub | null>(null);
+  const consumedInitialLive = useRef<LiveKeptCollectionSpec | null>(null);
 
   useEffect(() => {
     if (typeof navigator !== "undefined" && /android/i.test(navigator.userAgent)) {
@@ -98,6 +125,24 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     try {
       const fresh = await fetchCollection(slug, controller.signal);
       if (request.current !== controller || !collectionReadAdmitted(slug, ticket)) return;
+      if (fresh.state === "unavailable") {
+        const liveMatch = await fetchLiveKeptCollection(slug, controller.signal);
+        if (request.current !== controller || !collectionReadAdmitted(slug, ticket)) return;
+        if (liveMatch) {
+          pageRequest.current?.abort();
+          pageRequest.current = null;
+          setPaging(false);
+          latestLive.current = liveMatch;
+          setLiveCollection(liveMatch);
+          latest.current = null;
+          setHub(null);
+          setError(null);
+          setPageError(null);
+          return;
+        }
+      }
+      latestLive.current = null;
+      setLiveCollection(null);
       const next = settleCollectionRead(slug, { hub: fresh });
       if (next.hub?.revision !== latest.current?.revision || next.hub?.state !== "published") {
         pageRequest.current?.abort(); pageRequest.current = null; setPaging(false);
@@ -106,6 +151,12 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       setHub(next.hub); setError(next.error); setPageError(null);
     } catch {
       if (request.current !== controller || !collectionReadAdmitted(slug, ticket)) return;
+      if (latestLive.current && liveCollectionMatchesSlug(latestLive.current, slug)) {
+        setLiveCollection(latestLive.current);
+        setHub(null);
+        setError("Couldn't load this collection. Please try again.");
+        return;
+      }
       // A failed read is not a withdrawal: keep this slug's last accepted hub
       // (with an honest error) or, with none, show the error alone.
       const next = settleCollectionRead(slug, { failed: true });
@@ -125,14 +176,30 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       initialHub.slug === slug &&
       initialHub.state === "published" &&
       consumedInitialHub.current !== initialHub;
+    const hasFreshServerLive =
+      !hasFreshServerHub &&
+      initialLiveCollection !== null &&
+      liveCollectionMatchesSlug(initialLiveCollection, slug) &&
+      consumedInitialLive.current !== initialLiveCollection;
     if (hasFreshServerHub) {
       consumedInitialHub.current = initialHub;
+      latestLive.current = null;
+      setLiveCollection(null);
       const settled = settleCollectionRead(slug, { hub: initialHub });
       latest.current = settled.hub?.slug === slug ? settled.hub : null;
       setHub(settled.hub);
       setFetching(false);
       setNavigationRead((value) => value + 1);
+    } else if (hasFreshServerLive) {
+      consumedInitialLive.current = initialLiveCollection;
+      latestLive.current = initialLiveCollection;
+      setLiveCollection(initialLiveCollection);
+      latest.current = null;
+      setHub(null);
+      setFetching(false);
+      setNavigationRead((value) => value + 1);
     } else {
+      setLiveCollection(null);
       setHub(acceptedCollection(slug));
       void load();
     }
@@ -143,19 +210,27 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       request.current?.abort(); request.current = null; pageRequest.current?.abort(); pageRequest.current = null;
       window.removeEventListener("focus", freshRead); window.removeEventListener("pageshow", freshRead);
     };
-  }, [initialHub, load, slug]);
+  }, [initialHub, initialLiveCollection, load, slug]);
 
   // Never draw another slug's hub, even for the frame before the reset effect.
   const shown = hub?.slug === slug ? hub : null;
   latest.current = shown;
+  const shownLive =
+    (!shown || shown.state === "unavailable") &&
+    liveCollection !== null &&
+    liveCollectionMatchesSlug(liveCollection, slug)
+      ? liveCollection
+      : null;
+  latestLive.current = shownLive;
 
   // Keep the browser tab title aligned with the loaded collection when SSR timed out
   // and rendered the generic "Collection" fallback title.
   useEffect(() => {
-    if (shown?.title) {
-      document.title = `${shown.title} | Bain Luck`;
+    const pageTitle = shown?.title ?? shownLive?.title;
+    if (pageTitle) {
+      document.title = `${pageTitle} | Bain Luck`;
     }
-  }, [shown?.title]);
+  }, [shown?.title, shownLive?.title]);
 
   // #12577: Oscars collection surfaces paired Nominated % + Wins % category cards with posters
   const isOscarsHub = slug === "oscars-2027" || slug === "oscars" || slug === "the-oscars";
@@ -176,12 +251,14 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     return () => ctrl.abort();
   }, [isOscarsHub]);
 
-  const allowMachineryBlocks = isMachinerySlice1Enabled() || slug.startsWith("machinery-");
+  const isMachineryCollection =
+    Boolean(shown?.storedSlug?.startsWith(MACHINERY_SLUG_PREFIX)) ||
+    slug.startsWith(MACHINERY_SLUG_PREFIX);
+  const allowMachineryBlocks = isMachinerySlice1Enabled() || isMachineryCollection;
   const machinerySectionsActive =
     allowMachineryBlocks && Boolean(shown?.sections.some((s) => s.visualBlock));
-  const isMachinerySlug = slug.startsWith("machinery-");
   const machineryReadIncomplete =
-    isMachinerySlug &&
+    isMachineryCollection &&
     Boolean(
       shown &&
         (shown.state !== "published" ||
@@ -378,13 +455,17 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
   };
 
   const headerSubline = (() => {
-    const candidate = shown?.subtitle ?? shown?.edition ?? null;
+    const candidate = shown?.subtitle ?? shown?.edition ?? shownLive?.caption ?? null;
     if (!candidate) return null;
     if (shown?.dek && candidate.trim().toLowerCase() === shown.dek.trim().toLowerCase()) return null;
     return candidate;
   })();
 
-  return <div className={`mx-auto w-full space-y-6${slug === "midterms-2026" ? "" : " max-w-4xl"}`} data-collection-hub={slug}>
+  const canonicalSlug = publicContainerSlug(slug);
+  const canonicalPath = containerPath(slug) ?? `/containers/${canonicalSlug}`;
+
+  return <div className={`mx-auto min-h-[85vh] w-full space-y-6${canonicalSlug === "midterms-2026" ? "" : " max-w-4xl"}`} data-collection-hub={canonicalSlug}>
+    <ReminderStoryAnswerCard pathname={canonicalPath} />
     <header className="space-y-2" data-collection-header>
       {shown?.parent && (
         <Link href={shown.parent.href} data-collection-parent={shown.parent.slug} className="inline-flex items-center gap-1 text-sm font-medium text-text-secondary hover:text-text-primary hover:underline">
@@ -392,7 +473,10 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
           <span>{shown.parent.name}</span>
         </Link>
       )}
-      <h1 id="collection-title" className="text-2xl font-bold tracking-tight text-text-primary">{shown?.title ?? "Collection"}</h1>
+      {shownLive?.kicker && !shown?.parent && (
+        <p className="text-xs font-semibold uppercase tracking-wide text-accent-brand">{shownLive.kicker}</p>
+      )}
+      <h1 id="collection-title" className="text-2xl font-bold tracking-tight text-text-primary">{shown?.title ?? shownLive?.title ?? "Collection"}</h1>
       {/* #11040 / #13103: the set's one-line reason sits directly under the title. */}
       {shown?.dek && <p data-collection-dek className="text-sm text-text-secondary">{shown.dek}</p>}
       {headerSubline && <p data-collection-subline className="text-xs text-text-muted">{headerSubline}</p>}
@@ -432,9 +516,9 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
         });
         return (
           <PageShareControl
-            path={`/collections/${slug}`}
+            path={canonicalPath}
             contentType="collection"
-            itemId={slug}
+            itemId={canonicalSlug}
             title={shareTitle}
             shareSentence={shareSentence}
             sourceSection="collection_page"
@@ -442,7 +526,9 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
           />
         );
       })()}
-      {fetching && shown && <p role="status" className="text-xs text-text-muted">Updating…</p>}
+      <div className="min-h-4">
+        {fetching && (shown || shownLive) && <p role="status" className="text-xs leading-4 text-text-muted">Updating…</p>}
+      </div>
       {/* #12233: zero-number model commentary with set-read figures labelled with when true and linked to source */}
       {shown?.caption && (
         <div data-collection-caption className="rounded-card border border-surface-border bg-surface-card p-3.5 space-y-2">
@@ -468,20 +554,64 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
         </div>
       )}
     </header>
-    {fetching && !shown && !error && <p role="status" className="py-8 text-text-secondary">Loading collection…</p>}
-    {error && shown && !machineryReadIncomplete && <div role="status" className="sticky top-16 z-40 flex items-center justify-between gap-3 rounded-card border border-surface-border bg-surface-card px-4 py-2 text-sm shadow-sm">
+    {fetching && !shown && !shownLive && !error && <p role="status" className="min-h-[85vh] py-8 text-text-secondary">Loading collection…</p>}
+    {error && (shown || shownLive) && !machineryReadIncomplete && <div role="status" className="sticky top-16 z-40 flex items-center justify-between gap-3 rounded-card border border-surface-border bg-surface-card px-4 py-2 text-sm shadow-sm">
       <p className="text-text-secondary">{error}</p>
       <button type="button" disabled={fetching} onClick={() => void load()} className="shrink-0 text-accent-brand hover:underline disabled:text-text-muted">Try again</button>
     </div>}
-    {((error && !shown) || (!fetching && machineryReadIncomplete)) && <div role="alert" data-testid="machinery-collection-error" className="rounded-card border border-surface-border bg-surface-card p-5 space-y-3">
+    {((error && !shown && !shownLive) || (!fetching && machineryReadIncomplete)) && <div role="alert" data-testid="machinery-collection-error" className="rounded-card border border-surface-border bg-surface-card p-5 space-y-3">
       <p className="text-text-secondary">{error || "Couldn't load this collection. Please try again."}</p>
       <button type="button" onClick={() => void load()} className="text-accent-brand hover:underline">Try again</button>
     </div>}
-    {!machineryReadIncomplete && shown?.state === "published" && isNflWeekCollectionSlug(slug) && <CollectionWeekNavigation key={slug} slug={slug} read={navigationRead} onSettle={settleWeekNavigation} onNavigate={() => {
+    {shownLive && (
+      <div data-testid="live-collection-view" className="space-y-4">
+        {shownLive.sections.length > 0 && (
+          <KitContainerPageView
+            page={{ ...shownLive, state: "published" }}
+            surfaceScheme="light"
+            showDebugMeta={false}
+          />
+        )}
+        {shownLive.members && shownLive.members.length > 0 && (
+          <section
+            aria-label="Collection markets"
+            data-testid="live-collection-members"
+            className="space-y-2"
+          >
+            <h2 className="text-base font-semibold text-text-primary">Markets in this collection</h2>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {shownLive.members.map((item) => (
+                <Link
+                  key={item.id}
+                  href={item.href}
+                  data-testid={`live-collection-member-${item.id}`}
+                  className="flex items-center justify-between gap-3 rounded-card border border-surface-border bg-surface-card px-4 py-3 text-sm hover:bg-surface-elevated transition-colors"
+                >
+                  <span className="min-w-0 break-words font-medium text-text-primary">{item.name}</span>
+                  <span className="shrink-0 font-mono font-semibold tabular-nums text-text-secondary">
+                    {item.priceLabel}
+                  </span>
+                </Link>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    )}
+    {!machineryReadIncomplete && shown?.state === "published" && isNflWeekCollectionSlug(slug) && <CollectionWeekNavigation key={slug} slug={slug} read={navigationRead} initialNavigation={initialNavigation} onSettle={settleWeekNavigation} onNavigate={() => {
       const member = shown.members.find((member) => (document.getElementById(collectionMemberDomId(member.key))?.getBoundingClientRect().bottom ?? 0) > 0);
       if (member) remember(member.key);
     }} />}
-    {!machineryReadIncomplete && shown?.note && <p role="status" className="text-sm text-text-secondary">{shown.note}</p>}
+    {!shownLive && !machineryReadIncomplete && (shown?.state === "unavailable" ? (
+      <div className="space-y-3" data-testid="collection-unavailable">
+        <p role="status" className="text-sm text-text-secondary">{shown.note ?? "Nothing on this list right now."}</p>
+        <Link href="/discover" className="inline-block text-sm font-semibold text-accent-brand hover:underline">
+          Back to Discover
+        </Link>
+      </div>
+    ) : shown?.note ? (
+      <p role="status" className="text-sm text-text-secondary">{shown.note}</p>
+    ) : null)}
     {!machineryReadIncomplete && shown?.theme && !shown.theme.inventoryComplete && <p className="text-sm text-text-secondary">This list may not include every market yet.</p>}
     {!machineryReadIncomplete && shown?.children.map((child) => <Link key={child.key} id={collectionMemberDomId(child.key)} data-collection-child={child.key.replace(/^container:/, "")} href={child.href} onClick={() => remember(child.key)} className="flex justify-between gap-4 rounded-card border border-surface-border bg-surface-card p-4 font-semibold text-text-primary hover:bg-surface-elevated">{child.name}<span aria-hidden>›</span></Link>)}
     {!machineryReadIncomplete && activePairedSets.length > 0 && (
@@ -506,15 +636,19 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     )}
     {/* #10985: a hub served as one unclassified list (every provider event) has no
         section to name, so "More" would follow nothing; the page title names it. */}
-    {!machineryReadIncomplete && <div data-collection-sections className={shown?.slug === "midterms-2026" ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 items-start" : "space-y-6"}>
+    {!machineryReadIncomplete && (() => {
+      const firstLeaderBarsKey =
+        shown?.sections.find((s) => s.visualBlock?.form_id === "leader_bars")?.key ?? null;
+      return <div data-collection-sections className={shown?.slug === "midterms-2026" ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 items-start" : "space-y-6"}>
     {(shown?.slug === "midterms-2026"
       ? [shown.sections.slice(0, 2), ...shown.sections.slice(2).map(section => [section])]
       : [shown?.sections ?? []]).map((group, groupIndex) => <div key={group[0]?.key ?? groupIndex} className={shown?.slug === "midterms-2026" && groupIndex === 0 ? "grid grid-cols-1 md:col-span-2 md:grid-cols-2 xl:col-span-1 xl:grid-cols-1 gap-6 items-start" : "space-y-6 min-w-0"}>
     {group.map((section, sectionIndex) => {
+      const isLeaderBars = section.visualBlock?.form_id === "leader_bars";
       const visibleSectionMembers = pairedCoveredMarketIds.size > 0
         ? section.members.filter((m) => !(m.type === "market" && pairedCoveredMarketIds.has(m.id)))
         : section.members;
-      if (visibleSectionMembers.length === 0 && section.layout !== "party") return null;
+      if (visibleSectionMembers.length === 0 && section.layout !== "party" && !isLeaderBars) return null;
       const lone = shown?.sections.length === 1 && section.cls === "unclassified";
       const midterms = shown?.slug === "midterms-2026";
       const repeatsPageHeadline =
@@ -531,18 +665,46 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       {!lone && repeatsPageHeadline && section.note && (
         <p data-section-note={section.cls} className="text-sm text-text-secondary">{section.note}</p>
       )}
-      {allowMachineryBlocks && section.visualBlock ? (
-        <PricedSectionShell
-          owner={`section-${section.key}`}
-          members={visibleSectionMembers}
-          report={reportPriceVisibility}
-        >
+      {(allowMachineryBlocks || isLeaderBars) && section.visualBlock ? (() => {
+        const machineryContent = visibleSectionMembers.length > 0 ? (
+          <PricedSectionShell
+            owner={`section-${section.key}`}
+            members={visibleSectionMembers}
+            report={reportPriceVisibility}
+          >
+            <MachinerySectionRenderer
+              visualBlock={patchMachineryVisualBlock(section.visualBlock, pricedByKey)}
+              members={visibleSectionMembers.map(priced)}
+            />
+          </PricedSectionShell>
+        ) : (
           <MachinerySectionRenderer
-            visualBlock={patchMachineryVisualBlock(section.visualBlock, pricedByKey)}
-            members={visibleSectionMembers.map(priced)}
+            visualBlock={section.visualBlock}
+            members={[]}
           />
-        </PricedSectionShell>
-      ) : section.layout === "party" && control(108620) && control(108621) ? (
+        );
+        const partialLeaders =
+          isLeaderBars &&
+          section.key === firstLeaderBarsKey &&
+          shown?.weekLeaders &&
+          shown.weekLeaders.evaluated_game_count !== null &&
+          shown.weekLeaders.evaluated_game_count < shown.weekLeaders.game_count
+            ? shown.weekLeaders
+            : null;
+        return partialLeaders ? (
+          <div className="space-y-2">
+            {machineryContent}
+            <p
+              data-testid="week-leaders-partial-note"
+              className="text-sm text-text-secondary"
+            >
+              From {partialLeaders.evaluated_game_count} of {partialLeaders.game_count} games
+            </p>
+          </div>
+        ) : (
+          machineryContent
+        );
+      })() : section.layout === "party" && control(108620) && control(108621) ? (
         midterms && atlasEnabled ? (
           <MidtermsAtlasChamberControl senate={control(108620)} house={control(108621)} />
         ) : (
@@ -570,7 +732,8 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     </section>;
     })}
     </div>)}
-    </div>}
+    </div>;
+    })()}
     {shown?.relatedSummary && shown.relatedSummary.count > 0 && <p data-related-market-summary className="text-sm text-text-secondary">
       {shown.relatedSummary.count.toLocaleString()} more linked markets
       {shown.relatedSummary.unclassifiedCount > 0 && <> · {shown.relatedSummary.unclassifiedCount.toLocaleString()} uncategorized</>}

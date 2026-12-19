@@ -83,6 +83,8 @@ import UIKit
     private let apnsEnv: String
     private let osMajor: Int
     private let appVersion: String?
+    private let failureCooldown: TimeInterval
+    private let now: () -> Date
 
     private var identity: DeviceIdentity254A?
     private var rawNotificationToken: String?
@@ -91,6 +93,8 @@ import UIKit
     private var pinnedMarketIDs: [Int] = []
     private var hasReceivedPins = false
     private var lastSyncedState: PushDeviceState254A?
+    private var inFlightSyncState: PushDeviceState254A?
+    private var syncFailureCooldownUntil: Date = .distantPast
     private var hasSyncedOnce = false
     private var sessionBearer: String?
     private var claimedBearer: String?
@@ -113,7 +117,8 @@ import UIKit
                 }
                 return nil
             },
-            backgroundTaskRunner: Self.runWithUIKitBackgroundTask
+            backgroundTaskRunner: Self.runWithUIKitBackgroundTask,
+            failureCooldown: 60
         )
     }
 
@@ -130,7 +135,9 @@ import UIKit
         },
         apnsEnv: String = PushDeviceState254A.defaultAPNsEnvironment,
         osMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
-        appVersion: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+        appVersion: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+        failureCooldown: TimeInterval = 0,
+        now: @escaping () -> Date = Date.init
     ) {
         self.identityStore = identityStore
         self.transport = transport
@@ -143,6 +150,8 @@ import UIKit
         self.apnsEnv = apnsEnv
         self.osMajor = osMajor
         self.appVersion = appVersion
+        self.failureCooldown = failureCooldown
+        self.now = now
     }
 
     var isStartedForTesting: Bool { started }
@@ -258,7 +267,7 @@ import UIKit
     }
 
     func foregroundActivated() async {
-        await syncDeviceIfNeeded()
+        await syncDeviceIfNeeded(respectFailureCooldown: true)
         await claimIfReady()
     }
 
@@ -402,7 +411,10 @@ import UIKit
         }
     }
 
-    private func syncDeviceIfNeeded(forceEvenWithoutStartToken: Bool = false) async {
+    private func syncDeviceIfNeeded(
+        forceEvenWithoutStartToken: Bool = false,
+        respectFailureCooldown: Bool = false
+    ) async {
         // #13081 — Never write `PUT /api/devices/{device_id}` before `updatePins(...)` has
         // supplied pins at least once (foreground or background), so an early launch token
         // never overwrites server-stored `pinned_event_ids` / `pinned_market_ids` with `[]`.
@@ -422,15 +434,29 @@ import UIKit
             pinnedEventIDs: pinnedEventIDs,
             pinnedMarketIDs: pinnedMarketIDs
         )
-        guard state != lastSyncedState else { return }
+        guard state != lastSyncedState, state != inFlightSyncState else { return }
+        if respectFailureCooldown, failureCooldown > 0, now() < syncFailureCooldownUntil {
+            return
+        }
+        inFlightSyncState = state
+        defer {
+            if inFlightSyncState == state {
+                inFlightSyncState = nil
+            }
+        }
         let idCred = resolveIdentity()
         do {
             try await transport.putDevice(identity: idCred, state: state)
             lastSyncedState = state
             hasSyncedOnce = true
+            syncFailureCooldownUntil = .distantPast
             await claimIfReady()
         } catch {
-            // Keep `lastSyncedState` unchanged so the next pin change or activation retries cleanly.
+            // Keep `lastSyncedState` unchanged so the next pin change retries, while
+            // bounding foreground wake retries by `failureCooldown`.
+            if failureCooldown > 0 {
+                syncFailureCooldownUntil = now().addingTimeInterval(failureCooldown)
+            }
         }
     }
 

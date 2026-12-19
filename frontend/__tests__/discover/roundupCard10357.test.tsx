@@ -224,7 +224,7 @@ describe("#10357 round-up model", () => {
     expect(stripTags(html)).toBe(
       "Round-up SPORTS The closest games tonight 61 % Bucks at Celtics: Celtics 58 % Timberwolves at Nuggets: Nuggets 54 % Devils at Rangers: Devils 51 % Suns at Lakers: Lakers Bain Luck blend · the 4 closest of 7 games tonight",
     );
-    expect(html).toMatch(/<a href="\/collections\/roundup-closest-games-tonight"[^>]*data-testid="roundup-card"/);
+    expect(html).toMatch(/<a href="\/containers\/roundup-closest-games-tonight"[^>]*data-testid="roundup-card"/);
   });
 
   it("admits field_band rows ('College Football Playoff picture') sharing one spine market_id with distinct outcome_ids without normalizing to 100", () => {
@@ -262,7 +262,7 @@ describe("#10357 round-up model", () => {
     expect(stripTags(html)).toBe(
       "Round-up NCAAF College Football Playoff picture 80 % Penn State 68 % Notre Dame 64 % Alabama 60 % Miami Chance to make the 12-team field · teams between 20% and 80%",
     );
-    expect(html).toMatch(/<a href="\/collections\/roundup-cfp-picture"[^>]*data-testid="roundup-card"/);
+    expect(html).toMatch(/<a href="\/containers\/roundup-cfp-picture"[^>]*data-testid="roundup-card"/);
   });
 
   it("admits same_deadline_board five-row cards ('By December 31') with kicker 'SAME DEADLINE', count_line 'Showing 5 of 6', and no venue name or blend claim", () => {
@@ -309,7 +309,7 @@ describe("#10357 round-up model", () => {
     expect(plain).not.toMatch(/\b(kalshi|polymarket|sportsbooks?|blend|question|questions)\b/i);
     expect(html).toContain('data-testid="roundup-count-line">Showing 5 of 6</div>');
     expect(html).not.toContain('data-testid="roundup-tag"');
-    expect(html).toMatch(/<a href="\/collections\/by-december-31"[^>]*data-testid="roundup-card"/);
+    expect(html).toMatch(/<a href="\/containers\/by-december-31"[^>]*data-testid="roundup-card"/);
   });
 
   it("admits sibling_family cards ('Will it snow by November 15?' and 'Will they be featured on GTA VI: The Album?') with the two-part count_line ('Showing X of Y … · No number yet: …')", () => {
@@ -361,7 +361,7 @@ describe("#10357 round-up model", () => {
     expect(html).toContain(
       'data-testid="roundup-count-line">Showing 5 of 10 cities · No number yet: Detroit, Minneapolis, Pittsburgh</div>',
     );
-    expect(html).toMatch(/<a href="\/collections\/snow-first-flakes-2026"[^>]*data-testid="roundup-card"/);
+    expect(html).toMatch(/<a href="\/containers\/snow-first-flakes-2026"[^>]*data-testid="roundup-card"/);
   });
 
   it("accepts a two-row yardstick_pair ('FOR SCALE') card and preserves [target, anchor] order", () => {
@@ -604,7 +604,7 @@ describe("#10357 round-up card render", () => {
     const html = render(contractFor(card("canonical")));
     const anchors = [...html.matchAll(/<a /g)];
     expect(anchors).toHaveLength(1);
-    expect(html).toMatch(/<a href="\/collections\/nfl-division-front-runners-2026-10-06"[^>]*data-testid="roundup-card"/);
+    expect(html).toMatch(/<a href="\/containers\/nfl-division-front-runners-2026-10-06"[^>]*data-testid="roundup-card"/);
   });
 
   it("bars are blue (--series-1) and sized by the probability", () => {

@@ -128,14 +128,12 @@ describe("#6264 / Decision 630 — /privacy always-on measurements spacing and h
     return markup;
   }
 
-  it("renders the two host-free measurements with clean spacing and zero emphasis glue", () => {
+  it("renders Ruling 740 short policy with clean spacing and zero host-vendor leaks or emphasis glue", () => {
     const markup = renderPrivacy();
     expect(markup).not.toContain("notcovered");
     expect(markup).not.toMatch(/\bVercel\b/i);
-    expect(markup).toContain("Two measurements that run for everyone");
-    expect(markup.replace(/\s+/g, " ")).toContain(
-      "Our web host measures how fast each page loaded and counts visits by page, country and kind of device. Neither sets a cookie, reads anything from your browser or can recognize you on your next visit.",
-    );
+    expect(markup).toContain("What we keep");
+    expect(markup).toContain("hosting, sign-in, analytics, notifications, email and AI services.");
   });
 });
 

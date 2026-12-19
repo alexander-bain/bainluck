@@ -1476,6 +1476,8 @@ struct DiscoverView: View {
                     }
                     .contextMenu { discoverCardMenu(item) }
                 } else if item.type == "futures", let f = item.futures,
+                          !f.isProbabilityWithheld,
+                          !DiscoverPriceRefresh.marketIsResolved(f),
                           f.discoverCard?.suggestedFormat == "threshold_heatmap",
                           (f.discoverCard?.thresholdPoints ?? []).filter({ $0.probability != nil }).count >= 2 {
                     SwipeToDismiss(
@@ -1495,6 +1497,8 @@ struct DiscoverView: View {
                     }
                     .contextMenu { discoverCardMenu(item) }
                 } else if item.type == "futures", let f = item.futures,
+                          !f.isProbabilityWithheld,
+                          !DiscoverPriceRefresh.marketIsResolved(f),
                           f.discoverCard?.suggestedFormat == "outcome_distribution",
                           (f.discoverCard?.distributionOutcomes ?? []).filter({ $0.probability != nil }).count >= 4 {
                     SwipeToDismiss(
@@ -1514,6 +1518,8 @@ struct DiscoverView: View {
                     }
                     .contextMenu { discoverCardMenu(item) }
                 } else if item.type == "futures", let f = item.futures,
+                          !f.isProbabilityWithheld,
+                          !DiscoverPriceRefresh.marketIsResolved(f),
                           (f.discoverCard?.suggestedFormat == "cross_source_comparison"
                            || (f.topOutcomes?.count ?? 0) >= 4) {
                     SwipeToDismiss(
@@ -1830,6 +1836,7 @@ struct DiscoverView: View {
     /// `pullEpoch`, this returns `[]` so the refreshed deck is evaluated fresh.
     private var retainedItemIdsForCurrentPull: Set<String> {
         Self.retainedItemIds(from: presentationCache, pullEpoch: pullEpoch)
+            .union(vm.absentSeatedItemIds)
     }
 
     static func retainedItemIds(
@@ -1912,6 +1919,7 @@ struct DiscoverView: View {
             dismissedAt: dismissedAt,
             profile: orderingProfile ?? interactionProfile,
             firstRunPreferences: firstRunPreferences,
+            absentSeatedIds: vm.absentSeatedItemIds,
             sectionOf: vm.seatedSection(of:)
         )
     }
@@ -1935,6 +1943,7 @@ struct DiscoverView: View {
         profile: DiscoverInteractionProfile?,
         firstRunPreferences: FirstRunPreferences212A = .empty,
         now: Date = Date(),
+        absentSeatedIds: Set<String> = [],
         sectionOf: (FeedItem) -> FeedSection? = { _ in nil }
     ) -> GroupedPresentation {
         let nowEpoch = now.timeIntervalSince1970
@@ -2060,8 +2069,8 @@ struct DiscoverView: View {
         }
 
         let retained: Set<String> = {
-            guard let cached, cached.pullEpoch == pullEpoch else { return [] }
-            return cached.admittedIds
+            guard let cached, cached.pullEpoch == pullEpoch else { return absentSeatedIds }
+            return cached.admittedIds.union(absentSeatedIds)
         }()
         let sanitized = sanitizedFeedItems(rawItems, now: now, retainingIds: retained)
         let staleBase = eligibleItems(sanitized, now: now, retainingIds: retained)
@@ -3061,25 +3070,48 @@ struct DiscoverView: View {
         // Not animated, matching `.safeAreaInset(edge: .top)` above.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if vm.refreshFailedShowingCache, !vm.items.isEmpty {
-                HStack(spacing: 12) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.title3)
-                        .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Showing recent markets")
-                            .font(.caption.weight(.semibold))
-                        Text("Couldn't refresh. Pull down or retry")
-                            .font(.caption2)
-                            .foregroundStyle(DS.textSecondaryReadable)
-                    }
-                    Spacer(minLength: 8)
-                    Button("Retry") {
-                        Task { await vm.load(mayReorder: false) }
-                    }
+                let icon = Image(systemName: "wifi.exclamationmark")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                let title = Text("Showing recent markets")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.blue)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("discover-stale-retry-button")
+                    .fixedSize(horizontal: false, vertical: true)
+                let subtitle = Text("Couldn't refresh. Pull down or retry")
+                    .font(.caption2)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                let retryButton = Button("Retry") {
+                    Task { await vm.load(mayReorder: false) }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.blue)
+                .buttonStyle(.borderless)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("discover-stale-retry-button")
+
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                icon
+                                title
+                            }
+                            subtitle
+                            retryButton
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        HStack(spacing: 12) {
+                            icon
+                            VStack(alignment: .leading, spacing: 2) {
+                                title
+                                subtitle
+                            }
+                            Spacer(minLength: 8)
+                            retryButton
+                        }
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -3137,15 +3169,33 @@ struct DiscoverView: View {
             likedStore.syncAccount(userId: authManager.user.map { String($0.id) })
             priceViewVisible = true
             vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+            if priceScenePhase == .active {
+                let model = vm
+                Task { @MainActor in
+                    _ = await model.didBecomeActive()
+                }
+            }
         }
-        .onChange(of: priceScenePhase) { _, _ in
-            vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+        .onChange(of: priceScenePhase) { _, newPhase in
+            switch newPhase {
+            case .background, .inactive:
+                vm.didEnterBackground()
+                vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+            case .active:
+                vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+                let model = vm
+                Task { @MainActor in
+                    _ = await model.didBecomeActive()
+                }
+            @unknown default:
+                vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+            }
         }
         .onChange(of: navigationPath.isEmpty) { _, _ in
             vm.setPriceDeliveryActive(shouldDeliverLivePrices)
         }
         .task {
-            if vm.items.isEmpty {
+            if vm.items.isEmpty && !showOnboarding {
                 // 🔴 ARM THE FELT-NUMBER RAIL HERE, on tab activation with an
                 // empty screen — NOT when the first card renders (CERT-782). Two
                 // things depend on it: this load's cold/warm label is claimed now
@@ -3179,6 +3229,18 @@ struct DiscoverView: View {
                 if let r = try? await APIClient.shared.fetchResolutions() {
                     resolutions = r.resolutions
                 }
+            }
+        }
+        .onChange(of: showOnboarding) { _, presented in
+            guard !presented, vm.items.isEmpty else { return }
+            ScreenTimingSession.armScreen(surface: ScreenTimingSurface.discover)
+            let model = vm
+            Task {
+                #if DEBUG
+                await Self.loadForInitialAppearanceObservingRestoredDeck(model)
+                #else
+                await Self.loadForInitialAppearance(model)
+                #endif
             }
         }
         .onDisappear {
@@ -3721,6 +3783,7 @@ struct DiscoverView: View {
             return bainLuckFallbackURL
         }()
         let name = itemName(item)
+        let message = feedItemShareMessage(item)
         return DiscoverCardLikeAction420D(
             itemKey: key,
             isLiked: likedStore.isLiked(key),
@@ -3728,7 +3791,7 @@ struct DiscoverView: View {
             pinId: pinInfo?.id,
             shareURL: shareURL,
             shareTitle: name,
-            shareMessage: name,
+            shareMessage: message,
             onToggle: { toggleLike(key: key, item: item, source: "card") },
             onShare: { recordInteraction(for: item, action: .share, source: ShareSurface.discoverCard.rawValue) }
         )
@@ -3775,6 +3838,17 @@ struct DiscoverView: View {
             if let e = primary?.event { return ("event", e.id) }
             return nil
         }()
+        let effectiveRef = collectionRef
+            ?? primary?.bundle?.roundupCollectionRef
+            ?? primary?.bundle?.themeCollectionRef
+        let shareSentence = bundleShareMessage(
+            title: title,
+            items: items,
+            kind: kind,
+            collectionRef: effectiveRef,
+            isPairedComparison: primary?.bundle?.pairedMetricSet != nil
+                || primary?.bundle?.roundupContract?.pairedMetricSet != nil
+        )
         return DiscoverCardLikeAction420D(
             itemKey: key,
             isLiked: likedStore.isLiked(key),
@@ -3782,7 +3856,7 @@ struct DiscoverView: View {
             pinId: pinInfo?.id,
             shareURL: shareURL,
             shareTitle: title,
-            shareMessage: title,
+            shareMessage: shareSentence,
             onToggle: { toggleLike(key: key, item: primary, source: "card") },
             onShare: {
                 if let primary {
@@ -4156,8 +4230,20 @@ struct DiscoverView: View {
             groupItems: items,
             feedItems: vm.items
         ) {
+            let effectiveRef = collectionRef
+                ?? items.first?.bundle?.roundupCollectionRef
+                ?? items.first?.bundle?.themeCollectionRef
+            let shareSentence = bundleShareMessage(
+                title: title,
+                items: items,
+                kind: kind,
+                collectionRef: effectiveRef,
+                isPairedComparison: items.first?.bundle?.pairedMetricSet != nil
+                    || items.first?.bundle?.roundupContract?.pairedMetricSet != nil
+            )
             CollectionContextMenuItems(
                 slug: setSlug,
+                shareSentence: shareSentence,
                 onCopyLink: {
                     if let primary = items.first {
                         recordInteraction(for: primary, action: .share, source: "copy_link")
@@ -4628,7 +4714,6 @@ struct NativeGroupCard: View {
 
     private func compactRow(_ data: FeedFuturesData) -> some View {
         let summary = DiscoverGroupRows.compactSummary(for: data)
-        let hasMark = summary.sourceMark?.draws == true
         let isAX = dynamicTypeSize.isAccessibilitySize
         let rowLayout = isAX
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
@@ -4651,23 +4736,11 @@ struct NativeGroupCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if let probability = summary.probability {
                 VStack(alignment: isAX ? .leading : .trailing, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(formatProbability(probability, renderedPercent: summary.renderedPercent))
-                            .font(.title2.weight(.bold).monospacedDigit())
-                            .foregroundStyle(primaryInk)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        if let mark = SourceMarkButton(
-                            summary.sourceMark,
-                            number: summary.sourceMark?.state == .settled ? nil : probability,
-                            renderedPercent: summary.sourceMark?.state == .settled ? nil : summary.renderedPercent,
-                            subject: summary.label,
-                            numberSize: 18,
-                            compactRow: true
-                        ) {
-                            mark.buttonStyle(.borderless)
-                        }
-                    }
+                    Text(formatProbability(probability, renderedPercent: summary.renderedPercent))
+                        .font(.title2.weight(.bold).monospacedDigit())
+                        .foregroundStyle(primaryInk)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     MovementBadge(movement: summary.movement)
                 }
                 .frame(minWidth: 58, alignment: isAX ? .leading : .trailing)
@@ -4686,7 +4759,7 @@ struct NativeGroupCard: View {
                 navigationPath.append(route)
             }
         }
-        .accessibilityElement(children: hasMark ? .contain : .combine)
+        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier(NativeCompactFuturesRow.rowIdentifier)
     }

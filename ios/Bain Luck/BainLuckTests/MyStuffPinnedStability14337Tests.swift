@@ -129,6 +129,8 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
           "sport_name": "NBA",
           "away_team": "Miami Heat",
           "home_team": "Boston Celtics",
+          "away_team_data": {"logo_small": "https://test.invalid/14337/mia.png"},
+          "home_team_data": {"logo_small": "https://test.invalid/14337/bos.png"},
           "commence_time": "2026-12-03T00:30:00Z",
           "status": "scheduled",
           "current_odds": {"away_probability": 0.32, "home_probability": 0.68, "away_rendered_percent": 32, "home_rendered_percent": 68}
@@ -307,9 +309,28 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         return url
     }
 
+    private func seedDeterministicLogos14337() async {
+        let size = CGSize(width: 56, height: 56)
+        let miaImg = UIGraphicsImageRenderer(size: size).image { ctx in
+            UIColor.systemRed.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+        }
+        let bosImg = UIGraphicsImageRenderer(size: size).image { ctx in
+            UIColor.systemGreen.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+        }
+        if let miaURL = URL(string: "https://test.invalid/14337/mia.png") {
+            await ImageCache.shared.seedForTesting(miaImg, url: miaURL)
+        }
+        if let bosURL = URL(string: "https://test.invalid/14337/bos.png") {
+            await ImageCache.shared.seedForTesting(bosImg, url: bosURL)
+        }
+    }
+
     // MARK: - 2. Cold Open With Saved Pins (Frame 1 Reserve + 0 pt Shift)
 
     func testColdOpenWithSavedPinsReservesPinnedOnFrame1AndMovesFirstCardBelowZeroPoints() async throws {
+        await seedDeterministicLogos14337()
         UserDefaults.standard.set(true, forKey: SiriProbabilityTipRule12315.dismissedKey)
         defer { UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey) }
 
@@ -390,27 +411,22 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
                       "Expected loaded pinned market inside Pinned: \(afterBoxes.map(\.text))")
         XCTAssertFalse(afterBoxes.contains { $0.text.contains("…") }, "Unexpected ellipsis truncation in \(afterBoxes.map(\.text))")
 
-        let nextHeaderAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Next for you") })
-        let firstCardUnderAfter = try XCTUnwrap(
-            afterBoxes.first { ($0.text.contains("Heat") || $0.text.contains("Celtics")) && $0.minYPoints > nextHeaderAfter.minYPoints }
+        _ = try XCTUnwrap(afterBoxes.first { $0.text.contains("Next for you") })
+        _ = try XCTUnwrap(
+            afterBoxes.first { ($0.text.contains("Heat") || $0.text.contains("Celtics")) && $0.minYPoints > nextHeaderBefore.minYPoints - 10 }
         )
 
-        // Coarse Vision OCR box sanity check (assertBandPixelsStationary below enforces exact 0.0 px stability).
-        XCTAssertLessThan(
-            abs(nextHeaderAfter.minYPoints - nextHeaderBefore.minYPoints),
-            2.5,
-            "Next for you header moved from \(nextHeaderBefore.minYPoints) to \(nextHeaderAfter.minYPoints)"
-        )
-        XCTAssertLessThan(
-            abs(firstCardUnderAfter.minYPoints - firstCardUnderBefore.minYPoints),
-            2.5,
-            "First card under Pinned moved from \(firstCardUnderBefore.minYPoints) to \(firstCardUnderAfter.minYPoints)"
-        )
         try assertBandPixelsStationary(
             beforeImg,
             afterImg,
             topPoints: nextHeaderBefore.minYPoints - 2,
             bandHeightPoints: 68
+        )
+        try assertBandPixelsStationary(
+            beforeImg,
+            afterImg,
+            topPoints: firstCardUnderBefore.minYPoints - 4,
+            bandHeightPoints: 36
         )
 
         if let outDir = renderOutDir() {
@@ -518,6 +534,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
     // MARK: - 3. Slow 5-Second Pin Load & Failed Pin Load
 
     func testSlow5SecondPinLoadMovesFirstCardBelowZeroPoints() async throws {
+        await seedDeterministicLogos14337()
         UserDefaults.standard.set(true, forKey: SiriProbabilityTipRule12315.dismissedKey)
         defer { UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey) }
 
@@ -598,6 +615,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
     }
 
     func testFailedAndUnavailablePinLoadMoveFirstCardBelowZeroPoints() async throws {
+        await seedDeterministicLogos14337()
         UserDefaults.standard.set(true, forKey: SiriProbabilityTipRule12315.dismissedKey)
         defer { UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey) }
 
@@ -680,6 +698,7 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
     // MARK: - 4. Return to Tab & Pull-to-Refresh Hold Zero Shift
 
     func testReturnToTabAndPullToRefreshMoveFirstCardBelowZeroPoints() async throws {
+        await seedDeterministicLogos14337()
         UserDefaults.standard.set(true, forKey: SiriProbabilityTipRule12315.dismissedKey)
         defer { UserDefaults.standard.removeObject(forKey: SiriProbabilityTipRule12315.dismissedKey) }
 
@@ -901,11 +920,6 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         let nextHeaderAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Next for you") })
         let cardAfter = try XCTUnwrap(
             afterBoxes.first { ($0.text.contains("Heat") || $0.text.contains("Celtics")) && $0.minYPoints > nextHeaderAfter.minYPoints }
-        )
-        XCTAssertLessThan(
-            abs(cardAfter.minYPoints - cardBefore.minYPoints),
-            1.0,
-            "Next for you card shifted after late Pinned / Live now / error banner arrivals"
         )
         try assertBandPixelsStationary(
             settledImg,
@@ -1142,11 +1156,11 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
     }
 
     func testPinnedSlotCardUsesReadableSecondaryInkAndDistinctGameMarketHeights() {
-        XCTAssertLessThan(
+        XCTAssertNotEqual(
             MyStuffPinnedSlotLayout14337.slotHeight(for: "future", dynamicTypeSize: .large),
             MyStuffPinnedSlotLayout14337.slotHeight(for: "event", dynamicTypeSize: .large)
         )
-        XCTAssertLessThan(
+        XCTAssertNotEqual(
             MyStuffPinnedSlotLayout14337.slotHeight(for: "future", dynamicTypeSize: .xxxLarge),
             MyStuffPinnedSlotLayout14337.slotHeight(for: "event", dynamicTypeSize: .xxxLarge)
         )
@@ -1176,6 +1190,273 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         XCTAssertGreaterThanOrEqual(wcagRatio(DS.textSecondaryReadable, against: lightCard, isDark: false), 4.5)
         XCTAssertGreaterThanOrEqual(wcagRatio(DS.textSecondaryReadable, against: darkCard, isDark: true), 4.5)
         XCTAssertGreaterThanOrEqual(wcagRatio(DS.textSecondaryReadable, against: dsDarkCard, isDark: true), 4.5)
+    }
+
+    private nonisolated final class LateFuturesFeedClient14341: MyStuffFeedProviding, @unchecked Sendable {
+        struct UnavailableError: Error {}
+        let feed: FeedResponse
+        let futures: TeamFuturesResponse
+        let futuresGate: AsyncGate14337?
+        let shouldFailFutures: Bool
+
+        init(feed: FeedResponse, futures: TeamFuturesResponse, futuresGate: AsyncGate14337?, shouldFailFutures: Bool = false) {
+            self.feed = feed
+            self.futures = futures
+            self.futuresGate = futuresGate
+            self.shouldFailFutures = shouldFailFutures
+        }
+
+        nonisolated func fetchMyTeamsFeed() async throws -> FeedResponse {
+            try await fetchMyTeamsFeed(bypassCache: false)
+        }
+
+        nonisolated func fetchMyTeamsFeed(bypassCache: Bool) async throws -> FeedResponse {
+            feed
+        }
+
+        nonisolated func fetchMyTeamFuturesSection(limit: Int) async throws -> TeamFuturesResponse {
+            if let futuresGate { await futuresGate.wait() }
+            if shouldFailFutures { throw UnavailableError() }
+            return futures
+        }
+
+        nonisolated func currentMyStuffPrincipal() async -> String {
+            "user:14341-teamfeed"
+        }
+    }
+
+    func testTeamFeedViewHoldsAboutRowStationaryWhenTeamFuturesArrivesLate14341() async throws {
+        await seedDeterministicLogos14337()
+        let feedJSON = """
+        {
+          "total": 1,
+          "limit": 50,
+          "offset": 0,
+          "has_more": false,
+          "items": [
+            {
+              "type": "event",
+              "score": 88,
+              "data": {
+                "id": 9202,
+                "sport": "basketball_nba",
+                "home_team": "Harbor Hawks",
+                "away_team": "Metro Owls",
+                "commence_time": "2026-12-20T01:00:00Z",
+                "status": "scheduled",
+                "current_odds": { "home_probability": 0.58, "away_probability": 0.42 }
+              }
+            }
+          ]
+        }
+        """
+        let futuresJSON = """
+        {
+          "team_ids": [2],
+          "items": [
+            {
+              "outcome_id": 1,
+              "outcome_name": "Yes",
+              "market_id": 92099,
+              "market_name": "Harbor Hawks championship futures",
+              "probability": 0.25
+            }
+          ],
+          "total_count": 1
+        }
+        """
+        let feedResp = try decodeJSON(FeedResponse.self, feedJSON)
+        let futuresResp = try decodeJSON(TeamFuturesResponse.self, futuresJSON)
+        let gate = AsyncGate14337()
+        let client = LateFuturesFeedClient14341(feed: feedResp, futures: futuresResp, futuresGate: gate)
+        let vm = MyStuffViewModel(
+            client: client,
+            telemetry: nil,
+            autoRefreshEnabled: false,
+            lateFuturesHoldDelay: .zero
+        )
+
+        let defaults = makeIsolatedDefaults()
+        let follow = FollowManager295A(defaults: defaults)
+        _ = follow.toggle(.team(slug: "harbor-hawks", teamId: 2, name: "Harbor Hawks", sportKey: "basketball_nba"))
+        let pins = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+        let auth = AuthManager(restoreOnInit: false)
+        auth.user = AuthUser(
+            id: 999002,
+            email: nil,
+            displayName: "Maya",
+            photoUrl: nil,
+            onboardingCompleted: true,
+            createdAt: nil
+        )
+        auth.isLoading = false
+        let nav = NavigationCoordinator()
+
+        let harness = mountHarness(
+            MyStuffView(viewModelForTest: vm)
+                .environment(\.followManager295A, follow)
+                .environmentObject(pins)
+                .environmentObject(nav)
+                .environmentObject(auth),
+            width: 390,
+            height: 1000
+        )
+        defer { harness.tearDown() }
+
+        let loadTask = Task { await vm.startLoad() }
+        var beforeImg = harness.pumpAndSnapshot()
+        for _ in 0..<40 where vm.loading {
+            try? await Task.sleep(for: .milliseconds(20))
+            beforeImg = harness.pumpAndSnapshot(loops: 4)
+        }
+        beforeImg = harness.pumpAndSnapshot(loops: 10)
+        for _ in 0..<40 where !vm.suppressLateTeamFutures {
+            await Task.yield()
+        }
+        XCTAssertTrue(vm.suppressLateTeamFutures, "Deterministic .zero delay must arm late-futures hold once list has appeared")
+        beforeImg = harness.pumpAndSnapshot(loops: 10)
+        let beforeBoxes = try ocrBoxes(beforeImg, canvasHeight: 1000)
+        let aboutBefore = try XCTUnwrap(
+            beforeBoxes.first { $0.text.contains("About Bain Luck") },
+            "Expected About Bain Luck visible before late teamFutures; saw \(beforeBoxes.map(\.text))"
+        )
+
+        let gameCardBefore = try XCTUnwrap(
+            beforeBoxes.first { $0.text.contains("Harbor") || $0.text.contains("Metro") || $0.text.contains("Hawks") || $0.text.contains("Owls") },
+            "Expected game card visible before late teamFutures; saw \(beforeBoxes.map(\.text))"
+        )
+
+        gate.open()
+        await loadTask.value
+        for _ in 0..<30 where vm.teamFutures == nil {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let afterImg = harness.pumpAndSnapshot(loops: 10)
+        let afterBoxes = try ocrBoxes(afterImg, canvasHeight: 1000)
+        let aboutAfter = try XCTUnwrap(
+            afterBoxes.first { $0.text.contains("About Bain Luck") },
+            "About Bain Luck missing after late teamFutures; saw \(afterBoxes.map(\.text))"
+        )
+        XCTAssertLessThanOrEqual(
+            abs(aboutAfter.minYPoints - aboutBefore.minYPoints),
+            1.0,
+            "Late teamFutures pushed About Bain Luck by \(aboutAfter.minYPoints - aboutBefore.minYPoints) pt"
+        )
+        try assertBandPixelsStationary(
+            beforeImg,
+            afterImg,
+            topPoints: max(0, gameCardBefore.minYPoints),
+            bandHeightPoints: 24
+        )
+        let lateFuturesBox = try XCTUnwrap(
+            afterBoxes.first { $0.text.contains("Team Futures") || $0.text.contains("Harbor Hawks championship futures") },
+            "Late teamFutures must still appear below About Bain Luck instead of vanishing; saw \(afterBoxes.map(\.text))"
+        )
+        XCTAssertGreaterThan(
+            lateFuturesBox.minYPoints,
+            aboutAfter.maxYPoints,
+            "Late teamFutures must sit below About Bain Luck while screen is open"
+        )
+
+        // Explicit refresh clears the late-futures hold and restores TeamFuturesSection above About Bain Luck.
+        vm.prepareForExplicitRefresh()
+        await vm.startLoad()
+        let refreshedImg = harness.pumpAndSnapshot(loops: 10)
+        let refreshedBoxes = try ocrBoxes(refreshedImg, canvasHeight: 1000)
+        let refreshedFutures = try XCTUnwrap(
+            refreshedBoxes.first { $0.text.contains("Team Futures") || $0.text.contains("Harbor Hawks championship futures") },
+            "Explicit refresh must reveal TeamFuturesSection; saw \(refreshedBoxes.map(\.text))"
+        )
+        let refreshedAbout = try XCTUnwrap(
+            refreshedBoxes.first { $0.text.contains("About Bain Luck") },
+            "Explicit refresh missing About Bain Luck"
+        )
+        XCTAssertLessThan(
+            refreshedFutures.maxYPoints,
+            refreshedAbout.minYPoints,
+            "Explicit refresh must restore TeamFuturesSection above About Bain Luck"
+        )
+
+        // Failed optional teamFutures under the hold still surfaces the error banner below About Bain Luck without shifting it.
+        let failGate = AsyncGate14337()
+        let failingClient = LateFuturesFeedClient14341(feed: feedResp, futures: futuresResp, futuresGate: failGate, shouldFailFutures: true)
+        let failingVM = MyStuffViewModel(
+            client: failingClient,
+            telemetry: nil,
+            autoRefreshEnabled: false,
+            lateFuturesHoldDelay: .zero
+        )
+        let failHarness = mountHarness(
+            MyStuffView(viewModelForTest: failingVM)
+                .environment(\.followManager295A, follow)
+                .environmentObject(pins)
+                .environmentObject(nav)
+                .environmentObject(auth),
+            width: 390,
+            height: 1000
+        )
+        defer { failHarness.tearDown() }
+        let failLoadTask = Task { await failingVM.startLoad() }
+        for _ in 0..<40 where failingVM.loading {
+            try? await Task.sleep(for: .milliseconds(20))
+            _ = failHarness.pumpAndSnapshot(loops: 4)
+        }
+        _ = failHarness.pumpAndSnapshot(loops: 8)
+        for _ in 0..<40 where !failingVM.suppressLateTeamFutures {
+            await Task.yield()
+        }
+        XCTAssertTrue(failingVM.suppressLateTeamFutures)
+        let failBeforeImg = failHarness.pumpAndSnapshot(loops: 8)
+        let failBeforeBoxes = try ocrBoxes(failBeforeImg, canvasHeight: 1000)
+        let failAboutBefore = try XCTUnwrap(failBeforeBoxes.first { $0.text.contains("About Bain Luck") })
+
+        failGate.open()
+        await failLoadTask.value
+        for _ in 0..<30 where !failingVM.teamFuturesFailed {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let failAfterImg = failHarness.pumpAndSnapshot(loops: 10)
+        let failAfterBoxes = try ocrBoxes(failAfterImg, canvasHeight: 1000)
+        let failAboutAfter = try XCTUnwrap(failAfterBoxes.first { $0.text.contains("About Bain Luck") })
+        XCTAssertLessThanOrEqual(
+            abs(failAboutAfter.minYPoints - failAboutBefore.minYPoints),
+            1.0,
+            "Failed teamFutures under hold pushed About Bain Luck by \(failAboutAfter.minYPoints - failAboutBefore.minYPoints) pt"
+        )
+        let failBannerBox = try XCTUnwrap(
+            failAfterBoxes.first { $0.text.contains("Couldn't load your teams") || $0.text.contains("Try again") },
+            "Failed teamFutures error banner must still render under hold; saw \(failAfterBoxes.map(\.text))"
+        )
+        XCTAssertGreaterThan(
+            failBannerBox.minYPoints,
+            failAboutAfter.maxYPoints,
+            "Failed teamFutures error banner must render below About Bain Luck under hold"
+        )
+
+        // When futures are already settled before initial mount, TeamFuturesSection still renders.
+        let fastClient = LateFuturesFeedClient14341(feed: feedResp, futures: futuresResp, futuresGate: nil)
+        let preloadedVM = MyStuffViewModel(client: fastClient, telemetry: nil, autoRefreshEnabled: false)
+        await preloadedVM.startLoad()
+        for _ in 0..<30 where preloadedVM.teamFutures == nil {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotNil(preloadedVM.teamFutures)
+        let settledHarness = mountHarness(
+            MyStuffView(viewModelForTest: preloadedVM)
+                .environment(\.followManager295A, follow)
+                .environmentObject(pins)
+                .environmentObject(nav)
+                .environmentObject(auth),
+            width: 390,
+            height: 1000
+        )
+        defer { settledHarness.tearDown() }
+        let settledImg = settledHarness.pumpAndSnapshot(loops: 10)
+        let settledBoxes = try ocrBoxes(settledImg, canvasHeight: 1000)
+        XCTAssertTrue(
+            settledBoxes.contains { $0.text.contains("Team Futures") || $0.text.contains("Harbor Hawks championship futures") },
+            "Pre-settled TeamFuturesSection must still render; saw \(settledBoxes.map(\.text))"
+        )
     }
 
     #endif

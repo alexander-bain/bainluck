@@ -42,6 +42,22 @@ nonisolated enum DailyGameChallengeLink639A {
         return capped
     }
 
+    static func isAllowedNicknameChars(_ raw: String?) -> Bool {
+        guard let normalized = cleanNickname(raw) else { return false }
+        var hasLetterOrDigit = false
+        for scalar in normalized.unicodeScalars {
+            if scalar == " " || scalar == "." || scalar == "'" || scalar == "-" {
+                continue
+            }
+            if (48...57).contains(scalar.value) || scalar.properties.isAlphabetic {
+                hasLetterOrDigit = true
+                continue
+            }
+            return false
+        }
+        return hasLetterOrDigit
+    }
+
     /// Extracts only the first word (given name) from an account display name and
     /// passes it through `cleanNickname(_:)` so two-word names are never cut mid-word.
     static func givenName(from displayName: String?) -> String? {

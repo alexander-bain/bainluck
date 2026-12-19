@@ -81,10 +81,26 @@ struct GetProbabilityIntent10873: AppIntent {
         return .result(value: answer.text, dialog: IntentDialog("\(answer.text)"))
     }
 
-    /// One read of the detail feeds both the outcome list and the answer, so the
-    /// reader chooses among exactly the outcomes the answer is computed from.
     @MainActor
     private func answer(now: Date) async throws -> ProbabilityAnswer10873 {
+        let outcomeParameter = $outcome
+        return try await Self.answer(subject: subject, outcome: outcome, now: now) { options, dialog in
+            try await outcomeParameter.requestDisambiguation(among: options, dialog: dialog)
+        }
+    }
+
+    /// One read of the detail feeds both the outcome list and the answer, so the
+    /// reader chooses among exactly the outcomes the answer is computed from.
+    /// #12417: shared with "Ask Bain Luck", which reaches the same subject
+    /// through the reader's own words; `askOutcome` puts the question to the
+    /// reader through the calling intent's own outcome parameter.
+    @MainActor
+    static func answer(
+        subject: GameOrMarketEntity10873,
+        outcome: OutcomeEntity10873?,
+        now: Date,
+        askOutcome: @MainActor ([OutcomeEntity10873], IntentDialog) async throws -> OutcomeEntity10873?
+    ) async throws -> ProbabilityAnswer10873 {
         switch subject.kind {
         case .game:
             let event: EventDetail
@@ -114,8 +130,14 @@ struct GetProbabilityIntent10873: AppIntent {
             } catch {
                 return ProbabilityAnswer10873.failure(error, subject: subject.title)
             }
-            let chosen = try await choose(
-                from: OutcomeEntity10873.options(for: market), dialog: "Which outcome?")
+            // #12417: the server's answer named the outcome: answer for it,
+            // no "Which outcome?". Only an outcome this market lists counts.
+            if let named = subject.outcomeID, market.outcomes.contains(where: { $0.id == named }) {
+                return ProbabilityAnswer10873.market(market, outcomeID: named, now: now)
+            }
+            let chosen = try await chooseOutcome(
+                from: OutcomeEntity10873.options(for: market), supplied: outcome,
+                dialog: "Which outcome?", ask: askOutcome)
             guard let chosen, let outcomeID = Int(chosen.key) else {
                 return ProbabilityAnswer10873(
                     kind: .unavailable,
@@ -131,13 +153,26 @@ struct GetProbabilityIntent10873: AppIntent {
     /// none was supplied, the reader picks. Only a lone outcome is taken unasked.
     @MainActor
     private func choose(from options: [OutcomeEntity10873], dialog: IntentDialog) async throws -> OutcomeEntity10873? {
+        let outcomeParameter = $outcome
+        return try await Self.chooseOutcome(from: options, supplied: outcome, dialog: dialog) { opts, dlg in
+            try await outcomeParameter.requestDisambiguation(among: opts, dialog: dlg)
+        }
+    }
+
+    @MainActor
+    private static func chooseOutcome(
+        from options: [OutcomeEntity10873],
+        supplied outcome: OutcomeEntity10873?,
+        dialog: IntentDialog,
+        ask: @MainActor ([OutcomeEntity10873], IntentDialog) async throws -> OutcomeEntity10873?
+    ) async throws -> OutcomeEntity10873? {
         if let outcome, let match = OutcomeChoice10873.supplied(outcome.id, among: options) {
             return match
         }
         switch OutcomeChoice10873.decide(optionCount: options.count) {
         case .none: return nil
         case .only: return options[0]
-        case .ask: return try await $outcome.requestDisambiguation(among: options, dialog: dialog)
+        case .ask: return try await ask(options, dialog)
         }
     }
 }
@@ -198,6 +233,102 @@ nonisolated enum IntentFailure10873: Error, CustomLocalizedStringResourceConvert
     }
 }
 
+nonisolated enum NumberSearchKind15578: String, AppEnum, Sendable {
+    case closeRaces = "close races"
+    case bigLeads = "big leads"
+    case longShots = "long shots"
+
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Chance Search")
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .closeRaces: DisplayRepresentation(title: "Close races"),
+        .bigLeads: DisplayRepresentation(title: "Big leads"),
+        .longShots: DisplayRepresentation(title: "Long shots"),
+    ]
+}
+
+nonisolated enum NumberSearchSiriRunner15578 {
+    typealias Fetcher = @Sendable (String) async throws -> SearchResponse
+
+    @MainActor
+    static func execute(
+        query: String,
+        fetch: @escaping Fetcher = { q in
+            try await APIClient.shared.fetchSearch(query: q, requiresNetwork: true)
+        }
+    ) async -> String {
+        let normalized = NumberSearchShortcuts15578.normalizedQuery(for: query) ?? query
+        var response: SearchResponse?
+        var failed = false
+        do {
+            response = try await IntentReadDeadline10873.run {
+                try await fetch(normalized)
+            }
+        } catch {
+            failed = true
+        }
+        if let url = IntentLinks10873.search(query: normalized) {
+            _ = IntentRouteHandoff10873.shared.post(url)
+        }
+        return NumberSearchShortcuts15578.spokenSummary(query: normalized, response: response, failed: failed)
+    }
+}
+
+struct ShowNumberSearchIntent15578: AppIntent {
+    static let title: LocalizedStringResource = "Search by Chance"
+    static let description = IntentDescription(
+        "Finds close races, big leads, or long shots in Bain Luck and opens Search.")
+    static let openAppWhenRun: Bool = true
+
+    @Parameter(title: "Search Type")
+    var kind: NumberSearchKind15578
+
+    @Parameter(title: "Category")
+    var category: String?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Show \(\.$kind) in \(\.$category)")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let trimmedCategory = category?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let query = trimmedCategory.isEmpty ? kind.rawValue : "\(kind.rawValue) in \(trimmedCategory)"
+        let spoken = await NumberSearchSiriRunner15578.execute(query: query)
+        return .result(value: spoken, dialog: IntentDialog("\(spoken)"))
+    }
+}
+
+struct SearchAroundChanceIntent15578: AppIntent {
+    static let title: LocalizedStringResource = "Search Around a Chance"
+    static let description = IntentDescription(
+        "Finds open markets near a percentage chance and opens Search in Bain Luck.")
+    static let openAppWhenRun: Bool = true
+
+    @Parameter(
+        title: "Chance Percent",
+        description: "Percentage between 1 and 99.",
+        inclusiveRange: (lowerBound: 1, upperBound: 99),
+        requestValueDialog: "What percentage chance would you like to search around?"
+    )
+    var targetPercent: Int
+
+    @Parameter(title: "Category")
+    var category: String?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Search around \(\.$targetPercent)% in \(\.$category)")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let clamped = min(99, max(1, targetPercent))
+        let trimmedCategory = category?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawQuery = trimmedCategory.isEmpty ? "around \(clamped)%" : "around \(clamped)% in \(trimmedCategory)"
+        let spoken = await NumberSearchSiriRunner15578.execute(query: rawQuery)
+        return .result(value: spoken, dialog: IntentDialog("\(spoken)"))
+    }
+}
+
 /// The phrases Siri listens for. Every phrase names the app, as Apple requires.
 /// Registering them promises these phrases and these Shortcuts actions — not
 /// free-form questions.
@@ -219,6 +350,24 @@ nonisolated struct BainLuckShortcuts10873: AppShortcutsProvider {
             systemImageName: "sportscourt"
         )
         AppShortcut(
+            intent: TeamWeekendChanceIntent11664(),
+            phrases: [
+                "Ask \(.applicationName) about the \(\.$team) this weekend",
+                "Ask \(.applicationName) if the \(\.$team) win this weekend",
+            ],
+            shortTitle: "Weekend Team Chance",
+            systemImageName: "calendar"
+        )
+        AppShortcut(
+            intent: ShowNumberSearchIntent15578(),
+            phrases: [
+                "Show \(\.$kind) in \(.applicationName)",
+                "\(.applicationName) \(\.$kind)",
+            ],
+            shortTitle: "Chance Searches",
+            systemImageName: "scope"
+        )
+        AppShortcut(
             intent: GetProbabilityIntent10873(),
             phrases: [
                 // "Bain Luck chance" reached the app with no Wallet question on
@@ -230,6 +379,19 @@ nonisolated struct BainLuckShortcuts10873: AppShortcutsProvider {
             ],
             shortTitle: "Get Probability",
             systemImageName: "percent"
+        )
+        // #12417: the reader's own words: Siri asks "What do you want to know?"
+        // and the answer goes through the app's search, as the Search tab's would.
+        AppShortcut(
+            intent: AskBainLuckIntent12417(),
+            phrases: [
+                "Ask \(.applicationName)",
+                "Ask \(.applicationName) something",
+                "What does \(.applicationName) say",
+                "Search \(.applicationName)",
+            ],
+            shortTitle: "Ask Bain Luck",
+            systemImageName: "text.bubble"
         )
         AppShortcut(
             intent: OpenGameOrMarketIntent10873(),

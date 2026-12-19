@@ -357,6 +357,17 @@ async def test_quality_pre_migration_layer1_and_layer3_one_row_per_day(guess_qua
     assert r_draft["writer_version"] == "v1-sonnet+second-look"
     assert r_draft["layer1"]["second_look_refused"] == 1
     assert r_draft["layer1"]["rejections_total"] == 3
+    assert list(r_draft["layer1"]["rejections"].items()) == [
+        ("too_old", 2),
+        ("second_look_mismatch", 1),
+    ]
+    assert r_today["layer1"]["rejections"] == {}
+    assert r_fb["layer1"]["rejections"] == {}
+    assert body["summary"]["rejections_total"] == 3
+    assert list(body["summary"]["rejections"].items()) == [
+        ("too_old", 2),
+        ("second_look_mismatch", 1),
+    ]
 
     assert r_today["source_kind"] == "writer"
     assert r_today["layer2"]["status"] == "pending_gold_set"
@@ -409,6 +420,11 @@ async def test_quality_aggregates_ratings_owner_votes_and_zero_pii(guess_quality
                     roast_good INTEGER NOT NULL DEFAULT 0,
                     roast_funny INTEGER NOT NULL DEFAULT 0,
                     roast_too_good INTEGER NOT NULL DEFAULT 0,
+                    down_unknown_subject INTEGER NOT NULL DEFAULT 0,
+                    down_too_hard INTEGER NOT NULL DEFAULT 0,
+                    down_too_obvious INTEGER NOT NULL DEFAULT 0,
+                    down_confusing INTEGER NOT NULL DEFAULT 0,
+                    down_not_interesting INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (day_pt, card_id)
                 )
                 """
@@ -423,7 +439,8 @@ async def test_quality_aggregates_ratings_owner_votes_and_zero_pii(guess_quality
                     day_pt DATE NOT NULL,
                     card_id VARCHAR(80) NOT NULL,
                     target VARCHAR(16) NOT NULL,
-                    vote VARCHAR(16) NOT NULL
+                    vote VARCHAR(16) NOT NULL,
+                    reason VARCHAR(32)
                 )
                 """
             )
@@ -454,10 +471,10 @@ async def test_quality_aggregates_ratings_owner_votes_and_zero_pii(guess_quality
     db.execute(
         text(
             """
-            INSERT INTO guess_card_ratings (day_pt, card_id, card_up, card_down, roast_no, roast_okay, roast_good, roast_funny, roast_too_good)
+            INSERT INTO guess_card_ratings (day_pt, card_id, card_up, card_down, roast_no, roast_okay, roast_good, roast_funny, roast_too_good, down_unknown_subject, down_too_hard, down_too_obvious, down_confusing, down_not_interesting)
             VALUES
-              ('2026-12-05', 'card_side_1', 10, 2, 0, 0, 0, 0, 0),
-              ('2026-12-05', 'card_chance_1', 2, 1, 1, 0, 2, 3, 2)
+              ('2026-12-05', 'card_side_1', 10, 2, 0, 0, 0, 0, 0, 1, 2, 0, 1, 0),
+              ('2026-12-05', 'card_chance_1', 2, 1, 1, 0, 2, 3, 2, 0, 0, 1, 0, 0)
             """
         )
     )
@@ -491,6 +508,16 @@ async def test_quality_aggregates_ratings_owner_votes_and_zero_pii(guess_quality
     assert l3["card_up"] == 12
     assert l3["card_down"] == 3
     assert l3["card_up_share"] == pytest.approx(0.8)
+    assert l3["down_unknown_subject"] == 1
+    assert l3["down_too_hard"] == 2
+    assert l3["down_too_obvious"] == 1
+    assert l3["down_confusing"] == 1
+    assert l3["down_not_interesting"] == 0
+    assert body["summary"]["down_unknown_subject"] == 1
+    assert body["summary"]["down_too_hard"] == 2
+    assert body["summary"]["down_too_obvious"] == 1
+    assert body["summary"]["down_confusing"] == 1
+    assert body["summary"]["down_not_interesting"] == 0
     assert l3["roast_no"] == 1
     assert l3["roast_good"] == 2
     assert l3["roast_funny"] == 3
@@ -580,3 +607,93 @@ async def test_quality_flags_missing_table_and_query_error_and_logs(guess_qualit
     assert body_err["owner_ratings_available"] is False
     assert body_err["owner_ratings_error"] == "query_failed"
     assert any("reason=query_failed" in rec.getMessage() for rec in caplog.records)
+
+
+def test_quality_emits_writer_refusal_reason_breakdown_14971():
+    """#14971 / #12619: /api/guess/admin/quality emits stored per-reason refusal counts."""
+    from types import SimpleNamespace
+
+    from app.utils.guess_quality import build_guess_quality_table
+
+    frozen_pack = _sample_frozen_pack("f1210x")
+    editions = [
+        SimpleNamespace(
+            day_pt=date(2026, 12, 10),
+            pack_json=frozen_pack,
+            source_snapshot=[
+                {
+                    "_writer_meta": True,
+                    "status": "frozen",
+                    "draft_used": True,
+                    "fallback_used": False,
+                    "writer_metrics": {
+                        "cards_written": 15,
+                        "spares_written": 6,
+                        "second_look_calls": 4,
+                        "second_look_refused": 3,
+                        "rejections": {
+                            "prompt_too_long": 5,
+                            "second_look_mismatch": 3,
+                            "bad_bool": True,
+                            "zero_count": 0,
+                            "": 4,
+                        },
+                    },
+                }
+            ],
+        ),
+        SimpleNamespace(
+            day_pt=date(2026, 12, 11),
+            pack_json={
+                "status": "draft",
+                "day_pt": "2026-12-11",
+                "draft_day_entry": None,
+                "writer_failure_reason": "insufficient_valid_cards",
+                "writer_metrics": {
+                    "cards_written": 10,
+                    "spares_written": 0,
+                    "second_look_calls": 2,
+                    "second_look_refused": 1,
+                    "rejections": {
+                        "duplicate_subject": 4,
+                        "second_look_mismatch": 2,
+                        "prompt_too_long": 1,
+                    },
+                },
+                "cards": [],
+            },
+            source_snapshot=[
+                {
+                    "_writer_meta": True,
+                    "status": "draft_failed",
+                    "writer_failure_reason": "insufficient_valid_cards",
+                }
+            ],
+        ),
+    ]
+
+    table = build_guess_quality_table(
+        editions,
+        [],
+        end_day=date(2026, 12, 11),
+        days=7,
+    )
+    by_day = {r["day"]: r for r in table["rows"]}
+    d10 = by_day["2026-12-10"]["layer1"]
+    d11 = by_day["2026-12-11"]["layer1"]
+
+    assert d10["rejections"] == {"prompt_too_long": 5, "second_look_mismatch": 3}
+    assert d10["rejections_total"] == 8
+    assert d11["rejections"] == {
+        "duplicate_subject": 4,
+        "second_look_mismatch": 2,
+        "prompt_too_long": 1,
+    }
+    assert d11["rejections_total"] == 7
+
+    assert table["summary"]["rejections_total"] == 15
+    assert list(table["summary"]["rejections"].items()) == [
+        ("prompt_too_long", 6),
+        ("second_look_mismatch", 5),
+        ("duplicate_subject", 4),
+    ]

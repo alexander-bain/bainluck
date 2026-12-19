@@ -245,6 +245,14 @@ POLL_STAMP_COUNTS = {
     # settled reader shows as a result rather than a price, and a fresher stamp
     # can only make `routes/playoffs.py`'s stale-row drop more permissive.
     "app/tasks/ws_open_contracts.py": 1,
+    # Restamps `last_updated` (plus #8265 `volume_24h` + `volume_24h_at` when
+    # present) on unchanged healthy open legs once aged >12h (`UNCHANGED_RESTAMP_AFTER_S`,
+    # <=2 writes/day/leg), without touching price, delta, snapshots, rerank, or
+    # `moved`. Restores #2024's invariant that `last_updated` records "a poll RAN"
+    # so POLLER ALIVE READ_SIDE_CONSUMERS (`playoffs.py`, `guess_daily_writer.py`,
+    # `events.py`, `futures_price_refresh.py`) stop dropping flat quoted legs;
+    # still gated by `fetched_at` against newer writers.
+    "app/tasks/venue_poll_30s.py": 1,
     # #10090 (PR #11719 R1). `enrich_cu_v2_profiles` merged its two UPDATEs of a
     # market into one statement through a table clause, which carries no
     # `onupdate`, so the `updated_at=now()` the ORM UPDATE always added is now
@@ -587,6 +595,14 @@ READ_SIDE_CONSUMERS = {
         "option 1 a steady, actively quoted market whose price holds unchanged "
         "past 48h would lose its fresh touch-stamp and be dropped from the "
         "writer's pool."
+    ),
+    "app/routes/events.py": (
+        "POLLER ALIVE — #15578's number-search pool prefilter selects open "
+        "futures markets having at least one outcome with `last_updated >= "
+        "now - NUMBER_SEARCH_MAX_QUOTE_AGE` (48h), matching `number_search.py`'s "
+        "48h active-quote gate rather than `price_changed_at`. Under option 1 "
+        "a steady, actively quoted market whose price holds unchanged past 48h "
+        "would be dropped from the 400-market pool."
     ),
 }
 

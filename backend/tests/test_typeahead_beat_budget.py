@@ -1292,12 +1292,36 @@ def test_the_background_queue_carries_105_beats_and_45_are_fall_through():
     # <= 1 LLM call under $0.50 cap when >= 20 outcomes) + `grade-guess-return-forecast`
     # (daily 15:15 UTC on `background`, SQL grade + 60d prune):
     # explicit 121, implicit 37, total 158.
-    # #11527: `prewarm-calibration-examples` (hourly at `:42` on `background`,
-    # 120s budget, single-flight guarded, `skip_warm=True`):
+    # #11527 / #14836: `prewarm-calibration-examples` (hourly at `:03` on `background`,
+    # clear of `:15–:37` rebuild and `:38–:58` heavy-sync window, 120s budget, single-flight guarded):
     # census over assembled `beat_schedule`: explicit 122, implicit 37, total 159.
-    assert explicit == 122, f"explicitly-routed background beats moved: {explicit}"
+    # #14919 / #14931: `refresh-guess-rodeo-cards` (every 2h at `:20` on `background`,
+    # `soft_time_limit=120` / `time_limit=180`, 90s loop wall budget, <= 40 LLM calls/run):
+    # census over assembled `beat_schedule`: explicit 123, implicit 37, total 160.
+    # #15080: `sync-resolved-bug-reports-and-notify` (every 30m on `background`,
+    # bounded <= 50 rows / <= 10 emails per run):
+    # census over assembled `beat_schedule`: explicit 124, implicit 37, total 161.
+    # #15015 / Decision 684: A item 6: `check-strongest-model-updates-weekly` (Mon 15:15 UTC on `background`,
+    # `soft_time_limit=120` / `time_limit=180`, 1 paginated `models.list()` + fail-closed dedup):
+    # census over assembled `beat_schedule`: explicit 125, implicit 37, total 162.
+    # #15228 / Decision 725: D: `refresh-guess-bet-check-yes-pct` (`4,19,34,49` on `background`,
+    # single aggregate query on `funnel_step_counters` + Redis cache write/delete):
+    # census over assembled `beat_schedule`: explicit 126, implicit 37, total 163.
+    # #15370 Row 2: `retry-provider-account-deletions` (`2,7,12,17,22,27,47,52,57` on `background`,
+    # bounded <= 25 pending-deletion rows per sweep):
+    # census over assembled `beat_schedule`: explicit 127, implicit 37, total 164.
+    # #14074: `warm-related-futures` (`2,7,12,17,22,27,47,52,57` on `background`,
+    # 35s deadline / <= 20 events / <= 10s per event / single_flight):
+    # census over assembled `beat_schedule`: explicit 128, implicit 37, total 165.
+    # #15676 / Decision 794: A (Call 341 Item 5): `write-guess-daily-cards` (03:07 UTC)
+    # moved off `background` to `heavy` (`HEAVY_TASKS`), so explicit 128 -> 127,
+    # fall-through UNMOVED at 37, total 165 -> 164.
+    # #15846 (#15843 Fault 3): `precheck-tomorrow-guess-daily` (03:25 & 05:25 UTC on
+    # `background`) added explicitly; census over assembled `beat_schedule` printed
+    # explicit 128, implicit 37, total 165.
+    assert explicit == 128, f"explicitly-routed background beats moved: {explicit}"
     assert implicit == 37, f"default-queue fall-through moved: {implicit}"
-    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 159
+    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 165
 
     # ruling 110's two movers are OFF this queue and ON heavy — asserted here
     # too, so a silent revert cannot restore the count without being noticed.

@@ -240,13 +240,12 @@ async def test_grouping_grades_satisfy_postgres_ck_ranking_grades_grade_and_roun
     from pathlib import Path
     from app.routes.admin_ranking_eval import GRADES, latest_grades
 
-    mig_path = (
-        Path(__file__).resolve().parents[1]
-        / "alembic"
-        / "versions"
-        / "ranking_slates_12095.py"
+    mig_dir = Path(__file__).resolve().parents[1] / "alembic" / "versions"
+    mig_text = (
+        (mig_dir / "ranking_slates_12095.py").read_text(encoding="utf-8")
+        + "\n"
+        + (mig_dir / "ranking_grades_dull_811a.py").read_text(encoding="utf-8")
     )
-    mig_text = mig_path.read_text(encoding="utf-8")
     for allowed in GRADES:
         assert f"'{allowed}'" in mig_text
 

@@ -200,12 +200,12 @@ describe("parseEventKey", () => {
 });
 
 describe("matchCuratedConcepts (#11878)", () => {
-  test("midterms aliases return a hub suggestion pointing to /collections/midterms-2026", () => {
+  test("midterms aliases return a hub suggestion pointing to /containers/midterms-2026", () => {
     expect(matchCuratedConcepts("midterms")).toEqual([
       {
         type: "hub",
         text: "2026 Midterm Elections",
-        href: "/collections/midterms-2026",
+        href: "/containers/midterms-2026",
       },
     ]);
   });

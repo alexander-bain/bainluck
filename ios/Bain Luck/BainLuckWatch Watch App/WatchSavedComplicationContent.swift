@@ -13,15 +13,15 @@ struct WatchSavedComplicationContent: View {
     @Environment(\.widgetRenderingMode) private var renderingMode
 
     private var accentColor: Color { renderingMode == .fullColor ? .cyan : .primary }
+    private var settledColor: Color { renderingMode == .fullColor ? Color(red: 0.29, green: 0.87, blue: 0.50) : .primary }
 
     var body: some View {
         if let snapshot, let reading = snapshot.validatedRectangularReading(now: now) {
             Group {
-                if reading.kind == .futureForecast {
-                    ViewThatFits(in: [.horizontal, .vertical]) {
-                        readingCard(reading, preferCompact: false)
-                        readingCard(reading, preferCompact: true)
-                    }
+                if reading.kind == .futureSettled {
+                    settledFutureComplicationCard(reading)
+                } else if reading.kind == .futureForecast {
+                    futureLookBComplicationCard(reading, facts: snapshot.futureFacts)
                 } else {
                     ViewThatFits(in: [.horizontal, .vertical]) {
                         readingCard(reading, preferCompact: false)
@@ -74,6 +74,230 @@ struct WatchSavedComplicationContent: View {
                 .minimumScaleFactor(reading.kind == .futureForecast ? 1.0 : 0.85)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("watch.complication.rectangular.metadata")
+        }
+    }
+
+    /// #15195 / 846: B: Rectangular complication Look B:
+    /// market header + age, chosen/leader outcome beside Watch-game-detail-sized percent,
+    /// proportional meter bar, and compact "Next:" runner-up line that yields cleanly at 41mm.
+    private func futureLookBComplicationCard(
+        _ reading: WatchRectangularReading,
+        facts: WatchFutureComplicationFacts15195?
+    ) -> some View {
+        GeometryReader { geo in
+            let h = max(geo.size.height, 56)
+            let pctSize = min(28, max(21, (h * 0.36).rounded()))
+            let headerSize = min(11, max(9.5, (h * 0.145).rounded()))
+            let nameSize = min(15, max(12.5, (h * 0.195).rounded()))
+            let subSize = min(10.5, max(9.0, (h * 0.135).rounded()))
+            let barH: CGFloat = h >= 70 ? 5 : 4
+            let stackSpacing: CGFloat = h >= 70 ? 2 : 1
+            let pctText = reading.formattedHomePercent ?? ""
+            let share: CGFloat = {
+                if reading.subOnePercent == true { return 0.01 }
+                if reading.aboveNinetyNinePercent == true { return 0.99 }
+                return CGFloat(min(max(reading.homePercent ?? 0, 1), 99)) / 100.0
+            }()
+
+            VStack(alignment: .leading, spacing: stackSpacing) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    ViewThatFits(in: .horizontal) {
+                        Text(reading.headerLine(preferCompact: false))
+                            .font(.system(size: headerSize, weight: .semibold))
+                            .lineLimit(1)
+                        Text(reading.headerLine(preferCompact: true))
+                            .font(.system(size: headerSize, weight: .semibold))
+                            .lineLimit(1)
+                        Text(WatchRectangularReading.compactFutureHeader(reading.homeName, limit: 15))
+                            .font(.system(size: headerSize, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(Color.white.opacity(0.88))
+                    .accessibilityIdentifier("watch.complication.rectangular.header")
+
+                    Spacer(minLength: 4)
+
+                    Text(reading.metadataLine(at: now))
+                        .font(.system(size: max(8.5, subSize - 0.5), weight: .medium).monospacedDigit())
+                        .foregroundStyle(Color.white.opacity(0.82))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(2)
+                        .accessibilityIdentifier("watch.complication.rectangular.metadata")
+                }
+
+                HStack(alignment: .lastTextBaseline, spacing: 4) {
+                    ViewThatFits(in: .horizontal) {
+                        Text(reading.awayName)
+                            .font(.system(size: nameSize, weight: .bold))
+                            .lineLimit(1)
+                        Text(WatchRectangularReading.compactFutureOutcome(reading.awayName, percentText: pctText, limit: 16))
+                            .font(.system(size: nameSize, weight: .bold))
+                            .lineLimit(1)
+                        Text(WatchRectangularReading.compactFutureOutcome(reading.awayName, percentText: pctText, limit: 12))
+                            .font(.system(size: nameSize, weight: .bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .foregroundStyle(.primary)
+
+                    Spacer(minLength: 4)
+
+                    Text(pctText)
+                        .font(.system(size: pctSize, weight: .black, design: .rounded).monospacedDigit())
+                        .foregroundStyle(accentColor)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(3)
+                        .widgetAccentable()
+                        .accessibilityIdentifier("watch.complication.rectangular.primary")
+                }
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(accentColor.opacity(0.24))
+                        .frame(width: max(1, geo.size.width), height: barH)
+                    Capsule()
+                        .fill(accentColor)
+                        .frame(width: max(barH, geo.size.width * share), height: barH)
+                        .widgetAccentable()
+                }
+                .frame(height: barH)
+
+                if let runnerUps = facts?.runnerUps, !runnerUps.isEmpty {
+                    futureRunnerUpLine(runnerUps, fontSize: subSize)
+                        .accessibilityIdentifier("watch.complication.rectangular.next")
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func futureRunnerUpLine(
+        _ runnerUps: [WatchFutureComplicationFacts15195.RunnerUp],
+        fontSize: CGFloat
+    ) -> some View {
+        let first = runnerUps[0]
+        let firstPct = first.formattedPercent ?? ""
+        let firstWhole = WatchRectangularReading.wholeWordFutureOutcome(first.name, percentText: firstPct, limit: 13)
+        if runnerUps.count >= 2 {
+            let second = runnerUps[1]
+            let secondPct = second.formattedPercent ?? ""
+            let secondWhole = WatchRectangularReading.wholeWordFutureOutcome(second.name, percentText: secondPct, limit: 13)
+            ViewThatFits(in: .horizontal) {
+                Text("Next: \(first.name) \(firstPct) · \(second.name) \(secondPct)")
+                    .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let firstWhole, let secondWhole,
+                   firstWhole != first.name || secondWhole != second.name {
+                    Text("Next: \(firstWhole) \(firstPct) · \(secondWhole) \(secondPct)")
+                        .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                Text("Next: \(first.name) \(firstPct)")
+                    .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let firstWhole, firstWhole != first.name {
+                    Text("Next: \(firstWhole) \(firstPct)")
+                        .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                // EmptyView produces zero LayoutSubviews in ViewThatFits; zero-sized Color.clear
+                // gives ViewThatFits an actual 0x0 fallback when no Next line fits untruncated.
+                Color.clear.frame(width: 0, height: 0)
+            }
+            .foregroundStyle(Color.white.opacity(0.90))
+        } else {
+            ViewThatFits(in: .horizontal) {
+                Text("Next: \(first.name) \(firstPct)")
+                    .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let firstWhole, firstWhole != first.name {
+                    Text("Next: \(firstWhole) \(firstPct)")
+                        .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                Color.clear.frame(width: 0, height: 0)
+            }
+            .foregroundStyle(Color.white.opacity(0.90))
+        }
+    }
+
+    private func settledFutureComplicationCard(_ reading: WatchRectangularReading) -> some View {
+        GeometryReader { geo in
+            let h = max(geo.size.height, 56)
+            let headerSize = min(11, max(9.5, (h * 0.145).rounded()))
+            let winnerSize = min(17, max(14, (h * 0.23).rounded()))
+            let footSize = min(10.5, max(9.5, (h * 0.14).rounded()))
+
+            VStack(alignment: .leading, spacing: h >= 70 ? 4 : 2) {
+                HStack(alignment: .center, spacing: 4) {
+                    ViewThatFits(in: .horizontal) {
+                        Text(reading.headerLine(preferCompact: false))
+                            .font(.system(size: headerSize, weight: .semibold))
+                            .lineLimit(1)
+                        Text(reading.headerLine(preferCompact: true))
+                            .font(.system(size: headerSize, weight: .semibold))
+                            .lineLimit(1)
+                        Text(WatchRectangularReading.compactFutureHeader(reading.homeName, limit: 14))
+                            .font(.system(size: headerSize, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(Color.white.opacity(0.88))
+                    .accessibilityIdentifier("watch.complication.rectangular.header")
+
+                    Spacer(minLength: 4)
+
+                    Text("FINAL")
+                        .font(.system(size: max(8.5, footSize - 1), weight: .bold))
+                        .foregroundStyle(settledColor)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule()
+                                .fill(renderingMode == .fullColor ? Color(red: 0.07, green: 0.27, blue: 0.16) : Color.white.opacity(0.16))
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(settledColor.opacity(0.75), lineWidth: 1)
+                        )
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(2)
+                }
+
+                Spacer(minLength: 0)
+
+                ViewThatFits(in: .horizontal) {
+                    Text(reading.primaryLine(preferCompact: false, at: now))
+                        .font(.system(size: winnerSize, weight: .bold))
+                        .lineLimit(1)
+                    Text(reading.primaryLine(preferCompact: true, at: now))
+                        .font(.system(size: winnerSize, weight: .bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .foregroundStyle(.primary)
+                .accessibilityIdentifier("watch.complication.rectangular.primary")
+
+                Spacer(minLength: 0)
+
+                Text(reading.metadataLine(at: now))
+                    .font(.system(size: footSize, weight: .semibold))
+                    .foregroundStyle(settledColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .accessibilityIdentifier("watch.complication.rectangular.metadata")
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
         }
     }
 

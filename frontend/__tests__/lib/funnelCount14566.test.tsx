@@ -1,4 +1,6 @@
 /** @jest-environment jsdom */
+import { readFileSync } from "fs";
+import { join } from "path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -13,6 +15,7 @@ import {
   _resetFunnelQueueForTest,
   checkAndRecordFunnelReturn,
   flushFunnelCounts,
+  FUNNEL_STEPS,
   inferWebFunnelDoor,
   recordFirstFollowOnce,
   recordFunnelStep,
@@ -223,6 +226,29 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
     expect(window.sessionStorage.getItem("bl_617a_campaign")).toBeNull();
   });
 
+  it.each([
+    "?c=family&utm_campaign=friends",
+    "?utm_campaign=family",
+  ])("counts %s when session storage rejects the write", async (query) => {
+    window.history.replaceState({}, "", `/guess${query}`);
+    const session = window.sessionStorage;
+    const setItem = Storage.prototype.setItem;
+    const restricted = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage, key: string, value: string,
+    ) {
+      if (this === session) throw new DOMException("Storage is restricted", "SecurityError");
+      setItem.call(this, key, value);
+    });
+    try {
+      expect(recordFunnelStep("G", "arrived")).toBe(true);
+      await flushFunnelCounts();
+      const [, init] = (global.fetch as jest.Mock).mock.calls[0];
+      expect(JSON.parse(String(init.body)).campaign).toBe("family");
+    } finally {
+      restricted.mockRestore();
+    }
+  });
+
   it("leaves a stored session campaign intact on an unknown utm_campaign while c= still overrides/clears", async () => {
     const fetchMock = global.fetch as jest.Mock;
 
@@ -351,5 +377,135 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
     for (const item of day2Items) {
       expect(Object.keys(item).sort()).toEqual(["app_version", "campaign", "count", "day_pt", "door", "step"]);
     }
+  });
+
+  it("supports Call 242 campaigns (test, invite, m01..m40) and persists first campaign across return visits (#15210)", async () => {
+    const fetchMock = global.fetch as jest.Mock;
+
+    for (const valid of ["test", "invite", "m01", "m40"]) {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      _resetFunnelQueueForTest();
+      fetchMock.mockClear();
+      window.history.replaceState({}, "", `/guess?c=${valid}&utm_campaign=game`);
+      expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-03T20:00:00Z") })).toBe(true);
+      await flushFunnelCounts();
+      const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+      expect(body.campaign).toBe(valid);
+    }
+
+    for (const invalid of ["m00", "m41", "m1"]) {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      _resetFunnelQueueForTest();
+      fetchMock.mockClear();
+      window.history.replaceState({}, "", `/guess?c=${invalid}`);
+      expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-03T20:00:00Z") })).toBe(true);
+      await flushFunnelCounts();
+      const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+      expect(body.campaign).toBe("none");
+    }
+
+    // Gap 2: return visit in a fresh session with no ?c= keeps the first campaign on device.
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    _resetFunnelQueueForTest();
+    fetchMock.mockClear();
+
+    const day1 = new Date("2026-12-03T20:00:00Z");
+    const day2 = new Date("2026-12-04T20:00:00Z");
+    window.history.replaceState({}, "", "/guess?c=m07");
+    checkAndRecordFunnelReturn("G", day1);
+    expect(recordFunnelStep("G", "all_fifteen_finished", { now: day1 })).toBe(true);
+    await flushFunnelCounts();
+    expect(window.localStorage.getItem("bl_617a_first_campaign")).toBe("m07");
+
+    // Simulate new browser session arriving cleanly without ?c=
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/guess");
+    fetchMock.mockClear();
+    checkAndRecordFunnelReturn("G", day2);
+    await flushFunnelCounts();
+    const day2Items = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body)).items as {
+      step: string;
+      campaign: string;
+    }[];
+    expect(day2Items.map((i) => [i.step, i.campaign])).toEqual([
+      ["opened_next_day", "m07"],
+      ["back_after_all_fifteen_finished", "m07"],
+      ["opened_within_week", "m07"],
+    ]);
+  });
+
+  it("counts the four #15585 / 779 result taps even when telemetry consent is denied", async () => {
+    window.localStorage.setItem("bainluck_telemetry_consent_v1", "denied");
+    const fetchMock = global.fetch as jest.Mock;
+    fetchMock.mockClear();
+
+    for (const step of ["get_app_tap", "tell_app", "tell_email", "tell_none"] as const) {
+      expect(recordFunnelStep("G", step, { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    }
+    await flushFunnelCounts();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(body.items.map((i: { step: string }) => i.step)).toEqual([
+      "get_app_tap",
+      "tell_app",
+      "tell_email",
+      "tell_none",
+    ]);
+  });
+
+  it("marks a step sent only after the server accepts it, keeping refused or failed steps retriable (Call 306)", async () => {
+    const fetchMock = global.fetch as jest.Mock;
+    fetchMock.mockReset();
+
+    // 1. Before flush resolves or when server returns 422, nothing is marked sent in storage.
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      json: async () => ({ detail: "unknown step" }),
+    } as unknown as Response);
+
+    expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBeNull();
+    await flushFunnelCounts();
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBeNull();
+
+    // 2. Partial refusal in a batch: accepted sibling is marked sent; refused step stays un-marked and retries.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      json: async () => ({ accepted: 1, refused: ["tell_app"] }),
+    } as unknown as Response);
+
+    expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    expect(recordFunnelStep("G", "all_fifteen_finished", { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_all_fifteen_finished")).toBe("1");
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBeNull();
+
+    // 3. Once accepted, tell_app is marked sent and never re-queued.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      json: async () => ({ accepted: 1, refused: [] }),
+    } as unknown as Response);
+    expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBe("1");
+    expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(false);
+  });
+
+  it("matches every step in backend/app/routes/funnel.py FUNNEL_STEPS with zero drift", () => {
+    const backendPath = join(__dirname, "..", "..", "..", "backend", "app", "routes", "funnel.py");
+    const src = readFileSync(backendPath, "utf8");
+    const match = src.match(/FUNNEL_STEPS\s*:\s*Tuple\[str,\s*\.\.\.\]\s*=\s*\(([\s\S]*?)\)/);
+    expect(match).not.toBeNull();
+    const backendSteps = Array.from(match![1].matchAll(/"([^"]+)"/g), (m) => m[1]);
+    expect(backendSteps.length).toBeGreaterThan(20);
+    expect(new Set(FUNNEL_STEPS)).toEqual(new Set(backendSteps));
+    expect(FUNNEL_STEPS.length).toBe(backendSteps.length);
   });
 });

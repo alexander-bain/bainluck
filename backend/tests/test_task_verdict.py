@@ -603,11 +603,26 @@ class TestEnforcementScope:
             "calibration_sentinel",
             # #14482 / 574: A: daily /guess nightly writer and morning freeze.
             "write_guess_daily_cards",
+            "precheck_tomorrow_guess_daily",
             "guess_daily_maintenance",
             "precompute_discover_candidate_base",
             # #14564 / 606: A: nightly /guess return forecast and morning grade.
             "compute_guess_return_forecast",
             "grade_guess_return_forecast",
+            # #14919 / 671: A: Stage 2 Rodeo cards bank refresh.
+            "refresh_guess_rodeo_cards",
+            # #14183 5(a): live-feed 30s republisher (`_prewarm_live_feed_shapes_task_result`).
+            "prewarm_live_feed_shapes",
+            # #14875: Discover LLM metadata enrichment.
+            "enrich_discover_llm",
+            # #15370: bounded retry sweep for deferred provider deletions.
+            "retry_provider_account_deletions",
+            # #15445 items 2 & 3: surface missed 90% publication coverage and zero-row Discover label evals.
+            "probability_publication_coverage",
+            "discover_label_eval_snapshot",
+            # #15871 / Call 392: generic market history fills must fail loudly
+            # (never silent empty fill on HTTP 410 / venue unavailability).
+            "generic_market_history",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):
@@ -788,3 +803,46 @@ class TestRaiseIfFailedVerdict:
             },
         )
         assert v_ok.verdict == COMPLETE
+
+    def test_futures_price_refresh_game_market_zero_priced_is_partial_not_green(self):
+        """Call 393 (#15843): other arms writing cannot mask zero priced game markets."""
+        v_zero = verdict_for(
+            "futures_price_refresh",
+            {
+                "terminal": "complete",
+                "markets_attempted": 5,
+                "snapshots_written": 4,
+                "game_market_candidates": 3,
+                "game_market_priced": 0,
+            },
+        )
+        assert v_zero.verdict == PARTIAL
+        assert v_zero.authoritative is True
+        assert v_zero.blocks_success is True
+        assert not v_zero.is_green
+        assert "game_market_zero_priced" in v_zero.reason
+
+        v_priced = verdict_for(
+            "futures_price_refresh",
+            {
+                "terminal": "complete",
+                "markets_attempted": 5,
+                "snapshots_written": 4,
+                "game_market_candidates": 3,
+                "game_market_priced": 1,
+            },
+        )
+        assert v_priced.verdict == COMPLETE
+        assert v_priced.is_green
+
+        v_no_candidates = verdict_for(
+            "futures_price_refresh",
+            {
+                "terminal": "complete",
+                "markets_attempted": 5,
+                "snapshots_written": 4,
+                "game_market_candidates": 0,
+                "game_market_priced": 0,
+            },
+        )
+        assert v_no_candidates.verdict == COMPLETE

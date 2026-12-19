@@ -145,7 +145,7 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
         container.view.setNeedsLayout()
         container.view.layoutIfNeeded()
         let fmt = UIGraphicsImageRendererFormat()
-        fmt.scale = 2.0
+        fmt.scale = 3.0
         fmt.opaque = true
         return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: fmt).image { _ in
             container.view.drawHierarchy(in: container.view.bounds, afterScreenUpdates: true)
@@ -172,13 +172,53 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
             .min()
     }
 
+    private func accessibilityButtonExists(labeled label: String, in root: NSObject) -> Bool {
+        var visited = Set<ObjectIdentifier>()
+        var stack: [NSObject] = [root]
+        while let current = stack.popLast() {
+            let oid = ObjectIdentifier(current)
+            guard visited.insert(oid).inserted else { continue }
+            let a11yID = (current as? UIAccessibilityIdentification)?.accessibilityIdentifier ?? ""
+            let combined = [current.accessibilityLabel, current.accessibilityHint, a11yID]
+                .compactMap { $0 }
+                .joined(separator: " ")
+            if combined.localizedCaseInsensitiveContains(label),
+               current.accessibilityFrame.width > 0,
+               current.accessibilityFrame.height > 0 {
+                return true
+            }
+            if let elements = current.accessibilityElements as? [NSObject], !elements.isEmpty {
+                stack.append(contentsOf: elements)
+            }
+            let count = current.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for i in 0..<count {
+                    if let child = current.accessibilityElement(at: i) as? NSObject {
+                        stack.append(child)
+                    }
+                }
+            }
+            if let view = current as? UIView {
+                stack.append(contentsOf: view.subviews)
+            }
+        }
+        return false
+    }
+
     private func makeHostedWindow<V: View>(
         rootView: V,
         dynamicTypeSize: DynamicTypeSize,
         width: CGFloat = 390,
         height: CGFloat = 844
     ) -> (UIWindow, TraitContainer14341) {
-        let uiSize: UIContentSizeCategory = dynamicTypeSize == .xxxLarge ? .extraExtraExtraLarge : .large
+        let uiSize: UIContentSizeCategory
+        if dynamicTypeSize.isAccessibilitySize {
+            uiSize = .accessibilityExtraExtraExtraLarge
+        } else if dynamicTypeSize == .xxxLarge {
+            uiSize = .extraExtraExtraLarge
+        } else {
+            uiSize = .large
+        }
         let styled = rootView
             .frame(width: width, height: height, alignment: .topLeading)
             .background(Color(UIColor.systemGroupedBackground))
@@ -187,6 +227,7 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
             .environment(\.dynamicTypeSize, dynamicTypeSize)
 
         let host = hostForMeasurement(styled, at: dynamicTypeSize)
+        host.safeAreaRegions = []
         let traits = UITraitCollection(traitsFrom: [
             UITraitCollection(horizontalSizeClass: .compact),
             UITraitCollection(userInterfaceStyle: .light),
@@ -408,7 +449,8 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
                 "Bottom retry banner missing on Discover [\(tag)]: \(t1Text)"
             )
             XCTAssertTrue(
-                t1Text.localizedCaseInsensitiveContains("Retry"),
+                accessibilityButtonExists(labeled: "Retry", in: container.view)
+                    || t1Text.localizedCaseInsensitiveContains("Retry"),
                 "Bottom Retry button missing on Discover [\(tag)]: \(t1Text)"
             )
 
@@ -432,6 +474,7 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
         for (size, tag) in [
             (DynamicTypeSize.large, "default"),
             (DynamicTypeSize.xxxLarge, "xxxl"),
+            (DynamicTypeSize.accessibility5, "ax5"),
         ] {
             let suite = "SportsRetryHoldStill14341.\(UUID())"
             let defaults = UserDefaults(suiteName: suite)!
@@ -481,9 +524,10 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
                 topY(containing: "Today", in: obs0),
                 "Missing Today pill at frame 0 [\(tag)] in \(obs0.map(\.text))"
             )
+            let visibleAnchor = size.isAccessibilitySize ? "Live Now" : "Celtics"
             let gameY0 = try XCTUnwrap(
-                topY(containing: "Celtics", in: obs0),
-                "Missing Celtics game at frame 0 [\(tag)] in \(obs0.map(\.text))"
+                topY(containing: visibleAnchor, in: obs0),
+                "Missing \(visibleAnchor) anchor at frame 0 [\(tag)] in \(obs0.map(\.text))"
             )
 
             // Frame 1: refresh fails -> bottom retry banner appears.
@@ -512,14 +556,18 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
                 t1Text.localizedCaseInsensitiveContains("Retry"),
                 "Bottom Retry button missing on Sports [\(tag)]: \(t1Text)"
             )
+            XCTAssertFalse(
+                t1Text.contains("...") || t1Text.contains("…"),
+                "Sports retry banner text truncated with ellipsis [\(tag)]: \(t1Text)"
+            )
 
             let dayY1 = try XCTUnwrap(
                 topY(containing: "Today", in: obs1),
                 "Missing Today pill at frame 1 [\(tag)]"
             )
             let gameY1 = try XCTUnwrap(
-                topY(containing: "Celtics", in: obs1),
-                "Missing Celtics game at frame 1 [\(tag)]"
+                topY(containing: visibleAnchor, in: obs1),
+                "Missing \(visibleAnchor) anchor at frame 1 [\(tag)]"
             )
             XCTAssertLessThanOrEqual(
                 abs(dayY1 - dayY0),

@@ -89,6 +89,17 @@ enum LiveProjectedFinal2920 {
         }
     }
 
+    /// Decision 763: A / Call 298 (`#15527`): true when a live event's detail
+    /// payload is withholding sportsbooks (`hero_probability_source == "blend" && hero_sportsbook_count == 0`
+    /// or `current_odds` has both sportsbook projected scores cleared). Between that
+    /// detail reply and the next `/history` refresh, retained `/history` pairs built
+    /// from `"sportsbook"` must not be used, while a live-market-only pair may stay.
+    static func liveDetailWithholdsBooksProjection(_ event: EventDetail) -> Bool {
+        let sitOutBlend = event.heroProbabilitySource == "blend" && event.heroSportsbookCount == 0
+        let clearedDetailScores = event.currentOdds?.hasClearedSportsbookScores == true
+        return sitOutBlend || clearedDetailScores
+    }
+
     /// The visible pair in the card's own order — both native cards stack away
     /// over home — each score glued to its team by a no-break space, as the
     /// finished-card line does (`FinalForecastComparison11296.pairText`).

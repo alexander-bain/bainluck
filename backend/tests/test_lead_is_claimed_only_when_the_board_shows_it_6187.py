@@ -168,11 +168,13 @@ class TestTheTiedProductionCards:
             ("reason", reason),
             ("context_summary", context),
         ):
-            assert text.strip(), f"{label} {slot} went empty"
-            assert leader in text, f"{label} {slot} lost the leader's name: {text!r}"
-            assert (
-                f"{printed_leader}%" in text
-            ), f"{label} {slot} lost the printed percent: {text!r}"
+            # Call 383 (822: A): resolving_soon returns the resolving window without
+            # claiming a lead; stationary non-signal cards are empty.
+            assert "leads" not in text and " lead " not in text
+            if "resolving_soon_7d" in reasons or "resolving_soon_30d" in reasons:
+                assert text.strip(), f"{label} {slot} went empty"
+            else:
+                assert text == ""
 
     @pytest.mark.parametrize(
         "label,reasons,market,leader,probability,printed_leader,printed_runner_up",
@@ -211,35 +213,27 @@ class TestTheExactCopyTheTiedCardsNowServe:
 
     def test_the_nrl_card_falls_through_the_new_favorite_branch(self):
         headline, reason, context = _card_copy(*TIED_SPECIMENS[0][1:])
-        assert headline == "Canterbury-Bankstown Bulldogs at 49%"
-        assert reason == (
-            "Canterbury-Bankstown Bulldogs (49%) in National Rugby League Champion"
-        )
-        assert context == "Canterbury-Bankstown Bulldogs at 49%"
+        assert headline == ""
+        assert reason == ""
+        assert context == ""
 
     def test_the_starladder_card_keeps_its_resolution_window(self):
         headline, reason, context = _card_copy(*TIED_SPECIMENS[1][1:])
-        assert headline == "Resolving soon: MOUZ at 22%"
-        assert (
-            reason == "StarLadder StarSeries Fall Champion resolving soon, MOUZ at 22%"
-        )
-        assert context == "MOUZ at 22%; resolves within a week"
+        assert headline == "Resolving within a week"
+        assert reason == "StarLadder StarSeries Fall Champion resolving within a week"
+        assert context == "Resolves within a week"
 
     def test_the_mecca_card_takes_in_rather_than_the_verb(self):
         headline, reason, context = _card_copy(*TIED_SPECIMENS[2][1:])
-        assert headline == "Jordan at 9%"
-        assert reason == (
-            "Jordan (9%) in Which countries will join the Mecca Agreement "
-            "by December 31?"
-        )
-        assert context == "Jordan at 9%"
+        assert headline == ""
+        assert reason == ""
+        assert context == ""
 
     def test_the_thirty_day_headline_states_a_percent_instead_of_a_bare_subject(self):
-        """The one leader headline that carried the verb without a percent."""
         headline, _, _ = _card_copy(
             ["resolving_soon_30d"], "Some Cup", "Tied Team", 0.22, 22, 22
         )
-        assert headline == "Tied Team at 22%; resolves within a month"
+        assert headline == "Resolving within a month"
 
 
 class TestTheComparativeSurvivesWhereTheBoardShowsIt:
@@ -280,9 +274,9 @@ class TestTheComparativeSurvivesWhereTheBoardShowsIt:
         headline, reason, context = self._copy_without_the_new_parameter(
             *self.ONE_POINT_GAP
         )
-        assert headline == "Resolving soon: Real Leader leads at 23%"
-        assert reason == "Some Cup resolving soon, Real Leader leads at 23%"
-        assert context == "Real Leader leads at 23%; resolves within a week"
+        assert headline == "Resolving within a week"
+        assert reason == "Some Cup resolving within a week"
+        assert context == "Resolves within a week"
 
     def test_the_leader_change_branch_still_speaks(self):
         headline, reason, _ = self._copy_without_the_new_parameter(
@@ -304,9 +298,9 @@ class TestTheComparativeSurvivesAOnePointLead:
         headline, reason, context = _card_copy(
             ["resolving_soon_7d"], "Some Cup", "Real Leader", 0.23, 23, 22
         )
-        assert headline == "Resolving soon: Real Leader leads at 23%"
-        assert reason == "Some Cup resolving soon, Real Leader leads at 23%"
-        assert context == "Real Leader leads at 23%; resolves within a week"
+        assert headline == "Resolving within a week"
+        assert reason == "Some Cup resolving within a week"
+        assert context == "Resolves within a week"
 
     def test_the_new_favorite_branch_survives_a_printed_gap(self):
         headline, reason, _ = _card_copy(
@@ -400,7 +394,7 @@ class TestTheLadderGuardIsUnaffected:
             leader_is_ladder_rung=True,
             market_name="30-year mortgage rate this week",
         )
-        assert headline == "30-year mortgage rate this week resolving soon"
+        assert headline == "Resolving within a week"
         assert "leads" not in headline
 
 
@@ -527,15 +521,20 @@ class TestTiedLeadersAreNamedTogether11941:
             market_name=market_name,
             headline=headline,
         )
-        assert headline == "Carolina Hurricanes and Colorado Avalanche at 10%"
-        assert (
-            reason
-            == "Carolina Hurricanes and Colorado Avalanche (10%) in 2026-27 Stanley Cup® Final Winner"
+        assert headline == ""
+        assert reason == ""
+        assert context == ""
+        # With leader_change, tied leaders format together without comparative "leads".
+        tied_reason = fr.generate_futures_reason(
+            market_name,
+            ["leader_change"],
+            leader_name=leader,
+            leader_probability=0.0977,
+            rendered_leader_percent=l_pct,
+            rendered_runner_up_percent=r_pct,
         )
-        assert context == "Carolina Hurricanes and Colorado Avalanche at 10%"
-        for text in (headline, reason, context):
-            assert "leads" not in text
-            assert "lead" not in text
+        assert "leads" not in tied_reason
+        assert "lead" not in tied_reason
 
     def test_explicit_tied_leader_names_parameter_formats_two_and_three_way_ties(self):
         market_name = "2026-27 Stanley Cup® Final Winner"
@@ -567,15 +566,9 @@ class TestTiedLeadersAreNamedTogether11941:
             market_name=market_name,
             headline=headline,
         )
-        assert headline == "Carolina Hurricanes and Colorado Avalanche at 10%"
-        assert (
-            reason
-            == "Carolina Hurricanes and Colorado Avalanche (10%) in 2026-27 Stanley Cup® Final Winner"
-        )
-        assert (
-            context
-            == "Carolina Hurricanes and Colorado Avalanche at 10%; resolves within a week"
-        )
+        assert headline == ""
+        assert reason == ""
+        assert context == "Resolves within a week"
         assert (
             fr.format_tied_leaders(["Carolina", "Colorado", "Edmonton"])
             == "Carolina, Colorado and Edmonton"

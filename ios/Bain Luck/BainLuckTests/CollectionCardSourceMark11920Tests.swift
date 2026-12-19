@@ -508,11 +508,146 @@ final class CollectionCardSourceMark11920Tests: XCTestCase {
           }
         }
         """#.utf8))
-        XCTAssertEqual(DevSourcesOverlay11920.badgeText(for: devMark), "2/3")
+        XCTAssertEqual(DevSourcesOverlay11920.badgeText(for: devMark), "2 of 3 sources")
         let lines = DevSourcesOverlay11920.sheetSummaryLines(for: devMark)
-        XCTAssertTrue(lines.contains("Dev · 2 of 3 source families contributing"))
+        XCTAssertTrue(lines.contains("2 of 3 sources"))
         XCTAssertTrue(lines.contains("Missing: Sportsbooks"))
         XCTAssertTrue(lines.contains("Weights: Kalshi 50% · Polymarket 50%"))
+
+        let singleMark = try JSONDecoder().decode(SourceMark.self, from: Data(#"""
+        {
+          "state": "single",
+          "method": "Direct venue quote",
+          "sources": [
+            {"key": "kalshi", "name": "Kalshi", "probability": 0.72, "observed_at": "2026-11-20T16:40:00Z"}
+          ]
+        }
+        """#.utf8))
+        XCTAssertEqual(DevSourcesOverlay11920.badgeText(for: singleMark), "1 source")
+        XCTAssertEqual(DevSourcesOverlay11920.sheetSummaryLines(for: singleMark), ["1 source"])
+
+        let settledMark = try JSONDecoder().decode(SourceMark.self, from: Data(#"""
+        {
+          "state": "settled",
+          "method": "Official outcome",
+          "sources": []
+        }
+        """#.utf8))
+        XCTAssertEqual(DevSourcesOverlay11920.badgeText(for: settledMark), "Settled")
+        XCTAssertEqual(DevSourcesOverlay11920.sheetSummaryLines(for: settledMark), ["Settled"])
+
+        #if os(iOS)
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let rowView = HStack(spacing: 4) {
+            Text("72%")
+                .font(.title2.weight(.bold).monospacedDigit())
+            SourceMarkButton(singleMark, number: 0.72, subject: "Made-up team", numberSize: 18, compactRow: true)
+        }
+        .padding(16)
+        .background(Color.white)
+        .environment(\.devSourcesOverlay11920, true)
+
+        let rowStrings = try collectStrings11920(from: rowView, fileName: "15861-row-no-1s-pill-390.png")
+        let joinedRow = rowStrings.joined(separator: " | ")
+        XCTAssertFalse(joinedRow.contains("1s"), "Owner dev overlay must never draw a 1s pill beside the percentage: \(joinedRow)")
+        XCTAssertFalse(joinedRow.contains("1 source"), "Compact row should leave spelled-out source breadth to the source sheet: \(joinedRow)")
+
+        let sheetView = SourceMarkSheet(mark: devMark, number: 0.56, subject: "Made-up market")
+            .environment(\.devSourcesOverlay11920, true)
+        let sheetStrings = try collectStrings11920(from: sheetView, fileName: "15861-sheet-spelled-out-caption-390.png")
+        let joinedSheet = sheetStrings.joined(separator: " | ")
+        XCTAssertTrue(joinedSheet.contains("2 of 3 sources"), "Source sheet must spell out source breadth at caption size: \(joinedSheet)")
+        XCTAssertTrue(joinedSheet.contains("Missing: Sportsbooks"), joinedSheet)
+        XCTAssertFalse(joinedSheet.contains("2/3"), "Shrunk 2/3 shorthand must never appear: \(joinedSheet)")
+
+        // Decision 824: A — grouped Discover card rows show only name and number, never the source ring (or dev pill).
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        let bundle = try dec.decode(FeedBundle.self, from: Data(#"""
+        {
+          "id": "theme:story:transit_824a",
+          "title": "CITY TRANSIT",
+          "kind": "theme",
+          "shared_question": "Where is transit expansion heading?",
+          "items": [
+            {
+              "type": "futures",
+              "score": 88,
+              "reason": "",
+              "headline": "",
+              "data": {
+                "id": 990001,
+                "name": "Metro bridge opens before October?",
+                "source": "kalshi",
+                "source_count": 1,
+                "top_outcomes": [
+                  {
+                    "id": 1,
+                    "name": "Yes",
+                    "probability": 0.74,
+                    "source_mark": {
+                      "state": "single",
+                      "method": "Direct venue quote",
+                      "sources": [
+                        {"key": "kalshi", "name": "Kalshi", "probability": 0.74, "observed_at": "2026-11-20T16:40:00Z"}
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "type": "futures",
+              "score": 81,
+              "reason": "",
+              "headline": "",
+              "data": {
+                "id": 990002,
+                "name": "Harbor ferry expands winter route?",
+                "source": "kalshi",
+                "source_count": 1,
+                "top_outcomes": [
+                  {
+                    "id": 2,
+                    "name": "Yes",
+                    "probability": 0.42,
+                    "source_mark": {
+                      "state": "single",
+                      "method": "Direct venue quote",
+                      "sources": [
+                        {"key": "kalshi", "name": "Kalshi", "probability": 0.42, "observed_at": "2026-11-20T16:40:00Z"}
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+        """#.utf8))
+        let groupCard = NativeGroupCard(
+            title: bundle.title,
+            items: bundle.items,
+            kind: bundle.kind,
+            theme: bundle.comparisonTheme,
+            sharedQuestion: bundle.sharedQuestion,
+            collectionRef: bundle.themeCollectionRef,
+            navigationPath: .constant(NavigationPath())
+        )
+        .padding(16)
+        .background(Color(red: 0.96, green: 0.96, blue: 0.97))
+        .environment(\.devSourcesOverlay11920, true)
+
+        let groupStrings = try collectStrings11920(from: groupCard, fileName: "15861-grouped-card-no-ring-390.png")
+        let joinedGroup = groupStrings.joined(separator: " | ")
+        XCTAssertTrue(joinedGroup.contains("Metro bridge opens before October?"), joinedGroup)
+        XCTAssertTrue(joinedGroup.contains("74%"), joinedGroup)
+        XCTAssertTrue(joinedGroup.contains("Harbor ferry expands winter route?"), joinedGroup)
+        XCTAssertTrue(joinedGroup.contains("42%"), joinedGroup)
+        XCTAssertFalse(joinedGroup.contains("Where this number comes from"), "Decision 824:A must omit source ring from grouped card rows: \(joinedGroup)")
+        XCTAssertFalse(joinedGroup.contains("1s"), joinedGroup)
+        XCTAssertFalse(joinedGroup.contains("1 source"), joinedGroup)
+        #endif
     }
 
     func testMachineryEventMarksNeverBorrowOneSidesMarkForTheOtherSide() throws {
@@ -578,4 +713,61 @@ final class CollectionCardSourceMark11920Tests: XCTestCase {
         XCTAssertNotNil(resolvedFallback.home)
         XCTAssertNil(resolvedFallback.away, "Member fallback must never attach home's mark to the away side")
     }
+
+    #if os(iOS)
+    private func collectStrings11920<V: View>(from view: V, fileName: String) throws -> [String] {
+        let host = hostForMeasurement(
+            view
+                .frame(width: 390, alignment: .topLeading)
+                .environment(\.colorScheme, .light),
+            at: .large
+        )
+        host.overrideUserInterfaceStyle = .light
+        let fitting = host.sizeThatFits(in: CGSize(width: 390, height: 1200))
+        let height = max(120, ceil(fitting.height) + 8)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: height))
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: height)
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.frame = window.bounds
+        for _ in 0..<8 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 2.0
+        let img = UIGraphicsImageRenderer(bounds: host.view.bounds, format: fmt).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(host.view.bounds)
+            if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
+                host.view.layer.render(in: ctx.cgContext)
+            }
+        }
+        if let outDir = ProcessInfo.processInfo.environment["BUILDER_C_RENDER_DIR_11920"], !outDir.isEmpty {
+            let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
+            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            if let png = img.pngData() {
+                try png.write(to: dirURL.appendingPathComponent(fileName))
+            }
+        }
+        var strings = DailyGameAXTreeCall227.strings(in: host.view)
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: XCTUnwrap(img.cgImage), options: [:]).perform([req])
+        for candidate in (req.results ?? []).compactMap({ $0.topCandidates(1).first?.string }) {
+            if !strings.contains(candidate) {
+                strings.append(candidate)
+            }
+        }
+        return strings
+    }
+    #endif
 }

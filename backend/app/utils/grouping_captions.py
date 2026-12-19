@@ -967,7 +967,7 @@ def sanitize_grouping_caption(
         if (
             not source
             or not source_href
-            or not source_href.startswith(("/events/", "/futures/", "/collections/", "/tournaments/", "https://"))
+            or not source_href.startswith(("/events/", "/futures/", "/containers/", "/collections/", "/tournaments/", "https://"))
             or (allowed_hrefs and source_href not in allowed_hrefs)
         ):
             return {

@@ -355,10 +355,14 @@ def _should_enqueue_bug_fixed_email(
     final_status: Optional[str],
     final_resolution_summary: Optional[str],
     notification_sent_at: Optional[datetime],
+    previous_resolution_summary: Optional[str] = None,
 ) -> bool:
     return (
         final_status in _BUG_FIXED_EMAIL_STATUSES
-        and previous_status not in _BUG_FIXED_EMAIL_STATUSES
+        and (
+            previous_status not in _BUG_FIXED_EMAIL_STATUSES
+            or not _has_resolution_summary(previous_resolution_summary)
+        )
         and _has_resolution_summary(final_resolution_summary)
         and notification_sent_at is None
     )
@@ -2024,6 +2028,49 @@ async def list_bug_reports(
     }
 
 
+@router.get("/bug-reports/{report_id}")
+async def get_bug_report(
+    report_id: int,
+    request: Request,
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Decision 820: A — read-only fetch of one bug report (words, picture, app state).
+
+    Executes one read-only SELECT on ``get_db`` with zero writes (no category backfill,
+    no viewed mark, no counter) and omits submitter PII and internal admin notes.
+    """
+    if not await _check_admin_auth(secret, request, db, allow_readonly=True):
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    result = await db.execute(select(BugReport).where(BugReport.id == report_id))
+    report = result.scalar_one_or_none()
+    if report is None:
+        raise HTTPException(status_code=404, detail="Bug report not found")
+
+    media_type: str | None = None
+    if report.screenshot_base64:
+        import base64
+
+        try:
+            image_data = base64.b64decode(report.screenshot_base64)
+            media_type = "image/png" if image_data[:4] == b"\x89PNG" else "image/jpeg"
+        except Exception:
+            media_type = None
+
+    return {
+        "id": report.id,
+        "description": report.description,
+        "app_state": report.app_state,
+        "status": report.status,
+        "category": report.category,
+        "has_screenshot": report.screenshot_base64 is not None,
+        "screenshot_base64": report.screenshot_base64,
+        "screenshot_media_type": media_type,
+        "created_at": report.created_at.isoformat() if report.created_at else None,
+    }
+
+
 @router.patch("/bug-reports/{report_id}")
 async def update_bug_report(
     report_id: int,
@@ -2063,7 +2110,7 @@ async def update_bug_report(
 
     notification_state = None
     if values:
-        if status in _BUG_FIXED_EMAIL_STATUSES:
+        if status in _BUG_FIXED_EMAIL_STATUSES or resolution_summary is not None:
             current_result = await db.execute(
                 select(
                     BugReport.status,
@@ -2083,6 +2130,9 @@ async def update_bug_report(
         await db.commit()
 
         if notification_state is not None:
+            final_status = (
+                status if status is not None else notification_state.status
+            )
             final_resolution_summary = (
                 resolution_summary
                 if resolution_summary is not None
@@ -2090,7 +2140,8 @@ async def update_bug_report(
             )
             if _should_enqueue_bug_fixed_email(
                 previous_status=notification_state.status,
-                final_status=status,
+                final_status=final_status,
+                previous_resolution_summary=notification_state.resolution_summary,
                 final_resolution_summary=final_resolution_summary,
                 notification_sent_at=notification_state.notification_sent_at,
             ):

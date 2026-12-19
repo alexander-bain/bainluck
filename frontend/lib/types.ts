@@ -531,6 +531,13 @@ export interface EventDetailResponse extends Event {
    * Absent/malformed: no claim. See `lib/foldRevision.ts`.
    */
   blend_fold_revision?: Record<string, number> | null;
+  /**
+   * #14341 Call 365: computed on `GET /api/events/{id}` — whether the event (or
+   * its absorbed twins) holds any stored odds, win-probability, or ESPN row.
+   * When `false` on a begun event, the chart card is suppressed from first paint
+   * rather than mounting a 642 pt loading box only to delete it after fetch.
+   */
+  has_price_history?: boolean;
   bookmaker_odds?: BookmakerOddsDetail[];
   ei?: EIData;
   /** @deprecated Use `ei` instead */
@@ -785,6 +792,8 @@ export interface EventHistoryResponse {
       away_score: number;
       spread_source: string;
       total_source: string;
+      spread_sources?: string[];
+      total_sources?: string[];
     };
   };
 }
@@ -1112,6 +1121,11 @@ export interface FuturesMarket {
   // weather/entertainment) then a hub-less sport's sport page (soccer, …).
   category_page?: string | null;
   sport_page_key?: string | null;
+  /** #15378: count of withheld outcome prices and explicit no-recent-probability flag for search rows. */
+  prices_withheld?: number | null;
+  no_recent_probability?: boolean | null;
+  /** #15578: server-computed chance or gap metadata on number-search results. */
+  number_search?: SearchCardNumberMeta | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1329,6 +1343,9 @@ export interface FuturesMarketDetailResponse extends FuturesMarket {
    *  the page sends the reader there. Null everywhere else; absent on builds
    *  before #10173. */
   container_of_event_id?: number | null;
+  /** #14658: on a single-date container_member, its parent `field` ladder
+   *  (same `group_id`). Absent when none or not a single-date member. */
+  parent_ladder?: { id: number; name: string } | null;
   /** #9387/#10224 — the EFFECTIVE representation, present only when the caller
    *  opted in. Absent ⇒ source (old server, or a caller that did not ask). */
   representation?: FuturesRepresentation;
@@ -1673,6 +1690,26 @@ export interface SearchGameSet {
   selector: { team_id: number | null; count: number; state: "scheduled" };
 }
 
+export type SearchNumberSearchKind =
+  | "close_races"
+  | "around_chance"
+  | "big_leads"
+  | "long_shots";
+
+export interface SearchNumberIntentMeta {
+  kind: SearchNumberSearchKind;
+  target_pct?: number | null;
+  category?: string | null;
+  pool_limit?: number;
+}
+
+export interface SearchCardNumberMeta {
+  kind: SearchNumberSearchKind;
+  gap_pct?: number | null;
+  chance_pct?: number | null;
+  pool_limit?: number;
+}
+
 export interface SearchResponse {
   game_set?: SearchGameSet;
   results: Event[];
@@ -1685,6 +1722,7 @@ export interface SearchResponse {
   sports: SearchSportFacet[];
   query: string;
   did_you_mean?: string;
+  number_search?: SearchNumberIntentMeta | null;
   /** #2239: the stages `/api/events/search` had to shed against its 20,000 ms
    *  deadline. ADDITIVE — absent means a complete answer. Present means the
    *  empty sections below it are "we stopped early", not "nothing matched", and
@@ -1731,6 +1769,12 @@ export interface UserPreferencesResponse {
   sport_affinities: Record<string, number>;
   onboarding_completed: boolean;
   favorites: UserFavoriteItem[];
+  email_preferences?: {
+    digest?: boolean;
+    bug_updates?: boolean;
+    market_alerts?: boolean;
+    oddly_fun?: boolean;
+  };
 }
 
 export interface OnboardingSubmission {
@@ -2347,6 +2391,14 @@ export type FeedRoundupRow = {
   secondary_bar_label?: string | null;
   /** The OLDEST contributing price behind this row. */
   observed_at?: string | null;
+  /** Vetted TMDB poster art attached by server (#15079, #15083). */
+  art?: import("@/lib/discover/filmPosterArt").FilmPosterArt | null;
+  /** Film box-office card payload when present on a roundup row (#15079). */
+  box_office_card?: {
+    art?: import("@/lib/discover/filmPosterArt").FilmPosterArt | null;
+    film_title?: string | null;
+    [key: string]: unknown;
+  } | null;
 } & (
   | { market_id: number; outcome_id?: number; event_id?: never }
   | { event_id: number; market_id?: never; outcome_id?: never }

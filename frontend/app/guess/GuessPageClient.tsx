@@ -7,40 +7,85 @@
 // were made on (`packs.ts`), and an unreachable daily edition degrades to the
 // latest built-in set instead of dead-ending.
 
-import { useCallback, useEffect, useState } from "react";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
-import ErrorBoundary from "@/components/ErrorBoundary";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { fetchTodayPack, formatDayLabel, GuessApiError, isValidGroupCode } from "@/lib/guess/api";
+import type { GuessFirstScreenExample } from "@/lib/guess/examples";
 import { LATEST_PACK, packForHash } from "@/lib/guess/packs";
+import {
+  hasSavedTodayGame,
+  loadPendingGroup,
+  pacificTodayPackId,
+  savePendingGroup,
+} from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
-import ChanceGame, { useIsDesktopGuess } from "./ChanceGame";
+import ChanceGame from "./ChanceGame";
+import GameLoading from "./GameLoading";
+import usePacificDay from "@/hooks/usePacificGuessDay";
+
+const EDITION_TIMEOUT_MS = 8000;
 
 interface ResolvedEdition {
   pack: GamePack;
   initialGroupCode: string | null;
   isLegacyPack: boolean;
   isToday: boolean;
+  autoStartFromDoor: boolean;
   initialGroupError: string | null;
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
   fallbackNotice: string | null;
+  fallbackKind: "failed" | "empty" | null;
+  betCheckYesPct: number | null;
 }
 
-export default function GuessPage() {
-  usePageTracking({ pageType: "guess", pageTitle: "Guess the Chance" });
+export default function GuessPage({
+  initialExamples,
+}: {
+  initialExamples?: readonly GuessFirstScreenExample[];
+} = {}) {
+  usePageTracking({ pageType: "guess", pageTitle: "Oddly Fun" });
   useScrollDepth({ pageType: "guess" });
   useEngagementTime({ pageType: "guess" });
 
+  const router = useContext(AppRouterContext);
+  const currentDay = usePacificDay();
+  const requestDay = useRef<string | null>(null);
   const [edition, setEdition] = useState<ResolvedEdition | null>(null);
-  const isDesktop = useIsDesktopGuess();
+  const activeRequest = useRef<AbortController | null>(null);
 
   const loadEdition = useCallback(async () => {
+    activeRequest.current?.abort();
+    if (
+      !window.location.search &&
+      !window.location.hash &&
+      !hasSavedTodayGame() &&
+      !loadPendingGroup(pacificTodayPackId())
+    ) {
+      if (router) {
+        router.replace("/guess/start");
+      } else if (typeof window !== "undefined" && typeof window.location?.replace === "function") {
+        try {
+          window.location.replace("/guess/start");
+        } catch {
+          // Non-browser test environments without router context ignore navigation.
+        }
+      }
+      return;
+    }
+    requestDay.current = pacificTodayPackId();
+    const request = new AbortController();
+    activeRequest.current = request;
+    setEdition(null);
+
     const params = new URLSearchParams(window.location.search);
     const rawGroup = params.get("group");
     const rawDay = params.get("day");
     const legacyPack = !rawGroup && !rawDay ? packForHash(window.location.hash) : null;
+    const fromStartDoor = params.get("from") === "start" && !rawGroup && !rawDay && !legacyPack;
 
     if (legacyPack) {
       setEdition({
@@ -48,57 +93,112 @@ export default function GuessPage() {
         initialGroupCode: null,
         isLegacyPack: true,
         isToday: true,
+        autoStartFromDoor: false,
         initialGroupError: null,
         earlierDayNotice: null,
         expiredDayNotice: null,
         fallbackNotice: null,
+        fallbackKind: null,
+        betCheckYesPct: null,
       });
       return;
     }
 
     const validGroup = isValidGroupCode(rawGroup) ? rawGroup : null;
     const groupErr = rawGroup && !validGroup ? "That group link is incomplete, so no group board was loaded." : null;
+    const deadline = setTimeout(() => request.abort(), EDITION_TIMEOUT_MS);
 
     try {
-      const resp = await fetchTodayPack(rawDay);
+      const resp = await fetchTodayPack(rawDay, request.signal);
+      if (activeRequest.current !== request) return;
+      if (!isReadablePackResponse(resp)) {
+        throw new Error("Today's cards were unreadable.");
+      }
       const isToday = resp.is_today !== false;
+      if (validGroup) {
+        savePendingGroup(resp.pack.id, validGroup);
+      }
+      const restoredGroup = !rawGroup ? loadPendingGroup(resp.pack.id) : null;
+      const effectiveGroup = validGroup ?? restoredGroup;
+      if (typeof window !== "undefined" && window.history?.replaceState) {
+        try {
+          if (restoredGroup) {
+            window.history.replaceState(
+              null,
+              "",
+              isToday
+                ? `/guess?group=${encodeURIComponent(restoredGroup)}${window.location.hash}`
+                : `/guess?group=${encodeURIComponent(restoredGroup)}&day=${encodeURIComponent(resp.pack.id)}${window.location.hash}`,
+            );
+          } else if (isToday && rawDay) {
+            const nextParams = new URLSearchParams(params);
+            nextParams.delete("day");
+            const nextQuery = nextParams.toString();
+            window.history.replaceState(
+              null,
+              "",
+              `${nextQuery ? `/guess?${nextQuery}` : "/guess"}${window.location.hash}`,
+            );
+          }
+        } catch {
+          // Restricted history environments still receive `initialGroupCode` cleanly.
+        }
+      }
       const earlierNotice =
         !isToday ? `You are viewing ${formatDayLabel(resp.day)}'s cards and board.` : null;
       setEdition({
         pack: resp.pack,
-        initialGroupCode: validGroup,
+        initialGroupCode: effectiveGroup,
         isLegacyPack: false,
         isToday,
+        autoStartFromDoor: fromStartDoor && !effectiveGroup && isToday,
         initialGroupError: groupErr,
         earlierDayNotice: earlierNotice,
         expiredDayNotice: null,
         fallbackNotice: null,
+        fallbackKind: null,
+        betCheckYesPct: resp.bet_check_yes_pct ?? null,
       });
     } catch (err) {
+      if (activeRequest.current !== request) return;
       if (rawDay && err instanceof GuessApiError && err.status === 404) {
         try {
-          const todayResp = await fetchTodayPack(null);
+          const todayResp = await fetchTodayPack(null, request.signal);
+          if (activeRequest.current !== request) return;
+          if (!isReadablePackResponse(todayResp)) {
+            throw new Error("Today's cards were unreadable.");
+          }
+          const openedLabel = formatDayLabel(todayResp.day || todayResp.pack.id);
           setEdition({
             pack: todayResp.pack,
             initialGroupCode: null,
             isLegacyPack: false,
             isToday: todayResp.is_today !== false,
+            autoStartFromDoor: false,
             initialGroupError: null,
             earlierDayNotice: null,
-            expiredDayNotice: "That day's cards and board are not available. Here are today's cards.",
+            expiredDayNotice: openedLabel
+              ? `That day's cards and board are not available. Here are today's cards. Playing ${openedLabel} Oddly Fun.`
+              : "That day's cards and board are not available. Here are today's cards.",
             fallbackNotice: null,
+            fallbackKind: null,
+            betCheckYesPct: todayResp.bet_check_yes_pct ?? null,
           });
           return;
         } catch {
+          if (activeRequest.current !== request) return;
           setEdition({
             pack: LATEST_PACK,
             initialGroupCode: null,
             isLegacyPack: true,
             isToday: true,
+            autoStartFromDoor: false,
             initialGroupError: null,
             earlierDayNotice: null,
             expiredDayNotice: null,
-            fallbackNotice: "That day's cards are gone and today's live cards could not be reached, so you are playing the built-in set.",
+            fallbackNotice: "That day's cards are gone. We couldn't load today's cards. You can play the latest set.",
+            fallbackKind: "failed",
+            betCheckYesPct: null,
           });
           return;
         }
@@ -109,13 +209,18 @@ export default function GuessPage() {
         initialGroupCode: null,
         isLegacyPack: true,
         isToday: true,
+        autoStartFromDoor: fromStartDoor,
         initialGroupError: null,
         earlierDayNotice: null,
         expiredDayNotice: null,
         fallbackNotice: unscheduled
           ? "No new cards today. Here is the latest set."
-          : "Today's live cards could not be reached, so you are playing the built-in set.",
+          : "We couldn't load today's cards. You can play the latest set.",
+        fallbackKind: unscheduled ? "empty" : "failed",
+        betCheckYesPct: null,
       });
+    } finally {
+      clearTimeout(deadline);
     }
   }, []);
 
@@ -125,46 +230,86 @@ export default function GuessPage() {
       void loadEdition();
     };
     window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    return () => {
+      window.removeEventListener("hashchange", onHash);
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+    };
   }, [loadEdition]);
 
+  const previousEdition = Boolean(
+    currentDay && currentDay !== requestDay.current && edition?.isToday && !edition.isLegacyPack && edition.pack.id < currentDay,
+  );
+  const newDayHref = edition?.initialGroupCode
+    ? `/guess?group=${encodeURIComponent(edition.initialGroupCode)}`
+    : "/guess?from=start";
+
   return (
-    <ErrorBoundary
-      fallback={
-        <div className="px-5 py-10 text-center text-text-primary">
-          {isDesktop
-            ? "Something went wrong. Reload the page to carry on; your game is kept on this device."
-            : "Something went wrong. Reload the page to carry on; your game is kept on this phone."}
+    // Two quick taps on a button are two taps, never a zoom.
+    <div className="touch-manipulation" data-testid="guess-root">
+      {previousEdition && edition && (
+        <div className="mx-auto mb-4 max-w-md rounded-3xl border-2 border-surface-border bg-surface-card p-4">
+          <p role="status">This is {formatDayLabel(edition.pack.id)}&apos;s game. A new Daily is ready.</p>
+          <a className="inline-flex min-h-11 items-center font-bold underline" href={newDayHref} data-testid="new-day-link">
+            Play today&apos;s cards
+          </a>
         </div>
-      }
-    >
-      {/* `touch-manipulation`: two quick taps on a button are two taps, never a zoom. */}
-      <div className="touch-manipulation" data-testid="guess-root">
-        {edition ? (
-          <ChanceGame
-            key={`${edition.pack.id}:${edition.initialGroupCode ?? ""}:${edition.isLegacyPack ? "legacy" : "daily"}`}
-            pack={edition.pack}
-            initialGroupCode={edition.initialGroupCode}
-            isLegacyPack={edition.isLegacyPack}
-            isToday={edition.isToday}
-            initialGroupError={edition.initialGroupError}
-            earlierDayNotice={edition.earlierDayNotice}
-            expiredDayNotice={edition.expiredDayNotice}
-            fallbackNotice={edition.fallbackNotice}
-            onRetryLive={edition.fallbackNotice ? () => void loadEdition() : null}
-          />
-        ) : (
-          <div className="px-4 py-8">
-            <div
-              className="mx-auto max-w-md space-y-2 rounded-3xl border-2 border-surface-border bg-surface-card p-5 text-center"
-              data-testid="edition-loading"
+      )}
+      {edition?.fallbackNotice && (
+        <div
+          className={
+            edition.fallbackKind === "failed"
+              ? "mx-auto mb-4 max-w-md rounded-3xl border-2 border-status-loss/40 bg-status-loss/5 p-4"
+              : "mx-auto mb-4 max-w-md rounded-3xl border-2 border-surface-border bg-surface-card p-4"
+          }
+          role={edition.fallbackKind === "failed" ? "alert" : "status"}
+          data-fallback-kind={edition.fallbackKind ?? undefined}
+          data-testid="fallback-edition-banner"
+        >
+          <p className="text-sm font-semibold text-text-primary">{edition.fallbackNotice}</p>
+          {edition.fallbackKind === "failed" && (
+            <button
+              type="button"
+              className="mt-2 min-h-11 rounded-full border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary"
+              onClick={() => void loadEdition()}
+              data-testid="retry-live-button"
             >
-              <h1 className="text-2xl font-black text-text-primary">Guess the Chance</h1>
-              <p className="text-sm text-text-secondary">Loading today&apos;s cards…</p>
-            </div>
-          </div>
-        )}
-      </div>
-    </ErrorBoundary>
+              Try live cards again
+            </button>
+          )}
+        </div>
+      )}
+      {edition ? (
+        <ChanceGame
+          key={`${edition.pack.id}:${edition.initialGroupCode ?? ""}:${edition.isLegacyPack ? "legacy" : "daily"}`}
+          pack={edition.pack}
+          initialGroupCode={edition.initialGroupCode}
+          isLegacyPack={edition.isLegacyPack}
+          isToday={edition.isToday && !previousEdition}
+          autoStartFromDoor={edition.autoStartFromDoor}
+          initialGroupError={edition.initialGroupError}
+          earlierDayNotice={edition.earlierDayNotice}
+          expiredDayNotice={edition.expiredDayNotice}
+          betCheckYesPct={edition.betCheckYesPct}
+          examples={initialExamples}
+        />
+      ) : (
+        <div data-testid="edition-loading">
+          <GameLoading message="Loading today's cards…" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function isReadablePackResponse(resp: unknown): boolean {
+  if (!resp || typeof resp !== "object") return false;
+  const pack = (resp as { pack?: unknown }).pack as { id?: unknown; cards?: unknown; steps?: unknown } | undefined;
+  return Boolean(
+    pack &&
+      typeof pack.id === "string" &&
+      pack.id.length > 0 &&
+      (pack.cards === undefined || (Array.isArray(pack.cards) && pack.cards.length > 0)) &&
+      (pack.steps === undefined || Array.isArray(pack.steps)),
   );
 }

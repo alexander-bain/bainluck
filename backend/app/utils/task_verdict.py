@@ -66,7 +66,7 @@ _TERMINAL_NO_WORK = frozenset({"overlap_refused", "skipped", "noop", "no_work"})
 # --- ``status`` vocabularies -------------------------------------------------
 _STATUS_COMPLETE = frozenset({"ok", "complete", "completed", "success", "succeeded"})
 _STATUS_PARTIAL = frozenset({"partial", "degraded", "interrupted"})
-_STATUS_FAILED = frozenset({"failed", "error"})
+_STATUS_FAILED = frozenset({"failed", "error", "alarm"})
 _STATUS_NO_WORK = frozenset({"skipped", "noop", "no_work", "disabled"})
 
 #: Completed/total unit pairs, named explicitly rather than sniffed. ``done <
@@ -729,6 +729,7 @@ ENFORCED_TASKS = frozenset({
     "calibration_sentinel",            # terminal + errors
     # #14482 / 574: A: daily /guess nightly card writer + morning freeze/Call 116 fallback.
     "write_guess_daily_cards",         # terminal + reason + cards_written + spend caps
+    "precheck_tomorrow_guess_daily",   # terminal + status + short_steps + refusals
     "guess_daily_maintenance",         # terminal + reason + fallback_used
     # #14515: Discover candidate base + Sports-day upcoming prewarm; a pass where
     # every Sports-day target failed and 0 keys filled must fail loudly, not read GREEN.
@@ -736,6 +737,22 @@ ENFORCED_TASKS = frozenset({
     # #14564 / 606: A, 609: A: return forecast + morning grading.
     "compute_guess_return_forecast",   # terminal + status + estimated_cost_usd
     "grade_guess_return_forecast",     # terminal + n_graded + model_beats_plain
+    # #14919 / 671: A: Stage 2 Rodeo cards bank refresh.
+    "refresh_guess_rodeo_cards",       # terminal + cards_active + cards_upserted
+    # #14183 5(a): live-feed 30s republisher; returns complete (all published or idle
+    # no_live_shapes), partial (pass_wall_cap / subset), failed (0 of N), skipped (disabled).
+    "prewarm_live_feed_shapes",        # terminal + shapes_published + shapes_targeted
+    # #14875: Discover LLM metadata enrichment; returns failed when processed > 0 and
+    # generated == 0, partial on partial errors, complete on full/no-stale pass, skipped when disabled.
+    "enrich_discover_llm",             # terminal + processed + generated + errors
+    # #15370: bounded retry sweep for deferred provider deletions; returns complete only
+    # when failed == 0 and no pending deletion exceeds 1h, partial when some finish, failed otherwise.
+    "retry_provider_account_deletions",  # terminal + pending + finished + failed + stuck_over_1h
+    # #15445 items 2 & 3: surface missed 90% publication coverage and zero-row Discover label evals.
+    "probability_publication_coverage",  # status (ok / alarm / degraded / disabled) + coverage_alarm
+    "discover_label_eval_snapshot",      # terminal + row_count (complete when > 0, no_work when 0)
+    # #15871 / Call 392: a venue "gone" (410) or fetch failure in generic history fill must report failed/partial, never silent empty/complete.
+    "generic_market_history",          # terminal + errors
 })
 
 
@@ -784,6 +801,19 @@ def verdict_for(task_name: str, result: Any) -> TaskVerdict:
                     f"sports_day_partial:warmed={sd_warmed},failed={sd_failed}",
                     authoritative=True,
                 )
+    if (
+        task_name == "futures_price_refresh"
+        and verdict.verdict == COMPLETE
+        and isinstance(result, dict)
+    ):
+        gm_candidates = _as_int(result.get("game_market_candidates")) or 0
+        gm_priced = _as_int(result.get("game_market_priced")) or 0
+        if gm_candidates > 0 and gm_priced == 0:
+            return TaskVerdict(
+                PARTIAL,
+                f"game_market_zero_priced:candidates={gm_candidates}",
+                authoritative=True,
+            )
     if task_name in ENFORCED_TASKS:
         return verdict
     return TaskVerdict(

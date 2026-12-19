@@ -84,7 +84,9 @@ private struct SpotlightRoot10874: ViewModifier {
         content
             .task(id: userID) {
                 let index = SpotlightIndex10874.shared
-                index.bind(userID: userID, delay: launched ? 0 : SpotlightIndex10874.launchDelay)
+                let initialDelay = launched ? 0 : SpotlightIndex10874.launchDelay
+                index.bind(userID: userID, delay: initialDelay)
+                PublicSpotlightShortcuts15578.shared.sync(delay: initialDelay)
                 launched = true
                 index.savedChanged(pins.savedPins, pinUserID: pins.boundUserID)
             }
@@ -95,7 +97,10 @@ private struct SpotlightRoot10874: ViewModifier {
                 SpotlightIndex10874.shared.savedChanged(pins.savedPins, pinUserID: pins.boundUserID)
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { SpotlightIndex10874.shared.refresh() }
+                if phase == .active {
+                    SpotlightIndex10874.shared.refresh()
+                    PublicSpotlightShortcuts15578.shared.sync()
+                }
             }
             // Cold and warm launch alike: the exact canonical page through the
             // same router as a Universal Link, queued like one.

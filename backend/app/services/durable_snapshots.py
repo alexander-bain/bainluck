@@ -22,30 +22,27 @@ paid when the fast tiers have already failed.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.durable_snapshot_reads import (
+    DURABLE_READ_TIMEOUT_MS,
+    TIER_DURABLE,
+    decode_durable_row,
+)
 from app.utils.durable_state import (
     DEFAULT_MAX_AGE_S,
     DurableEnvelope,
     EnvelopeRead,
     canonical_json,
-    decode_envelope,
     failed_read,
 )
 
 logger = logging.getLogger(__name__)
 
-TIER_DURABLE = "durable"
-
-# Bound the durable read so a wedged database can never hold the public page the
-# way an unbounded Redis call used to (gotcha #39's lesson, applied to the new
-# substrate). Deliberately short: this tier exists to answer fast or get out of
-# the way of the next one.
-DURABLE_READ_TIMEOUT_MS = 2000
 DURABLE_WRITE_TIMEOUT_MS = 5000
 
 
@@ -603,16 +600,19 @@ async def publish_cas_snapshot_in_txn(
         result = await db.execute(sql, params)
         written = result.scalar_one_or_none()
     except Exception as exc:  # noqa: BLE001 — classified for the caller
+        # Driver errors may echo SQL parameters including private payload data.
+        private = envelope.source == "labeling"
         logger.warning(
             "durable in-txn CAS publish failed for %s (expected %s): %s",
-            envelope.identity, expected_generation, exc,
+            envelope.source if private else envelope.identity,
+            expected_generation, type(exc).__name__ if private else exc,
         )
         return {
             "status": "error",
             "identity": envelope.identity,
             "generation": envelope.generation,
             "error_class": exc.__class__.__name__,
-            "error": str(exc)[:200],
+            "error": type(exc).__name__ if private else str(exc)[:200],
         }
 
     if written is None:
@@ -680,27 +680,7 @@ async def read_snapshot(
     if row is None:
         return EnvelopeRead(status="missing", tier=TIER_DURABLE)
 
-    generated_at = row["generated_at"]
-    if isinstance(generated_at, datetime) and generated_at.tzinfo is None:
-        generated_at = generated_at.replace(tzinfo=timezone.utc)
-
-    raw: dict[str, Any] = {
-        "identity": row["identity"],
-        "schema_version": row["schema_version"],
-        "generation": int(row["generation"]),
-        "generated_at": generated_at,
-        "payload": row["payload"],
-        "checksum": row["checksum"],
-        "complete": bool(row["complete"]),
-        "source": row["source"],
-    }
-    return decode_envelope(
-        raw,
-        tier=TIER_DURABLE,
-        expected_version=expected_version,
-        max_age_s=max_age_s,
-        now=now,
-    )
+    return decode_durable_row(row, expected_version, max_age_s, now)
 
 
 async def read_snapshot_standalone(

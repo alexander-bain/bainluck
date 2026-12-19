@@ -360,6 +360,7 @@ enum EventSportHeadlines12472 {
         let livePregameSummary: LivePregameSummary?
         var scoreUnavailableNotice: String? = nil
         var probabilityUnavailableNotice: String? = nil
+        var projectedFinalUnavailableNotice: String? = nil
         let showsEkg: Bool
         let sourceMark: SourceMark?
         let confidenceTier: String?
@@ -388,6 +389,7 @@ enum EventSportHeadlines12472 {
             livePregameSummary: LivePregameSummary?,
             scoreUnavailableNotice: String? = nil,
             probabilityUnavailableNotice: String? = nil,
+            projectedFinalUnavailableNotice: String? = nil,
             showsEkg: Bool,
             sourceMark: SourceMark?,
             confidenceTier: String?
@@ -422,6 +424,7 @@ enum EventSportHeadlines12472 {
             self.livePregameSummary = livePregameSummary
             self.scoreUnavailableNotice = scoreUnavailableNotice
             self.probabilityUnavailableNotice = probabilityUnavailableNotice
+            self.projectedFinalUnavailableNotice = projectedFinalUnavailableNotice
             self.showsEkg = showsEkg
             self.sourceMark = sourceMark
             self.confidenceTier = confidenceTier
@@ -662,6 +665,7 @@ enum EventSportHeadlines12472 {
         numberStreams: Bool,
         ladderHome: Double? = nil,
         ladderAway: Double? = nil,
+        ladderUsesSportsbooks: Bool = false,
         gameMarkets: GameMarketsResponse? = nil,
         now: Date = Date()
     ) -> Model {
@@ -694,6 +698,7 @@ enum EventSportHeadlines12472 {
                 numberStreams: numberStreams,
                 ladderHome: ladderHome,
                 ladderAway: ladderAway,
+                ladderUsesSportsbooks: ladderUsesSportsbooks,
                 gameMarkets: gameMarkets,
                 now: now
             )
@@ -712,6 +717,7 @@ enum EventSportHeadlines12472 {
                 hasScore: hasScore,
                 ladderHome: ladderHome,
                 ladderAway: ladderAway,
+                ladderUsesSportsbooks: ladderUsesSportsbooks,
                 gameMarkets: gameMarkets,
                 now: now
             )
@@ -775,6 +781,7 @@ enum EventSportHeadlines12472 {
         numberStreams: Bool,
         ladderHome: Double?,
         ladderAway: Double?,
+        ladderUsesSportsbooks: Bool = false,
         gameMarkets: GameMarketsResponse?,
         now: Date
     ) -> Model {
@@ -809,6 +816,7 @@ enum EventSportHeadlines12472 {
             ladderAway: ladderAway,
             now: now
         ) : nil
+        let rawOddsProjExists = ScheduledCardProjectedFinal12616.hasRawPositiveProjectedScorePair(odds: event.currentOdds)
         var awayProjCell = pregameProj?.awayNumber ?? ""
         var homeProjCell = pregameProj?.homeNumber ?? ""
 
@@ -897,6 +905,18 @@ enum EventSportHeadlines12472 {
                 home: makeCompatTeamRow(homeRow, projNumber: pregameProj?.homeNumber, liveScore: nil, pregameChance: nil, chance: formatted.home, finalText: nil),
                 pregameAwayMarker: nil,
                 livePregameSummary: nil,
+                projectedFinalUnavailableNotice: (
+                    pregameProj == nil && !rawOddsProjExists
+                    && ScheduledCardProjectedFinal12616.isPendingBeforeKickoff(
+                        status: event.status,
+                        commenceTime: event.commenceTime?.asDate,
+                        sportKey: event.sport,
+                        odds: event.currentOdds,
+                        winProbabilitySources: event.winProbabilitySources,
+                        hasAdmittedProjection: false,
+                        now: now
+                    )
+                ) ? ScheduledCardProjectedFinal12616.pendingNoticeText(for: event.sport) : nil,
                 showsEkg: true,
                 sourceMark: event.sourceMark,
                 confidenceTier: confidenceTier
@@ -995,6 +1015,18 @@ enum EventSportHeadlines12472 {
             hasCurrentChance: hasCurrentChance,
             now: now
         )
+        let projectedFinalUnavailableNotice: String? = (
+            pregameProj == nil && !rawOddsProjExists
+            && ScheduledCardProjectedFinal12616.isPendingBeforeKickoff(
+                status: event.status,
+                commenceTime: event.commenceTime?.asDate,
+                sportKey: event.sport,
+                odds: event.currentOdds,
+                winProbabilitySources: event.winProbabilitySources,
+                hasAdmittedProjection: false,
+                now: now
+            )
+        ) ? ScheduledCardProjectedFinal12616.pendingNoticeText(for: event.sport) : nil
 
         let awayRow = CompetitorRow(
             role: .away,
@@ -1042,6 +1074,7 @@ enum EventSportHeadlines12472 {
             pregameAwayMarker: nil,
             livePregameSummary: nil,
             probabilityUnavailableNotice: probabilityUnavailableNotice,
+            projectedFinalUnavailableNotice: projectedFinalUnavailableNotice,
             showsEkg: canGrade && !homeChance.isEmpty,
             sourceMark: hasCurrentChance ? event.sourceMark : nil,
             confidenceTier: confidenceTier
@@ -1065,6 +1098,7 @@ enum EventSportHeadlines12472 {
         hasScore: Bool,
         ladderHome: Double?,
         ladderAway: Double?,
+        ladderUsesSportsbooks: Bool = false,
         gameMarkets: GameMarketsResponse?,
         now: Date
     ) -> Model {
@@ -1124,6 +1158,7 @@ enum EventSportHeadlines12472 {
             hasScore: effectiveHasScore,
             ladderHome: ladderHome,
             ladderAway: ladderAway,
+            ladderUsesSportsbooks: ladderUsesSportsbooks,
             now: now
         ) : nil
         var awayProjCell = liveProjNumbers?.away ?? ""
@@ -2510,6 +2545,7 @@ enum EventSportHeadlines12472 {
         hasScore: Bool,
         ladderHome: Double?,
         ladderAway: Double?,
+        ladderUsesSportsbooks: Bool = false,
         now: Date = Date()
     ) -> AdmittedHeadlineProjection? {
         guard hasScore,
@@ -2525,6 +2561,9 @@ enum EventSportHeadlines12472 {
         case .withheld, .notLive:
             return nil
         case .absent:
+            guard !(ladderUsesSportsbooks && LiveProjectedFinal2920.liveDetailWithholdsBooksProjection(event)) else {
+                return nil
+            }
             guard vocab.scoreboardCountsTheUnit, !vocab.unit.isEmpty,
                   let away = ladderAway, let home = ladderHome,
                   away.isFinite, home.isFinite, away > 0, home > 0,

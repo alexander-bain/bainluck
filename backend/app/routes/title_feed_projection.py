@@ -22,6 +22,7 @@ from app.utils.futures_verified_title import (
     SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
     parse_aware,
 )
+from app.utils.graded_card import rendered_percent
 from app.utils.registered_futures_pairs import (
     REGISTERED_FUTURES_PAIRS,
     get_registered_futures_pair,
@@ -32,7 +33,7 @@ _CACHE_OP_MS = 50
 
 
 def _shared_key(market_id: int) -> str:
-    version = 2 if market_id == SUPER_BOWL_2027_BOARD_ID else 1
+    version = 3 if market_id == SUPER_BOWL_2027_BOARD_ID else 2
     return f"sports:verified-title:v{version}:{market_id}"
 
 
@@ -77,9 +78,31 @@ def _title_projection(market_id: int, verdict: Composition) -> dict | None:
     else:
         rows.sort(key=lambda row: row["probability"], reverse=True)
     top = rows[:_preview_outcome_limit(market_id)]
+    distribution_outcomes = [
+        {
+            "label": row["name"],
+            "source_mark": row["source_mark"],
+            "probability": row["probability"],
+            "movement": row.get("movement"),
+            **(
+                {"rendered_percent": pct}
+                if (
+                    pct := (
+                        row["rendered_percent"]
+                        if row.get("rendered_percent") is not None
+                        else rendered_percent(row["probability"])
+                    )
+                )
+                is not None
+                else {}
+            ),
+        }
+        for row in rows[:8]
+    ]
     clocks = [parse_aware(verdict.overlay[row["id"]].observed_at) for row in top]
     projection = {
         "top_outcomes": top,
+        "distribution_outcomes": distribution_outcomes,
         "sources": verdict.contributing_sources,
         "full_field_rendered": all(row.get("rendered_percent") is not None for row in rows),
         "price_observed_at": min(clocks).isoformat() if all(clocks) else None,
@@ -138,11 +161,14 @@ async def _shared_title_projection(market_id: int, ttl: float, *, redis=None) ->
         age = time.time() - saved["saved_at"]
         projection = saved["projection"]
         rows = projection["top_outcomes"]
+        dist = projection["distribution_outcomes"]
         sources = projection["sources"]
         if (
             0 <= age < ttl
             and isinstance(rows, list)
             and 0 < len(rows) <= _preview_outcome_limit(market_id)
+            and isinstance(dist, list)
+            and len(dist) > 0
             and isinstance(sources, list) and sources
             and all(isinstance(source, str) for source in sources)
             and all(isinstance(row, dict) and row.get("id") is not None
@@ -157,20 +183,30 @@ async def _shared_title_projection(market_id: int, ttl: float, *, redis=None) ->
 def _with_title_projection(item: dict, projection: dict, *, keep_revisions: bool = True) -> dict:
     data = item["data"]
     revision_by_id = data.get("outcome_revision_at") or {}
-    top_outcomes = [dict(row) for row in projection["top_outcomes"]]
+    projection_fields = dict(projection)
+    dist_rows = projection_fields.pop("distribution_outcomes", None)
+    top_outcomes = [dict(row) for row in projection_fields["top_outcomes"]]
     for rank, row in enumerate(top_outcomes, 1):
         row["rank"] = rank
         if keep_revisions and (stamp := revision_by_id.get(str(row["id"]))):
             row["price_revision_at"] = row["price_observed_at"] = stamp
     projected = {
         **data,
-        **projection,
+        **projection_fields,
         "top_outcomes": top_outcomes,
-        "source_count": len(projection["sources"]),
+        "source_count": len(projection_fields["sources"]),
         "representation": "verified_title",
         "card_sum_reason": None,
         "hook_description": None,
     }
+    if isinstance(data.get("discover_card"), dict) and isinstance(dist_rows, list) and dist_rows:
+        discover_card = dict(data["discover_card"])
+        discover_card["distribution_outcomes"] = [dict(row) for row in dist_rows]
+        discover_card["distribution_order"] = "probability"
+        outcome_total = projected.get("outcome_count")
+        if isinstance(outcome_total, int):
+            discover_card["remaining_outcome_count"] = max(0, outcome_total - len(dist_rows))
+        projected["discover_card"] = discover_card
     if not keep_revisions:
         # A resolved board's quotes never acquire the requesting row's newer clocks.
         for key in (

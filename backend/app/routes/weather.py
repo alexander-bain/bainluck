@@ -1013,7 +1013,9 @@ async def get_featured(db: AsyncSession):
         # (e.g. "Rain in LA in Jun 2026?" in July). Kalshi's resolution_date is
         # the settlement date ~2 weeks into the next month, so the resolution_date
         # DB filter alone keeps these; the title-staleness helper catches them.
-        if is_title_implied_stale(m.name, m.llm_sport_category, now):
+        if is_title_implied_stale(
+            m.name, m.llm_sport_category, now, resolution_date=m.resolution_date
+        ):
             continue
         if m.resolution_date:
             days = (m.resolution_date - now).total_seconds() / 86400
@@ -1896,7 +1898,9 @@ async def get_events(db: AsyncSession, now: datetime | None = None):
         # has yet to grade it and resolution_date keeps it in the query. The
         # same rule /featured applies (#883 L2-56); printing it here read
         # "<1%" and "95%" as live odds on a closed window.
-        if is_title_implied_stale(m.name, m.llm_sport_category, now):
+        if is_title_implied_stale(
+            m.name, m.llm_sport_category, now, resolution_date=m.resolution_date
+        ):
             continue
         item = {
             "q": m.name,

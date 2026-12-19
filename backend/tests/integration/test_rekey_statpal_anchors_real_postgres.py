@@ -373,3 +373,276 @@ class TestApplyRollbackRoundTrip:
         rollback_rekey(cur)
         assert _rows(cur)[ids["bystander"]] == before
         conn.rollback()
+
+
+@needs_postgres
+class TestAnchorTwinLookupScale15604:
+    """#15604 — census + twin lookup UNION shape at realistic table size."""
+
+    def test_census_and_twin_lookup_with_anchors_scale_bound(self, pg_schema):
+        import asyncio
+        import time
+
+        from sqlalchemy import text
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+        from app.tasks.reconcile_unanchored_events import (
+            MAX_ABSORPTION_SEPARATION_SECONDS,
+            UNANCHORED_TAG,
+            _CENSUS_SQL,
+            _TWIN_SQL,
+            reconcile,
+        )
+
+        async def _run():
+            engine = create_async_engine(DB_URL)
+            maker = async_sessionmaker(engine, expire_on_commit=False)
+            try:
+                async with maker() as session:
+                    commence = datetime(2026, 9, 1, 23, 0, tzinfo=timezone.utc)
+                    seen_at = datetime(2026, 8, 24, 12, 0, tzinfo=timezone.utc)
+                    await session.execute(
+                        text(
+                            "INSERT INTO sports (id, key, name, active) "
+                            "VALUES (1, 'baseball_mlb', 'MLB', true)"
+                        )
+                    )
+                    event_rows = [
+                        {
+                            "id": g,
+                            "sport_id": 1,
+                            "home": f"Home {g}",
+                            "away": f"Away {g}",
+                            "commence": commence,
+                            "status": "closed",
+                            "tags": (
+                                f'["{UNANCHORED_TAG}", "provenance:source:polymarket"]'
+                                if g <= 1000
+                                else "[]"
+                            ),
+                            "ext": f"ext-{g}" if g > 1000 else None,
+                            "espn": f"espn-scale-{g}" if g > 1000 else None,
+                            "statpal": (
+                                f"sp-scale-{g - 1}"
+                                if 2 <= g <= 51
+                                else (f"sp-scale-{g - 1001}" if 1002 <= g <= 1051 else None)
+                            ),
+                        }
+                        for g in range(1, 20001)
+                    ]
+                    await session.execute(
+                        text(
+                            "INSERT INTO events "
+                            "(id, sport_id, home_team_name, away_team_name, "
+                            "commence_time, status, event_tags, external_id, espn_id, "
+                            "statpal_fixture_id) "
+                            "VALUES (:id, :sport_id, :home, :away, :commence, "
+                            ":status, CAST(:tags AS jsonb), :ext, :espn, :statpal)"
+                        ),
+                        event_rows,
+                    )
+                    anchor_rows = (
+                        [
+                            {
+                                "event_id": g + 1,
+                                "source": "polymarket",
+                                "source_id": f"pm-scale-{g}",
+                                "id_kind": "game",
+                                "first_seen_at": seen_at,
+                            }
+                            for g in range(1, 51)
+                        ]
+                        + [
+                            {
+                                "event_id": g + 1001,
+                                "source": "polymarket",
+                                "source_id": f"pm-scale-other-{g}",
+                                "id_kind": "game",
+                                "first_seen_at": seen_at,
+                            }
+                            for g in range(1, 51)
+                        ]
+                        + [
+                            {
+                                "event_id": g + 2000,
+                                "source": "polymarket",
+                                "source_id": f"pm-bg-{g}",
+                                "id_kind": "game",
+                                "first_seen_at": seen_at,
+                            }
+                            for g in range(1, 1001)
+                        ]
+                    )
+                    await session.execute(
+                        text(
+                            "INSERT INTO event_provider_anchors "
+                            "(event_id, source, source_id, id_kind, first_seen_at) "
+                            "VALUES (:event_id, :source, :source_id, :id_kind, :first_seen_at)"
+                        ),
+                        anchor_rows,
+                    )
+                    await session.commit()
+
+                    await session.execute(text("ANALYZE events"))
+                    await session.execute(text("ANALYZE event_provider_anchors"))
+
+                    t0 = time.monotonic()
+                    census_res = await session.execute(
+                        _CENSUS_SQL,
+                        {
+                            "tag": f'["{UNANCHORED_TAG}"]',
+                            "sep": float(MAX_ABSORPTION_SEPARATION_SECONDS),
+                            "lim": 1000,
+                        },
+                    )
+                    census_rows = census_res.mappings().all()
+                    census_s = time.monotonic() - t0
+                    assert len(census_rows) == 1000
+                    assert census_s < 2.0, f"census took {census_s:.3f}s"
+
+                    t1 = time.monotonic()
+                    twin_res = await session.execute(
+                        _TWIN_SQL,
+                        {
+                            "eid": 2,
+                            "external_id": None,
+                            "espn_id": None,
+                            "statpal_fixture_id": "sp-scale-1",
+                        },
+                    )
+                    twin_rows = twin_res.mappings().all()
+                    twin_s = time.monotonic() - t1
+                    assert len(twin_rows) == 1
+                    assert twin_rows[0]["id"] == 1002
+                    assert twin_s < 0.5, f"twin lookup took {twin_s:.3f}s"
+
+                    out = await reconcile(session, apply=False, limit=1000)
+                    assert out["reconciled"] == 50
+            finally:
+                await engine.dispose()
+
+        asyncio.run(_run())
+
+    def test_duplicate_game_anchor_refused_by_uq_anchor_source_id(self, pg_schema):
+        """Pin premise: uq_anchor_source_id forbids two events from holding the same game anchor."""
+        import asyncio
+
+        from sqlalchemy import text
+        from sqlalchemy.exc import IntegrityError
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+        async def _run():
+            engine = create_async_engine(DB_URL)
+            maker = async_sessionmaker(engine, expire_on_commit=False)
+            try:
+                async with maker() as session:
+                    commence = datetime(2026, 9, 1, 23, 0, tzinfo=timezone.utc)
+                    seen_at = datetime(2026, 8, 24, 12, 0, tzinfo=timezone.utc)
+                    await session.execute(
+                        text(
+                            "INSERT INTO sports (id, key, name, active) "
+                            "VALUES (1, 'baseball_mlb', 'MLB', true)"
+                        )
+                    )
+                    await session.execute(
+                        text(
+                            "INSERT INTO events "
+                            "(id, sport_id, home_team_name, away_team_name, "
+                            "commence_time, status) "
+                            "VALUES "
+                            "(1, 1, 'Home 1', 'Away 1', :commence, 'closed'), "
+                            "(2, 1, 'Home 2', 'Away 2', :commence, 'closed')"
+                        ),
+                        {"commence": commence},
+                    )
+                    await session.execute(
+                        text(
+                            "INSERT INTO event_provider_anchors "
+                            "(event_id, source, source_id, id_kind, first_seen_at) "
+                            "VALUES (1, 'polymarket', 'pm-dup-1', 'game', :seen_at)"
+                        ),
+                        {"seen_at": seen_at},
+                    )
+                    await session.commit()
+
+                    with pytest.raises(IntegrityError):
+                        await session.execute(
+                            text(
+                                "INSERT INTO event_provider_anchors "
+                                "(event_id, source, source_id, id_kind, first_seen_at) "
+                                "VALUES (2, 'polymarket', 'pm-dup-1', 'game', :seen_at)"
+                            ),
+                            {"seen_at": seen_at},
+                        )
+                    await session.rollback()
+            finally:
+                await engine.dispose()
+
+        asyncio.run(_run())
+
+    def test_collision_loser_with_other_game_anchor_never_counts_as_anchored_no_duplicate(
+        self, pg_schema
+    ):
+        """A collision loser holding another provider's game anchor lands in
+        COLLISION_DUPLICATE and never counts as ANCHORED_NO_DUPLICATE."""
+        import asyncio
+
+        from sqlalchemy import text
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+        from app.tasks.reconcile_unanchored_events import (
+            DISPOSITION_ANCHORED_NO_DUPLICATE,
+            DISPOSITION_TAGGED_DUPLICATE,
+            UNANCHORED_TAG,
+            reconcile,
+        )
+
+        async def _run():
+            engine = create_async_engine(DB_URL)
+            maker = async_sessionmaker(engine, expire_on_commit=False)
+            try:
+                async with maker() as session:
+                    commence = datetime(2026, 9, 1, 23, 0, tzinfo=timezone.utc)
+                    seen_at = datetime(2026, 8, 24, 12, 0, tzinfo=timezone.utc)
+                    await session.execute(
+                        text(
+                            "INSERT INTO sports (id, key, name, active) "
+                            "VALUES (1, 'baseball_mlb', 'MLB', true)"
+                        )
+                    )
+                    await session.execute(
+                        text(
+                            "INSERT INTO events "
+                            "(id, sport_id, home_team_name, away_team_name, "
+                            "commence_time, status, event_tags) "
+                            "VALUES "
+                            "(1, 1, 'Yankees', 'Red Sox', :commence, 'closed', '[]'::jsonb), "
+                            "(2, 1, 'NY Yankees', 'Boston Red Sox', :commence, 'closed', "
+                            "CAST(:loser_tags AS jsonb))"
+                        ),
+                        {
+                            "commence": commence,
+                            "loser_tags": (
+                                f'["{UNANCHORED_TAG}", "provenance:source:polymarket", '
+                                '"provenance:duplicate-of:1"]'
+                            ),
+                        },
+                    )
+                    await session.execute(
+                        text(
+                            "INSERT INTO event_provider_anchors "
+                            "(event_id, source, source_id, id_kind, first_seen_at) "
+                            "VALUES (2, 'kalshi', 'kalshi-loser-1', 'game', :seen_at)"
+                        ),
+                        {"seen_at": seen_at},
+                    )
+                    await session.commit()
+
+                    out = await reconcile(session, apply=False, limit=100)
+                    assert out["reconciled"] == 0
+                    assert out["census"][DISPOSITION_ANCHORED_NO_DUPLICATE] == 0
+                    assert out["census"][DISPOSITION_TAGGED_DUPLICATE] == 1
+            finally:
+                await engine.dispose()
+
+        asyncio.run(_run())

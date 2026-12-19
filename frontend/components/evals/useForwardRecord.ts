@@ -6,11 +6,18 @@ import useSWR from "swr";
 import { fetchCalibration } from "@/lib/api";
 import { forwardRecordView, type ForwardRecordView } from "@/lib/evals/forwardRecord";
 import type { MeasuredTruth } from "@/lib/evals/truth";
+import { useEvalsSingleFlightRetry } from "./useEvalsRetry";
 
 export type ForwardRecordState =
   | { status: "loading" }
-  | { status: "unavailable" }
-  | { status: "ready"; view: ForwardRecordView; truth: MeasuredTruth };
+  | { status: "unavailable"; reason?: "error" | "incomplete"; onRetry?: () => void }
+  | {
+      status: "ready";
+      view: ForwardRecordView;
+      truth: MeasuredTruth;
+      refreshError?: string | null;
+      onRetry?: () => void;
+    };
 
 const SOURCE = { label: "The live calibration record", href: "https://api.bainluck.com/api/calibration" };
 
@@ -19,21 +26,37 @@ const SOURCE = { label: "The live calibration record", href: "https://api.bainlu
  *
  * The SWR key is `/calibration`'s own, so a reader arriving from the accuracy
  * page reuses the payload it already holds and the hero tile and the section
- * share one request. The payload is about 612 KB (94 KB on the wire); the hero
- * tile needs it on the first screen, so it is read at open, as `/about` reads it.
- *
- * Fail closed: a failed read — including a failed refresh of a payload already
- * in hand — is "Unavailable right now", never an older number (the plan's LIVE
- * rule). A payload without its own `generated_at` cannot say when it is true,
- * so it is unavailable too.
+ * share one request. A failed initial read shows "Unavailable right now" with
+ * a single-flight retry; once a dated record is loaded, a later failed
+ * refresh keeps the loaded view visible, downgrades the badge from `live` to
+ * `last_run`, and surfaces an inline retry notice (#15847).
  */
 export function useForwardRecord(): ForwardRecordState {
-  const { data, error } = useSWR("calibration-data", fetchCalibration, { revalidateOnFocus: false });
+  const { data, error, isValidating, mutate } = useSWR("calibration-data", fetchCalibration, {
+    revalidateOnFocus: false,
+  });
+  const onRetry = useEvalsSingleFlightRetry(isValidating, mutate);
   return useMemo(() => {
-    if (error) return { status: "unavailable" };
-    if (!data) return { status: "loading" };
-    const view = forwardRecordView(data);
-    if (!view.generatedAt) return { status: "unavailable" };
-    return { status: "ready", view, truth: { kind: "live", asOf: view.generatedAt, source: SOURCE } };
-  }, [data, error]);
+    if (data) {
+      const view = forwardRecordView(data);
+      if (view.generatedAt) {
+        return {
+          status: "ready",
+          view,
+          truth: { kind: error ? "last_run" : "live", asOf: view.generatedAt, source: SOURCE },
+          refreshError: error ? "Could not refresh calibration. Showing last saved record." : null,
+          onRetry,
+        };
+      }
+      if (!error) return { status: "unavailable", reason: "incomplete" };
+    }
+    if (error) {
+      return {
+        status: "unavailable",
+        reason: "error",
+        onRetry,
+      };
+    }
+    return { status: "loading" };
+  }, [data, error, onRetry]);
 }

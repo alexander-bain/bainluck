@@ -15,22 +15,24 @@ final class SetShareSheetPresenter13103 {
     /// Test hook allowing unit tests to observe presented share URLs without opening UIKit modals.
     var testInterceptPresent: ((URL) -> Void)?
 
-    func present(urlString: String) {
+    func present(urlString: String, message: String? = nil) {
         let url = URL(string: urlString) ?? bainLuckFallbackURL
-        present(url: url)
+        present(url: url, message: message)
     }
 
-    func present(url: URL) {
+    func present(url: URL, message: String? = nil) {
         if let intercept = testInterceptPresent {
             intercept(url)
             return
         }
+        let cleanedMessage = message?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let items: [Any] = (cleanedMessage?.isEmpty == false) ? [cleanedMessage!, url] : [url]
         #if os(iOS)
-        attemptPresentIOS(url: url, remainingRetries: 5)
+        attemptPresentIOS(items: items, remainingRetries: 5)
         #elseif os(macOS)
         DispatchQueue.main.async {
             if let contentView = NSApp.keyWindow?.contentView {
-                let picker = NSSharingServicePicker(items: [url])
+                let picker = NSSharingServicePicker(items: items)
                 let anchor = NSRect(x: contentView.bounds.midX, y: contentView.bounds.midY, width: 1, height: 1)
                 picker.show(relativeTo: anchor, of: contentView, preferredEdge: .minY)
             } else {
@@ -41,18 +43,18 @@ final class SetShareSheetPresenter13103 {
     }
 
     #if os(iOS)
-    private func attemptPresentIOS(url: URL, remainingRetries: Int) {
+    private func attemptPresentIOS(items: [Any], remainingRetries: Int) {
         // Hop off the immediate tap turn so UIKit's `.contextMenu` dismissal finishes
         // before presenting `UIActivityViewController` over the foreground window.
         let delay: TimeInterval = remainingRetries == 5 ? 0.05 : 0.12
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let host = Self.presentingHost() else {
                 if remainingRetries > 0 {
-                    self?.attemptPresentIOS(url: url, remainingRetries: remainingRetries - 1)
+                    self?.attemptPresentIOS(items: items, remainingRetries: remainingRetries - 1)
                 }
                 return
             }
-            let activityVC = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            let activityVC = UIActivityViewController(activityItems: items, applicationActivities: nil)
             if let popover = activityVC.popoverPresentationController {
                 popover.sourceView = host.view
                 popover.sourceRect = CGRect(

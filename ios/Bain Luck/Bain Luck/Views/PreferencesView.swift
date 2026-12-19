@@ -64,6 +64,7 @@ private let affinityColor: [AffinityLevel: Color] = [
 // MARK: - Relation type display
 
 private let relationEmoji: [String: String] = [
+    "teams": "\u{2764}\u{FE0F}",       // heart
     "follow": "\u{2764}\u{FE0F}",      // heart
     "local": "\u{1F3E0}",              // house
     "alma_mater": "\u{1F393}",         // grad cap
@@ -71,6 +72,7 @@ private let relationEmoji: [String: String] = [
 ]
 
 private let relationLabel: [String: String] = [
+    "teams": "Teams",
     "follow": "Following",
     "local": "Local",
     "alma_mater": "Alma Maters",
@@ -105,9 +107,14 @@ struct PreferencesView: View {
     }
 
     #if DEBUG
-    init(loadedPrefsForTest: PreferencesResponse, scrollToActionsForTest: Bool = false) {
+    init(
+        loadedPrefsForTest: PreferencesResponse,
+        scrollToActionsForTest: Bool = false,
+        deletionCoordinatorForTest: AccountDeletionCoordinator15370? = nil
+    ) {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel(loadedPrefs: loadedPrefsForTest))
         _scrollToActionsForTest = State(initialValue: scrollToActionsForTest)
+        _deletionCoordinator = StateObject(wrappedValue: deletionCoordinatorForTest ?? AccountDeletionCoordinator15370())
         self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
 
@@ -128,7 +135,7 @@ struct PreferencesView: View {
     init(appIconSwitcherForTest: AppIconSwitcher423A) {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel())
         _appIconSwitcher = State(initialValue: appIconSwitcherForTest)
-        _selectedAppIconChoice = State(initialValue: appIconSwitcherForTest.activeChoice)
+        _selectedAppIconOption = State(initialValue: AppIconListOption640A.from(alternateIconName: appIconSwitcherForTest.currentIconName()))
         self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
     #endif
@@ -136,16 +143,7 @@ struct PreferencesView: View {
     @State private var activeOnboardingSheet: PreferencesOnboardingDestination14217? = nil
     @State private var showSignInSheet = false
     @State private var showDeleteConfirmation = false
-    @State private var isDeletingAccount = false
-    /// Set when deletion SUCCEEDS. The reader is told in words that the
-    /// account is gone before this screen goes away — a silent dismiss is
-    /// indistinguishable from a tap that did nothing, and App Review has to be
-    /// able to see the flow complete (#678).
-    @State private var showDeletionComplete = false
-    /// Set when deletion FAILS. Nil means no failure to report. This used to
-    /// be swallowed: the catch reset the spinner and said nothing, so a
-    /// server-side failure looked exactly like a successful no-op.
-    @State private var deletionErrorMessage: String?
+    @StateObject private var deletionCoordinator = AccountDeletionCoordinator15370()
     /// Mirrors `TelemetryConsent` so the toggle re-renders on change. The
     /// authority remains the source of truth — this is a view cache, seeded in
     /// `onAppear`, never the thing that decides.
@@ -153,7 +151,11 @@ struct PreferencesView: View {
     @State private var telemetryPersistence = TelemetryConsent.shared.persistence
     @State private var groupingMachineryEnabled = false
     @State private var gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
+    @State private var dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
     @State private var labelerReminderEnabled = false
+    @State private var labelerReminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
+    @State private var labelerReminderPermissionNotGranted = false
+    @State private var awaitingLabelerSettingsReturn = false
     @State private var notificationAuthStatus: UNAuthorizationStatus = NotificationManager.shared.cachedAuthorizationStatus
     @State private var wasBackgroundedForNotificationRefresh = false
     #if DEBUG
@@ -163,7 +165,7 @@ struct PreferencesView: View {
     @State private var devSourcesOverlayEnabled = false
     #if os(iOS)
     @State private var appIconSwitcher = AppIconSwitcher423A.live
-    @State private var selectedAppIconChoice = AppIconSwitcher423A.live.activeChoice
+    @State private var selectedAppIconOption = AppIconListOption640A.from(alternateIconName: AppIconSwitcher423A.live.currentIconName())
     #endif
 
     var body: some View {
@@ -189,10 +191,12 @@ struct PreferencesView: View {
             #if DEBUG
             if !pinGameAlertsStateForTest {
                 gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
+                dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
                 notificationAuthStatus = await notificationStatusReader()
             }
             #else
             gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
+            dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
             notificationAuthStatus = await notificationStatusReader()
             #endif
             if authManager.isAuthenticated {
@@ -202,13 +206,41 @@ struct PreferencesView: View {
                 }
             }
             AnalyticsService.trackScreen(name: "preferences", type: "preferences")
-            labelerReminderEnabled = LabelerDailyReminder14562.shared.isEnabled(for: authManager.user?.id)
+            refreshLabelerReminderState()
+            dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
+        }
+        .onAppear {
+            refreshLabelerReminderState()
+            dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
+        }
+        .onChange(of: authManager.user?.id) { _, _ in
+            refreshLabelerReminderState()
+            dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:
                 wasBackgroundedForNotificationRefresh = true
             case .active:
+                if labelerReminderPermissionNotGranted || awaitingLabelerSettingsReturn {
+                    let userId = authManager.user?.id
+                    let remaining = dailyLabelingStore14562.remainingDailyCount
+                    let awaiting = awaitingLabelerSettingsReturn
+                    let listed = authManager.isListedLabeler
+                    Task {
+                        let refreshed = await LabelerDailyReminder14562.shared.refreshAfterSettingsReturn(
+                            userId: userId,
+                            isListedLabeler: listed,
+                            remainingCount: remaining,
+                            awaitingSettingsReturn: awaiting
+                        )
+                        labelerReminderEnabled = refreshed.isEnabled
+                        labelerReminderPermissionNotGranted = refreshed.permissionNotGranted
+                        if refreshed.resolved {
+                            awaitingLabelerSettingsReturn = false
+                        }
+                    }
+                }
                 guard wasBackgroundedForNotificationRefresh else { return }
                 wasBackgroundedForNotificationRefresh = false
                 #if DEBUG
@@ -216,6 +248,7 @@ struct PreferencesView: View {
                 #endif
                 Task {
                     notificationAuthStatus = await notificationStatusReader()
+                    dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
                 }
             default:
                 break
@@ -229,18 +262,21 @@ struct PreferencesView: View {
         }
         #if os(iOS)
         .fullScreenCover(item: $activeOnboardingSheet) { destination in
-            switch destination {
-            case .checklist:
-                OnboardingView(entryPoint: "preferences")
-                    .environmentObject(authManager)
-            case .follow:
-                FirstRunChecklistRootView364A(
-                    initialStep: .follow,
-                    standaloneStep: true,
-                    entryPoint: "preferences"
-                )
-                .environmentObject(authManager)
+            Group {
+                switch destination {
+                case .checklist:
+                    OnboardingView(entryPoint: "preferences")
+                case .follow:
+                    FirstRunChecklistRootView364A(
+                        initialStep: .follow,
+                        standaloneStep: true,
+                        entryPoint: "preferences",
+                        onComplete: { activeOnboardingSheet = nil }
+                    )
+                }
             }
+            .environmentObject(authManager)
+            .environment(\.checklistComplete14351, { activeOnboardingSheet = nil })
         }
         #else
         .sheet(item: $activeOnboardingSheet) { destination in
@@ -252,11 +288,13 @@ struct PreferencesView: View {
                     FirstRunChecklistRootView364A(
                         initialStep: .follow,
                         standaloneStep: true,
-                        entryPoint: "preferences"
+                        entryPoint: "preferences",
+                        onComplete: { activeOnboardingSheet = nil }
                     )
                 }
             }
             .environmentObject(authManager)
+            .environment(\.checklistComplete14351, { activeOnboardingSheet = nil })
             .frame(minWidth: 500, minHeight: 400)
         }
         #endif
@@ -275,24 +313,45 @@ struct PreferencesView: View {
             MyStuffView()
                 .environmentObject(authManager)
         }
-        // Both alerts hang off the whole screen, not off the Delete Account
+        // Both dialogs hang off the whole screen, not off the Delete Account
         // button: deleting flips `isAuthenticated`, which removes that button
         // from the hierarchy, and an alert attached to it would go with it.
-        .alert("Account Deleted", isPresented: $showDeletionComplete) {
-            Button("OK") { dismiss() }
+        .confirmationDialog(
+            AccountDeletionCopy15370.appleAuthDialogTitle,
+            isPresented: $deletionCoordinator.showAppleDeletionOptions,
+            titleVisibility: .visible
+        ) {
+            Button(AccountDeletionCopy15370.useAppleAndDeleteButton) {
+                deletionCoordinator.startDeletion(useApple: true, using: authManager)
+            }
+            Button(AccountDeletionCopy15370.deleteWithoutAppleButton, role: .destructive) {
+                deletionCoordinator.startDeletion(manualIfMissing: true, using: authManager)
+            }
+            Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your account and all associated data have been permanently deleted.")
+            Text(AccountDeletionCopy15370.appleAuthDialogMessage)
         }
         .alert(
-            "Couldn't Delete Account",
+            deletionCoordinator.activeNotice?.title ?? "",
             isPresented: Binding(
-                get: { deletionErrorMessage != nil },
-                set: { if !$0 { deletionErrorMessage = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) { deletionErrorMessage = nil }
-        } message: {
-            Text(deletionErrorMessage ?? "")
+                get: { deletionCoordinator.activeNotice != nil },
+                set: { if !$0 { deletionCoordinator.activeNotice = nil } }
+            ),
+            presenting: deletionCoordinator.activeNotice
+        ) { notice in
+            switch notice {
+            case .completed:
+                Button("OK") { dismiss() }
+            case .appleUnavailable:
+                Button(AccountDeletionCopy15370.tryAgainButton) {
+                    deletionCoordinator.retryLastAttempt(using: authManager)
+                }
+                Button("Cancel", role: .cancel) {}
+            case .deletionPending, .wrongAppleAccount, .failed:
+                Button("OK", role: .cancel) {}
+            }
+        } message: { notice in
+            Text(notice.message)
         }
     }
 
@@ -349,13 +408,13 @@ struct PreferencesView: View {
                 groupingMachineryEnabled = GroupingMachineryGate12288.isSwitchEnabled(for: authManager.user)
                 devSourcesOverlayEnabled = DevSourcesOverlay11920.isSwitchEnabled(for: authManager.user)
                 #if os(iOS)
-                selectedAppIconChoice = appIconSwitcher.activeChoice
+                selectedAppIconOption = AppIconListOption640A.from(alternateIconName: appIconSwitcher.currentIconName())
                 #endif
             }
             .onChange(of: scenePhase) { _, phase in
                 #if os(iOS)
                 if phase == .active {
-                    selectedAppIconChoice = appIconSwitcher.activeChoice
+                    selectedAppIconOption = AppIconListOption640A.from(alternateIconName: appIconSwitcher.currentIconName())
                 }
                 #endif
             }
@@ -411,9 +470,12 @@ struct PreferencesView: View {
             HStack(spacing: 20) {
                 statBadge(
                     icon: "heart.fill",
-                    value: "\(viewModel.followTeams.count + viewModel.localTeams.count + viewModel.almaMaterTeams.count + viewModel.rivalTeams.count)",
+                    value: "\(viewModel.unifiedTeams.count)",
                     label: "Teams"
                 )
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(viewModel.unifiedTeams.count) Teams")
+                .accessibilityIdentifier("preferences.teamsBadge")
                 statBadge(
                     icon: "sparkles",
                     value: "\(viewModel.sportAffinities.filter { $0.value > 0 }.count)",
@@ -492,17 +554,15 @@ struct PreferencesView: View {
             sectionHeader(
                 emoji: "\u{1F3C6}", // trophy
                 title: "Your Teams",
-                count: viewModel.followTeams.count + viewModel.localTeams.count + viewModel.almaMaterTeams.count + viewModel.rivalTeams.count
+                count: viewModel.uniqueTeamCount
             )
 
             if !viewModel.hasAnyTeams {
                 emptyTeamsCard
             } else {
                 VStack(spacing: 10) {
-                    teamGroupCard(type: "follow", items: viewModel.followTeams)
-                    teamGroupCard(type: "local", items: viewModel.localTeams)
-                    teamGroupCard(type: "alma_mater", items: viewModel.almaMaterTeams)
-                    teamGroupCard(type: "rival", items: viewModel.rivalTeams)
+                    teamGroupCard(type: "teams", items: viewModel.unifiedTeams, showHeader: false)
+                    teamGroupCard(type: "rival", items: viewModel.rivalTeams, showHeader: true)
                 }
                 .padding(.horizontal)
 
@@ -526,12 +586,20 @@ struct PreferencesView: View {
                     .font(.subheadline)
                     .fontWeight(.semibold)
                     .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                    .background(Color.accentColor, in: Capsule())
+                    .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 12 : 10)
+                    .background(
+                        Color.accentColor,
+                        in: RoundedRectangle(
+                            cornerRadius: dynamicTypeSize.isAccessibilitySize ? 16 : 999,
+                            style: .continuous
+                        )
+                    )
             }
         }
+        .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
         .background(Color.cardBackground)
@@ -542,29 +610,31 @@ struct PreferencesView: View {
     }
 
     @ViewBuilder
-    private func teamGroupCard(type: String, items: [FavoriteItem]) -> some View {
+    private func teamGroupCard(type: String, items: [FavoriteItem], showHeader: Bool = true) -> some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                // Group header
-                HStack(spacing: 6) {
-                    Text(relationEmoji[type] ?? "")
-                        .font(.caption)
-                    Text(relationLabel[type] ?? type.capitalized)
-                        .font(.caption)
-                        .fontWeight(.bold)
-                        .foregroundStyle(.secondary)
-                        .textCase(.uppercase)
+                if showHeader {
+                    // Group header
+                    HStack(spacing: 6) {
+                        Text(relationEmoji[type] ?? "")
+                            .font(.caption)
+                        Text(relationLabel[type] ?? type.capitalized)
+                            .font(.caption)
+                            .fontWeight(.bold)
+                            .foregroundStyle(.secondary)
+                            .textCase(.uppercase)
+                    }
+                    .padding(.leading, 4)
                 }
-                .padding(.leading, 4)
 
                 ForEach(items) { item in
-                    teamCard(item)
+                    teamCard(item, clearsMergedLists: type == "teams")
                 }
             }
         }
     }
 
-    private func teamCard(_ item: FavoriteItem) -> some View {
+    private func teamCard(_ item: FavoriteItem, clearsMergedLists: Bool) -> some View {
         let logo = TeamLogoView(
             url: item.logoUrl,
             teamName: item.teamName,
@@ -588,7 +658,11 @@ struct PreferencesView: View {
         }
         let removeButton = Button(role: .destructive) {
             ReduceMotionSupport.withMotion(.easeInOut(duration: 0.25), reduceMotion: accessibilityReduceMotion) {
-                viewModel.removeFavorite(teamId: item.teamId, relationType: item.relationType)
+                if clearsMergedLists {
+                    viewModel.removeFromUnifiedTeams(teamId: item.teamId)
+                } else {
+                    viewModel.removeFavorite(teamId: item.teamId, relationType: item.relationType)
+                }
             }
         } label: {
             Image(systemName: "xmark.circle.fill")
@@ -935,80 +1009,29 @@ struct PreferencesView: View {
                     DailyLabelingView14562()
                 } label: {
                     TodayLabelingRow14562(
-                        remainingCount: dailyLabelingStore14562.remainingDailyCount,
+                        remainingCount: dailyLabelingStore14562.nextOpenRemainingCount,
                         dailyStreak: dailyLabelingStore14562.dailyStreak,
-                        surfaceStyle: .card
+                        surfaceStyle: .card,
+                        nextSetLabel: dailyLabelingStore14562.nextOpenNonDailyLabel
                     )
                 }
                 .buttonStyle(.plain)
 
-                Toggle(isOn: Binding(
-                    get: { labelerReminderEnabled },
-                    set: { desired in
-                        guard let userId = authManager.user?.id else { return }
-                        Task {
-                            if desired {
-                                let status = await NotificationManager.shared.requestStandardPermissionForGameAlerts()
-                                let granted = GameAlertsPreference13083.isNotificationAuthorized(status)
-                                LabelerDailyReminder14562.shared.setEnabled(granted, for: userId)
-                                labelerReminderEnabled = granted
-                            } else {
-                                LabelerDailyReminder14562.shared.setEnabled(false, for: userId)
-                                labelerReminderEnabled = false
-                            }
-                            await LabelerDailyReminder14562.shared.sync(
-                                userId: userId,
-                                isListedLabeler: true,
-                                remainingCount: dailyLabelingStore14562.remainingDailyCount
-                            )
-                        }
-                    }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Daily labeling reminder")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                        Text("On-device alert at 9:15 AM that opens Today's Labeling")
-                            .font(.caption2)
-                            .foregroundStyle(DS.textSecondaryReadable)
-                    }
-                }
-                .padding(14)
-                .background(Color.cardBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
-            }
-
-            if authManager.isAdmin {
-                NavigationLink {
-                    DiscoverLabelingView()
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "tag.circle.fill")
-                            .font(.system(size: 20))
-                            .foregroundStyle(Color.accentColor)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Discover Labeling")
-                                .font(.subheadline)
-                                .fontWeight(.medium)
-                                .foregroundStyle(.primary)
-                            Text("Admin-gated review of Discover debug cards")
-                                .font(.caption2)
-                                .foregroundStyle(DS.textSecondaryReadable)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(DS.textSecondaryReadable)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
-                    .background(Color.cardBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.accentColor.opacity(0.12), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
-                }
-                .buttonStyle(.plain)
+                LabelerDailyReminderCard14562(
+                    userId: authManager.user?.id,
+                    isListedLabeler: true,
+                    remainingCount: dailyLabelingStore14562.remainingDailyCount,
+                    reminderEnabled: $labelerReminderEnabled,
+                    reminderTime: $labelerReminderTime,
+                    permissionNotGranted: $labelerReminderPermissionNotGranted,
+                    awaitingSettingsReturn: $awaitingLabelerSettingsReturn,
+                    cardPadding: 14,
+                    cornerRadius: 14,
+                    borderOpacity: 0.4,
+                    borderWidth: 0.5,
+                    titleWeight: .medium,
+                    subtitleFont: .caption2
+                )
             }
 
             #if DEBUG
@@ -1094,7 +1117,7 @@ struct PreferencesView: View {
                         .fontWeight(.medium)
                         .foregroundStyle(.red)
                     Spacer()
-                    if isDeletingAccount {
+                    if deletionCoordinator.isDeletingAccount {
                         ProgressView()
                             .tint(.red)
                     } else {
@@ -1111,29 +1134,18 @@ struct PreferencesView: View {
                 .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
             }
             .buttonStyle(.plain)
-            .disabled(isDeletingAccount)
+            .disabled(deletionCoordinator.isDeletingAccount)
             .confirmationDialog(
                 "Delete Account",
                 isPresented: $showDeleteConfirmation,
                 titleVisibility: .visible
             ) {
                 Button("Delete Account", role: .destructive) {
-                    isDeletingAccount = true
-                    deletionErrorMessage = nil
-                    Task {
-                        do {
-                            try await authManager.deleteAccount()
-                            isDeletingAccount = false
-                            showDeletionComplete = true
-                        } catch {
-                            isDeletingAccount = false
-                            deletionErrorMessage = Self.deletionFailureMessage(for: error)
-                        }
-                    }
+                    deletionCoordinator.startDeletion(using: authManager)
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This will permanently delete your account and all your data including predictions, favorites, and preferences. This action cannot be undone.")
+                Text(AccountDeletionCopy15370.deleteConfirmMessage)
             }
         }
     }
@@ -1169,15 +1181,18 @@ struct PreferencesView: View {
 
     private var appIconRow: some View {
         NavigationLink {
-            AppIconPickerView423A(switcher: appIconSwitcher) { choice in
-                selectedAppIconChoice = choice
-            }
+            AppIconPickerView423A(
+                switcher: appIconSwitcher,
+                onSelectOption: { option in
+                    selectedAppIconOption = option
+                }
+            )
         } label: {
             Group {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            AppIconPreviewBadge423A(choice: selectedAppIconChoice, size: 36)
+                            AppIconPreviewBadge423A(option: selectedAppIconOption, size: 36)
                             Spacer(minLength: 8)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 12, weight: .semibold))
@@ -1190,7 +1205,7 @@ struct PreferencesView: View {
                                 .fontWeight(.medium)
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text(selectedAppIconChoice.displayName)
+                            Text(selectedAppIconOption.displayName)
                                 .font(.caption2)
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -1198,14 +1213,14 @@ struct PreferencesView: View {
                     }
                 } else {
                     HStack(spacing: 12) {
-                        AppIconPreviewBadge423A(choice: selectedAppIconChoice, size: 32)
+                        AppIconPreviewBadge423A(option: selectedAppIconOption, size: 32)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("App icon")
                                 .font(.subheadline)
                                 .fontWeight(.medium)
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text(selectedAppIconChoice.displayName)
+                            Text(selectedAppIconOption.displayName)
                                 .font(.caption2)
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -1230,7 +1245,7 @@ struct PreferencesView: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("App icon")
-        .accessibilityValue(selectedAppIconChoice.displayName)
+        .accessibilityValue(selectedAppIconOption.displayName)
         .accessibilityHint("Choose an app icon")
         .accessibilityIdentifier("preferences.appIconRow")
     }
@@ -1256,6 +1271,10 @@ struct PreferencesView: View {
             sectionHeader(emoji: "\u{1F514}", title: "Notifications", count: nil)
             gameAlertsRow
                 .padding(.horizontal)
+            if ReleaseSurfaces.dailyGameEnabled {
+                dailyReminderRow
+                    .padding(.horizontal)
+            }
             if Self.shouldShowMorningDigestRow14224(
                 isAuthenticated: authManager.isAuthenticated,
                 user: authManager.user
@@ -1327,6 +1346,58 @@ struct PreferencesView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("preferences.gameAlertsOpenSettings")
             }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(Color.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
+    }
+
+    private var dailyReminderRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            preferenceSwitchContent(
+                title: "Daily reminder",
+                subtitle: "9:00 AM reminder when today's game is ready.",
+                subtitleColor: DS.textSecondaryReadable,
+                iconName: "alarm.fill",
+                iconAlignment: .top,
+                isOn: Binding(
+                    get: { dailyReminderEnabled },
+                    set: { enabled in
+                        dailyReminderEnabled = enabled
+                        if enabled {
+                            Task {
+                                let status = await DailyGameMorningReminder14725.shared.optInAndRequestPermission()
+                                notificationAuthStatus = status
+                                let granted = DailyGameMorningReminder14725.shared.isEnabled
+                                dailyReminderEnabled = granted
+                                let dayPT = DailyGameBadge625A.pacificDayString()
+                                let playedToday = DailyGameReturnPing12619.shared.isPlayedToday(dayPT: dayPT)
+                                if granted {
+                                    await DailyGameMorningReminder14725.shared.syncFromDeviceState()
+                                }
+                                await DailyGameBadge625A.syncAppIconBadge(
+                                    isPlayedToday: playedToday,
+                                    dailyReminderEnabled: granted
+                                )
+                            }
+                        } else {
+                            DailyGameMorningReminder14725.shared.setEnabled(false)
+                            Task {
+                                let dayPT = DailyGameBadge625A.pacificDayString()
+                                let playedToday = DailyGameReturnPing12619.shared.isPlayedToday(dayPT: dayPT)
+                                await DailyGameBadge625A.syncAppIconBadge(
+                                    isPlayedToday: playedToday,
+                                    dailyReminderEnabled: false
+                                )
+                            }
+                        }
+                    }
+                ),
+                accessibilityIdentifier: "preferences.dailyReminderToggle"
+            )
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
@@ -1435,7 +1506,7 @@ struct PreferencesView: View {
                                 .fontWeight(.medium)
                                 .foregroundStyle(.primary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("Show source counts and weights beside source marks (owner dev view, default off)")
+                            Text("Show source counts and weights in the source sheet (owner dev view, default off)")
                                 .font(.caption2)
                                 .foregroundStyle(Color.secondary.opacity(0.75))
                                 .fixedSize(horizontal: false, vertical: true)
@@ -1602,12 +1673,23 @@ struct PreferencesView: View {
     // MARK: - Shared Components
 
     private func sectionHeader(emoji: String, title: String, count: Int?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("\(emoji) \(title)")
-                .font(.title3).fontWeight(.bold)
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSingleWordTitle = !trimmedTitle.isEmpty && trimmedTitle.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(emoji)
+                    .font(.title3)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.title3).fontWeight(.bold)
+                    .lineLimit(isSingleWordTitle ? 1 : 2)
+                    .allowsTightening(true)
+                    .minimumScaleFactor(isSingleWordTitle ? 0.55 : 0.78)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(emoji) \(title)")
             if let count, count > 0 {
                 HStack(spacing: 2) {
                     Text("\(count)")
@@ -1622,6 +1704,12 @@ struct PreferencesView: View {
             }
         }
         .padding(.horizontal)
+    }
+
+    private func refreshLabelerReminderState() {
+        let userId = authManager.user?.id
+        labelerReminderEnabled = LabelerDailyReminder14562.shared.isEnabled(for: userId)
+        labelerReminderTime = LabelerDailyReminder14562.shared.reminderTime(for: userId)
     }
 
     static func signedOutInterestsHeaderForTesting() -> some View {

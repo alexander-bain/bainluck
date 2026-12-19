@@ -233,7 +233,7 @@ describe("AC-E2 the Search answers family links the story only when the server p
   });
   test("a proved ref draws the existing collection link", () => {
     const html = renderToStaticMarkup(<SearchFamilyCard family={family({ slug: SLUG, name: "Katie Zacharia", revision: 14, collection_count: 2 })} />);
-    expect(html).toContain(`href="/collections/${SLUG}"`);
+    expect(html).toContain(`href="/containers/${SLUG}"`);
     expect(html).toContain("View the Katie Zacharia collection");
     expect(html).toMatch(/2 markets/);
   });
@@ -242,6 +242,6 @@ describe("AC-E2 the Search answers family links the story only when the server p
     ["a malformed revision", { slug: SLUG, name: "Katie Zacharia", revision: 0, collection_count: 2 }],
     ["an unsafe slug", { slug: "../admin", name: "Katie Zacharia", revision: 14, collection_count: 2 }],
   ])("no link: %s", (_name, ref) => {
-    expect(renderToStaticMarkup(<SearchFamilyCard family={family(ref)} />)).not.toContain("/collections/");
+    expect(renderToStaticMarkup(<SearchFamilyCard family={family(ref)} />)).not.toContain("/containers/");
   });
 });

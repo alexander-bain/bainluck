@@ -407,6 +407,41 @@ async def _drive_feed(*, redis, monkeypatch, headers=None, during_build=None, ev
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("opening_seating_off")
+@pytest.mark.parametrize("cache_tier", ["hit", "stale_hit", "last_good"])
+async def test_private_trade_candidates_stay_out_of_cached_feed_responses(
+    cache_tier, monkeypatch
+):
+    from app.routes import futures
+    from app.utils.feed_cache import dumps_feed_cache
+
+    refresh = MagicMock()
+    monkeypatch.setattr(futures, "request_served_trade_refreshes", refresh)
+    page = {
+        **SETTLED_PAGE,
+        "items": [{"type": "futures", "data": {"id": 101}}],
+        "total": 1,
+        "_trade_refresh_candidates": {"101": ["polymarket", "yes-101", None]},
+    }
+    rc._reset_last_good_for_tests()
+    try:
+        if cache_tier == "last_good":
+            rc.remember_last_good(SHARED_KEY, page, built_at=time_module.time())
+            redis = _SeededRedis(fail=True)
+        else:
+            key = SHARED_KEY if cache_tier == "hit" else f"{SHARED_KEY}:stale"
+            redis = _SeededRedis({key: dumps_feed_cache(page)})
+
+        response = await _drive_feed(redis=redis, monkeypatch=monkeypatch)
+        assert response.status_code == 200
+        assert response.headers["x-feed-cache"] == cache_tier
+        assert not any(key.startswith("_") for key in response.json())
+        refresh.assert_called_once_with({101: ["polymarket", "yes-101", None]})
+    finally:
+        rc._reset_last_good_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("opening_seating_off")
 async def test_the_private_backfill_applies_the_live_ceiling(monkeypatch):
     """THE regression test for the surface that reported the bug.
 

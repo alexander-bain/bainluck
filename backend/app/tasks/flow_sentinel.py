@@ -214,7 +214,7 @@ _FLOW_TITLES = {
     "unlinked_held": "imminent event has an unlinked winner market we already hold (matcher miss)",
     "season_aggregate_linkage": "season-aggregate market mislinked to a single game event",
     "frozen_final_scores": "settled event stores a non-final (frozen mid-game) score",
-    "espn_id_linkage_drift": "settled event's espn_id names a DIFFERENT game (score repair would corrupt it)",
+    "espn_id_linkage_drift": "settled event's espn_id names a different game (score repair refused it)",
     "winner_field_coherence": "single-winner market crowned twice, or a field of near-certain legs",
     "team_identity_dupes": "unmerged team-identity dupes remain or adjudication backlog is climbing",
 }
@@ -589,7 +589,7 @@ def espn_id_linkage_defects(ledger: list[dict]) -> list[dict]:
     ``espn_id_unresolvable_rows``) but never claimed as a defect."""
     out = []
     for e in ledger or []:
-        if e.get("defect_class") != "espn_id_drifted":
+        if e.get("report_class", e.get("defect_class")) != "espn_id_drifted":
             continue
         out.append({
             "event_id": e.get("event_id"), "sport": e.get("sport_key"),
@@ -616,7 +616,7 @@ def espn_id_unresolvable_rows(ledger: list[dict]) -> list[dict]:
     thing it must never be again is INVISIBLE."""
     out = []
     for e in ledger or []:
-        if e.get("defect_class") != "espn_id_unresolvable":
+        if e.get("report_class", e.get("defect_class")) != "espn_id_unresolvable":
             continue
         out.append({
             "event_id": e.get("event_id"), "sport": e.get("sport_key"),
@@ -2279,7 +2279,7 @@ async def _run_settled_score_integrity(client: httpx.AsyncClient) -> list[dict]:
     * ``frozen_final_scores`` — the ``espn_id`` is proven this row's own game and
       the stored score is not that game's final. Remedy: the score repair.
     * ``espn_id_linkage_drift`` — the ``espn_id`` is ITSELF wrong. The score
-      remedy on these rows writes ANOTHER GAME'S final onto them. Remedy: the
+      repair refuses these rows before comparing scores. Remedy: the
       attended ``event-espn-id`` linkage repair.
 
     They are two flows and not two lists inside one, because the sentinel files
@@ -2335,6 +2335,9 @@ async def _run_settled_score_integrity(client: httpx.AsyncClient) -> list[dict]:
     frozen = frozen_final_score_events(ledger)
     linkage = espn_id_linkage_defects(ledger)
     unresolvable = espn_id_unresolvable_rows(ledger)
+    name_refusals = result.get("name_not_proven_same_by_sport")
+    if name_refusals is not None:
+        logger.info("Score repair: name not proven the same (by sport): %s", name_refusals)
 
     score_failures = [
         {"detail": f"settled {f['sport']} event {f['matchup']} stores score "
@@ -2353,8 +2356,7 @@ async def _run_settled_score_integrity(client: httpx.AsyncClient) -> list[dict]:
                    f"({f['reason']})"
                    + (f" — the game it actually is: espn_id {f['proposed_espn_id']}"
                       if f.get("proposed_espn_id") else " — no target proven")
-                   + ". 🔴 DO NOT run event-final-scores on this row: the score "
-                     "remedy writes another game's final onto it. Remedy is the "
+                   + ". 🔴 Score repair refused this fixture. The remedy is the "
                      "LINKAGE repair, POST /api/admin/repairs/event-espn-id "
                      "(probe -> apply=false -> attended apply=true&plan_hash=...)",
          "event_id": f["event_id"], "defect_class": "espn_id_drifted",
@@ -2372,11 +2374,11 @@ async def _run_settled_score_integrity(client: httpx.AsyncClient) -> list[dict]:
         "next_offset": result.get("next_offset"),
         "class_counts": {
             "score_drifted": int(result.get("score_defects") or 0),
-            "espn_id_drifted": int(result.get("espn_id_drifted") or 0),
-            "espn_id_drifted_with_target": int(
-                result.get("espn_id_drifted_with_target") or 0
+            "espn_id_drifted": len(linkage),
+            "espn_id_drifted_with_target": sum(
+                f["proposed_espn_id"] is not None for f in linkage
             ),
-            "espn_id_unresolvable": int(result.get("espn_id_unresolvable") or 0),
+            "espn_id_unresolvable": len(unresolvable),
         },
     }
 
@@ -2411,6 +2413,7 @@ async def _run_settled_score_integrity(client: httpx.AsyncClient) -> list[dict]:
             # empty read is not a fact — but they were previously a bare counter
             # with no ledger row, i.e. invisible, which is what this fixes.
             "espn_id_unresolvable_watch": unresolvable,
+            "name_not_proven_same_by_sport": name_refusals,
         },
     }
     return [score_flow, linkage_flow]

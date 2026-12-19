@@ -132,11 +132,15 @@ def rig(monkeypatch):
     async def _no_creation():
         return {}
 
+    async def _no_sports_tab(_now):
+        return {"status": "ok"}
+
     monkeypatch.setattr(watchdog, "_run_creation_freshness_watchdog", _no_creation)
     monkeypatch.setattr(watchdog, "_run_phase_heartbeat_watchdog", lambda: {"stuck": []})
     monkeypatch.setattr(
         watchdog, "_run_bookmaker_curve_watchdog", lambda: {"key_present": True}
     )
+    monkeypatch.setattr(watchdog, "_run_sports_tab_completeness_watchdog", _no_sports_tab)
     monkeypatch.setattr(watchdog, "_bounded_rc", lambda: redis)
     monkeypatch.setattr(
         watchdog.sentry_sdk,
