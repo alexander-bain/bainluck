@@ -27,15 +27,21 @@ Covers:
 from __future__ import annotations
 
 import json
+import logging
+import socket
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
 
 from app import tasks as tasks_mod
 from app.utils import heartbeat as hb_mod
 from app.utils.dnpl_alert_monitor import (
     BETTERSTACK_GRACE_S,
     BETTERSTACK_PERIOD_S,
+    BETTERSTACK_STARTUP_REBIND_LOG_QUERY,
     FROZEN_COUNTER_WINDOW_S,
     HEARTBEAT_ENV_VAR,
     MONITOR_INTERVAL_S,
@@ -43,6 +49,8 @@ from app.utils.dnpl_alert_monitor import (
     STARTUP_REBIND_OFF_CODES,
     evaluate_dnpl_alert,
     handle_startup_rebind_log_line,
+    install_startup_rebind_alert_handler,
+    matches_betterstack_startup_rebind_filter,
     parse_startup_rebind_log_line,
     run_dnpl_alert_check,
 )
@@ -181,11 +189,13 @@ def _seed_redis(
     return _FakeRedis(store)
 
 
-def _start_loopback_receiver():
+def _start_loopback_receiver(*, delay_s: float = 0.0):
     hits: list[str] = []
 
     class _Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
+            if delay_s > 0:
+                time.sleep(delay_s)
             hits.append(self.path)
             self.send_response(200)
             self.end_headers()
@@ -784,3 +794,160 @@ def test_separation_invariants_and_dead_mans_switch():
     assert dead_man_paged_at_s == 240
     assert MONITOR_INTERVAL_S == 60
     assert FROZEN_COUNTER_WINDOW_S + MONITOR_INTERVAL_S == 240
+
+
+@pytest.mark.parametrize("stopped_source", ["kalshi", "polymarket"])
+def test_expired_stop_with_unbound_quiet_receipt_never_closes_active_outage(stopped_source):
+    other_source = "polymarket" if stopped_source == "kalshi" else "kalshi"
+    live_prefix = PREVIEW_AUTHORITY_LIVE_KEY_PREFIX
+    stop_prefix = PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX
+    rcpt_prefix = PREVIEW_RECEIPT_REDIS_KEY_PREFIX
+
+    # Tick 0: identity_changed stop on stopped_source, other_source healthy.
+    r = _FakeRedis()
+    r.data[f"{stop_prefix}{stopped_source}"] = json.dumps({
+        "stop_reported": True, "source": stopped_source, "reason": "identity_changed",
+        "dyno": "worker-ws.1", "reported_at": T0.isoformat(),
+    })
+    r.data[f"{live_prefix}{other_source}"] = json.dumps({
+        "bound": True, "authority_state": "ready", "incarnation": 4,
+        "frames_published_total": 200, "last_frame_published_at": (T0 - timedelta(seconds=5)).isoformat(),
+        "dyno": "worker-ws.1",
+    })
+    r.data[f"{rcpt_prefix}{stopped_source}"] = json.dumps(_receipt(stopped_source, T0, age_s=5.0))
+    r.data[f"{rcpt_prefix}{other_source}"] = json.dumps(_receipt(other_source, T0, age_s=5.0))
+
+    ok_calls: list[str] = []
+    fail_calls: list[str] = []
+    t0_out = run_dnpl_alert_check(
+        r, now=T0,
+        ping_ok=lambda v: ok_calls.append(v) or True,
+        ping_fail=lambda v: fail_calls.append(v) or True,
+    )
+    assert t0_out["status"] == "alert"
+    assert t0_out["fail_ping_delivered"] is True
+    assert len(fail_calls) == 1
+    assert ok_calls == []
+
+    # Tick 1 (+360s): 300s stop marker expired; stopped_source unbound/unknown with
+    # fresh 0-published/0-committed receipt while other_source advances normally.
+    # MUST NOT close the active outage!
+    t1 = T0 + timedelta(seconds=360)
+    del r.data[f"{stop_prefix}{stopped_source}"]
+    r.data.pop(f"{live_prefix}{stopped_source}", None)
+    r.data[f"{live_prefix}{other_source}"] = json.dumps({
+        "bound": True, "authority_state": "ready", "incarnation": 4,
+        "frames_published_total": 600, "last_frame_published_at": (t1 - timedelta(seconds=5)).isoformat(),
+        "dyno": "worker-ws.1",
+    })
+    r.data[f"{rcpt_prefix}{stopped_source}"] = json.dumps(
+        _receipt(stopped_source, t1, published=0, committed=0, preview_errors=0, age_s=5.0)
+    )
+    r.data[f"{rcpt_prefix}{other_source}"] = json.dumps(_receipt(other_source, t1, age_s=5.0))
+
+    t1_out = run_dnpl_alert_check(
+        r, now=t1,
+        ping_ok=lambda v: ok_calls.append(v) or True,
+        ping_fail=lambda v: fail_calls.append(v) or True,
+    )
+    assert t1_out["status"] == "alert"
+    assert t1_out["category"] == "unconfirmed_recovery"
+    assert t1_out["next_state"]["active_outage"] is True
+    assert t1_out["deduplicated"] is True
+    assert t1_out["sources"][stopped_source]["ok"] is False
+    assert ok_calls == []
+    assert len(fail_calls) == 1
+
+    # Tick 2 (+420s): stopped_source returns bound/ready with post-outage positive
+    # publish & zero preview errors -> cleanly closes outage and sends 1 ok ping.
+    t2 = T0 + timedelta(seconds=420)
+    r.data[f"{live_prefix}{stopped_source}"] = json.dumps({
+        "bound": True, "authority_state": "ready", "incarnation": 4,
+        "frames_published_total": 50, "last_frame_published_at": (t2 - timedelta(seconds=5)).isoformat(),
+        "dyno": "worker-ws.1",
+    })
+    r.data[f"{live_prefix}{other_source}"] = json.dumps({
+        "bound": True, "authority_state": "ready", "incarnation": 4,
+        "frames_published_total": 700, "last_frame_published_at": (t2 - timedelta(seconds=5)).isoformat(),
+        "dyno": "worker-ws.1",
+    })
+    r.data[f"{rcpt_prefix}{stopped_source}"] = json.dumps(
+        _receipt(stopped_source, t2, published=12, committed=10, preview_errors=0, age_s=5.0)
+    )
+    r.data[f"{rcpt_prefix}{other_source}"] = json.dumps(_receipt(other_source, t2, age_s=5.0))
+
+    t2_out = run_dnpl_alert_check(
+        r, now=t2,
+        ping_ok=lambda v: ok_calls.append(v) or True,
+        ping_fail=lambda v: fail_calls.append(v) or True,
+    )
+    assert t2_out["status"] == "ok"
+    assert t2_out["next_state"]["active_outage"] is False
+    assert t2_out["ok_ping_sent"] is True
+    assert len(ok_calls) == 1
+
+
+def test_nonblocking_log_handler_and_betterstack_filter(monkeypatch):
+    # Verify exact Better Stack Logs query & filter behavior on captured formats.
+    assert BETTERSTACK_STARTUP_REBIND_LOG_QUERY == '"DNPL_STARTUP_REBIND_OFF" -"DNPL_STARTUP_REBIND_DISABLED"'
+    for code in sorted(STARTUP_REBIND_OFF_CODES):
+        line = f"app[worker-ws.1]: DNPL_STARTUP_REBIND_OFF code={code} reason=test latch=stay_committed fallback_mode=committed_only"
+        assert matches_betterstack_startup_rebind_filter(line) is True
+    assert matches_betterstack_startup_rebind_filter(
+        "app[worker-ws.1]: DNPL_STARTUP_REBIND_DISABLED reason=disabled fallback_mode=committed_only"
+    ) is False
+    assert matches_betterstack_startup_rebind_filter("INFO worker-ws.1 normal startup") is False
+
+    # Attach non-blocking handler to an isolated logger pointing at a slow (250ms) loopback receiver.
+    server, thread, base_url, hits = _start_loopback_receiver(delay_s=0.25)
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, base_url)
+    done = threading.Event()
+    results: list[dict] = []
+    test_logger = logging.getLogger("ws_runner.test_477_nonblocking")
+    test_logger.handlers.clear()
+    test_logger.propagate = False
+    handler = install_startup_rebind_alert_handler(
+        "ws_runner.test_477_nonblocking",
+        on_result=lambda res: (results.append(res), done.set()),
+    )
+    # Idempotent install returns the same handler.
+    assert install_startup_rebind_alert_handler("ws_runner.test_477_nonblocking") is handler
+    try:
+        t0 = time.monotonic()
+        test_logger.error(
+            "DNPL_STARTUP_REBIND_OFF code=missing_config reason=missing_redis_url latch=stay_committed fallback_mode=committed_only"
+        )
+        emit_elapsed_ms = (time.monotonic() - t0) * 1000.0
+        # Must return immediately without waiting for the 250ms HTTP receiver.
+        assert emit_elapsed_ms < 100.0
+        assert done.wait(timeout=3.0) is True
+        assert len(results) == 1
+        assert results[0]["confirmed_delivery"] is True
+        assert results[0]["confirmed_committed_delivery"] is False
+        assert results[0]["send_ms"] >= 200.0
+        assert hits == ["/api/v1/heartbeat/invented-tok-477/fail"]
+
+        # Deliberate disabled line triggers zero HTTP calls.
+        test_logger.info("DNPL_STARTUP_REBIND_DISABLED reason=disabled fallback_mode=committed_only")
+        assert len(hits) == 1
+
+        # Dead loopback port must still return immediately and never raise.
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        dead_port = sock.getsockname()[1]
+        sock.close()
+        monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{dead_port}/api/v1/heartbeat/dead")
+        done.clear()
+        results.clear()
+        t1 = time.monotonic()
+        test_logger.error(
+            "DNPL_STARTUP_REBIND_OFF code=error reason=error:ConnectionError latch=stay_committed fallback_mode=committed_only"
+        )
+        assert (time.monotonic() - t1) * 1000.0 < 100.0
+        assert done.wait(timeout=3.0) is True
+        assert results[0]["confirmed_delivery"] is False
+    finally:
+        test_logger.handlers.clear()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)

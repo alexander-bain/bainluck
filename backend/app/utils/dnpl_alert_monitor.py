@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
@@ -82,6 +83,10 @@ STARTUP_REBIND_OFF_CODES = frozenset(
         "malformed_output",
         "spawn_error",
     }
+)
+
+BETTERSTACK_STARTUP_REBIND_LOG_QUERY = (
+    '"DNPL_STARTUP_REBIND_OFF" -"DNPL_STARTUP_REBIND_DISABLED"'
 )
 
 _STARTUP_REBIND_OFF_RE = re.compile(
@@ -222,6 +227,87 @@ def handle_startup_rebind_log_line(
         "send_ms": send_ms,
         "confirmed_delivery": delivered,
     }
+
+
+def matches_betterstack_startup_rebind_filter(line: str) -> bool:
+    """Offline mirror of ``BETTERSTACK_STARTUP_REBIND_LOG_QUERY``."""
+    if not isinstance(line, str) or not line:
+        return False
+    if "DNPL_STARTUP_REBIND_OFF" not in line:
+        return False
+    if "DNPL_STARTUP_REBIND_DISABLED" in line:
+        return False
+    parsed = parse_startup_rebind_log_line(line)
+    return bool(parsed is not None and parsed["alarm"] is True)
+
+
+class StartupRebindAlertLogHandler(logging.Handler):
+    """Non-blocking logging handler forwarding ``DNPL_STARTUP_REBIND_OFF`` off-thread.
+
+    Attach to ``ws_runner`` (in `#14866`, owned by Speed) so alert delivery or a
+    slow/failed endpoint never raises or delays worker startup or committed delivery.
+    """
+
+    def __init__(
+        self,
+        *,
+        env_var: str = HEARTBEAT_ENV_VAR,
+        ping_fail: Optional[Callable[[str], bool]] = None,
+        on_result: Optional[Callable[[dict[str, Any]], None]] = None,
+    ) -> None:
+        super().__init__(level=logging.ERROR)
+        self._env_var = env_var
+        self._ping_fail = ping_fail
+        self._on_result = on_result
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            line = record.getMessage()
+            parsed = parse_startup_rebind_log_line(line)
+            if parsed is None or not parsed["alarm"]:
+                return
+
+            def _deliver() -> None:
+                try:
+                    result = handle_startup_rebind_log_line(
+                        line,
+                        env_var=self._env_var,
+                        ping_fail=self._ping_fail,
+                    )
+                    if self._on_result is not None:
+                        self._on_result(result)
+                except Exception:
+                    logger.debug("startup rebind alert delivery failed", exc_info=True)
+
+            threading.Thread(
+                target=_deliver,
+                name="dnpl-startup-rebind-alert",
+                daemon=True,
+            ).start()
+        except Exception:
+            # Never delay or break logging/startup.
+            return
+
+
+def install_startup_rebind_alert_handler(
+    logger_name: str = "ws_runner",
+    *,
+    env_var: str = HEARTBEAT_ENV_VAR,
+    ping_fail: Optional[Callable[[str], bool]] = None,
+    on_result: Optional[Callable[[dict[str, Any]], None]] = None,
+) -> StartupRebindAlertLogHandler:
+    """Idempotently attach one ``StartupRebindAlertLogHandler`` to ``logger_name``."""
+    target = logging.getLogger(logger_name)
+    for existing in target.handlers:
+        if isinstance(existing, StartupRebindAlertLogHandler):
+            return existing
+    handler = StartupRebindAlertLogHandler(
+        env_var=env_var,
+        ping_fail=ping_fail,
+        on_result=on_result,
+    )
+    target.addHandler(handler)
+    return handler
 
 
 def _evaluate_source(
@@ -431,11 +517,22 @@ def _evaluate_source(
     if receipt_stale:
         return ({**base_info, "ok": False, "category": "stale_receipt", "reason": "minute_receipt_stale"}, next_src)
 
-    # An active outage may only be cleared by strictly newer post-outage evidence.
+    # An active outage may only be cleared by fresh, bound, positive post-outage
+    # publishing evidence with zero preview errors and zero authority refusals.
     if outage_opened_at is not None:
         receipt_is_post_outage = receipt_ts is not None and receipt_ts > outage_opened_at
         live_is_post_outage = published_at is not None and published_at > outage_opened_at
-        if not receipt_is_post_outage or (not quiet_period_ok and not (live_fresh and live_is_post_outage)):
+        if not live_fresh or r_published is None or r_published <= 0:
+            return (
+                {
+                    **base_info,
+                    "ok": False,
+                    "category": "unconfirmed_recovery",
+                    "reason": "recovery_requires_bound_positive_publish",
+                },
+                next_src,
+            )
+        if not receipt_is_post_outage or not live_is_post_outage:
             return (
                 {
                     **base_info,
@@ -557,6 +654,8 @@ def evaluate_dnpl_alert(
         overall = "explicit_stop" if len(failing) == 1 else "both_sources_stopped"
     elif "frozen_counter" in fail_cats:
         overall = "frozen_counter"
+    elif "unconfirmed_recovery" in fail_cats:
+        overall = "unconfirmed_recovery"
     elif "stale_recovery_marker" in fail_cats:
         overall = "stale_recovery_marker"
     elif len(failing) == len(PREVIEW_AUTHORITY_HEALTH_SOURCES) and all(c == "silent_source" for c in fail_cats):
