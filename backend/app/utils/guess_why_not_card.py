@@ -13,6 +13,7 @@ from typing import Any, Mapping, Optional
 
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models.models import (
     Event,
@@ -33,7 +34,6 @@ from app.utils.guess_daily_writer import (
     _classify_market_topic,
     _is_numeric_middle_bracket,
     _parse_utc_datetime,
-    _row_kind_label,
     _target_day_cutoff_utc,
     is_disallowed_daily_subject,
 )
@@ -149,6 +149,14 @@ async def _daily_fun_cap_drop_reason(
     return None
 
 
+def _daily_kind_expr(model: Any = FuturesMarket):
+    return func.coalesce(
+        func.nullif(func.trim(model.llm_sport_category), ""),
+        func.nullif(func.trim(model.category), ""),
+        "other",
+    )
+
+
 async def _daily_volume_rank(
     db: AsyncSession,
     market: FuturesMarket,
@@ -156,17 +164,18 @@ async def _daily_volume_rank(
     per_kind_cut: int = DAILY_PER_KIND_VOLUME_CUT,
 ) -> tuple[int, int]:
     """Return 1-based ``(place_in_kind, cut)`` for Daily's per-kind volume cut."""
-    kind_label = _row_kind_label(market)
     cat_low = str(getattr(market, "category", "") or "").lower()
     mtype_low = str(getattr(market, "market_type", "") or "").lower()
     my_maturity = 0 if (cat_low in _MATURE_MARKET_CATEGORIES and mtype_low not in _SINGLE_GAME_MARKET_TYPES) else 1
     my_vol = getattr(market, "volume_24h", None)
     my_id = int(market.id)
 
-    kind_expr = func.coalesce(
-        func.nullif(func.trim(FuturesMarket.llm_sport_category), ""),
-        func.nullif(func.trim(FuturesMarket.category), ""),
-        "other",
+    kind_expr = _daily_kind_expr(FuturesMarket)
+    target_fm = aliased(FuturesMarket)
+    target_kind_expr = (
+        select(_daily_kind_expr(target_fm))
+        .where(target_fm.id == my_id)
+        .scalar_subquery()
     )
     m_cat = func.lower(func.coalesce(FuturesMarket.category, ""))
     m_type = func.lower(func.coalesce(FuturesMarket.market_type, ""))
@@ -202,7 +211,7 @@ async def _daily_volume_rank(
         await db.execute(
             select(func.count(FuturesMarket.id)).where(
                 FuturesMarket.status == "open",
-                kind_expr == kind_label,
+                kind_expr == target_kind_expr,
                 or_(*ahead_filters),
             )
         )
@@ -225,11 +234,7 @@ async def _daily_global_pool_rank(
     my_vol = getattr(market, "volume_24h", None)
     my_id = int(market.id)
 
-    kind_expr = func.coalesce(
-        func.nullif(func.trim(FuturesMarket.llm_sport_category), ""),
-        func.nullif(func.trim(FuturesMarket.category), ""),
-        "other",
-    )
+    kind_expr = _daily_kind_expr(FuturesMarket)
     m_cat = func.lower(func.coalesce(FuturesMarket.category, ""))
     m_type = func.lower(func.coalesce(FuturesMarket.market_type, ""))
     maturity_expr = case(
