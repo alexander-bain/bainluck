@@ -366,6 +366,7 @@ class TestBeatScheduleCompleteness:
         "snapshot-discover-label-eval-run-daily",
         "snapshot-discover-candidate-pool-daily",
         "snapshot-ranking-slate-daily",
+        "score-fun-night",
         "probability-publication-coverage",
         "import-external-curator-ground-truth-daily",
         "check-ground-truth-health-daily",
