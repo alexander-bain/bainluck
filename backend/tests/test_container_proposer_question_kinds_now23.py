@@ -1998,12 +1998,16 @@ def test_call429_preview_to_refill_parity_and_weak_title_rules() -> None:
         ("Will Morgan Lee suspend a presidential campaign?", "politics"),
         ("Will Alex Rivera rule out a 2028 presidential run?", "politics"),
         ("Will Chris Cole announce he will not run for president?", "politics"),
+        ("Will Taylor Park end her presidential campaign?", "politics"),
+        ("Will Robin Hayes exit the 2028 presidential race?", "politics"),
     ]
     for title, cat in pres_negatives:
         assert classify_question_kind({"name": title, "category": cat}) is None, (title, cat)
 
     pres_positives = [
         ("Will Morgan Reed announce a 2028 presidential run?", "politics"),
+        ("Will Jane Reed announce a 2028 presidential run by end of 2027?", "politics"),
+        ("Will Jane Reed announce a presidential run before the end of the year?", "politics"),
         ("Who will announce a presidential bid before 2028?", "politics"),
         ("Will Dana Brooks launch a presidential campaign in 2027?", "politics"),
         ("Will Taylor Park enter the 2028 presidential race?", "politics"),

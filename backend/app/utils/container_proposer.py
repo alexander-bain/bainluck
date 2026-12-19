@@ -529,7 +529,10 @@ _PRESIDENTIAL_RUN_RE = re.compile(
 _PRESIDENTIAL_RUN_EXCLUDE_RE = re.compile(
     r"\b(?:board|hoa|club|union|student\s+body|fifa|ioc|company|"
     r"won't|will\s+not|not\s+to|decline(?:s|d)?|refuse(?:s|d)?|rule(?:s|d)?\s+out|"
-    r"drop(?:s|ped)?\s+out|withdraw(?:s|n|al)?|suspend(?:s|ed)?|end(?:s|ed)?|quit(?:s)?|exit(?:s|ed)?)\b",
+    r"drop(?:s|ped)?\s+out|withdraw(?:s|n|al)?|suspend(?:s|ed)?|quit(?:s)?|"
+    r"end(?:s|ed)?\s+(?:a|the|his|her|their)\s+(?:20\d{2}\s+)?(?:presidential\s+)?(?:bid|campaign|run|race)|"
+    r"campaign\s+ends|"
+    r"exit(?:s|ed)?\s+(?:the\s+)?(?:20\d{2}\s+)?presidential\s+race)\b",
     re.IGNORECASE,
 )
 _TIME_PERSON_RE = re.compile(r"\btime(?:'s|\u2019s)?\s+person\s+of\s+the\s+year\b", re.IGNORECASE)
