@@ -3314,6 +3314,12 @@ def propose_container_page_for_family(
         if len(sections) >= 5:
             return False
         saved_used = set(used_ids)
+
+        def _rollback() -> bool:
+            used_ids.clear()
+            used_ids.update(saved_used)
+            return False
+
         sec = builder_fn(
             *args,
             family_headline=headline,
@@ -3322,18 +3328,16 @@ def propose_container_page_for_family(
             **kwargs,
         )
         if sec is None:
-            return False
+            return _rollback()
         if podium_by_mid:
             sec_mids = _collect_section_market_ids(sec.get("body"))
             for mid_sec in sec_mids:
                 pod_info = podium_by_mid.get(mid_sec)
                 if pod_info is not None and not (podium_contests[pod_info[0]] <= sec_mids):
-                    used_ids.clear()
-                    used_ids.update(saved_used)
-                    return False
+                    return _rollback()
         variant = str(sec.get("variant") or "")
         if not variant or variant in seen_variants:
-            return
+            return _rollback()
         sec_hl = str(sec.get("common_headline") or "").strip()
         sec_bkey = _heading_base_key(sec_hl, entity_tokens)
         row_texts = _section_row_texts(sec)
@@ -3352,7 +3356,7 @@ def propose_container_page_for_family(
             # Single-market / unified-group casting & contender cards cannot re-derive from contender names;
             # drop if their own heading collided or failed validity checks.
             if is_field_card:
-                return
+                return _rollback()
             topical_hl = _derive_section_headline(
                 variant,
                 row_texts or [str(sec.get("stat_caption") or "")],
@@ -3362,10 +3366,12 @@ def propose_container_page_for_family(
             )
             topical_bkey = _heading_base_key(topical_hl, entity_tokens)
             if (
-                topical_hl.lower() in seen_headlines
+                not topical_hl
+                or _is_dangling_headline_phrase(topical_hl)
+                or topical_hl.lower() in seen_headlines
                 or (topical_bkey and topical_bkey in seen_base_keys)
             ):
-                return
+                return _rollback()
             sec = {**sec, "common_headline": topical_hl}
             sec_hl = topical_hl
             sec_bkey = topical_bkey

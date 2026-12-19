@@ -936,9 +936,16 @@ async def test_now23_snapshot_supplements_low_volume_kinds_and_classifies_live_s
         assert ok, errs
 
 
-def test_now23_grows_ten_new_kinds_podium_bundling_and_question_template_miner() -> None:
+def test_now23_grows_ten_new_kinds_podium_bundling_and_question_template_miner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """NOW 2.3 grows: 10 new explicit kinds, podium bundling invariants, and template mining."""
-    from app.utils.container_proposer import classify_question_kind, propose_top_containers
+    from app.utils import kit_container_page_builder as builder_mod
+    from app.utils.container_proposer import (
+        build_live_kept_collections,
+        classify_question_kind,
+        propose_top_containers,
+    )
     from app.utils.kit_container_page_builder import audit_container_page_invariants
     from app.utils.kit_v1_spec import validate_kit_v1_card
     from app.utils.question_template_miner import (
@@ -1055,4 +1062,70 @@ def test_now23_grows_ten_new_kinds_podium_bundling_and_question_template_miner()
     assert len(tpl_pages) == 1, tpl_res["ranked_audit"]
     assert tpl_pages[0]["question_shape"] == "Will ___ enact a grid battery mandate?"
     assert tpl_pages[0]["section_count"] >= 3
+
+    # 4. build_live_kept_collections refills a kept question_template collection cleanly
+    kept_key = f"roundup:machinery-{tpl_pages[0]['slug']}"
+    refilled = build_live_kept_collections(
+        templated_pool,
+        kept_keys=[kept_key],
+        now=now,
+        min_markets=5,
+    )
+    assert refilled["count"] == 1
+    assert refilled["collections"][0]["kind"] == "question_template"
+    assert refilled["collections"][0]["question_shape"] == "Will ___ enact a grid battery mandate?"
+    assert refilled["collections"][0]["slug"] == tpl_pages[0]["slug"]
+
+    # 5. Rejected section inside _try_append always rolls back consumed market IDs so fallback sees the full contest
+    def _reject_after_consuming_variant(slug, kicker, markets, used_ids, **kwargs):
+        for mk in markets:
+            if int(mk["id"]) in {8121, 8122}:
+                used_ids.add(int(mk["id"]))
+        return {
+            "card_id": f"{slug}-bad-variant",
+            "layout": "stack",
+            "variant": "",
+            "kicker": kicker,
+            "common_headline": "Invalid Variant Card",
+            "stat_caption": "cap",
+            "body": {"items": []},
+        }
+
+    def _reject_colliding_heading(slug, kicker, markets, used_ids, **kwargs):
+        for mk in markets:
+            if int(mk["id"]) in {8121, 8122}:
+                used_ids.add(int(mk["id"]))
+        return {
+            "card_id": f"{slug}-bad-heading",
+            "layout": "casting",
+            "variant": "casting_sheet",
+            "kicker": kicker,
+            "common_headline": "Contest Podium Finishers",
+            "stat_caption": "cap",
+            "body": {"rows": [{"provenance": {"market_id": 8121}}]},
+        }
+
+    with monkeypatch.context() as mp:
+        mp.setattr(builder_mod, "_build_dated_tiles_section", _reject_after_consuming_variant)
+        mp.setattr(builder_mod, "_build_casting_sheet_section", _reject_colliding_heading)
+        rb_res = builder_mod.propose_container_page_for_family(
+            "Contest Podium Finishers",
+            contest_full + contest_two + contest_three,
+            now=now,
+            kicker="SPORTS",
+            family_fingerprint="fp-podium-rollback",
+        )
+        assert rb_res["accepted"], rb_res
+        rb_page = rb_res["page"]
+        rb_sec_mids = [
+            {
+                p.get("provenance", {}).get("market_id")
+                for col in ("rows", "items", "series")
+                for p in (sec.get("body") or {}).get(col, [])
+                if isinstance(p, dict) and isinstance(p.get("provenance"), dict)
+            }
+            for sec in rb_page["sections"]
+        ]
+        # Valley Open (8121, 8122) was consumed by the rejected builders yet survives whole in fallback.
+        assert any({8121, 8122} <= sm for sm in rb_sec_mids), rb_sec_mids
 
