@@ -381,6 +381,7 @@ async def test_cap_order_blind_presentation_great_vs_keep_and_priority(tmp_path:
         pair_cards = items[22:]
         assert all(it["kind"] == "keep_fix_drop" for it in singles)
         assert all(it["kind"] == "compare_pair" for it in pair_cards)
+        assert all(len(it["item_key"]) <= 120 for it in items)
 
         # Pair order must not reveal single order (check first-appearance index mismatch)
         single_titles = [it["card"]["title"] for it in singles]
@@ -773,3 +774,362 @@ async def test_route_blocks_save_and_resume_on_drifted_triple_while_keeping_cont
     finally:
         app.dependency_overrides.clear()
         db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edited_side", ["left", "right"])
+@pytest.mark.parametrize("with_control", [False, True])
+async def test_zero_prior_saves_stale_first_post_refused(
+    tmp_path: Path, monkeypatch, edited_side: str, with_control: bool
+):
+    pairs = _pick_unreserved_pairs(2 if with_control else 1)
+    l_a, r_a = pairs[0]
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    _add_market(db, 6001, l_a[0], l_a[1], "First stale left v1")
+    _add_market(db, 6002, r_a[0], r_a[1], "First stale right v1")
+    cases = [_case_dict(6001, l_a, "First stale left v1", 6002, r_a, "First stale right v1")]
+    if with_control:
+        l_b, r_b = pairs[1]
+        _add_market(db, 6003, l_b[0], l_b[1], "Control left unchanged")
+        _add_market(db, 6004, r_b[0], r_b[1], "Control right unchanged")
+        cases.append(
+            _case_dict(6003, l_b, "Control left unchanged", 6004, r_b, "Control right unchanged")
+        )
+    db.commit()
+
+    orig_manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", orig_manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_get = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_get.status_code == 200
+            items = r_get.json()["items"]
+            assert all(len(it["item_key"]) <= 120 for it in items)
+            left_item = next(
+                it
+                for it in items
+                if it["kind"] == "keep_fix_drop" and it["card"]["title"] == "First stale left v1"
+            )
+            pair_item = next(
+                it
+                for it in items
+                if it["kind"] == "compare_pair"
+                and it["card"]["card_a"]["title"] == "First stale left v1"
+            )
+
+            # Rewrite target or partner in BOTH DB and v1 manifest before any save occurs
+            edit_mid = 6001 if edited_side == "left" else 6002
+            new_left = "First stale left rewritten" if edited_side == "left" else "First stale left v1"
+            new_right = (
+                "First stale right rewritten" if edited_side == "right" else "First stale right v1"
+            )
+            mkt = db.execute(select(FuturesMarket).where(FuturesMarket.id == edit_mid)).scalar_one()
+            mkt.name = new_left if edited_side == "left" else new_right
+            db.commit()
+
+            drifted_cases = [_case_dict(6001, l_a, new_left, 6002, r_a, new_right)]
+            if with_control:
+                l_b, r_b = pairs[1]
+                drifted_cases.append(
+                    _case_dict(6003, l_b, "Control left unchanged", 6004, r_b, "Control right unchanged")
+                )
+            drifted_manifest = _write_manifest(tmp_path, "v1", drifted_cases)
+            monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", drifted_manifest)
+
+            # Zero prior saves: rewritten v1 batch has new digest-bound keys, so the stale key is always 422
+            for stale_item in (left_item, pair_item):
+                r_post = await client.post(
+                    "/api/admin/ranking/label/answers",
+                    json={
+                        "batch_id": "label-pair-retro-v1",
+                        "item_key": stale_item["item_key"],
+                        "position": stale_item["position"],
+                        "answer": "keep",
+                    },
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+                assert r_post.status_code == 422
+
+            saved_rows = db.execute(select(RankingGrade)).scalars().all()
+            assert len(saved_rows) == 0
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_opposite_side_partial_save_withholds_entire_triple(tmp_path: Path, monkeypatch):
+    pairs = _pick_unreserved_pairs(2)
+    (l_a, r_a), (l_b, r_b) = pairs
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    _add_market(db, 7001, l_a[0], l_a[1], "Partial A left")
+    _add_market(db, 7002, r_a[0], r_a[1], "Partial A right")
+    _add_market(db, 7003, l_b[0], l_b[1], "Control B left")
+    _add_market(db, 7004, r_b[0], r_b[1], "Control B right")
+    db.commit()
+
+    orig_manifest = _write_manifest(
+        tmp_path,
+        "v1",
+        [
+            _case_dict(7001, l_a, "Partial A left", 7002, r_a, "Partial A right"),
+            _case_dict(7003, l_b, "Control B left", 7004, r_b, "Control B right"),
+        ],
+    )
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", orig_manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_init = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_init.status_code == 200
+            items = r_init.json()["items"]
+            left_a = next(
+                it
+                for it in items
+                if it["kind"] == "keep_fix_drop" and it["card"]["title"] == "Partial A left"
+            )
+            right_a = next(
+                it
+                for it in items
+                if it["kind"] == "keep_fix_drop" and it["card"]["title"] == "Partial A right"
+            )
+            pair_a = next(
+                it
+                for it in items
+                if it["kind"] == "compare_pair" and it["card"]["card_a"]["title"] == "Partial A left"
+            )
+
+            # Save ONLY left single of Triple A
+            r_save_left = await client.post(
+                "/api/admin/ranking/label/answers",
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "item_key": left_a["item_key"],
+                    "position": left_a["position"],
+                    "answer": "great",
+                },
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_save_left.status_code == 200
+
+            # Rewrite ONLY the opposite side (right single) in DB and v1 manifest
+            mkt = db.execute(select(FuturesMarket).where(FuturesMarket.id == 7002)).scalar_one()
+            mkt.name = "Partial A right rewritten"
+            db.commit()
+            drifted_v1 = _write_manifest(
+                tmp_path,
+                "v1",
+                [
+                    _case_dict(7001, l_a, "Partial A left", 7002, r_a, "Partial A right rewritten"),
+                    _case_dict(7003, l_b, "Control B left", 7004, r_b, "Control B right"),
+                ],
+            )
+            monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", drifted_v1)
+
+            # Reload hides ALL of Triple A; only Control B (3 items) remains
+            r_reload = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_reload.status_code == 200
+            body = r_reload.json()
+            assert body["total_items"] == 3
+            assert body["already_completed"] == 0
+            assert all("Partial A" not in json.dumps(it) for it in body["items"])
+
+            # Stale POST for right_a or pair_a is rejected with 422 and writes no new row
+            for stale_it in (right_a, pair_a):
+                r_block = await client.post(
+                    "/api/admin/ranking/label/answers",
+                    json={
+                        "batch_id": "label-pair-retro-v1",
+                        "item_key": stale_it["item_key"],
+                        "position": stale_it["position"],
+                        "answer": "keep",
+                    },
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+                assert r_block.status_code == 422
+            assert len(db.execute(select(RankingGrade)).scalars().all()) == 1
+
+            # Fresh v2 with updated wording starts cleanly at 0/3 for Triple A (0/6 total)
+            fresh_v2 = _write_manifest(
+                tmp_path,
+                "v2",
+                [
+                    _case_dict(7001, l_a, "Partial A left", 7002, r_a, "Partial A right rewritten"),
+                    _case_dict(7003, l_b, "Control B left", 7004, r_b, "Control B right"),
+                ],
+            )
+            monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", fresh_v2)
+            r_v2 = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v2",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_v2.status_code == 200
+            v2_body = r_v2.json()
+            assert v2_body["total_items"] == 6
+            assert v2_body["already_completed"] == 0
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_wording_drift_full_matrix_72_states_and_malformed_key(tmp_path: Path):
+    """Covers v1/v2 x 6 saved subsets x 2 edited sides x 3 drift modes (72 states) + malformed key."""
+    pairs = _pick_unreserved_pairs(1)
+    l0, r0 = pairs[0]
+    orig_left, orig_right = "Matrix left v1", "Matrix right v1"
+    rewritten_left, rewritten_right = "Matrix left rewritten", "Matrix right rewritten"
+    saved_subsets = ("none", "left_only", "right_only", "pair_only", "left_and_right", "all_3")
+    drift_modes = ("db_only", "manifest_only", "both_simultaneous")
+
+    checked = 0
+    for version in ("v1", "v2"):
+        for saved_subset in saved_subsets:
+            for edited_side in ("left", "right"):
+                for drift_mode in drift_modes:
+                    checked += 1
+                    engine, session = _make_db_session()
+                    try:
+                        _add_market(session, 8001, l0[0], l0[1], orig_left)
+                        _add_market(session, 8002, r0[0], r0[1], orig_right)
+                        session.commit()
+                        db = _AsyncSessionAdapter(session)
+
+                        init_manifest = _write_manifest(
+                            tmp_path,
+                            "v1",
+                            [_case_dict(8001, l0, orig_left, 8002, r0, orig_right)],
+                        )
+                        v1_items = (
+                            await pair_retro_inbox.specs(db, None, manifest_path=init_manifest)
+                        )[0]["real_items"]
+                        left_it = next(
+                            it
+                            for it in v1_items
+                            if it["kind"] == "keep_fix_drop" and it["card"]["title"] == orig_left
+                        )
+                        right_it = next(
+                            it
+                            for it in v1_items
+                            if it["kind"] == "keep_fix_drop" and it["card"]["title"] == orig_right
+                        )
+                        pair_it = next(it for it in v1_items if it["kind"] == "compare_pair")
+
+                        subset_map = {
+                            "none": (),
+                            "left_only": (left_it,),
+                            "right_only": (right_it,),
+                            "pair_only": (pair_it,),
+                            "left_and_right": (left_it, right_it),
+                            "all_3": (left_it, right_it, pair_it),
+                        }
+                        for pos, it in enumerate(subset_map[saved_subset], 1):
+                            session.add(
+                                build_ranking_grade(
+                                    slate_id="label-pair-retro-v1",
+                                    surface=SURFACE_LABEL_TRIAGE,
+                                    grader="acct-a",
+                                    expert=True,
+                                    item_key=it["item_key"],
+                                    position=pos,
+                                    grade=encode_label_grade(SURFACE_LABEL_TRIAGE, "keep"),
+                                    served_card=it,
+                                    graded_at=datetime(2025, 3, 10, 12, pos, tzinfo=timezone.utc),
+                                )
+                            )
+                        session.commit()
+
+                        db_changed = drift_mode in ("db_only", "both_simultaneous")
+                        manifest_changed = drift_mode in ("manifest_only", "both_simultaneous")
+                        if db_changed:
+                            mid = 8001 if edited_side == "left" else 8002
+                            mkt = session.execute(
+                                select(FuturesMarket).where(FuturesMarket.id == mid)
+                            ).scalar_one()
+                            mkt.name = rewritten_left if edited_side == "left" else rewritten_right
+                            session.commit()
+
+                        m_left = rewritten_left if (manifest_changed and edited_side == "left") else orig_left
+                        m_right = (
+                            rewritten_right if (manifest_changed and edited_side == "right") else orig_right
+                        )
+                        reloaded_manifest = _write_manifest(
+                            tmp_path,
+                            version,
+                            [_case_dict(8001, l0, m_left, 8002, r0, m_right)],
+                        )
+                        reloaded = await pair_retro_inbox.specs(
+                            db, None, manifest_path=reloaded_manifest
+                        )
+
+                        if version == "v1":
+                            if drift_mode == "both_simultaneous" and saved_subset == "none":
+                                # Fresh v1 with no prior saves admits new wording with NEW keys only
+                                assert len(reloaded) == 1
+                                new_keys = {it["item_key"] for it in reloaded[0]["real_items"]}
+                                old_keys = {it["item_key"] for it in v1_items}
+                                assert new_keys.isdisjoint(old_keys)
+                            else:
+                                assert reloaded == [], (
+                                    f"Admitted drifted v1 state: {saved_subset=} {edited_side=} {drift_mode=}"
+                                )
+                        else:
+                            if drift_mode in ("db_only", "manifest_only"):
+                                assert reloaded == []
+                            else:
+                                assert len(reloaded) == 1
+                                assert len(reloaded[0]["real_items"]) == 3
+                                assert all(len(it["item_key"]) <= 120 for it in reloaded[0]["real_items"])
+                    finally:
+                        session.close()
+                        engine.dispose()
+
+    assert checked == 72
+
+    # Malformed saved item_key under label-pair-retro-v1 fails closed
+    engine, session = _make_db_session()
+    try:
+        _add_market(session, 8001, l0[0], l0[1], orig_left)
+        _add_market(session, 8002, r0[0], r0[1], orig_right)
+        manifest = _write_manifest(
+            tmp_path, "v1", [_case_dict(8001, l0, orig_left, 8002, r0, orig_right)]
+        )
+        session.add(
+            build_ranking_grade(
+                slate_id="label-pair-retro-v1",
+                surface=SURFACE_LABEL_TRIAGE,
+                grader="acct-a",
+                expert=True,
+                item_key="retro:v1:legacy-unhashed-key",
+                position=1,
+                grade=encode_label_grade(SURFACE_LABEL_TRIAGE, "keep"),
+                served_card={"kind": "keep_fix_drop", "card": {"title": orig_left}},
+                graded_at=datetime(2025, 3, 10, 12, 0, tzinfo=timezone.utc),
+            )
+        )
+        session.commit()
+        assert (
+            await pair_retro_inbox.specs(_AsyncSessionAdapter(session), None, manifest_path=manifest)
+            == []
+        )
+    finally:
+        session.close()
+        engine.dispose()

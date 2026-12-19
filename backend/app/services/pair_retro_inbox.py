@@ -43,6 +43,9 @@ MAX_SINGLES = 22
 
 _VERSION_RE = re.compile(r"^v[1-9][0-9]*$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_ITEM_KEY_RE = re.compile(
+    r"^retro:(v[1-9][0-9]*):([0-9a-f]{16}):(single|pair):([0-9a-f]{24})$"
+)
 _ALLOWED_DB_STATUSES = frozenset({"open", "closed", "settled"})
 
 MarketKey = tuple[str, str]
@@ -57,6 +60,23 @@ def _pair_wording_sha256(left_title: str, right_title: str) -> str:
     return _sha256_text(
         json.dumps([left_title.strip(), right_title.strip()], separators=(",", ":"))
     )
+
+
+def _triple_wording_sha256(left: Mapping[str, Any], right: Mapping[str, Any]) -> str:
+    """Bind both component identities and titles in displayed order."""
+    payload = [
+        [left["source"], left["external_id"], left["title"].strip()],
+        [right["source"], right["external_id"], right["title"].strip()],
+    ]
+    return _sha256_text(json.dumps(payload, separators=(",", ":")))
+
+
+def _single_id_token(source: str, external_id: str) -> str:
+    return _sha256_text(json.dumps([source, external_id], separators=(",", ":")))[:24]
+
+
+def _pair_id_token(left: MarketKey, right: MarketKey) -> str:
+    return _sha256_text(json.dumps(sorted([left, right]), separators=(",", ":")))[:24]
 
 
 def _saved_wording_digest(served_card_json: Any) -> str | None:
@@ -92,21 +112,29 @@ def _saved_wording_digest(served_card_json: Any) -> str | None:
 
 async def _load_issued_wording_digests(
     db: AsyncSession, batch_id: str
-) -> dict[str, set[str | None]]:
-    """Load saved wording digests per item key for ``batch_id`` (no grader/answer leak)."""
+) -> tuple[dict[tuple[str, str], set[tuple[str, str | None]]], bool]:
+    """Load saved triple+card digests by stable identity slot (no grader/answer leak)."""
+    expected_version = batch_id.removeprefix(RETRO_PREFIX)
     res = await db.execute(
         select(RankingGrade.item_key, RankingGrade.served_card_json).where(
             RankingGrade.surface == SURFACE_LABEL_TRIAGE,
             RankingGrade.slate_id == batch_id,
         )
     )
-    issued: dict[str, set[str | None]] = {}
+    issued: dict[tuple[str, str], set[tuple[str, str | None]]] = {}
+    has_malformed = False
     for item_key, served_card_json in res.all():
         key = str(item_key or "")
-        if not key:
+        match = _ITEM_KEY_RE.fullmatch(key)
+        if match is None or match.group(1) != expected_version:
+            has_malformed = True
             continue
-        issued.setdefault(key, set()).add(_saved_wording_digest(served_card_json))
-    return issued
+        _version, digest16, kind, id_token = match.groups()
+        slot = (kind, id_token)
+        issued.setdefault(slot, set()).add(
+            (digest16, _saved_wording_digest(served_card_json))
+        )
+    return issued, has_malformed
 
 
 def is_reserved_market(source: str, external_id: str) -> bool:
@@ -121,13 +149,22 @@ def is_reserved_pair(left: MarketKey, right: MarketKey) -> bool:
     return _sha256_text(key)[0] in "0123"
 
 
-def single_item_key(version: str, source: str, external_id: str) -> str:
-    return f"retro:{version}:single:{source}:{external_id}"
+def single_item_key(
+    version: str, source: str, external_id: str, triple_digest: str
+) -> str:
+    return (
+        f"retro:{version}:{triple_digest[:16]}:"
+        f"single:{_single_id_token(source, external_id)}"
+    )
 
 
-def pair_item_key(version: str, left: MarketKey, right: MarketKey) -> str:
-    identity = json.dumps(sorted([left, right]), separators=(",", ":"))
-    return f"retro:{version}:pair:{_sha256_text(identity)}"
+def pair_item_key(
+    version: str, left: MarketKey, right: MarketKey, triple_digest: str
+) -> str:
+    return (
+        f"retro:{version}:{triple_digest[:16]}:"
+        f"pair:{_pair_id_token(left, right)}"
+    )
 
 
 def load_manifest(path: Path | None = None) -> dict[str, Any] | None:
@@ -300,7 +337,9 @@ async def specs(
         for row in res.all()
     }
 
-    issued_by_key = await _load_issued_wording_digests(db, batch_id)
+    issued_by_slot, has_malformed = await _load_issued_wording_digests(db, batch_id)
+    if has_malformed:
+        return []
 
     admitted: list[dict[str, Any]] = []
     seen_pairs: set[str] = set()
@@ -314,11 +353,11 @@ async def specs(
         right = case["right"]
         left_ext = (left["source"], left["external_id"])
         right_ext = (right["source"], right["external_id"])
-        left_key = single_item_key(version, *left_ext)
-        right_key = single_item_key(version, *right_ext)
-        p_key = pair_item_key(version, left_ext, right_ext)
+        left_tok = _single_id_token(*left_ext)
+        right_tok = _single_id_token(*right_ext)
+        pair_tok = _pair_id_token(left_ext, right_ext)
         if (
-            p_key in seen_pairs
+            pair_tok in seen_pairs
             or left_ext in seen_components
             or right_ext in seen_components
             or left["market_id"] in seen_mids
@@ -329,22 +368,38 @@ async def specs(
             continue
         if not _matches_db_row(right, by_mid.get(right["market_id"]), allowed_categories):
             continue
-        expected_digests = (
-            (left_key, left["title_sha256"]),
-            (right_key, right["title_sha256"]),
-            (p_key, _pair_wording_sha256(left["title"], right["title"])),
+        t_digest = _triple_wording_sha256(left, right)
+        d16 = t_digest[:16]
+        left_key = single_item_key(version, *left_ext, t_digest)
+        right_key = single_item_key(version, *right_ext, t_digest)
+        p_key = pair_item_key(version, left_ext, right_ext, t_digest)
+        expected_slots = (
+            (("single", left_tok), (d16, left["title_sha256"])),
+            (("single", right_tok), (d16, right["title_sha256"])),
+            (
+                ("pair", pair_tok),
+                (d16, _pair_wording_sha256(left["title"], right["title"])),
+            ),
         )
         if any(
-            key in issued_by_key and issued_by_key[key] != {expected_digest}
-            for key, expected_digest in expected_digests
+            slot in issued_by_slot and issued_by_slot[slot] != {expected}
+            for slot, expected in expected_slots
         ):
             continue
-        seen_pairs.add(p_key)
+        seen_pairs.add(pair_tok)
         seen_components.add(left_ext)
         seen_components.add(right_ext)
         seen_mids.add(left["market_id"])
         seen_mids.add(right["market_id"])
-        admitted.append({"left": left, "right": right, "pair_key": p_key})
+        admitted.append(
+            {
+                "left": left,
+                "right": right,
+                "left_key": left_key,
+                "right_key": right_key,
+                "pair_key": p_key,
+            }
+        )
 
     if not admitted:
         return []
@@ -354,8 +409,10 @@ async def specs(
     for case in admitted:
         left = case["left"]
         right = case["right"]
-        for comp in (left, right):
-            s_key = single_item_key(version, comp["source"], comp["external_id"])
+        for comp, s_key in (
+            (left, case["left_key"]),
+            (right, case["right_key"]),
+        ):
             item = _triage_card(
                 item_key=s_key,
                 title=comp["title"],
