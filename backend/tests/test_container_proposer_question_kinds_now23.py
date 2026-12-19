@@ -1713,3 +1713,100 @@ def test_now23_grows_podium_contest_identity_and_template_refill_identity() -> N
     assert set(pod_fams_same[0].member_ids) == {9981, 9982, 9983, 9984, 9985, 9986}
 
 
+def test_now23_grows_explicit_kind_relationship_precision_and_kept_collections() -> None:
+    """Coordinator CHANGES at 30cdf4e1e2: require relationship evidence across new kinds."""
+    from app.utils.container_proposer import (
+        build_live_kept_collections,
+        classify_question_kind,
+        propose_top_containers,
+    )
+
+    now = datetime(2025, 4, 10, 12, 0, tzinfo=timezone.utc)
+    entities = [
+        ("Cascadia", 6),
+        ("Redwood", 12),
+        ("Sonora", 18),
+        ("Highland", 35),
+        ("Boreal", 60),
+        ("Cimarron", 80),
+        ("Alameda", 100),
+        ("Paloma", 120),
+        ("Solstice", 140),
+        ("Ventura", 160),
+        ("Sequoia", 180),
+    ]
+
+    # Exact exclusions (including Coordinator's 3 repros and sibling-kind false positives)
+    negatives = [
+        ("Will Tropical Storm Cascadia be downgraded to a depression?", "weather"),
+        ("Will firmware v3 be downgraded on Redwood devices?", "tech"),
+        ("Will Cascadia acquire a rare painting?", "culture"),
+        ("Will Metro Hawks acquire a starting pitcher?", "sports"),
+        ("Will rain delay Coachella?", "entertainment"),
+        ("Will Coachella ticket prices pass $900?", "entertainment"),
+        ("Will Northbridge be relegated to a supporting role?", "entertainment"),
+        ("Will Cascadia release a photo album?", "culture"),
+        ("Will Redline use the default password setting?", "tech"),
+        ("Will Jordan win the HOA board presidential run?", "politics"),
+        ("Will Russia launch military strikes this winter?", "politics"),
+    ]
+    for title, cat in negatives:
+        assert classify_question_kind({"name": title, "category": cat}) is None, (title, cat)
+
+    # Genuine positives stay matched
+    positives = [
+        ("Will Meridian Corp get a credit rating downgrade?", "economics", "downgrades"),
+        ("Will Harbor Debt be downgraded to junk by Moody's?", "economics", "downgrades"),
+        ("Will CloudForge be acquired by Apex Holdings?", "tech", "acquisitions"),
+        ("Will Apex Holdings acquire startup CloudForge?", "economics", "acquisitions"),
+        ("Will Lunar Pulse headline Coachella 2027?", "entertainment", "festival_performers"),
+        ("Will Nova Choir perform at Glastonbury?", "entertainment", "festival_performers"),
+        ("Will Northbridge FC be relegated from Premier League?", "sports", "relegation"),
+        ("Will Starlight Nova release a new album before 2027?", "music", "album_releases"),
+        ("Will Harbor Airlines file for Chapter 11 bankruptcy?", "economics", "defaults_and_bankruptcies"),
+        ("Will Morgan Reed announce a 2028 presidential run?", "politics", "presidential_run_announcements"),
+        ("Will Russia cut gas transit to Central Europe in 2026?", "politics", "what_russia_will_do"),
+    ]
+    for title, cat, expected_kind in positives:
+        spec = classify_question_kind({"name": title, "category": cat})
+        assert spec is not None and spec.kind == expected_kind, (title, cat, spec)
+
+    # End-to-end discovery + kept-collection refill reject all three Coordinator decoy pools
+    def _decoy_pool(start_id: int, tmpl: str, cat: str) -> list[dict[str, Any]]:
+        return [
+            _make_market(
+                start_id + idx,
+                tmpl.format(name=name),
+                category=cat,
+                group_id=f"decoy-{start_id}-{idx}",
+                prob=0.10 + 0.07 * idx,
+                res_days=rd,
+                now=now,
+            )
+            for idx, (name, rd) in enumerate(entities)
+        ]
+
+    for start_id, tmpl, cat, forbidden_kind in [
+        (10100, "Will Tropical Storm {name} be downgraded to a depression?", "weather", "downgrades"),
+        (10200, "Will {name} acquire a rare painting?", "culture", "acquisitions"),
+        (10300, "Will rain delay {name} at Coachella?", "entertainment", "festival_performers"),
+    ]:
+        pool = _decoy_pool(start_id, tmpl, cat)
+        res = propose_top_containers(pool, now=now, min_markets=5, max_proposals=50)
+        assert not any(p.get("question_kind") == forbidden_kind for p in res["pages"]), (forbidden_kind, res["pages"])
+        kept = build_live_kept_collections(pool, kept_keys={forbidden_kind}, now=now, min_markets=5)
+        assert kept["count"] == 0, (forbidden_kind, kept["collections"])
+
+    # Genuine positive pools still propose and refill cleanly in both discovery and kept collections
+    for start_id, tmpl, cat, expected_kind in [
+        (10400, "Will {name} Corp get a credit rating downgrade?", "economics", "downgrades"),
+        (10500, "Will {name} Corp be acquired by Apex Holdings?", "economics", "acquisitions"),
+        (10600, "Will {name} headline Coachella 2027?", "entertainment", "festival_performers"),
+    ]:
+        pool = _decoy_pool(start_id, tmpl, cat)
+        res = propose_top_containers(pool, now=now, min_markets=5, max_proposals=50)
+        assert any(p.get("question_kind") == expected_kind for p in res["pages"]), (expected_kind, res["ranked_audit"])
+        kept = build_live_kept_collections(pool, kept_keys={expected_kind}, now=now, min_markets=5)
+        assert kept["count"] == 1 and kept["collections"][0]["question_kind"] == expected_kind
+
+

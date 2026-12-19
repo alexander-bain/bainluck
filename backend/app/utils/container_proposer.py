@@ -450,12 +450,13 @@ def _matches_award_winners(title: str, _market: Mapping[str, Any]) -> bool:
 
 _ALBUM_RELEASE_INCLUDE_RE = re.compile(
     r"\b(?:release|drop)\s+(?:a|an|new|his|her|their|the)?\s*(?:new\s+)?(?:studio\s+)?album\b"
-    r"|\bnew\s+album\b",
+    r"|\bnew\s+(?:studio\s+)?album\b",
     re.IGNORECASE,
 )
 _ALBUM_RELEASE_EXCLUDE_RE = re.compile(
     r"\b(?:delay(?:ed|s)?|postpon(?:ed|e|es|ement)|pushed\s+back|album\s+of\s+the\s+year|"
-    r"grammy|sales|copies|streams|billboard|chart)\b",
+    r"grammy|sales|copies|streams|billboard|chart|photo\s+album|stamp\s+album|"
+    r"wedding\s+album|baby\s+album|scrapbook|sticker\s+album|cancel(?:ed|led)?)\b",
     re.IGNORECASE,
 )
 _RUSSIA_INCLUDE_RE = re.compile(r"\b(?:russia|russian|kremlin|moscow)\b", re.IGNORECASE)
@@ -469,12 +470,32 @@ _FESTIVAL_NAMES = (
     r"reading\s+(?:and|&)\s+leeds|electric\s+daisy\s+carnival|music\s+festival"
 )
 _FESTIVAL_INCLUDE_RE = re.compile(
-    rf"\b(?:(?:{_FESTIVAL_NAMES})\b|(?:perform|headline|lineup|setlist)\b[^?!]*\bfestival\b)",
+    rf"\b(?:perform(?:er|s|ing)?|headline(?:r|s|d)?|headlining|lineup|setlist|"
+    rf"open\s+for|play\s+(?:at\s+)?|appear\s+(?:at\s+)?|book(?:ed)?\s+for|sing\s+at|"
+    rf"guest\s+at|reunite\s+at)\b[^?!]{{0,50}}\b(?:{_FESTIVAL_NAMES})\b"
+    rf"|\b(?:{_FESTIVAL_NAMES})\b[^?!]{{0,40}}\b(?:perform(?:er|s|ing|ance)?|"
+    rf"headline(?:r|s|d)?|headlining|lineup|setlist|act|artist|guest)\b",
     re.IGNORECASE,
 )
-_FESTIVAL_EXCLUDE_RE = re.compile(r"\b(?:super\s+bowl|halftime|film\s+festival)\b", re.IGNORECASE)
-_DOWNGRADE_INCLUDE_RE = re.compile(r"\bdowngrad(?:ed|e|es|ing)\b", re.IGNORECASE)
-_DOWNGRADE_EXCLUDE_RE = re.compile(r"\b(?:firmware|software|windows|ios|android)\b", re.IGNORECASE)
+_FESTIVAL_EXCLUDE_RE = re.compile(
+    r"\b(?:super\s+bowl|halftime|film\s+festival|rain|weather|storm|wind|heat|"
+    r"temp(?:erature)?|delay(?:ed)?|cancel(?:ed|led)?|postpon(?:ed)?|attendance|"
+    r"ticket(?:s)?|price|pass(?:es)?|arrest|crime|security)\b",
+    re.IGNORECASE,
+)
+_DOWNGRADE_INCLUDE_RE = re.compile(
+    r"\b(?:credit(?:\s+rating)?|debt|bond|sovereign|stock|equity|analyst|rating|"
+    r"moody'?s|s&p|fitch|investment[\s-]+grade|junk)\b[^?!]{0,40}\bdowngrad(?:ed|e|es|ing)\b"
+    r"|\bdowngrad(?:ed|e|es|ing)\b[^?!]{0,40}\b(?:credit(?:\s+rating)?|rating|debt|bond|stock|"
+    r"outlook|to\s+junk|below\s+investment[\s-]+grade|by\s+(?:moody'?s|s&p|fitch)|notch(?:es)?)\b",
+    re.IGNORECASE,
+)
+_DOWNGRADE_EXCLUDE_RE = re.compile(
+    r"\b(?:firmware|software|windows|ios|android|tropical\s+(?:storm|cyclone)|hurricane|"
+    r"typhoon|depression|weather|storm|warning|advisory|alert|severity|injury|"
+    r"status|questionable|doubtful)\b",
+    re.IGNORECASE,
+)
 _BANKRUPTCY_INCLUDE_RE = re.compile(
     r"\b(?:file\s+for\s+bankruptcy|declare\s+bankruptcy|announce\s+bankruptcy|go\s+bankrupt|"
     r"chapter\s+(?:7|11|13)\s+bankruptcy|sovereign\s+default|default\s+on\s+(?:its\s+|their\s+|sovereign\s+)?debt)\b"
@@ -482,7 +503,8 @@ _BANKRUPTCY_INCLUDE_RE = re.compile(
     re.IGNORECASE,
 )
 _BANKRUPTCY_EXCLUDE_RE = re.compile(
-    r"\b(?:hearing|trial|lawsuit|court|by\s+default|default\s+setting|delay(?:ed)?|postponed)\b",
+    r"\b(?:hearing|trial|lawsuit|court|by\s+default|default\s+setting|delay(?:ed)?|postponed|"
+    r"password|browser|template|option|config|forfeit)\b",
     re.IGNORECASE,
 )
 _PRESIDENTIAL_RUN_RE = re.compile(
@@ -491,21 +513,55 @@ _PRESIDENTIAL_RUN_RE = re.compile(
     r"file\s+to\s+run\s+for\s+president)\b",
     re.IGNORECASE,
 )
+_PRESIDENTIAL_RUN_EXCLUDE_RE = re.compile(
+    r"\b(?:board|hoa|club|union|student\s+body|fifa|ioc|company)\b",
+    re.IGNORECASE,
+)
 _TIME_PERSON_RE = re.compile(r"\btime(?:'s|\u2019s)?\s+person\s+of\s+the\s+year\b", re.IGNORECASE)
 _ACQUISITIONS_RE = re.compile(
-    r"\b(?:acquir(?:e|ed)|acquisition\s+of|acquihir(?:e|ed))\b",
+    r"\b(?:acquir(?:e|ed|es|ing)|acquisition\s+of|acquihir(?:e|ed))\b",
+    re.IGNORECASE,
+)
+_ACQUISITIONS_CORP_CUE_RE = re.compile(
+    r"\b(?:acquihir(?:e|ed)|be\s+acquir(?:ed|e)|"
+    r"company|corp(?:oration)?|inc\.?|llc|ltd\.?|plc|"
+    r"holdings?|firm|startup|studio|bank|airline|label|platform|network|business|"
+    r"stake|majority\s+stake|subsidiary|brand)\b",
     re.IGNORECASE,
 )
 _ACQUISITIONS_EXCLUDE_RE = re.compile(
-    r"\b(?:quarterback|coach|pitcher|forward|guard|center|roster|trade\s+deadline|draft\s+pick)\b",
+    r"\b(?:quarterback|coach|pitcher|forward|guard|center|roster|trade\s+deadline|draft\s+pick|"
+    r"free\s+agent|player|painting|artwork|art|sculpture|artifact|fossil|collectible|"
+    r"museum|gallery|collector|mansion|house|home|island|land|real\s+estate|"
+    r"license|patent|visa|citizenship|degree|award|medal|trophy)\b",
     re.IGNORECASE,
 )
 _RELEGATION_RE = re.compile(r"\brelegat(?:ed|es|e|ing|ion)\b", re.IGNORECASE)
+_RELEGATION_SPORTS_CUE_RE = re.compile(
+    r"\b(?:premier\s+league|la\s+liga|serie\s+a|bundesliga|ligue\s+1|championship|"
+    r"division|league|club|fc|united|city|rovers|wanderers|athletic|hotspur|albion|"
+    r"relegation\s+zone|top\s+flight|drop\s+down)\b",
+    re.IGNORECASE,
+)
+_RELEGATION_EXCLUDE_RE = re.compile(
+    r"\b(?:role|background|committee|footnote|supporting|backup|second\s+fiddle|bench|g-league)\b",
+    re.IGNORECASE,
+)
 _PODIUM_TRIGGER_RE = re.compile(
     r"\b(?:1st|first|2nd|second|3rd|third)\s+place\b|\bfinish(?:es|ing)?\s+(?:1st|2nd|3rd)\b|"
     r"\brunner[\s-]+up\b|\b(?:gold|silver|bronze)\s+medal\b",
     re.IGNORECASE,
 )
+_NON_FINANCIAL_CATEGORIES = frozenset({"weather", "culture", "entertainment", "music", "film", "sports"})
+_NON_CULTURE_CATEGORIES = frozenset({"weather", "sports"})
+
+
+def _market_cats(market: Mapping[str, Any]) -> set[str]:
+    return {
+        str(market.get(k) or "").strip().lower()
+        for k in ("category", "llm_sport_category")
+        if str(market.get(k) or "").strip()
+    }
 
 
 def _matches_what_russia_will_do(title: str, market: Mapping[str, Any]) -> bool:
@@ -513,10 +569,41 @@ def _matches_what_russia_will_do(title: str, market: Mapping[str, Any]) -> bool:
         return False
     if _RUSSIA_COMBAT_EXCLUDE_RE.search(title):
         return False
-    cat = str(market.get("category") or "").strip().lower()
-    if cat in _RELEASE_SPORTS_CATEGORIES:
+    if _market_cats(market) & _RELEASE_SPORTS_CATEGORIES:
         return False
     return _passes_scout_taste_and_harm(title, str(market.get("description") or "") or None)
+
+
+def _matches_album_releases(title: str, market: Mapping[str, Any]) -> bool:
+    if not _ALBUM_RELEASE_INCLUDE_RE.search(title) or _ALBUM_RELEASE_EXCLUDE_RE.search(title):
+        return False
+    return not (_market_cats(market) & _NON_CULTURE_CATEGORIES)
+
+
+def _matches_relegation(title: str, market: Mapping[str, Any]) -> bool:
+    if not _RELEGATION_RE.search(title) or _RELEGATION_EXCLUDE_RE.search(title):
+        return False
+    return bool((_market_cats(market) & _RELEASE_SPORTS_CATEGORIES) or _RELEGATION_SPORTS_CUE_RE.search(title))
+
+
+def _matches_festival_performers(title: str, market: Mapping[str, Any]) -> bool:
+    if not _FESTIVAL_INCLUDE_RE.search(title) or _FESTIVAL_EXCLUDE_RE.search(title):
+        return False
+    return "weather" not in _market_cats(market)
+
+
+def _matches_downgrades(title: str, market: Mapping[str, Any]) -> bool:
+    if not _DOWNGRADE_INCLUDE_RE.search(title) or _DOWNGRADE_EXCLUDE_RE.search(title):
+        return False
+    return not (_market_cats(market) & _NON_CULTURE_CATEGORIES)
+
+
+def _matches_acquisitions(title: str, market: Mapping[str, Any]) -> bool:
+    if not _ACQUISITIONS_RE.search(title) or _ACQUISITIONS_EXCLUDE_RE.search(title):
+        return False
+    if _market_cats(market) & _NON_FINANCIAL_CATEGORIES:
+        return False
+    return bool(_ACQUISITIONS_CORP_CUE_RE.search(title))
 
 
 def _matches_podium_chances(title: str, market: Mapping[str, Any]) -> bool:
@@ -610,6 +697,7 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         kicker="ENTERTAINMENT",
         include_re=_ALBUM_RELEASE_INCLUDE_RE,
         exclude_re=_ALBUM_RELEASE_EXCLUDE_RE,
+        matcher=_matches_album_releases,
     ),
     QuestionKindSpec(
         kind="what_russia_will_do",
@@ -626,6 +714,8 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         title="Relegation Outlook",
         kicker="SPORTS",
         include_re=_RELEGATION_RE,
+        exclude_re=_RELEGATION_EXCLUDE_RE,
+        matcher=_matches_relegation,
     ),
     QuestionKindSpec(
         kind="festival_performers",
@@ -634,6 +724,7 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         kicker="ENTERTAINMENT",
         include_re=_FESTIVAL_INCLUDE_RE,
         exclude_re=_FESTIVAL_EXCLUDE_RE,
+        matcher=_matches_festival_performers,
         allow_single_event=True,
     ),
     QuestionKindSpec(
@@ -643,6 +734,7 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         kicker="ECONOMICS",
         include_re=_DOWNGRADE_INCLUDE_RE,
         exclude_re=_DOWNGRADE_EXCLUDE_RE,
+        matcher=_matches_downgrades,
     ),
     QuestionKindSpec(
         kind="defaults_and_bankruptcies",
@@ -658,6 +750,7 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         title="Presidential Run Announcements",
         kicker="POLITICS",
         include_re=_PRESIDENTIAL_RUN_RE,
+        exclude_re=_PRESIDENTIAL_RUN_EXCLUDE_RE,
     ),
     QuestionKindSpec(
         kind="time_person_of_the_year",
@@ -674,6 +767,7 @@ QUESTION_KIND_SPECS: tuple[QuestionKindSpec, ...] = (
         kicker="ECONOMICS",
         include_re=_ACQUISITIONS_RE,
         exclude_re=_ACQUISITIONS_EXCLUDE_RE,
+        matcher=_matches_acquisitions,
     ),
     QuestionKindSpec(
         kind="podium_chances",
