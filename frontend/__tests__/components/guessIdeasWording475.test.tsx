@@ -1,0 +1,207 @@
+/** @jest-environment jsdom */
+
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import LabelPage from "@/app/grade/label/page";
+import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
+import { sha256Hex } from "@/lib/sha256";
+import { batchesPath, batchDetailPath, batchSummaryPath } from "@/lib/ranking/unifiedLabelSession";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+jest.mock("@/components/AuthProvider", () => ({
+  useOptionalAuthContext: () => ({ user: { uid: "acct-owner" } }),
+}));
+jest.mock("@/components/admin/AdminAuthProvider", () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+  useAdminAuth: () => ({ mode: "account", accessLevel: "owner", secret: "", email: null }),
+}));
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+jest.mock("@/components/admin/LabelProgress", () => () => null);
+jest.mock("@/lib/discoverInteractions", () => ({ setDiscoverLearningGate: () => {} }));
+jest.mock("@/lib/adminFetch", () => ({
+  AdminApiError: jest.requireActual("@/lib/adminFetch").AdminApiError,
+  adminFetchJSON: jest.fn(),
+  adminFetch: jest.fn(),
+  isAdminAuthError: () => false,
+}));
+
+const read = adminFetchJSON as jest.Mock;
+const write = adminFetch as jest.Mock;
+
+const BATCH_ID = "label-guess-ideas-v1-01";
+const SURFACE = "label_triage";
+const CHOICES = [
+  { value: "great", label: "Great", hint: "Standout card." },
+  { value: "keep", label: "Keep", hint: "Good as it is." },
+  { value: "fix", label: "Fix", hint: "Needs better words." },
+  { value: "dull", label: "Dull", hint: "Not interesting." },
+  { value: "drop", label: "Drop", hint: "Wrong or broken." },
+];
+const CANONICAL_KEY = "fun:kalshi:elig-1";
+const ORIG_TITLE = "Will it snow at Paperport 1?";
+const UPDATED_TITLE = "Will it rain at Paperport 1 updated?";
+
+const META = {
+  batch_id: BATCH_ID,
+  surface: SURFACE,
+  question_kind: "keep_fix_drop",
+  title: "Would you play? · Set 1",
+  short_label: "Would you play? · Set 1",
+  total_items: 1,
+  completed_count: 0,
+  example_count: 0,
+  used_for: "Tests which picks you enjoy.",
+  start_here: true,
+};
+
+function makeDetail(title: string) {
+  return {
+    ...META,
+    already_completed: 0,
+    examples: [],
+    instructions: ["Great and Keep stay separate."],
+    choices: CHOICES,
+    items: [
+      {
+        item_key: CANONICAL_KEY,
+        position: 1,
+        kind: "keep_fix_drop",
+        prompt: "Would you want to guess the chance?",
+        card: {
+          title,
+          category: "weather",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: "From the archive.",
+        },
+      },
+    ],
+  };
+}
+
+let root: Root;
+let host: HTMLElement;
+
+const renderPage = () => act(async () => root.render(<LabelPage />));
+
+async function clickButton(textPrefix: string) {
+  const btn = Array.from(host.querySelectorAll("button")).find((b) =>
+    b.textContent?.trim().startsWith(textPrefix),
+  );
+  if (!btn) {
+    throw new Error(`Button starting with "${textPrefix}" not found. Screen: ${host.textContent?.slice(0, 240)}`);
+  }
+  await act(async () => {
+    btn.click();
+  });
+}
+
+async function dismissGuideIfShown() {
+  for (let i = 0; i < 4; i++) {
+    const startBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+    );
+    if (!startBtn) break;
+    await act(async () => {
+      startBtn.click();
+    });
+  }
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+  host = document.createElement("main");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  jest.spyOn(window, "scrollTo").mockImplementation(() => {});
+  read.mockReset();
+  write.mockReset();
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  jest.restoreAllMocks();
+});
+
+test("sends canonical item_key with displayed_title_sha256 and prompts reload on 409", async () => {
+  let currentTitle = ORIG_TITLE;
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) return { batches: [META] };
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      return makeDetail(currentTitle);
+    }
+    if (path === batchSummaryPath(BATCH_ID)) {
+      return {
+        ...META,
+        done_count: 1,
+        labelers: [],
+        other_labeler_count: 0,
+        peer_overlap_items: 0,
+        peer_matched_items: 0,
+        peer_agreement_rate: null,
+        answer_counts: { great: 0, keep: 1, fix: 0, dull: 0, drop: 0 },
+        check_performance: {
+          planted_seen: 0,
+          planted_caught: 0,
+          known_clean_seen: 0,
+          known_clean_kept: 0,
+          passed: null,
+        },
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+
+  // First POST gets 409 (card wording changed after open)
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => "This card changed. Reload this set before answering.",
+  }));
+  // Second POST (after reload) succeeds
+  write.mockImplementationOnce(async (_url, _secret, req: RequestInit) => ({
+    ok: true,
+    json: async () => ({
+      ...JSON.parse(String(req.body)),
+      surface: SURFACE,
+      status: "ok",
+    }),
+  }));
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  expect(host.textContent).toContain(ORIG_TITLE);
+
+  await clickButton("Keep");
+  const firstPayload = JSON.parse(String(write.mock.calls[0][2].body));
+  expect(firstPayload.item_key).toBe(CANONICAL_KEY);
+  expect(firstPayload.displayed_title_sha256).toBe(sha256Hex(ORIG_TITLE));
+  expect(host.textContent).toContain("This card changed. Reload this set before answering.");
+  expect(host.textContent).toContain("Reload set");
+
+  // Reload updates to new title, and second submit sends the updated displayed_title_sha256
+  currentTitle = UPDATED_TITLE;
+  await clickButton("Reload set");
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain(UPDATED_TITLE);
+
+  await clickButton("Keep");
+  const secondPayload = JSON.parse(String(write.mock.calls[1][2].body));
+  expect(secondPayload.item_key).toBe(CANONICAL_KEY);
+  expect(secondPayload.displayed_title_sha256).toBe(sha256Hex(UPDATED_TITLE));
+  expect(write).toHaveBeenCalledTimes(2);
+});

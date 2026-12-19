@@ -157,6 +157,7 @@ async def test_personal_assignment_and_refill(store, monkeypatch):
                 batch_id=SET,
                 position=r["position"],
                 item_key=r["item_key"],
+                displayed_title_sha256=ideas.title_sha256(r["card"]["title"]),
                 answer="keep",
             )
             assert (
@@ -213,8 +214,14 @@ async def test_former_labeler_keeps_history_without_assignment_control(store, ro
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as c:
-        key = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()["items"][0]["item_key"]
-        vote = dict(batch_id=SET, position=1, item_key=key, answer="keep")
+        item0 = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()["items"][0]
+        vote = dict(
+            batch_id=SET,
+            position=1,
+            item_key=item0["item_key"],
+            displayed_title_sha256=ideas.title_sha256(item0["card"]["title"]),
+            answer="keep",
+        )
         assert (
             await c.post(ROOT + "/answers", headers=auth("f"), json=vote)
         ).status_code == 200
@@ -306,8 +313,13 @@ async def test_summary_excludes_all_other_votes_even_on_shared_items(store):
             assert all(row["grader"] == data["grader"] for row in data["labelers"])
             return data
 
-        key = (await c.get(ROOT + "/batch/" + SET, headers=auth("o"))).json()["items"][0]["item_key"]
-        vote = dict(batch_id=SET, position=1, item_key=key)
+        item0 = (await c.get(ROOT + "/batch/" + SET, headers=auth("o"))).json()["items"][0]
+        vote = dict(
+            batch_id=SET,
+            position=1,
+            item_key=item0["item_key"],
+            displayed_title_sha256=ideas.title_sha256(item0["card"]["title"]),
+        )
         for token, answer in (("o", "great"), ("f", "dull")):
             assert (await summary(token))["done_count"] == 0
             assert (
@@ -374,6 +386,8 @@ async def test_practice_export_checks_saved_wording_without_exposing_the_card(
             body = dict(
                 batch_id=batch, item_key=key, position=row["position"], answer="keep"
             )
+            if batch.startswith(fun.IDEAS_PREFIX):
+                body["displayed_title_sha256"] = ideas.title_sha256(row["card"]["title"])
             assert (
                 await c.post(ROOT + "/answers", headers=auth("o"), json=body)
             ).status_code == 200
@@ -447,10 +461,36 @@ def _setup_40_card_set(db, monkeypatch, titles: list[str], *, batch_id: str | No
 async def test_stale_title_edit_between_open_and_submit_refused_and_export_matches_displayed(
     store, monkeypatch
 ):
-    """Builder B 7873990586 / Checker 7874110383 / Coordinator 7874639393."""
-    db, _, _ = store
-    orig_titles = [f"Will it snow at Paperport {i}?" for i in range(1, 41)]
-    target_set, rows = _setup_40_card_set(db, monkeypatch, orig_titles)
+    """Call 475 Option 2: canonical keys accepted 40/40 by both readers; missing/stale -> 409."""
+    from app.utils.fun_choices import practice_key
+    from app.utils import fun_rank
+
+    db, first, books = store
+    books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
+
+    # Pick 40 eligible invented keys that pass both practice_key and fun_rank.practice
+    target_set = fun.IDEAS_PREFIX + "99"
+    rows = []
+    idx = 1
+    while len(rows) < 40:
+        ext = f"elig-{idx}"
+        key = fun.fun_item_key(("kalshi", ext))
+        if practice_key(key) and fun_rank.practice(key) and not fun.fun_reserved(target_set, key):
+            mid = 9000 + len(rows) + 1
+            db.add(
+                FuturesMarket(
+                    id=mid,
+                    source="kalshi",
+                    external_id=ext,
+                    name=f"Will it snow at Paperport {len(rows) + 1}?",
+                    llm_sport_category="weather",
+                )
+            )
+            rows.append(("kalshi", ext, mid))
+        idx += 1
+    db.commit()
+    monkeypatch.setattr(ideas, "groups", lambda: {target_set: rows})
+    expected_canonical = [fun.fun_item_key(row[:2]) for row in rows]
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -459,7 +499,22 @@ async def test_stale_title_edit_between_open_and_submit_refused_and_export_match
         assert r_get.status_code == 200
         displayed = r_get.json()["items"]
         assert len(displayed) == 40
-        assert all(len(it["item_key"]) <= 120 for it in displayed)
+        assert [it["item_key"] for it in displayed] == expected_canonical
+        assert all(practice_key(it["item_key"]) and fun_rank.practice(it["item_key"]) for it in displayed)
+
+        # Missing displayed_title_sha256 is refused with 409 and 0 writes
+        r_missing = await c.post(
+            ROOT + "/answers",
+            headers=auth("o"),
+            json={
+                "batch_id": target_set,
+                "position": displayed[0]["position"],
+                "item_key": displayed[0]["item_key"],
+                "answer": "keep",
+            },
+        )
+        assert r_missing.status_code == 409
+        assert db.query(RankingGrade).filter_by(slate_id=target_set).count() == 0
 
         # Rewrite all 20 even-position titles in DB without reopening
         replacement_titles: dict[int, str] = {}
@@ -472,11 +527,11 @@ async def test_stale_title_edit_between_open_and_submit_refused_and_export_match
 
         displayed_sha_by_key: dict[str, str] = {}
         replacement_shas = {
-            hashlib.sha256(t.encode("utf-8")).hexdigest()
-            for t in replacement_titles.values()
+            ideas.title_sha256(t) for t in replacement_titles.values()
         }
         for idx, it in enumerate(displayed):
             answer = "great" if (idx // 2) % 2 == 0 else "keep"
+            sha = ideas.title_sha256(it["card"]["title"])
             r_post = await c.post(
                 ROOT + "/answers",
                 headers=auth("o"),
@@ -484,21 +539,39 @@ async def test_stale_title_edit_between_open_and_submit_refused_and_export_match
                     "batch_id": target_set,
                     "position": it["position"],
                     "item_key": it["item_key"],
+                    "displayed_title_sha256": sha,
                     "answer": answer,
                 },
             )
             if it["position"] in replacement_titles:
-                assert r_post.status_code == 422
+                assert r_post.status_code == 409
             else:
                 assert r_post.status_code == 200
-                displayed_sha_by_key[it["item_key"]] = hashlib.sha256(
-                    it["card"]["title"].encode("utf-8")
-                ).hexdigest()
+                displayed_sha_by_key[it["item_key"]] = sha
 
-        saved_rows = db.query(RankingGrade).filter_by(slate_id=target_set).all()
-        assert len(saved_rows) == 20
+        assert db.query(RankingGrade).filter_by(slate_id=target_set).count() == 20
 
-        # Export matches displayed wording only; zero rows match replacement wording
+        # Reopen and save the remaining 20 with their updated displayed titles
+        reopened = (await c.get(ROOT + "/batch/" + target_set, headers=auth("o"))).json()["items"]
+        assert len(reopened) == 20
+        for it in reopened:
+            sha = ideas.title_sha256(it["card"]["title"])
+            assert (
+                await c.post(
+                    ROOT + "/answers",
+                    headers=auth("o"),
+                    json={
+                        "batch_id": target_set,
+                        "position": it["position"],
+                        "item_key": it["item_key"],
+                        "displayed_title_sha256": sha,
+                        "answer": "keep",
+                    },
+                )
+            ).status_code == 200
+            displayed_sha_by_key[it["item_key"]] = sha
+
+        # Export has all 40 canonical keys and BOTH readers accept 40/40
         export_rows = (
             await c.get(
                 ROOT + "/answers-export",
@@ -506,16 +579,41 @@ async def test_stale_title_edit_between_open_and_submit_refused_and_export_match
                 headers=auth("o"),
             )
         ).json()["rows"]
-        assert len(export_rows) == sum(
-            not fun.fun_reserved(target_set, r.item_key) for r in saved_rows
-        )
+        assert len(export_rows) == 40
+        assert sum(practice_key(r["item_key"]) for r in export_rows) == 40
+        assert sum(fun_rank.practice(r["item_key"]) for r in export_rows) == 40
         for row in export_rows:
             assert row["saved_title_sha256"] == displayed_sha_by_key[row["item_key"]]
-            assert row["saved_title_sha256"] not in replacement_shas
+        # None of the 20 stale-blocked even items matched the pre-edit title sha
+        assert sum(r["saved_title_sha256"] in replacement_shas for r in export_rows) == 20
 
-        # Editing the 20 saved control titles AFTER save leaves exported hashes unchanged
-        for idx in range(0, 40, 2):
-            db.get(FuturesMarket, rows[idx][2]).name = f"Edited post-save {idx + 1}"
+        # Second grader (first) saves its own isolated answers on all 40 cards (26 great, 14 keep)
+        first_items = (await c.get(ROOT + "/batch/" + target_set, headers=auth("f"))).json()["items"]
+        assert len(first_items) == 40
+        for idx, it in enumerate(first_items):
+            ans = "great" if idx < 26 else "keep"
+            assert (
+                await c.post(
+                    ROOT + "/answers",
+                    headers=auth("f"),
+                    json={
+                        "batch_id": target_set,
+                        "position": it["position"],
+                        "item_key": it["item_key"],
+                        "displayed_title_sha256": ideas.title_sha256(it["card"]["title"]),
+                        "answer": ans,
+                    },
+                )
+            ).status_code == 200
+
+        o_sum = (await c.get(ROOT + "/summary", params={"batch_id": target_set}, headers=auth("o"))).json()["ideas_summary"]
+        f_sum = (await c.get(ROOT + "/summary", params={"batch_id": target_set}, headers=auth("f"))).json()["ideas_summary"]
+        assert o_sum["counts"] == {"great": 10, "plain_keep": 30, "fix": 0, "dull": 0, "drop": 0}
+        assert f_sum["counts"] == {"great": 26, "plain_keep": 14, "fix": 0, "dull": 0, "drop": 0}
+
+        # Editing the 40 saved titles AFTER save leaves exported hashes unchanged
+        for _, _, mid in rows:
+            db.get(FuturesMarket, mid).name = f"Edited post-save {mid}"
         db.commit()
         export_after = (
             await c.get(
@@ -524,9 +622,8 @@ async def test_stale_title_edit_between_open_and_submit_refused_and_export_match
                 headers=auth("o"),
             )
         ).json()["rows"]
-        assert {r["item_key"]: r["saved_title_sha256"] for r in export_after} == {
-            r["item_key"]: r["saved_title_sha256"] for r in export_rows
-        }
+        owner_after = [r for r in export_after if r["grader"] == "user:1"]
+        assert {r["item_key"]: r["saved_title_sha256"] for r in owner_after} == displayed_sha_by_key
 
 
 @pytest.mark.asyncio
@@ -541,7 +638,7 @@ async def test_repeated_titles_preserve_full_40_order_on_load_and_partial_resume
         for i in range(40)
     ]
     target_set, rows = _setup_40_card_set(db, monkeypatch, titles)
-    expected_bases = [fun.fun_item_key(row[:2]) for row in rows]
+    expected_keys = [fun.fun_item_key(row[:2]) for row in rows]
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -553,7 +650,7 @@ async def test_repeated_titles_preserve_full_40_order_on_load_and_partial_resume
         assert init_body["already_completed"] == 0
         items = init_body["items"]
         assert len(items) == 40
-        assert [fun.strip_wording_suffix(it["item_key"]) for it in items] == expected_bases
+        assert [it["item_key"] for it in items] == expected_keys
         assert [it["position"] for it in items] == list(range(1, 41))
 
         for it in items[:7]:
@@ -565,6 +662,7 @@ async def test_repeated_titles_preserve_full_40_order_on_load_and_partial_resume
                         "batch_id": target_set,
                         "position": it["position"],
                         "item_key": it["item_key"],
+                        "displayed_title_sha256": ideas.title_sha256(it["card"]["title"]),
                         "answer": "keep",
                     },
                 )
@@ -577,7 +675,7 @@ async def test_repeated_titles_preserve_full_40_order_on_load_and_partial_resume
         assert resume_body["already_completed"] == 7
         resume_items = resume_body["items"]
         assert len(resume_items) == 33
-        assert [fun.strip_wording_suffix(it["item_key"]) for it in resume_items] == expected_bases[7:]
+        assert [it["item_key"] for it in resume_items] == expected_keys[7:]
         assert [it["position"] for it in resume_items] == list(range(8, 41))
 
 
@@ -592,11 +690,11 @@ async def test_prior_legacy_answers_preserved_and_two_accounts_report_great_apar
     db, first, books = store
     books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
 
-    # Pre-insert a legacy un-suffixed RankingGrade row for owner on item 1 of SET
+    # Pre-insert a legacy RankingGrade row for owner on item 1 of SET
     legacy_ident = ideas.groups()[SET][0]
     legacy_key = fun.fun_item_key(legacy_ident[:2])
     legacy_title = db.get(FuturesMarket, legacy_ident[2]).name
-    legacy_expected_sha = hashlib.sha256(legacy_title.strip().encode("utf-8")).hexdigest()
+    legacy_expected_sha = ideas.title_sha256(legacy_title)
     owner_grader = "user:1"
     db.add(
         build_ranking_grade(
@@ -621,7 +719,6 @@ async def test_prior_legacy_answers_preserved_and_two_accounts_report_great_apar
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as c:
-        # Owner listing and batch resume recognize the legacy row as completed (1/6)
         r_list = await c.get(ROOT + "/batches?cu_inbox=1", headers=auth("o"))
         assert r_list.status_code == 200
         set_row = next(b for b in r_list.json()["batches"] if b["batch_id"] == SET)
@@ -634,13 +731,11 @@ async def test_prior_legacy_answers_preserved_and_two_accounts_report_great_apar
         assert owner_body["already_completed"] == 1
         assert len(owner_body["items"]) == 5
 
-        # First labeler still sees all 6 items (isolated per account)
         r_first_batch = await c.get(ROOT + "/batch/" + SET, headers=auth("f"))
         assert r_first_batch.status_code == 200
         first_items = r_first_batch.json()["items"]
         assert len(first_items) == 6
 
-        # Export preserves legacy answer's original saved_title_sha256 if unreserved
         export_rows = (
             await c.get(ROOT + "/answers-export", params={"batch_id": SET}, headers=auth("o"))
         ).json()["rows"]
@@ -648,13 +743,18 @@ async def test_prior_legacy_answers_preserved_and_two_accounts_report_great_apar
             legacy_export = next(r for r in export_rows if r["item_key"] == legacy_key)
             assert legacy_export["saved_title_sha256"] == legacy_expected_sha
 
-        # Two accounts grade items 2 and 3 (owner already has legacy "keep" on item 1)
         for it, ans in zip(owner_body["items"][:2], ("great", "dull")):
             assert (
                 await c.post(
                     ROOT + "/answers",
                     headers=auth("o"),
-                    json={"batch_id": SET, "position": it["position"], "item_key": it["item_key"], "answer": ans},
+                    json={
+                        "batch_id": SET,
+                        "position": it["position"],
+                        "item_key": it["item_key"],
+                        "displayed_title_sha256": ideas.title_sha256(it["card"]["title"]),
+                        "answer": ans,
+                    },
                 )
             ).status_code == 200
         for it, ans in zip(first_items[:3], ("keep", "keep", "great")):
@@ -662,7 +762,13 @@ async def test_prior_legacy_answers_preserved_and_two_accounts_report_great_apar
                 await c.post(
                     ROOT + "/answers",
                     headers=auth("f"),
-                    json={"batch_id": SET, "position": it["position"], "item_key": it["item_key"], "answer": ans},
+                    json={
+                        "batch_id": SET,
+                        "position": it["position"],
+                        "item_key": it["item_key"],
+                        "displayed_title_sha256": ideas.title_sha256(it["card"]["title"]),
+                        "answer": ans,
+                    },
                 )
             ).status_code == 200
 

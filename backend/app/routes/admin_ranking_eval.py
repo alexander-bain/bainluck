@@ -4254,6 +4254,7 @@ class UnifiedLabelAnswerIn(BaseModel):
     expert: bool = False
     position: int = Field(..., ge=1, le=500)
     item_key: str = Field(..., min_length=1, max_length=120)
+    displayed_title_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     answer: str = Field(..., min_length=1, max_length=32)
     note: str | None = Field(None, max_length=300)
 
@@ -4488,14 +4489,7 @@ async def list_unified_label_batches(
         else:
             if trial:
                 extra_specs.append(trial)
-        idea_specs = await guess_ideas.specs(db, allowed_categories)
-        for idea_spec in idea_specs:
-            comp_key = (idea_spec["surface"], idea_spec["batch_id"])
-            if comp_key in completed:
-                completed[comp_key] = guess_ideas.match_completed_keys(
-                    idea_spec, completed[comp_key]
-                )
-        extra_specs.extend(idea_specs)
+        extra_specs.extend(await guess_ideas.specs(db, allowed_categories))
     access = account_access_level(request)
     if access == "owner":
         if cu_inbox is True and fun_compare is True:
@@ -4672,8 +4666,6 @@ async def get_unified_label_batch(
             rows = await filter_valid_game_card_grade_rows(db, rows)
         first_decoded = first_grades(rows, item_kinds_by_key=item_kinds)
         completed_keys = {str(r.item_key) for r in rows}
-        if batch_id.startswith(guess_ideas.IDEAS_PREFIX) and completed_keys:
-            completed_keys = guess_ideas.match_completed_keys(spec, completed_keys)
         completed_order = _ordered_unique_item_keys(rows)
         answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded}
 
@@ -4792,6 +4784,15 @@ async def post_unified_label_answer(
         body.batch_id != BATCH_RODEO_IN_PLAY and item["position"] != body.position
     ):
         raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
+
+    if body.batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        current_title = str((item.get("card") or {}).get("title") or "")
+        expected_sha = guess_ideas.title_sha256(current_title) if current_title.strip() else ""
+        if not body.displayed_title_sha256 or body.displayed_title_sha256 != expected_sha:
+            raise HTTPException(
+                status_code=409,
+                detail="This card changed. Reload this set before answering.",
+            )
 
     item_kind = str(item.get("kind") or "")
     encoded_grade = encode_label_grade(surface, answer, item_kind=item_kind)

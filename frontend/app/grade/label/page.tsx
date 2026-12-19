@@ -27,6 +27,7 @@ import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
 import { adminFetch, adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
 import { describeLoadFailure } from "@/lib/loadFailure";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
+import { sha256Hex } from "@/lib/sha256";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
 import {
   FIX_REASON_OPTIONS,
@@ -193,6 +194,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const fixNoteInputRef = useRef<HTMLInputElement | null>(null);
   const comparing = batchDetail?.batch_id === FUN_CHOICE;
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
+  const isGuessIdeas = Boolean(batchDetail?.batch_id.startsWith("label-guess-ideas-v1-"));
+  const [staleWordingReload, setStaleWordingReload] = useState(false);
   const visibleItem = stage === "batch" ? batchDetail?.items[itemIdx] : undefined;
   const balance = showEarnings
     ? <EarningsStrip view={earnings} cardKey={visibleItem ? JSON.stringify([batchDetail?.batch_id, visibleItem.item_key]) : undefined} />
@@ -536,6 +539,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       summaryRequest.current += 1;
       setSummary(null);
       setLastCheckFeedback(null);
+      setStaleWordingReload(false);
       setNote("");
       try {
         const detail = await read<UnifiedBatchDetailResponse>(
@@ -655,6 +659,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
       setSaving(true);
       setError(null);
+      setStaleWordingReload(false);
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
         const outgoingNote = answer === "fix" ? formatFixReasonNote(fixTag, fixNote, note) : note.trim();
@@ -670,6 +675,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
           ...(inInbox || showEarnings ? { elapsed_ms: elapsed() } : {}),
         };
+        if (isGuessIdeas && item.card && "title" in item.card && typeof item.card.title === "string" && item.card.title.trim()) {
+          payloadBody.displayed_title_sha256 = sha256Hex(item.card.title.trim());
+        }
         if (!isAccountLabeler) {
           payloadBody.grader = grader;
         }
@@ -698,6 +706,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           if (preview && (res.status === 409 || res.status === 422)) return "expired" as const;
           if (comparing && res.status === 409) {
             setError("This pair changed. Return to your inbox and reopen the set.");
+            return;
+          }
+          if (isGuessIdeas && res.status === 409) {
+            setStaleWordingReload(true);
+            setError("This card changed. Reload this set before answering.");
             return;
           }
           setError(text || `Could not save (${res.status})`);
@@ -759,7 +772,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, isGuessIdeas, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
   );
 
   const handleChoiceTrigger = useCallback(
@@ -1748,7 +1761,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             {notice}
           </p>
         )}
-        {error && <p className="mt-2.5 text-sm text-accent-danger">{error}</p>}
+        {error && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <p className="text-sm text-accent-danger">{error}</p>
+            {staleWordingReload && (
+              <button
+                type="button"
+                onClick={() => void startBatch("batch", batchDetail.batch_id)}
+                className="min-h-11 rounded-lg border border-surface-border bg-surface-elevated px-3 py-1.5 text-sm font-semibold text-text-primary"
+              >
+                Reload set
+              </button>
+            )}
+          </div>
+        )}
       </Shell>
     );
   }
