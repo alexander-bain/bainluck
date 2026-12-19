@@ -56,6 +56,7 @@ from app.utils.window_events_closest import (  # noqa: E402
     PRODUCER_KIND_WINDOW_EVENTS_CLOSEST,
     _extract_blended_leader,
     build_window_events_closest_producer,
+    is_event_eligible_for_window,
     load_container_definition,
     produce_window_events_closest,
     select_closest_window_events,
@@ -1005,4 +1006,199 @@ def test_15084_drops_singleton_outlier_on_three_game_group_and_keeps_two_by_two(
     assert [m["id"] for m in res_five_mixed.members] == [833, 831, 832, 834, 835]
     assert res_five_mixed.title is None
     assert res_five_mixed.footer == "The 5 closest of 5 games tonight"
+
+
+def test_758c_excludes_draw_priced_sports_and_three_outcome_cards() -> None:
+    """Ruling 758: C: closest games tonight shows two-outcome games only.
+
+    Draw-priced sports (soccer, MLS, EPL, UEFA, FIFA) and any card carrying a
+    draw probability or non-two outcome count must be excluded even when both
+    home and away blended probabilities are present and <= 65%, and must not
+    inflate ``{n}`` in the footer.
+    """
+    now = datetime(2026, 11, 3, 22, 0, tzinfo=timezone.utc)
+    w_start, w_end = sports_day_window(now)
+
+    two_outcome_cards = [
+        _game_card(901, home="Celtics", away="Knicks", sport="basketball_nba", home_prob=0.54, away_prob=0.46),
+        _game_card(902, home="Lakers", away="Suns", sport="basketball_nba", home_prob=0.57, away_prob=0.43),
+        _game_card(903, home="Rangers", away="Devils", sport="icehockey_nhl", home_prob=0.60, away_prob=0.40),
+        _game_card(904, home="Bruins", away="Maple Leafs", sport="icehockey_nhl", home_prob=0.63, away_prob=0.37),
+        _game_card(905, home="Nuggets", away="Jazz", sport="basketball_nba", home_prob=0.78, away_prob=0.22),
+    ]
+    draw_priced_cards = [
+        # Three-way soccer games with both home & away probabilities <= 0.65:
+        _game_card(911, home="Arsenal", away="Chelsea", sport="soccer_epl", home_prob=0.44, away_prob=0.31),
+        _game_card(912, home="LAFC", away="Seattle", sport="soccer_usa_mls", home_prob=0.41, away_prob=0.33),
+        _game_card(913, home="Inter", away="Bayern", sport="soccer_uefa_champs_league", home_prob=0.39, away_prob=0.35),
+        _game_card(914, home="Brazil", away="France", sport="soccer_fifa_world_cup", home_prob=0.38, away_prob=0.36),
+        # Explicit draw_probability / 3-outcome markers on a generic sport card:
+        {**_game_card(915, home="Team A", away="Team B", sport="basketball_nba", home_prob=0.45, away_prob=0.30), "draw_probability": 0.25},
+        {**_game_card(916, home="Team C", away="Team D", sport="basketball_nba", home_prob=0.45, away_prob=0.30), "outcome_count": 3},
+        {**_game_card(917, home="Team E", away="Team F", sport="basketball_nba", home_prob=0.45, away_prob=0.30), "current_odds": {"draw_probability": 0.25}},
+    ]
+
+    for card in two_outcome_cards:
+        assert is_event_eligible_for_window(card, now, w_start, w_end) is True
+    for card in draw_priced_cards:
+        assert is_event_eligible_for_window(card, now, w_start, w_end) is False
+
+    result = select_closest_window_events(
+        draw_priced_cards + two_outcome_cards,
+        now=now,
+        window_start=w_start,
+        window_end=w_end,
+        count=4,
+        minimum=4,
+        footer_template="The 4 closest of {n} games tonight",
+    )
+    assert not isinstance(result, RoundupRefusal)
+    assert [m["id"] for m in result.members] == [901, 902, 903, 904]
+    assert result.footer == "The 4 closest of 5 games tonight"
+
+    # With only 3 two-outcome games left, soccer games cannot backfill the minimum of 4.
+    refused = select_closest_window_events(
+        draw_priced_cards + two_outcome_cards[:3],
+        now=now,
+        window_start=w_start,
+        window_end=w_end,
+        count=4,
+        minimum=4,
+        footer_template="The 4 closest of {n} games tonight",
+    )
+    assert isinstance(refused, RoundupRefusal)
+    assert refused.reasons == (("window", "eligible_3_below_minimum_4"),)
+
+
+@pytest.mark.asyncio
+async def test_758c_producer_db_excludes_draw_priced_sports_before_hydration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ruling 758: C: DB precheck rejects draw-priced sports before fold/hydration."""
+    from app.routes import events as events_route
+    from app.utils import proven_duplicates as pd_mod
+
+    monkeypatch.setattr(events_route, "_team_cache", {})
+    monkeypatch.setattr(events_route, "_team_cache_time", 0.0)
+
+    now = datetime(2026, 11, 3, 22, 0, tzinfo=timezone.utc)
+    tipoff = now + timedelta(hours=2)
+    hero_read_at = now - timedelta(minutes=2)
+    defn = {
+        **CLOSEST_GAMES_TONIGHT_DEFINITION,
+        "rule": {
+            **CLOSEST_GAMES_TONIGHT_DEFINITION["rule"],
+            "window": {
+                "start": (now - timedelta(hours=1)).isoformat(),
+                "end": (now + timedelta(hours=6)).isoformat(),
+            },
+        },
+    }
+
+    def _build_session(*, include_fourth_nba: bool):
+        eng = create_engine("sqlite://")
+        Base.metadata.create_all(eng)
+        s = Session(eng, expire_on_commit=False)
+        s.add(Sport(id=51, key="basketball_nba", name="NBA", group="Basketball"))
+        s.add(Sport(id=52, key="soccer_epl", name="EPL", group="Soccer"))
+        s.add(Sport(id=53, key="soccer_usa_mls", name="MLS", group="Soccer"))
+
+        nba_specs = [
+            (951, "Celtics", "Knicks", 0.54),
+            (952, "Lakers", "Suns", 0.57),
+            (953, "Bucks", "Heat", 0.60),
+        ]
+        if include_fourth_nba:
+            nba_specs.extend(
+                [
+                    (954, "Warriors", "Kings", 0.63),
+                    (955, "Nuggets", "Jazz", 0.78),
+                ]
+            )
+        soccer_specs = [
+            (961, 52, "Arsenal", "Chelsea", 0.505),
+            (962, 52, "Liverpool", "Everton", 0.508),
+            (963, 53, "LAFC", "Seattle", 0.511),
+            (964, 53, "Austin", "Dallas", 0.514),
+        ]
+        next_team_id = 1
+        all_rows = [(eid, 51, home, away, prob) for eid, home, away, prob in nba_specs] + soccer_specs
+        for eid, sp_id, home, away, prob in all_rows:
+            for idx_side, nm in enumerate((home, away)):
+                abbr = f"{nm[:2].upper()}{eid % 10}{idx_side}"
+                s.add(
+                    Team(
+                        id=next_team_id,
+                        sport_id=sp_id,
+                        name=nm,
+                        abbreviation=abbr,
+                        primary_color="#112233",
+                        logo_url=f"https://cdn.example/{abbr.lower()}.png",
+                        logo_url_small=f"https://cdn.example/{abbr.lower()}-sm.png",
+                    )
+                )
+                next_team_id += 1
+            sources = {}
+            for src_key in ("betting", "kalshi"):
+                sources = stamp_source_reading(
+                    sources, src_key, prob, now=hero_read_at, price_read_at=hero_read_at
+                )
+            s.add(
+                Event(
+                    id=eid,
+                    sport_id=sp_id,
+                    home_team_name=home,
+                    away_team_name=away,
+                    commence_time=tipoff + timedelta(minutes=eid - 950),
+                    status="scheduled",
+                    win_probability_sources=sources,
+                )
+            )
+        s.commit()
+        return s
+
+    with _build_session(include_fourth_nba=True) as s:
+        fake_db = _AsyncSessionAdapter(s)
+        fold_ids: list[list[int]] = []
+        hydrate_ids: list[list[int]] = []
+        orig_fold = pd_mod.folded_card_numbers_batch
+
+        async def _tracked_fold(db_arg: Any, events_arg: Any) -> dict[int, Any]:
+            for obj in list(s.identity_map.values()):
+                for attr in ("commence_time", "captured_at", "completed_at"):
+                    val = getattr(obj, attr, None)
+                    if isinstance(val, datetime) and val.tzinfo is None:
+                        setattr(obj, attr, val.replace(tzinfo=timezone.utc))
+            evs_list = list(events_arg)
+            fold_ids.append(sorted(int(getattr(ev, "id", 0)) for ev in evs_list))
+            return await orig_fold(db_arg, evs_list)
+
+        async def _tracked_hydrate(db_arg: Any, ids_arg: list[int]) -> tuple[dict[int, Any], dict]:
+            hydrate_ids.append(sorted(ids_arg))
+            return await _hydrate_event_cards(db_arg, ids_arg)
+
+        monkeypatch.setattr("app.utils.proven_duplicates.folded_card_numbers_batch", _tracked_fold)
+        monkeypatch.setattr("app.routes.containers._hydrate_event_cards", _tracked_hydrate)
+        monkeypatch.setattr("app.routes.events._load_gei_percentiles", AsyncMock(return_value={}))
+        monkeypatch.setattr(
+            "app.routes.events.latest_odds_per_bookmaker_query",
+            lambda event_ids: select(OddsSnapshot).where(OddsSnapshot.event_id.in_(event_ids)),
+        )
+
+        outcome = await produce_window_events_closest(defn, fake_db, now=now)
+        assert not isinstance(outcome, RoundupRefusal)
+        assert [m["id"] for m in outcome.members] == [951, 952, 953, 954]
+        assert outcome.footer == "The 4 closest of 5 games tonight"
+        assert fold_ids == [[951, 952, 953, 954, 955], [951, 952, 953, 954]]
+        assert hydrate_ids == [[951, 952, 953, 954]]
+
+    with _build_session(include_fourth_nba=False) as s_short:
+        monkeypatch.setattr(events_route, "_team_cache", {})
+        monkeypatch.setattr(events_route, "_team_cache_time", 0.0)
+        refused = await produce_window_events_closest(
+            defn, _AsyncSessionAdapter(s_short), now=now
+        )
+        assert isinstance(refused, RoundupRefusal)
+        assert refused.reasons == (("window", "eligible_3_below_minimum_4"),)
+
 
