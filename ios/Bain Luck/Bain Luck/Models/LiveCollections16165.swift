@@ -25,6 +25,13 @@ nonisolated enum LiveCollectionPriceFormatter16165 {
         return value >= 0.0 && value <= 1.0
     }
 
+    static func sanitizedRenderedPercent(_ value: Double?) -> Int? {
+        guard let value, value.isFinite else { return nil }
+        let rounded = value.rounded()
+        guard rounded >= 0.0, rounded <= 100.0 else { return nil }
+        return Int(rounded)
+    }
+
     static func formatProbability(_ probability: Double, renderedPercent: Int?) -> String {
         DiscoverRoundupCardModel.probabilityText(probability: probability, renderedPercent: renderedPercent)
     }
@@ -86,8 +93,7 @@ nonisolated struct LiveCollectionRawOutcome16165: Decodable, Equatable, Sendable
     let renderedPercent: Double?
 
     var resolvedRenderedPercent: Int? {
-        guard let renderedPercent, renderedPercent.isFinite else { return nil }
-        return Int(renderedPercent.rounded())
+        LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(renderedPercent)
     }
 }
 
@@ -103,8 +109,7 @@ private nonisolated struct LiveCollectionRawMember16165: Decodable, Sendable {
     let outcomes: [LiveCollectionRawOutcome16165]?
 
     var resolvedRenderedPercent: Int? {
-        guard let renderedPercent, renderedPercent.isFinite else { return nil }
-        return Int(renderedPercent.rounded())
+        LiveCollectionPriceFormatter16165.sanitizedRenderedPercent(renderedPercent)
     }
 }
 
