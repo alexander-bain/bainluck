@@ -11,6 +11,7 @@ import { LADDER_COPY as COPY } from "@/lib/evals/copy";
 import {
   LADDER_AREAS,
   LADDER_STEP_ORDER,
+  type LadderAreaRow,
   type LadderCell,
   type LadderCount,
   type LadderStatus,
@@ -440,11 +441,13 @@ function SearchHumanGradesCell({
 }
 
 export interface LadderSectionProps {
+  areas?: readonly LadderAreaRow[];
   ladderGradesState?: EvalsLadderGradesState;
   searchEvalState?: EvalsSearchState;
 }
 
 export default function LadderSection({
+  areas = LADDER_AREAS,
   ladderGradesState = { status: "unavailable" },
   searchEvalState = { status: "unavailable" },
 }: LadderSectionProps) {
@@ -499,7 +502,7 @@ export default function LadderSection({
             </tr>
           </thead>
           <tbody className="block md:table-row-group divide-y divide-surface-border">
-            {LADDER_AREAS.map((area) => (
+            {areas.map((area) => (
               <tr
                 key={area.key}
                 data-testid={`evals-ladder-row-${area.key}`}

@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import LadderSection from "@/components/evals/LadderSection";
-import { LADDER_AREAS, LADDER_STEP_ORDER } from "@/lib/evals/ladder";
+import { LADDER_AREAS, LADDER_STEP_ORDER, type LadderAreaRow } from "@/lib/evals/ladder";
 
 describe("LadderSection (Call 362)", () => {
   beforeEach(() => {
@@ -12,7 +12,7 @@ describe("LadderSection (Call 362)", () => {
     jest.useRealTimers();
   });
 
-  it("renders seven rows (six active + one grouped not-started row) as a semantic table with Area + four step columns, Figure provenance, and no single grades or cost", () => {
+  it("renders nine rows (eight active + one grouped not-started row) as a semantic table with Area + four step columns, Figure provenance, and no single grades or cost", () => {
     const html = renderToStaticMarkup(React.createElement(LadderSection));
 
     expect(html).toContain('data-testid="evals-ladder-section"');
@@ -154,5 +154,94 @@ describe("LadderSection (Call 362)", () => {
     const rodeoMatch = html199.match(/data-testid="evals-ladder-cell-rodeo-cards-humanGrades"[\s\S]*?(?=data-testid="evals-ladder-cell-|$)/)?.[0] ?? "";
     expect(dailyMatch).toContain(">Under way<");
     expect(rodeoMatch).toContain(">Met<");
+  });
+
+  it("Call 427: separates singles found, combinations found, and ranking on the same pool using invented totals including missing data", () => {
+    const defaultHtml = renderToStaticMarkup(React.createElement(LadderSection));
+    for (const key of ["singles-found", "combinations-found", "ranking-same-pool"]) {
+      expect(defaultHtml).toContain(`data-testid="evals-ladder-row-${key}"`);
+    }
+    const combosRowDefault =
+      defaultHtml.match(/data-testid="evals-ladder-row-combinations-found"[\s\S]*?(?=data-testid="evals-ladder-row-|$)/)?.[0] ?? "";
+    const rankingRowDefault =
+      defaultHtml.match(/data-testid="evals-ladder-row-ranking-same-pool"[\s\S]*?(?=data-testid="evals-ladder-row-|$)/)?.[0] ?? "";
+    expect(combosRowDefault).toContain("Not measured");
+    expect(combosRowDefault).not.toContain("<time");
+    expect(rankingRowDefault).toContain("Not measured");
+    expect(rankingRowDefault).not.toContain("<time");
+
+    const inventedAreas: readonly LadderAreaRow[] = [
+      {
+        key: "singles-found",
+        name: "Singles found",
+        steps: {
+          strongModel: {
+            status: "under_way",
+            summary: "Invented singles finder run.",
+            count: { kind: "pair", before: "Invented singles:", first: 80, middle: "judged with", second: 12, after: "Great." },
+            truth: { kind: "last_run", asOf: "2026-12-18", source: { label: "Invented record", href: "https://github.com/alexander-bain/bainluck/issues/14083" } },
+          },
+          humanGrades: { status: "not_started", summary: "Not measured." },
+          judgeAgreement: { status: "not_started", summary: "Not measured." },
+          cheaperModel: { status: "not_started", summary: "Not measured." },
+        },
+      },
+      {
+        key: "combinations-found",
+        name: "Combinations found",
+        steps: {
+          strongModel: {
+            status: "under_way",
+            summary: "Invented combination finder run.",
+            count: { kind: "ratio", before: "Invented ordinary pairs becoming Great:", numerator: 9, denominator: 60, after: "pairs." },
+            truth: { kind: "last_run", asOf: "2026-12-18", source: { label: "Invented record", href: "https://github.com/alexander-bain/bainluck/issues/14083" } },
+          },
+          humanGrades: { status: "not_started", summary: "Not measured." },
+          judgeAgreement: { status: "not_started", summary: "Not measured." },
+          cheaperModel: { status: "not_started", summary: "Not measured." },
+        },
+      },
+      {
+        key: "ranking-same-pool",
+        name: "Ranking on the same pool",
+        steps: {
+          strongModel: {
+            status: "under_way",
+            summary: "Invented ranking run.",
+            count: { kind: "single", before: "Invented Great in top twenty:", value: 7, after: "items." },
+            truth: { kind: "last_run", asOf: "2026-12-18", source: { label: "Invented record", href: "https://github.com/alexander-bain/bainluck/issues/14083" } },
+          },
+          humanGrades: { status: "not_started", summary: "Not measured." },
+          judgeAgreement: { status: "not_started", summary: "Not measured." },
+          cheaperModel: { status: "not_started", summary: "Not measured." },
+        },
+      },
+    ];
+
+    const html = renderToStaticMarkup(React.createElement(LadderSection, { areas: inventedAreas }));
+    const singlesRow = html.match(/data-testid="evals-ladder-row-singles-found"[\s\S]*?(?=data-testid="evals-ladder-row-|$)/)?.[0] ?? "";
+    const combosRow = html.match(/data-testid="evals-ladder-row-combinations-found"[\s\S]*?(?=data-testid="evals-ladder-row-|$)/)?.[0] ?? "";
+    const rankingRow = html.match(/data-testid="evals-ladder-row-ranking-same-pool"[\s\S]*?(?=data-testid="evals-ladder-row-|$)/)?.[0] ?? "";
+
+    expect(singlesRow).toContain('data-evals-figure=""');
+    expect(singlesRow).toContain('data-value="80"');
+    expect(singlesRow).toContain('data-value="12"');
+    expect(singlesRow).toContain('dateTime="2026-12-18"');
+
+    expect(combosRow).toContain('data-evals-figure=""');
+    expect(combosRow).toContain('data-value="9"');
+    expect(combosRow).toContain('data-value="60"');
+    expect(combosRow).toContain('dateTime="2026-12-18"');
+
+    expect(rankingRow).toContain('data-evals-figure=""');
+    expect(rankingRow).toContain('data-value="7"');
+    expect(rankingRow).toContain('dateTime="2026-12-18"');
+
+    for (const row of [singlesRow, combosRow, rankingRow]) {
+      const missingCell = row.match(/data-testid="evals-ladder-cell-[^"]+-humanGrades"[\s\S]*?(?=data-testid="evals-ladder-cell-|$)/)?.[0] ?? "";
+      expect(missingCell).toContain("Not measured.");
+      expect(missingCell).not.toContain('data-value="0"');
+      expect(missingCell).not.toContain("<time");
+    }
   });
 });

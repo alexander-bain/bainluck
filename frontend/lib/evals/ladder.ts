@@ -160,21 +160,21 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
     },
   },
   {
-    key: "fun-or-not",
-    name: "Fun or not",
+    key: "singles-found",
+    name: "Singles found",
     steps: {
       strongModel: {
         status: "not_started",
-        summary: "No model shortlist run yet; shortlist figures came from code rules.",
+        summary: "Not measured: no model finder run yet; round two singles came from code rules and random picks.",
         issueNumber: 14083,
-        waitsOn: "Strong model trial",
+        waitsOn: "Strong model finder trial",
       },
       humanGrades: {
         status: "under_way",
-        summary: "Round two practice totals posted without held-back items.",
+        summary: "Round two practice singles graded without held-back items.",
         count: {
           kind: "pair",
-          before: "Round two complete:",
+          before: "Round two singles complete:",
           first: 164,
           middle: "distinct practice items graded with",
           second: 125,
@@ -186,13 +186,71 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
       },
       judgeAgreement: {
         status: "not_started",
-        summary: "No model judge has run yet.",
+        summary: "Not measured: no model judge has run yet.",
         issueNumber: 14083,
-        waitsOn: "Judge trial on round two",
+        waitsOn: "Judge trial on unseen singles",
       },
       cheaperModel: {
         status: "not_started",
-        summary: "No test run.",
+        summary: "Not measured: no test run.",
+        waitsOn: "Earlier steps",
+      },
+    },
+  },
+  {
+    key: "combinations-found",
+    name: "Combinations found",
+    steps: {
+      strongModel: {
+        status: "not_started",
+        summary: "Not measured: no blind trial of real combinations yet.",
+        issueNumber: 14083,
+        waitsOn: "Blind trial comparing combinations against their parts",
+      },
+      humanGrades: {
+        status: "not_started",
+        summary: "Not measured: pair appeal has no published person totals yet.",
+        issueNumber: 14083,
+        waitsOn: "Person grades on parts and whole combinations",
+      },
+      judgeAgreement: {
+        status: "not_started",
+        summary: "Not measured.",
+        issueNumber: 14083,
+        waitsOn: "Person grades on combinations",
+      },
+      cheaperModel: {
+        status: "not_started",
+        summary: "Not measured: no test run.",
+        waitsOn: "Earlier steps",
+      },
+    },
+  },
+  {
+    key: "ranking-same-pool",
+    name: "Ranking on the same pool",
+    steps: {
+      strongModel: {
+        status: "not_started",
+        summary: "Not measured: no model ranker run on a frozen pool yet.",
+        issueNumber: 14083,
+        waitsOn: "Blind ranker comparison on identical candidates",
+      },
+      humanGrades: {
+        status: "not_started",
+        summary: "Not measured: daily blind ranking totals are not published yet.",
+        issueNumber: 14083,
+        waitsOn: "Fresh blind grades on identical candidates",
+      },
+      judgeAgreement: {
+        status: "not_started",
+        summary: "Not measured.",
+        issueNumber: 14083,
+        waitsOn: "Fresh blind ranking grades",
+      },
+      cheaperModel: {
+        status: "not_started",
+        summary: "Not measured: no test run.",
         waitsOn: "Earlier steps",
       },
     },
