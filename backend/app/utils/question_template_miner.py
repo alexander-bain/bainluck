@@ -79,10 +79,17 @@ def podium_contest_and_place(market_or_title: Mapping[str, Any] | str) -> tuple[
     if isinstance(market_or_title, str):
         title = market_or_title
         group_id = ""
+        event_id = ""
         event_title = ""
     else:
         title = str(market_or_title.get("name") or market_or_title.get("title") or "")
         group_id = str(market_or_title.get("group_id") or "").strip().lower()
+        raw_ev_id = market_or_title.get("event_id")
+        event_id = (
+            ""
+            if raw_ev_id is None or isinstance(raw_ev_id, bool)
+            else str(raw_ev_id).strip().lower()
+        )
         event_title = str(market_or_title.get("event_title") or "").strip()
 
     clean = " ".join(title.split())
@@ -97,16 +104,23 @@ def podium_contest_and_place(market_or_title: Mapping[str, Any] | str) -> tuple[
     else:
         return None
 
+    # Prefer verified contest identity (group_id, then event_id) over title prefixes.
+    if group_id:
+        return f"group:{group_id}", rank
+    if event_id:
+        return f"event:{event_id}", rank
+
+    # When no structured id exists, prefer the explicit named contest ("in/at/of the ...")
+    # over a broad leading category prefix such as "Athletics:".
     contest = ""
-    if ":" in clean:
+    m_in = _PODIUM_IN_CONTEST_RE.search(clean)
+    if m_in:
+        contest = m_in.group(1).strip(" -–—,:;?")
+    if not contest and ":" in clean:
         prefix, _rest = clean.split(":", 1)
         cand = _PLACE_ANY_RE.sub("", prefix).strip(" -–—,:;?")
         if cand:
             contest = cand
-    if not contest:
-        m_in = _PODIUM_IN_CONTEST_RE.search(clean)
-        if m_in:
-            contest = m_in.group(1).strip(" -–—,:;?")
     if not contest and event_title:
         contest = _PLACE_ANY_RE.sub("", event_title).strip(" -–—,:;?")
     if not contest:
@@ -115,8 +129,6 @@ def podium_contest_and_place(market_or_title: Mapping[str, Any] | str) -> tuple[
         contest = stripped.strip(" -–—,:;?")
 
     contest_norm = re.sub(r"\s+", " ", contest.lower()).strip()
-    if not contest_norm and group_id:
-        contest_norm = f"group:{group_id}"
     if not contest_norm:
         return None
     return contest_norm, rank
@@ -132,14 +144,28 @@ def filter_podium_bundling(
     place_by_idx: dict[int, tuple[str, int]] = {}
     ranks_by_contest: dict[str, set[int]] = defaultdict(set)
     winner_roots: set[str] = set()
+    winner_groups: set[str] = set()
+    winner_events: set[str] = set()
     for idx, m in enumerate(markets):
         raw_title = str(m.get("name") or m.get("title") or "")
         low_title = " ".join(raw_title.lower().split())
         if _WINNER_ROOT_RE.search(low_title):
-            root = _WINNER_ROOT_RE.sub("", low_title).strip(" -–—,:;?")
-            root = re.sub(r"\s+", " ", root)
-            if root:
-                winner_roots.add(root)
+            gid = str(m.get("group_id") or "").strip().lower()
+            raw_eid = m.get("event_id")
+            eid = (
+                ""
+                if raw_eid is None or isinstance(raw_eid, bool)
+                else str(raw_eid).strip().lower()
+            )
+            if gid:
+                winner_groups.add(f"group:{gid}")
+            if eid:
+                winner_events.add(f"event:{eid}")
+            if not gid and not eid:
+                root = _WINNER_ROOT_RE.sub("", low_title).strip(" -–—,:;?")
+                root = re.sub(r"\s+", " ", root)
+                if root:
+                    winner_roots.add(root)
         parsed = podium_contest_and_place(m)
         if parsed is not None:
             place_by_idx[idx] = parsed
@@ -151,9 +177,16 @@ def filter_podium_bundling(
         if parsed is not None:
             contest_key, rank = parsed
             if rank in (2, 3) and 1 not in ranks_by_contest.get(contest_key, set()):
-                contest_root = contest_key.split(":", 1)[0].strip() if ":" in contest_key else contest_key
-                if contest_key not in winner_roots and contest_root not in winner_roots:
-                    continue
+                if contest_key.startswith("group:"):
+                    if contest_key not in winner_groups:
+                        continue
+                elif contest_key.startswith("event:"):
+                    if contest_key not in winner_events:
+                        continue
+                else:
+                    contest_root = contest_key.split(":", 1)[0].strip() if ":" in contest_key else contest_key
+                    if contest_key not in winner_roots and contest_root not in winner_roots:
+                        continue
         kept.append(dict(m))
     return kept
 

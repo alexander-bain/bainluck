@@ -1466,13 +1466,21 @@ def propose_top_containers(
             page["kind"] = fam.kind
             if fam.kind == "question_kind":
                 page["question_kind"] = fam.key
+            elif fam.kind == "question_template":
+                # Preserve full template identity instead of truncating to the short headline slug.
+                page["slug"] = fam.key
+                page["template_slug"] = fam.key
             subj_toks = {
                 t.lower() for t in re.findall(r"[A-Za-z0-9]{2,}", str(page.get("title") or ""))
                 if t.lower() not in _subj_noise
             }
-            dup_subj = bool(subj_toks) and any(
-                subj_toks <= prev or prev <= subj_toks
-                for prev in used_subject_tokens
+            dup_subj = (
+                fam.kind != "question_template"
+                and bool(subj_toks)
+                and any(
+                    subj_toks <= prev or prev <= subj_toks
+                    for prev in used_subject_tokens
+                )
             )
             page_slug_low = str(page.get("slug") or "").strip().lower()
             if page["slug"] in used_slugs:
@@ -1498,7 +1506,8 @@ def propose_top_containers(
                             entry["question_shape"] = ext[0]
                             break
                 used_slugs.add(page["slug"])
-                used_subject_tokens.append(subj_toks)
+                if fam.kind != "question_template":
+                    used_subject_tokens.append(subj_toks)
                 pages.append(page)
                 entry["selected_for_preview"] = True
                 entry["slug"] = page["slug"]
@@ -1667,11 +1676,8 @@ def build_live_kept_collections(
             now=ref_now,
         ):
             tpl_slug = str(tpl["slug"]).lower()
-            tpl_title_slug = re.sub(r"[^a-z0-9]+", "-", str(tpl["title"]).lower()).strip("-")
-            if not (
-                {tpl_slug, tpl_title_slug, f"roundup:machinery-{tpl_slug}", f"roundup:machinery-{tpl_title_slug}"}
-                & kept_set
-            ):
+            # Match kept templates strictly on full template identity, never the truncated headline slug.
+            if not ({tpl_slug, f"roundup:machinery-{tpl_slug}"} & kept_set):
                 continue
             members = tpl["members"]
             fam = Family(
@@ -1691,6 +1697,8 @@ def build_live_kept_collections(
             if not outcome.get("accepted"):
                 continue
             page = dict(outcome["page"])
+            page["slug"] = str(tpl["slug"])
+            page["template_slug"] = str(tpl["slug"])
             if str(page.get("slug") or "") in used_collection_slugs:
                 continue
             page["state"] = "live"

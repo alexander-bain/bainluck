@@ -980,13 +980,13 @@ def test_now23_grows_ten_new_kinds_podium_bundling_and_question_template_miner(
 
     # 2. Podium bundling: 1st/2nd/3rd stay together; standalone 2nd/3rd never stands alone
     contest_full = [
-        _make_market(8101, "Nordic Sprint: 1st Place", category="sports", prob=0.55, res_days=90, now=now),
-        _make_market(8102, "Nordic Sprint: 2nd Place", category="sports", prob=0.35, res_days=90, now=now),
-        _make_market(8103, "Nordic Sprint: 3rd Place", category="sports", prob=0.25, res_days=90, now=now),
+        _make_market(8101, "Nordic Sprint: 1st Place", category="sports", group_id="g-nordic-sprint", prob=0.55, res_days=90, now=now),
+        _make_market(8102, "Nordic Sprint: 2nd Place", category="sports", group_id="g-nordic-sprint", prob=0.35, res_days=90, now=now),
+        _make_market(8103, "Nordic Sprint: 3rd Place", category="sports", group_id="g-nordic-sprint", prob=0.25, res_days=90, now=now),
     ]
     standalone_2nd = [
-        _make_market(8104, "Desert Marathon: 2nd Place", category="sports", prob=0.40, res_days=30, now=now),
-        _make_market(8105, "Harbor Regatta: 3rd Place", category="sports", prob=0.20, res_days=35, now=now),
+        _make_market(8104, "Desert Marathon: 2nd Place", category="sports", group_id="g-desert-marathon", prob=0.40, res_days=30, now=now),
+        _make_market(8105, "Harbor Regatta: 3rd Place", category="sports", group_id="g-harbor-regatta", prob=0.20, res_days=35, now=now),
     ]
     bundled, rejected = split_podium_contests(contest_full + standalone_2nd)
     assert [m["id"] for m in bundled] == [8101, 8102, 8103]
@@ -995,12 +995,12 @@ def test_now23_grows_ten_new_kinds_podium_bundling_and_question_template_miner(
 
     # Across a multi-contest podium_chances proposal, 1st/2nd/3rd never get split across sections
     contest_two = [
-        _make_market(8111, "River Cup: 1st Place", category="sports", prob=0.61, res_days=14, now=now),
-        _make_market(8112, "River Cup: 2nd Place", category="sports", prob=0.39, res_days=14, now=now),
+        _make_market(8111, "River Cup: 1st Place", category="sports", group_id="g-river-cup", prob=0.61, res_days=14, now=now),
+        _make_market(8112, "River Cup: 2nd Place", category="sports", group_id="g-river-cup", prob=0.39, res_days=14, now=now),
     ]
     contest_three = [
-        _make_market(8121, "Valley Open: 1st Place", category="sports", prob=0.48, res_days=60, now=now),
-        _make_market(8122, "Valley Open: 2nd Place", category="sports", prob=0.31, res_days=60, now=now),
+        _make_market(8121, "Valley Open: 1st Place", category="sports", group_id="g-valley-open", prob=0.48, res_days=60, now=now),
+        _make_market(8122, "Valley Open: 2nd Place", category="sports", group_id="g-valley-open", prob=0.31, res_days=60, now=now),
     ]
     pod_res = propose_top_containers(contest_full + contest_two + contest_three + standalone_2nd, now=now, min_markets=5)
     pod_pages = [p for p in pod_res["pages"] if p.get("question_kind") == "podium_chances"]
@@ -1455,4 +1455,201 @@ async def test_now23_grows_reviewer_asks_prefilter_counts_and_nine_membership_or
         family_fingerprint="fp-mixed-pod-solo",
     )
     assert mixed_pod_res["accepted"], mixed_pod_res
+
+
+def test_now23_grows_podium_contest_identity_and_template_refill_identity() -> None:
+    """Coordinator CHANGES at e857803367: distinct podium contests & full template refill identity."""
+    from app.utils.container_proposer import (
+        build_live_kept_collections,
+        propose_top_containers,
+    )
+    from app.utils.question_template_miner import (
+        filter_podium_bundling,
+        podium_contest_and_place,
+        split_podium_contests,
+        template_shape_slug,
+    )
+
+    now = datetime(2025, 4, 10, 12, 0, tzinfo=timezone.utc)
+
+    # 1a. Shared "Athletics:" prefix with three different group_ids (and three different race names)
+    # MUST NOT merge into one podium under either bundling function.
+    unrelated_races = [
+        _make_market(
+            9901,
+            "Athletics: Who will finish 1st in the Elm Sprint?",
+            category="sports",
+            group_id="g-elm-sprint",
+            prob=0.52,
+            res_days=40,
+            now=now,
+        ),
+        _make_market(
+            9902,
+            "Athletics: Who will finish 2nd in the Pine Relay?",
+            category="sports",
+            group_id="g-pine-relay",
+            prob=0.31,
+            res_days=42,
+            now=now,
+        ),
+        _make_market(
+            9903,
+            "Athletics: Who will finish 3rd in the Cedar Marathon?",
+            category="sports",
+            group_id="g-cedar-marathon",
+            prob=0.22,
+            res_days=44,
+            now=now,
+        ),
+    ]
+    parsed_keys = {podium_contest_and_place(m)[0] for m in unrelated_races}
+    assert len(parsed_keys) == 3, parsed_keys
+    bundled_u, rejected_u = split_podium_contests(unrelated_races)
+    assert bundled_u == []
+    assert {m["id"] for m in rejected_u} == {9901, 9902, 9903}
+    assert [m["id"] for m in filter_podium_bundling(unrelated_races)] == [9901]
+
+    # Even without group_ids, the named contest after "in the ..." beats the "Athletics:" prefix.
+    unrelated_no_gid = [{k: v for k, v in m.items() if k != "group_id"} for m in unrelated_races]
+    assert {podium_contest_and_place(m)[0] for m in unrelated_no_gid} == {
+        "elm sprint",
+        "pine relay",
+        "cedar marathon",
+    }
+    assert split_podium_contests(unrelated_no_gid)[0] == []
+    assert [m["id"] for m in filter_podium_bundling(unrelated_no_gid)] == [9901]
+
+    # 1b. Three places in the SAME race (matching group_id OR matching named contest) stay together.
+    same_race = [
+        _make_market(
+            9911,
+            "Athletics: Who will finish 1st in the Elm Sprint?",
+            category="sports",
+            group_id="g-elm-sprint",
+            prob=0.52,
+            res_days=40,
+            now=now,
+        ),
+        _make_market(
+            9912,
+            "Athletics: Who will finish 2nd in the Elm Sprint?",
+            category="sports",
+            group_id="g-elm-sprint",
+            prob=0.31,
+            res_days=40,
+            now=now,
+        ),
+        _make_market(
+            9913,
+            "Athletics: Who will finish 3rd in the Elm Sprint?",
+            category="sports",
+            group_id="g-elm-sprint",
+            prob=0.22,
+            res_days=40,
+            now=now,
+        ),
+    ]
+    bundled_s, rejected_s = split_podium_contests(same_race)
+    assert [m["id"] for m in bundled_s] == [9911, 9912, 9913]
+    assert rejected_s == []
+    assert [m["id"] for m in filter_podium_bundling(same_race)] == [9911, 9912, 9913]
+
+    same_race_no_gid = [{k: v for k, v in m.items() if k != "group_id"} for m in same_race]
+    assert [m["id"] for m in split_podium_contests(same_race_no_gid)[0]] == [9911, 9912, 9913]
+    assert [m["id"] for m in filter_podium_bundling(same_race_no_gid)] == [9911, 9912, 9913]
+
+    # 2. Full template identity survives proposal -> Keep -> refill; a different template sharing
+    # the same short headline ("Enact Grid Battery") MUST NOT refill the mandate's kept key.
+    entities_and_days = [
+        ("Cascadia", 6),
+        ("Redwood", 12),
+        ("Sonora", 18),
+        ("Highland", 35),
+        ("Boreal", 60),
+        ("Cimarron", 80),
+        ("Alameda", 100),
+        ("Paloma", 120),
+        ("Solstice", 140),
+        ("Ventura", 160),
+        ("Sequoia", 180),
+    ]
+    mandate_pool = [
+        _make_market(
+            9920 + idx,
+            f"Will {entity} enact a grid battery mandate?",
+            category="tech",
+            group_id=f"mandate-{idx}",
+            prob=0.10 + 0.07 * idx,
+            res_days=rd,
+            now=now,
+        )
+        for idx, (entity, rd) in enumerate(entities_and_days)
+    ]
+    ban_pool = [
+        _make_market(
+            9950 + idx,
+            f"Will {entity} enact a grid battery ban?",
+            category="tech",
+            group_id=f"ban-{idx}",
+            prob=0.10 + 0.07 * idx,
+            res_days=rd,
+            now=now,
+        )
+        for idx, (entity, rd) in enumerate(entities_and_days)
+    ]
+    mandate_slug = template_shape_slug("Will ___ enact a grid battery mandate?")
+    ban_slug = template_shape_slug("Will ___ enact a grid battery ban?")
+    assert mandate_slug != ban_slug
+
+    proposed = propose_top_containers(mandate_pool, now=now, min_markets=5, max_proposals=50)
+    mandate_pages = [p for p in proposed["pages"] if p.get("kind") == "question_template"]
+    assert len(mandate_pages) == 1
+    assert mandate_pages[0]["slug"] == mandate_slug
+    assert mandate_pages[0]["template_slug"] == mandate_slug
+    kept_key = f"roundup:machinery-{mandate_pages[0]['slug']}"
+
+    # Exact refill succeeds with the mandate pool
+    exact_refill = build_live_kept_collections(
+        mandate_pool,
+        kept_keys=[kept_key],
+        now=now,
+        min_markets=5,
+    )
+    assert exact_refill["count"] == 1
+    assert exact_refill["collections"][0]["slug"] == mandate_slug
+    assert exact_refill["collections"][0]["question_shape"] == "Will ___ enact a grid battery mandate?"
+
+    # Ban pool shares the truncated headline "Enact Grid Battery" — MUST NOT refill mandate's key
+    ban_vs_mandate = build_live_kept_collections(
+        ban_pool,
+        kept_keys=[kept_key],
+        now=now,
+        min_markets=5,
+    )
+    assert ban_vs_mandate["count"] == 0, ban_vs_mandate["collections"]
+
+    # Even the legacy short-headline key must NOT refill the ban template
+    ban_vs_short_key = build_live_kept_collections(
+        ban_pool,
+        kept_keys=["roundup:machinery-enact-grid-battery"],
+        now=now,
+        min_markets=5,
+    )
+    assert ban_vs_short_key["count"] == 0, ban_vs_short_key["collections"]
+
+    # Both templates proposed together both keep distinct full slugs and shapes
+    both_proposed = propose_top_containers(
+        mandate_pool + ban_pool,
+        now=now,
+        min_markets=5,
+        max_proposals=50,
+    )
+    both_tpls = [p for p in both_proposed["pages"] if p.get("kind") == "question_template"]
+    assert {p["slug"] for p in both_tpls} == {mandate_slug, ban_slug}
+    assert {p["question_shape"] for p in both_tpls} == {
+        "Will ___ enact a grid battery mandate?",
+        "Will ___ enact a grid battery ban?",
+    }
+
 
