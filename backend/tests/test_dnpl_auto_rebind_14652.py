@@ -615,7 +615,7 @@ async def _read_resp_command(reader: asyncio.StreamReader) -> list[bytes] | None
 
 
 def _loopback_redis_tls_server(cert_path, key_path, *, run_id: str, replid: str):
-    """Async context manager serving minimal RESP2 PING/INFO over loopback TLS."""
+    """Async context manager serving minimal RESP2/RESP3 PING/INFO over loopback TLS."""
     import ssl
     from contextlib import asynccontextmanager
 
@@ -634,7 +634,9 @@ def _loopback_redis_tls_server(cert_path, key_path, *, run_id: str, replid: str)
                 if op == b"PING":
                     writer.write(b"+PONG\r\n")
                 elif op == b"HELLO":
-                    writer.write(b"-ERR unknown command 'HELLO'\r\n")
+                    writer.write(
+                        b"%2\r\n$5\r\nproto\r\n:3\r\n$7\r\nversion\r\n$5\r\n7.2.4\r\n"
+                    )
                 elif op == b"CLIENT":
                     writer.write(b"+OK\r\n")
                 elif op == b"INFO":
