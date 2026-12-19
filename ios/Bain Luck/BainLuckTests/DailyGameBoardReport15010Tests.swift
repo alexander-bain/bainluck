@@ -29,51 +29,47 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         XCTAssertFalse(DailyGameBoardReportPayload15010.isReportableRow(isCurrentPlayer: false, entryId: 0))
     }
 
-    func testSubmissionPayloadsForPublicAndGroupBoardsOmitReporterAnswers() throws {
-        let pub = DailyGameBoardReportPayload15010.makeSubmission(
+    func testSubmissionPayloadsForPublicAndGroupBoardsSendDayAndOptionalGroupCode() throws {
+        let pub = DailyGameBoardReportPayload15010.makeRequest(
             day: "2026-12-07",
             board: .publicBoard,
-            entryId: 202
-        )
-        XCTAssertNil(pub.screenshotBase64)
-        XCTAssertFalse(pub.notifyOnFix)
-        XCTAssertEqual(pub.description, "Reported board name")
-        XCTAssertEqual(pub.appState?["kind"], "guess_board_name_report")
-        XCTAssertEqual(pub.appState?["surface"], "ios")
-        XCTAssertEqual(pub.appState?["day"], "2026-12-07")
-        XCTAssertEqual(pub.appState?["board"], "public")
-        XCTAssertEqual(pub.appState?["entry_id"], "202")
-        XCTAssertNil(pub.appState?["group_code"])
-
-        let grp = DailyGameBoardReportPayload15010.makeSubmission(
-            day: "2026-12-07",
-            board: .group,
-            entryId: 303,
             groupCode: "grp15010ab"
         )
-        XCTAssertEqual(grp.description, "Reported board name")
-        XCTAssertEqual(grp.appState?["board"], "group")
-        XCTAssertEqual(grp.appState?["group_code"], "grp15010ab")
-        XCTAssertEqual(grp.appState?["entry_id"], "303")
+        XCTAssertEqual(pub.day, "2026-12-07")
+        XCTAssertNil(pub.groupCode, "Public board report must never send group_code")
 
-        // Verify JSON encoding uses snake_case fields without any answers/guesses keys.
+        let grp = DailyGameBoardReportPayload15010.makeRequest(
+            day: "2026-12-07",
+            board: .group,
+            groupCode: "grp15010ab"
+        )
+        XCTAssertEqual(grp.day, "2026-12-07")
+        XCTAssertEqual(grp.groupCode, "grp15010ab")
+
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
-        let raw = String(decoding: try encoder.encode(grp), as: UTF8.self)
-        XCTAssertFalse(raw.contains("answers"))
-        XCTAssertFalse(raw.contains("guesses"))
-        XCTAssertFalse(raw.contains("step_times"))
+        let pubRaw = String(decoding: try encoder.encode(pub), as: UTF8.self)
+        XCTAssertTrue(pubRaw.contains("\"day\":\"2026-12-07\""), pubRaw)
+        XCTAssertFalse(pubRaw.contains("group_code"), pubRaw)
+
+        let grpRaw = String(decoding: try encoder.encode(grp), as: UTF8.self)
+        XCTAssertTrue(grpRaw.contains("\"group_code\":\"grp15010ab\""), grpRaw)
+        XCTAssertFalse(grpRaw.contains("answers"))
+        XCTAssertFalse(grpRaw.contains("guesses"))
+        XCTAssertFalse(grpRaw.contains("step_times"))
     }
 
-    func testTwoTapConfirmationPersistsPerDayAndFailedSendAllowsRetry() async {
-        struct SendFailure: Error {}
+    func testTwoTapConfirmationPersistsPerDayAndRefusals429Or404HideNothingAndAllowRetry() async {
+        enum MockFailure: Error {
+            case network
+        }
         final class MockSubmitter: @unchecked Sendable {
-            var sentPayloads: [BugReportSubmission] = []
-            var shouldFail = true
-            func send(_ submission: BugReportSubmission) throws -> BugReportResponse {
-                sentPayloads.append(submission)
-                if shouldFail { throw SendFailure() }
-                return BugReportResponse(status: "ok", id: 901)
+            var sentRequests: [(Int, DailyGameGuessEntryReportRequest15642)] = []
+            var nextError: Error? = APIError.httpError(statusCode: 429, body: nil)
+            func send(entryId: Int, body: DailyGameGuessEntryReportRequest15642) throws -> DailyGameGuessEntryReportResponse15642 {
+                sentRequests.append((entryId, body))
+                if let err = nextError { throw err }
+                return DailyGameGuessEntryReportResponse15642(status: "reported", entryId: entryId, day: body.day)
             }
         }
         let (defaults, suiteName) = makeDefaults()
@@ -81,8 +77,8 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
 
         let mock = MockSubmitter()
         let store = DailyGameBoardReportedStore15010(defaults: defaults)
-        let controller = DailyGameBoardReportController15010(store: store) { submission in
-            try mock.send(submission)
+        let controller = DailyGameBoardReportController15010(store: store) { entryId, body in
+            try mock.send(entryId: entryId, body: body)
         }
 
         XCTAssertEqual(controller.state(for: 202, day: "2026-12-07"), .idle)
@@ -93,6 +89,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         controller.cancelConfirm(entryId: 202)
         XCTAssertEqual(controller.state(for: 202, day: "2026-12-07"), .idle)
 
+        // 429 refusal hides nothing and shows rate-limit message.
         controller.beginConfirm(entryId: 202, day: "2026-12-07")
         await controller.submitReport(
             day: "2026-12-07",
@@ -100,22 +97,53 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             groupCode: "grp15010ab",
             entryId: 202
         )
-        XCTAssertEqual(mock.sentPayloads.count, 1)
+        XCTAssertEqual(mock.sentRequests.count, 1)
         XCTAssertEqual(
             controller.state(for: 202, day: "2026-12-07"),
-            .failed(DailyGameCopy12619.boardReportError)
+            .failed(DailyGameCopy12619.boardReportRateLimitedError)
         )
+        XCTAssertNil(controller.lastReportSuccess15642)
+        XCTAssertTrue(store.reportedEntryIds(for: "2026-12-07").isEmpty)
 
-        // Retrying succeeds and persists across a fresh controller on the same day.
-        mock.shouldFail = false
+        // 404 refusal also hides nothing and shows generic error.
+        mock.nextError = APIError.httpError(statusCode: 404, body: nil)
         await controller.submitReport(
             day: "2026-12-07",
             board: .group,
             groupCode: "grp15010ab",
             entryId: 202
         )
-        XCTAssertEqual(mock.sentPayloads.count, 2)
+        XCTAssertEqual(
+            controller.state(for: 202, day: "2026-12-07"),
+            .failed(DailyGameCopy12619.boardReportError)
+        )
+        XCTAssertTrue(store.reportedEntryIds(for: "2026-12-07").isEmpty)
+
+        // Network failure also hides nothing.
+        mock.nextError = MockFailure.network
+        await controller.submitReport(
+            day: "2026-12-07",
+            board: .group,
+            groupCode: "grp15010ab",
+            entryId: 202
+        )
+        XCTAssertEqual(
+            controller.state(for: 202, day: "2026-12-07"),
+            .failed(DailyGameCopy12619.boardReportError)
+        )
+
+        // Retrying succeeds and emits board refresh event + persists across reload on same day.
+        mock.nextError = nil
+        await controller.submitReport(
+            day: "2026-12-07",
+            board: .group,
+            groupCode: "grp15010ab",
+            entryId: 202
+        )
+        XCTAssertEqual(mock.sentRequests.count, 4)
         XCTAssertEqual(controller.state(for: 202, day: "2026-12-07"), .reported)
+        XCTAssertEqual(controller.lastReportSuccess15642?.entryId, 202)
+        XCTAssertEqual(controller.lastReportSuccess15642?.groupCode, "grp15010ab")
 
         let reloaded = DailyGameBoardReportController15010(store: DailyGameBoardReportedStore15010(defaults: defaults))
         XCTAssertEqual(reloaded.state(for: 202, day: "2026-12-07"), .reported)
@@ -123,7 +151,9 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
     }
 
     func testCopyContainsNoLongDash() {
+        XCTAssertEqual(DailyGameCopy12619.boardReportConfirmed, "Reported and hidden.")
         XCTAssertEqual(DailyGameCopy12619.boardReportError, "Could not send that report right now.")
+        XCTAssertEqual(DailyGameCopy12619.boardReportRateLimitedError, "Too many reports right now. Please try again later.")
         XCTAssertFalse(DailyGameCopy12619.boardReportError.contains(DailyGameCopy12619.boardReportRetry))
         let strings = [
             DailyGameCopy12619.boardReportButton,
@@ -133,6 +163,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             DailyGameCopy12619.boardReportSending,
             DailyGameCopy12619.boardReportConfirmed,
             DailyGameCopy12619.boardReportError,
+            DailyGameCopy12619.boardReportRateLimitedError,
             DailyGameCopy12619.boardReportRetry,
         ]
         for s in strings {
@@ -149,11 +180,11 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         let store = DailyGameBoardReportedStore15010(defaults: defaults)
         _ = store.markReported(day: "2026-12-07", entryId: 103)
 
-        let controller = DailyGameBoardReportController15010(store: store) { submission in
-            if submission.appState?["entry_id"] == "104" {
+        let controller = DailyGameBoardReportController15010(store: store) { entryId, body in
+            if entryId == 104 {
                 throw Boom()
             }
-            return BugReportResponse(status: "ok", id: 106)
+            return DailyGameGuessEntryReportResponse15642(status: "reported", entryId: entryId, day: body.day)
         }
         // Trigger failed state for entry 104, confirmed hidden report for 106 ("Drew"), and confirming for 102.
         await controller.submitReport(day: "2026-12-07", board: .publicBoard, groupCode: nil, entryId: 104)
@@ -238,8 +269,8 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             let ocr = rendered.strings.joined(separator: " | ")
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report this name?"), "\(v.name): \(ocr)")
-            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report name"), "\(v.name): \(ocr)")
-            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Reported. Hidden on this device."), "\(v.name): \(ocr)")
+            XCTAssertTrue(flat.localizedCaseInsensitiveContains("More row actions"), "\(v.name): \(ocr)")
+            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Reported and hidden."), "\(v.name): \(ocr)")
             XCTAssertFalse(flat.localizedCaseInsensitiveContains("Morgan"), "\(v.name) must hide reported entry Morgan: \(ocr)")
             XCTAssertFalse(flat.localizedCaseInsensitiveContains("Drew"), "\(v.name) must hide reported entry Drew: \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Try again"), "\(v.name): \(ocr)")
@@ -260,8 +291,8 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
 
         let controller = DailyGameBoardReportController15010(
             store: DailyGameBoardReportedStore15010(defaults: defaults)
-        ) { _ in
-            BugReportResponse(status: "ok", id: 909)
+        ) { entryId, body in
+            DailyGameGuessEntryReportResponse15642(status: "reported", entryId: entryId, day: body.day)
         }
 
         let mayaGroup = DailyGameGroupBoardEntry12619(entryId: 201, nickname: "Maya", points: 150, totalTimeSeconds: 70)
@@ -348,9 +379,9 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         XCTAssertTrue(twoGroupFlat.contains("Pure Luck"), twoGroupFlat)
         XCTAssertTrue(twoGroupFlat.contains("140 points"), twoGroupFlat)
         XCTAssertEqual(
-            renderedTwoGroup.strings.filter { $0 == "Report name" }.count,
+            renderedTwoGroup.strings.filter { $0 == "More row actions" }.count,
             1,
-            "Human row named Pure Luck gets Report; Maya's own row keeps 666: A: \(renderedTwoGroup.strings)"
+            "Human row named Pure Luck gets row menu; Maya's own row keeps 666: A: \(renderedTwoGroup.strings)"
         )
         XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedTwoGroup.image).isEmpty)
 
@@ -378,9 +409,9 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         XCTAssertTrue(pubFlat.contains("Random"), pubFlat)
         XCTAssertTrue(pubFlat.contains("95 points"), pubFlat)
         XCTAssertEqual(
-            renderedPub.strings.filter { $0 == "Report name" }.count,
+            renderedPub.strings.filter { $0 == "More row actions" }.count,
             1,
-            "Public board shows Report once (for human row named Pure Luck, never house or own): \(renderedPub.strings)"
+            "Public board shows row menu once (for human row named Pure Luck, never house or own): \(renderedPub.strings)"
         )
         XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedPub.image).isEmpty)
 
@@ -407,9 +438,9 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         let pubHouseOnlyFlat = renderedPubHouseOnly.strings.joined(separator: " ")
         XCTAssertTrue(pubHouseOnlyFlat.contains("Random"), pubHouseOnlyFlat)
         XCTAssertEqual(
-            renderedPubHouseOnly.strings.filter { $0 == "Report name" }.count,
+            renderedPubHouseOnly.strings.filter { $0 == "More row actions" }.count,
             0,
-            "Own row + house Pure Luck row must show 0 Report buttons: \(renderedPubHouseOnly.strings)"
+            "Own row + house Pure Luck row must show 0 Report menus: \(renderedPubHouseOnly.strings)"
         )
         XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedPubHouseOnly.image).isEmpty)
 
@@ -440,9 +471,9 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         XCTAssertTrue(soloOtherFlat.contains("Pure Luck"), soloOtherFlat)
         XCTAssertTrue(soloOtherFlat.contains("130 points"), soloOtherFlat)
         XCTAssertEqual(
-            renderedSoloOther.strings.filter { $0 == "Report name" }.count,
+            renderedSoloOther.strings.filter { $0 == "More row actions" }.count,
             1,
-            "1-player group row of another human named Pure Luck must show Report: \(renderedSoloOther.strings)"
+            "1-player group row of another human named Pure Luck must show Report menu: \(renderedSoloOther.strings)"
         )
         XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedSoloOther.image).isEmpty)
 
@@ -470,12 +501,13 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             contentSize: .large
         )
         let soloSelfFlat = renderedSoloSelf.strings.joined(separator: " ")
-        XCTAssertTrue(soloSelfFlat.contains("Maya (You)"), soloSelfFlat)
+        XCTAssertTrue(soloSelfFlat.contains("You"), soloSelfFlat)
+        XCTAssertFalse(soloSelfFlat.contains("Maya (You)"), soloSelfFlat)
         XCTAssertTrue(soloSelfFlat.contains("150 points"), soloSelfFlat)
         XCTAssertEqual(
-            renderedSoloSelf.strings.filter { $0 == "Report name" }.count,
+            renderedSoloSelf.strings.filter { $0 == "More row actions" }.count,
             0,
-            "1-player own row must never show Report: \(renderedSoloSelf.strings)"
+            "1-player own row must never show Report menu: \(renderedSoloSelf.strings)"
         )
         XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedSoloSelf.image).isEmpty)
 
@@ -571,12 +603,17 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         let (defaults, suiteName) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        var sentPayloads: [BugReportSubmission] = []
+        final class BoardReloadSpy: @unchecked Sendable {
+            var sentRequests: [(Int, DailyGameGuessEntryReportRequest15642)] = []
+            var groupLoadCount = 0
+            var publicLoadCount = 0
+        }
+        let spy = BoardReloadSpy()
         let controller = DailyGameBoardReportController15010(
             store: DailyGameBoardReportedStore15010(defaults: defaults)
-        ) { payload in
-            sentPayloads.append(payload)
-            return BugReportResponse(status: "ok", id: 777)
+        ) { entryId, body in
+            spy.sentRequests.append((entryId, body))
+            return DailyGameGuessEntryReportResponse15642(status: "reported", entryId: entryId, day: body.day)
         }
 
         let samGroup = DailyGameGroupBoardEntry12619(entryId: 401, nickname: "Sam", points: 155, totalTimeSeconds: 70)
@@ -587,7 +624,19 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             groupCode: "grpcall278",
             entries: [samGroup, badGroup]
         )
-        let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupDay1 }, submitter: { _, _ in groupDay1 })
+        let groupDay1AfterHide = DailyGameGroupBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "ED-1",
+            groupCode: "grpcall278",
+            entries: [samGroup]
+        )
+        let groupVM = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in
+                spy.groupLoadCount += 1
+                return spy.sentRequests.isEmpty ? groupDay1 : groupDay1AfterHide
+            },
+            submitter: { _, _ in groupDay1 }
+        )
         await groupVM.load(groupCode: "grpcall278", day: "2026-12-07")
 
         let samPub = DailyGamePublicBoardEntry12619(entryId: 401, rank: 1, nickname: "Sam", points: 155)
@@ -603,7 +652,21 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             me: samPub,
             pureLuck: DailyGamePublicBoardPureLuck12619(nickname: "Pure Luck", isPureLuck: true, rank: 3, points: 95)
         )
-        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubDay1 })
+        let pubDay1AfterHide = DailyGamePublicBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "ED-1",
+            totalCount: 4,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [samPub],
+            me: samPub,
+            pureLuck: DailyGamePublicBoardPureLuck12619(nickname: "Pure Luck", isPureLuck: true, rank: 2, points: 95)
+        )
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+            spy.publicLoadCount += 1
+            return spy.sentRequests.isEmpty ? pubDay1 : pubDay1AfterHide
+        })
         await pubVM.load(day: "2026-12-07", page: 1, entryId: 401)
 
         func renderBoth(
@@ -647,24 +710,67 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         // Before report: visible on both boards
         let before = renderBoth(groupVM: groupVM, pubVM: pubVM, day: "2026-12-07", controller: controller)
         XCTAssertTrue(before.contains("BadAlias278"), before)
+        let loadsBefore = (group: spy.groupLoadCount, publicBoard: spy.publicLoadCount)
 
-        // Report on group board: payload stays exact, entry 501 disappears immediately from BOTH boards today
+        // Host both boards while reporting so `.onChange(of: reportController.lastReportSuccess15642)` triggers refresh.
+        let liveBoards = VStack(alignment: .leading, spacing: 14) {
+            DailyGameGroupBoardCard12619(
+                vm: groupVM,
+                groupCode: "grpcall278",
+                day: "2026-12-07",
+                currentPlayerNickname: "Sam",
+                reportController: controller
+            )
+            DailyGamePublicBoardCard12619(
+                vm: pubVM,
+                currentPlayerEntryId: 401,
+                onPageChange: { _ in },
+                onRetry: {},
+                reportController: controller
+            )
+        }
+        let host = hostForMeasurement(liveBoards.frame(width: 390), at: .large)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let prevWindow = scenes.first?.windows.first { $0.isKeyWindow }
+        let window = scenes.first.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+        host.view.frame = window.bounds
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        for _ in 0..<5 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
+
+        // Report on group board: request carries day + group_code, entry 501 disappears and both boards refresh
         await controller.submitReport(
             day: "2026-12-07",
             board: .group,
             groupCode: "grpcall278",
             entryId: 501
         )
-        XCTAssertEqual(sentPayloads.count, 1)
-        XCTAssertEqual(sentPayloads[0].appState?["entry_id"], "501")
-        XCTAssertEqual(sentPayloads[0].appState?["kind"], "guess_board_name_report")
-        XCTAssertNil(sentPayloads[0].appState?["nickname"])
+        let refreshDeadline = Date().addingTimeInterval(2.5)
+        while Date() < refreshDeadline && (spy.groupLoadCount <= loadsBefore.group || spy.publicLoadCount <= loadsBefore.publicBoard) {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
+        window.isHidden = true
+        prevWindow?.makeKeyAndVisible()
+
+        XCTAssertEqual(spy.sentRequests.count, 1)
+        XCTAssertEqual(spy.sentRequests[0].0, 501)
+        XCTAssertEqual(spy.sentRequests[0].1.day, "2026-12-07")
+        XCTAssertEqual(spy.sentRequests[0].1.groupCode, "grpcall278")
         XCTAssertNil(defaults.object(forKey: "bainluck_guess_hidden_names_v1"))
+        XCTAssertGreaterThan(spy.groupLoadCount, loadsBefore.group, "Group board must refresh after 200 report")
+        XCTAssertGreaterThan(spy.publicLoadCount, loadsBefore.publicBoard, "Public board must refresh after 200 report")
 
         let afterReport = renderBoth(groupVM: groupVM, pubVM: pubVM, day: "2026-12-07", controller: controller)
         XCTAssertFalse(afterReport.contains("BadAlias278"), "Reported entry 501 must leave both boards today: \(afterReport)")
-        XCTAssertTrue(afterReport.contains("Reported. Hidden on this device."), afterReport)
-        XCTAssertTrue(afterReport.contains("Sam"), afterReport)
+        XCTAssertTrue(afterReport.contains("Reported and hidden."), afterReport)
+        XCTAssertTrue(afterReport.contains("You"), afterReport)
 
         // Fresh controller reload on same day: entry 501 stays gone, another entryId (502) with same text is NOT hidden
         defaults.set(["badalias278"], forKey: "bainluck_guess_hidden_names_v1")
@@ -709,7 +815,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
 
         let nextDay = renderBoth(groupVM: groupVM2, pubVM: pubVM2, day: "2026-12-08", controller: reloaded)
         XCTAssertTrue(nextDay.contains("BadAlias278"), "Same name on a later day must remain visible (hidden state is keyed by entryId and day only): \(nextDay)")
-        XCTAssertTrue(nextDay.contains("Sam"), nextDay)
+        XCTAssertTrue(nextDay.contains("You"), nextDay)
     }
     #endif
 }

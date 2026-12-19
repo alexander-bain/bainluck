@@ -531,6 +531,13 @@ export interface EventDetailResponse extends Event {
    * Absent/malformed: no claim. See `lib/foldRevision.ts`.
    */
   blend_fold_revision?: Record<string, number> | null;
+  /**
+   * #14341 Call 365: computed on `GET /api/events/{id}` — whether the event (or
+   * its absorbed twins) holds any stored odds, win-probability, or ESPN row.
+   * When `false` on a begun event, the chart card is suppressed from first paint
+   * rather than mounting a 642 pt loading box only to delete it after fetch.
+   */
+  has_price_history?: boolean;
   bookmaker_odds?: BookmakerOddsDetail[];
   ei?: EIData;
   /** @deprecated Use `ei` instead */
@@ -1117,6 +1124,8 @@ export interface FuturesMarket {
   /** #15378: count of withheld outcome prices and explicit no-recent-probability flag for search rows. */
   prices_withheld?: number | null;
   no_recent_probability?: boolean | null;
+  /** #15578: server-computed chance or gap metadata on number-search results. */
+  number_search?: SearchCardNumberMeta | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1681,6 +1690,26 @@ export interface SearchGameSet {
   selector: { team_id: number | null; count: number; state: "scheduled" };
 }
 
+export type SearchNumberSearchKind =
+  | "close_races"
+  | "around_chance"
+  | "big_leads"
+  | "long_shots";
+
+export interface SearchNumberIntentMeta {
+  kind: SearchNumberSearchKind;
+  target_pct?: number | null;
+  category?: string | null;
+  pool_limit?: number;
+}
+
+export interface SearchCardNumberMeta {
+  kind: SearchNumberSearchKind;
+  gap_pct?: number | null;
+  chance_pct?: number | null;
+  pool_limit?: number;
+}
+
 export interface SearchResponse {
   game_set?: SearchGameSet;
   results: Event[];
@@ -1693,6 +1722,7 @@ export interface SearchResponse {
   sports: SearchSportFacet[];
   query: string;
   did_you_mean?: string;
+  number_search?: SearchNumberIntentMeta | null;
   /** #2239: the stages `/api/events/search` had to shed against its 20,000 ms
    *  deadline. ADDITIVE — absent means a complete answer. Present means the
    *  empty sections below it are "we stopped early", not "nothing matched", and

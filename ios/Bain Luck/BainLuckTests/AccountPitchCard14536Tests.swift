@@ -84,7 +84,8 @@ final class AccountPitchCard14536Tests: XCTestCase {
         } while Date() < until
 
         let format = UIGraphicsImageRendererFormat()
-        format.scale = dynamicTypeSize.isAccessibilitySize ? 2.0 : 3.0
+        let baseScale: CGFloat = dynamicTypeSize.isAccessibilitySize ? 2.0 : 3.0
+        format.scale = min(baseScale, fittedHeight * baseScale > 8000 ? 1.5 : baseScale)
         format.opaque = true
         return UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { ctx in
             let bg = (scheme == .dark)
@@ -100,13 +101,26 @@ final class AccountPitchCard14536Tests: XCTestCase {
 
     private func recognizeText(in image: UIImage) -> String {
         guard let cgImage = image.cgImage else { return "" }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try? VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
-        let lines = (request.results ?? [])
-            .compactMap { $0.topCandidates(1).first?.string }
-        return lines.joined(separator: " ")
+        let width = cgImage.width
+        let height = cgImage.height
+        let tileHeight = 2000
+        let strideStep = 1600
+        var allLines: [String] = []
+        var y = 0
+        while y < height {
+            let sliceHeight = min(tileHeight, height - y)
+            if let slice = cgImage.cropping(to: CGRect(x: 0, y: y, width: width, height: sliceHeight)) {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = false
+                try? VNImageRequestHandler(cgImage: slice, options: [:]).perform([request])
+                let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                allLines.append(contentsOf: lines)
+            }
+            if y + tileHeight >= height { break }
+            y += strideStep
+        }
+        return allLines.joined(separator: " ")
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
     }
 

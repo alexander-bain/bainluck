@@ -179,9 +179,14 @@ def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_cle
     assert set(LABEL_SURFACES) == {spec["surface"] for spec in UNIFIED_LABEL_BATCHES.values()}
 
     for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
-        # Exactly 3 answer choices and 5 worked examples per question kind.
-        assert len(spec["choices"]) == 3
-        assert len(spec["examples"]) == 5
+        # 5 choices (Great/Keep/Fix/Dull/Drop) for keep_fix_drop per Call 387; 3 otherwise.
+        # Discover batches have 5 worked examples; owner-graded Rodeo has none (Call 369).
+        expected_choices = 5 if spec["question_kind"] == "keep_fix_drop" else 3
+        assert len(spec["choices"]) == expected_choices
+        if batch_id.startswith("label-rodeo-pair-"):
+            assert spec["examples"] == []
+        else:
+            assert len(spec["examples"]) == 5
         valid_values = {c["value"] for c in spec["choices"]}
         for ex in spec["examples"]:
             ex_valid = {c["value"] for c in ex.get("choices") or spec["choices"]}
@@ -189,12 +194,12 @@ def test_unified_batches_satisfy_506a_five_examples_three_question_kinds_and_cle
             assert ex["explanation"].strip()
             assert ex["rule_tip"].strip()
 
-        # Lossless bijection onto RankingGrade check values ('shareable', 'interesting', 'neither').
+        # Lossless bijection onto RankingGrade check values ('shareable', 'interesting', 'neither', 'dull').
         surface = spec["surface"]
         db_map = SURFACE_TO_DB_MAP[surface]
-        assert set(db_map.keys()) == valid_values
-        assert set(db_map.values()) == {"shareable", "interesting", "neither"}
-        assert set(SURFACE_FROM_DB_MAP[surface].keys()) == {"shareable", "interesting", "neither"}
+        assert valid_values <= set(db_map.keys())
+        assert set(db_map.values()) <= {"shareable", "interesting", "neither", "dull", "great"}
+        assert set(SURFACE_FROM_DB_MAP[surface].keys()) == set(db_map.values())
         for ans in valid_values:
             assert decode_label_grade(surface, db_map[ans]) == ans
 
@@ -297,6 +302,7 @@ def _sqlite_ranking_grades_engine():
                     item_key VARCHAR(120) NOT NULL,
                     grade VARCHAR(16) NOT NULL,
                     note VARCHAR(300),
+                    served_card_json JSON,
                     graded_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
                     CONSTRAINT ck_ranking_grades_grade CHECK (
                         grade IN ('shareable', 'interesting', 'neither')
@@ -402,6 +408,8 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
                 "label-compare-v1",
                 "label-triage-v1",
                 "label-outside-test-100-v1",
+                "label-rodeo-pair-v1",
+                "label-rodeo-pair-v2",
             ]
             forbidden = {
                 "check_kind",
@@ -525,6 +533,8 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
                 "label-compare-v1": 0,
                 "label-triage-v1": 0,
                 "label-outside-test-100-v1": 0,
+                "label-rodeo-pair-v1": 0,
+                "label-rodeo-pair-v2": 0,
             }
 
             r_rem = await client.get(
@@ -671,3 +681,540 @@ async def test_unified_label_http_routes_auth_isolation_and_empty_peer_rate(
         event.remove(RankingGrade, "load", _restore_utc)
         sync_session.close()
         engine.dispose()
+
+
+def test_call372_all_batches_never_emit_empty_or_placeholder_cards() -> None:
+    """Call 372 class guard: fixed and live labeling batches contain no item lacking words."""
+    from app.utils.daily_label_set import build_daily_triage_spec
+    from app.utils.unified_labeling import is_placeholder_card_text, item_lacks_card_words
+
+    def _assert_item_has_words(batch_name: str, item: dict) -> None:
+        card = item.get("card") or {}
+        if "card_a" in card or "card_b" in card:
+            for side_key in ("card_a", "card_b"):
+                side = card[side_key]
+                assert not (
+                    is_placeholder_card_text(side.get("title"))
+                    and is_placeholder_card_text(side.get("headline"))
+                ), f"{batch_name} {item.get('item_key')} {side_key} lacks words"
+        else:
+            assert not item_lacks_card_words(item), (
+                f"{batch_name} {item.get('item_key')} has empty/placeholder title and headline"
+            )
+
+    for batch_id in UNIFIED_LABEL_BATCHES:
+        for item in get_mixed_batch_items(batch_id):
+            _assert_item_has_words(batch_id, item)
+
+    # Synthetic live Daily slate mixing real card and placeholder-only card drops the placeholder.
+    slate = {
+        "candidates": [
+            {
+                "item_key": "discover:real-1",
+                "category": "Sports",
+                "card": {
+                    "type": "futures",
+                    "headline": "Harbor Falcons reach playoffs",
+                    "data": {"id": 1, "name": "Harbor Falcons playoffs", "top_outcomes": [{"name": "Yes", "rendered_percent": 61}]},
+                },
+            },
+            {
+                "item_key": "discover:placeholder-2",
+                "category": "Sports",
+                "card": {
+                    "type": "futures",
+                    "headline": "<empty>",
+                    "data": {"id": 2, "name": "", "top_outcomes": [{"name": "Yes", "rendered_percent": 50}]},
+                },
+            },
+        ],
+        "served_order": ["discover:placeholder-2", "discover:real-1"],
+    }
+    daily_spec = build_daily_triage_spec(slate, day_str="2025-02-01", today_str="2025-02-01")
+    daily_items = get_mixed_batch_items(daily_spec["batch_id"], spec_override=daily_spec)
+    assert "discover:placeholder-2" not in {it["item_key"] for it in daily_items}
+    assert "discover:real-1" in {it["item_key"] for it in daily_items}
+    for item in daily_items:
+        _assert_item_has_words(daily_spec["batch_id"], item)
+
+
+def test_call371_every_batch_declares_used_for_and_has_no_market_repeats_within_12_cards() -> None:
+    """Call 371 item 5: walk every set in UNIFIED_LABEL_BATCHES for `used_for` and 12-card market spacing."""
+    from app.utils.label_batch_mixing import (
+        find_market_repeat_conflicts,
+    )
+    from app.utils.unified_labeling import build_batch_payload, list_batches_payload
+
+    picker = {b["batch_id"]: b for b in list_batches_payload()}
+    assert set(picker) == set(UNIFIED_LABEL_BATCHES)
+
+    for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
+        used_for = str(spec.get("used_for") or "").strip()
+        assert used_for, f"{batch_id} must define non-empty `used_for`"
+        assert used_for[0].isupper() and used_for.endswith("."), (
+            f"{batch_id} `used_for` should be one plain sentence: {used_for!r}"
+        )
+        assert picker[batch_id]["used_for"] == used_for
+
+        payload = build_batch_payload(batch_id)
+        assert payload["used_for"] == used_for
+        assert used_for.startswith("Your "), f"{batch_id} `used_for` should use second person: {used_for!r}"
+        low_used = used_for.lower()
+        for jargon in ("benchmarks", "captured feeds", "card ranker", "sharpens", "teaches", "trains", "automated"):
+            assert jargon not in low_used, f"{batch_id} `used_for` has jargon {jargon!r}: {used_for!r}"
+        if batch_id == "label-rodeo-pair-v1":
+            assert "—" not in str(payload.get("intro") or "")
+
+        conflicts = find_market_repeat_conflicts(payload["items"])
+        if spec.get("allow_market_repeats"):
+            intro_low = str(payload.get("intro") or "").lower()
+            assert "twice" in intro_low or "same market" in intro_low or "repeat" in intro_low, (
+                f"{batch_id} repeats markets within 12 cards without disclosing it in `intro`"
+            )
+        else:
+            assert conflicts == [], (
+                f"{batch_id} shows the same market twice within 12 cards: {conflicts}"
+            )
+
+
+def test_call372_drops_zero_width_punctuation_multi_token_and_empty_examples() -> None:
+    """Checker walk follow-up: U+200B, punctuation-only, stacked tokens, and empty examples drop."""
+    from app.utils.unified_labeling import build_batch_payload, is_placeholder_card_text
+
+    for bad in ("\u200b", "\u200b \u200c\ufeff", "...", "— ?!", "<empty> <skipped>", "<tbd> / <na>"):
+        assert is_placeholder_card_text(bad), f"expected placeholder refusal for {bad!r}"
+    for good in ("Harbor Falcons win 2026 Cup", "Will <team> reach the finals?", "Game 7", "Élan"):
+        assert not is_placeholder_card_text(good), f"expected real card kept for {good!r}"
+
+    base_spec = dict(UNIFIED_LABEL_BATCHES["label-triage-v1"])
+    base_spec["planted_items"] = []
+    base_spec["known_clean_items"] = []
+    base_spec["real_items"] = [
+        {"item_key": "zwsp", "card": {"title": "\u200b", "headline": "", "category": "Sports"}},
+        {"item_key": "punct", "card": {"title": "...", "headline": "?!", "category": "Sports"}},
+        {"item_key": "stacked", "card": {"title": "<empty> <skipped>", "headline": None, "category": "Sports"}},
+        {"item_key": "real", "card": {"title": "Metro FC makes the playoff", "headline": None, "category": "Sports"}},
+    ]
+    base_spec["examples"] = [
+        {"item_key": "ex-bad", "card": {"title": "\u200b", "headline": "...", "category": "Sports"}},
+        {"item_key": "ex-good", "card": {"title": "Northside transit opens on time", "headline": None, "category": "Politics"}},
+    ]
+    payload = build_batch_payload("label-triage-v1", spec_override=base_spec)
+    assert [it["item_key"] for it in payload["items"]] == ["real"]
+    assert [ex["item_key"] for ex in payload["examples"]] == ["ex-good"]
+
+
+def test_call377_item5_rejects_placeholder_words_and_unicode_fillers_across_23_cases() -> None:
+    """Call 377 item 5: 13 blank/placeholder subjects rejected, 10 real subjects kept."""
+    from app.utils.unified_labeling import build_batch_payload, is_placeholder_card_text
+
+    blank_or_placeholder = (
+        "",
+        "   \t\n ",
+        "<empty>",
+        "<tbd> <na>",
+        "\u200b\u200c\ufeff",
+        "\u115f\u1160\u3164\uffa0",
+        "... — ?!",
+        "TBD",
+        "  tba! ",
+        "(N/A)",
+        "None",
+        "Lorem ipsum",
+        "<draft> untitled.",
+    )
+    real_subjects = (
+        "TBD vs Riverton",
+        "None of the above teams",
+        "Untitled Harbor Cup",
+        "서울 마라톤 우승",
+        "7",
+        "Game 7",
+        "Harbor Falcons win 2026 Cup",
+        "Will <team> reach the finals?",
+        "Élan",
+        "Northside transit opens on time",
+    )
+    assert len(blank_or_placeholder) == 13
+    assert len(real_subjects) == 10
+
+    for text in blank_or_placeholder:
+        assert is_placeholder_card_text(text), f"expected blank/placeholder refusal for {text!r}"
+    for text in real_subjects:
+        assert not is_placeholder_card_text(text), f"expected real subject kept for {text!r}"
+
+    base_spec = dict(UNIFIED_LABEL_BATCHES["label-triage-v1"])
+    base_spec["planted_items"] = []
+    base_spec["known_clean_items"] = []
+    base_spec["real_items"] = [
+        {"item_key": "bad-tbd", "card": {"title": "TBD", "headline": None, "category": "Sports"}},
+        {"item_key": "bad-filler", "card": {"title": "\u3164", "headline": "\u115f", "category": "Sports"}},
+        {"item_key": "good-tbd-vs", "card": {"title": "TBD vs Riverton", "headline": None, "category": "Sports"}},
+        {"item_key": "good-korean", "card": {"title": "서울 마라톤 우승", "headline": None, "category": "Sports"}},
+    ]
+    payload = build_batch_payload("label-triage-v1", spec_override=base_spec)
+    assert [it["item_key"] for it in payload["items"]] == ["good-tbd-vs", "good-korean"]
+
+
+def test_call371_thin_pool_drops_unspaceable_repeats_and_spaces_sequential_sets() -> None:
+    """Call 371 item 5 review: un-spaceable thin-pool repeats drop; sequential sets enforce spacing."""
+    from app.utils.label_batch_mixing import (
+        find_market_repeat_conflicts,
+        separate_market_repeats,
+    )
+    from app.utils.unified_labeling import build_batch_payload, list_batches_payload
+
+    # 1. Two-card same-market pool drops the later repeat.
+    two = [
+        {"item_key": "futures:880001:a", "card": {"title": "Northside rail first", "market_id": 880001}},
+        {"item_key": "futures:880001:b", "card": {"title": "Northside rail second", "market_id": 880001}},
+    ]
+    spaced_two = separate_market_repeats(two, keep_first_fixed=False)
+    assert [it["item_key"] for it in spaced_two] == ["futures:880001:a"]
+    assert find_market_repeat_conflicts(spaced_two) == []
+
+    # 2. Thin pool: 8 cards across 4 markets cannot sit 12 apart; the 4 repeats drop.
+    thin_eight = [
+        {
+            "item_key": f"m:{m_idx}:{slot}",
+            "card": {"title": f"Fictional cup outcome {m_idx} variant {slot}"},
+            "_market_keys": [f"mid:{890000 + m_idx}"],
+        }
+        for slot in (1, 2)
+        for m_idx in range(4)
+    ]
+    spaced_thin = separate_market_repeats(thin_eight, keep_first_fixed=False)
+    assert len(spaced_thin) == 4
+    assert find_market_repeat_conflicts(spaced_thin) == []
+
+    # 3. Sequential custom batch enforces spacing in build_batch_payload and strips _market_keys.
+    seq_spec = {
+        "batch_id": "label-seq-test-v1",
+        "surface": "label_triage",
+        "question_kind": "keep_fix_drop",
+        "title": "Sequential check",
+        "short_label": "Sequential",
+        "used_for": "Your answers check card spacing.",
+        "intro": "Pick keep, fix, or drop.",
+        "instructions": ["Pick one."],
+        "choices": [{"value": "keep", "label": "Keep", "hint": "Good"}],
+        "custom_mixer": "sequential",
+        "skip_category_filter": True,
+        "real_items": thin_eight,
+        "planted_items": [],
+        "known_clean_items": [],
+    }
+    payload = build_batch_payload("label-seq-test-v1", spec_override=seq_spec)
+    assert len(payload["items"]) == 4
+    assert payload["total_items"] == 4
+    assert all("_market_keys" not in it for it in payload["items"])
+    assert find_market_repeat_conflicts(payload["items"]) == []
+
+    picker_row = list_batches_payload(extra_specs=[seq_spec])[0]
+    assert picker_row["total_items"] == 4
+    assert picker_row["used_for"] == "Your answers check card spacing."
+
+
+def test_call379_item1_matches_all_53_shared_cases() -> None:
+    """Call 379 + Checker 63/65/66/69: server rule matches all 53 shared cases and keeps numeric thresholds."""
+    import json
+    from pathlib import Path
+
+    from app.utils.daily_label_set import is_placeholder_card_text
+
+    cases_path = (
+        Path(__file__).resolve().parents[2]
+        / "shared"
+        / "text"
+        / "no_words_cases_call379.json"
+    )
+    cases = json.loads(cases_path.read_text(encoding="utf-8"))
+    assert len(cases) == 53
+    for row in cases:
+        got = is_placeholder_card_text(row["subject"])
+        assert got is row["no_words"], (
+            f"Call 379 case mismatch for {row['subject']!r}: expected {row['no_words']}, got {got}"
+        )
+
+    for extra_bad in ("<<title>>", "＜headline＞", "&lt;empty&gt;", "TBD/N/A"):
+        assert is_placeholder_card_text(extra_bad), f"expected refusal for {extra_bad!r}"
+    for numeric_keep in ("<2.5 goals", "&lt;3.5 goals", "<3.5>", "7/10", "50/50", "O/U 45.5"):
+        assert not is_placeholder_card_text(numeric_keep), f"expected threshold kept for {numeric_keep!r}"
+
+
+def test_distinct_markets_sharing_footer_title_or_key_digits_are_never_dropped() -> None:
+    """Fable/Checker (#14562): generic footers or 5-digit runs in unrelated keys never collide."""
+    from app.utils.label_batch_mixing import extract_item_market_keys, separate_market_repeats
+
+    two_distinct = [
+        {
+            "item_key": "batch12345:slotA",
+            "card": {
+                "title": "Fictional Cup Matchup",
+                "footer_note": "Standard official league settlement rules.",
+                "market_id": 71001,
+            },
+        },
+        {
+            "item_key": "group12345:slotB",
+            "card": {
+                "title": "Fictional Cup Matchup",
+                "footer_note": "Standard official league settlement rules.",
+                "market_id": 71002,
+            },
+        },
+    ]
+    assert extract_item_market_keys(two_distinct[0]) == {"mid:71001"}
+    assert extract_item_market_keys(two_distinct[1]) == {"mid:71002"}
+    assert len(separate_market_repeats(two_distinct, keep_first_fixed=False)) == 2
+
+    # Even without explicit market_id, unrelated 5-digit key numbers and shared footers stay distinct.
+    no_mid_two = [
+        {
+            "item_key": "group-54321-alpha",
+            "card": {
+                "title": "Harbor Falcons regular season wins",
+                "footer_note": "Official league rules.",
+            },
+        },
+        {
+            "item_key": "other-54321-beta",
+            "card": {
+                "title": "Metro Owls regular season wins",
+                "footer_note": "Official league rules.",
+            },
+        },
+    ]
+    assert extract_item_market_keys(no_mid_two[0]) != extract_item_market_keys(no_mid_two[1])
+    assert len(separate_market_repeats(no_mid_two, keep_first_fixed=False)) == 2
+
+    # Structured market keys without embedded card.market_id still link the same market.
+    same_structured = [
+        {"item_key": "futures:880001:v1", "card": {"title": "Northside rail first wording"}},
+        {"item_key": "futures:880001:v2", "card": {"title": "Northside rail alternate wording"}},
+    ]
+    assert extract_item_market_keys(same_structured[0]) == {"mid:880001"}
+    assert extract_item_market_keys(same_structured[1]) == {"mid:880001"}
+    assert len(separate_market_repeats(same_structured, keep_first_fixed=False)) == 1
+
+
+def test_resume_re_spaces_visible_cards_while_preserving_original_positions() -> None:
+    """Fable 11:32 AM item 2 (#14562): answering middle cards must not collapse 2 and 15 together."""
+    from app.utils.label_batch_mixing import find_market_repeat_conflicts
+    from app.utils.unified_labeling import build_batch_payload, get_mixed_batch_items
+
+    # Slots 1: Market 9001; slots 2 and 15: two wordings of Market 9002; slots 3..14 & 16..27: distinct.
+    raw_items = [
+        {"item_key": "futures:9001:only", "card": {"title": "Northside rail opener", "market_id": 9001}},
+        {"item_key": "futures:9002:first", "card": {"title": "Harbor Cup phrasing A", "market_id": 9002}},
+    ]
+    for idx in range(3, 15):
+        mid = 9100 + idx
+        raw_items.append({"item_key": f"futures:{mid}:x", "card": {"title": f"Distinct club {idx}", "market_id": mid}})
+    raw_items.append({"item_key": "futures:9002:second", "card": {"title": "Harbor Cup phrasing B", "market_id": 9002}})
+    for idx in range(16, 28):
+        mid = 9200 + idx
+        raw_items.append({"item_key": f"futures:{mid}:x", "card": {"title": f"Distinct club {idx}", "market_id": mid}})
+
+    seq_spec = {
+        "batch_id": "label-resume-spacing-test-v1",
+        "surface": "label_triage",
+        "question_kind": "keep_fix_drop",
+        "title": "Resume spacing check",
+        "short_label": "Resume check",
+        "used_for": "Your answers check resume card spacing.",
+        "intro": "Judge each card.",
+        "instructions": ["Pick one."],
+        "choices": [{"value": "keep", "label": "Keep", "hint": "Good"}],
+        "custom_mixer": "sequential",
+        "skip_category_filter": True,
+        "real_items": raw_items,
+        "planted_items": [],
+        "known_clean_items": [],
+    }
+    full_mixed = get_mixed_batch_items("label-resume-spacing-test-v1", spec_override=seq_spec)
+    pos_by_key = {it["item_key"]: it["position"] for it in full_mixed}
+    assert pos_by_key["futures:9002:first"] == 2
+    assert pos_by_key["futures:9002:second"] == 15
+
+    # Answering the 12 intervening items (3..14) would snap 2 and 15 to visible slots 2 and 3 without resume spacing.
+    done_keys = {f"futures:{9100 + idx}:x" for idx in range(3, 15)}
+    resumed = build_batch_payload(
+        "label-resume-spacing-test-v1",
+        completed_keys=done_keys,
+        include_completed=False,
+        spec_override=seq_spec,
+    )
+    resumed_items = resumed["items"]
+    assert find_market_repeat_conflicts(resumed_items) == []
+    vis_pos = [
+        idx for idx, it in enumerate(resumed_items) if it["item_key"].startswith("futures:9002:")
+    ]
+    assert len(vis_pos) == 2
+    assert abs(vis_pos[1] - vis_pos[0]) >= 12
+    # Canonical positions from full_mixed are preserved so POST /label/answers validates cleanly.
+    for it in resumed_items:
+        assert it["position"] == pos_by_key[it["item_key"]]
+
+
+def test_compare_slug_explicit_market_keys_and_event_key_isolation() -> None:
+    """Fable #15882 follow-up: compare:<slug>_<id> carry mid:<id>; event:<id> uses own event key kind."""
+    from app.utils.label_batch_mixing import extract_item_market_keys, separate_market_repeats
+    from app.utils.unified_labeling import get_mixed_batch_items
+
+    compare_items = {it["item_key"]: it for it in get_mixed_batch_items("label-compare-v1")}
+    assert extract_item_market_keys(compare_items["compare:voice_season_30_70160372"]) == {"mid:70160372"}
+    assert extract_item_market_keys(compare_items["compare:china_philippines_57017758"]) == {"mid:57017758"}
+    assert extract_item_market_keys(compare_items["compare:spx_close_114285"]) == {"mid:114285"}
+
+    ev_card_1 = {"item_key": "event:15345865", "card": {"title": "Metro FC at Harbor United"}}
+    ev_card_2 = {"item_key": "outside:event:15345865", "card": {"title": "Metro FC at Harbor United (alt)"}}
+    mkt_same_num = {"item_key": "claim:15345865", "card": {"title": "Unrelated futures contract"}}
+    assert extract_item_market_keys(ev_card_1) == {"event:15345865"}
+    assert extract_item_market_keys(ev_card_2) == {"event:15345865"}
+    assert extract_item_market_keys(mkt_same_num) == {"mid:15345865"}
+    assert len(separate_market_repeats([ev_card_1, mkt_same_num], keep_first_fixed=False)) == 2
+    assert len(separate_market_repeats([ev_card_1, ev_card_2], keep_first_fixed=False)) == 1
+
+
+def test_short_resume_eligible_count_and_reopen_consistency() -> None:
+    """Checker 4:06 PM (#14562): remaining count, finish, and reopen use one eligible list."""
+    from app.utils.label_batch_mixing import find_market_repeat_conflicts, separate_market_repeats
+    from app.utils.unified_labeling import (
+        build_batch_payload,
+        get_mixed_batch_items,
+        list_batches_payload,
+    )
+
+    # 20-card batch: slot 2 and slot 15 share market 9002; remaining 18 cards have distinct markets.
+    raw_items = [
+        {"item_key": "futures:9001:only", "card": {"title": "Northside rail opener", "market_id": 9001}},
+        {"item_key": "futures:9002:first", "card": {"title": "Harbor Cup phrasing A", "market_id": 9002}},
+    ]
+    for idx in range(3, 15):
+        mid = 9100 + idx
+        raw_items.append({"item_key": f"futures:{mid}:x", "card": {"title": f"Distinct club {idx}", "market_id": mid}})
+    raw_items.append({"item_key": "futures:9002:second", "card": {"title": "Harbor Cup phrasing B", "market_id": 9002}})
+    for idx in range(16, 21):
+        mid = 9200 + idx
+        raw_items.append({"item_key": f"futures:{mid}:x", "card": {"title": f"Distinct club {idx}", "market_id": mid}})
+
+    seq_spec = {
+        "batch_id": "label-short-resume-consistency-test-v1",
+        "surface": "label_triage",
+        "question_kind": "keep_fix_drop",
+        "title": "Short resume check",
+        "short_label": "Short resume",
+        "used_for": "Your answers check short resume counts.",
+        "intro": "Judge each card.",
+        "instructions": ["Pick one."],
+        "choices": [{"value": "keep", "label": "Keep", "hint": "Good"}],
+        "custom_mixer": "sequential",
+        "skip_category_filter": True,
+        "real_items": raw_items,
+        "planted_items": [],
+        "known_clean_items": [],
+    }
+    full_mixed = get_mixed_batch_items(seq_spec["batch_id"], spec_override=seq_spec)
+    assert len(full_mixed) == 20
+
+    # 1. Start with all 18 distinct cards answered, leaving only the two versions of market 9002.
+    distinct_order = [it["item_key"] for it in full_mixed if not it["item_key"].startswith("futures:9002:")]
+    done_18 = set(distinct_order)
+    p1 = build_batch_payload(
+        seq_spec["batch_id"],
+        completed_keys=done_18,
+        spec_override=seq_spec,
+        completed_order=distinct_order,
+    )
+    assert len(p1["items"]) == 1
+    assert p1["already_completed"] == 18
+    assert p1["total_items"] == 19  # 18 done + 1 eligible remaining, not 20
+
+    opts1 = list_batches_payload(
+        {("label_triage", seq_spec["batch_id"]): done_18},
+        extra_specs=[seq_spec],
+        completed_order_by_surface_slate={("label_triage", seq_spec["batch_id"]): distinct_order},
+    )
+    opt1 = next(o for o in opts1 if o["batch_id"] == seq_spec["batch_id"])
+    assert opt1["completed_count"] == 18
+    assert opt1["total_items"] == 19
+
+    # 2. Answering that 1 offered card finishes the set at 19/19; reopening offers 0 cards (no repeat).
+    answered_key = p1["items"][0]["item_key"]
+    done_19 = done_18 | {answered_key}
+    order_19 = [*distinct_order, answered_key]
+    p2 = build_batch_payload(
+        seq_spec["batch_id"],
+        completed_keys=done_19,
+        spec_override=seq_spec,
+        completed_order=order_19,
+    )
+    assert p2["items"] == []
+    assert p2["already_completed"] == 19
+    assert p2["total_items"] == 19
+
+    opts2 = list_batches_payload(
+        {("label_triage", seq_spec["batch_id"]): done_19},
+        extra_specs=[seq_spec],
+        completed_order_by_surface_slate={("label_triage", seq_spec["batch_id"]): order_19},
+    )
+    opt2 = next(o for o in opts2 if o["batch_id"] == seq_spec["batch_id"])
+    assert opt2["completed_count"] == 19
+    assert opt2["total_items"] == 19
+
+    # 3. Also test keep_first_fixed=True when prefix_items conflicts with slot 0 of the resume slice.
+    conflict_prefix = [{"item_key": "futures:9002:first", "card": {"market_id": 9002}}]
+    too_short_tail = [
+        {"item_key": "futures:9002:second", "card": {"market_id": 9002}},
+        *[{"item_key": f"futures:{9500 + k}", "card": {"market_id": 9500 + k}} for k in range(5)],
+    ]
+    spaced_short = separate_market_repeats(too_short_tail, keep_first_fixed=True, prefix_items=conflict_prefix)
+    assert all(it["item_key"] != "futures:9002:second" for it in spaced_short)
+    assert len(spaced_short) == 5
+
+    # When >= 12 other items are left, slot 0 conflicting with prefix moves past the repeat window.
+    long_tail = [
+        {"item_key": "futures:9002:second", "card": {"market_id": 9002}},
+        *[{"item_key": f"futures:{9600 + k}", "card": {"market_id": 9600 + k}} for k in range(13)],
+    ]
+    spaced_long = separate_market_repeats(long_tail, keep_first_fixed=True, prefix_items=conflict_prefix)
+    assert len(spaced_long) == 14
+    assert spaced_long[0]["item_key"] != "futures:9002:second"
+    idx_second = next(idx for idx, it in enumerate(spaced_long) if it["item_key"] == "futures:9002:second")
+    assert idx_second >= 12
+    assert find_market_repeat_conflicts([*conflict_prefix, *spaced_long]) == []
+
+
+def test_roundup_merges_key_ids_when_one_member_id_is_missing_or_bad() -> None:
+    """Checker 3:01 PM (#14562): finding one member id must not skip ids in the roundup key."""
+    from app.utils.label_batch_mixing import (
+        extract_item_market_keys,
+        find_market_repeat_conflicts,
+        separate_market_repeats,
+    )
+
+    partial_roundup = {
+        "item_key": "bundle:theme:sports:61001-61002",
+        "card": {
+            "title": "Fictional Cup Roundup",
+            "data": {
+                "items": [
+                    {"type": "futures", "data": {"id": 61001, "name": "Owls win East"}},
+                    {"type": "futures", "data": {"id": "", "name": "Falcons win West"}},
+                ]
+            },
+        },
+    }
+    standalone_second = {
+        "item_key": "futures:61002",
+        "card": {"title": "Falcons win West", "market_id": 61002},
+    }
+    healthy_third = {
+        "item_key": "futures:61003",
+        "card": {"title": "Otters win South", "market_id": 61003},
+    }
+    assert extract_item_market_keys(partial_roundup) == {"mid:61001", "mid:61002"}
+    kept = separate_market_repeats([partial_roundup, standalone_second, healthy_third], keep_first_fixed=False)
+    assert [it["item_key"] for it in kept] == ["bundle:theme:sports:61001-61002", "futures:61003"]
+    assert find_market_repeat_conflicts(kept) == []

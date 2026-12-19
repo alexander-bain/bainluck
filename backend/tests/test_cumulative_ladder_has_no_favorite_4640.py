@@ -23,6 +23,7 @@ regression through eight green arms.
 import pytest
 
 from app.utils.feed_reasons import (
+    RESOLVING_WITHIN_MONTH_HEADLINE,
     generate_futures_context_summary,
     generate_futures_headline,
     generate_futures_reason,
@@ -138,13 +139,11 @@ class TestTheseSpecimensDidCarryTheDefect:
 
     @pytest.mark.parametrize("name,legs,served_headline", CUMULATIVE_SPECIMENS)
     def test_the_served_headline_is_reproduced(self, name, legs, served_headline):
-        """Not just "some bad copy" — the string production actually served."""
+        """Under Call 383 (822: A), 30d non-leader-change resolves to the generic month duration."""
         leader_name, leader_probability = _leader(legs)
-        reasons = (
-            ["leader_change"]
-            if served_headline.startswith("New favorite")
-            else ["resolving_soon_30d"]
-        )
+        is_leader_change = served_headline.startswith("New favorite")
+        reasons = ["leader_change"] if is_leader_change else ["resolving_soon_30d"]
+        expected = served_headline if is_leader_change else RESOLVING_WITHIN_MONTH_HEADLINE
         assert (
             generate_futures_headline(
                 highlight_reasons=reasons,
@@ -153,7 +152,7 @@ class TestTheseSpecimensDidCarryTheDefect:
                 leader_probability=leader_probability,
                 leader_is_ladder_rung=False,
             )
-            == served_headline
+            == expected
         )
 
 
@@ -176,7 +175,7 @@ class TestTheHeadlineNeverNamesALadderRung:
 
     @pytest.mark.parametrize("name,legs,_headline", CUMULATIVE_SPECIMENS)
     def test_resolving_soon_borrows_the_market_title(self, name, legs, _headline):
-        """The rung is not named, and the slot is not left empty either."""
+        """The rung is not named, and Call 383 keeps the resolving duration without restating it."""
         leader_name, leader_probability = _leader(legs)
         headline = generate_futures_headline(
             highlight_reasons=["resolving_soon_30d"],
@@ -186,8 +185,7 @@ class TestTheHeadlineNeverNamesALadderRung:
             leader_is_ladder_rung=True,
         )
         assert leader_name not in headline
-        assert "resolves within a month" in headline
-        assert headline.startswith(name[:20])
+        assert headline == RESOLVING_WITHIN_MONTH_HEADLINE
 
 
 class TestTheReasonNeverNamesALadderRung:
@@ -297,12 +295,12 @@ class TestAnUninformedCallerIsUnchanged:
         assert "New favorite" in generate_futures_reason(
             market_name="NBA champion", highlight_reasons=["leader_change"], **common
         )
-        assert leader_name in generate_futures_context_summary(
+        assert generate_futures_context_summary(
             headline="",
             highlight_reasons=["resolving_soon_30d"],
             market_name="NBA champion",
             **common,
-        )
+        ) == "Resolves within a month"
 
 
 # ─── The scorer: a copy fix, NOT a ranking change ────────────────────────────

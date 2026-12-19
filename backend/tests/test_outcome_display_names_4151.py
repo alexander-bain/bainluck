@@ -558,7 +558,17 @@ async def test_no_served_sentence_or_row_answers_with_a_venue_slug():
 
     # And the positive half — it says the right thing, not merely "not a slug".
     assert rows[0] == "Claude Fable 5.1 Max", rows
-    assert "Claude Fable 5.1 Max" in futures[0]["headline"], futures[0]["headline"]
+    assert futures[0]["headline"] == "Resolving within a month", futures[0]["headline"]
+
+    moving_market = _live_ai_market(market_id=2)
+    moving_market.outcomes[0].rank = 1
+    moving_market.outcomes[0].rank_change_24h = 1
+    moving_market.outcomes[1].rank = 2
+    moving_market.outcomes[1].rank_change_24h = -1
+    moving_items = await _serve([moving_market])
+    moving_futures = [i for i in moving_items if i["type"] == "futures"]
+    assert len(moving_futures) == 1
+    assert "Claude Fable 5.1 Max" in moving_futures[0]["headline"], moving_futures[0]["headline"]
 
 
 @pytest.mark.asyncio

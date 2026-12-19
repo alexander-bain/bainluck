@@ -446,7 +446,6 @@ describe("every writer call site sits under the page that registers the gate", (
     // under DiscoverCard and /grade/groupings (whose gate is closed below), so
     // the gate above still covers every write it makes.
     expect(importers(/from "[^"]*\/RoundupCard"/)).toEqual([
-      "app/grade/groupings/page.tsx",
       "components/DiscoverCard.tsx",
     ]);
     expect(importers(/from "[^"]*\/DeadlineFamilyCard"/)).toEqual(["components/discover/ThemeBundleCard.tsx"]);
@@ -459,7 +458,7 @@ describe("every writer call site sits under the page that registers the gate", (
   });
 
   it("the grading page closes the writers' gate while it is mounted", () => {
-    for (const rel of ["app/grade/page.tsx", "app/grade/groupings/page.tsx", "app/grade/pair/page.tsx"]) {
+    for (const rel of ["app/grade/page.tsx", "app/grade/pair/page.tsx"]) {
       const page = strip(readFileSync(join(root, rel), "utf8"));
       expect(page).toContain("setDiscoverLearningGate(() => false);");
       expect(page).toContain("return () => setDiscoverLearningGate(null);");

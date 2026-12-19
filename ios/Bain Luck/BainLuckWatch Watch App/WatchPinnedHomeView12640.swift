@@ -286,32 +286,53 @@ struct WatchPinnedHomeView12640: View {
                 .accessibilityIdentifier("watch.pins.event.\(game.id)")
             }
         case .future:
-            if let market = store.futuresByID[entry.wireItem.id],
-               let outcome = market.resolvedOutcome(
-                   chosenOutcomeID: store.chosenOutcomes[market.id],
-                   wireOutcomeID: entry.wireItem.outcomeId
-               ),
-               let formatted = outcome.formattedProbability {
+            if let market = store.futuresByID[entry.wireItem.id] {
                 let isSelected: Bool = {
                     if case .future(let mid, _) = store.selectedTarget { return mid == market.id }
                     return false
                 }()
-                Button {
-                    WatchTelemetry.shared.action(.openPinnedMarket, surface: .pinsHome)
-                    store.selectFuture(market.id, outcomeID: outcome.id)
-                    if inSheet { choosingFromPins = false }
-                } label: {
-                    marketPinCard(
-                        market: market,
-                        outcome: outcome,
-                        probabilityText: formatted.display,
-                        isSelected: isSelected
-                    )
+                if market.isSettled, let winner = market.winningOutcome {
+                    Button {
+                        WatchTelemetry.shared.action(.openPinnedMarket, surface: .pinsHome)
+                        store.selectFuture(market.id, outcomeID: winner.id)
+                        if inSheet { choosingFromPins = false }
+                    } label: {
+                        marketPinCard(
+                            market: market,
+                            headlineText: "\(winner.name) · Won",
+                            headlineColor: Color(red: 0.29, green: 0.87, blue: 0.50),
+                            accessibilityText: "\(winner.name), Won",
+                            isSelected: isSelected
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityValue(isSelected ? "Shown on Watch face" : "")
+                    .accessibilityIdentifier("watch.pins.future.\(market.id)")
+                } else if let outcome = market.resolvedOutcome(
+                    chosenOutcomeID: store.chosenOutcomes[market.id],
+                    wireOutcomeID: entry.wireItem.outcomeId
+                ),
+                          let formatted = outcome.formattedProbability {
+                    let probabilityText = formatted.display
+                    Button {
+                        WatchTelemetry.shared.action(.openPinnedMarket, surface: .pinsHome)
+                        store.selectFuture(market.id, outcomeID: outcome.id)
+                        if inSheet { choosingFromPins = false }
+                    } label: {
+                        marketPinCard(
+                            market: market,
+                            headlineText: "\(outcome.name) \(probabilityText)",
+                            headlineColor: .cyan,
+                            accessibilityText: "\(outcome.name), \(spokenProbabilityText(probabilityText))",
+                            isSelected: isSelected
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityValue(isSelected ? "Shown on Watch face" : "")
+                    .accessibilityIdentifier("watch.pins.future.\(market.id)")
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                .accessibilityValue(isSelected ? "Shown on Watch face" : "")
-                .accessibilityIdentifier("watch.pins.future.\(market.id)")
             }
         }
     }
@@ -333,13 +354,14 @@ struct WatchPinnedHomeView12640: View {
 
     private func marketPinCard(
         market: WatchFutureDetail12640,
-        outcome: WatchFutureOutcome12640,
-        probabilityText: String,
+        headlineText: String,
+        headlineColor: Color,
+        accessibilityText: String,
         isSelected: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text("Market")
+                Text(market.isSettled ? "Final market" : "Market")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
@@ -353,12 +375,12 @@ struct WatchPinnedHomeView12640: View {
             Text(market.name)
                 .font(.footnote.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
-            Text("\(outcome.name) \(probabilityText)")
+            Text(headlineText)
                 .font(.title3.bold())
                 .monospacedDigit()
-                .foregroundStyle(.cyan)
+                .foregroundStyle(headlineColor)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel("\(outcome.name), \(spokenProbabilityText(probabilityText))")
+                .accessibilityLabel(accessibilityText)
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -421,59 +443,29 @@ struct WatchPinnedHomeView12640: View {
 
     private func selectedFutureView(market: WatchFutureDetail12640, explicitOutcomeID: Int?) -> some View {
         let wireOutcome = store.wireItems.first { $0.kind == .future && $0.id == market.id }?.outcomeId
-        let chosen = market.resolvedOutcome(
-            chosenOutcomeID: explicitOutcomeID ?? store.chosenOutcomes[market.id],
-            wireOutcomeID: wireOutcome
-        )
         let pricedCount = market.pricedOutcomes.count
+        let watchCaseWidth: CGFloat = {
+            #if os(watchOS)
+            return WKInterfaceDevice.current().screenBounds.width
+            #else
+            return 198
+            #endif
+        }()
         return TimelineView(.periodic(from: .now, by: 15)) { context in
             let now = context.date
-            VStack(alignment: .leading, spacing: 6) {
-                Text(market.name)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("watch.pins.selected.future.title")
-
-                if let outcome = chosen, let formatted = outcome.formattedProbability {
-                    Text(outcome.name)
-                        .font(.headline)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("watch.pins.selected.future.outcome")
-                    Text(formatted.display)
-                        .font(dynamicTypeSize.isAccessibilitySize
-                              ? .title2.bold()
-                              : .system(size: 34, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.cyan)
-                        .accessibilityLabel(spokenProbabilityText(formatted.display))
-                        .accessibilityIdentifier("watch.pins.selected.future.probability")
-
-                    let obs = outcome.effectiveObservedAt ?? market.updatedAt
-                    if let obs {
-                        let ageLine: String = {
-                            if now.timeIntervalSince(obs) > WatchRectangularReading.liveAgeThresholdSeconds {
-                                return "As of \(WatchRectangularReading.asOfClock(obs))"
-                            }
-                            return WatchRectangularReading.compactAge(observedAt: obs, now: now) ?? "As of \(WatchRectangularReading.asOfClock(obs))"
-                        }()
-                        let spokenClock: String = {
-                            if now.timeIntervalSince(obs) > WatchRectangularReading.liveAgeThresholdSeconds {
-                                return "As of \(WatchRectangularReading.asOfClock(obs))"
-                            }
-                            return WatchRectangularReading.spokenAge(observedAt: obs, now: now).map { "Observed \($0)" } ?? ageLine
-                        }()
-                        Text(ageLine)
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityLabel(spokenClock)
-                            .accessibilityIdentifier("watch.pins.selected.future.clock")
-                    }
-                }
+            VStack(alignment: .leading, spacing: 8) {
+                WatchFutureDetailView15195(
+                    market: market,
+                    explicitOutcomeID: explicitOutcomeID,
+                    storedChosenOutcomeID: store.chosenOutcomes[market.id],
+                    wireOutcomeID: wireOutcome,
+                    now: now,
+                    caseWidth: watchCaseWidth
+                )
 
                 faceStatusNotice
 
-                selectedActionButtons(allowsOutcomeChoice: pricedCount > 1, outcomeCount: pricedCount)
+                selectedActionButtons(allowsOutcomeChoice: !market.isSettled && pricedCount > 1, outcomeCount: pricedCount)
             }
         }
     }

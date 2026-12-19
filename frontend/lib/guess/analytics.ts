@@ -4,7 +4,9 @@ import type {
   GuessDailyPromptParams,
   GuessGameFinishParams,
   GuessGameStartParams,
+  GuessGetAppTapParams,
   GuessLinkShareParams,
+  GuessResultsTapParams,
   GuessRodeoCardLockParams,
   GuessRodeoRunEndParams,
   GuessRodeoStartOverParams,
@@ -38,6 +40,14 @@ export function trackGuessLinkShare(params: GuessLinkShareParams): void {
 
 export function trackGuessDailyPrompt(params: GuessDailyPromptParams): void {
   trackEvent("guess_daily_prompt", params);
+}
+
+export function trackGuessGetAppTap(params: GuessGetAppTapParams): void {
+  trackEvent("guess_get_app_tap", params);
+}
+
+export function trackGuessResultsTap(params: GuessResultsTapParams): void {
+  trackEvent("guess_results_tap", params);
 }
 
 export function trackGuessStartDoorTap(params: GuessStartDoorTapParams): void {

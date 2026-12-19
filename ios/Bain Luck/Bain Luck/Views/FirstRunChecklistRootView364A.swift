@@ -393,6 +393,12 @@ private struct FirstRunChecklistRootBody364A: View {
     @ViewBuilder
     private func stepDestination(for row: FirstRunChecklistRowID364A) -> some View {
         switch row {
+        case .playToday:
+            FirstRunPlayTodayStepView836A(
+                checklistStore: checklistStore,
+                onBack: popTopStep
+            )
+
         case .lookUp:
             FirstRunLookupStepView364A(
                 examples: coordinatorVM.content.lookupExamples,
@@ -596,5 +602,62 @@ private struct FirstRunChecklistRootBody364A: View {
         checklistStore.syncFollowCount(nonSetCount, markFollowCompleted: nonSetCount > 0)
         checklistStore.syncAuthState(isAuthenticated: authManager.isAuthenticated)
         checklistStore.syncAlertsState(isEnabled: GameAlertsPreference13083.shared.isEnabled)
+        checklistStore.syncPlayedTodayFromTracker()
+    }
+}
+
+private struct FirstRunPlayTodayStepView836A: View {
+    @ObservedObject var checklistStore: FirstRunChecklistStore364A
+    let onBack: () -> Void
+
+    @StateObject private var vm = DailyGameViewModel12619()
+    @StateObject private var accountSyncController = DailyGameAccountSyncController15290()
+    @EnvironmentObject private var authManager: AuthManager
+
+    var body: some View {
+        DailyGameView12619(
+            vm: vm,
+            isSignedIn: authManager.isAuthenticated,
+            accountUserId: authManager.user.map { String($0.id) },
+            playerName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName),
+            isSigningIn: authManager.isSigningIn,
+            authErrorMessage: authManager.error,
+            onClearAuthError: { authManager.error = nil },
+            onAppleSignIn: { authManager.signInWithApple() },
+            onGoogleSignIn: { authManager.signInWithGoogle() },
+            accountSyncController: accountSyncController,
+            onExploreDiscover: onBack
+        )
+        .navigationTitle(PlayDoorCopy14973.navigationTitle)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .onAppear {
+            syncPlayedState()
+        }
+        .task {
+            await vm.refreshForPlayDoor(
+                accountUserID: authManager.user.map { String($0.id) },
+                forceStatsRefresh: false
+            )
+            syncPlayedState()
+        }
+        .onChange(of: vm.isPlayedToday) { _, played in
+            if played {
+                checklistStore.syncPlayedTodayState(isPlayedToday: true)
+            }
+        }
+        .onChange(of: vm.phase) { _, phase in
+            if phase == .finished {
+                checklistStore.syncPlayedTodayState(isPlayedToday: true)
+            }
+        }
+    }
+
+    private func syncPlayedState() {
+        vm.refreshPlayedTodayFromTracker()
+        if vm.isPlayedToday || vm.hasCompletedTodayOnDevice() || vm.phase == .finished {
+            checklistStore.syncPlayedTodayState(isPlayedToday: true)
+        }
     }
 }

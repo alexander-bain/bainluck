@@ -93,15 +93,15 @@ describe("363: A blind decks grading helpers and pages", () => {
     expect(h1.length).toBeGreaterThanOrEqual(8);
   });
 
-  test("public forms and containers SSR markup leaks no form_id or set metadata", () => {
+  test("retired forms and containers SSR markup shows retired notice and leaks no deck metadata", () => {
     const formsHtml = renderToStaticMarkup(<GradeFormsDeckPage />);
     const containersHtml = renderToStaticMarkup(<GradeContainersDeckPage />);
 
-    expect(formsHtml).toContain("Forms deck");
-    expect(containersHtml).toContain("Containers blind 20");
-    expect(containersHtml).toContain("Keep");
-    expect(containersHtml).toContain("Fix");
-    expect(containersHtml).toContain("Drop");
+    expect(formsHtml).toContain("Forms pile sort retired");
+    expect(formsHtml).toContain('href="/grade/label"');
+    expect(containersHtml).toContain("Collections blind 20 retired");
+    expect(containersHtml).not.toContain("Containers blind 20");
+    expect(containersHtml).toContain('href="/grade/label"');
     for (const forbidden of [
       "form_id",
       "display_name",

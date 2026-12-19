@@ -72,6 +72,7 @@ nonisolated struct RodeoCard14919: Codable, Equatable, Hashable, Identifiable, S
     let answer: Int
     let tags: [String: RodeoTagValue14919]?
     let version: Int?
+    let cluster: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -84,6 +85,7 @@ nonisolated struct RodeoCard14919: Codable, Equatable, Hashable, Identifiable, S
         case answer
         case tags
         case version
+        case cluster
     }
 
     init(
@@ -96,7 +98,8 @@ nonisolated struct RodeoCard14919: Codable, Equatable, Hashable, Identifiable, S
         sub: String,
         answer: Int,
         tags: [String: RodeoTagValue14919]? = nil,
-        version: Int? = nil
+        version: Int? = nil,
+        cluster: String? = nil
     ) {
         self.id = id
         self.cardId = cardId
@@ -108,6 +111,19 @@ nonisolated struct RodeoCard14919: Codable, Equatable, Hashable, Identifiable, S
         self.answer = answer
         self.tags = tags
         self.version = version
+        self.cluster = cluster
+    }
+
+    /// Opaque Call 384 cluster key: explicit `cluster` (event > market group > market),
+    /// else `marketId`, else `id` (matching `_deal_card_fields` in `guess_rodeo_rules.py`).
+    var dealCluster14919: String {
+        if let cluster, !cluster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return cluster
+        }
+        if let marketId {
+            return String(marketId)
+        }
+        return id
     }
 
     /// True when this card carries a served Rodeo/Showdown ID (`srv-<digits>`, matching

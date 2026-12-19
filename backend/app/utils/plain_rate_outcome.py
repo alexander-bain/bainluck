@@ -14,6 +14,7 @@ matching, ingest, and historical lookup keys keep reading the venue's exact text
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 import re
 from typing import Optional
@@ -61,6 +62,8 @@ _PLAIN_OF_MOVE_RE = re.compile(
     r"^(cut|increase)\s+of\s+(up\s+to|more\s+than)\s+(?:a\s+)?(quarter|half|three-quarter|full|\d+(?:\.\d+)?)\s+points?$",
     re.IGNORECASE,
 )
+
+_OR_MORE_SUFFIX_RE = re.compile(r"\bor\s+(?:more|larger|greater)$", re.IGNORECASE)
 
 _PLAIN_COUNT_STEP_RE = re.compile(
     r"^(\d+)(\+)?(?:\s+(?:cuts?|hikes?))?\s*\(\s*(?:quarter\s+point|half\s+point|three-quarter\s+point|full\s+point|\d+(?:\.\d+)?\s+points?)(?:\s+or\s+(?:more|larger|greater))?\s*\)$",
@@ -170,7 +173,20 @@ def plain_rate_outcome_label(
     """
     if not label:
         return None
-    trimmed = re.sub(r"\s+", " ", str(label).strip())
+    return _plain_rate_outcome_label_cached(
+        str(label),
+        None if market_name is None else str(market_name),
+        None if default_count_noun is None else str(default_count_noun),
+    )
+
+
+@lru_cache(maxsize=8192)
+def _plain_rate_outcome_label_cached(
+    label: str,
+    market_name: Optional[str],
+    default_count_noun: Optional[str],
+) -> Optional[str]:
+    trimmed = " ".join(label.split())
     if not trimmed or not _BPS_TOKEN_RE.search(trimmed):
         return None
 
@@ -241,7 +257,7 @@ def plain_rate_outcome_label(
         direction = -1 if m_suf.group(4).lower() in {"cut", "cuts", "decrease"} else 1
         op_tok = (m_suf.group(1) or "").strip()
         plus_tok = (m_suf.group(3) or "").strip()
-        or_more = bool(re.search(r"\bor\s+(?:more|larger|greater)$", trimmed, re.IGNORECASE))
+        or_more = bool(_OR_MORE_SUFFIX_RE.search(trimmed))
         val = _parse_float(m_suf.group(2))
         if math.isfinite(val):
             is_strict_gt = op_tok.startswith(">") and not op_tok.startswith(">=")
@@ -266,7 +282,12 @@ def parse_plain_rate_threshold(label: Optional[str]) -> Optional[tuple[float, st
     """
     if not label:
         return None
-    trimmed = re.sub(r"\s+", " ", str(label).strip())
+    return _parse_plain_rate_threshold_cached(str(label))
+
+
+@lru_cache(maxsize=8192)
+def _parse_plain_rate_threshold_cached(label: str) -> Optional[tuple[float, str, str]]:
+    trimmed = " ".join(label.split())
     m_rate = _PLAIN_RATE_MOVE_RE.match(trimmed)
     if m_rate:
         mag_tok = m_rate.group(1).lower()

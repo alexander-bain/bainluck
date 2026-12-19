@@ -37,6 +37,9 @@ nonisolated enum SearchInBainLuckTerm10873 {
         if myStuffPhrases.contains(collapsed) {
             return IntentLinks10873.myStuff
         }
+        if let normalized = NumberSearchShortcuts15578.normalizedQuery(for: trimmed) {
+            return IntentLinks10873.search(query: normalized)
+        }
         return IntentLinks10873.search(query: trimmed)
     }
 }

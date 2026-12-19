@@ -466,7 +466,7 @@ final class DailyGamePublicBoard12619Tests: XCTestCase {
             let ocr = rendered.strings.joined(separator: " | ")
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Oddly Fun"), "\(v.name): \(ocr)")
-            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Everyone who played today"), "\(v.name): \(ocr)")
+            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Everyone today"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("You finished 5th of 28."), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Page 1 of 2"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Previous"), "\(v.name): \(ocr)")
@@ -536,7 +536,7 @@ final class DailyGamePublicBoard12619Tests: XCTestCase {
         let prePlayOCR = prePlayRendered.strings.joined(separator: " | ")
         let prePlayFlat = prePlayOCR.replacingOccurrences(of: " | ", with: " ")
         XCTAssertTrue(prePlayFlat.localizedCaseInsensitiveContains("Hide today's board"), "preplay: \(prePlayOCR)")
-        XCTAssertTrue(prePlayFlat.localizedCaseInsensitiveContains("Everyone who played today"), "preplay: \(prePlayOCR)")
+        XCTAssertTrue(prePlayFlat.localizedCaseInsensitiveContains("Everyone today"), "preplay: \(prePlayOCR)")
         let prePlayEllipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: prePlayImg)
         XCTAssertTrue(prePlayEllipses.isEmpty, "preplay truncated: \(prePlayEllipses)")
         if let outDir {
@@ -576,8 +576,134 @@ final class DailyGamePublicBoard12619Tests: XCTestCase {
             contentSize: .large
         )
         let flat = rendered.strings.joined(separator: " ")
-        XCTAssertTrue(flat.contains("Quiet Heron"), "Assigned nickname should render on the public board: \(flat)")
-        XCTAssertTrue(flat.contains("You"), "You badge should still mark entryId 42: \(flat)")
+        XCTAssertFalse(flat.contains("Quiet Heron"), "Reader's own row must read 'You', not assigned nickname: \(flat)")
+        XCTAssertTrue(flat.contains("You"), "Reader's row must say 'You' on entryId 42: \(flat)")
+    }
+
+    func testPureLuckRowHasRandomPillAndNoRankNumberOnPublicBoard() async throws {
+        let board = DailyGamePublicBoardResponse12619(
+            day: "2026-12-08",
+            editionCode: "ED-TEST",
+            totalCount: 2,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [
+                DailyGamePublicBoardEntry12619(entryId: 101, rank: 1, nickname: "Maya", points: 165, stepPoints: [50, 50, 65], stepLabels: ["5 of 5", "5 of 5", "65 pts"], totalTimeSeconds: 40),
+                DailyGamePublicBoardEntry12619(entryId: 102, rank: 2, nickname: "Devon", points: 95, stepPoints: [30, 30, 35], stepLabels: ["3 of 5", "3 of 5", "35 pts"], totalTimeSeconds: 44),
+            ],
+            me: DailyGamePublicBoardEntry12619(entryId: 102, rank: 2, nickname: "Devon", points: 95, stepPoints: [30, 30, 35], stepLabels: ["3 of 5", "3 of 5", "35 pts"], totalTimeSeconds: 44),
+            pureLuck: DailyGamePublicBoardPureLuck12619(
+                nickname: "Pure Luck",
+                isPureLuck: true,
+                rank: 3,
+                points: 124,
+                stepPoints: [40, 50, 34],
+                stepLabels: ["4 of 5", "2 of 5", "34 pts"],
+                totalTimeSeconds: 0
+            )
+        )
+        let vm = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in board })
+        await vm.load(day: "2026-12-08", page: 1, entryId: 102)
+        let rendered = Self.renderPhoneFittingView(
+            DailyGamePublicBoardCard12619(
+                vm: vm,
+                currentPlayerEntryId: 102,
+                onPageChange: { _ in },
+                onRetry: {}
+            )
+            .padding(16)
+            .background(DS.surface),
+            width: 390,
+            style: .light,
+            dynamicType: .large,
+            contentSize: .large
+        )
+        let flat = rendered.strings.joined(separator: " ")
+        XCTAssertTrue(flat.contains("Pure Luck"), "Missing Pure Luck row: \(flat)")
+        XCTAssertTrue(flat.contains("Random"), "Missing Random pill on Pure Luck row: \(flat)")
+        XCTAssertFalse(flat.contains("#3"), "Pure Luck must never display a rank number (#3) on Everyone today: \(flat)")
+        XCTAssertTrue(flat.contains("Maya") && flat.contains("#1") && flat.contains("You") && flat.contains("#2"), "Human rows keep rank subtitles: \(flat)")
+        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: rendered.image).isEmpty)
+        if let outDir = ProcessInfo.processInfo.environment["EXPORT_PUBLIC_BOARD_DIR"]
+            ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_PUBLIC_BOARD_DIR"] {
+            try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+            let url = URL(fileURLWithPath: outDir).appendingPathComponent("public-board-pure-luck-no-rank-390.png")
+            try XCTUnwrap(rendered.image.pngData()).write(to: url)
+        }
+    }
+
+    func testPureLuckPublicBoardPoseMatchesPlayerWinLossTieAtLargeAndAX5() async throws {
+        func makeBoard(mePoints: Int?, pureLuckPoints: Int = 124) -> DailyGamePublicBoardResponse12619 {
+            let meEntry = mePoints.map {
+                DailyGamePublicBoardEntry12619(
+                    entryId: 102,
+                    rank: 2,
+                    nickname: "Devon",
+                    points: $0,
+                    stepPoints: [30, 30, max(0, $0 - 60)],
+                    stepLabels: ["3 of 5", "3 of 5", "\(max(0, $0 - 60)) pts"],
+                    totalTimeSeconds: 44
+                )
+            }
+            return DailyGamePublicBoardResponse12619(
+                day: "2026-12-08",
+                editionCode: "ED-TEST",
+                totalCount: 2,
+                page: 1,
+                pageSize: 20,
+                totalPages: 1,
+                entries: [
+                    DailyGamePublicBoardEntry12619(entryId: 101, rank: 1, nickname: "Maya", points: 165, stepPoints: [50, 50, 65], stepLabels: ["5 of 5", "5 of 5", "65 pts"], totalTimeSeconds: 40),
+                    meEntry ?? DailyGamePublicBoardEntry12619(entryId: 103, rank: 2, nickname: "Riley", points: 90, stepPoints: [30, 30, 30], stepLabels: ["3 of 5", "3 of 5", "30 pts"], totalTimeSeconds: 50),
+                ],
+                me: meEntry,
+                pureLuck: DailyGamePublicBoardPureLuck12619(
+                    nickname: "Pure Luck",
+                    isPureLuck: true,
+                    rank: 3,
+                    points: pureLuckPoints,
+                    stepPoints: [40, 50, 34],
+                    stepLabels: ["4 of 5", "2 of 5", "34 pts"],
+                    totalTimeSeconds: 0
+                )
+            )
+        }
+
+        let cases: [(name: String, mePoints: Int?, fallbackScore: Int?, size: DynamicTypeSize, cat: UIContentSizeCategory, expectedLabel: String, forbidden: [String])] = [
+            ("win-large-22pt", 140, nil, .large, .large, PureLuckPose716A.grumpy.accessibilityLabel, [PureLuckPose716A.ooh.accessibilityLabel]),
+            ("win-ax5-24pt", 140, nil, .accessibility5, .accessibilityExtraExtraExtraLarge, PureLuckPose716A.grumpy.accessibilityLabel, [PureLuckPose716A.ooh.accessibilityLabel]),
+            ("win-fallback-score", nil, 140, .large, .large, PureLuckPose716A.grumpy.accessibilityLabel, [PureLuckPose716A.ooh.accessibilityLabel]),
+            ("loss-large-22pt", 95, nil, .large, .large, PureLuckPose716A.ooh.accessibilityLabel, [PureLuckPose716A.grumpy.accessibilityLabel]),
+            ("tie-large-22pt", 124, nil, .large, .large, PureLuckPose716A.idle.accessibilityLabel, [PureLuckPose716A.grumpy.accessibilityLabel, PureLuckPose716A.ooh.accessibilityLabel]),
+            ("preplay-no-score", nil, nil, .large, .large, PureLuckPose716A.idle.accessibilityLabel, [PureLuckPose716A.grumpy.accessibilityLabel, PureLuckPose716A.ooh.accessibilityLabel]),
+        ]
+
+        for c in cases {
+            let board = makeBoard(mePoints: c.mePoints)
+            let vm = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in board })
+            await vm.load(day: "2026-12-08", page: 1, entryId: c.mePoints != nil ? 102 : nil)
+            let rendered = Self.renderPhoneFittingView(
+                DailyGamePublicBoardCard12619(
+                    vm: vm,
+                    currentPlayerEntryId: c.mePoints != nil ? 102 : nil,
+                    onPageChange: { _ in },
+                    onRetry: {},
+                    playerScore: c.fallbackScore
+                )
+                .padding(16)
+                .background(DS.surface),
+                width: 390,
+                style: .light,
+                dynamicType: c.size,
+                contentSize: c.cat
+            )
+            let joined = rendered.strings.joined(separator: " | ")
+            XCTAssertTrue(rendered.strings.contains(c.expectedLabel), "Case \(c.name) missing '\(c.expectedLabel)' in: \(joined)")
+            for bad in c.forbidden {
+                XCTAssertFalse(rendered.strings.contains(bad), "Case \(c.name) unexpectedly showed '\(bad)' in: \(joined)")
+            }
+        }
     }
 
     private static func renderPhoneFittingView<V: View>(

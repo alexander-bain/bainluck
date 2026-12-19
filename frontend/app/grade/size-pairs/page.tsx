@@ -6,10 +6,17 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { handleGradeDeckReadError, normalizeGraderName, saveWithOneRetry } from "@/lib/ranking/gradeSession";
+import {
+  filterUsableDeckItems,
+  formatHeldBackNoWordsNotice,
+  isPlaceholderCardText,
+  sizePairLacksWords,
+} from "@/lib/ranking/noWordsRule";
 import {
   SIZE_PAIR_CHOICES,
   SIZE_PAIR_CHOICE_LABELS,
@@ -111,14 +118,19 @@ function SizePairsSession() {
     };
   }, [slateParam, secret, activeGrader, clearSecret]);
 
+  const { usable: usablePairs, heldBackCount } = useMemo(
+    () => filterUsableDeckItems(deck?.pairs ?? [], sizePairLacksWords),
+    [deck],
+  );
+
   const currentIdx = useMemo(() => {
     if (!deck) return 0;
-    return nextUngradedPairIndex(deck.pairs, completedIds);
-  }, [deck, completedIds]);
+    return nextUngradedPairIndex(usablePairs, completedIds);
+  }, [deck, usablePairs, completedIds]);
 
-  const currentPair = deck && currentIdx < deck.pairs.length ? deck.pairs[currentIdx] : null;
-  const completedCount = deck ? deck.pairs.filter((p) => completedIds.has(p.id)).length : 0;
-  const allDone = Boolean(deck && deck.pairs.length > 0 && completedCount >= deck.pairs.length);
+  const currentPair = deck && currentIdx < usablePairs.length ? usablePairs[currentIdx] : null;
+  const completedCount = usablePairs.filter((p) => completedIds.has(p.id)).length;
+  const allDone = Boolean(deck && usablePairs.length > 0 && completedCount >= usablePairs.length);
 
   useEffect(() => {
     const cleanGrader = normalizeGraderName(activeGrader);
@@ -160,6 +172,12 @@ function SizePairsSession() {
   const pick = async (choice: SizePairChoice) => {
     const cleanGrader = normalizeGraderName(activeGrader || graderInput);
     if (!deck || !currentPair || !cleanGrader || saving) return;
+    if (
+      isPlaceholderCardText(currentPair.left?.title) ||
+      isPlaceholderCardText(currentPair.right?.title)
+    ) {
+      return;
+    }
     setSaving(true);
     setError(null);
     setStatusMessage(null);
@@ -247,7 +265,16 @@ function SizePairsSession() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
-      if (saving || !currentPair || editingGrader || !normalizeGraderName(activeGrader)) return;
+      if (
+        saving ||
+        !currentPair ||
+        editingGrader ||
+        !normalizeGraderName(activeGrader) ||
+        isPlaceholderCardText(currentPair.left?.title) ||
+        isPlaceholderCardText(currentPair.right?.title)
+      ) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       if (e.key === "1" || e.key === "ArrowLeft") {
@@ -280,9 +307,16 @@ function SizePairsSession() {
     );
   }
 
-  const totalPairs = deck.pairs.length;
+  const totalPairs = usablePairs.length;
+  const heldBackNotice = formatHeldBackNoWordsNotice(heldBackCount, "pair");
   const pct = totalPairs > 0 ? Math.round((completedCount / totalPairs) * 100) : 0;
-  const readyToPick = Boolean(normalizeGraderName(activeGrader)) && !editingGrader && !saving;
+  const pairLacksWords = Boolean(
+    currentPair &&
+      (isPlaceholderCardText(currentPair.left?.title) ||
+        isPlaceholderCardText(currentPair.right?.title)),
+  );
+  const readyToPick =
+    Boolean(normalizeGraderName(activeGrader)) && !editingGrader && !saving && !pairLacksWords;
 
   return (
     <Shell>
@@ -307,6 +341,11 @@ function SizePairsSession() {
       <p className="mt-1 text-sm text-text-secondary">
         Blind size check across {totalPairs} pairs (games, teams, and markets). Go with your gut — press 1 (Left), 2 (Right), or 3 (Same).
       </p>
+      {heldBackNotice ? (
+        <p data-testid="size-pairs-held-back-notice" className="mt-2 text-xs font-medium text-text-secondary">
+          {heldBackNotice}
+        </p>
+      ) : null}
 
       <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
         <div
@@ -358,6 +397,11 @@ function SizePairsSession() {
           </div>
 
           <div className="sticky bottom-[64px] z-40 mt-4 bg-surface-deep py-2 md:bottom-0">
+            {pairLacksWords && (
+              <p className="mb-2 text-xs font-medium text-accent-danger">
+                One side has no usable words and this pair cannot be graded.
+              </p>
+            )}
             <div className="grid grid-cols-3 gap-2 md:gap-3">
               {SIZE_PAIR_CHOICES.map((c, idx) => (
                 <button
@@ -385,6 +429,10 @@ function SizePairsSession() {
               </div>
             ) : null}
           </div>
+        </div>
+      ) : totalPairs === 0 ? (
+        <div className="mt-6 rounded-xl border border-surface-border bg-surface-card p-5 text-sm text-text-secondary">
+          No pairs with usable words remain in this deck.
         </div>
       ) : (
         <div className="mt-6 space-y-4">
@@ -447,6 +495,8 @@ function SizePairsSession() {
                 </div>
               </div>
             ) : null}
+
+            <GradeUsedForNotice surface="size_pairs" className="mt-4" />
           </div>
 
           {results ? (

@@ -15,7 +15,7 @@
  */
 
 import { motion } from "@/components/motion";
-import { staggerContainer, staggerItem } from "@/lib/animations";
+import { fadeIn, staggerContainer, staggerItem } from "@/lib/animations";
 import { admittedPropStripRows } from "@/lib/sports/propStripAdmission";
 import type {
   GroupedFeedItem,
@@ -37,6 +37,8 @@ interface GroupedFeedRendererProps {
   items: GroupedFeedItem[];
   /** Compact mode for denser display */
   compact?: boolean;
+  /** Fade in without vertical y offset so below-fold sections hold still (#14341) */
+  fadeOnly?: boolean;
   /** Click handler for individual items */
   onItemClick?: (item: GroupedFeedItem) => void;
 }
@@ -306,6 +308,7 @@ function UngroupedMarketItem({
 export default function GroupedFeedRenderer({
   items,
   compact = false,
+  fadeOnly = false,
   onItemClick,
 }: GroupedFeedRendererProps) {
   // UX-P276 (#2710) — "a card with no number is not shown" (Alex). A row that
@@ -336,60 +339,61 @@ export default function GroupedFeedRenderer({
       {admitted.map((item) => {
         // Key by a STABLE entity id, not the array index (see groupedFeedItemKey).
         const key = groupedFeedItemKey(item);
+        const itemVariant = fadeOnly ? fadeIn : staggerItem;
+        let child: JSX.Element | null = null;
 
         switch (item.type) {
           case "stat_prop":
-            return (
-              <motion.div key={key} variants={staggerItem}>
-                <StatPropItem
-                  item={item}
-                  compact={compact}
-                  onClick={() => onItemClick?.(item)}
-                />
-              </motion.div>
+            child = (
+              <StatPropItem
+                item={item}
+                compact={compact}
+                onClick={() => onItemClick?.(item)}
+              />
             );
+            break;
 
           case "playoff_progression":
-            return (
-              <motion.div key={key} variants={staggerItem}>
-                <PlayoffProgressionItem
-                  item={item}
-                  onClick={() => onItemClick?.(item)}
-                />
-              </motion.div>
+            child = (
+              <PlayoffProgressionItem
+                item={item}
+                onClick={() => onItemClick?.(item)}
+              />
             );
+            break;
 
           case "threshold":
-            return (
-              <motion.div key={key} variants={staggerItem}>
-                <ThresholdItem
-                  item={item}
-                  compact={compact}
-                  onClick={() => onItemClick?.(item)}
-                />
-              </motion.div>
+            child = (
+              <ThresholdItem
+                item={item}
+                compact={compact}
+                onClick={() => onItemClick?.(item)}
+              />
             );
+            break;
 
           case "placement_grid":
-            return (
-              <motion.div key={key} variants={staggerItem}>
-                <PlacementGridItem item={item} />
-              </motion.div>
-            );
+            child = <PlacementGridItem item={item} />;
+            break;
 
           case "market":
-            return (
-              <motion.div key={key} variants={staggerItem}>
-                <UngroupedMarketItem
-                  item={item}
-                  onClick={() => onItemClick?.(item)}
-                />
-              </motion.div>
+            child = (
+              <UngroupedMarketItem
+                item={item}
+                onClick={() => onItemClick?.(item)}
+              />
             );
+            break;
 
           default:
             return null;
         }
+
+        return (
+          <motion.div key={key} variants={itemVariant}>
+            {child}
+          </motion.div>
+        );
       })}
     </motion.div>
   );

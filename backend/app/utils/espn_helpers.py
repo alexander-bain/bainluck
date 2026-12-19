@@ -2830,7 +2830,26 @@ async def _supply_missing_college_fixtures(
 ):
     """Supply an ESPN game with one registered college team and one new opponent."""
     from app.models.models import Event
-    from app.tasks.espn_sync import espn_team_matches_distinctly, get_event_name_variations
+    from app.tasks.espn_sync import (
+        espn_team_matches,
+        espn_team_matches_distinctly,
+        get_event_name_variations,
+    )
+
+    def _pair_held(first, second, ee_home, ee_away) -> bool:
+        h_dist = espn_team_matches_distinctly(first, ee_home)
+        a_dist = espn_team_matches_distinctly(second, ee_away)
+        if h_dist and a_dist:
+            return True
+        # Inside the 15-minute window, allow one side to match via
+        # `espn_team_matches` (e.g. "VU of Lynchburg Dragons" vs
+        # "Virginia Lynchburg Dragons") only when the other side matches
+        # distinctly (#14046, #15647).
+        if h_dist and espn_team_matches(second, ee_away):
+            return True
+        if a_dist and espn_team_matches(first, ee_home):
+            return True
+        return False
 
     candidates = []
     for ee in espn_events:
@@ -2869,8 +2888,7 @@ async def _supply_missing_college_fixtures(
                 return True
             home, away = get_event_name_variations(event)
             if any(
-                espn_team_matches_distinctly(first, ee.home_team)
-                and espn_team_matches_distinctly(second, ee.away_team)
+                _pair_held(first, second, ee.home_team, ee.away_team)
                 for first, second in ((home, away), (away, home))
             ):
                 return True

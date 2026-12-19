@@ -19,7 +19,7 @@
 // the one kept, it moves onto that.
 
 import { COIN_NAME, seeded } from "./engine";
-import { dealUnplayedFirst } from "./rodeo";
+import { dealUnplayedFirst, type SpreadDealCard } from "./rodeo";
 
 export const SHOWDOWN_CARDS = 10;
 /** The same name the daily game gives its coin, so the two never drift. */
@@ -106,16 +106,23 @@ export function winners(seats: Seat[]): string[] {
 /**
  * The cards for one round: the ones this table has not been dealt come first,
  * so "ten new cards" is true for as long as the bank has ten it has not shown.
+ * `seenIds` carries played cards in order; the tail up to `SPREAD_DEAL_NEAR`
+ * seeds `spreadDeal`'s recent cluster history so a new round never opens on
+ * or immediately repeats the previous round's closing clusters (#15868).
  * `random` is injected so a test can fix it.
  */
-export function dealRound(bankIds: string[], seenIds: string[], random: () => number = Math.random): number[] {
-  return dealUnplayedFirst(bankIds, seenIds, random).slice(0, SHOWDOWN_CARDS);
+export function dealRound(
+  bank: readonly (string | SpreadDealCard)[],
+  seenIds: string[],
+  random: () => number = Math.random,
+): number[] {
+  return dealUnplayedFirst(bank, seenIds, random, undefined, seenIds).slice(0, SHOWDOWN_CARDS);
 }
 
 /** How many cards of the bank this table has not been dealt yet. */
-export function unseenCount(bankIds: string[], seenIds: string[]): number {
+export function unseenCount(bank: readonly (string | SpreadDealCard)[], seenIds: string[]): number {
   const seen = new Set(seenIds);
-  return bankIds.filter((id) => !seen.has(id)).length;
+  return bank.filter((item) => !seen.has(typeof item === "string" ? item : item.id)).length;
 }
 
 /** What saying 50% costs on each card of a bank (retained for cross-client #14919 parity fixture). */
@@ -125,6 +132,9 @@ export function luckPool(answers: number[]): number[] {
 
 export const SHOWDOWN_CARD_RULE_LINE =
   "Closest guess wins each card. Most cards of ten wins (smaller total miss breaks ties).";
+
+export const PURE_LUCK_SETUP_LINE =
+  `${PURE_LUCK} plays too: a random whole number from 0 to 100 on every card, and it never sees the answer.`;
 
 /** Ruling 742 plain draw: one integer in [0, 100], never reading any card's answer. */
 export function drawPureLuckGuess(random: () => number = Math.random): number {

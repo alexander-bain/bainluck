@@ -109,6 +109,17 @@ function PictureCard({ name, scope, children, footer }: { name: string; scope: F
 
 /** Probabilities, kind by kind: one square per kind of market, green when it comes within the payload's own bar. */
 export function KindsPicture({ state }: { state: ForwardRecordState }) {
+  if (state.status === "loading") {
+    return (
+      <div
+        data-chapter-picture="kinds"
+        data-kinds-slot="loading"
+        className="bg-surface-card rounded-xl border border-surface-border p-4 min-h-[487px] md:min-h-[302px] lg:min-h-[249px]"
+      >
+        <p className="text-caption text-text-secondary">{TOP_COPY.truthLoading}</p>
+      </div>
+    );
+  }
   if (state.status !== "ready" || !state.view.categories) return null;
   const { truth } = state;
   const { atBar, total, barPp } = state.view.categories;

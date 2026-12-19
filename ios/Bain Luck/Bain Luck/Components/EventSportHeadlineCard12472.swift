@@ -225,12 +225,20 @@ struct EventSportHeadlineCard12472: View {
         return resolvedHeadlineSourceMark != nil
     }
 
+    /// #14341 — live headlines keep a 40×20pt trailing EKG slot whenever
+    /// `showsEkg` is true so `source-mark-12581` ("Where this number comes from")
+    /// does not jump +42.0pt horizontally on AX5 / stacked widths when the
+    /// heartbeat wakes up (`showsActiveEkgControl: false -> true`).
+    private var reservesLiveEkgSlot14341: Bool {
+        model.kind.phase == .during && model.showsEkg
+    }
+
     /// #14341 — live streaming games clear `sourceMark` between REST responses
     /// whenever an SSE frame or provisional preview arrives. Reserve the 28×24pt
     /// trailing slot and a 24pt `topBar` floor so neither `ekgButton` (`dx = 30pt`)
     /// nor the hero/chart rows below (`dy = 3.7–3.8pt`) jump when `sourceMark` clears.
     private var reservesLiveSourceMarkSlot14341: Bool {
-        model.kind.phase == .during && priceStreamingEligible
+        model.kind.phase == .during && (priceStreamingEligible || model.showsEkg)
     }
 
     private static func livePregameMetaText(
@@ -286,6 +294,14 @@ struct EventSportHeadlineCard12472: View {
                             headlineUnavailableNoticeRow(
                                 probabilityUnavailableNotice,
                                 identifier: "headline-12472-no-probability-notice"
+                            )
+                        }
+                    }
+                    if let projectedFinalUnavailableNotice = model.projectedFinalUnavailableNotice {
+                        cardStackBoundary12278 {
+                            headlineUnavailableNoticeRow(
+                                projectedFinalUnavailableNotice,
+                                identifier: "headline-12472-no-projected-final-notice"
                             )
                         }
                     }
@@ -415,6 +431,10 @@ struct EventSportHeadlineCard12472: View {
                     }
                     .buttonStyle(.plain)
                 }
+            } else if reservesLiveEkgSlot14341 {
+                Color.clear
+                    .frame(width: 40, height: 20)
+                    .accessibilityHidden(true)
             }
             if let markButton = resolvedHeadlineSourceMark {
                 markButton
@@ -587,6 +607,7 @@ struct EventSportHeadlineCard12472: View {
                 abbreviation: row.abbreviation,
                 opponentAbbreviation: row.opponentAbbreviation
             )
+            .accessibilityHidden(true)
         case .draw:
             ZStack {
                 Circle()
@@ -697,7 +718,16 @@ struct EventSportHeadlineCard12472: View {
 
         case .score, .projected:
             if text.isEmpty {
-                Color.clear.frame(height: 1)
+                if column.role == .projected {
+                    Text("0")
+                        .font(HeadlineStyleTable199.secondNumbers(.page, prominent: false, scaledSize: effectiveSecondRegularSize))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .opacity(0)
+                        .accessibilityHidden(true)
+                } else {
+                    Color.clear.frame(height: 1)
+                }
             } else {
                 Text(text)
                     .font(HeadlineStyleTable199.secondNumbers(.page, prominent: false, scaledSize: effectiveSecondRegularSize))

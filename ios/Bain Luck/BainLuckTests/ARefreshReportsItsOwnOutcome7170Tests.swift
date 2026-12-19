@@ -92,7 +92,7 @@ final class ARefreshReportsItsOwnOutcome7170Tests: XCTestCase {
         let extra = edition.map { ",\"edition\":\"\($0)\"" } ?? ""
         return CachedDiscoverFeed(
             response: try response(ids: ids, limit: 200, extra: extra),
-            storedAt: ISO8601DateFormatter().date(from: "2026-09-19T12:00:00Z")!,
+            storedAt: Date().addingTimeInterval(-60),
             ttlSeconds: 5,
             identity: "anon:s1"
         )

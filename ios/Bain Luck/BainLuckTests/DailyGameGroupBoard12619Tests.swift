@@ -201,8 +201,9 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         window.isHidden = true
         window.rootViewController = nil
         let joined = lines.joined(separator: " | ")
-        XCTAssertTrue(joined.contains("Group standings"), "Missing heading: \(joined)")
-        XCTAssertTrue(joined.contains("Sam (You)"), "Missing leader name: \(joined)")
+        XCTAssertTrue(joined.contains("Your group"), "Missing heading: \(joined)")
+        XCTAssertTrue(joined.contains("You"), "Missing reader row 'You': \(joined)")
+        XCTAssertFalse(joined.contains("Sam (You)"), "Reader row must say 'You', never 'Sam (You)': \(joined)")
         XCTAssertTrue(joined.contains("175 points"), "Missing leader points: \(joined)")
         XCTAssertFalse(joined.contains("175 pts"), "Should use 'points', not 'pts': \(joined)")
         XCTAssertTrue(joined.contains("Quinn"), "Missing second player: \(joined)")
@@ -242,8 +243,20 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
                 .appendingPathComponent("Bain Luck/Components/DailyGameGroupBoardCard12619.swift"),
             encoding: .utf8
         )
-        XCTAssertTrue(soloSource.contains("rows.count >= 2 && row.isLeader"))
+        XCTAssertTrue(soloSource.contains("rows.count >= 2 && entry.points == topHumanPoints"))
         XCTAssertFalse(soloSource.contains("pts"))
+        let soloTableRows = DailyGameGroupBoardCard12619.tableRows15642(
+            rows: DailyGameGroupBoardLogic12619.annotatedRows(
+                from: soloBoard.entries,
+                currentPlayerEntryId: 1,
+                currentPlayerNickname: "Sam",
+                senderNickname: nil
+            ),
+            day: soloBoard.day,
+            groupCode: soloBoard.groupCode,
+            reportController: .shared
+        )
+        XCTAssertFalse(soloTableRows.contains(where: \.showCrown))
 
         let soloWrapped = soloCard
             .frame(width: 358, alignment: .leading)
@@ -353,7 +366,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         window.isHidden = true
         window.rootViewController = nil
         let mountJoined = mountLines.joined(separator: " | ")
-        XCTAssertTrue(mountJoined.contains("Group standings"), "DailyGameView finished state should mount group board: \(mountJoined)")
+        XCTAssertTrue(mountJoined.contains("Your group"), "DailyGameView finished state should mount group board: \(mountJoined)")
         // #14822 Row 09: 1-person solo board still shows that player's row alongside the invite.
         XCTAssertTrue(mountJoined.contains("175 points"), "Solo mounted group board should still draw 1-person points row: \(mountJoined)")
         XCTAssertTrue(mountJoined.contains(DailyGameCopy12619.checklistChallengeTitle), "Solo mounted group board should invite a friend: \(mountJoined)")
@@ -401,7 +414,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         twoWindow.isHidden = true
         twoWindow.rootViewController = nil
         let twoJoined = twoLines.joined(separator: " | ")
-        XCTAssertTrue(twoJoined.contains("Group standings"), "Mounted 2-player board should show Group standings: \(twoJoined)")
+        XCTAssertTrue(twoJoined.contains("Your group"), "Mounted 2-player board should show Your group: \(twoJoined)")
         XCTAssertTrue(twoJoined.contains("175 points"), "Mounted 2-player group board should show player points: \(twoJoined)")
     }
 
@@ -1118,7 +1131,8 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         XCTAssertTrue(submittedNicknames.first?.hasPrefix("Player ") == true)
         XCTAssertNil(store.boardName, "Default Player XXXX must leave explicit store.boardName unset until user renames")
 
-        // 2. Tap "Send challenge" -> opens share sheet immediately without blocking on a name sheet.
+        // 2. Tap "Send challenge" -> opens inline "What should we call you?" ask (#15642 Slice 4);
+        // tapping "Skip" remembers answered once without saving a name and opens the share sheet.
         var sendControl: NSObject?
         let foundSend = await pumpUntil {
             sendControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.challenge.send", in: host.view)
@@ -1128,11 +1142,23 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         XCTAssertTrue(foundSend, "Send challenge button must render on finished view")
         XCTAssertTrue(try XCTUnwrap(sendControl).accessibilityActivate())
 
+        var skipControl: NSObject?
+        let openedSendNameAsk = await pumpUntil(timeout: 5) {
+            skipControl = self.accessibilityElement(namedOrPrefixed: "dailyGame15642.sendName.skip", in: host.view)
+                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.sendNameSkipCTA, in: host.view)
+            return skipControl != nil
+        }
+        XCTAssertTrue(openedSendNameAsk, "First Send challenge tap when unnamed must open inline What should we call you? ask")
+        XCTAssertNil(host.presentedViewController, "Share sheet must wait until Save and send or Skip is tapped")
+        XCTAssertTrue(try XCTUnwrap(skipControl).accessibilityActivate())
+
         let openedShareSheet = await pumpUntil(timeout: 6) {
             guard let presented = host.presentedViewController else { return false }
             return self.containsActivityViewController(in: presented)
         }
-        XCTAssertTrue(openedShareSheet, "Send challenge must present share sheet immediately")
+        XCTAssertTrue(openedShareSheet, "Tapping Skip must present share sheet cleanly")
+        XCTAssertNil(store.boardName, "Skipping the Send name ask must leave explicit store.boardName unset")
+        XCTAssertTrue(store.hasAnsweredSendNameAsk, "Skipping must remember the Send name ask was answered")
 
         // 3. Dismiss share sheet, then tap "Change name" on the board -> saves "River" without double-posting.
         host.dismiss(animated: true)
@@ -1166,15 +1192,329 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let foundConfirm = await pumpUntil {
             confirmControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.boardName.confirm", in: nameSheetVC.view)
                 ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardSaveNameCTA, in: nameSheetVC.view)
-            return confirmControl != nil
+            guard let el = confirmControl else { return false }
+            return !el.accessibilityTraits.contains(.notEnabled)
         }
         XCTAssertTrue(foundConfirm)
         XCTAssertTrue(try XCTUnwrap(confirmControl).accessibilityActivate())
 
-        let closedNameSheet = await pumpUntil { host.presentedViewController == nil }
+        let closedNameSheet = await pumpUntil(timeout: 8) { host.presentedViewController == nil }
         XCTAssertTrue(closedNameSheet)
         XCTAssertEqual(store.boardName, "River")
         XCTAssertEqual(submitCount, 1, "Saving a new name before rename route ships must not post a duplicate entry today")
+    }
+
+    func testChangeNameSheetWarnsDisablesAndNeverSavesInvalidOrRefusedName15642() async throws {
+        let editionJSON = """
+        {
+          "day": "2026-12-04",
+          "today_day": "2026-12-04",
+          "is_today": true,
+          "edition_code": "4M",
+          "frozen_at": "2026-12-04T08:00:00Z",
+          "pack": {
+            "id": "2026-12-04",
+            "code": "4M",
+            "asOf": "4:00 AM PT",
+            "perRound": 1,
+            "steps": [{"name": "Easy", "how": "Pick"}],
+            "coinTaps": [0],
+            "topics": ["Sports"],
+            "cards": [
+              {"id":"e1","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"🏒","prompt":"Card 1","short":"C1","context":"C","answer":24}
+            ]
+          }
+        }
+        """
+        let edition = try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(editionJSON.utf8))
+        let suiteName = "ChangeNameWarnGuard.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        store.saveBoardName("Maya")
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: "2026-12-04",
+                answers: [0],
+                timedOutIndices: []
+            )
+        )
+
+        let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+        await gameVM.load()
+
+        var submitCount = 0
+        let boardSubmitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
+            submitCount += 1
+            return DailyGameGroupBoardResponse12619(
+                day: "2026-12-04",
+                editionCode: "4M",
+                groupCode: code,
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5),
+                    DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
+                ],
+                entryId: 1,
+                entryKey: "key-1"
+            )
+        }
+        let boardVM = DailyGameGroupBoardViewModel12619(
+            loader: { code, _ in
+                DailyGameGroupBoardResponse12619(
+                    day: "2026-12-04",
+                    editionCode: "4M",
+                    groupCode: code,
+                    entries: [
+                        DailyGameGroupBoardEntry12619(entryId: 1, nickname: "Maya", points: 10, totalTimeSeconds: 5),
+                        DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
+                    ]
+                )
+            },
+            submitter: boardSubmitter
+        )
+        let boardAutoSender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: boardSubmitter
+        )
+
+        let view = NavigationStack {
+            DailyGameView12619(
+                vm: gameVM,
+                isSignedIn: true,
+                playerName: nil,
+                groupCode: nil,
+                groupBoardVM: boardVM,
+                groupStore: store,
+                boardAutoSender: boardAutoSender
+            )
+        }
+        .environment(\.colorScheme, .light)
+        .environment(\.horizontalSizeClass, .compact)
+
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+        let previousKey = scene.windows.first { $0.isKeyWindow }
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let host = hostForMeasurement(view.frame(width: 390, height: 844), at: .large)
+        host.overrideUserInterfaceStyle = .light
+        let window = UIWindow(windowScene: scene)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            host.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKey?.makeKey()
+        }
+
+        func pumpUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                if condition() { return true }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return condition()
+        }
+
+        let autoSubmitted = await pumpUntil(timeout: 5) { submitCount == 1 }
+        XCTAssertTrue(autoSubmitted)
+
+        // 1. Open Change name -> enter invalid "Sam#": warning appears, Save is disabled, store stays "Maya".
+        var changeNameControl: NSObject?
+        let foundChangeName = await pumpUntil {
+            changeNameControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.groupBoard.changeName", in: host.view)
+                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardChangeNameCTA, in: host.view)
+            return changeNameControl != nil
+        }
+        XCTAssertTrue(foundChangeName)
+        XCTAssertTrue(try XCTUnwrap(changeNameControl).accessibilityActivate())
+        let openedSheet = await pumpUntil { host.presentedViewController != nil }
+        XCTAssertTrue(openedSheet)
+        let sheetVC = try XCTUnwrap(host.presentedViewController)
+
+        var field: UITextField?
+        let foundField = await pumpUntil {
+            field = self.firstTextField(in: sheetVC.view)
+            return field != nil
+        }
+        XCTAssertTrue(foundField)
+        let tf = try XCTUnwrap(field)
+        tf.becomeFirstResponder()
+        tf.text = ""
+        tf.sendActions(for: .editingChanged)
+        tf.insertText("Sam#")
+
+        let warningShown = await pumpUntil {
+            self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.sendNameInvalidError, in: sheetVC.view) != nil
+        }
+        XCTAssertTrue(warningShown, "Invalid character warning must show in Change name sheet")
+
+        var confirmControl: NSObject?
+        let foundConfirm = await pumpUntil {
+            confirmControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.boardName.confirm", in: sheetVC.view)
+                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardSaveNameCTA, in: sheetVC.view)
+            return confirmControl != nil
+        }
+        XCTAssertTrue(foundConfirm)
+        let confirm = try XCTUnwrap(confirmControl)
+        XCTAssertTrue(confirm.accessibilityTraits.contains(.notEnabled), "Save button must be disabled when warning is shown")
+        _ = confirm.accessibilityActivate()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertNotNil(host.presentedViewController, "Disabled Save must keep Change name sheet open")
+        XCTAssertEqual(store.boardName, "Maya", "Warned-against name must never replace saved boardName")
+
+        // Cancel & reopen Change name -> previously saved "Maya" remains, never "Sam#".
+        var cancelControl: NSObject?
+        let foundCancel = await pumpUntil {
+            cancelControl = self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardNameCancelCTA, in: sheetVC.view)
+            return cancelControl != nil
+        }
+        XCTAssertTrue(foundCancel)
+        XCTAssertTrue(try XCTUnwrap(cancelControl).accessibilityActivate())
+        let closedSheet = await pumpUntil { host.presentedViewController == nil }
+        XCTAssertTrue(closedSheet)
+
+        let foundChangeNameAgain = await pumpUntil {
+            changeNameControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.groupBoard.changeName", in: host.view)
+                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardChangeNameCTA, in: host.view)
+            return changeNameControl != nil
+        }
+        XCTAssertTrue(foundChangeNameAgain)
+        XCTAssertTrue(try XCTUnwrap(changeNameControl).accessibilityActivate())
+        let reopened = await pumpUntil { host.presentedViewController != nil }
+        XCTAssertTrue(reopened)
+        let reopenedVC = try XCTUnwrap(host.presentedViewController)
+        var reopenedField: UITextField?
+        let foundReopenedField = await pumpUntil {
+            reopenedField = self.firstTextField(in: reopenedVC.view)
+            return reopenedField != nil
+        }
+        XCTAssertTrue(foundReopenedField)
+        XCTAssertEqual(try XCTUnwrap(reopenedField).text, "Maya")
+
+        // 2. Store + ViewModel guards: invalid chars and HTTP 422 refusals never persist locally.
+        XCTAssertNil(store.saveBoardName("Sam#"))
+        XCTAssertEqual(store.boardName, "Maya")
+
+        var addCalls = 0
+        let refusedVM = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in
+                addCalls += 1
+                throw APIError.httpError(
+                    statusCode: 422,
+                    body: #"{"detail":"Please choose another name.","reason":"nickname_refused"}"#
+                )
+            },
+            renamer: { _, _, _, _ in
+                throw APIError.httpError(
+                    statusCode: 422,
+                    body: #"{"detail":"Please choose another name.","reason":"nickname_refused"}"#
+                )
+            }
+        )
+        let badCharAdd = await refusedVM.addScoreToBoard(
+            dayPT: "2026-12-04",
+            answers: [0],
+            stepTimes: [5],
+            groupCode: "grp98765",
+            boardName: "Sam#",
+            store: store
+        )
+        XCTAssertFalse(badCharAdd.posted)
+        XCTAssertTrue(badCharAdd.blockedByNameError)
+        XCTAssertEqual(addCalls, 0)
+        XCTAssertEqual(store.boardName, "Maya")
+
+        let refusedAdd = await refusedVM.addScoreToBoard(
+            dayPT: "2026-12-04",
+            answers: [0],
+            stepTimes: [5],
+            groupCode: "grp98765",
+            boardName: "BlockedAlias",
+            store: store
+        )
+        XCTAssertFalse(refusedAdd.posted)
+        XCTAssertTrue(refusedAdd.blockedByNameError)
+        XCTAssertEqual(refusedVM.submissionError, "Please choose another name.")
+        XCTAssertEqual(store.boardName, "Maya")
+
+        store.recordSubmitted(groupCode: "grp98765", dayPT: "2026-12-04", nickname: "Maya", entryId: 10, entryKey: "k10")
+        let refusedRename = await refusedVM.commitSendName15642(
+            dayPT: "2026-12-04",
+            answers: [0],
+            stepTimes: [5],
+            incomingGroupCode: "grp98765",
+            rawName: "BlockedAlias",
+            store: store
+        )
+        XCTAssertFalse(refusedRename.posted)
+        XCTAssertTrue(refusedRename.blockedByNameError)
+        XCTAssertEqual(refusedVM.submissionError, "Please choose another name.")
+        XCTAssertEqual(store.boardName, "Maya")
+        XCTAssertFalse(store.hasAnsweredSendNameAsk)
+
+        // 3. Non-name 422 and non-refusal failures show the safe non-name message and save nothing locally.
+        let nonName422VM = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in
+                throw APIError.httpError(statusCode: 422, body: #"{"detail":"Invalid answer count."}"#)
+            },
+            renamer: { _, _, _, _ in
+                throw APIError.httpError(statusCode: 422, body: #"{"detail":"Invalid entry key."}"#)
+            }
+        )
+        let nonNameAdd = await nonName422VM.addScoreToBoard(
+            dayPT: "2026-12-04",
+            answers: [0],
+            stepTimes: [5],
+            groupCode: "grp54321",
+            boardName: "Morgan",
+            store: store
+        )
+        XCTAssertFalse(nonNameAdd.posted)
+        XCTAssertFalse(nonNameAdd.blockedByNameError, "Non-name 422 must not flag nickname refusal")
+        XCTAssertEqual(nonName422VM.submissionError, "Could not add your score right now.")
+        XCTAssertEqual(store.boardName, "Maya")
+
+        let nonNameRename = await nonName422VM.commitSendName15642(
+            dayPT: "2026-12-04",
+            answers: [0],
+            stepTimes: [5],
+            incomingGroupCode: "grp98765",
+            rawName: "Morgan",
+            store: store
+        )
+        XCTAssertFalse(nonNameRename.posted)
+        XCTAssertFalse(nonNameRename.blockedByNameError, "Non-name 422 rename must not flag nickname refusal")
+        XCTAssertEqual(nonName422VM.submissionError, "Could not update your name right now.")
+        XCTAssertEqual(store.boardName, "Maya")
+        XCTAssertFalse(store.hasAnsweredSendNameAsk)
+
+        let offlineRenameVM = DailyGameGroupBoardViewModel12619(
+            renamer: { _, _, _, _ in
+                throw APIError.httpError(statusCode: 503, body: nil)
+            }
+        )
+        let offlineRename = await offlineRenameVM.commitSendName15642(
+            dayPT: "2026-12-04",
+            answers: [0],
+            stepTimes: [5],
+            incomingGroupCode: "grp98765",
+            rawName: "Morgan",
+            store: store
+        )
+        XCTAssertFalse(offlineRename.posted)
+        XCTAssertFalse(offlineRename.blockedByNameError)
+        XCTAssertEqual(offlineRenameVM.submissionError, "Could not update your name right now.")
+        XCTAssertEqual(store.boardName, "Maya")
+        XCTAssertFalse(store.hasAnsweredSendNameAsk)
     }
 
     func testEntryIdIdentifiesOwnRowAndDayWinnerAfterNameChange() async throws {
@@ -1285,33 +1625,33 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
             previousKey?.makeKey()
         }
         let deadline = Date().addingTimeInterval(3)
-        var foundJordan = false
+        var foundYou = false
         while Date() < deadline {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-            if DailyGameAXTreeCall227.strings(in: host).contains(where: { $0.contains("Quiet Heron") }) {
-                foundJordan = true
+            if DailyGameAXTreeCall227.strings(in: host).contains(where: { $0 == "You" }) {
+                foundYou = true
                 break
             }
         }
-        XCTAssertTrue(foundJordan)
+        XCTAssertTrue(foundYou)
         let allStrings = DailyGameAXTreeCall227.strings(in: host)
         let flat = allStrings.joined(separator: " | ")
-        XCTAssertTrue(flat.contains("Quiet Heron"), "Assigned nickname should render on own row: \(flat)")
+        XCTAssertFalse(flat.contains("Quiet Heron"), "Reader's own row must read 'You', never assigned nickname: \(flat)")
         XCTAssertTrue(flat.contains("You"), "Own row matched by entry_id must retain You even when nickname is an assigned name: \(flat)")
-        let reportStrings = allStrings.filter { $0.localizedCaseInsensitiveContains("Report") }
-        XCTAssertEqual(reportStrings.count, 1, "Only the non-self row (Jordan) may render Report: \(allStrings)")
-        if let reportEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.localizedCaseInsensitiveContains("Report") }),
+        let menuStrings = allStrings.filter { $0 == "More row actions" }
+        XCTAssertEqual(menuStrings.count, 1, "Only the non-self row (Jordan) may render Report menu: \(allStrings)")
+        if let menuEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0 == "More row actions" }),
            let jordanEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Jordan") }),
-           let heronEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Quiet Heron") }) {
+           let selfEl = DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0 == "You" }) {
             XCTAssertLessThan(
-                abs(reportEl.accessibilityFrame.midY - jordanEl.accessibilityFrame.midY),
-                abs(reportEl.accessibilityFrame.midY - heronEl.accessibilityFrame.midY),
-                "Report control must sit on rival row 405 (Jordan), never on own row 402 (Quiet Heron)"
+                abs(menuEl.accessibilityFrame.midY - jordanEl.accessibilityFrame.midY),
+                abs(menuEl.accessibilityFrame.midY - selfEl.accessibilityFrame.midY),
+                "Report control must sit on rival row 405 (Jordan), never on own row 402 (You)"
             )
         } else {
-            XCTFail("Expected Jordan, Quiet Heron, and one Report control in rendered public board: \(allStrings)")
+            XCTFail("Expected Jordan, You, and one Report menu control in rendered public board: \(allStrings)")
         }
         #endif
     }

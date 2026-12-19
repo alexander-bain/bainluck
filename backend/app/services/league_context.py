@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.league_configs import (
@@ -285,12 +286,31 @@ async def get_league_context(
     cache_key = f"bainluck:league_context:{league_slug}"
 
     try:
-        cached = await asyncio.to_thread(
-            lambda: get_redis_client(fast_fail=True).get(cache_key)
-        )
-        if cached:
-            raw = cached.decode() if isinstance(cached, bytes) else cached
-            return LeagueContext.from_json(raw)
+        def _read_cached_or_primary_grid() -> Optional[LeagueContext]:
+            r = get_redis_client(fast_fail=True)
+            cached = r.get(cache_key)
+            if cached:
+                raw = cached.decode() if isinstance(cached, bytes) else cached
+                return LeagueContext.from_json(raw)
+            grid_raw = r.get(f"bainluck:category:playoffs:{league_slug}")
+            if not grid_raw:
+                return None
+            grid_txt = grid_raw.decode() if isinstance(grid_raw, bytes) else str(grid_raw)
+            grid_payload = json.loads(grid_txt)
+            ctx_from_grid = _context_from_valid_grid_payload(league_slug, grid_payload)
+            if ctx_from_grid is not None:
+                try:
+                    if hasattr(r, "setex"):
+                        r.setex(cache_key, LEAGUE_CONTEXT_TTL, ctx_from_grid.to_json())
+                except Exception:
+                    # Derived context in memory stays valid even when best-effort Redis backfill fails.
+                    logger.debug("league_context grid cache backfill skipped slug=%s", league_slug)
+                return ctx_from_grid
+            return None
+
+        cached_ctx = await asyncio.to_thread(_read_cached_or_primary_grid)
+        if cached_ctx is not None:
+            return cached_ctx
     except Exception:
         pass  # Redis unavailable — compute fresh
 
@@ -340,6 +360,18 @@ async def get_team_context(
     return None
 
 
+def _context_from_valid_grid_payload(
+    league_slug: str, grid_payload: Any
+) -> Optional[LeagueContext]:
+    if (
+        isinstance(grid_payload, Mapping)
+        and not grid_payload.get("error")
+        and ("teams" in grid_payload or "grouped_teams" in grid_payload)
+    ):
+        return build_league_context_from_grid(league_slug, grid_payload)
+    return None
+
+
 def read_cached_league_context(league_slug: str) -> Optional[LeagueContext]:
     """Read-only Redis lookup for ``LeagueContext`` (never triggers grid compute).
 
@@ -364,19 +396,15 @@ def read_cached_league_context(league_slug: str) -> Optional[LeagueContext]:
                 continue
             grid_txt = grid_raw.decode() if isinstance(grid_raw, bytes) else str(grid_raw)
             grid_payload = json.loads(grid_txt)
-            if (
-                isinstance(grid_payload, Mapping)
-                and not grid_payload.get("error")
-                and ("teams" in grid_payload or "grouped_teams" in grid_payload)
-            ):
-                ctx = build_league_context_from_grid(league_slug, grid_payload)
-                if ctx is not None:
-                    try:
-                        if hasattr(r, "setex"):
-                            r.setex(cache_key, LEAGUE_CONTEXT_TTL, ctx.to_json())
-                    except Exception:
-                        pass
-                    return ctx
+            ctx = _context_from_valid_grid_payload(league_slug, grid_payload)
+            if ctx is not None:
+                try:
+                    if hasattr(r, "setex"):
+                        r.setex(cache_key, LEAGUE_CONTEXT_TTL, ctx.to_json())
+                except Exception:
+                    # Derived context in memory stays valid even when best-effort Redis backfill fails.
+                    logger.debug("league_context cached grid backfill skipped slug=%s", league_slug)
+                return ctx
     except Exception:
         return None
     return None
@@ -504,9 +532,17 @@ async def enrich_event_with_context(
     Returns a dict with league_context data for both teams,
     or None if the event's sport doesn't have a league config.
     """
-    # Resolve event's sport to a league
+    # Resolve event's sport to a league without issuing an extra query when
+    # `event.sport` is already eager-loaded (e.g. `_build_related_futures`).
     sport_key = None
-    if event.sport_id:
+    try:
+        sport_loaded = "sport" not in sa_inspect(event).unloaded
+    except Exception:
+        sport_loaded = True
+    if sport_loaded:
+        loaded_sport = getattr(event, "sport", None)
+        sport_key = getattr(loaded_sport, "key", None)
+    if not sport_key and getattr(event, "sport_id", None):
         from app.models import Sport
         from sqlalchemy import select
         sport_result = await db.execute(

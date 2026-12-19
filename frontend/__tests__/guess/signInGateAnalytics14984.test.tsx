@@ -116,10 +116,18 @@ describe("SignInGate analytics (#14984 follow-up)", () => {
     host.parentNode?.removeChild?.(host);
   });
 
-  it("drops the retired guess_start_more_ways_open event name", () => {
+  it("drops the retired guess_start_more_ways_open event name and permits daily gate events", () => {
     expect(KNOWN_EVENT_NAMES.has("guess_start_more_ways_open" as AnalyticsEventName)).toBe(false);
     expect(KNOWN_EVENT_NAMES.has("guess_sign_in_gate_shown")).toBe(true);
     expect(KNOWN_EVENT_NAMES.has("guess_sign_in_gate_tap")).toBe(true);
+    expect(sanitizeEvent("guess_sign_in_gate_shown", { game: "daily" })).toEqual({
+      name: "guess_sign_in_gate_shown",
+      params: { game: "daily" },
+    });
+    expect(sanitizeEvent("guess_sign_in_gate_tap", { game: "daily", action: "apple" })).toEqual({
+      name: "guess_sign_in_gate_tap",
+      params: { game: "daily", action: "apple" },
+    });
   });
 
   it("renders Rodeo and Showdown directly without firing gate-shown or tap events (#15369 748: A)", async () => {

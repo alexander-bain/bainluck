@@ -109,7 +109,8 @@ final class DailyGameCardByCardCall250Tests: XCTestCase {
                 vm: vm,
                 isSignedIn: true,
                 playerName: "Sam",
-                groupStore: makeIsolatedGroupStore()
+                groupStore: makeIsolatedGroupStore(),
+                initialMoreDetailsExpanded15642: true
             )
         }
 

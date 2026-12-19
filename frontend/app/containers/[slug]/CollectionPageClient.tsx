@@ -4,7 +4,8 @@ import { useEffect, useRef } from "react";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import { trackEvent } from "@/lib/analytics";
 import CollectionHub from "@/components/collections/CollectionHub";
-import { publicContainerSlug, type CollectionHub as Hub } from "@/lib/collections";
+import { publicContainerSlug, type CollectionHub as Hub, type CollectionWeekNavigation } from "@/lib/collections";
+import type { LiveKeptCollectionSpec } from "@/lib/liveCollections";
 
 export function trackCollectionSharedLinkOpen(
   slug: string,
@@ -30,15 +31,19 @@ export function trackCollectionSharedLinkOpen(
 export default function CollectionPageClient({
   slug,
   initialHub,
+  initialLiveCollection = null,
+  initialNavigation = null,
 }: {
   slug: string;
   initialHub: Hub | null;
+  initialLiveCollection?: LiveKeptCollectionSpec | null;
+  initialNavigation?: CollectionWeekNavigation | null;
 }) {
   const cleanSlug = publicContainerSlug(slug);
   // Required analytics hooks precede every conditional rendering branch.
   usePageTracking({
     pageType: "sport_hub",
-    pageTitle: initialHub?.title ?? "Collection",
+    pageTitle: initialHub?.title ?? initialLiveCollection?.title ?? "Collection",
     additionalParams: { page_path: `/containers/${cleanSlug}` },
   });
   useScrollDepth({ pageType: "sport_hub" });
@@ -54,5 +59,12 @@ export default function CollectionPageClient({
     }
   }, [cleanSlug]);
 
-  return <CollectionHub slug={cleanSlug} initialHub={initialHub} />;
+  return (
+    <CollectionHub
+      slug={cleanSlug}
+      initialHub={initialHub}
+      initialLiveCollection={initialLiveCollection}
+      initialNavigation={initialNavigation}
+    />
+  );
 }

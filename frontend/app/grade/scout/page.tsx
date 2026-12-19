@@ -9,6 +9,10 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import ContainerGradeAnswerPanel, {
+  useScrollTopOnCardChange,
+} from "@/components/ranking/ContainerGradeAnswerPanel";
+import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
@@ -24,9 +28,20 @@ import {
   SCOUT_DECK_ITEM_TYPE,
   type ScoutMorningDeckResponse,
 } from "@/lib/ranking/scoutMorningDeck13102";
+import {
+  matchesGradingReviewerRow,
+  resolveGradingPostReviewer,
+  scopedDraftStorageKey,
+} from "@/lib/ranking/reviewerIdentity";
+import {
+  filterUsableDeckItems,
+  formatHeldBackNoWordsNotice,
+  isPlaceholderCardText,
+} from "@/lib/ranking/noWordsRule";
 
 interface SavedScoutJudgmentRow {
   market_name?: string;
+  reviewer?: string | null;
   label?: string;
   notes?: string | null;
   created_at?: string;
@@ -69,13 +84,19 @@ export default function GradeScoutMorningDeckPage() {
 }
 
 function ScoutDeckSession() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, accessLevel, clearSecret } = useAdminAuth();
+  const reviewerCtx = useMemo(
+    () => ({ mode, accessLevel, email }),
+    [mode, accessLevel, email],
+  );
+  const postReviewer = resolveGradingPostReviewer(reviewerCtx);
   const [paramsInfo, setParamsInfo] = useState<{
     deckDate: string | null;
     activeSurface: string;
   } | null>(null);
   const [deck, setDeck] = useState<ScoutMorningDeckResponse | null>(null);
   const [index, setIndex] = useState(0);
+  useScrollTopOnCardChange(index);
   const [grades, setGrades] = useState<Record<string, ContainerGradeEntry>>({});
   const [noteInput, setNoteInput] = useState("");
   const [saving, setSaving] = useState(false);
@@ -124,8 +145,11 @@ function ScoutDeckSession() {
 
   const draftStorageKey = useMemo(() => {
     if (!deck || !paramsInfo) return null;
-    return `bainluck_385a_scout_${paramsInfo.activeSurface}_${deck.deck_date}`;
-  }, [deck, paramsInfo]);
+    return scopedDraftStorageKey(
+      `bainluck_385a_scout_${paramsInfo.activeSurface}_${deck.deck_date}`,
+      reviewerCtx,
+    );
+  }, [deck, paramsInfo, reviewerCtx]);
 
   useEffect(() => {
     if (!draftStorageKey) return;
@@ -154,6 +178,7 @@ function ScoutDeckSession() {
         if (cancelled) return;
         const restored: Record<string, ContainerGradeEntry> = {};
         for (const row of res.judgments || []) {
+          if (!matchesGradingReviewerRow(row.reviewer, reviewerCtx)) continue;
           const rowDate = row.label_metadata?.deck_date;
           if (rowDate && rowDate !== deck.deck_date) continue;
           const itemId = row.label_metadata?.item_id || row.market_name;
@@ -177,7 +202,7 @@ function ScoutDeckSession() {
     return () => {
       cancelled = true;
     };
-  }, [secret, deck, paramsInfo]);
+  }, [secret, deck, paramsInfo, reviewerCtx]);
 
   useEffect(() => {
     if (!draftStorageKey) return;
@@ -188,7 +213,11 @@ function ScoutDeckSession() {
     }
   }, [draftStorageKey, grades]);
 
-  const items = useMemo(() => deck?.items ?? [], [deck]);
+  const { usable: items, heldBackCount } = useMemo(
+    () => filterUsableDeckItems(deck?.items ?? [], (it) => isPlaceholderCardText(it.title)),
+    [deck],
+  );
+  const heldBackNotice = formatHeldBackNoWordsNotice(heldBackCount, "card");
   const currentCard = items[index] ?? null;
 
   useEffect(() => {
@@ -226,8 +255,10 @@ function ScoutDeckSession() {
     setFrozenSha(null);
   }, [gradedCount, items, grades, deck, paramsInfo]);
 
+  const cardLacksWords = Boolean(currentCard && isPlaceholderCardText(currentCard.title));
+
   const submitGrade = async (grade: ContainerGrade) => {
-    if (!currentCard || !deck || !paramsInfo || saving) return;
+    if (!currentCard || !deck || !paramsInfo || saving || cardLacksWords) return;
     setSaving(true);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -244,7 +275,7 @@ function ScoutDeckSession() {
           market_name: currentCard.item_id,
           label: grade,
           notes: trimmedNote || null,
-          reviewer: "admin",
+          ...(postReviewer ? { reviewer: postReviewer } : {}),
           category_at_review: currentCard.category,
           headline_at_review: currentCard.title,
           label_metadata: {
@@ -304,6 +335,11 @@ function ScoutDeckSession() {
           <h1 className="mt-1.5 text-lg font-bold text-text-primary">
             Scout Morning Deck (385: A)
           </h1>
+          {heldBackNotice && (
+            <p data-testid="scout-held-back-notice" className="mt-1.5 text-xs font-medium text-text-secondary">
+              {heldBackNotice}
+            </p>
+          )}
           {deck && items.length > 0 && (
             <>
               <div className="mt-2 flex items-center justify-between text-xs font-semibold">
@@ -354,9 +390,13 @@ function ScoutDeckSession() {
 
         {!loading && !errorMsg && deck && items.length === 0 && (
           <section className="rounded-xl border border-surface-border bg-surface-card p-4 space-y-1.5">
-            <h2 className="text-sm font-bold text-text-primary">No staged sets waiting yet</h2>
+            <h2 className="text-sm font-bold text-text-primary">
+              {heldBackCount > 0 ? "No usable cards in deck" : "No staged sets waiting yet"}
+            </h2>
             <p className="text-xs text-text-secondary">
-              {deck.message || "The nightly scout has not staged sets for this date yet."}
+              {heldBackCount > 0
+                ? "All cards in this deck had no usable words and were held back."
+                : deck.message || "The nightly scout has not staged sets for this date yet."}
             </p>
           </section>
         )}
@@ -376,12 +416,13 @@ function ScoutDeckSession() {
             >
               {copiedSha ? "Copied SHA-256" : "Copy SHA-256"}
             </button>
+            <GradeUsedForNotice surface="scout" />
           </section>
         )}
 
         {currentCard && (
           <>
-            <section className="rounded-xl border border-surface-border bg-surface-card p-3.5 space-y-2.5">
+            <section className="rounded-xl border border-surface-border bg-surface-card p-3">
               <div className="flex items-center justify-between text-xs text-text-muted">
                 <span>
                   Current grade:{" "}
@@ -408,38 +449,6 @@ function ScoutDeckSession() {
                   </button>
                 </div>
               </div>
-
-              <input
-                type="text"
-                value={noteInput}
-                onChange={(e) => setNoteInput(e.target.value)}
-                maxLength={300}
-                placeholder="Note (optional: what to fix or why drop)"
-                className="w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-xs text-text-primary placeholder:text-text-muted"
-              />
-
-              <div className="grid grid-cols-3 gap-2">
-                {(["Keep", "Fix", "Drop"] as const).map((option) => {
-                  const selected = grades[currentCard.item_id]?.grade === option;
-                  return (
-                    <button
-                      key={option}
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void submitGrade(option)}
-                      className={`rounded-lg border py-2.5 text-sm font-bold disabled:opacity-50 ${
-                        selected
-                          ? "border-accent-brand bg-accent-brand text-text-inverse"
-                          : "border-surface-border bg-surface-elevated text-text-primary hover:border-accent-brand"
-                      }`}
-                    >
-                      {option}
-                    </button>
-                  );
-                })}
-              </div>
-              {statusMsg && <p className="text-xs font-medium text-accent-live">{statusMsg}</p>}
-              {errorMsg && <p className="text-xs font-medium text-accent-danger">{errorMsg}</p>}
             </section>
 
             {/* Reader-facing Discover set preview */}
@@ -508,6 +517,20 @@ function ScoutDeckSession() {
                 </ul>
               </div>
             </article>
+
+            <ContainerGradeAnswerPanel
+              currentGrade={grades[currentCard.item_id]?.grade}
+              noteInput={noteInput}
+              onNoteChange={setNoteInput}
+              saving={saving}
+              answersDisabled={cardLacksWords}
+              noWordsMessage={
+                cardLacksWords ? "This card has no usable words and cannot be graded." : null
+              }
+              onSubmit={(option) => void submitGrade(option)}
+              statusMsg={statusMsg}
+              errorMsg={errorMsg}
+            />
           </>
         )}
       </div>

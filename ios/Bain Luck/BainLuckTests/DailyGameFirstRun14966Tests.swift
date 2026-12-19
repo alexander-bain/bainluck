@@ -129,14 +129,16 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
 
         XCTAssertEqual(DailyGameCopy12619.postResultBoardSoloContext, "Your score is on today's board.")
         XCTAssertEqual(DailyGameCopy12619.postResultBoardInviteContext(sender: "Maya"), "See how you and Maya did.")
-        XCTAssertEqual(DailyGameCopy12619.postResultMoreWaysHeading, "Two more ways to play")
+        XCTAssertEqual(DailyGameCopy12619.postResultMoreWaysHeading, "More to play")
+        XCTAssertEqual(DailyGameCopy12619.postResultRodeoTitle, "The Rodeo")
         XCTAssertEqual(
             DailyGameCopy12619.postResultRodeoLine,
-            "Sliders, one after another. Stay within 20 points and the run goes on."
+            "Stay within 20 points and keep going."
         )
+        XCTAssertEqual(DailyGameCopy12619.postResultShowdownTitle, "Showdown")
         XCTAssertEqual(
-            PlayDoorCopy14973.showdownLine,
-            "Ten cards, one phone: closest guess takes each, most cards wins."
+            DailyGameCopy12619.postResultShowdownLine,
+            "Ten cards, one phone. Closest wins."
         )
         XCTAssertEqual(DailyGameCopy12619.postResultAddAnswersProfileLine, "Add today's answers to your profile. Free.")
         XCTAssertEqual(
@@ -226,8 +228,8 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             windowOut.rootViewController = nil
         }
 
-        let rodeoOut = try XCTUnwrap(Self.waitForElement(identifiedBy: "dailyGame14966.postResult.rodeo", matchingButtonLabel: "Keep going: the Rodeo", in: hostOut))
-        let showdownOut = try XCTUnwrap(Self.waitForElement(identifiedBy: "dailyGame14966.postResult.showdown", matchingButtonLabel: "Play it with someone: Showdown", in: hostOut))
+        let rodeoOut = try XCTUnwrap(Self.waitForElement(identifiedBy: "dailyGame14966.postResult.rodeo", matchingButtonLabel: DailyGameCopy12619.postResultRodeoTitle, in: hostOut))
+        let showdownOut = try XCTUnwrap(Self.waitForElement(identifiedBy: "dailyGame14966.postResult.showdown", matchingButtonLabel: DailyGameCopy12619.postResultShowdownTitle, in: hostOut))
         XCTAssertTrue(rodeoOut.accessibilityTraits.contains(.button) || rodeoOut.accessibilityTraits.contains(.link) || (rodeoOut.accessibilityLabel ?? "").contains("Rodeo"))
         XCTAssertTrue(showdownOut.accessibilityTraits.contains(.button) || showdownOut.accessibilityTraits.contains(.link) || (showdownOut.accessibilityLabel ?? "").contains("Showdown"))
 
@@ -255,8 +257,8 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             windowIn.isHidden = true
             windowIn.rootViewController = nil
         }
-        XCTAssertNotNil(Self.waitForElement(identifiedBy: "dailyGame14966.postResult.rodeo", matchingButtonLabel: "Keep going: the Rodeo", in: hostIn))
-        XCTAssertNotNil(Self.waitForElement(identifiedBy: "dailyGame14966.postResult.showdown", matchingButtonLabel: "Play it with someone: Showdown", in: hostIn))
+        XCTAssertNotNil(Self.waitForElement(identifiedBy: "dailyGame14966.postResult.rodeo", matchingButtonLabel: DailyGameCopy12619.postResultRodeoTitle, in: hostIn))
+        XCTAssertNotNil(Self.waitForElement(identifiedBy: "dailyGame14966.postResult.showdown", matchingButtonLabel: DailyGameCopy12619.postResultShowdownTitle, in: hostIn))
         XCTAssertNil(Self.accessibilityElement(identifiedBy: "dailyGame14966.postResult.signInAsk", matchingButtonLabel: DailyGameCopy12619.accountSignInCTA, in: hostIn))
     }
 
@@ -568,7 +570,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "5 of 15"
                 ],
                 expectedAccessibility: ["Easy: 2 of 5. 10 cards to go."],
-                forbidden: ["Which of these were good?", "Step by step"]
+                forbidden: ["Your 15 cards", "Step by step"]
             )
             try Self.renderAndVerifyOCR(
                 stepView,
@@ -578,7 +580,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 dynamicType: .accessibility5,
                 outDir: outDir,
                 expected: ["Easy: 2 of 5. 10 cards to go.", expectedTotalsLine, "On to Medium"],
-                forbidden: ["Which of these were good?", "Step by step"]
+                forbidden: ["Your 15 cards", "Step by step"]
             )
         }
 
@@ -624,22 +626,24 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 view,
                 fileName: "first-run-result-signedout-390-light.png",
                 width: 390,
-                height: 2150,
+                height: 2550,
                 dynamicType: .large,
                 outDir: outDir,
                 expected: [
                     expectedFinishedLine,
                     "Your score is on today's board.",
-                    "Devon",
                     "You",
-                    "Two more ways to play",
-                    "Keep going: the Rodeo",
-                    "Sliders, one after another. Stay within 20 points and the run goes on.",
-                    "Play it with someone: Showdown",
-                    "Ten cards, one phone: closest guess takes each, most cards wins.",
+                    "More to play",
+                    "The Rodeo",
+                    "Stay within 20 points and keep going.",
+                    "Showdown",
+                    "Ten cards, one phone. Closest wins.",
+                    "Every card was a live number",
+                    "See what is moving today",
                     "Add today's answers to your profile. Free.",
                     "Sign in",
-                    "Which of these were good?",
+                    "Your 15 cards",
+                    "Show all 15",
                 ],
                 forbidden: ["Make Bain Luck yours", "Discover", "teams", "Sign in to play. Free."]
             )
@@ -653,7 +657,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 expected: [
                     expectedFinishedLine,
                     "Your score is on today's board.",
-                    "Two more ways to play",
+                    "More to play",
                     "Add today's answers",
                     "Sign in",
                 ],
@@ -703,17 +707,19 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 view,
                 fileName: "first-run-result-signedin-390-light.png",
                 width: 390,
-                height: 2150,
+                height: 2550,
                 dynamicType: .large,
                 outDir: outDir,
                 expected: [
                     expectedFinishedLineIn,
                     "Your score is on today's board.",
-                    "Devon",
-                    "Two more ways to play",
-                    "Keep going: the Rodeo",
-                    "Play it with someone: Showdown",
-                    "Which of these were good?",
+                    "You",
+                    "More to play",
+                    "The Rodeo",
+                    "Showdown",
+                    "Every card was a live number",
+                    "Your 15 cards",
+                    "Show all 15",
                 ],
                 forbidden: ["Sign in to play", "Add today's answers", "Make Bain Luck yours"]
             )
@@ -724,7 +730,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 height: 5800,
                 dynamicType: .accessibility5,
                 outDir: outDir,
-                expected: ["Your score is on today's board.", "Two more ways to play", "Rodeo", "Showdown"],
+                expected: ["Your score is on today's board.", "More to play", "Rodeo", "Showdown"],
                 forbidden: ["Sign in to play", "Add today's answers", "Make Bain Luck yours"]
             )
         }
@@ -775,15 +781,16 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 view,
                 fileName: "first-run-result-invite-390-light.png",
                 width: 390,
-                height: 2350,
+                height: 2700,
                 dynamicType: .large,
                 outDir: outDir,
                 expected: [
                     "See how you and Maya did.",
                     "Maya",
                     "sent the link",
-                    "Devon (You)",
-                    "Two more ways to play",
+                    "You",
+                    "More to play",
+                    "Every card was a live number",
                     "Add today's answers to your profile. Free.",
                 ],
                 forbidden: ["Make Bain Luck yours", "Sign in to play. Free."]
@@ -795,7 +802,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 height: 6200,
                 dynamicType: .accessibility5,
                 outDir: outDir,
-                expected: ["See how you and Maya did.", "Maya", "Devon", "Two more ways to play"],
+                expected: ["See how you and Maya did.", "Maya", "Devon", "More to play"],
                 forbidden: ["Make Bain Luck yours"]
             )
         }
@@ -1068,7 +1075,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
 
         let continueBtn = try XCTUnwrap(Self.waitForElement(identifiedBy: "dailyGame12619.stepComplete.continue", matchingButtonLabel: "On to Medium", in: stepHost))
         XCTAssertTrue(continueBtn.accessibilityTraits.contains(.button))
-        XCTAssertNil(Self.accessibilityElement(identifiedBy: "dailyGame12619.likedCards", in: stepHost))
+        XCTAssertNil(Self.accessibilityElement(identifiedBy: "dailyGame12619.yourCardsPanel", in: stepHost))
         let mark1 = try XCTUnwrap(Self.waitForElement(identifiedBy: "dailyGame12619.progressMark.1", matchingButtonLabel: "Card 1: right", in: stepHost)
             ?? Self.accessibilityElementWithLabel("Card 1: right", in: stepHost))
         let mark2 = try XCTUnwrap(Self.accessibilityElement(identifiedBy: "dailyGame12619.progressMark.2", matchingButtonLabel: "Card 2: missed", in: stepHost)

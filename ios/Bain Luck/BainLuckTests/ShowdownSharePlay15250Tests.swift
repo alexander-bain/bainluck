@@ -1416,6 +1416,186 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
         XCTAssertFalse(playDoorDisabledAX.contains("SHOWDOWN_PUSHED_MARKER"))
     }
 
+    func testLeaveSessionDeliversPlayerLeftBeforeSessionTeardown() async throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        var sentMessages: [ShowdownSharePlayMessage15250] = []
+        let coordinator = ShowdownSharePlayCoordinator15250(
+            startListening: false,
+            sendHandler: { message in
+                try? await Task.sleep(for: .milliseconds(25))
+                await MainActor.run {
+                    sentMessages.append(message)
+                }
+            }
+        )
+        let bank = makeBank(count: 14)
+        let vm = ShowdownSharePlayViewModel15250(
+            localPlayerID: "back-player",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "back-player",
+            transport: coordinator,
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        vm.joinLobby()
+        vm.dealRound(roundID: "round-leave-back")
+        for _ in 0..<20 where sentMessages.count < 2 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        sentMessages.removeAll()
+
+        let sdVM = ShowdownViewModel14973(
+            randomSource: { 0.25 },
+            winChanceRounds: 100,
+            initialBank: bank,
+            initialPhase: .setup
+        )
+        let rootVC = UIViewController()
+        let nav = UINavigationController(rootViewController: rootVC)
+        let showdownHC = UIHostingController(
+            rootView: ShowdownView14973(
+                viewModel: sdVM,
+                sharePlayViewModel: vm,
+                sharePlayCoordinator: coordinator,
+                sharePlayEnabled: true
+            )
+            .environment(\.colorScheme, .light)
+        )
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let previous = scene?.windows.first { $0.isKeyWindow }
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.rootViewController = nav
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+
+        nav.pushViewController(showdownHC, animated: false)
+        for _ in 0..<4 {
+            nav.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        // System Back triggers `.onDisappear` -> `leaveSharePlayIfActive()`, which tears down synchronously
+        // yet must still deliver `.playerLeft` once over the coordinator's real send path.
+        nav.popViewController(animated: false)
+        for _ in 0..<6 {
+            nav.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        let hasPlayerLeft: () -> Bool = {
+            sentMessages.contains {
+                if case .playerLeft(let id) = $0 { return id == "back-player" }
+                return false
+            }
+        }
+        for _ in 0..<40 where !hasPlayerLeft() {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        XCTAssertFalse(coordinator.hasActiveSession)
+        let playerLeftCount = sentMessages.filter {
+            if case .playerLeft(let id) = $0 { return id == "back-player" }
+            return false
+        }.count
+        XCTAssertEqual(playerLeftCount, 1, "Back dismissal must deliver .playerLeft once across teardown (sentMessages=\(sentMessages.count))")
+    }
+
+    func testSharingSheetHasSingleScreenOwnerBetweenPlayDoorAndShowdown() async {
+        let coordinator = ShowdownSharePlayCoordinator15250(
+            startListening: false,
+            startSharePlayHandler: { false }
+        )
+
+        await coordinator.startSharePlay(from: .playDoor)
+        XCTAssertTrue(coordinator.isPresentingSharingSheet(on: .playDoor))
+        XCTAssertFalse(coordinator.isPresentingSharingSheet(on: .showdown))
+        XCTAssertTrue(coordinator.showingSharingSheet)
+
+        // Closing Showdown's flag while Play Door owns it must not steal/clear Play Door's sheet;
+        // dismissing Play Door clears it cleanly.
+        coordinator.setPresentingSharingSheet(false, on: .showdown)
+        XCTAssertTrue(coordinator.isPresentingSharingSheet(on: .playDoor))
+        coordinator.setPresentingSharingSheet(false, on: .playDoor)
+        XCTAssertFalse(coordinator.isPresentingSharingSheet(on: .playDoor))
+        XCTAssertFalse(coordinator.showingSharingSheet)
+
+        await coordinator.startSharePlay(from: .showdown)
+        XCTAssertTrue(coordinator.isPresentingSharingSheet(on: .showdown))
+        XCTAssertFalse(coordinator.isPresentingSharingSheet(on: .playDoor))
+    }
+
+    func testLateFollowerPreservesHeldNextCardAcrossDelayedRevealSnapshotAndCatchesUpOnRealAdvance() async {
+        let bank = makeBank(count: 14)
+        let bus = InMemorySharePlayBus15250()
+        let host = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "host"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let follower = ShowdownSharePlayViewModel15250(
+            localPlayerID: "follower",
+            localNickname: "Devon",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "follower"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+
+        host.joinLobby()
+        follower.joinLobby()
+        await drainAsyncQueue()
+        host.dealRound(roundID: "round-late-follower")
+        await drainAsyncQueue()
+
+        // Follower holds early advanceCard(1) while still on card 0 .guess,
+        // then receives the delayed same-card reveal snapshot -> must show card 0 reveal AND keep Next Card active.
+        follower.receive(.advanceCard(roundID: "round-late-follower", nextCardIndex: 1))
+        XCTAssertEqual(follower.phase, .guess)
+
+        host.lockIn()
+        follower.receive(.stateSnapshot(ShowdownSharePlaySnapshot15250(
+            roundID: "round-late-follower",
+            starterID: "host",
+            cards: host.cards,
+            cardIDs: host.cards.map(\.id),
+            luckGuesses: host.luckGuesses,
+            currentIndex: 0,
+            phase: .reveal,
+            stateVersion: 1,
+            seats: host.seats,
+            lockedPlayerIDs: ["host", "follower"],
+            revealedGuessesByPlayerID: ["host": 50, "follower": 45],
+            history: host.history
+        )))
+        XCTAssertEqual(follower.currentIndex, 0)
+        XCTAssertEqual(follower.phase, .reveal)
+        XCTAssertTrue(follower.hasPendingAdvanceFromStarter, "Same-card reveal snapshot must preserve held Next Card action")
+
+        // Real starter `advanceAfterReveal()` sends both .advanceCard and .stateSnapshot -> late follower catches up cleanly to card 1 .guess.
+        host.requestReveal()
+        host.receive(.guessReveal(roundID: "round-late-follower", cardIndex: 0, playerID: "follower", guess: 45))
+        await drainAsyncQueue()
+        XCTAssertEqual(host.phase, .reveal)
+        host.advanceAfterReveal()
+        await drainAsyncQueue()
+        XCTAssertEqual(host.currentIndex, 1)
+        XCTAssertEqual(follower.currentIndex, 1)
+        XCTAssertEqual(follower.phase, .guess)
+        XCTAssertFalse(follower.hasPendingAdvanceFromStarter)
+    }
+
     // MARK: - Three Phone-Width Light Mode Pictures (#15250)
 
     func testExportsThreeSharePlayShowdownPhonePicturesLight390pt() async throws {
@@ -1660,4 +1840,35 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
         return (image, axStrings)
     }
     #endif
+
+    func testItem7SharePlayDropsPlaceholderCardsFromBankAndIncomingDeal15868() {
+        let bad = RodeoCard14919(id: "sp-bad", topic: .sports, prompt: "TBD", sub: "", answer: 50)
+        let good = (0..<10).map { i in
+            RodeoCard14919(id: "sp-\(i)", topic: .sports, prompt: "Readable SharePlay card #\(i).", sub: "Made-up sub.", answer: 40 + i)
+        }
+        let starter = ShowdownSharePlayViewModel15250(
+            localPlayerID: "p1",
+            localNickname: "Maya",
+            bank: [bad] + good,
+            winChanceRounds: 10
+        )
+        XCTAssertEqual(starter.bank.count, 10)
+        starter.dealRound(roundID: "sp-r1")
+        XCTAssertEqual(starter.cards.count, 10)
+        XCTAssertFalse(starter.cards.contains(where: { $0.id == "sp-bad" }))
+
+        let follower = ShowdownSharePlayViewModel15250(localPlayerID: "p2", localNickname: "Devon", winChanceRounds: 10)
+        var badDeal = good
+        badDeal[0] = bad
+        follower.receive(.roundDealt(
+            roundID: "sp-r2",
+            starterID: "p1",
+            cards: badDeal,
+            cardIDs: badDeal.map(\.id),
+            luckGuesses: Array(repeating: 50, count: 10),
+            seats: [],
+            initialHistory: []
+        ))
+        XCTAssertEqual(follower.phase, .lobby, "Incoming SharePlay deal holding an unreadable card must not open")
+    }
 }

@@ -22,6 +22,7 @@ struct FeedView: View {
     @State private var hasLeftSportsTab14338 = false
     @State private var leftToBackground14338 = false
     @State private var pendingExplicitRebuild14338 = false
+    @State private var pendingReturnReconcile14338 = false
     @State private var selectedDayID: String
     @State private var dayExpansionTick14515 = 0
     @Environment(\.followManager295A) private var followManager
@@ -122,7 +123,7 @@ struct FeedView: View {
             }
             if hasLeftSportsTab14338 {
                 hasLeftSportsTab14338 = false
-                performExplicitReload14338()
+                performReturnReload14338()
             } else {
                 syncPinnedSnapshot()
                 reconcileTabStability14338()
@@ -134,7 +135,7 @@ struct FeedView: View {
                 hasLeftSportsTab14338 = true
             } else if oldTab != .feed && newTab == .feed && hasLeftSportsTab14338 {
                 hasLeftSportsTab14338 = false
-                performExplicitReload14338()
+                performReturnReload14338()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -145,7 +146,7 @@ struct FeedView: View {
                 guard leftToBackground14338 else { break }
                 leftToBackground14338 = false
                 if !hasLeftSportsTab14338 {
-                    performExplicitReload14338()
+                    performReturnReload14338()
                 }
             default:
                 break
@@ -153,7 +154,7 @@ struct FeedView: View {
         }
         .onChange(of: selectedCategory) { _, _ in
             syncPinnedSnapshot()
-            tabStability14338.resetForExplicitReload()
+            tabStability14338.resetForExplicitReload(preserveCategories: true)
             reconcileTabStability14338()
         }
         .onChange(of: pinManager.identityGeneration) { _, _ in
@@ -275,12 +276,19 @@ struct FeedView: View {
         )
     }
 
-    private func pinnedItems(for categoryID: String) -> [FeedItem] {
+    private func livePinnedItems(for categoryID: String) -> [FeedItem] {
         let activeSnapshot = pinnedSnapshot ?? SportsPinnedSnapshot13669(
             eventIDs: pinManager.pinnedEventIDs,
             futuresIDs: pinManager.pinnedFuturesIDs
         )
         return activeSnapshot.pinnedItems(in: vm.filteredItems(for: categoryID))
+    }
+
+    private func pinnedItems(for categoryID: String) -> [FeedItem] {
+        if tabStability14338.hasLockedBands {
+            return vm.filteredItems(tabStability14338.lockedPinnedItems, for: categoryID)
+        }
+        return livePinnedItems(for: categoryID)
     }
 
     /// #11288 — see `FeedViewModel.tabState`.
@@ -307,7 +315,15 @@ struct FeedView: View {
                         selectedDayID: $selectedDayID
                     )
                     .fixedSize(horizontal: false, vertical: true)
-                    SportFilterChips(selectedCategory: $selectedCategory, items: chipItemsForCurrentDay14515) { route in
+                    SportFilterChips(
+                        selectedCategory: $selectedCategory,
+                        items: chipItemsForCurrentDay14515,
+                        now: dayRowNow14515,
+                        calendar: dayRowCalendar14515,
+                        lockedCategories: (selectedDayPill14515.isToday && tabStability14338.hasLockedCategories)
+                            ? tabStability14338.lockedCategories
+                            : nil
+                    ) { route in
                         path.append(route)
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -435,13 +451,22 @@ struct FeedView: View {
                 // #15300: never draw an incomplete/short list as the whole list.
                 if case .content = state {
                     let loadedCount = liveCount + upCount + happenedCount
-                    let isShortList = vm.siblingsPending || !vm.isGamesListComplete
+                    let holdReturnFooter = tabStability14338.hasLockedBands && vm.siblingsPending
+                    let isShortList = holdReturnFooter
+                        ? tabStability14338.lockedIsShortList
+                        : (vm.siblingsPending || !vm.isGamesListComplete)
+                    let shortListTotal = holdReturnFooter
+                        ? (selectedCategory == "all" ? tabStability14338.lockedServerGamesTotal : nil)
+                        : ((selectedCategory == "all") ? vm.serverGamesTotal : nil)
+                    let showShortListNotice = holdReturnFooter
+                        ? tabStability14338.lockedShowShortListNotice
+                        : (!vm.siblingsPending && isShortList)
                     dayFooterSection14515(
                         pill: selectedDayPill14515,
                         count: loadedCount,
                         truncated: isShortList,
-                        shortListTotal: (selectedCategory == "all") ? vm.serverGamesTotal : nil,
-                        showShortListNotice: !vm.siblingsPending && isShortList
+                        shortListTotal: shortListTotal,
+                        showShortListNotice: showShortListNotice
                     )
                 }
             }
@@ -580,12 +605,45 @@ struct FeedView: View {
             pendingExplicitRebuild14338 = false
             syncPinnedSnapshot()
             tabStability14338.resetForExplicitReload()
+            reconcileTabStability14338(afterReturn: false)
+            return
         }
-        reconcileTabStability14338()
+        if pendingReturnReconcile14338 {
+            guard vm.mainAnswered && !vm.siblingsPending && !vm.refreshFailed else {
+                // Keep painted layout stationary while the return refresh's backfill is in flight.
+                return
+            }
+            pendingReturnReconcile14338 = false
+            syncPinnedSnapshot()
+            reconcileTabStability14338(afterReturn: true)
+            return
+        }
+        reconcileTabStability14338(afterReturn: false)
+    }
+
+    private func performReturnReload14338() {
+        pendingReturnReconcile14338 = true
+        vm.viewDidStart()
+        Task { @MainActor in
+            await vm.startLoad()
+            if vm.refreshFailed {
+                pendingReturnReconcile14338 = false
+                reconcileTabStability14338(afterReturn: false)
+            } else if pendingReturnReconcile14338 && vm.mainAnswered && !vm.siblingsPending {
+                handleModelUpdate14338()
+            } else if pendingReturnReconcile14338 {
+                // Bounded fallback: ensure any category/follow updates made during a stalled
+                // return reload are reconciled once `startLoad()` completes.
+                pendingReturnReconcile14338 = false
+                syncPinnedSnapshot()
+                reconcileTabStability14338(afterReturn: vm.mainAnswered)
+            }
+        }
     }
 
     private func performExplicitReload14338() {
         pendingExplicitRebuild14338 = true
+        pendingReturnReconcile14338 = false
         vm.viewDidStart()
         Task { @MainActor in
             await vm.startLoad()
@@ -597,26 +655,61 @@ struct FeedView: View {
         }
     }
 
-    private func reconcileTabStability14338() {
+    private func reconcileTabStability14338(afterReturn: Bool = false) {
         let liveGroups = SportsLeagueBands401B.grouped(vm.filteredLiveNow(for: selectedCategory), band: .live)
         let upGroups = SportsLeagueBands401B.grouped(vm.filteredUpcoming(for: selectedCategory), band: .upcoming)
         let happenedGroups = SportsLeagueBands401B.grouped(vm.filteredJustHappened(for: selectedCategory), band: .justHappened)
         let shelfLimit = sizeClass == .regular ? nil : SportsFuturesShelf13013.maxCompactShelfCards
         let freshCards = vm.filteredFuturesShelfCards(for: selectedCategory, limit: shelfLimit)
         let freshLeads = vm.futuresShelfLeads(for: selectedCategory)
-        tabStability14338.reconcile(
-            liveGroups: liveGroups,
-            upcomingGroups: upGroups,
-            justHappenedGroups: happenedGroups,
-            followedSubjects: followManager.subjects,
-            pinnedEventIDs: pinManager.pinnedEventIDs,
-            sportAffinities: effectiveAffinities14338,
-            userOverrides: expansionStore14338.loadOverrides(),
-            freshShelfCards: freshCards,
-            freshShelfLeads: freshLeads,
-            siblingsPending: vm.siblingsPending,
-            mainAnswered: vm.mainAnswered
+        let freshCategories = SportFilterChips.orderedCategories(
+            items: vm.items,
+            now: dayRowNow14515,
+            calendar: dayRowCalendar14515
         )
+        let freshPinnedItems = livePinnedItems(for: "all")
+        let freshIsShortList = vm.siblingsPending || !vm.isGamesListComplete
+        let freshShowShortListNotice = !vm.siblingsPending && freshIsShortList
+        let overrides = expansionStore14338.loadOverrides()
+        if afterReturn {
+            tabStability14338.reconcileAfterReturn(
+                liveGroups: liveGroups,
+                upcomingGroups: upGroups,
+                justHappenedGroups: happenedGroups,
+                followedSubjects: followManager.subjects,
+                pinnedEventIDs: pinManager.pinnedEventIDs,
+                sportAffinities: effectiveAffinities14338,
+                userOverrides: overrides,
+                freshShelfCards: freshCards,
+                freshShelfLeads: freshLeads,
+                freshCategories: freshCategories,
+                freshPinnedItems: freshPinnedItems,
+                freshIsShortList: freshIsShortList,
+                freshServerGamesTotal: vm.serverGamesTotal,
+                freshShowShortListNotice: freshShowShortListNotice,
+                siblingsPending: vm.siblingsPending,
+                mainAnswered: vm.mainAnswered
+            )
+        } else {
+            tabStability14338.reconcile(
+                liveGroups: liveGroups,
+                upcomingGroups: upGroups,
+                justHappenedGroups: happenedGroups,
+                followedSubjects: followManager.subjects,
+                pinnedEventIDs: pinManager.pinnedEventIDs,
+                sportAffinities: effectiveAffinities14338,
+                userOverrides: overrides,
+                freshShelfCards: freshCards,
+                freshShelfLeads: freshLeads,
+                freshCategories: freshCategories,
+                freshPinnedItems: freshPinnedItems,
+                freshIsShortList: freshIsShortList,
+                freshServerGamesTotal: vm.serverGamesTotal,
+                freshShowShortListNotice: freshShowShortListNotice,
+                siblingsPending: vm.siblingsPending,
+                mainAnswered: vm.mainAnswered
+            )
+        }
     }
 
     private func toggleLeague14338(_ leagueKey: String, allGroups _: [SportsLeagueGroup401B]) {
@@ -759,40 +852,6 @@ struct FeedView: View {
         showShortListNotice: Bool = false
     ) -> some View {
         Section {
-            if showShortListNotice {
-                HStack(spacing: 8) {
-                    Text(
-                        (shortListTotal ?? 0) > count
-                            ? "Showing \(count) of \(shortListTotal!) games"
-                            : "Couldn't load the full list"
-                    )
-                    .font(.footnote)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Button("Try again") {
-                        performExplicitReload14338()
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.blue)
-                    .buttonStyle(.borderless)
-                    .fixedSize(horizontal: true, vertical: false)
-                }
-                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 6, trailing: 16))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("sports.shortListNotice")
-            } else if let closingLine = SportsDayRow14515.closingLine(for: pill, count: count, truncated: truncated) {
-                Text(closingLine)
-                    .font(.footnote)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 6, trailing: 16))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .accessibilityIdentifier("sports.dayClosingLine")
-            }
-
             Button {
                 navCoordinator.selectedTab = .search
                 navCoordinator.requestSearchFocus()
@@ -815,6 +874,36 @@ struct FeedView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("sports.daySearchRow")
+        } footer: {
+            if showShortListNotice {
+                HStack(spacing: 8) {
+                    Text(
+                        (shortListTotal ?? 0) > count
+                            ? "Showing \(count) of \(shortListTotal!) games"
+                            : "Couldn't load the full list"
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Try again") {
+                        performExplicitReload14338()
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.blue)
+                    .buttonStyle(.borderless)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                .padding(.top, 4)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("sports.shortListNotice")
+            } else if let closingLine = SportsDayRow14515.closingLine(for: pill, count: count, truncated: truncated) {
+                Text(closingLine)
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .padding(.top, 4)
+                    .accessibilityIdentifier("sports.dayClosingLine")
+            }
         }
     }
 

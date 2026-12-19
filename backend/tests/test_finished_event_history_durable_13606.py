@@ -6,7 +6,7 @@ Covers all five Fable approval conditions + safety invariants:
   snapshot/small-table writes immediately appear on subsequent `/history` reads.
 - Condition 2: Zero age expiry on stored finished-chart snapshots (90-day-old row still serves);
   only corrupt/incomplete or mismatched `schema_version` rows are bypassed.
-- Condition 3: Materializer defaults to batch cap 5, honors `FINISHED_EVENT_HISTORY_BATCH_SIZE`,
+- Condition 3: Materializer defaults to batch cap 25, honors `FINISHED_EVENT_HISTORY_BATCH_SIZE`,
   logs `build_s` per event, selects post-grace finished events without a complete durable snapshot,
   and never stores partial or pending on-demand backfill builds.
 - Condition 4: `FINISHED_EVENT_HISTORY_COLD_MISS_MODE` switches between `since_start_fallback`
@@ -700,10 +700,10 @@ async def test_condition2_no_age_expiry_and_condition3_materializer_batch_cap(mo
     engine, maker = await _sqlite_session_factory()
     try:
         sport, event, odds, wps, espn, scores, plays, moments, fm, fo = _seed_finished_fixture_sync_data(now)
-        # Add 7 finished events eligible for materialization + 1 live + 1 within 35m grace
+        # Add 27 finished events eligible for materialization + 1 live + 1 within 35m grace
         extra_events = []
         extra_wps = []
-        for idx in range(7):
+        for idx in range(27):
             eid = 20000 + idx
             ct = now - timedelta(hours=10 + idx)
             comp = ct + timedelta(hours=3)
@@ -768,7 +768,7 @@ async def test_condition2_no_age_expiry_and_condition3_materializer_batch_cap(mo
             await db.commit()
 
         monkeypatch.delenv("FINISHED_EVENT_HISTORY_BATCH_SIZE", raising=False)
-        assert feh.configured_batch_size() == 5
+        assert feh.configured_batch_size() == 25
         monkeypatch.setenv("FINISHED_EVENT_HISTORY_BATCH_SIZE", "999")
         assert feh.configured_batch_size() == feh.MAX_BATCH_SIZE == 50
         monkeypatch.delenv("FINISHED_EVENT_HISTORY_BATCH_SIZE", raising=False)
@@ -777,9 +777,9 @@ async def test_condition2_no_age_expiry_and_condition3_materializer_batch_cap(mo
         with caplog.at_level(logging.INFO, logger=feh.__name__):
             summary = await feh.materialize_finished_event_charts_async(maker)
 
-        assert summary["batch_limit"] == 5
-        assert summary["selected"] == 5
-        assert summary["written"] == 5
+        assert summary["batch_limit"] == 25
+        assert summary["selected"] == 25
+        assert summary["written"] == 25
         assert all("build_s" in item for item in summary["per_event"])
         assert "build_s=" in caplog.text
 

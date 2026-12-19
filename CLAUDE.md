@@ -18,14 +18,15 @@ Measurements earn a place only when they unblock that ship; park the others.
 Architecture work may only ride an already queued user-visible ship.
 **Architecture-only programs are forbidden**.
 
-## Product Priorities (ordered; re-ratified with Alex 2026-07-13/14)
+## Product Priorities (ordered; ruled by Alex 2026-12-12, decision 777: A, after 1.1 shipped)
 
-1. **Reliability — "the app does what it's supposed to do"** — the six failure classes hunted by the Flow Sentinel + Alex's dogfood loop. Success = sentinel-green nights + Alex's Kalshi-free fortnight. `docs/PRD.md` §2.
-2. **Discover feed** — guaranteed-interesting, diversity caps scoped by card type (game events are never capped into an empty tab — #1091's lesson), stale-content-free, graceful end state
-3. **Event pages with props as the story** — blended win-prob hero + THE SCRIPT vs THE DIVERGENCE vs WHAT HIT. Success = Alex's pre-game ritual test.
-4. **Instant Answers** — search finds any entity, merged, first, faster than Kalshi (`docs/strategy-instant-answers.md`)
-5. **Event concepts + hubs** — tournaments/cards/ceremonies as unified slug-URL surfaces (`strategy_universal_matching_and_surfaces.md`)
-6. **Multi-platform** — iPhone first; watch = top secondary surface; iPad/Mac parity post-iPhone-bar (P7)
+**The floor, not a rank: reliability — "the app does what it's supposed to do."** Nothing below outranks a broken first run, a missing game or a wrong number. `docs/PRD.md` §2.
+
+1. **Users** — win and keep them sustainably: the game, notifications, marketing, email.
+2. **The evals story** — measure what we must be good at (search, card quality, visual variety, Discover's order, grouping creativity, matching, coverage both ways, speed) and show it on `/evals`. Every measure serves a ship.
+3. **World-class Content Understanding** — know who and what every market is about; make things no venue lists.
+
+July's list (Discover feed — game events are never capped into an empty tab, #1091; event pages with props as the story; Instant Answers; event concepts + hubs; multi-platform) stays as the surfaces these three improve.
 
 **Two standing rulings that shape all of the above (Alex):** *The blend is the product* — one blended probability per outcome; source divergence is a data bug to fix, not a feature to show (deliberate comparison surfaces only). *Settled means settled* — one system-wide settled language: heroes show winners, cards show results, props show the script graded, charts show the completed journey.
 
@@ -60,10 +61,10 @@ Every frontend page needs 3 GA4 hooks before any conditional return: `usePageTra
 
 One branch and one PR per change. CI is the only integrator.
 Nothing reaches master except through a merged PR.
-Tier A merges on green. Tier B: claude[bot] at head; Fable ACCEPT if reader-visible/destructive/eval (119-A); author window merges.
+Tier A merges on green. Tier B: claude[bot] at head + green; second kind adds Reviewer ACCEPT (837: A, 838: A, 119-A); author window merges.
 Tier C requires Alex's tap.
 `live-path` is the two-minute lane for live delivery fixes.
-NOW #11852 is the priority list; status lines: #15141.
+NOW #11852 is the priority list; status lines: #15847.
 Runner inboxes, YOUR-TURN.md and artifacts/ are retired.
 Gates prove something about the commit you tested, not the commit you push.
 
@@ -146,6 +147,7 @@ Full catalog with war stories: `docs/gotchas-reference.md`. **These numbers are 
 
 ## Reference docs
 
+New here: `docs/START-HERE.md`. Alex's decisions by subject: `docs/STANDING-DECISIONS.md`.
 Product: `docs/PRODUCT-BRAIN.md`, `docs/PRD.md`, `docs/doctrine.md`, `docs/design-system.md`.
 Architecture, incidents & lessons: `docs/architecture-reference.md`, `docs/gotchas-reference.md`, `docs/lessons.md`.
 Status: GitHub Issues. Archive: `docs/release-loop/claude-before-day0-20261101.md`.

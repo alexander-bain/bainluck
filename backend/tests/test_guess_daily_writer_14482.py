@@ -25,6 +25,7 @@ from app.utils import guess_daily as gd_mod
 from app.utils.guess_daily_writer import (
     MAX_WRITER_CALLS_PER_NIGHT,
     _extract_json_cards,
+    card_claim_fingerprint,
     collect_all_played_fingerprints,
     validate_written_card,
     write_guess_daily_day,
@@ -274,8 +275,11 @@ def _sample_written_cards(base_mid: int = 900000) -> list[dict]:
 def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[int, dict]:
     stamp = (now - timedelta(hours=1)).isoformat()
     details: dict[int, dict] = {
-        base_mid + 1: _detail_for(
-            base_mid + 1, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Boston finish top two in the East?"
+        base_mid + 1: dict(
+            _detail_for(
+                base_mid + 1, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Boston finish top two in the East?"
+            ),
+            description="Two wins separate the top three teams in the East.",
         ),
         base_mid + 2: _detail_for(
             base_mid + 2, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune sweep best sound?"
@@ -290,11 +294,17 @@ def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[in
             name="Will Starship complete orbital refuel test by May?",
             resolution_date="2027-05-31T23:59:00+00:00",
         ),
-        base_mid + 5: _detail_for(
-            base_mid + 5, [("Yes", 0.33), ("No", 0.67)], stamp=stamp, name="Will Edmonton reach West finals?"
+        base_mid + 5: dict(
+            _detail_for(
+                base_mid + 5, [("Yes", 0.33), ("No", 0.67)], stamp=stamp, name="Will Edmonton reach West finals?"
+            ),
+            description="Clubs sit near the top of their divisions.",
         ),
-        base_mid + 6: _detail_for(
-            base_mid + 6, [("Yes", 0.61), ("No", 0.39)], stamp=stamp, name="Will Florida win the East?"
+        base_mid + 6: dict(
+            _detail_for(
+                base_mid + 6, [("Yes", 0.61), ("No", 0.39)], stamp=stamp, name="Will Florida win the East?"
+            ),
+            description="Clubs sit near the top of their divisions.",
         ),
         base_mid + 7: _detail_for(
             base_mid + 7, [("Yes", 0.74), ("No", 0.26)], stamp=stamp, name="Will Taylor Swift announce stadium shows?"
@@ -312,11 +322,14 @@ def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[in
         base_mid + 13: _detail_for(
             base_mid + 13, [("Yes", 0.44), ("No", 0.56)], stamp=stamp, name="Will Wicked finish top two at the weekend box office?"
         ),
-        base_mid + 20: _detail_for(
-            base_mid + 20,
-            [("AlphaCell", 0.44), ("BetaVolt", 0.24), ("GammaGrid", 0.16), ("DeltaIon", 0.10)],
-            stamp=stamp,
-            name="Battery cost race leader",
+        base_mid + 20: dict(
+            _detail_for(
+                base_mid + 20,
+                [("AlphaCell", 0.44), ("BetaVolt", 0.24), ("GammaGrid", 0.16), ("DeltaIon", 0.10)],
+                stamp=stamp,
+                name="Battery cost race leader",
+            ),
+            description="Cell makers post annual cost-per-kWh benchmarks in Q2.",
         ),
         base_mid + 21: _detail_for(
             base_mid + 21,
@@ -568,6 +581,105 @@ async def test_zero_repeat_rejects_card_played_on_any_earlier_day():
         )
         assert entry is None
         assert metrics["rejections"].get("already_played_card", 0) >= 1
+    finally:
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_zero_repeat_rejects_future_scheduled_primary_spare_and_leader_781b():
+    """Decision 781: B — writer for an unscheduled day must refuse claims on future scheduled days."""
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+    try:
+        future_sched = {
+            "days": {
+                "2026-12-18": {
+                    "step_cards": {
+                        "easy": [
+                            {
+                                "id": "e1",
+                                "kind": "side",
+                                "topic": "Sports",
+                                "prompt": "Placeholder primary future claim",
+                                "short": "Future primary",
+                                "source": {"market_id": 900001, "outcome_name": "Yes"},
+                            }
+                        ],
+                        "medium": [
+                            {
+                                "id": "m1",
+                                "kind": "leader",
+                                "topic": "Sports",
+                                "market_id": 900003,
+                                "prompt": "Which team wins the placeholder future cup?",
+                                "short": "Future leader",
+                                "options": [
+                                    {"outcome_name": "Alpha", "label": "Alpha", "short": "Alpha", "emoji": "1"},
+                                    {"outcome_name": "Beta", "label": "Beta", "short": "Beta", "emoji": "2"},
+                                    {"outcome_name": "Gamma", "label": "Gamma", "short": "Gamma", "emoji": "3"},
+                                    {"outcome_name": "Delta", "label": "Delta", "short": "Delta", "emoji": "4"},
+                                ],
+                            }
+                        ],
+                    },
+                    "spares": {
+                        "easy": [
+                            {
+                                "id": "se1",
+                                "kind": "side",
+                                "topic": "Sports",
+                                "prompt": "Placeholder spare future claim",
+                                "short": "Future spare",
+                                "source": {"market_id": 900002, "outcome_name": "Yes"},
+                            }
+                        ]
+                    },
+                }
+            }
+        }
+        target_day = date(2026, 12, 17)
+        played = await collect_all_played_fingerprints(async_db, target_day, schedule=future_sched)
+        now = datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)
+        details = _market_details_for_sample(now)
+        cards = _sample_written_cards()
+
+        # Future primary claim refused
+        reasons_primary: list[str] = []
+        assert not validate_written_card(
+            dict(cards[0], prompt="Different wording for future primary claim"),
+            expected_step="easy",
+            market_details=details,
+            reference_time=now,
+            day_seed="2026-12-17",
+            played_fps=played,
+            reasons_out=reasons_primary,
+        )
+        assert reasons_primary == ["already_played_card"]
+
+        # Future spare claim refused
+        spare_cand = dict(
+            cards[0],
+            source={"market_id": 900002, "outcome_name": "Yes"},
+            prompt="Different wording for future spare claim",
+        )
+        reasons_spare: list[str] = []
+        assert not validate_written_card(
+            spare_cand,
+            expected_step="easy",
+            market_details=details,
+            reference_time=now,
+            day_seed="2026-12-17",
+            played_fps=played,
+            reasons_out=reasons_spare,
+        )
+        assert reasons_spare == ["already_played_card"]
+
+        # Individual outcome from a future leader card also refused
+        leader_fp = card_claim_fingerprint({"source": {"market_id": 900003, "outcome_name": "Alpha"}})
+        assert leader_fp in played
     finally:
         db_sess.close()
         engine.dispose()

@@ -699,7 +699,7 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
         )
         for width in widths {
             let consentHeight: CGFloat = width >= 700 ? 1650 : (width <= 320 ? 2420 : 2020)
-            let checklistHeight: CGFloat = width >= 700 ? 2150 : (width <= 320 ? 2680 : 2550)
+            let checklistHeight: CGFloat = width >= 700 ? 2150 : (width <= 320 ? 2680 : 2300)
             let checklistForbidden = ["\u{2026}", "...", "Preferen\u{2026}", "Preferen...", "Go to Disco\u{2026}", "Go to Disco...", "anony-", "analyt-", "Notifica-", "school s", "any-", "ex-", "de-"]
             for (scheme, schemeName) in schemes {
                 let consentImg = renderFixedViewport(
@@ -731,7 +731,7 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
                 try assertCleanOCR(
                     in: [partialImg, partialBottomImg].compactMap { $0 },
                     label: "3_checklist_partial_\(Int(width))_\(schemeName)",
-                    requiredTokens: ["Bain Luck", "2 of 5 done", "Skip", "Sign in to sync", "across devices", "2 followed"],
+                    requiredTokens: ["Bain Luck", "2 of 6 done", "Skip", "Sign in to sync", "across devices", "2 followed"],
                     forbiddenSubstrings: checklistForbidden
                 )
                 try maybeSave(partialImg, name: "3_checklist_partial_\(Int(width))_\(schemeName)")
@@ -751,7 +751,7 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
                 try assertCleanOCR(
                     in: [doneImg, doneBottomImg].compactMap { $0 },
                     label: "3_checklist_done_\(Int(width))_\(schemeName)",
-                    requiredTokens: ["Bain Luck", "5 of 5 done", "Go to Discover"],
+                    requiredTokens: ["Bain Luck", "6 of 6 done", "Go to Discover"],
                     forbiddenSubstrings: checklistForbidden
                 )
                 try maybeSave(doneImg, name: "3_checklist_done_\(Int(width))_\(schemeName)")
@@ -765,8 +765,8 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
             setIconName: { _ in }
         )
         for width in widths {
-            let prefsHeight: CGFloat = width >= 700 ? 1550 : (width <= 320 ? 2080 : 1920)
-            let pickerHeight: CGFloat = width >= 700 ? 780 : 1160
+            let prefsHeight: CGFloat = width >= 700 ? 1550 : (width <= 320 ? 2400 : 2250)
+            let pickerHeight: CGFloat = width >= 700 ? 1050 : 1250
             for (scheme, schemeName) in schemes {
                 let prefsImg = renderFixedViewport(
                     NavigationStack {

@@ -5,6 +5,7 @@ import { PLAY_ATTACH_WINDOW_MS } from "@/lib/chartGameState";
 import { trustedLiveClock } from "@/lib/gameTimeLabel";
 import { formatPeriod, restingGameClock } from "@/lib/restingGameClock";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { GAME_PLAY_CARD_SLOT_CLASS } from "@/lib/gamePlayCardLayout";
 import { renderedComplementPercents, renderedDuelPercents } from "@/lib/renderedPercent";
 import { teamShortNames } from "@/lib/teamShortName";
 import { resolveMatchupTeamColors, teamTextColor } from "@/lib/teamColors";
@@ -317,7 +318,7 @@ export default function GamePlayCard({
   }
 
   return (
-    <div className="mt-3 border-t border-surface-border pt-3">
+    <div className={GAME_PLAY_CARD_SLOT_CLASS}>
       <div className="flex items-start gap-3 gap-y-1 flex-wrap">
         {/* Game-state badge: period + clock (top), time of day (bottom) */}
         {(gameState || timeOfDay) && (

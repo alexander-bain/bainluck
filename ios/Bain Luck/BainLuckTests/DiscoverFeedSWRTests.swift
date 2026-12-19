@@ -86,7 +86,7 @@ final class DiscoverFeedSWRTests: XCTestCase {
     private func cached(_ itemJSONs: [String], storedAt: Date? = nil) throws -> CachedDiscoverFeed {
         CachedDiscoverFeed(
             response: try feedResponse(itemJSONs),
-            storedAt: storedAt ?? ISO8601DateFormatter().date(from: "2026-07-27T12:00:00Z")!,
+            storedAt: storedAt ?? Date().addingTimeInterval(-60),
             ttlSeconds: 5,
             identity: "anon:s1"
         )

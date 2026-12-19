@@ -118,11 +118,10 @@ def test_resolving_within_a_month_still_wins_over_the_new_rung():
 
 
 def test_a_real_leader_still_wins_over_the_new_rung():
-    """With a nameable leader there is a better sentence than a bare date."""
+    """Call 383 (822: A): echoes fall back to Shifted since; stationary leader% alone is not emitted."""
     caption = _context(leader_name="Vladimir Putin", leader_probability=0.23)
 
-    assert caption == "Vladimir Putin leads at 23%"
-    assert "Shifted since" not in caption
+    assert caption == "Shifted since May 14"
 
 
 # --- and the rung does not reach rows it has no business on ---
@@ -149,15 +148,11 @@ def test_a_headline_that_says_something_new_is_left_alone():
 
 
 def test_an_undated_opening_does_not_invent_a_date():
-    """No `top_surprise_opened_at` means no honest "since" to report.
-
-    The old behaviour stands rather than a fabricated one: better the echo than
-    a date we do not have.
-    """
+    """No `top_surprise_opened_at` means no honest "since" to report; Call 383 drops title echo."""
     caption = _context(top_surprise_opened_at=None)
 
     assert "Shifted since" not in caption
-    assert caption == SERVED_ECHO
+    assert caption == ""
 
 
 def test_a_row_with_no_surprise_reason_does_not_claim_one():

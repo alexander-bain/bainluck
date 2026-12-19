@@ -135,9 +135,14 @@ def test_the_headline_does_not_name_a_subject_the_card_never_draws():
 
 
 def test_the_card_still_gets_a_sentence_about_a_row_it_draws():
-    """Falling through is only correct if something true takes the slot."""
-    said = _reason(top_surprise_is_printed=False)
-    assert said, "the card lost its sentence entirely"
+    """With no other signal under Call 383 (822: A), an undrawn mover goes silent;
+    when another valid signal (leader_change) fires, falling through speaks about a drawn row."""
+    assert _reason(top_surprise_is_printed=False) == ""
+    said = _reason(
+        top_surprise_is_printed=False,
+        highlight_reasons=["leader_change", "major_surprise"],
+    )
+    assert "Canberra Raiders" not in said
     assert (
         "Canterbury-Bankstown Bulldogs" in said
     ), "the fallback should speak about the leader, which the card draws: " + repr(said)

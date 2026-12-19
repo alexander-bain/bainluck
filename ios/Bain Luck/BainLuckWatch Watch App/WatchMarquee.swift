@@ -390,6 +390,7 @@ struct WatchGlanceRowView15205: View {
                         Text(market.probabilityText)
                             .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
                             .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityLabel(spokenProbabilityText(market.probabilityText))
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(secondLeader)
@@ -400,6 +401,7 @@ struct WatchGlanceRowView15205: View {
                         Text(secondPctText)
                             .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
                             .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityLabel(spokenProbabilityText(secondPctText))
                     }
                 }
             } else {

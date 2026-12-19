@@ -75,11 +75,19 @@ nonisolated enum PlayDoorCopy14973 {
     static let todayDonePill = "Today's game · Done"
     static let playTodayButton = "Play today's game"
     static let seeTodayButton = "See today's game"
+    static let reminderPromptLine = "Want to know when tomorrow's game is ready?"
+    static let reminderButton = DailyGameCopy12619.reminderAcceptCTA
     static let freeNoAccountNote = "Free. No account. A new set every day."
 
     static let moreWaysHeading = "More ways to play"
+    static let rodeoEmoji = "🤠"
+    static let rodeoShortTitle = "The Rodeo"
+    static let rodeoShortLine = "Keep the streak going"
     static let rodeoTitle = "Keep going: the Rodeo"
     static let rodeoLine = "Sliders, one after another. Stay within 20 points of the world's number and the run goes on. Your handicap is your average miss: lower is better."
+    static let showdownEmoji = "⚔️"
+    static let showdownShortTitle = "Showdown"
+    static let showdownShortLine = "Ten cards with friends"
     static let showdownTitle = "Play it with someone: Showdown"
     static let showdownLine = "Ten cards, one phone: closest guess takes each, most cards wins."
 
@@ -95,6 +103,36 @@ nonisolated enum PlayDoorCopy14973 {
     static let welcomeBackTodayDone = "Today’s game is done."
     static let welcomeBackGamesPlayedLabel = "Games played"
     static let welcomeBackDaysInARowLabel = "Days in a row"
+
+    // #15594: signed-in Daily stats (`GET /api/guess/me/stats`) on the Play door.
+    static let dailyStatsHeading = "Your Daily stats"
+    static let dailyStatsStreakLabel = "Streak"
+    static let dailyStatsBestStreakLabel = "Best streak"
+    static let dailyStatsBestScoreLabel = "Best score"
+    static let dailyStatsAverageScoreLabel = "Average"
+    static let dailyStatsTopicsHeading = "What you are good at"
+    static let dailyStatsTopicsEmptyNote = "Play a full day of cards to see accuracy by topic."
+    static let dailyStatsUnavailableNote = "Could not load your saved stats right now."
+    static let dailyStatsRetryButton = "Try again"
+
+    static func dailyStatsDaysPlayedLabel(_ count: Int) -> String {
+        let clamped = max(0, count)
+        return "\(clamped) \(clamped == 1 ? "day" : "days") played"
+    }
+
+    static func dailyStatsStreakDaysValue(_ count: Int) -> String {
+        let clamped = max(0, count)
+        return "\(clamped) \(clamped == 1 ? "day" : "days")"
+    }
+
+    static func dailyStatsSparseTopicsNote(daysPlayed: Int) -> String {
+        let clamped = max(1, daysPlayed)
+        return "Early read from \(clamped) \(clamped == 1 ? "day" : "days") played. More days sharpen each topic."
+    }
+
+    static func dailyStatsTopicDetail(percent: Int, hits: Int, cards: Int) -> String {
+        "\(percent)% (\(hits) of \(cards))"
+    }
 
     static func welcomeBackHeading(givenName: String?) -> String {
         let trimmed = givenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

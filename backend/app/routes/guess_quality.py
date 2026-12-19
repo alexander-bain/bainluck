@@ -20,7 +20,7 @@ from app.routes.admin_utils import (
 )
 from app.services.database import get_db
 from app.utils.guess_daily import today_pt
-from app.utils.guess_quality import build_guess_quality_table
+from app.utils.guess_quality import build_guess_quality_table, build_rodeo_bank_quality_summary
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/guess/admin", tags=["guess"])
@@ -67,6 +67,30 @@ _OWNER_RATINGS_SQL = text(
     FROM guess_card_user_ratings r
     LEFT JOIN users u ON u.id = r.user_id
     WHERE r.day_pt >= :start_day AND r.day_pt <= :end_day
+    """
+)
+
+_RODEO_CARDS_SQL = text(
+    """
+    SELECT id, topic, tags, active
+    FROM guess_rodeo_cards
+    """
+)
+
+_RODEO_CARD_RATINGS_SQL = text(
+    """
+    SELECT
+        day_pt,
+        card_id,
+        card_up,
+        card_down,
+        down_unknown_subject,
+        down_too_hard,
+        down_too_obvious,
+        down_confusing,
+        down_not_interesting
+    FROM guess_card_ratings
+    WHERE card_id LIKE 'srv-%'
     """
 )
 
@@ -213,6 +237,53 @@ async def get_guess_admin_quality(
         card_ratings=card_ratings,
         owner_ratings_by_day=owner_ratings_by_day,
     )
+
+    rodeo_cards: list[dict[str, Any]] = []
+    rodeo_card_ratings: list[dict[str, Any]] = []
+    rodeo_available = True
+    rodeo_error: Optional[str] = None
+    try:
+        c_res = await db.execute(_RODEO_CARDS_SQL)
+        for m in c_res.mappings():
+            rodeo_cards.append(
+                {
+                    "id": m.get("id"),
+                    "topic": m.get("topic"),
+                    "tags": m.get("tags"),
+                    "active": m.get("active"),
+                }
+            )
+        r_res = await db.execute(_RODEO_CARD_RATINGS_SQL)
+        for m in r_res.mappings():
+            rodeo_card_ratings.append(
+                {
+                    "day_pt": _coerce_date(m.get("day_pt")),
+                    "card_id": m.get("card_id"),
+                    "card_up": m.get("card_up"),
+                    "card_down": m.get("card_down"),
+                    "down_unknown_subject": m.get("down_unknown_subject"),
+                    "down_too_hard": m.get("down_too_hard"),
+                    "down_too_obvious": m.get("down_too_obvious"),
+                    "down_confusing": m.get("down_confusing"),
+                    "down_not_interesting": m.get("down_not_interesting"),
+                }
+            )
+    except (OperationalError, ProgrammingError) as exc:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        rodeo_cards = []
+        rodeo_card_ratings = []
+        rodeo_available = False
+        if _is_missing_table_error(exc):
+            rodeo_error = "table_missing"
+            logger.warning("guess_quality_rodeo_unavailable reason=table_missing: %s", exc)
+        else:
+            rodeo_error = "query_failed"
+            logger.exception("guess_quality_rodeo_unavailable reason=query_failed")
+
+    rodeo_bank = build_rodeo_bank_quality_summary(rodeo_cards, rodeo_card_ratings)
+
     return {
         "authorized": True,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -220,5 +291,21 @@ async def get_guess_admin_quality(
         "ratings_error": ratings_error,
         "owner_ratings_available": owner_ratings_available,
         "owner_ratings_error": owner_ratings_error,
+        "rodeo_available": rodeo_available,
+        "rodeo_error": rodeo_error,
+        "rodeo_bank": rodeo_bank,
         **table,
     }
+
+
+@router.get("/why-not-card", dependencies=[Depends(admin_account_identity)])
+async def get_guess_why_not_card(
+    request: Request,
+    market_id: int = Query(..., ge=1),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Read-only step-by-step Daily & Rodeo eligibility check for one market (Call 389, #15676)."""
+    from app.utils.guess_why_not_card import diagnose_market_why_not_card
+
+    _check_admin_secret(None, request=request, allow_readonly=True)
+    return await diagnose_market_why_not_card(db, int(market_id))

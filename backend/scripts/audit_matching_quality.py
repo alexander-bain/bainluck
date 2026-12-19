@@ -6,6 +6,7 @@ Hits the production API and evaluates data quality across event detail pages
 and championship grids. Uses a mix of deterministic checks (arithmetic,
 completeness, consistency) and LLM-based semantic checks (label clarity,
 team-market matching).
+Model calls require the Redis budget ledger (REDIS_URL, default localhost).
 
 Usage:
     cd backend
@@ -29,7 +30,6 @@ import os
 import random
 import sys
 import time
-from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -266,21 +266,21 @@ def load_baseline() -> Optional[dict]:
 # ---------------------------------------------------------------------------
 
 def ask_llm_judge(prompt: str) -> Optional[dict]:
-    """Send an audit prompt to GPT-4o-mini and get a structured JSON verdict."""
-    from openai import OpenAI
+    """Ask the registered matching judge for a structured JSON verdict."""
+    from app.services.llm import _get_client
+    from app.services.llm_request import complete_chat
 
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        print("ERROR: OPENAI_API_KEY not set")
+    client = _get_client()
+    if client is None:
+        print("ERROR: OpenAI client unavailable")
         sys.exit(1)
 
-    client = OpenAI(api_key=api_key, timeout=30.0)
-
     try:
-        response = client.chat.completions.create(
-            model="gpt-4o-mini",
+        response = complete_chat(
+            "audit_match",
+            client,
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=800,
+            max_output_tokens=800,
             temperature=0,
             response_format={"type": "json_object"},
         )
@@ -894,7 +894,6 @@ def check_grid_team_identity(grid_data: dict, league: str, report: AuditReport):
             ))
 
     # Check for duplicate team entries (e.g., "Athletics" + "A's")
-    names_lower = [t.get("name", "").lower() for t in teams]
     seen_ids = set()
     for t in teams:
         tid = t.get("team_id")
@@ -1278,7 +1277,7 @@ def audit_event_detail(event_data: dict, report: AuditReport, verbose: bool, ski
     sport = event_data.get("sport", "unknown")
     sport_key = sport.get("key") if isinstance(sport, dict) else (sport or "unknown")
 
-    print(f"\n1. EVENT DETAIL CHECKS")
+    print("\n1. EVENT DETAIL CHECKS")
     print("-" * 40)
     print(f"   Event: {away_team} at {home_team} (ID: {event_id})")
 
@@ -1438,11 +1437,9 @@ Examples:
         path = save_baseline(report)
         print(f"Baseline saved: {path}")
 
-    # Estimate OpenAI cost if LLM was used
     if not args.skip_llm:
         llm_findings = [f for f in report.findings if f.check in ("label_clarity", "team_matching")]
         print(f"LLM checks contributed {len(llm_findings)} findings")
-        print(f"Estimated OpenAI cost: ~$0.01-0.03")
 
 
 if __name__ == "__main__":

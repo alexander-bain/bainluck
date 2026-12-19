@@ -210,7 +210,7 @@ final class AFixedRestoredDeckHoldsTheFirstResponse10399Tests: XCTestCase {
     // MARK: - Through the production view model
 
     func testTheProductionViewModelPaintsTheSeedThenPublishesTheReleasedResponse() async throws {
-        let r = runtime(seed: seedBytes([7, 8]))
+        let r = runtime(seed: seedBytes([7, 8], age: "600"))
         let model = DiscoverViewModel(client: client(r), lastGood: r.lastGood, telemetry: nil)
         let load = Task { @MainActor in await model.load() }
         try await waitUntil { self.names(r).contains("fetch_waiting_on_latch") }

@@ -322,3 +322,49 @@ async def test_price_refresh_keeps_both_requested_ids_and_uses_only_verified_pri
         assert data["status"] == "open"
         assert "resolved" not in data
         assert "winner" not in data
+
+
+@pytest.mark.asyncio
+async def test_discover_distribution_outcomes_match_blended_top_outcomes_15605(monkeypatch):
+    """#15605: one outcome shows one blended number across top_outcomes and discover_card.distribution_outcomes."""
+    verdict, card = _race_preview_fixture()
+    card["data"]["outcome_count"] = 10
+    card["data"]["discover_card"] = {
+        "suggested_format": "outcome_distribution",
+        "bundle_candidate": False,
+        "comparison_theme": None,
+        "threshold_points": [],
+        "ladder_treatment_refused": False,
+        "field_is_a_race": True,
+        "distribution_outcomes": [
+            {
+                "label": "Jon Ossoff",
+                "source_mark": {"state": "single", "sources": [{"key": "polymarket", "probability": 0.1715}]},
+                "probability": 0.1715,
+                "movement": None,
+                "rendered_percent": 17,
+            },
+            {
+                "label": "J.D. Vance",
+                "source_mark": {"state": "single", "sources": [{"key": "polymarket", "probability": 0.14}]},
+                "probability": 0.14,
+                "movement": None,
+                "rendered_percent": 14,
+            },
+        ],
+        "distribution_order": "probability",
+        "remaining_outcome_count": 2,
+    }
+    monkeypatch.setattr(futures, "_held_verified_title", lambda _: verdict)
+
+    [projected] = await title_feed_projection.project_registered_futures_cards([card])
+    top_first = projected["data"]["top_outcomes"][0]
+    dist_first = projected["data"]["discover_card"]["distribution_outcomes"][0]
+    assert top_first["name"] == dist_first["label"] == "Jon Ossoff"
+    assert top_first["probability"] == dist_first["probability"] == 0.16325
+    assert dist_first["rendered_percent"] == 16
+    assert top_first["source_mark"] == dist_first["source_mark"]
+    assert dist_first["source_mark"]["state"] == "blend"
+    assert projected["data"]["outcome_count"] == 4
+    assert len(projected["data"]["discover_card"]["distribution_outcomes"]) == 4
+    assert projected["data"]["discover_card"]["remaining_outcome_count"] == 0

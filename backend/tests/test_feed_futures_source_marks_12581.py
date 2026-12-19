@@ -66,6 +66,9 @@ def feed_io(monkeypatch):
         feed, "withheld_price_outcome_ids_for_markets", AsyncMock(return_value={})
     )
     monkeypatch.setattr(
+        "app.utils.held_final_dates.load_held_final_dates", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
         feed, "_get_canonical_source_counts", AsyncMock(return_value={"field": 3})
     )
     monkeypatch.setattr(

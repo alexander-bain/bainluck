@@ -372,7 +372,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     expect(startBtn).not.toBeNull();
     expect(nameLabel?.textContent?.trim()).toBe("Your name on the board (optional)");
     expect(nameInput).not.toBeNull();
-    expect(nameNotice?.textContent?.trim()).toBe("A nickname is fine. Add more names to pass one phone around.");
+    expect(nameNotice?.textContent?.trim()).toBe("Your name and score show on today's board. Up to 12 characters. Add more names to pass one phone around.");
     expect(nameNotice?.className).toContain("text-text-primary");
     expect(nameNotice?.className).not.toContain("text-text-secondary");
     expect(container!.textContent).not.toContain("No name needed.");
@@ -428,16 +428,12 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     const panel = container!.querySelector('[data-testid="results-more-ways"]');
     expect(panel).not.toBeNull();
     expect(container!.textContent).not.toContain("Make Bain Luck yours");
-    expect(panel!.textContent).toContain("Two more ways to play");
-    expect(panel!.textContent).toContain("Keep going: the Rodeo");
-    expect(panel!.textContent).toContain(
-      "Sliders, one after another. Stay within 20 points and the run goes on.",
-    );
+    expect(panel!.textContent).toContain("More to play");
+    expect(panel!.textContent).toContain("The Rodeo");
+    expect(panel!.textContent).toContain("Stay within 20 points and keep going.");
     expect(panel!.textContent).not.toContain("Your handicap is your average miss: lower is better.");
-    expect(panel!.textContent).toContain("Play it with someone: Showdown");
-    expect(panel!.textContent).toContain(
-      "Ten cards, one phone: closest guess takes each, most cards wins.",
-    );
+    expect(panel!.textContent).toContain("Showdown");
+    expect(panel!.textContent).toContain("Ten cards, one phone. Closest wins.");
     const rodeoDesc = panel!.querySelector('[data-testid="results-way-rodeo"]')?.children[1];
     const showdownDesc = panel!.querySelector('[data-testid="results-way-showdown"]')?.children[1];
     expect(rodeoDesc?.className).toContain("text-text-primary");
@@ -464,9 +460,9 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     expect(mockTrackDoorTap).toHaveBeenCalledWith({ door: "showdown", played_today: true });
     expect(panel!.textContent).not.toMatch(/Discover|teams/i);
 
-    // Order: board precedes "Two more ways to play".
+    // Order: "Two more ways to play" sits above folded details ("Everyone today").
     const publicBoard = container!.querySelector('[data-testid="public-board"]')!;
-    expect((publicBoard.compareDocumentPosition(panel!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+    expect((panel!.compareDocumentPosition(publicBoard) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
 
     // Signed out ask at the end of the panel (#15369 748: A): no "Sign in to play", profile save ask + Sign in button + Free.
     const ask = container!.querySelector('[data-testid="results-sign-in-ask"]')!;
@@ -486,7 +482,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     });
     await flushUi();
 
-    expect(mockTrackGateShown).toHaveBeenCalledWith({ game: "rodeo" });
+    expect(mockTrackGateShown).toHaveBeenCalledWith({ game: "daily" });
     const appleBtn = container!.querySelector<HTMLButtonElement>('[data-testid="results-sign-in-apple"]');
     const googleBtn = container!.querySelector<HTMLButtonElement>('[data-testid="results-sign-in-google"]');
     expect(appleBtn?.textContent).toBe("Continue with Apple");
@@ -495,7 +491,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     await act(async () => {
       googleBtn!.click();
     });
-    expect(mockTrackGateTap).toHaveBeenCalledWith({ game: "rodeo", action: "google" });
+    expect(mockTrackGateTap).toHaveBeenCalledWith({ game: "daily", action: "google" });
     expect(mockAuth!.signInWithGoogle).toHaveBeenCalledTimes(1);
   });
 
@@ -520,7 +516,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     await flushUi();
 
     const panel = container!.querySelector('[data-testid="results-more-ways"]')!;
-    expect(panel.textContent).toContain("Two more ways to play");
+    expect(panel.textContent).toContain("More to play");
     expect(container!.querySelector('[data-testid="results-sign-in-ask"]')).toBeNull();
     expect(panel.textContent).not.toContain("Add today's answers to your profile.");
     expect(panel.textContent).not.toContain("Sign in");

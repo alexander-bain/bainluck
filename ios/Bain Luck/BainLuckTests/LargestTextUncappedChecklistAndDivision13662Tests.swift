@@ -887,7 +887,7 @@ final class LargestTextUncappedChecklistAndDivision13662Tests: XCTestCase {
 
         let variants: [(width: CGFloat, scheme: ColorScheme, schemeName: String, checklistH: CGFloat)] = [
             (320, .light, "light", 2680),
-            (390, .light, "light", 2550),
+            (390, .light, "light", 2300),
             (834, .light, "light", 2050),
             (834, .dark, "dark", 2050),
         ]

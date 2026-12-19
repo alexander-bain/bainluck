@@ -822,6 +822,8 @@ celery_app.conf.task_routes = {
     # which is hours-scale, and it does a join plus a per-row twin screen that
     # has no business on a 60s beat. Idle cost is two indexed reads per 10 min.
     "app.tasks.revive_retired_future_starts": {"queue": "background"},
+    # #14074 — pre-warm live and near-upcoming `/related-futures` slots cleanly on `background`.
+    "app.tasks.warm_related_futures": {"queue": "background"},
     # #3765 (LAT-P179, Fable D51). BACK ON `realtime`, where #2236 (LAT-P101) put
     # it. D68-next (#3060, L1B-050) moved it to `heavy` on a real measurement;
     # this moves it back on another one, and the honest summary is that NEITHER
@@ -933,8 +935,6 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     "app.tasks.materialize_finished_event_charts",
     # #12619 / 443: A: daily /guess 30-day retention sweep + PT pack freeze.
     "app.tasks.guess_daily_maintenance",
-    # #14482 / 574: A: nightly /guess card writing pass under hard token/USD cap.
-    "app.tasks.write_guess_daily_cards",
     # #14564 / 606: A, 609: A: nightly /guess return forecast + morning grading.
     "app.tasks.compute_guess_return_forecast",
     "app.tasks.grade_guess_return_forecast",
@@ -1092,6 +1092,11 @@ HEAVY_TASKS = {
     # from `heavy` (zero contention with `worker-background`) and alerts #13580
     # loudly if the 1:00 AM PT report did not post.
     "app.tasks.discover_fun_scout_watchdog",
+    # #15676 / Decision 794: A (Call 341 Item 5): nightly /guess card writer
+    # runs once daily at 03:07 UTC (~20m LLM pass); moving to `heavy` keeps
+    # main-app releases from SIGTERMs mid-call (`ANTHROPIC_API_KEY_SCOUT` is set
+    # on `bainluck-heavy`).
+    "app.tasks.write_guess_daily_cards",
     # --- 🔄 `prewarm_live_feed_shapes` IS NO LONGER A MEMBER OF THIS SET. It was
     # added by D68-next below and REMOVED by #3765 (LAT-P179, Fable D51) on
     # 2026-09-07; it routes to `realtime` from `task_routes` above, where the
@@ -1721,6 +1726,7 @@ def refresh_shown_futures_prices(self):
             polymarket_budget=0,
             **_shown_refresh_windows(),
             threshold_label_per_run=0,
+            game_market_limit=0,
         ),
     )
 
@@ -6641,7 +6647,7 @@ def discover_fun_scout_watchdog(self):
     time_limit=360,
     name="app.tasks.propose_uncovered_containers",
 )
-def propose_uncovered_containers(self, max_proposals: int = 5):
+def propose_uncovered_containers(self, max_proposals: int = 50):
     """Build nightly preview-only Kit container pages in Redis (#12221, Decision 386: A)."""
     from app.tasks.container_proposer import (
         propose_uncovered_containers as _run_propose_uncovered_containers,
@@ -8627,6 +8633,23 @@ def warm_prop_families(self):
     return _tracked_run("warm_prop_families", _warm_prop_families())
 
 
+@celery_app.task(
+    bind=True,
+    soft_time_limit=60,
+    time_limit=90,
+    name="app.tasks.warm_related_futures",
+)
+def warm_related_futures(self):
+    """Pre-warm `/related-futures` Redis caches for live and upcoming games (#14074)."""
+    from app.tasks.related_futures_warm import _warm_related_futures
+    from app.utils.single_flight import single_flight
+
+    with single_flight("app.tasks.warm_related_futures", ttl_seconds=90) as lease:
+        if not lease.acquired:
+            return lease.skipped_result()
+        return _tracked_run("warm_related_futures", _warm_related_futures())
+
+
 @celery_app.task(bind=True, soft_time_limit=90, time_limit=120, name="app.tasks.refresh_league")
 def refresh_league(self, sport_key: str, token: str | None = None):
     """Revalidate one league after the route served its 24h mirror (#1767).
@@ -8739,6 +8762,13 @@ def guess_daily_maintenance(self):
     """Sweep >30d /guess editions & group entries and pre-freeze today's PT pack (#12619, 443: A)."""
     from app.tasks.guess_daily import run_guess_daily_maintenance
     return _tracked_run("guess_daily_maintenance", run_guess_daily_maintenance())
+
+
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precheck_tomorrow_guess_daily")
+def precheck_tomorrow_guess_daily(self):
+    """Verify tomorrow's PT /guess set against live markets the night before and alert on any short step."""
+    from app.tasks.guess_daily import run_precheck_tomorrow_guess_daily
+    return _tracked_run("precheck_tomorrow_guess_daily", run_precheck_tomorrow_guess_daily())
 
 
 @celery_app.task(bind=True, soft_time_limit=3600, time_limit=3660, name="app.tasks.write_guess_daily_cards")
@@ -10923,8 +10953,8 @@ celery_app.conf.beat_schedule = {
         "kwargs": {"limit": 90},
         "options": {"queue": "background"},
     },
-    # #13606 Part 1 (Condition 3): bounded 5-event/run materializer for complete
-    # finished-game charts; reads `FINISHED_EVENT_HISTORY_BATCH_SIZE` (default 5).
+    # #13606 Part 1 (Condition 3): bounded 25-event/run materializer for complete
+    # finished-game charts; reads `FINISHED_EVENT_HISTORY_BATCH_SIZE` (default 25).
     "materialize-finished-event-charts": {
         "task": "app.tasks.materialize_finished_event_charts",
         "schedule": crontab(minute="*/10"),
@@ -11632,10 +11662,16 @@ celery_app.conf.beat_schedule = {
         "kwargs": {"retention_days": 90, "max_days": 14},
         "options": {"queue": "background"},
     },
-    # #14482 / 574: A — write and stage tomorrow's PT /guess cards each evening at 03:07 UTC (7:07 PM PT, off the :00 burst).
+    # #14482 / 574: A / Decision 794: A — write and stage tomorrow's PT /guess cards each evening at 03:07 UTC (7:07 PM PT, off the :00 burst) on `heavy`.
     "write-guess-daily-cards": {
         "task": "app.tasks.write_guess_daily_cards",
         "schedule": crontab(minute=7, hour=3),
+        "options": {"queue": "heavy"},
+    },
+    # #15141 (c7737226608 item 3): night-before live-market build check for tomorrow's PT /guess pack (7:25 PM & 9:25 PM PT).
+    "precheck-tomorrow-guess-daily": {
+        "task": "app.tasks.precheck_tomorrow_guess_daily",
+        "schedule": crontab(minute=25, hour="3,5"),
         "options": {"queue": "background"},
     },
     # #14564 / 606: A — compute tomorrow's return forecast weights at 03:15 UTC and grade prior forecast at 15:15 UTC.
@@ -11672,6 +11708,13 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.refresh_guess_bet_check_yes_pct",
         "schedule": crontab(minute="4,19,34,49"),
         "options": {"queue": "background"},
+    },
+    # #14074 — pre-warm live & near-upcoming event `/related-futures` slots
+    # outside the 10:31+13m nightly settlement sweep window.
+    "warm-related-futures": {
+        "task": "app.tasks.warm_related_futures",
+        "schedule": crontab(minute="2,7,12,17,22,27,47,52,57"),
+        "options": {"queue": "background", "expires": 240},
     },
 }
 

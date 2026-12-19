@@ -1,7 +1,7 @@
 """Nightly uncovered-family container proposer task (Decision 386: A, #12221 Item 10).
 
 Reads uncovered open futures markets, runs interest-ranked ``propose_top_containers``,
-persists up to ``max_proposals`` (default 5) **preview-only** Kit container pages
+persists up to ``max_proposals`` (default 22) **preview-only** Kit container pages
 idempotently by ``family_fingerprint`` in Redis, and never auto-publishes.
 """
 
@@ -15,17 +15,22 @@ import logging
 import time
 from typing import Any, Callable, Iterable, Mapping
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import selectinload
 
 from app.models.models import FuturesMarket
-from app.utils.container_proposer import normalize_market_record, propose_top_containers
+from app.utils.container_cache_keys import (
+    CONTAINER_LIVE_COLLECTIONS_REDIS_KEY,
+    CONTAINER_PREVIEWS_DECK_KEY_PREFIX,
+    CONTAINER_PREVIEWS_REDIS_KEY,
+    CONTAINER_PREVIEWS_TTL_SECONDS,
+)
 
 logger = logging.getLogger(__name__)
 
-CONTAINER_PREVIEWS_REDIS_KEY = "containers:kit_previews:v1"
-CONTAINER_PREVIEWS_DECK_KEY_PREFIX = "containers:kit_previews:v1:deck:"
-CONTAINER_PREVIEWS_TTL_SECONDS = 7 * 86400
+
+def _container_proposer_utils() -> Any:
+    return importlib.import_module("app.utils.container_proposer")
 
 
 def _roundup_containers_module() -> Any:
@@ -150,6 +155,129 @@ def _compact_audit_entry(item: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+async def load_answered_machinery_proposal_keys(
+    session: Any,
+    *,
+    failed_reads: list[str] | None = None,
+) -> set[str]:
+    """Load grouping slugs/ids already answered (keep or kill) in ``ranking_judgments``."""
+    from app.models.models import RankingJudgment
+    from app.utils.machinery_proposal_feedback import (
+        MACHINERY_PROPOSAL_PREFIX,
+        MACHINERY_PROPOSAL_SURFACE,
+        VALID_PROPOSAL_LABELS,
+        _is_non_db_or_mock_session,
+    )
+
+    if _is_non_db_or_mock_session(session):
+        return set()
+    try:
+        stmt = select(RankingJudgment.market_name).where(
+            RankingJudgment.surface == MACHINERY_PROPOSAL_SURFACE,
+            RankingJudgment.label.in_(VALID_PROPOSAL_LABELS),
+        )
+        rows = (await session.execute(stmt)).all()
+    except Exception:
+        logger.warning(
+            "[container-proposer] answered machinery_proposal read failed; continuing without DB exclusion",
+            exc_info=True,
+        )
+        if failed_reads is not None and "answered_proposals" not in failed_reads:
+            failed_reads.append("answered_proposals")
+        if hasattr(session, "rollback"):
+            try:
+                await session.rollback()
+            except Exception as rollback_exc:
+                logger.debug("[container-proposer] rollback after answered_proposals read failed: %s", rollback_exc)
+        return set()
+
+    out: set[str] = set()
+    for row in rows:
+        raw_name = row[0] if isinstance(row, (tuple, list)) else getattr(row, "market_name", row)
+        gid = str(raw_name or "").strip().lower()
+        if not gid:
+            continue
+        out.add(gid)
+        if gid.startswith(MACHINERY_PROPOSAL_PREFIX):
+            out.add(gid[len(MACHINERY_PROPOSAL_PREFIX):])
+    return out
+
+
+async def load_kept_machinery_proposal_keys(
+    session: Any,
+    *,
+    failed_reads: list[str] | None = None,
+) -> set[str]:
+    """Load grouping slugs/ids whose latest verdict in ``ranking_judgments`` is ``keep``."""
+    from app.models.models import RankingJudgment
+    from app.utils.machinery_proposal_feedback import (
+        MACHINERY_PROPOSAL_PREFIX,
+        MACHINERY_PROPOSAL_SURFACE,
+        VALID_PROPOSAL_LABELS,
+        _is_non_db_or_mock_session,
+    )
+
+    if _is_non_db_or_mock_session(session):
+        return set()
+    try:
+        stmt = (
+            select(RankingJudgment.market_name, RankingJudgment.label)
+            .where(
+                RankingJudgment.surface == MACHINERY_PROPOSAL_SURFACE,
+                RankingJudgment.label.in_(VALID_PROPOSAL_LABELS),
+            )
+            .order_by(RankingJudgment.created_at.asc(), RankingJudgment.id.asc())
+        )
+        rows = (await session.execute(stmt)).all()
+    except Exception:
+        logger.warning(
+            "[container-proposer] kept machinery_proposal read failed; continuing with empty kept set",
+            exc_info=True,
+        )
+        if failed_reads is not None and "kept_proposals" not in failed_reads:
+            failed_reads.append("kept_proposals")
+        if hasattr(session, "rollback"):
+            try:
+                await session.rollback()
+            except Exception as rollback_exc:
+                logger.debug("[container-proposer] rollback after kept_proposals read failed: %s", rollback_exc)
+        return set()
+
+    latest_by_name: dict[str, str] = {}
+    for row in rows:
+        if isinstance(row, (tuple, list)):
+            raw_name = row[0] if len(row) > 0 else ""
+            raw_label = row[1] if len(row) > 1 else ""
+        else:
+            raw_name = getattr(row, "market_name", row)
+            raw_label = getattr(row, "label", "")
+        gid = str(raw_name or "").strip().lower()
+        lbl = str(raw_label or "").strip().lower()
+        if gid and lbl in VALID_PROPOSAL_LABELS:
+            latest_by_name[gid] = lbl
+
+    out: set[str] = set()
+    for gid, lbl in latest_by_name.items():
+        if lbl != "keep":
+            continue
+        out.add(gid)
+        if gid.startswith(MACHINERY_PROPOSAL_PREFIX):
+            out.add(gid[len(MACHINERY_PROPOSAL_PREFIX):])
+    return out
+
+
+def _is_excluded_preview_page(page: Mapping[str, Any], excluded_set: set[str]) -> bool:
+    if not excluded_set:
+        return False
+    slug = str(page.get("slug") or "").strip().lower()
+    fp = str(page.get("family_fingerprint") or "").strip().lower()
+    if slug and (slug in excluded_set or f"roundup:machinery-{slug}" in excluded_set):
+        return True
+    if fp and fp in excluded_set:
+        return True
+    return False
+
+
 def merge_preview_store(
     existing: Mapping[str, Any] | None,
     new_pages: list[dict[str, Any]],
@@ -159,8 +287,11 @@ def merge_preview_store(
     coverage_failed_reads: Iterable[str] = (),
     timings_ms: Mapping[str, float] | None = None,
     ranked_audit: Iterable[Mapping[str, Any]] = (),
+    excluded_keys: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Build tonight's preview deck strictly from tonight's pages with frozen deck_id."""
+    """Accumulate unseen preview pages across runs while dropping any already-answered proposals."""
+    excluded_set = {str(k).strip().lower() for k in excluded_keys if str(k).strip()}
+    prev_pages: list[dict[str, Any]] = []
     prev_fps: set[str] = set()
     if isinstance(existing, Mapping):
         for page in existing.get("pages") or ():
@@ -169,12 +300,15 @@ def merge_preview_store(
             fp = str(page.get("family_fingerprint") or page.get("slug") or "")
             if fp:
                 prev_fps.add(fp)
+                prev_pages.append({**dict(page), "state": "preview"})
 
     by_fp: dict[str, dict[str, Any]] = {}
     added = 0
     updated = 0
     for page in new_pages:
         clean_page = {**dict(page), "state": "preview"}
+        if _is_excluded_preview_page(clean_page, excluded_set):
+            continue
         fp = str(clean_page.get("family_fingerprint") or clean_page.get("slug") or "")
         if not fp or fp in by_fp:
             continue
@@ -183,6 +317,14 @@ def merge_preview_store(
         else:
             added += 1
         by_fp[fp] = clean_page
+
+    for prev_page in prev_pages:
+        if _is_excluded_preview_page(prev_page, excluded_set):
+            continue
+        fp = str(prev_page.get("family_fingerprint") or prev_page.get("slug") or "")
+        if not fp or fp in by_fp:
+            continue
+        by_fp[fp] = prev_page
 
     ordered_pages = list(by_fp.values())
     updated_at_iso = now.isoformat()
@@ -210,12 +352,92 @@ def merge_preview_store(
     }
 
 
+_QUESTION_KIND_SQL_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "release_delays",
+        (r"\m(?:delay(?:ed|s)?|postpon(?:ed|e|es|ement)|pushed\s+back)\M",),
+    ),
+    (
+        "casting",
+        (r"\m(?:cast\s+(?:as|in|for|to\s+play)|best\s+casting|casting|james\s+bond)\M",),
+    ),
+    (
+        "stat_leaders",
+        (
+            r"\m(?:(?:stat|points?|yards?|goals?|assists?|rebounds?|touchdowns?|home\s+runs?|"
+            r"scoring|rushing|passing|receiving)\s+leader|top\s+(?:goal)?scorer|golden\s+boot|"
+            r"most\s+(?:points|goals|assists|rebounds|yards|touchdowns|home\s+runs|strikeouts|"
+            r"sacks|steals|blocks))\M",
+        ),
+    ),
+    (
+        "league_champions",
+        (
+            r"\m(?:win|winner|winners|champion|champions)\M",
+            r"\m(?:super\s+bowl|world\s+series|stanley\s+cup|champions\s+league|premier\s+league|"
+            r"world\s+cup|college\s+football\s+playoff|national\s+championship|la\s+liga|"
+            r"serie\s+a|bundesliga|nba|nfl|mlb|nhl|mls|wnba|epl|ncaa|uefa)\M",
+        ),
+    ),
+    (
+        "ai_open_math",
+        (
+            r"\m(?:millennium(?:\s+(?:prize|solutions?))?|riemann|navier[\s-]+stokes|"
+            r"yang[\s-]+mills|hodge\s+conjecture|birch\s+and\s+swinnerton[\s-]+dyer|"
+            r"collatz|goldbach|twin\s+prime|erd[oő]s|open\s+math(?:ematical)?|"
+            r"math(?:ematical)?\s+conjecture|p\s*(?:vs\.?|versus)\s*np)\M",
+        ),
+    ),
+    (
+        "engagements",
+        (r"\m(?:engaged|engagement|propose(?:\s+marriage)?\s+to)\M",),
+    ),
+    (
+        "award_winners",
+        (
+            r"\m(?:oscars?|academy\s+awards?|grammys?|emmys?|golden\s+globes?|tony\s+awards?|"
+            r"tonys?|baftas?|best\s+(?:motion\s+picture|television\s+series|picture|actor|"
+            r"actress|director|supporting\s+actor|supporting\s+actress|animated\s+feature|"
+            r"original\s+screenplay|adapted\s+screenplay|original\s+score|original\s+song|"
+            r"musical|play|new\s+artist|comedy|drama|limited\s+series|revival)|"
+            r"outstanding\s+[a-z0-9]|album\s+of\s+the\s+year|song\s+of\s+the\s+year|"
+            r"record\s+of\s+the\s+year)\M",
+        ),
+    ),
+    (
+        "ipo_and_launches",
+        (r"\m(?:ipo|go\s+public|publicly\s+traded|initial\s+public\s+offering)\M",),
+    ),
+)
+
+
+def _session_dialect_name(session: Any) -> str:
+    bind = getattr(session, "bind", None)
+    if bind is None and hasattr(session, "get_bind"):
+        try:
+            bind = session.get_bind()
+        except Exception:
+            bind = None
+    dialect = getattr(bind, "dialect", None)
+    return str(getattr(dialect, "name", "") or "").lower()
+
+
+def _pg_pattern_to_python_regex(pattern: str) -> str:
+    return pattern.replace(r"\m", r"\b").replace(r"\M", r"\b")
+
+
+def _name_word_regex_clause(column: Any, pg_pattern: str, dialect_name: str) -> Any:
+    if dialect_name == "sqlite":
+        return column.op("REGEXP")(rf"(?i){_pg_pattern_to_python_regex(pg_pattern)}")
+    return column.op("~*")(pg_pattern)
+
+
 async def load_open_markets_snapshot(
     session: Any,
     *,
     limit: int = 2500,
 ) -> list[dict[str, Any]]:
-    """Bounded read of open FuturesMarket rows with outcomes for proposer runs."""
+    """Bounded read of top-volume open FuturesMarket rows plus per-kind candidates."""
     stmt = (
         select(FuturesMarket)
         .options(selectinload(FuturesMarket.outcomes))
@@ -226,7 +448,46 @@ async def load_open_markets_snapshot(
         .order_by(FuturesMarket.volume_24h.desc().nullslast(), FuturesMarket.id.desc())
         .limit(limit)
     )
-    rows = (await session.execute(stmt)).scalars().all()
+    rows = list((await session.execute(stmt)).scalars().all())
+    seen_ids: set[int] = set()
+    for r in rows:
+        rid = getattr(r, "id", None)
+        if rid is not None:
+            seen_ids.add(int(rid))
+
+    dialect_name = _session_dialect_name(session)
+    per_kind_limit = max(1, min(int(limit), 2500))
+    for _kind, patterns in _QUESTION_KIND_SQL_PATTERNS:
+        where_clauses: list[Any] = [
+            FuturesMarket.status == "open",
+            FuturesMarket.settled_at.is_(None),
+            FuturesMarket.event_id.is_(None),
+            or_(FuturesMarket.category.is_(None), FuturesMarket.category != "game_prop"),
+            *(
+                _name_word_regex_clause(FuturesMarket.name, pat, dialect_name)
+                for pat in patterns
+            ),
+        ]
+        if seen_ids:
+            where_clauses.append(~FuturesMarket.id.in_(sorted(seen_ids)))
+        kind_stmt = (
+            select(FuturesMarket)
+            .options(selectinload(FuturesMarket.outcomes))
+            .where(*where_clauses)
+            .order_by(FuturesMarket.volume_24h.desc().nullslast(), FuturesMarket.id.desc())
+            .limit(per_kind_limit)
+        )
+        kind_rows = (await session.execute(kind_stmt)).scalars().all()
+        for r in kind_rows:
+            rid = getattr(r, "id", None)
+            if rid is not None:
+                rid_int = int(rid)
+                if rid_int in seen_ids:
+                    continue
+                seen_ids.add(rid_int)
+            rows.append(r)
+
+    normalize_market_record = _container_proposer_utils().normalize_market_record
     return [normalize_market_record(r) for r in rows]
 
 
@@ -237,8 +498,10 @@ async def run_nightly_container_proposer(
     covered_ids: frozenset[int] | set[int] | None = None,
     covered_public_set_names: Iterable[str] | None = None,
     dismissed_keys: tuple[str, ...] = (),
+    answered_keys: Iterable[str] | None = None,
+    kept_keys: Iterable[str] | None = None,
     now: datetime | None = None,
-    max_proposals: int = 5,
+    max_proposals: int = 50,
     audit_top_n: int = 15,
     redis_client: Any | None = None,
     session_factory: Callable[[], Any] | None = None,
@@ -252,14 +515,27 @@ async def run_nightly_container_proposer(
     snapshot_load_ms = 0.0
     coverage_load_ms = 0.0
     coverage_failed_reads: list[str] = []
+    live_failed_reads: list[str] = []
     resolved_covered: set[int] | frozenset[int] = covered_ids if covered_ids is not None else set()
     resolved_set_names: set[str] | tuple[str, ...] = tuple(covered_public_set_names) if covered_public_set_names is not None else ()
+    resolved_answered: set[str] = (
+        {str(k).strip().lower() for k in answered_keys if str(k).strip()}
+        if answered_keys is not None
+        else set()
+    )
+    resolved_kept: set[str] = (
+        {str(k).strip().lower() for k in kept_keys if str(k).strip()}
+        if kept_keys is not None
+        else set()
+    )
 
-    async def _load_from_session(db_sess: Any) -> tuple[list[dict[str, Any]] | None, set[int] | frozenset[int], set[str] | tuple[str, ...]]:
+    async def _load_from_session(db_sess: Any) -> tuple[list[dict[str, Any]] | None, set[int] | frozenset[int], set[str] | tuple[str, ...], set[str], set[str]]:
         nonlocal snapshot_load_ms, coverage_load_ms
         loaded_markets = markets
         loaded_covered = resolved_covered
         loaded_names: set[str] | tuple[str, ...] = resolved_set_names
+        loaded_answered = resolved_answered
+        loaded_kept = resolved_kept
         if loaded_markets is None:
             t0 = time.perf_counter()
             loaded_markets = await load_open_markets_snapshot(db_sess)
@@ -270,19 +546,26 @@ async def run_nightly_container_proposer(
             coverage_load_ms = round((time.perf_counter() - t1) * 1000.0, 2)
         if covered_public_set_names is None:
             loaded_names = await load_covered_public_set_names(db_sess, failed_reads=coverage_failed_reads)
-        return loaded_markets, loaded_covered, loaded_names
+        if answered_keys is None:
+            loaded_answered = await load_answered_machinery_proposal_keys(db_sess)
+        if kept_keys is None:
+            loaded_kept = await load_kept_machinery_proposal_keys(db_sess, failed_reads=live_failed_reads)
+        return loaded_markets, loaded_covered, loaded_names, loaded_answered, loaded_kept
 
-    if markets is None or covered_ids is None:
+    if markets is None or covered_ids is None or answered_keys is None or kept_keys is None:
         if session is not None:
-            markets, resolved_covered, resolved_set_names = await _load_from_session(session)
+            markets, resolved_covered, resolved_set_names, resolved_answered, resolved_kept = await _load_from_session(session)
         elif session_factory is not None:
             async with session_factory() as db_sess:
-                markets, resolved_covered, resolved_set_names = await _load_from_session(db_sess)
+                markets, resolved_covered, resolved_set_names, resolved_answered, resolved_kept = await _load_from_session(db_sess)
         elif markets is None:
             from app.tasks.base import get_task_session
             async with get_task_session() as db_sess:
-                markets, resolved_covered, resolved_set_names = await _load_from_session(db_sess)
+                markets, resolved_covered, resolved_set_names, resolved_answered, resolved_kept = await _load_from_session(db_sess)
 
+    proposer_utils = _container_proposer_utils()
+    propose_top_containers = proposer_utils.propose_top_containers
+    build_live_kept_collections = proposer_utils.build_live_kept_collections
     t_propose_start = time.perf_counter()
     result = propose_top_containers(
         markets or (),
@@ -292,6 +575,7 @@ async def run_nightly_container_proposer(
         max_proposals=max_proposals,
         audit_top_n=audit_top_n,
         dismissed_keys=dismissed_keys,
+        excluded_slugs=resolved_answered,
     )
     propose_ms = round((time.perf_counter() - t_propose_start) * 1000.0, 2)
     unlinked_twins = list(result.get("unlinked_twins") or [])
@@ -317,6 +601,12 @@ async def run_nightly_container_proposer(
     failed_list = list(dict.fromkeys(coverage_failed_reads))
     coverage_partial = bool(failed_list)
 
+    live_payload = build_live_kept_collections(
+        markets or (),
+        kept_keys=resolved_kept,
+        now=ref_now,
+    )
+
     stored_payload: dict[str, Any] | None = None
     if redis_client is not None:
         raw_prev = redis_client.get(CONTAINER_PREVIEWS_REDIS_KEY)
@@ -329,6 +619,7 @@ async def run_nightly_container_proposer(
             coverage_failed_reads=failed_list,
             timings_ms=timings_ms,
             ranked_audit=result.get("ranked_audit") or (),
+            excluded_keys=resolved_answered,
         )
         serialized = json.dumps(stored_payload)
         redis_client.set(
@@ -343,12 +634,27 @@ async def run_nightly_container_proposer(
                 serialized,
                 ex=CONTAINER_PREVIEWS_TTL_SECONDS,
             )
+        kept_read_failed = "kept_proposals" in live_failed_reads
+        snapshot_absent = not markets
+        if not kept_read_failed and not snapshot_absent:
+            redis_client.set(
+                CONTAINER_LIVE_COLLECTIONS_REDIS_KEY,
+                json.dumps(live_payload),
+                ex=CONTAINER_PREVIEWS_TTL_SECONDS,
+            )
+        else:
+            logger.warning(
+                "[container-proposer] skipped live-collections Redis write (kept_read_failed=%s snapshot_absent=%s)",
+                kept_read_failed,
+                snapshot_absent,
+            )
 
     logger.info(
-        "[container-proposer] uncovered_families=%d proposed=%d audited=%d covered_ids=%d coverage_partial=%s failed_reads=%s total_ms=%.2f",
+        "[container-proposer] uncovered_families=%d proposed=%d audited=%d live_refilled=%d covered_ids=%d coverage_partial=%s failed_reads=%s total_ms=%.2f",
         result["uncovered_family_count"],
         result["count"],
         len(result["ranked_audit"]),
+        live_payload["count"],
         len(resolved_covered),
         coverage_partial,
         failed_list,
@@ -367,10 +673,12 @@ async def run_nightly_container_proposer(
         "pages": result["pages"],
         "ranked_audit": result["ranked_audit"],
         "store": stored_payload,
+        "live_collections_count": live_payload["count"],
+        "live_collections": live_payload,
     }
 
 
-def propose_uncovered_containers(*, max_proposals: int = 5) -> dict[str, Any]:
+def propose_uncovered_containers(*, max_proposals: int = 50) -> dict[str, Any]:
     """Synchronous task entrypoint invoking ``run_nightly_container_proposer``."""
     import asyncio
     from app.tasks.redis_state import get_redis_client

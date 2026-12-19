@@ -607,6 +607,16 @@ class ProbabilityPublication(Base):
     __tablename__ = "probability_publications"
     __table_args__ = (
         UniqueConstraint("event_id", "rev", name="uq_probability_publications_event_rev"),
+        # #14074 / Decision 813: covering Index-Only Scan for
+        # `/api/events/{id}/publications` (`WHERE event_id = :id ORDER BY rev`).
+        # Built on production via detached `CREATE INDEX CONCURRENTLY` (gotcha #31);
+        # declared here so future Alembic `--autogenerate` never drops it.
+        Index(
+            "ix_probability_publications_event_rev_cover",
+            "event_id",
+            "rev",
+            postgresql_include=["recorded_at", "blend_probability"],
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -2275,13 +2285,14 @@ class RankingGrade(Base):
     item_key: Mapped[str] = mapped_column(String(120), nullable=False)
     grade: Mapped[str] = mapped_column(String(16), nullable=False)
     note: Mapped[Optional[str]] = mapped_column(String(300))
+    served_card_json: Mapped[Optional[dict]] = mapped_column(JSONB)
     graded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
     __table_args__ = (
         CheckConstraint(
-            "grade IN ('shareable', 'interesting', 'neither')",
+            "grade IN ('shareable', 'interesting', 'neither', 'dull', 'great')",
             name="ck_ranking_grades_grade",
         ),
         Index("ix_ranking_grades_slate", "slate_id", "grader"),
@@ -4007,6 +4018,7 @@ class GuessGroupEntry(Base):
     hidden_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    hidden_non_restorable: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
 
     __table_args__ = (
         UniqueConstraint(

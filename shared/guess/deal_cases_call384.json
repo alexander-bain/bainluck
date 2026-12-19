@@ -1,0 +1,1276 @@
+{
+  "cases": [
+    {
+      "name": "all_one_cluster",
+      "description": "All 12 cards share one cluster; level 4 deals all without dropping any.",
+      "first": [
+        {
+          "id": "c1",
+          "cluster": "clu-1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "c2",
+          "cluster": "clu-1",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "c3",
+          "cluster": "clu-1",
+          "topic": "World and money"
+        },
+        {
+          "id": "c4",
+          "cluster": "clu-1",
+          "topic": "Sports"
+        },
+        {
+          "id": "c5",
+          "cluster": "clu-1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "c6",
+          "cluster": "clu-1",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "c7",
+          "cluster": "clu-1",
+          "topic": "World and money"
+        },
+        {
+          "id": "c8",
+          "cluster": "clu-1",
+          "topic": "Sports"
+        },
+        {
+          "id": "c9",
+          "cluster": "clu-1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "c10",
+          "cluster": "clu-1",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "c11",
+          "cluster": "clu-1",
+          "topic": "World and money"
+        },
+        {
+          "id": "c12",
+          "cluster": "clu-1",
+          "topic": "Sports"
+        }
+      ],
+      "rest": [],
+      "expected_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12"
+      ]
+    },
+    {
+      "name": "one_cluster_of_twenty",
+      "description": "20 cards in one cluster plus 10 distinct clusters; spreads distinct first, relaxes cleanly.",
+      "first": [
+        {
+          "id": "dup1",
+          "cluster": "clu-big",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "dup2",
+          "cluster": "clu-big",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "dup3",
+          "cluster": "clu-big",
+          "topic": "World and money"
+        },
+        {
+          "id": "dup4",
+          "cluster": "clu-big",
+          "topic": "Sports"
+        },
+        {
+          "id": "dup5",
+          "cluster": "clu-big",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "dup6",
+          "cluster": "clu-big",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "dup7",
+          "cluster": "clu-big",
+          "topic": "World and money"
+        },
+        {
+          "id": "dup8",
+          "cluster": "clu-big",
+          "topic": "Sports"
+        },
+        {
+          "id": "dup9",
+          "cluster": "clu-big",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "dup10",
+          "cluster": "clu-big",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "dup11",
+          "cluster": "clu-big",
+          "topic": "World and money"
+        },
+        {
+          "id": "dup12",
+          "cluster": "clu-big",
+          "topic": "Sports"
+        },
+        {
+          "id": "dup13",
+          "cluster": "clu-big",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "dup14",
+          "cluster": "clu-big",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "dup15",
+          "cluster": "clu-big",
+          "topic": "World and money"
+        },
+        {
+          "id": "dup16",
+          "cluster": "clu-big",
+          "topic": "Sports"
+        },
+        {
+          "id": "dup17",
+          "cluster": "clu-big",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "dup18",
+          "cluster": "clu-big",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "dup19",
+          "cluster": "clu-big",
+          "topic": "World and money"
+        },
+        {
+          "id": "dup20",
+          "cluster": "clu-big",
+          "topic": "Sports"
+        },
+        {
+          "id": "u1",
+          "cluster": "clu-u1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "u2",
+          "cluster": "clu-u2",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "u3",
+          "cluster": "clu-u3",
+          "topic": "World and money"
+        },
+        {
+          "id": "u4",
+          "cluster": "clu-u4",
+          "topic": "Sports"
+        },
+        {
+          "id": "u5",
+          "cluster": "clu-u5",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "u6",
+          "cluster": "clu-u6",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "u7",
+          "cluster": "clu-u7",
+          "topic": "World and money"
+        },
+        {
+          "id": "u8",
+          "cluster": "clu-u8",
+          "topic": "Sports"
+        },
+        {
+          "id": "u9",
+          "cluster": "clu-u9",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "u10",
+          "cluster": "clu-u10",
+          "topic": "Space and tech"
+        }
+      ],
+      "rest": [],
+      "expected_ids": [
+        "dup1",
+        "u1",
+        "u2",
+        "u3",
+        "u4",
+        "u5",
+        "u6",
+        "u7",
+        "u8",
+        "u10",
+        "dup2",
+        "u9",
+        "dup3",
+        "dup4",
+        "dup5",
+        "dup6",
+        "dup7",
+        "dup8",
+        "dup9",
+        "dup10",
+        "dup11",
+        "dup12",
+        "dup13",
+        "dup14",
+        "dup15",
+        "dup16",
+        "dup17",
+        "dup18",
+        "dup19",
+        "dup20"
+      ]
+    },
+    {
+      "name": "thin_bank_of_ten",
+      "description": "Exactly 10 cards in first with mixed topics and clusters, empty rest.",
+      "first": [
+        {
+          "id": "t1",
+          "cluster": "c1",
+          "topic": "Sports"
+        },
+        {
+          "id": "t2",
+          "cluster": "c1",
+          "topic": "Sports"
+        },
+        {
+          "id": "t3",
+          "cluster": "c2",
+          "topic": "Sports"
+        },
+        {
+          "id": "t4",
+          "cluster": "c3",
+          "topic": "Sports"
+        },
+        {
+          "id": "t5",
+          "cluster": "c4",
+          "topic": "Sports"
+        },
+        {
+          "id": "t6",
+          "cluster": "c5",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "t7",
+          "cluster": "c6",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "t8",
+          "cluster": "c7",
+          "topic": "World and money"
+        },
+        {
+          "id": "t9",
+          "cluster": "c8",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "t10",
+          "cluster": "c9",
+          "topic": "Space and tech"
+        }
+      ],
+      "rest": [],
+      "expected_ids": [
+        "t1",
+        "t3",
+        "t4",
+        "t6",
+        "t7",
+        "t8",
+        "t9",
+        "t10",
+        "t5",
+        "t2"
+      ]
+    },
+    {
+      "name": "nothing_in_first",
+      "description": "Empty first, 15 cards in rest.",
+      "first": [],
+      "rest": [
+        {
+          "id": "r1",
+          "cluster": "rc1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "r2",
+          "cluster": "rc2",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "r3",
+          "cluster": "rc3",
+          "topic": "World and money"
+        },
+        {
+          "id": "r4",
+          "cluster": "rc4",
+          "topic": "Sports"
+        },
+        {
+          "id": "r5",
+          "cluster": "rc5",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "r6",
+          "cluster": "rc0",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "r7",
+          "cluster": "rc1",
+          "topic": "World and money"
+        },
+        {
+          "id": "r8",
+          "cluster": "rc2",
+          "topic": "Sports"
+        },
+        {
+          "id": "r9",
+          "cluster": "rc3",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "r10",
+          "cluster": "rc4",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "r11",
+          "cluster": "rc5",
+          "topic": "World and money"
+        },
+        {
+          "id": "r12",
+          "cluster": "rc0",
+          "topic": "Sports"
+        },
+        {
+          "id": "r13",
+          "cluster": "rc1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "r14",
+          "cluster": "rc2",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "r15",
+          "cluster": "rc3",
+          "topic": "World and money"
+        }
+      ],
+      "expected_ids": [
+        "r1",
+        "r2",
+        "r3",
+        "r4",
+        "r5",
+        "r6",
+        "r7",
+        "r8",
+        "r9",
+        "r10",
+        "r11",
+        "r12",
+        "r13",
+        "r14",
+        "r15"
+      ]
+    },
+    {
+      "name": "nothing_at_all",
+      "description": "Both first and rest are empty.",
+      "first": [],
+      "rest": [],
+      "expected_ids": []
+    },
+    {
+      "name": "one_topic_only",
+      "description": "15 cards all in Sports with distinct clusters; topic cap relaxes at level 3.",
+      "first": [
+        {
+          "id": "s1",
+          "cluster": "sc1",
+          "topic": "Sports"
+        },
+        {
+          "id": "s2",
+          "cluster": "sc2",
+          "topic": "Sports"
+        },
+        {
+          "id": "s3",
+          "cluster": "sc3",
+          "topic": "Sports"
+        },
+        {
+          "id": "s4",
+          "cluster": "sc4",
+          "topic": "Sports"
+        },
+        {
+          "id": "s5",
+          "cluster": "sc5",
+          "topic": "Sports"
+        },
+        {
+          "id": "s6",
+          "cluster": "sc6",
+          "topic": "Sports"
+        },
+        {
+          "id": "s7",
+          "cluster": "sc7",
+          "topic": "Sports"
+        },
+        {
+          "id": "s8",
+          "cluster": "sc8",
+          "topic": "Sports"
+        },
+        {
+          "id": "s9",
+          "cluster": "sc9",
+          "topic": "Sports"
+        },
+        {
+          "id": "s10",
+          "cluster": "sc10",
+          "topic": "Sports"
+        },
+        {
+          "id": "s11",
+          "cluster": "sc11",
+          "topic": "Sports"
+        },
+        {
+          "id": "s12",
+          "cluster": "sc12",
+          "topic": "Sports"
+        },
+        {
+          "id": "s13",
+          "cluster": "sc13",
+          "topic": "Sports"
+        },
+        {
+          "id": "s14",
+          "cluster": "sc14",
+          "topic": "Sports"
+        },
+        {
+          "id": "s15",
+          "cluster": "sc15",
+          "topic": "Sports"
+        }
+      ],
+      "rest": [],
+      "expected_ids": [
+        "s1",
+        "s2",
+        "s3",
+        "s4",
+        "s5",
+        "s6",
+        "s7",
+        "s8",
+        "s9",
+        "s10",
+        "s11",
+        "s12",
+        "s13",
+        "s14",
+        "s15"
+      ]
+    },
+    {
+      "name": "first_before_rest_always",
+      "description": "4 cards in first (including duplicate cluster) still all precede rest in block 1.",
+      "first": [
+        {
+          "id": "f1",
+          "cluster": "fc1",
+          "topic": "Sports"
+        },
+        {
+          "id": "f2",
+          "cluster": "fc1",
+          "topic": "Sports"
+        },
+        {
+          "id": "f3",
+          "cluster": "fc2",
+          "topic": "Sports"
+        },
+        {
+          "id": "f4",
+          "cluster": "fc3",
+          "topic": "Sports"
+        }
+      ],
+      "rest": [
+        {
+          "id": "r1",
+          "cluster": "rc1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "r2",
+          "cluster": "rc2",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "r3",
+          "cluster": "rc3",
+          "topic": "World and money"
+        },
+        {
+          "id": "r4",
+          "cluster": "rc4",
+          "topic": "Sports"
+        },
+        {
+          "id": "r5",
+          "cluster": "rc5",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "r6",
+          "cluster": "rc6",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "r7",
+          "cluster": "rc7",
+          "topic": "World and money"
+        },
+        {
+          "id": "r8",
+          "cluster": "rc8",
+          "topic": "Sports"
+        },
+        {
+          "id": "r9",
+          "cluster": "rc9",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "r10",
+          "cluster": "rc10",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "r11",
+          "cluster": "rc11",
+          "topic": "World and money"
+        },
+        {
+          "id": "r12",
+          "cluster": "rc12",
+          "topic": "Sports"
+        }
+      ],
+      "expected_ids": [
+        "f1",
+        "f3",
+        "f4",
+        "f2",
+        "r1",
+        "r2",
+        "r3",
+        "r5",
+        "r6",
+        "r7",
+        "r4",
+        "r8",
+        "r9",
+        "r10",
+        "r11",
+        "r12"
+      ]
+    },
+    {
+      "name": "join_rule_last_five_across_ten",
+      "description": "Clusters in last 5 of ten 1 (c6..c10) are deferred in ten 2 in favor of c11..c20.",
+      "first": [
+        {
+          "id": "a1",
+          "cluster": "c1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "a2",
+          "cluster": "c2",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "a3",
+          "cluster": "c3",
+          "topic": "World and money"
+        },
+        {
+          "id": "a4",
+          "cluster": "c4",
+          "topic": "Sports"
+        },
+        {
+          "id": "a5",
+          "cluster": "c5",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "a6",
+          "cluster": "c6",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "a7",
+          "cluster": "c7",
+          "topic": "World and money"
+        },
+        {
+          "id": "a8",
+          "cluster": "c8",
+          "topic": "Sports"
+        },
+        {
+          "id": "a9",
+          "cluster": "c9",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "a10",
+          "cluster": "c10",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "b6",
+          "cluster": "c6",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "b7",
+          "cluster": "c7",
+          "topic": "World and money"
+        },
+        {
+          "id": "b8",
+          "cluster": "c8",
+          "topic": "Sports"
+        },
+        {
+          "id": "b9",
+          "cluster": "c9",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "b10",
+          "cluster": "c10",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "b11",
+          "cluster": "c11",
+          "topic": "World and money"
+        },
+        {
+          "id": "b12",
+          "cluster": "c12",
+          "topic": "Sports"
+        },
+        {
+          "id": "b13",
+          "cluster": "c13",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "b14",
+          "cluster": "c14",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "b15",
+          "cluster": "c15",
+          "topic": "World and money"
+        },
+        {
+          "id": "b16",
+          "cluster": "c16",
+          "topic": "Sports"
+        },
+        {
+          "id": "b17",
+          "cluster": "c17",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "b18",
+          "cluster": "c18",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "b19",
+          "cluster": "c19",
+          "topic": "World and money"
+        },
+        {
+          "id": "b20",
+          "cluster": "c20",
+          "topic": "Sports"
+        }
+      ],
+      "rest": [],
+      "expected_ids": [
+        "a1",
+        "a2",
+        "a3",
+        "a4",
+        "a5",
+        "a6",
+        "a7",
+        "a8",
+        "a9",
+        "a10",
+        "b11",
+        "b12",
+        "b13",
+        "b14",
+        "b15",
+        "b16",
+        "b17",
+        "b18",
+        "b19",
+        "b20",
+        "b6",
+        "b7",
+        "b8",
+        "b9",
+        "b10"
+      ]
+    },
+    {
+      "name": "join_rule_relaxes_before_topic_cap",
+      "description": "Level 2 relaxes the last-5 join rule before level 3 relaxes the 3-per-topic cap.",
+      "first": [
+        {
+          "id": "b1_1",
+          "cluster": "c1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "b1_2",
+          "cluster": "c2",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "b1_3",
+          "cluster": "c3",
+          "topic": "World and money"
+        },
+        {
+          "id": "b1_4",
+          "cluster": "c4",
+          "topic": "Sports"
+        },
+        {
+          "id": "b1_5",
+          "cluster": "c5",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "b1_6",
+          "cluster": "c6",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "b1_7",
+          "cluster": "c7",
+          "topic": "World and money"
+        },
+        {
+          "id": "b1_8",
+          "cluster": "c8",
+          "topic": "Sports"
+        },
+        {
+          "id": "b1_9",
+          "cluster": "c9",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "b1_10",
+          "cluster": "c10",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "b2_s1",
+          "cluster": "x1",
+          "topic": "Sports"
+        },
+        {
+          "id": "b2_s2",
+          "cluster": "x2",
+          "topic": "Sports"
+        },
+        {
+          "id": "b2_s3",
+          "cluster": "x3",
+          "topic": "Sports"
+        },
+        {
+          "id": "b2_s4",
+          "cluster": "x4",
+          "topic": "Sports"
+        },
+        {
+          "id": "b2_m1",
+          "cluster": "x5",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "b2_m2",
+          "cluster": "x6",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "b2_t1",
+          "cluster": "x7",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "b2_t2",
+          "cluster": "x8",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "b2_w1",
+          "cluster": "x9",
+          "topic": "World and money"
+        },
+        {
+          "id": "b2_recent",
+          "cluster": "c10",
+          "topic": "World and money"
+        }
+      ],
+      "rest": [],
+      "expected_ids": [
+        "b1_1",
+        "b1_2",
+        "b1_3",
+        "b1_4",
+        "b1_5",
+        "b1_6",
+        "b1_7",
+        "b1_8",
+        "b1_9",
+        "b1_10",
+        "b2_s1",
+        "b2_s2",
+        "b2_s3",
+        "b2_m1",
+        "b2_m2",
+        "b2_t1",
+        "b2_t2",
+        "b2_w1",
+        "b2_recent",
+        "b2_s4"
+      ]
+    },
+    {
+      "name": "topic_cap_relaxes_before_cluster_rule",
+      "description": "Level 3 takes a 4th card of the same topic before level 4 duplicates a cluster.",
+      "first": [
+        {
+          "id": "p1",
+          "cluster": "k1",
+          "topic": "Sports"
+        },
+        {
+          "id": "p2",
+          "cluster": "k2",
+          "topic": "Sports"
+        },
+        {
+          "id": "p3",
+          "cluster": "k3",
+          "topic": "Sports"
+        },
+        {
+          "id": "p4",
+          "cluster": "k1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "p5",
+          "cluster": "k4",
+          "topic": "Sports"
+        },
+        {
+          "id": "p6",
+          "cluster": "k5",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "p7",
+          "cluster": "k6",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "p8",
+          "cluster": "k7",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "p9",
+          "cluster": "k8",
+          "topic": "World and money"
+        },
+        {
+          "id": "p10",
+          "cluster": "k9",
+          "topic": "World and money"
+        },
+        {
+          "id": "p11",
+          "cluster": "k10",
+          "topic": "World and money"
+        }
+      ],
+      "rest": [],
+      "expected_ids": [
+        "p1",
+        "p2",
+        "p3",
+        "p6",
+        "p7",
+        "p8",
+        "p9",
+        "p10",
+        "p11",
+        "p5",
+        "p4"
+      ]
+    },
+    {
+      "name": "cluster_rule_relaxes_at_level_4",
+      "description": "When only duplicate-cluster cards remain, level 4 includes them without dropping.",
+      "first": [
+        {
+          "id": "d1",
+          "cluster": "c1",
+          "topic": "Sports"
+        },
+        {
+          "id": "d2",
+          "cluster": "c1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "d3",
+          "cluster": "c2",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "d4",
+          "cluster": "c2",
+          "topic": "World and money"
+        },
+        {
+          "id": "d5",
+          "cluster": "c3",
+          "topic": "Sports"
+        },
+        {
+          "id": "d6",
+          "cluster": "c3",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "d7",
+          "cluster": "c4",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "d8",
+          "cluster": "c4",
+          "topic": "World and money"
+        },
+        {
+          "id": "d9",
+          "cluster": "c5",
+          "topic": "Sports"
+        },
+        {
+          "id": "d10",
+          "cluster": "c5",
+          "topic": "Screen and music"
+        }
+      ],
+      "rest": [],
+      "expected_ids": [
+        "d1",
+        "d3",
+        "d5",
+        "d7",
+        "d9",
+        "d2",
+        "d4",
+        "d6",
+        "d8",
+        "d10"
+      ]
+    },
+    {
+      "name": "thirty_cards_full_spread",
+      "description": "30 cards (20 in first, 10 in rest) across 4 topics and multi-card clusters.",
+      "first": [
+        {
+          "id": "f1",
+          "cluster": "mc1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "f2",
+          "cluster": "mc2",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "f3",
+          "cluster": "mc3",
+          "topic": "World and money"
+        },
+        {
+          "id": "f4",
+          "cluster": "mc4",
+          "topic": "Sports"
+        },
+        {
+          "id": "f5",
+          "cluster": "mc5",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "f6",
+          "cluster": "mc6",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "f7",
+          "cluster": "mc7",
+          "topic": "World and money"
+        },
+        {
+          "id": "f8",
+          "cluster": "mc8",
+          "topic": "Sports"
+        },
+        {
+          "id": "f9",
+          "cluster": "mc9",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "f10",
+          "cluster": "mc10",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "f11",
+          "cluster": "mc11",
+          "topic": "World and money"
+        },
+        {
+          "id": "f12",
+          "cluster": "mc0",
+          "topic": "Sports"
+        },
+        {
+          "id": "f13",
+          "cluster": "mc1",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "f14",
+          "cluster": "mc2",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "f15",
+          "cluster": "mc3",
+          "topic": "World and money"
+        },
+        {
+          "id": "f16",
+          "cluster": "mc4",
+          "topic": "Sports"
+        },
+        {
+          "id": "f17",
+          "cluster": "mc5",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "f18",
+          "cluster": "mc6",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "f19",
+          "cluster": "mc7",
+          "topic": "World and money"
+        },
+        {
+          "id": "f20",
+          "cluster": "mc8",
+          "topic": "Sports"
+        }
+      ],
+      "rest": [
+        {
+          "id": "r1",
+          "cluster": "mc4",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "r2",
+          "cluster": "mc5",
+          "topic": "World and money"
+        },
+        {
+          "id": "r3",
+          "cluster": "mc6",
+          "topic": "Sports"
+        },
+        {
+          "id": "r4",
+          "cluster": "mc7",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "r5",
+          "cluster": "mc8",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "r6",
+          "cluster": "mc9",
+          "topic": "World and money"
+        },
+        {
+          "id": "r7",
+          "cluster": "mc10",
+          "topic": "Sports"
+        },
+        {
+          "id": "r8",
+          "cluster": "mc11",
+          "topic": "Screen and music"
+        },
+        {
+          "id": "r9",
+          "cluster": "mc0",
+          "topic": "Space and tech"
+        },
+        {
+          "id": "r10",
+          "cluster": "mc1",
+          "topic": "World and money"
+        }
+      ],
+      "expected_ids": [
+        "f1",
+        "f2",
+        "f3",
+        "f4",
+        "f5",
+        "f6",
+        "f7",
+        "f8",
+        "f9",
+        "f10",
+        "f11",
+        "f12",
+        "f13",
+        "f14",
+        "f15",
+        "f16",
+        "f17",
+        "f18",
+        "f19",
+        "f20",
+        "r6",
+        "r7",
+        "r8",
+        "r9",
+        "r10",
+        "r1",
+        "r2",
+        "r3",
+        "r4",
+        "r5"
+      ]
+    }
+  ]
+}

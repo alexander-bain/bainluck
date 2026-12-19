@@ -374,12 +374,15 @@ def test_award_year_word_does_not_collide_rookie_vs_person_of_the_year_14989():
             name="Will Cooper Flagg win Rookie of the Year?",
             resolution_date=future_iso,
         ),
-        960002: _detail_for(
-            960002,
-            [("Yes", 0.41), ("No", 0.59)],
-            stamp=stamp,
-            name="Will Taylor Swift be named Time Person of the Year?",
-            resolution_date=future_iso,
+        960002: dict(
+            _detail_for(
+                960002,
+                [("Yes", 0.41), ("No", 0.59)],
+                stamp=stamp,
+                name="Will Taylor Swift be named Time Person of the Year?",
+                resolution_date=future_iso,
+            ),
+            description="The magazine announces its annual choice every December.",
         ),
         960003: _detail_for(
             960003,
@@ -472,3 +475,55 @@ def test_writer_instructions_carry_context_subject_event_name_and_price_rules_14
     assert "the Super Bowl, not the stadium" in sys_prompt
     assert "elections, nominations and people who hold political office" in sys_prompt
     assert "No subject twice anywhere in the day" in sys_prompt
+
+
+@pytest.mark.parametrize(
+    "leaky_line",
+    (
+        "The market has this at a 62% chance.",
+        "Traders put the odds at 65 percent.",
+        "The YES contract currently trades at 70 cents.",
+        "Forecasts say odds are 60 in early polling.",
+        "Most analysts call this a 50-50 coin flip.",
+        "It is considered a toss-up heading into March.",
+        "A 3 in 4 chance heading into final voting.",
+    ),
+)
+def test_context_naming_market_number_or_odds_is_refused_call311(leaky_line: str):
+    now = _fixed_now()
+    details = _market_details_for_sample(now)
+    cards = _sample_written_cards()
+
+    assert has_context_lean_language(leaky_line)
+    bad_card = dict(cards[0], context=leaky_line)
+    reasons: list[str] = []
+    assert not validate_written_card(
+        bad_card,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed=(now.date() + timedelta(days=1)).isoformat(),
+        played_fps=set(),
+        reasons_out=reasons,
+    )
+    assert reasons == ["context_gives_away_lean"]
+
+
+def test_context_factual_non_probability_percent_still_passes_call311():
+    now = _fixed_now()
+    details = _market_details_for_sample(now)
+    details[900001]["description"] = "Top team holds a 65% home win record this year."
+    cards = _sample_written_cards()
+    ok_line = "Top team holds a 65% home win record."
+    assert not has_context_lean_language(ok_line)
+    ok_card = dict(cards[0], context=ok_line)
+    reasons: list[str] = []
+    assert validate_written_card(
+        ok_card,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed=(now.date() + timedelta(days=1)).isoformat(),
+        played_fps=set(),
+        reasons_out=reasons,
+    ), reasons

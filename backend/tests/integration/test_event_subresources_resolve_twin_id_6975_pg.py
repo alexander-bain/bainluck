@@ -1039,3 +1039,214 @@ async def test_team_progression_a_warm_canonical_slot_serves_a_cold_twin_id(
     assert league_context == [
         CANONICAL
     ], "the twin id composed again despite a warm canonical slot"
+
+
+def _history_holds_a_series(payload: dict) -> bool:
+    """Mirror frontend `historyHoldsASeries`: any non-empty chart series."""
+    for key in (
+        "history",
+        "espn_history",
+        "win_prob_history",
+        "aggregate_line",
+        "bookmaker_history",
+    ):
+        if payload.get(key):
+            return True
+    return False
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_has_price_history_false_implies_no_history_series_in_either_range_pg(
+    pg_engine, client, fake_redis, monkeypatch
+):
+    """Call 365 (#14341) Item 2: across 10 stored-row shapes x 7 states on real PG,
+    `has_price_history is False` guarantees `history` holds no series at 48h or all."""
+    from app import tasks as app_tasks
+    from app.models.models import ESPNSnapshot, Event, OddsSnapshot, WinProbSnapshot
+    from app.routes import events as events_route
+    from app.services.anchor_channel import duplicate_tag
+
+    monkeypatch.setattr(
+        app_tasks.materialize_finished_event_charts,
+        "apply_async",
+        lambda *a, **k: None,
+    )
+
+    now = dt.datetime.now(UTC).replace(microsecond=0)
+    states = [
+        ("scheduled_future", "scheduled", now + dt.timedelta(days=2), None),
+        ("scheduled_near", "scheduled", now + dt.timedelta(hours=2), None),
+        ("live", "live", now - dt.timedelta(hours=1), None),
+        ("completed_recent", "completed", now - dt.timedelta(hours=4), now - dt.timedelta(hours=1)),
+        ("completed_old", "completed", now - dt.timedelta(days=5), now - dt.timedelta(days=5) + dt.timedelta(hours=3)),
+        ("closed_old", "closed", now - dt.timedelta(days=4), now - dt.timedelta(days=4) + dt.timedelta(hours=3)),
+        ("postponed", "postponed", now + dt.timedelta(hours=6), None),
+    ]
+    shapes = (
+        "none",
+        "priced_odds",
+        "spread_total_only",
+        "old_priced_odds",
+        "null_odds",
+        "espn_prob",
+        "espn_score_only",
+        "wp_null",
+        "wp_priced",
+        "twin_espn_only",
+    )
+
+    base_eid = 90_143_410
+    twin_base = 90_143_510
+    created_eids = [base_eid + i for i in range(len(states) * len(shapes))] + [
+        twin_base + i for i in range(len(states) * len(shapes))
+    ]
+    cases: list[tuple[int, str, str]] = []
+    try:
+        async with AsyncSession(pg_engine) as session:
+            sport_id = await _sport_id(session, SPORT_KEY, "EPL", S_EPL)
+            await session.execute(delete(ESPNSnapshot).where(ESPNSnapshot.event_id.in_(created_eids)))
+            await session.execute(delete(WinProbSnapshot).where(WinProbSnapshot.event_id.in_(created_eids)))
+            await session.execute(delete(OddsSnapshot).where(OddsSnapshot.event_id.in_(created_eids)))
+            await session.execute(delete(Event).where(Event.id.in_(created_eids)))
+            await session.commit()
+
+            idx = 0
+            for state_label, ev_status, commence, completed_at in states:
+                for shape in shapes:
+                    eid = base_eid + idx
+                    tid = twin_base + idx
+                    suffix = f"{chr(65 + idx // 26)}{chr(65 + idx % 26)}"
+                    home_name = f"Northridge {suffix}"
+                    away_name = f"Harbor {suffix}"
+                    idx += 1
+                    session.add(
+                        Event(
+                            id=eid,
+                            sport_id=sport_id,
+                            home_team_name=home_name,
+                            away_team_name=away_name,
+                            commence_time=commence,
+                            completed_at=completed_at,
+                            status=ev_status,
+                        )
+                    )
+                    if shape == "twin_espn_only":
+                        session.add(
+                            Event(
+                                id=tid,
+                                sport_id=sport_id,
+                                home_team_name=f"{home_name} FC",
+                                away_team_name=f"{away_name} FC",
+                                commence_time=commence,
+                                status="scheduled",
+                                event_tags=[duplicate_tag(eid)],
+                            )
+                        )
+                        session.add(
+                            ESPNSnapshot(
+                                event_id=tid,
+                                captured_at=commence,
+                                home_score=1,
+                                away_score=0,
+                            )
+                        )
+                    elif shape == "priced_odds":
+                        session.add(
+                            OddsSnapshot(
+                                event_id=eid,
+                                bookmaker="draftkings",
+                                home_win_probability=0.55,
+                                away_win_probability=0.45,
+                                captured_at=now - dt.timedelta(minutes=30),
+                            )
+                        )
+                    elif shape == "spread_total_only":
+                        session.add(
+                            OddsSnapshot(
+                                event_id=eid,
+                                bookmaker="fanduel",
+                                home_spread=-1.5,
+                                over_under=2.5,
+                                captured_at=now - dt.timedelta(minutes=30),
+                            )
+                        )
+                    elif shape == "old_priced_odds":
+                        session.add(
+                            OddsSnapshot(
+                                event_id=eid,
+                                bookmaker="betmgm",
+                                home_win_probability=0.60,
+                                away_win_probability=0.40,
+                                captured_at=now - dt.timedelta(days=10),
+                            )
+                        )
+                    elif shape == "null_odds":
+                        session.add(
+                            OddsSnapshot(
+                                event_id=eid,
+                                bookmaker="draftkings",
+                                captured_at=now - dt.timedelta(minutes=20),
+                            )
+                        )
+                    elif shape == "espn_prob":
+                        session.add(
+                            ESPNSnapshot(
+                                event_id=eid,
+                                captured_at=now - dt.timedelta(minutes=15),
+                                home_win_probability=0.61,
+                                away_win_probability=0.39,
+                            )
+                        )
+                    elif shape == "espn_score_only":
+                        session.add(
+                            ESPNSnapshot(
+                                event_id=eid,
+                                captured_at=now - dt.timedelta(minutes=15),
+                                home_score=2,
+                                away_score=1,
+                            )
+                        )
+                    elif shape == "wp_null":
+                        session.add(
+                            WinProbSnapshot(
+                                event_id=eid,
+                                source="kalshi",
+                                captured_at=now - dt.timedelta(minutes=15),
+                            )
+                        )
+                    elif shape == "wp_priced":
+                        session.add(
+                            WinProbSnapshot(
+                                event_id=eid,
+                                source="kalshi",
+                                captured_at=now - dt.timedelta(minutes=15),
+                                home_win_probability=0.64,
+                                away_win_probability=0.36,
+                            )
+                        )
+                    cases.append((eid, state_label, shape))
+            await session.commit()
+
+        events_route._event_detail_cache.clear()
+        for eid, state_label, shape in cases:
+            detail = await _get(client, f"/api/events/{eid}")
+            h48 = await _get(client, f"/api/events/{eid}/history?hours=48")
+            hall = await _get(client, f"/api/events/{eid}/history?range=all")
+            holds_any = _history_holds_a_series(h48) or _history_holds_a_series(hall)
+            if detail["has_price_history"] is False:
+                assert not holds_any, (
+                    f"has_price_history=False but history holds a series for "
+                    f"({state_label}, {shape}): h48={h48} hall={hall}"
+                )
+            if shape in ("none", "twin_espn_only"):
+                assert detail["has_price_history"] is False, (state_label, shape)
+            else:
+                assert detail["has_price_history"] is True, (state_label, shape)
+    finally:
+        async with AsyncSession(pg_engine) as clean_session:
+            await clean_session.execute(delete(ESPNSnapshot).where(ESPNSnapshot.event_id.in_(created_eids)))
+            await clean_session.execute(delete(WinProbSnapshot).where(WinProbSnapshot.event_id.in_(created_eids)))
+            await clean_session.execute(delete(OddsSnapshot).where(OddsSnapshot.event_id.in_(created_eids)))
+            await clean_session.execute(delete(Event).where(Event.id.in_(created_eids)))
+            await clean_session.commit()

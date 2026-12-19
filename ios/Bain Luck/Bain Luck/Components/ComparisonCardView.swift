@@ -81,10 +81,16 @@ struct ComparisonCardView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 14)
 
-            // Leaderboard rows
-            VStack(spacing: 0) {
-                ForEach(Array(listedOutcomes.enumerated()), id: \.element.outcome.id) { _, item in
-                    outcomeRow(item.outcome, isLeader: item.isLeader)
+            if data.isProbabilityWithheld {
+                Text(EventAtlasStates11666.noRecentPrice)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(DS.textSecondaryReadable)
+            } else {
+                // Leaderboard rows
+                VStack(spacing: 0) {
+                    ForEach(Array(listedOutcomes.enumerated()), id: \.element.outcome.id) { _, item in
+                        outcomeRow(item.outcome, isLeader: item.isLeader)
+                    }
                 }
             }
 

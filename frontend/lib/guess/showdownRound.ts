@@ -1,4 +1,4 @@
-import { RODEO_TOPICS, type RodeoCard } from "./rodeo";
+import { cleanRodeoCardSub, dealUnplayedFirst, hasRodeoCardWords, RODEO_TOPICS, sanitizeRodeoBank, type RodeoCard } from "./rodeo";
 import type { ShowdownPublicCard } from "./showdownApi";
 import { MAX_PLAYERS, PURE_LUCK, SHOWDOWN_CARDS, type Seat } from "./showdown";
 
@@ -56,6 +56,7 @@ function isValidServerRound(
         c &&
         typeof c.id === "string" &&
         typeof c.prompt === "string" &&
+        hasRodeoCardWords(c) &&
         typeof c.sub === "string" &&
         typeof c.topic === "string",
     ) &&
@@ -71,7 +72,7 @@ function isValidServerRound(
   );
 }
 
-function isRound(value: unknown): value is ShowdownRound {
+function isRoundStructure(value: unknown, requireCardWords: boolean): value is ShowdownRound {
   if (!value || typeof value !== "object") return false;
   const r = value as Partial<ShowdownRound>;
   if (r.phase !== "guess" && r.phase !== "reveal") return false;
@@ -105,6 +106,7 @@ function isRound(value: unknown): value is ShowdownRound {
         c &&
         typeof c.id === "string" &&
         typeof c.prompt === "string" &&
+        (!requireCardWords || hasRodeoCardWords(c)) &&
         typeof c.sub === "string" &&
         RODEO_TOPICS.includes(c.topic) &&
         Number.isInteger(c.answer) &&
@@ -140,6 +142,39 @@ function isRound(value: unknown): value is ShowdownRound {
   );
 }
 
+function repairLocalRoundCards(
+  round: ShowdownRound,
+  replacementBank?: readonly RodeoCard[],
+  seenIds: readonly string[] = [],
+): ShowdownRound | null {
+  const cleanedCards = round.cards.map((c) => ({ ...c, sub: cleanRodeoCardSub(c.sub) }));
+  if (cleanedCards.every((c) => hasRodeoCardWords(c))) {
+    return { ...round, cards: cleanedCards };
+  }
+  if (!replacementBank || round.serverRound) return null;
+  const locked = round.index + (round.phase === "reveal" ? 1 : 0);
+  // Already-scored cards cannot be replaced cleanly without invalidating locked misses.
+  if (cleanedCards.slice(0, locked).some((c) => !hasRodeoCardWords(c))) return null;
+
+  const validBank = sanitizeRodeoBank(replacementBank);
+  const keptIds = new Set(cleanedCards.filter((c) => hasRodeoCardWords(c)).map((c) => c.id));
+  const pool = validBank.filter((c) => !keptIds.has(c.id));
+  const order = dealUnplayedFirst(pool, [...seenIds]);
+  let cursor = 0;
+  const nextCards = cleanedCards.map((c, idx) => {
+    if (idx < locked || hasRodeoCardWords(c)) return c;
+    const replacement = cursor < order.length ? pool[order[cursor++]] : null;
+    return replacement;
+  });
+  if (nextCards.some((c) => c === null)) return null;
+  const resolvedCards = nextCards as RodeoCard[];
+  const nextAnswers =
+    round.answers.length === resolvedCards.length
+      ? resolvedCards.map((c) => c.answer)
+      : round.answers;
+  return { ...round, cards: resolvedCards, answers: nextAnswers };
+}
+
 function slot(owner: string | null): string {
   return owner
     ? `bainluck:guess:showdown-round:v1:user:${owner}`
@@ -173,11 +208,16 @@ export function saveShowdownSeatToken(roundCode: string, seatToken: string, owne
 }
 
 /** Load an in-progress Showdown round for the current signed-in user or guest, if valid. */
-export function loadShowdownRound(owner: string | null): ShowdownRound | null {
+export function loadShowdownRound(
+  owner: string | null,
+  replacementBank?: readonly RodeoCard[],
+  seenIds: readonly string[] = [],
+): ShowdownRound | null {
   try {
     const raw = window.localStorage.getItem(slot(owner));
     const round: unknown = raw ? JSON.parse(raw) : null;
-    return isRound(round) ? round : null;
+    if (!isRoundStructure(round, !replacementBank)) return null;
+    return repairLocalRoundCards(round, replacementBank, seenIds);
   } catch {
     return null;
   }

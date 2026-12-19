@@ -2789,6 +2789,29 @@ def get_sport_prefix_for_category(llm_category: str) -> Optional[str]:
     return LLM_CATEGORY_TO_SPORT_PREFIX.get(llm_category)
 
 
+_KALSHI_BUCKET_CACHE: dict[int, tuple[int, dict[str, list[tuple[str, str]]], list[tuple[str, str]]]] = {}
+
+
+def _kalshi_prefix_buckets(
+    mapping: dict[str, str],
+) -> tuple[dict[str, list[tuple[str, str]]], list[tuple[str, str]]]:
+    key = id(mapping)
+    cached = _KALSHI_BUCKET_CACHE.get(key)
+    if cached is not None and cached[0] == len(mapping):
+        return cached[1], cached[2]
+    buckets: dict[str, list[tuple[str, str]]] = {}
+    short: list[tuple[str, str]] = []
+    for prefix, sport_key in sorted(
+        mapping.items(), key=lambda kv: len(kv[0]), reverse=True
+    ):
+        if len(prefix) < 4:
+            short.append((prefix, sport_key))
+        else:
+            buckets.setdefault(prefix[:4], []).append((prefix, sport_key))
+    _KALSHI_BUCKET_CACHE[key] = (len(mapping), buckets, short)
+    return buckets, short
+
+
 def get_sport_key_from_ticker(external_id: str) -> Optional[str]:
     """Get the Odds API sport key for a Kalshi ticker (game-level or futures).
 
@@ -2826,15 +2849,23 @@ def get_sport_key_from_ticker(external_id: str) -> Optional[str]:
     if any(ext_lower.startswith(p) for p in KALSHI_TICKER_PREFIXES_NOT_A_SPORT):
         return None
     # Game-level tickers first, then futures; longest prefix wins within each.
+    stem = ext_lower[:4] if len(ext_lower) >= 4 else None
     for mapping in (KALSHI_TICKER_TO_SPORT_KEY, KALSHI_FUTURES_TICKER_TO_SPORT_KEY):
-        best_prefix: Optional[str] = None
-        for prefix in mapping:
-            if ext_lower.startswith(prefix) and (
-                best_prefix is None or len(prefix) > len(best_prefix)
-            ):
-                best_prefix = prefix
-        if best_prefix is not None:
-            return mapping[best_prefix]
+        buckets, short = _kalshi_prefix_buckets(mapping)
+        best_prefix_len = 0
+        best_key: Optional[str] = None
+        if stem is not None:
+            for prefix, sport_key in buckets.get(stem, ()):
+                if ext_lower.startswith(prefix):
+                    best_prefix_len = len(prefix)
+                    best_key = sport_key
+                    break
+        if short:
+            for prefix, sport_key in short:
+                if len(prefix) > best_prefix_len and ext_lower.startswith(prefix):
+                    return sport_key
+        if best_key is not None:
+            return best_key
     return None
 
 

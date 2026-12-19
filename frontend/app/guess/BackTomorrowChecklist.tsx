@@ -2,16 +2,33 @@
 
 import { useState } from "react";
 
+import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
 import { preloadFirebaseAuth } from "@/lib/firebase";
 
 import { VerdictCircleMark } from "./CardReveal";
 import SignInProviderButtons from "./SignInProviderButtons";
 
 /**
- * Call 252 (#15229): kept off until the App Store's version carries the game.
- * When false, the website draws a 2-row list ("1 of 2"); when true, 3 rows ("1 of 3").
+ * Call 252 (#15229) / #15585 (Ruling 778: C): on Apple devices that can install
+ * the app, the "Get the app" row is on; on non-Apple devices it stays off so
+ * the result screen stays unchanged ("0 of 2").
  */
-export const SHOW_WEBSITE_GET_APP_ROW = false;
+export const SHOW_WEBSITE_GET_APP_ROW = true;
+
+/**
+ * Whether this browser runs on an Apple device that can install the Bain Luck
+ * app (iPhone, iPad, iPod, iPadOS desktop-mode Macintosh, or macOS). Devices
+ * such as Android, Windows, Linux, or ChromeOS cannot install from the Apple
+ * App Store and return false.
+ */
+export function canInstallAppleApp(nav?: {
+  userAgent?: string;
+}): boolean {
+  const src = nav ?? (typeof navigator !== "undefined" ? navigator : undefined);
+  if (!src) return false;
+  const ua = (src.userAgent || "").toLowerCase();
+  return /iphone|ipad|ipod|macintosh|mac os x/.test(ua);
+}
 
 /**
  * Call 265 (#15261): kept off until the morning daily email can actually send (#15245).
@@ -147,6 +164,7 @@ export function BackTomorrowChecklist({
 }) {
   const [signInChoicesOpen, setSignInChoicesOpen] = useState(false);
   const supportsSignInChoices = Boolean(onSignInWithApple && onSignInWithGoogle);
+  const getAppHref = appStoreCampaignUrl(APP_STORE_CAMPAIGNS.gameGetTheApp);
   const rows = [
     {
       ...BACK_TOMORROW_CHECKLIST_COPY.signIn,
@@ -202,7 +220,7 @@ export function BackTomorrowChecklist({
             className="rounded-2xl border border-surface-border bg-surface-elevated/50 px-3 py-2.5 space-y-2.5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex min-w-[180px] flex-1 items-start gap-2.5">
+              <div className="flex min-w-[140px] flex-1 items-start gap-2.5">
                 {row.done ? (
                   <VerdictCircleMark
                     outcome="right"
@@ -225,14 +243,27 @@ export function BackTomorrowChecklist({
                 </div>
               </div>
               {!row.done && !(row.id === "sign-in" && supportsSignInChoices && signInChoicesOpen) ? (
-                <button
-                  type="button"
-                  onClick={row.onAction}
-                  data-testid={`checklist-btn-${row.id}`}
-                  className="min-h-[44px] shrink-0 rounded-xl bg-text-primary px-4 text-sm font-black text-white active:scale-95"
-                >
-                  {row.button}
-                </button>
+                row.id === "get-app" ? (
+                  <a
+                    href={getAppHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={row.onAction}
+                    data-testid={`checklist-btn-${row.id}`}
+                    className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-xl bg-text-primary px-4 text-sm font-black text-white active:scale-95"
+                  >
+                    {row.button}
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={row.onAction}
+                    data-testid={`checklist-btn-${row.id}`}
+                    className="min-h-[44px] shrink-0 rounded-xl bg-text-primary px-4 text-sm font-black text-white active:scale-95"
+                  >
+                    {row.button}
+                  </button>
+                )
               ) : row.done && row.id === "challenge" && challengeCopied ? (
                 <span
                   className="shrink-0 text-sm font-black text-accent-brand"
@@ -400,5 +431,114 @@ export function SoloBoardInviteCard({
         </button>
       )}
     </div>
+  );
+}
+
+export const COME_BACK_ASK_COPY = {
+  heading: "Tomorrow's game, on your phone.",
+  reasons: [
+    "A reminder at 9:00 AM when the cards are ready",
+    "A 1 on the icon until the day is played",
+    "The crown icon for winning a group",
+  ],
+  getApp: "Get the app",
+  emailInstead: "Email me instead",
+  noThanks: "No thanks",
+  emailNote: "Email is not ready yet.",
+  appDoneNote: "Thanks, noted.",
+} as const;
+
+/**
+ * #15642 Slice 3: The one come-back ask on Daily results ("Tomorrow's game,
+ * on your phone."), folding in the `notify_channel` one-tap choices under the
+ * button while keeping their analytics/funnel event names intact.
+ */
+export function ComeBackAskCard({
+  done = false,
+  notifyAnswer = null,
+  onGetApp,
+  onEmailInstead,
+  onNoThanks,
+}: {
+  done?: boolean;
+  notifyAnswer?: string | null;
+  onGetApp: () => void;
+  onEmailInstead: () => void;
+  onNoThanks: () => void;
+}) {
+  if (notifyAnswer === "dont") return null;
+
+  const getAppHref = appStoreCampaignUrl(APP_STORE_CAMPAIGNS.gameGetTheApp);
+  const appTapped = done;
+  const emailTapped = !appTapped && notifyAnswer === "email";
+
+  return (
+    <section
+      className="rounded-3xl bg-text-primary p-4 text-white space-y-3"
+      data-testid="come-back-ask-card"
+      data-done={appTapped ? "yes" : "no"}
+    >
+      <div className="flex items-start gap-2.5">
+        {appTapped && <VerdictCircleMark outcome="right" testId="come-back-get-app-mark" />}
+        <h2 className="text-base font-black leading-snug text-white">
+          {COME_BACK_ASK_COPY.heading}
+        </h2>
+      </div>
+
+      <ul className="space-y-1.5 text-sm font-medium text-white" data-testid="come-back-ask-reasons">
+        {COME_BACK_ASK_COPY.reasons.map((reason) => (
+          <li key={reason} className="flex items-start gap-2 leading-snug">
+            <span className="mt-0.5 font-black text-white" aria-hidden="true">
+              ✓
+            </span>
+            <span>{reason}</span>
+          </li>
+        ))}
+      </ul>
+
+      <div className="space-y-1.5 pt-0.5">
+        <a
+          href={getAppHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={onGetApp}
+          data-testid="come-back-get-app-button"
+          className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-surface-card px-4 text-sm font-black text-text-primary transition-transform active:scale-95"
+        >
+          {COME_BACK_ASK_COPY.getApp}
+        </a>
+        <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-1">
+          <button
+            type="button"
+            disabled={emailTapped}
+            aria-pressed={emailTapped}
+            onClick={onEmailInstead}
+            data-testid="come-back-email-button"
+            className="inline-flex min-h-[44px] items-center justify-center px-2 text-xs font-bold text-white underline underline-offset-4 transition-opacity active:opacity-75 disabled:opacity-70"
+          >
+            {COME_BACK_ASK_COPY.emailInstead}
+          </button>
+          <button
+            type="button"
+            onClick={onNoThanks}
+            data-testid="come-back-no-thanks-button"
+            className="inline-flex min-h-[44px] items-center justify-center px-2 text-xs font-bold text-white underline underline-offset-4 transition-opacity active:opacity-75"
+          >
+            {COME_BACK_ASK_COPY.noThanks}
+          </button>
+        </div>
+      </div>
+
+      {appTapped && (
+        <p className="text-sm font-semibold text-white" data-testid="come-back-ask-note">
+          {COME_BACK_ASK_COPY.appDoneNote}
+        </p>
+      )}
+      {emailTapped && (
+        <p className="text-sm font-semibold text-white" data-testid="come-back-ask-note">
+          {COME_BACK_ASK_COPY.emailNote}
+        </p>
+      )}
+    </section>
   );
 }

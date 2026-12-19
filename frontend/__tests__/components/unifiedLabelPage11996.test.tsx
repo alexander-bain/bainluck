@@ -93,16 +93,18 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
       clearSecret: jest.fn(),
     };
     const adminHtml = renderToStaticMarkup(React.createElement(UnifiedLabelPage));
-    expect(adminHtml).toContain("Morning card grade");
-    expect(adminHtml).toContain("/grade/pair");
-    expect(adminHtml).toContain("/grade/groupings");
+    // Call 373 item 2: footer links to other grading screens are removed from Shell;
+    // waiting admin screens appear as inbox rows only when they have work waiting.
+    expect(adminHtml).not.toContain("Morning card grade");
+    expect(adminHtml).not.toContain("/grade/pair");
+    expect(adminHtml).not.toContain("/grade/groupings");
 
     const labelPageSrc = fs.readFileSync(
       path.resolve(__dirname, "../../app/grade/label/page.tsx"),
       "utf-8",
     );
-    expect(labelPageSrc).toContain("examples ·");
-    expect(labelPageSrc).not.toContain("ex ·");
+    expect(labelPageSrc).toContain("left");
+    expect(labelPageSrc).not.toContain("examples ·");
     expect(labelPageSrc).toContain("aria-pressed={false}");
     expect(labelPageSrc).toContain("[@media(hover:hover)]:hover:bg-surface-elevated");
   });
@@ -121,6 +123,26 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
       expect(src).not.toMatch(/\bbg-(?:slate|gray|zinc|neutral|stone)-9\d\d\b/);
       expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     }
+  });
+
+  test("one fun grade covers two full titles side by side with their class", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(UnifiedLabelCard, {
+        kind: "compare_pair",
+        prompt: "Would these be fun together?",
+        card: {
+          layout: "fun_pair",
+          context_line: "Rivals",
+          card_a: { label: "A", title: "Blue orchard", preview_rows: [{ label: "Ignore", percent: 12 }] },
+          card_b: { label: "B", title: "Gold orchard" },
+          what_to_check: [],
+        },
+      }),
+    );
+    for (const text of ["grid-cols-2", "Blue orchard", "Gold orchard", "Rivals"]) {
+      expect(html).toContain(text);
+    }
+    expect(html).not.toMatch(/Compare A vs B|Ignore|%/);
   });
 
   test("UnifiedLabelCard renders all three question kinds as real phone reader cards without internal notes", () => {

@@ -3,6 +3,7 @@
 import Link from "next/link";
 
 import CalibrationChart from "@/components/CalibrationChart";
+import EvalsRefreshNotice from "@/components/evals/EvalsRefreshNotice";
 import EvalsSection from "@/components/evals/EvalsSection";
 import Figure, { Exhibit } from "@/components/evals/Figure";
 import RepoRefLink from "@/components/evals/RepoRefLink";
@@ -69,15 +70,36 @@ export default function ForwardRecordSection({ state }: { state: ForwardRecordSt
     >
       <div data-forward-status={state.status} className="space-y-4">
         {state.status === "loading" && (
-          <p className="text-caption text-text-secondary">{FORWARD_COPY.loading}</p>
+          <div className="min-h-[718px]" data-testid="evals-forward-loading">
+            <p className="text-caption text-text-secondary">{FORWARD_COPY.loading}</p>
+          </div>
         )}
         {state.status === "unavailable" && (
-          <p className="text-caption text-text-secondary" data-testid="evals-forward-unavailable">
-            {FORWARD_COPY.unavailable}
-          </p>
+          <div className="space-y-2">
+            <p className="text-caption text-text-secondary" data-testid="evals-forward-unavailable">
+              {FORWARD_COPY.unavailable}
+            </p>
+            {state.reason === "error" && state.onRetry && (
+              <button
+                type="button"
+                onClick={state.onRetry}
+                data-testid="evals-forward-retry"
+                className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-3 text-caption font-semibold text-text-primary hover:bg-surface-border transition-colors"
+              >
+                Try again
+              </button>
+            )}
+          </div>
         )}
         {ready && (
           <>
+            {ready.refreshError && ready.onRetry && (
+              <EvalsRefreshNotice
+                message={ready.refreshError}
+                onRetry={ready.onRetry}
+                testId="evals-forward-retry"
+              />
+            )}
             {ready.view.proof && (
               <p className="text-body text-text-primary" data-testid="evals-forward-proof">
                 {FORWARD_COPY.proofBefore}{" "}

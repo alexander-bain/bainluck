@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Live running scoreboard shown during play in the Daily Game (`#14822` Row A9 / Decision `670: A`).
@@ -47,6 +48,7 @@ nonisolated enum DailyGameWinChanceA9 {
 
     enum EntryOrigin: Equatable, Sendable {
         case here
+        case server
         case link
         case house
     }
@@ -89,13 +91,30 @@ nonisolated enum DailyGameWinChanceA9 {
         }
     }
 
-    /// Mirrors `startGuess` for non-tap cards in `frontend/lib/guess/engine.ts:143-148`.
+    /// Mirrors backend `guess_daily._seeded_rng` (first 4 SHA-256 bytes, big-endian, into Mulberry32).
+    static func coinSeeded(_ seed: String) -> () -> Double {
+        let digest = Array(SHA256.hash(data: Data(seed.utf8)))
+        var a = (UInt32(digest[0]) << 24)
+            | (UInt32(digest[1]) << 16)
+            | (UInt32(digest[2]) << 8)
+            | UInt32(digest[3])
+        return {
+            a = a &+ UInt32(0x6d2b79f5)
+            var t = a
+            t = (t ^ (t >> 15)) &* (t | 1)
+            t ^= t &+ ((t ^ (t >> 7)) &* (t | 61))
+            let out = t ^ (t >> 14)
+            return Double(out) / 4294967296.0
+        }
+    }
+
+    /// Mirrors server `_slider_middle_guess` (`guess_daily.py`) and `coinGuess` slider fallback.
     static func coinSliderStartGuess(for card: DailyGameCard12619) -> Int {
         switch card.kind {
         case .chance:
             return 50
         case .count:
-            return Int((Double(card.maxCount ?? 0) / 2.0).rounded(.toNearestOrAwayFromZero))
+            return max(0, (card.maxCount ?? 0) / 2)
         case .duo:
             return 50 * DailyGameScoring12619.duoBase + 50
         case .side, .versus, .four, .leader:
@@ -123,8 +142,10 @@ nonisolated enum DailyGameWinChanceA9 {
             return drawn
         }
         let count = max(1, DailyGameScoring12619.optionCount(card))
-        let draw = seeded("\(pack.code):coin:\(card.id)")()
-        return Int(floor(draw * Double(count)))
+        let seedBase = !pack.code.isEmpty ? pack.code : pack.id
+        let cardKey = !card.id.isEmpty ? card.id : String(index)
+        let draw = coinSeeded("\(seedBase):coin:\(cardKey)")()
+        return Int(floor(draw * Double(count))) % count
     }
 
     static func coinEntry(for pack: DailyGamePack12619) -> PlayerEntry {

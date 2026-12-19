@@ -43,6 +43,7 @@ permissions:
   pull-requests: read
   actions: read
   deployments: read
+  packages: read
 
 jobs:
   change-scope:
@@ -762,7 +763,10 @@ jobs:
 
     services:
       postgres:
-        image: postgres:15
+        image: ghcr.io/alexander-bain/bainluck/postgres:15
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -781,7 +785,10 @@ jobs:
       # fail-open behaviour is exactly what it was. Only the #7351 step names
       # this port.
       redis:
-        image: redis:7
+        image: ghcr.io/alexander-bain/bainluck/redis:7
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         ports:
           - 56379:6379
         options: >-
@@ -3686,6 +3693,10 @@ jobs:
         id: db_676_daily_schedule_override_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label daily676 --junit /tmp/daily676-junit.xml --log /tmp/daily676.txt --expected 5 -- tests/integration/test_guess_daily_schedule_override_pg_676.py -v -rs -p no:cacheprovider
+      - name: "#15676 Call 389 why-not-card parity with Daily/Rodeo writers (real Postgres)"
+        id: db_15676_call389_why_not_card_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-pg-junit-gate.sh --label call389_15676 --junit /tmp/call389_15676-junit.xml --log /tmp/call389_15676.txt --expected 1 -- tests/integration/test_guess_why_not_card_pg_call389.py -v -rs -p no:cacheprovider
       - name: "#55-A shared tail 3 — provision the pinned retry-once plugin"
         id: db_004a_55a_shared_tail_retry_once_plugin_3
         if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
@@ -4003,6 +4014,10 @@ jobs:
         # strawman proves the cases measure the fix.
         if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
         run: "set -o pipefail\npython -m pytest tests/integration/test_search_city_rank_ties_pg_9940.py \\\n  -v -rs 2>&1 | tee /tmp/cityrankties.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/cityrankties.txt; then\n  echo \"::error::#9940 city rank-ties contract SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
+      - name: "#15675 Search practice verifies the split before reading grades (real Postgres)"
+        id: db_15675_search_practice
+        if: ${{ !cancelled() && (matrix.group == 'shared-tail-3' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-pg-junit-gate.sh --label practice15675 --junit /tmp/practice15675-junit.xml --log /tmp/practice15675.txt --expected 1 -- tests/integration/test_search_practice_pg_15675.py
       - name: "#10024 'dodgers world series' reaches the World Series board, not No results (real Postgres)"
         id: db_219_10024_dodgers_world_series_reaches_the_w
         # PILLAR: DISCOVER. SHIP: searching a team plus its competition answers
@@ -5175,6 +5190,10 @@ jobs:
         id: db_15024_guess_user_games_sync_pg
         if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
         run: bash ../.github/scripts/run-pg-junit-gate.sh --label guesssync15024 --junit /tmp/guesssync15024-junit.xml --log /tmp/guesssync15024.txt --expected 2 -- tests/integration/test_guess_user_games_sync_15024_pg.py -v -rs -p no:cacheprovider
+      - name: "840: D search completions stage timeout savepoint isolation (real Postgres)"
+        id: db_840d_search_completions_pg
+        if: ${{ !cancelled() && (matrix.group == 'isolated-2' && needs.change-scope.outputs.reuse != 'true') }}
+        run: bash ../.github/scripts/run-pg-junit-gate.sh --label completions840d --junit /tmp/completions840d-junit.xml --log /tmp/completions840d.txt --expected 2 -- tests/integration/test_search_completions_pg_840d.py -v -rs -p no:cacheprovider
   # The existing required context stays non-matrix. A failed, cancelled or
   # unexpectedly skipped worker must never satisfy branch protection as green.
   # Frontend-only candidates retain the original intentional job-level skip.
@@ -5228,7 +5247,10 @@ jobs:
         working-directory: backend
     services:
       postgres:
-        image: postgres:15
+        image: ghcr.io/alexander-bain/bainluck/postgres:15
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -5241,7 +5263,10 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       redis:
-        image: redis:7
+        image: ghcr.io/alexander-bain/bainluck/redis:7
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         ports:
           - 56379:6379
         options: >-

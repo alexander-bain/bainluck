@@ -161,6 +161,11 @@ AT_RISK_LIVE_LEAD_DAYS = 14
 #: before its live-tier departure is flagged as urgent.
 AT_RISK_GRACE_DAYS = 2
 
+#: Max age gap before ``market_settled_ts`` where a market's stored
+#: ``resolution_date`` (from ``close_time``) can lag its venue ``settlement_ts``,
+#: leaving it on Kalshi's live tier when ``/historical/*`` returns 404 (#14296).
+HISTORICAL_TO_LIVE_FALLBACK_DAYS = 7
+
 #: Gentle API pacing between requests (matches archive pacing, <=4 req/s).
 LIVE_PACING_S = 0.25
 LIVE_CANDLE_BATCH_SIZE = 10
@@ -242,6 +247,8 @@ def _default_state() -> dict[str, Any]:
         "historical_tier_outcomes": 0,
         "historical_tier_with_history": 0,
         "live_fallback_to_historical": 0,
+        "historical_fallback_to_live": 0,
+        "opening_probabilities_set": 0,
         "fetch_errors": 0,
         "runs": 0,
         # Consecutive runs that examined exactly `limit` outcomes. A rail
@@ -895,6 +902,8 @@ async def run_cliff_drain(
         "historical_tier_outcomes": 0,
         "historical_tier_with_history": 0,
         "live_fallback_to_historical": 0,
+        "historical_fallback_to_live": 0,
+        "opening_probabilities_set": 0,
         "fetch_errors": 0,
     }
     # Cumulative totals as they stood BEFORE this run — the base every
@@ -1231,6 +1240,8 @@ async def run_cliff_drain(
             "historical_tier_outcomes": state["historical_tier_outcomes"],
             "historical_tier_with_history": state["historical_tier_with_history"],
             "live_fallback_to_historical": state["live_fallback_to_historical"],
+            "historical_fallback_to_live": state["historical_fallback_to_live"],
+            "opening_probabilities_set": state["opening_probabilities_set"],
             "runs": state["runs"],
         },
         "fetched": state["outcomes_seen"],
@@ -1270,7 +1281,7 @@ async def run_cliff_drain(
     logger.info(
         "cliff drain: terminal=%s fetched=%s remaining=%s convergence=%s "
         "(%s/run) at_risk_ahead=%s expiring=%s hist_only=%s cutoff=%s (%s) "
-        "snapshots=%d skipped_dup=%d in %.1fs",
+        "snapshots=%d skipped_dup=%d opening_set=%d in %.1fs",
         summary["terminal"],
         summary["fetched"],
         _format_capped_count(remaining.get("count"), bool(remaining.get("capped"))),
@@ -1283,6 +1294,7 @@ async def run_cliff_drain(
         cutoff_source,
         run["snapshots_created"],
         run["snapshots_skipped_duplicate"],
+        run["opening_probabilities_set"],
         duration,
     )
     if include_diagnostics:
@@ -1781,6 +1793,60 @@ async def _try_historical_fallback(
     return batch
 
 
+async def _try_live_fallback(
+    *,
+    service: Any,
+    ticker: str,
+    outcome_id: int,
+    start_ts: int,
+    end_ts: int,
+    probe_empties: bool,
+    run: dict[str, int],
+    errors: list[str],
+) -> tuple[str, Optional[list[dict[str, Any]]]]:
+    """Fallback to live tier when archive 404s near ``historical_cutoff``.
+
+    Returns ``(status, batch)`` where ``status`` is one of ``"batch"``,
+    ``"error"``, ``"degenerate"``, ``"probed_empty"``, or ``"purged"``.
+    """
+    try:
+        candles = await service.get_market_candlesticks(
+            ticker=ticker,
+            period_interval=60,
+            start_ts=start_ts,
+            end_ts=end_ts,
+        )
+    except Exception as exc:
+        run["fetch_errors"] = run.get("fetch_errors", 0) + 1
+        errors.append(f"{ticker}: live fallback {str(exc)[:60]}")
+        return "error", None
+
+    if not candles:
+        if not probe_empties:
+            run["empty_purged"] = run.get("empty_purged", 0) + 1
+            return "purged", None
+        try:
+            market = await service.get_market(ticker)
+        except Exception:
+            run["empty_unprobed"] = run.get("empty_unprobed", 0) + 1
+            return "probed_empty", None
+        if market is not None:
+            run["empty_present"] = run.get("empty_present", 0) + 1
+            return "probed_empty", None
+        run["empty_purged"] = run.get("empty_purged", 0) + 1
+        return "probed_empty", None
+
+    batch = _candles_to_batch(candles, outcome_id=outcome_id, historical=False)
+    if not batch:
+        run["degenerate_candles"] = run.get("degenerate_candles", 0) + 1
+        return "degenerate", None
+    run["historical_fallback_to_live"] = (
+        run.get("historical_fallback_to_live", 0) + 1
+    )
+    run["live_tier_outcomes"] = run.get("live_tier_outcomes", 0) + 1
+    return "batch", batch
+
+
 class _LiveBatchFetcher:
     """Prefetch live-tier outcomes in Kalshi candlestick batches (#14884)."""
 
@@ -1906,16 +1972,38 @@ async def _drain_one(
             errors.append(f"{ticker}: {str(exc)[:80]}")
             return 0
         if raw_candles is None:
-            run["empty_purged"] = run.get("empty_purged", 0) + 1
-            return 0
-        if not raw_candles:
+            near_cutoff = (
+                cutoff is not None
+                and cutoff - resolution_date <= timedelta(days=HISTORICAL_TO_LIVE_FALLBACK_DAYS)
+            )
+            if not near_cutoff:
+                run["empty_purged"] = run.get("empty_purged", 0) + 1
+                return 0
+            fb_status, fb_batch = await _try_live_fallback(
+                service=service,
+                ticker=ticker,
+                outcome_id=outcome_id,
+                start_ts=start_ts,
+                end_ts=end_ts,
+                probe_empties=probe_empties,
+                run=run,
+                errors=errors,
+            )
+            if fb_status == "probed_empty":
+                return None
+            if fb_status != "batch" or fb_batch is None:
+                return 0
+            batch = fb_batch
+            used_historical_batch = False
+        elif not raw_candles:
             run["empty_unprobed"] = run.get("empty_unprobed", 0) + 1
             return 0
-        batch = _candles_to_batch(raw_candles, outcome_id=outcome_id, historical=True)
-        if not batch:
-            run["degenerate_candles"] = run.get("degenerate_candles", 0) + 1
-            return 0
-        used_historical_batch = True
+        else:
+            batch = _candles_to_batch(raw_candles, outcome_id=outcome_id, historical=True)
+            if not batch:
+                run["degenerate_candles"] = run.get("degenerate_candles", 0) + 1
+                return 0
+            used_historical_batch = True
     else:
         run["live_tier_outcomes"] = run.get("live_tier_outcomes", 0) + 1
         if prefetched_live_candles is not None:
@@ -2000,7 +2088,7 @@ async def _drain_one(
         run["live_tier_with_history"] = run.get("live_tier_with_history", 0) + 1
 
     earliest = batch[0]
-    await session.execute(
+    opening_res = await session.execute(
         text(
             """
             UPDATE futures_outcomes
@@ -2011,6 +2099,9 @@ async def _drain_one(
         ),
         {"prob": earliest["probability"], "ts": earliest["captured_at"], "id": outcome_id},
     )
+    raw_opening_rc = getattr(opening_res, "rowcount", 0)
+    if isinstance(raw_opening_rc, int) and not isinstance(raw_opening_rc, bool) and raw_opening_rc > 0:
+        run["opening_probabilities_set"] = run.get("opening_probabilities_set", 0) + int(raw_opening_rc)
     return len(new_batch)
 
 

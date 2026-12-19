@@ -47,8 +47,14 @@ struct ShowdownView14973: View {
 
     private func leaveSharePlayIfActive() {
         guard isSharePlaySessionViewActive else { return }
-        sharePlayVM.leaveGame()
-        sharePlayCoordinator.leaveSession()
+        if sharePlayVM.usesTransport(sharePlayCoordinator) {
+            let playerID = sharePlayVM.localPlayerID
+            sharePlayVM.leaveGame(notifyTransport: false)
+            sharePlayCoordinator.leaveSession(sending: .playerLeft(playerID: playerID))
+        } else {
+            sharePlayVM.leaveGame()
+            sharePlayCoordinator.leaveSession()
+        }
     }
 
     var body: some View {
@@ -72,9 +78,10 @@ struct ShowdownView14973: View {
                     if isSharePlaySessionViewActive {
                         ShowdownSharePlayGameView15250(
                             vm: sharePlayVM,
-                            errorMessage: sharePlayCoordinator.lastErrorMessage
+                            errorMessage: sharePlayCoordinator.lastErrorMessage,
+                            notifyTransportOnLeave: false
                         ) {
-                            sharePlayCoordinator.leaveSession()
+                            leaveSharePlayIfActive()
                         }
                     } else {
                         switch vm.phase {
@@ -156,8 +163,8 @@ struct ShowdownView14973: View {
         }
         #if os(iOS)
                 .sheet(isPresented: Binding(
-                    get: { sharePlayEnabled && sharePlayCoordinator.showingSharingSheet },
-                    set: { sharePlayCoordinator.showingSharingSheet = $0 }
+                    get: { sharePlayEnabled && sharePlayCoordinator.isPresentingSharingSheet(on: .showdown) },
+                    set: { sharePlayCoordinator.setPresentingSharingSheet($0, on: .showdown) }
                 )) {
                     GroupActivitySharingSheet15250(activity: ShowdownSharePlayActivity15250())
                 }
@@ -322,7 +329,7 @@ struct ShowdownView14973: View {
                 ShowdownSharePlayEntryCard15250(
                     errorMessage: sharePlayCoordinator.lastErrorMessage
                 ) {
-                    Task { await sharePlayCoordinator.startSharePlay() }
+                    Task { await sharePlayCoordinator.startSharePlay(from: .showdown) }
                 }
             }
 
@@ -445,11 +452,15 @@ struct ShowdownView14973: View {
                 .font(.title2.weight(.heavy))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("showdown14973.cardPrompt")
 
-            Text(card.sub)
-                .font(.subheadline)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
+            if !card.sub.isEmpty {
+                Text(card.sub)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.cardSub")
+            }
 
             if vm.phase == .guess {
                 Text(ShowdownCopy14973.guessPrompt)
@@ -467,7 +478,7 @@ struct ShowdownView14973: View {
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 12)
-                            PureLuckFaceView716A(pose: .picking, size: 28)
+                            PureLuckFaceView716A(pose: .picking, size: 40)
                                 .accessibilityIdentifier("showdown14973.luckGuess")
                         }
                     } else {
@@ -562,11 +573,17 @@ struct ShowdownView14973: View {
     @ViewBuilder
     private var finalSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(ShowdownCopy14973.finalHeadline(winners: vm.cardWinners))
-                .font(.title2.weight(.heavy))
-                .foregroundStyle(DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("showdown14973.finalHeadline")
+            HStack(alignment: .center, spacing: 10) {
+                if vm.seats.contains(where: \.isLuck) {
+                    PureLuckFaceView716A(pose: vm.finalPureLuckPose, size: 48)
+                        .accessibilityIdentifier("showdown14973.finalLuckFace")
+                }
+                Text(ShowdownCopy14973.finalHeadline(winners: vm.cardWinners))
+                    .font(.title2.weight(.heavy))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.finalHeadline")
+            }
 
             Text(ShowdownCopy14973.cardRuleLine)
                 .font(.subheadline)
@@ -645,6 +662,7 @@ struct ShowdownView14973: View {
             said: said,
             cardsRemain: cardsRemain,
             showSecond: vm.showSecondChanceColumn,
+            pureLuckPose: vm.standingsPureLuckPose,
             displayedChance: { vm.displayedChance(forSeat: $0) },
             chanceDelta: { vm.chanceDelta(forSeat: $0) },
             displayedSecondChance: { vm.displayedSecondChance(forSeat: $0) },
@@ -738,6 +756,7 @@ struct ShowdownStandingsBoardView14973: View {
     let said: [Int]?
     let cardsRemain: Bool
     let showSecond: Bool
+    var pureLuckPose: PureLuckPose716A = .idle
     let displayedChance: (Int) -> Int?
     let chanceDelta: (Int) -> Int?
     let displayedSecondChance: (Int) -> Int?
@@ -764,6 +783,12 @@ struct ShowdownStandingsBoardView14973: View {
             } else {
                 compactStandingsTable
             }
+
+            Text(ShowdownCopy14973.standingsMissRule)
+                .font(.caption)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("showdown14973.missRule")
         }
         .padding(16)
         .background(DS.cardBg)
@@ -790,7 +815,7 @@ struct ShowdownStandingsBoardView14973: View {
                         .frame(width: 52, alignment: .trailing)
                 }
                 Text(ShowdownCopy14973.columnCards)
-                    .frame(width: 44, alignment: .trailing)
+                    .frame(width: 54, alignment: .trailing)
                 if cardsRemain {
                     Text(showSecond ? ShowdownCopy14973.columnChance1st : ShowdownCopy14973.columnChanceToWin)
                         .frame(width: showSecond ? 58 : 74, alignment: .trailing)
@@ -809,11 +834,16 @@ struct ShowdownStandingsBoardView14973: View {
                 Divider()
                     .overlay(DS.border)
                 HStack(alignment: .top, spacing: 4) {
-                    Text(row.name)
-                        .font(.subheadline.weight(.heavy))
-                        .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .center, spacing: 6) {
+                        if row.isLuck {
+                            PureLuckFaceView716A(pose: pureLuckPose, size: 22)
+                        }
+                        Text(row.name)
+                            .font(.subheadline.weight(.heavy))
+                            .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     if let said, row.seat < said.count, let miss = row.last {
                         VStack(alignment: .trailing, spacing: 2) {
@@ -830,9 +860,11 @@ struct ShowdownStandingsBoardView14973: View {
                     }
 
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text("\(row.cardsWon)")
+                        Text(ShowdownCopy14973.cardsWonLabel(row.cardsWon))
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .foregroundStyle(DS.textPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         if hasPlayedCards {
                             Text(ShowdownCopy14973.totalMissSubline(row.totalMiss))
                                 .font(.caption2.monospacedDigit())
@@ -841,7 +873,7 @@ struct ShowdownStandingsBoardView14973: View {
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                     }
-                    .frame(width: 44, alignment: .trailing)
+                    .frame(width: 54, alignment: .trailing)
 
                     if cardsRemain, let shown = displayedChance(row.seat) {
                         chanceCell(shown: shown, delta: chanceDelta(row.seat), width: showSecond ? 58 : 74)
@@ -873,10 +905,15 @@ struct ShowdownStandingsBoardView14973: View {
 
     private func accessibilityStandingRow(row: ShowdownRules14919.CardStanding) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(row.name)
-                .font(.headline.weight(.heavy))
-                .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .center, spacing: 6) {
+                if row.isLuck {
+                    PureLuckFaceView716A(pose: pureLuckPose, size: 24)
+                }
+                Text(row.name)
+                    .font(.headline.weight(.heavy))
+                    .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if let said, row.seat < said.count, let miss = row.last {
                 Text("\(said[row.seat])% (\(ShowdownCopy14973.offByLabel(miss)))")
@@ -885,9 +922,10 @@ struct ShowdownStandingsBoardView14973: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            let cardsLabel = ShowdownCopy14973.cardsWonLabel(row.cardsWon)
             let cardsText = hasPlayedCards
-                ? "Cards: \(row.cardsWon) (\(ShowdownCopy14973.totalMissSubline(row.totalMiss)))"
-                : "Cards: \(row.cardsWon)"
+                ? "Cards: \(cardsLabel) (\(ShowdownCopy14973.totalMissSubline(row.totalMiss)))"
+                : "Cards: \(cardsLabel)"
             Text(cardsText)
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(DS.textPrimary)

@@ -23,9 +23,9 @@ from zoneinfo import ZoneInfo
 from typing import Annotated, Any, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import select, and_, or_, union, func, case, cast, any_, literal, Date, Integer, String, literal_column, text, true, false, Interval, exists
+from sqlalchemy import select, and_, or_, union, union_all, func, case, cast, any_, literal, Date, Integer, String, literal_column, text, true, false, Interval, exists
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import contains_eager, selectinload, aliased, load_only, defer
+from sqlalchemy.orm import contains_eager, joinedload, selectinload, aliased, load_only, defer
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.sql.visitors import replacement_traverse
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -121,6 +121,8 @@ from app.utils.recent_line_readings import (
     withhold_pinned_handicap_projection as _withhold_pinned_handicap_projection,
 )
 from app.utils.pregame_projection import (
+    REASON_READ_FAILED as _PREGAME_REASON_READ_FAILED,
+    UNAVAILABLE_KEY as _PREGAME_UNAVAILABLE_KEY,
     attach_pregame_projection,
     read_pregame_projections,
 )
@@ -301,7 +303,14 @@ from app.utils.search_intent import (
     parse_intent,
     promote_answering_rows,
 )
-from app.utils.explicit_search import explicit_search
+from app.utils.explicit_search import NumberSearchIntent, explicit_search, number_search_intent
+from app.utils.number_search import (
+    NUMBER_SEARCH_MAX_QUOTE_AGE,
+    NUMBER_SEARCH_POOL_LIMIT,
+    NUMBER_SEARCH_RESULT_LIMIT,
+    _market_category_matches,
+    select_number_search_markets,
+)
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
 from app.utils.search_cache import (
     SEARCH_CACHE_HEADER,
@@ -11828,6 +11837,271 @@ def _record_search_query(payload: dict, *, q: str, request: Request, current_use
         logger.warning("search-log dispatch failed: %s", exc)
 
 
+NUMBER_SEARCH_CACHE_TTL_SECONDS = 60
+
+
+def _parse_iso_utc(raw: Any) -> Optional[datetime]:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+
+def _recheck_cached_number_search_cards(payload: dict, *, now: datetime) -> dict:
+    """Re-verify 48h quote freshness and open resolution at display time (#15578)."""
+    futures = payload.get("futures")
+    if not isinstance(futures, list):
+        return payload
+    kept: list[dict] = []
+    for card in futures:
+        if not isinstance(card, dict):
+            continue
+        if card.get("no_recent_probability"):
+            continue
+        updated_at = _parse_iso_utc(card.get("prices_updated_at"))
+        if updated_at is None or updated_at > now or (now - updated_at) > NUMBER_SEARCH_MAX_QUOTE_AGE:
+            continue
+        res_dt = _parse_iso_utc(card.get("resolution_date"))
+        if res_dt is not None and res_dt <= now:
+            continue
+        kept.append(card)
+    out = dict(payload)
+    out["futures"] = kept
+    pagination = dict(payload.get("pagination") or {})
+    total = len(kept)
+    pagination["total_results"] = total
+    pagination["total_pages"] = 1 if total else 0
+    out["pagination"] = pagination
+    return out
+
+
+async def _run_number_search(
+    *,
+    db: AsyncSession,
+    q: str,
+    intent: NumberSearchIntent,
+    deadline: float,
+    now: datetime,
+    page: int,
+    per_page: int,
+    sport: Optional[str],
+    days_back: int,
+    include_upcoming: bool,
+    request: Request,
+    current_user: Optional[User],
+    debug_timing: bool,
+    cache_key: Optional[str] = None,
+) -> dict | None:
+    """Serve the four chance-based Search intents (#15578, 775: A) using Search's shape."""
+    import asyncio as _num_asyncio
+
+    t0 = time.perf_counter()
+    degraded: list[str] = []
+    formatted_futures: list[dict] = []
+    withheld_by_market: dict[int, set[int]] = {}
+    shed_ids: list[int] = []
+    selector_counts: dict[str, int] = {}
+    pool_ms = 0
+    withheld_ms = 0
+
+    try:
+        remaining = max(0.05, deadline - time.monotonic())
+        fresh_cutoff = now - NUMBER_SEARCH_MAX_QUOTE_AGE
+        from app.utils.futures_liveness import BOOK_REFUSED_KEY, VENUE_SETTLED_KEY
+
+        outcome_count_sq = (
+            select(func.count(FuturesOutcome.id))
+            .where(FuturesOutcome.market_id == FuturesMarket.id)
+            .scalar_subquery()
+        )
+        pool_filters = [
+            FuturesMarket.status == "open",
+            FuturesMarket.event_id.is_(None),
+            or_(
+                FuturesMarket.resolution_date.is_(None),
+                FuturesMarket.resolution_date > now,
+            ),
+            ~FuturesMarket.name.like("% vs %"),
+            ~FuturesMarket.name.like("% vs. %"),
+            FuturesMarket.market_metadata[VENUE_SETTLED_KEY].astext.is_(None),
+            FuturesMarket.market_metadata[BOOK_REFUSED_KEY].astext.is_(None),
+            FuturesMarket.outcomes.any(FuturesOutcome.last_updated >= fresh_cutoff),
+        ]
+        if intent.category is None:
+            if intent.kind in ("around_chance", "long_shots"):
+                yes_cond = func.lower(FuturesOutcome.name) == "yes"
+                if intent.kind == "around_chance" and intent.target_pct is not None:
+                    low_p = max(0.01, (intent.target_pct - 15) / 100.0)
+                    high_p = min(0.99, (intent.target_pct + 15) / 100.0)
+                    yes_cond = yes_cond & FuturesOutcome.current_probability.between(
+                        low_p, high_p
+                    )
+                pool_filters.extend([
+                    FuturesMarket.outcomes.any(yes_cond),
+                    FuturesMarket.outcomes.any(func.lower(FuturesOutcome.name) == "no"),
+                ])
+            else:
+                pool_filters.extend([
+                    ~FuturesMarket.outcomes.any(
+                        func.lower(FuturesOutcome.name).in_(("yes", "over", "above"))
+                    ),
+                    or_(
+                        outcome_count_sq == 2,
+                        FuturesMarket.outcomes.any(
+                            func.lower(FuturesOutcome.name).in_(("draw", "tie"))
+                        ),
+                        FuturesMarket.market_metadata["mutually_exclusive"].as_boolean().is_(True),
+                    ),
+                ])
+        pool_stmt = (
+            select(FuturesMarket)
+            .options(selectinload(FuturesMarket.outcomes))
+            .options(selectinload(FuturesMarket.sport))
+            .where(*pool_filters)
+            .order_by(
+                func.coalesce(
+                    func.nullif(FuturesMarket.volume_24h, 0),
+                    func.nullif(FuturesMarket.volume, 0),
+                    FuturesMarket.liquidity,
+                    0,
+                ).desc(),
+                FuturesMarket.id.asc(),
+            )
+            .limit(NUMBER_SEARCH_POOL_LIMIT)
+        )
+        pool_t0 = time.perf_counter()
+        pool_result = await _num_asyncio.wait_for(
+            db.execute(pool_stmt), timeout=remaining
+        )
+        pool_markets = list(pool_result.scalars().unique().all())
+        pool_ms = round((time.perf_counter() - pool_t0) * 1000)
+
+        # #15612: if a category was requested and no market in the pool matches it,
+        # fall back to ordinary Search rather than returning an empty number-search page.
+        if intent.category and not any(
+            _market_category_matches(m, intent.category) for m in pool_markets
+        ):
+            return None
+
+        pre_matches = select_number_search_markets(
+            pool_markets,
+            intent,
+            now=now,
+            limit=NUMBER_SEARCH_RESULT_LIMIT * 3,
+            counts_out=selector_counts if debug_timing else None,
+        )
+        withheld_t0 = time.perf_counter()
+        for cand in pre_matches:
+            if time.monotonic() >= deadline:
+                degraded.append("futures")
+                break
+            withheld = await _search_withheld_price_ids(db, cand.market, shed=shed_ids)
+            if withheld:
+                withheld_by_market[int(cand.market.id)] = withheld
+            if shed_ids:
+                if "futures" not in degraded:
+                    degraded.append("futures")
+                break
+        withheld_ms = round((time.perf_counter() - withheld_t0) * 1000)
+
+        if not degraded:
+            final_matches = select_number_search_markets(
+                [cand.market for cand in pre_matches],
+                intent,
+                withheld_by_market=withheld_by_market,
+                now=now,
+                limit=NUMBER_SEARCH_RESULT_LIMIT,
+            )
+            for match in final_matches:
+                mid = int(match.market.id)
+                card = _format_futures_for_search(
+                    match.market,
+                    withheld=withheld_by_market.get(mid),
+                )
+                card["number_search"] = {
+                    "kind": match.kind,
+                    "gap_pct": match.gap_pct,
+                    "chance_pct": match.chance_pct,
+                    "pool_limit": NUMBER_SEARCH_POOL_LIMIT,
+                }
+                formatted_futures.append(card)
+    except Exception as exc:
+        if _is_timeout_or_query_canceled(exc) or isinstance(exc, _num_asyncio.TimeoutError):
+            if "futures" not in degraded:
+                degraded.append("futures")
+            formatted_futures = []
+        else:
+            raise
+
+    total_count = len(formatted_futures)
+    payload: dict[str, Any] = {
+        "query": q,
+        "teams": [],
+        "event_concepts": [],
+        "results": [],
+        "futures": formatted_futures,
+        "futures_families": [],
+        "number_search": {
+            "kind": intent.kind,
+            "target_pct": intent.target_pct,
+            "category": intent.category,
+            "pool_limit": NUMBER_SEARCH_POOL_LIMIT,
+        },
+        "pagination": {
+            "page": page,
+            "per_page": per_page,
+            "total_results": total_count,
+            "total_pages": 1 if total_count else 0,
+            "has_next": False,
+            "has_prev": False,
+        },
+        "sports": [],
+        "filters": {
+            "sport": sport,
+            "days_back": days_back,
+            "include_upcoming": include_upcoming,
+        },
+        **({"degraded": degraded} if degraded else {}),
+        **(
+            {
+                "debug_timing": {
+                    "number_search_ms": round((time.perf_counter() - t0) * 1000),
+                    "pool_ms": pool_ms,
+                    "withheld_ms": withheld_ms,
+                    "total_ms": round((time.perf_counter() - t0) * 1000),
+                    "selector_counts": selector_counts,
+                }
+            }
+            if debug_timing
+            else {}
+        ),
+    }
+    _record_search_query(payload, q=q, request=request, current_user=current_user)
+    if (
+        cache_key
+        and not degraded
+        and not debug_timing
+        and not _force_search_cache_rebuild.get()
+        and search_response_cache_enabled()
+    ):
+        try:
+            from app.tasks.redis_state import get_redis_client as _get_rc
+
+            _get_rc().setex(
+                cache_key,
+                NUMBER_SEARCH_CACHE_TTL_SECONDS,
+                json.dumps(payload, default=str),
+            )
+        except Exception:  # noqa: BLE001 — fail open
+            pass
+    if _force_search_cache_rebuild.get():
+        return payload
+    return await attach_search_collections(db, payload)
+
+
 @router.get("/search")
 @_with_search_parallel_cleanup
 async def search_events(
@@ -11875,7 +12149,8 @@ async def search_events(
     #
     # The read is guarded on `debug_timing` alone, and the write below adds
     # `degraded` — see each site for why the two conditions are not the same.
-    _explicit_search = explicit_search(q)
+    _number_intent = number_search_intent(q)
+    _explicit_search = None if _number_intent is not None else explicit_search(q)
     _next_games = _explicit_search.next_games if _explicit_search else None
     _search_cache_key = search_response_cache_key(
         q=q,
@@ -11886,14 +12161,10 @@ async def search_events(
         days_back=days_back,
         include_upcoming=include_upcoming,
     )
-    if _explicit_search:
+    if _number_intent is not None:
+        _search_cache_key += ":number-v1"
+    elif _explicit_search:
         _search_cache_key += ":explicit-v1"
-    # #3526: `_force_search_cache_rebuild` joins the READ condition and ONLY the
-    # read. The warmer sets it so this call skips the cached body and rebuilds,
-    # while the write below still fires — which is what lets the warmer refresh
-    # an entry without first DELETING it and blanking it for every real user in
-    # the meantime. See the var's own comment for why it must never reach the
-    # write condition.
     _search_cache_readable = (
         not debug_timing
         and not _force_search_cache_rebuild.get()
@@ -11912,6 +12183,10 @@ async def search_events(
             # accelerator, never a dependency.
             _hit = None
         if _hit is not None:
+            if _number_intent is not None:
+                _hit = _recheck_cached_number_search_cards(
+                    _hit, now=datetime.now(timezone.utc)
+                )
             # OUTSIDE the try above, on purpose, and it is the #2117 lesson
             # transplanted rather than re-derived. Inside it, an exception here
             # would skip the `return` and silently convert a cache HIT into a
@@ -11921,11 +12196,12 @@ async def search_events(
             # instead of a promise about a callee.
             _record_search_query(_hit, q=q, request=request, current_user=current_user)
             response.headers[SEARCH_CACHE_HEADER] = "hit"
-            # #13514: cached search bodies live up to 180s (or 600s head-warm),
-            # so any live (or past-kickoff scheduled) game card is overlaid from
-            # current DB state while keeping non-live cache hits at 0 DB reads.
-            _hit, _live_refresh_status = await _refresh_live_search_results(db, _hit)
-            response.headers[LIVE_SEARCH_REFRESH_HEADER] = _live_refresh_status
+            if _number_intent is None:
+                # #13514: cached search bodies live up to 180s (or 600s head-warm),
+                # so any live (or past-kickoff scheduled) game card is overlaid from
+                # current DB state while keeping non-live cache hits at 0 DB reads.
+                _hit, _live_refresh_status = await _refresh_live_search_results(db, _hit)
+                response.headers[LIVE_SEARCH_REFRESH_HEADER] = _live_refresh_status
             # #9653: publication is live authority, so the hubs this page's games
             # belong to are read on every serve, never from the cached body.
             return await attach_search_collections(db, _hit)
@@ -11961,6 +12237,26 @@ async def search_events(
         _t0 = time.perf_counter()
 
     await _apply_search_statement_timeout(db, _deadline)
+
+    if _number_intent is not None:
+        _number_resp = await _run_number_search(
+            db=db,
+            q=q,
+            intent=_number_intent,
+            deadline=_deadline,
+            now=now,
+            page=page,
+            per_page=per_page,
+            sport=sport,
+            days_back=days_back,
+            include_upcoming=include_upcoming,
+            request=request,
+            current_user=current_user,
+            debug_timing=debug_timing,
+            cache_key=_search_cache_key if _search_cache_readable else None,
+        )
+        if _number_resp is not None:
+            return _number_resp
 
     # T2-3 (#5060) reached `/typeahead` and stopped there; #5688 is the same
     # defect on the page a reader actually lands on. The rule is the one that
@@ -19292,6 +19588,194 @@ async def get_trending_searches(db: AsyncSession = Depends(get_db)):
         return {"trending": []}
 
 
+_SEARCH_COMPLETIONS_STAGE_BUDGET_MS = 1200
+_SEARCH_COMPLETIONS_MIN_STAGE_TIMEOUT_MS = 50
+
+
+async def _run_completion_stage(
+    db: AsyncSession,
+    stage_name: str,
+    deadline: float,
+    query_len: int,
+    stmt,
+) -> list:
+    """Run one completions stage inside a savepoint so a timeout only drops that stage.
+
+    Uses ``min(1200, ms_left)`` so all stages fit within the 1.5 s request deadline,
+    and sheds without querying when less than 50 ms remains. ``_SEARCH_MIN_STAGE_TIMEOUT_MS``
+    (2,000 ms) is deliberately not applied here because this route's per-stage budget
+    is 1,200 ms, same principle as :func:`_search_outcome_arm_bound_ms`.
+    """
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    bound_ms = min(_SEARCH_COMPLETIONS_STAGE_BUDGET_MS, remaining_ms)
+    if bound_ms < _SEARCH_COMPLETIONS_MIN_STAGE_TIMEOUT_MS:
+        _log_search_partial_part(
+            part=f"completions_{stage_name}",
+            reason="shed",
+            elapsed_ms=0,
+            endpoint="search_completions",
+        )
+        return []
+
+    await _apply_search_statement_timeout(db, deadline, bound_ms=bound_ms)
+    nested = await db.begin_nested()
+    try:
+        rows = list((await db.execute(stmt)).all())
+    except Exception as exc:  # noqa: BLE001 — savepoint rollback keeps outer txn alive
+        await nested.rollback()
+        if not _is_query_timeout(exc):
+            raise
+        logger.warning(
+            "search completions %s stage timed out on len=%d", stage_name, query_len
+        )
+        return []
+    await nested.commit()
+    return rows
+
+
+@router.get("/search/completions")
+async def get_search_completions(
+    q: str = Query(
+        ...,
+        min_length=2,
+        max_length=_TYPEAHEAD_MAX_QUERY_CHARS,
+        description="Partial search query (minimum 2 characters)",
+    ),
+    limit: int = Query(8, ge=1, le=12),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lightweight read-only catalog title completions while typing (840: D).
+
+    Matches active catalog titles (teams, open futures markets, active/recent
+    events) from two characters without calling any model or writing any
+    search-log row or trending counter per keystroke.
+    """
+    from app.utils.search_completions import (
+        ACTIVE_COMPLETION_EVENT_STATUSES,
+        CompletionCandidate,
+        rank_catalog_completions,
+    )
+
+    q_clean = " ".join(q.strip().split())
+    if len(q_clean) < 2:
+        return {"query": q_clean, "completions": []}
+
+    escaped = _escape_like(q_clean)
+    prefix_pat = f"{escaped}%"
+    word_pat = f"% {escaped}%"
+    now = datetime.now(timezone.utc)
+    deadline = time.monotonic() + 1.5
+    candidates: list[CompletionCandidate] = []
+
+    team_stmt = (
+        select(
+            Team.name,
+            Team.slug,
+            Sport.key.label("sport_key"),
+        )
+        .join(Sport, Team.sport_id == Sport.id, isouter=True)
+        .where(
+            or_(
+                Team.name.ilike(prefix_pat, escape="\\"),
+                Team.name.ilike(word_pat, escape="\\"),
+            )
+        )
+        .order_by(
+            case(
+                (Team.name.ilike(prefix_pat, escape="\\"), 0),
+                else_=1,
+            ),
+            Team.name,
+        )
+        .limit(20)
+    )
+    for row in await _run_completion_stage(db, "team", deadline, len(q_clean), team_stmt):
+        if row.name:
+            candidates.append(
+                CompletionCandidate(
+                    text=row.name,
+                    kind="team",
+                    sport_key=row.sport_key,
+                    team_slug=row.slug,
+                )
+            )
+
+    futures_stmt = (
+        select(FuturesMarket.id, FuturesMarket.name)
+        .where(
+            FuturesMarket.status == "open",
+            or_(
+                FuturesMarket.resolution_date.is_(None),
+                FuturesMarket.resolution_date >= now - timedelta(hours=6),
+            ),
+            or_(
+                FuturesMarket.name.ilike(prefix_pat, escape="\\"),
+                FuturesMarket.name.ilike(word_pat, escape="\\"),
+            ),
+        )
+        .order_by(
+            case(
+                (FuturesMarket.name.ilike(prefix_pat, escape="\\"), 0),
+                else_=1,
+            ),
+            FuturesMarket.name,
+        )
+        .limit(20)
+    )
+    for row in await _run_completion_stage(db, "futures", deadline, len(q_clean), futures_stmt):
+        if row.name:
+            candidates.append(
+                CompletionCandidate(
+                    text=row.name,
+                    kind="futures",
+                    market_id=row.id,
+                )
+            )
+
+    event_stmt = (
+        select(
+            Event.id,
+            Event.away_team_name,
+            Event.home_team_name,
+            Sport.key.label("sport_key"),
+        )
+        .join(Sport, Event.sport_id == Sport.id, isouter=True)
+        .where(
+            Event.status.in_(ACTIVE_COMPLETION_EVENT_STATUSES),
+            Event.commence_time >= now - timedelta(days=3),
+            Event.commence_time <= now + timedelta(days=30),
+            or_(
+                Event.away_team_name.ilike(prefix_pat, escape="\\"),
+                Event.away_team_name.ilike(word_pat, escape="\\"),
+                Event.home_team_name.ilike(prefix_pat, escape="\\"),
+                Event.home_team_name.ilike(word_pat, escape="\\"),
+            ),
+        )
+        .order_by(Event.commence_time.asc())
+        .limit(20)
+    )
+    for row in await _run_completion_stage(db, "events", deadline, len(q_clean), event_stmt):
+        title = _typeahead_event_text(
+            row.away_team_name,
+            row.home_team_name,
+            row.sport_key,
+        )
+        if title:
+            candidates.append(
+                CompletionCandidate(
+                    text=title,
+                    kind="event",
+                    sport_key=row.sport_key,
+                    event_id=row.id,
+                )
+            )
+
+    return {
+        "query": q_clean,
+        "completions": rank_catalog_completions(q_clean, candidates, limit=limit),
+    }
+
+
 #: The size of the zero-state suggestion window on `/search`.
 #:
 #: LAT-P124: this was three separate `8` literals — the slice that builds the
@@ -20985,6 +21469,37 @@ async def debug_ei_status(db: AsyncSession = Depends(get_db)):
     }
 
 
+async def _rebuild_events_list_cache(
+    *,
+    sport: Optional[str],
+    status: Optional[str],
+    days: int,
+    past_days: int,
+    limit: int,
+    offset: int,
+    league_page: bool,
+) -> None:
+    """Refresh ``GET /api/events`` behind a stale serve using its own session."""
+    from app.services.database import async_session_maker
+    from app.utils.events_list_cache import reset_force_refresh, set_force_refresh
+
+    token = set_force_refresh(True)
+    try:
+        async with async_session_maker() as session:
+            await list_events(
+                sport=sport,
+                status=status,
+                days=days,
+                past_days=past_days,
+                limit=limit,
+                offset=offset,
+                db=session,
+                league_page=league_page,
+            )
+    finally:
+        reset_force_refresh(token)
+
+
 @router.get("")
 async def list_events(
     sport: Optional[str] = Query(None, description="Filter by sport key"),
@@ -21023,435 +21538,562 @@ async def list_events(
     Returns events with their current win probabilities.
     Memory-optimized: only fetches latest odds snapshot per event.
     """
-    # Build query with explicit join to Sport for reliable filtering
-    query = (
-        select(Event)
-        .join(Sport, Event.sport_id == Sport.id)
+    from app.utils.events_list_cache import (
+        EventsListBuildAbandoned,
+        FOLLOWER_WAIT_TIMEOUT_S,
+        _unwrap_param_default,
+        events_list_response_key,
+        is_cacheable_db,
+        publish_cached_entry,
+        read_cached_entry,
+        should_force_refresh,
+        ttl_policy_for_events,
     )
+    from app.utils.request_cache import begin_build, capture_soft_read_failures, finish_build
 
-    conditions = []
+    sport = _unwrap_param_default(sport)
+    status = _unwrap_param_default(status)
+    days = _unwrap_param_default(days)
+    limit = _unwrap_param_default(limit)
+    offset = _unwrap_param_default(offset)
 
-    if sport:
-        conditions.append(Sport.key == sport)
-
-    if status:
-        conditions.append(Event.status == status)
-    else:
-        # Default: every state the list is meant to reach. See
-        # `EVENT_LIST_DEFAULT_STATUSES` for why `suspended` is in it.
-        conditions.append(Event.status.in_(EVENT_LIST_DEFAULT_STATUSES))
-
-    # Date range - but always include live games regardless of start time
-    now = datetime.now(timezone.utc)
-    end_date = now + timedelta(days=days)
-    # Include completed events from yesterday and today
-    yesterday_start = (now - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    # #3246 — the RESULTS floor, which the caller sizes. `past_days=1` computes
-    # `yesterday_start` to the microsecond, so the default is this route's
-    # long-standing behaviour and nothing changes for a caller that omits it.
-    # Truncated the same way deliberately: "results since a date" is the
-    # question a reader is asking, not "results in the last N×24 hours".
-    finished_start = (now - timedelta(days=past_days)).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
-
-    conditions.append(
-        event_list_window_condition(
-            now=now,
-            end_date=end_date,
-            recent_start=yesterday_start,
-            finished_start=finished_start,
+    cacheable = is_cacheable_db(db)
+    force_refresh = should_force_refresh()
+    resp_key = (
+        events_list_response_key(
+            sport=sport,
+            status=status,
+            days=days,
+            past_days=past_days,
+            limit=limit,
+            offset=offset,
+            league_page=league_page,
         )
+        if cacheable
+        else None
     )
+    cache_key = resp_key
 
-    # #5918 — THE ID-ANCHORED BELT, which this route was the last list surface
-    # to be missing. The name-keyed fold below cannot group a pair that spells
-    # one side two ways: `_squash("RC Celta de Vigo")` is `rcceltadevigo` and
-    # `_squash("Celta Vigo")` is `celtavigo`, so `/api/events?sport=
-    # soccer_spain_la_liga` served BOTH rows of one fixture on production at
-    # 2026-09-13 16:5xZ — `15310518 Malaga CF @ RC Celta de Vigo` (suspended)
-    # and `15298077 Málaga @ Celta Vigo` (completed), same 12:00Z minute — while
-    # `15310518` had carried `provenance:duplicate-of:15298077` all along. A pair
-    # whose names ARE equal never needed the tag; the tag exists for exactly the
-    # population the name key cannot see, and twelve other queries in this file
-    # already carry this predicate.
-    #
-    # 🔴 THE FILTER ALONE WOULD BE A REGRESSION, AND THE FOLD BELOW IS WHY IT IS
-    # NOT. `twin_identity_rank` elects on score-then-anchor, so the row that gets
-    # TAGGED is routinely the one holding the prices — hiding it without carrying
-    # its numbers across trades two cards for one blank one ("the blend is the
-    # product"). This route already folds the tagged row's
-    # `win_probability_sources` (#3937) and, from this change, its opening line
-    # too (#5853's `merge_opening_line`), so the surviving card gains what the
-    # suppressed one held instead of losing it.
-    #
-    # The canonical is not assumed to be on the page — measured. Over every
-    # tagged row inside this route's own window and status set (production
-    # 2026-09-13 16:4xZ): 4 tagged, 0 with a missing canonical row, 0 with the
-    # canonical outside the window, 0 with the canonical outside the status set.
-    # A hypothetical orphan degrades to one missing card, which is why the
-    # measurement is stated rather than the invariant assumed.
-    conditions.append(not_a_proven_duplicate())
-
-    # #3016 — THE BLANK-CARD BELT, and this route is the last list surface to be
-    # missing it. `not_a_blank_card` shipped for #4794 and search has carried it
-    # since; the league lists never adopted it, so the predicate that made
-    # `/search?q=Galatasaray` readable has been sitting one import away from the
-    # endpoint that draws `/sports/{key}`. That is the whole change: a call site,
-    # not a new rule. The unwidened predicate, exactly as search spends it.
-    #
-    # What a reader sees today, measured on production 2026-09-13 21:4xZ at
-    # 390px: `/sports/soccer_other` opens on `Live & Paused 186` and is 21,792px
-    # of cards carrying two club names, the words "No result reported", and
-    # nothing else — no score, no probability, no kick-off time. The oldest is
-    # two days past its own kickoff. That page has no real content underneath;
-    # it is blank cards top to bottom.
-    #
-    # REACH AND THE CONTROL, over this route's own window and status set (same
-    # instant, `sql_fingerprint` 2e7a5e91df29c41d / c63c79322a1c0cd7):
-    #
-    #     route serves            2,628 rows
-    #     suppressed                932
-    #     of those, carrying an
-    #       opening line              0     <- the control that decides this
-    #     with `completed_at`         0
-    #     with an `espn_id`           0
-    #
-    # The opening-line count is the one that matters and it is the reason this
-    # is safe to spend here. `_has_no_probability_sources` tests the JSONB bag
-    # and nothing else, so a row with an empty bag AND a populated
-    # `opening_home_probability` would render a pre-match percentage and would
-    # still be suppressed — a real card lost. There are zero such rows. The
-    # number is stated rather than the invariant assumed, because it is a
-    # measurement about today's data and not a property of the predicate.
-    #
-    # 🔴 THIS IS NOT THE `_EMPTY_SOURCE_BAGS` WIDENING, WHICH IS REFUTED.
-    # The other half of #3016's remainder is rows whose bag is non-empty but
-    # holds only `statpal_injuries`-style metadata; widening the emptiness test
-    # to reach them blanks 452 of 462 rows that serve a real pre-match line
-    # (recorded on #3016, comment 5655941692). That fix stays unbuilt and this
-    # one does not depend on it. The under-reach is deliberate and is the
-    # module docstring's own argument.
-    #
-    # WHAT THIS DOES NOT REACH, said plainly rather than left to be discovered:
-    # a row still wearing `scheduled` hours past its own kickoff renders blank
-    # too, and the frontend's `startedWithoutResult` files it under the same
-    # "Live & Paused" heading. `TERMINAL_STATUSES` deliberately excludes it — a
-    # scheduled row may yet be played, and suppressing it would empty the front
-    # door instead of cleaning it. Those rows stay, and #3016 stays open for
-    # them.
-    #
-    # A page that empties entirely is the honest outcome and the frontend is
-    # built for it: `buildLeagueSections` omits a section with no members rather
-    # than drawing `Live & Paused 0`, the page has a real empty state
-    # (`data-empty-state-name="league-no-upcoming-events"`), and when a window
-    # comes back empty it retries on the wider off-season horizon. Five small
-    # league pages (cricket_other, esports_other, aussierules_aflw,
-    # rugbyleague_nrlw, cricket_test_match) hold nothing BUT blank cards today
-    # and will take that path.
-    conditions.append(not_a_blank_card(now))
-
-    if conditions:
-        query = query.where(and_(*conditions))
-
-    if league_page:
-        # Keep the old 200-row window. Order its IDs before running any odds
-        # and chart enrichment so live and upcoming fixtures reach page one.
-        window = (
-            query.with_only_columns(Event.id)
-            .order_by(Event.commence_time, Event.id)
-            .limit(200)
-            .subquery()
-        )
+    async def _compute_payload(*, publish_cache: bool) -> dict[str, object]:
+        # Build query with explicit join to Sport for reliable filtering
         query = (
             select(Event)
-            .join(window, Event.id == window.c.id)
             .join(Sport, Event.sport_id == Sport.id)
-            .order_by(live_scheduled_settled_order(now), Event.commence_time, Event.id)
-        )
-        limit = min(limit, 50)
-    else:
-        query = query.order_by(Event.commence_time)
-    query = query.options(contains_eager(Event.sport)).limit(limit).offset(offset)
-
-    result = await db.execute(query)
-    events = result.scalars().all()
-    raw_page_count = len(events)
-
-    # One game, one card — the list half of #4100. `/api/feed` folded twin rows
-    # at `ac6eb2c1`; this route did not, so `?sport=baseball_mlb&limit=60`
-    # answered with 18 duplicated fixtures in a 60-row page (measured on
-    # production 2026-09-09 04:33Z), including the very Cardinals pair the feed
-    # had just stopped showing. Same helper, same reasoning:
-    # `app/utils/event_twin_fold.py` carries it, and ruling 048 is why the
-    # registry correctly refuses to merge these rows — each twin is anchored to
-    # a DIFFERENT provider's game id, so neither is the blend.
-    #
-    # The fold sits above the enrichment stages rather than beside the response
-    # so that the odds query, the time-series metrics and
-    # `folded_probability_sources_batch` all see one row per fixture — they run
-    # over `event_ids`, so folding first also buys back the work the dropped
-    # rows would have cost.
-    #
-    # ORDERING, and what it costs: the fold runs AFTER the DB `limit`, so a
-    # caller asking for 60 can receive fewer, and `count` reports what is
-    # actually in `events`. That is deliberate. Over-fetching and truncating
-    # back to `limit` would make page one consume more raw rows than `limit`,
-    # so `offset=limit` would re-serve rows page one had already shown —
-    # offset pagination and post-query filtering cannot both be right without a
-    # cursor. Folding after the limit keeps `offset` in raw-row space, so no row
-    # is ever skipped or repeated; only the page size varies. No caller pays
-    # for ordinary league reads. Smaller calls use the raw offset in
-    # `next_offset`, so a fold cannot make the app skip a game.
-    # (A twin pair straddling a page boundary survives as one row on each page.
-    # Invisible within a page, and it goes away with #2693, not with a cursor.)
-    #
-    # `set_committed_value` delivers the union onto the hydrated row without
-    # marking it dirty, so no later flush can persist a serve-time blend into
-    # `events` — a plain assignment would be a write waiting for a commit
-    # (gotcha #4's neighbourhood).
-    #
-    # Gotcha #42 applied to a whole stage: the fold improves the page, it is
-    # never a precondition for having one. If it raises, the unfolded page is
-    # served — today's bug — rather than nothing.
-    #
-    # ── #6568 acceptance 2: ten of this route's thirty boxing rows were dated
-    # ── by a settlement backstop rather than by the contest ───────────────────
-    #
-    # Measured on production 2026-09-16, `?sport=boxing_boxing&status=scheduled
-    # &days=14`: 30 rows, and **all ten** events of the #6568 cohort were in
-    # them — four September 3 fights sitting at the top of the list under
-    # September 17, and two September 5 fights under September 19. The stored
-    # hour on each is byte-identical to its attached Kalshi contract's
-    # expiration instant, which is the ~14-day settlement backstop Kalshi hangs
-    # on a combat card (gotcha #14), not a start.
-    #
-    # Here for the same reason it is in `search_events` above: the correction
-    # needs the event's Kalshi markets, so it needs a query, so the synchronous
-    # `fold_twin_events` cannot host it however well that is where the kick-off
-    # recovery it partners already lives (#5905). Before the fold, so the fold's
-    # commence-MINUTE key is never computed on a fabricated minute.
-    #
-    # NOTHING IS DROPPED, AND THIS ROUTE HAS ALREADY RULED THAT QUESTION —
-    # against dropping, forty lines above, in its own words:
-    #
-    #     "a row still wearing `scheduled` hours past its own kickoff renders
-    #      blank too ... `TERMINAL_STATUSES` deliberately excludes it — a
-    #      scheduled row may yet be played, and suppressing it would empty the
-    #      front door instead of cleaning it. Those rows stay, and #3016 stays
-    #      open for them."
-    #
-    # I checked that predicate rather than assuming it: `not_a_blank_card`
-    # requires `status IN TERMINAL_STATUSES`, and every row in this cohort is
-    # `scheduled`, so the route's existing suppression does not reach them and
-    # a drop here would be a NEW policy against a decision this route already
-    # took. A corrected row joins the population #3016 (open) owns — a
-    # scheduled row past its own kickoff — instead of being a scheduled row in
-    # the FUTURE that will never arrive. That is strictly one lie fewer.
-    #
-    # The list does not shrink and no reader loses a fixture: all 30 rows are
-    # still served, ten of them now dated by the venue's own ticker.
-    try:
-        await recover_kalshi_expiration_starts(db, events)
-    except Exception:  # noqa: BLE001 — the same bargain as the fold below
-        # `sport` is a query parameter and is deliberately not interpolated
-        # (notice 32, `py/log-injection`); the traceback names the route.
-        logger.exception(
-            "events list: kalshi expiration recovery failed; "
-            "serving the stored kick-offs"
         )
 
-    async def _list_post_fold(curr_events: list) -> list:
+        conditions = []
+
+        if sport:
+            conditions.append(Sport.key == sport)
+
+        if status:
+            conditions.append(Event.status == status)
+        else:
+            # Default: every state the list is meant to reach. See
+            # `EVENT_LIST_DEFAULT_STATUSES` for why `suspended` is in it.
+            conditions.append(Event.status.in_(EVENT_LIST_DEFAULT_STATUSES))
+
+        # Date range - but always include live games regardless of start time
+        now = datetime.now(timezone.utc)
+        end_date = now + timedelta(days=days)
+        # Include completed events from yesterday and today
+        yesterday_start = (now - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        # #3246 — the RESULTS floor, which the caller sizes. `past_days=1` computes
+        # `yesterday_start` to the microsecond, so the default is this route's
+        # long-standing behaviour and nothing changes for a caller that omits it.
+        # Truncated the same way deliberately: "results since a date" is the
+        # question a reader is asking, not "results in the last N×24 hours".
+        finished_start = (now - timedelta(days=past_days)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+
+        conditions.append(
+            event_list_window_condition(
+                now=now,
+                end_date=end_date,
+                recent_start=yesterday_start,
+                finished_start=finished_start,
+            )
+        )
+
+        # #5918 — THE ID-ANCHORED BELT, which this route was the last list surface
+        # to be missing. The name-keyed fold below cannot group a pair that spells
+        # one side two ways: `_squash("RC Celta de Vigo")` is `rcceltadevigo` and
+        # `_squash("Celta Vigo")` is `celtavigo`, so `/api/events?sport=
+        # soccer_spain_la_liga` served BOTH rows of one fixture on production at
+        # 2026-09-13 16:5xZ — `15310518 Malaga CF @ RC Celta de Vigo` (suspended)
+        # and `15298077 Málaga @ Celta Vigo` (completed), same 12:00Z minute — while
+        # `15310518` had carried `provenance:duplicate-of:15298077` all along. A pair
+        # whose names ARE equal never needed the tag; the tag exists for exactly the
+        # population the name key cannot see, and twelve other queries in this file
+        # already carry this predicate.
+        #
+        # 🔴 THE FILTER ALONE WOULD BE A REGRESSION, AND THE FOLD BELOW IS WHY IT IS
+        # NOT. `twin_identity_rank` elects on score-then-anchor, so the row that gets
+        # TAGGED is routinely the one holding the prices — hiding it without carrying
+        # its numbers across trades two cards for one blank one ("the blend is the
+        # product"). This route already folds the tagged row's
+        # `win_probability_sources` (#3937) and, from this change, its opening line
+        # too (#5853's `merge_opening_line`), so the surviving card gains what the
+        # suppressed one held instead of losing it.
+        #
+        # The canonical is not assumed to be on the page — measured. Over every
+        # tagged row inside this route's own window and status set (production
+        # 2026-09-13 16:4xZ): 4 tagged, 0 with a missing canonical row, 0 with the
+        # canonical outside the window, 0 with the canonical outside the status set.
+        # A hypothetical orphan degrades to one missing card, which is why the
+        # measurement is stated rather than the invariant assumed.
+        conditions.append(not_a_proven_duplicate())
+
+        # #3016 — THE BLANK-CARD BELT, and this route is the last list surface to be
+        # missing it. `not_a_blank_card` shipped for #4794 and search has carried it
+        # since; the league lists never adopted it, so the predicate that made
+        # `/search?q=Galatasaray` readable has been sitting one import away from the
+        # endpoint that draws `/sports/{key}`. That is the whole change: a call site,
+        # not a new rule. The unwidened predicate, exactly as search spends it.
+        #
+        # What a reader sees today, measured on production 2026-09-13 21:4xZ at
+        # 390px: `/sports/soccer_other` opens on `Live & Paused 186` and is 21,792px
+        # of cards carrying two club names, the words "No result reported", and
+        # nothing else — no score, no probability, no kick-off time. The oldest is
+        # two days past its own kickoff. That page has no real content underneath;
+        # it is blank cards top to bottom.
+        #
+        # REACH AND THE CONTROL, over this route's own window and status set (same
+        # instant, `sql_fingerprint` 2e7a5e91df29c41d / c63c79322a1c0cd7):
+        #
+        #     route serves            2,628 rows
+        #     suppressed                932
+        #     of those, carrying an
+        #       opening line              0     <- the control that decides this
+        #     with `completed_at`         0
+        #     with an `espn_id`           0
+        #
+        # The opening-line count is the one that matters and it is the reason this
+        # is safe to spend here. `_has_no_probability_sources` tests the JSONB bag
+        # and nothing else, so a row with an empty bag AND a populated
+        # `opening_home_probability` would render a pre-match percentage and would
+        # still be suppressed — a real card lost. There are zero such rows. The
+        # number is stated rather than the invariant assumed, because it is a
+        # measurement about today's data and not a property of the predicate.
+        #
+        # 🔴 THIS IS NOT THE `_EMPTY_SOURCE_BAGS` WIDENING, WHICH IS REFUTED.
+        # The other half of #3016's remainder is rows whose bag is non-empty but
+        # holds only `statpal_injuries`-style metadata; widening the emptiness test
+        # to reach them blanks 452 of 462 rows that serve a real pre-match line
+        # (recorded on #3016, comment 5655941692). That fix stays unbuilt and this
+        # one does not depend on it. The under-reach is deliberate and is the
+        # module docstring's own argument.
+        #
+        # WHAT THIS DOES NOT REACH, said plainly rather than left to be discovered:
+        # a row still wearing `scheduled` hours past its own kickoff renders blank
+        # too, and the frontend's `startedWithoutResult` files it under the same
+        # "Live & Paused" heading. `TERMINAL_STATUSES` deliberately excludes it — a
+        # scheduled row may yet be played, and suppressing it would empty the front
+        # door instead of cleaning it. Those rows stay, and #3016 stays open for
+        # them.
+        #
+        # A page that empties entirely is the honest outcome and the frontend is
+        # built for it: `buildLeagueSections` omits a section with no members rather
+        # than drawing `Live & Paused 0`, the page has a real empty state
+        # (`data-empty-state-name="league-no-upcoming-events"`), and when a window
+        # comes back empty it retries on the wider off-season horizon. Five small
+        # league pages (cricket_other, esports_other, aussierules_aflw,
+        # rugbyleague_nrlw, cricket_test_match) hold nothing BUT blank cards today
+        # and will take that path.
+        conditions.append(not_a_blank_card(now))
+
+        if conditions:
+            query = query.where(and_(*conditions))
+
+        if league_page:
+            # Keep the old 200-row window. Order its IDs before running any odds
+            # and chart enrichment so live and upcoming fixtures reach page one.
+            window = (
+                query.with_only_columns(Event.id)
+                .order_by(Event.commence_time, Event.id)
+                .limit(200)
+                .subquery()
+            )
+            query = (
+                select(Event)
+                .join(window, Event.id == window.c.id)
+                .join(Sport, Event.sport_id == Sport.id)
+                .order_by(live_scheduled_settled_order(now), Event.commence_time, Event.id)
+            )
+            effective_limit = min(limit, 50)
+        else:
+            query = query.order_by(Event.commence_time)
+            effective_limit = limit
+        query = query.options(contains_eager(Event.sport)).limit(effective_limit).offset(offset)
+
+        result = await db.execute(query)
+        events = result.scalars().all()
+        raw_page_count = len(events)
+
+        # One game, one card — the list half of #4100. `/api/feed` folded twin rows
+        # at `ac6eb2c1`; this route did not, so `?sport=baseball_mlb&limit=60`
+        # answered with 18 duplicated fixtures in a 60-row page (measured on
+        # production 2026-09-09 04:33Z), including the very Cardinals pair the feed
+        # had just stopped showing. Same helper, same reasoning:
+        # `app/utils/event_twin_fold.py` carries it, and ruling 048 is why the
+        # registry correctly refuses to merge these rows — each twin is anchored to
+        # a DIFFERENT provider's game id, so neither is the blend.
+        #
+        # The fold sits above the enrichment stages rather than beside the response
+        # so that the odds query, the time-series metrics and
+        # `folded_probability_sources_batch` all see one row per fixture — they run
+        # over `event_ids`, so folding first also buys back the work the dropped
+        # rows would have cost.
+        #
+        # ORDERING, and what it costs: the fold runs AFTER the DB `limit`, so a
+        # caller asking for 60 can receive fewer, and `count` reports what is
+        # actually in `events`. That is deliberate. Over-fetching and truncating
+        # back to `limit` would make page one consume more raw rows than `limit`,
+        # so `offset=limit` would re-serve rows page one had already shown —
+        # offset pagination and post-query filtering cannot both be right without a
+        # cursor. Folding after the limit keeps `offset` in raw-row space, so no row
+        # is ever skipped or repeated; only the page size varies. No caller pays
+        # for ordinary league reads. Smaller calls use the raw offset in
+        # `next_offset`, so a fold cannot make the app skip a game.
+        # (A twin pair straddling a page boundary survives as one row on each page.
+        # Invisible within a page, and it goes away with #2693, not with a cursor.)
+        #
+        # `set_committed_value` delivers the union onto the hydrated row without
+        # marking it dirty, so no later flush can persist a serve-time blend into
+        # `events` — a plain assignment would be a write waiting for a commit
+        # (gotcha #4's neighbourhood).
+        #
+        # Gotcha #42 applied to a whole stage: the fold improves the page, it is
+        # never a precondition for having one. If it raises, the unfolded page is
+        # served — today's bug — rather than nothing.
+        #
+        # ── #6568 acceptance 2: ten of this route's thirty boxing rows were dated
+        # ── by a settlement backstop rather than by the contest ───────────────────
+        #
+        # Measured on production 2026-09-16, `?sport=boxing_boxing&status=scheduled
+        # &days=14`: 30 rows, and **all ten** events of the #6568 cohort were in
+        # them — four September 3 fights sitting at the top of the list under
+        # September 17, and two September 5 fights under September 19. The stored
+        # hour on each is byte-identical to its attached Kalshi contract's
+        # expiration instant, which is the ~14-day settlement backstop Kalshi hangs
+        # on a combat card (gotcha #14), not a start.
+        #
+        # Here for the same reason it is in `search_events` above: the correction
+        # needs the event's Kalshi markets, so it needs a query, so the synchronous
+        # `fold_twin_events` cannot host it however well that is where the kick-off
+        # recovery it partners already lives (#5905). Before the fold, so the fold's
+        # commence-MINUTE key is never computed on a fabricated minute.
+        #
+        # NOTHING IS DROPPED, AND THIS ROUTE HAS ALREADY RULED THAT QUESTION —
+        # against dropping, forty lines above, in its own words:
+        #
+        #     "a row still wearing `scheduled` hours past its own kickoff renders
+        #      blank too ... `TERMINAL_STATUSES` deliberately excludes it — a
+        #      scheduled row may yet be played, and suppressing it would empty the
+        #      front door instead of cleaning it. Those rows stay, and #3016 stays
+        #      open for them."
+        #
+        # I checked that predicate rather than assuming it: `not_a_blank_card`
+        # requires `status IN TERMINAL_STATUSES`, and every row in this cohort is
+        # `scheduled`, so the route's existing suppression does not reach them and
+        # a drop here would be a NEW policy against a decision this route already
+        # took. A corrected row joins the population #3016 (open) owns — a
+        # scheduled row past its own kickoff — instead of being a scheduled row in
+        # the FUTURE that will never arrive. That is strictly one lie fewer.
+        #
+        # The list does not shrink and no reader loses a fixture: all 30 rows are
+        # still served, ten of them now dated by the venue's own ticker.
         try:
-            _drained = await market_born_duplicates_on_page(db, curr_events)
-            if _drained:
-                curr_events = [e for e in curr_events if e.id not in _drained]
-                logger.info(
-                    "events list market-born drain: %d ghost row(s) suppressed (%s)",
-                    len(_drained),
-                    list(_drained.items())[:20],
-                )
-        except Exception:
+            await recover_kalshi_expiration_starts(db, events)
+        except Exception:  # noqa: BLE001 — the same bargain as the fold below
+            # `sport` is a query parameter and is deliberately not interpolated
+            # (notice 32, `py/log-injection`); the traceback names the route.
             logger.exception(
-                "events list market-born drain failed; serving the undrained page"
+                "events list: kalshi expiration recovery failed; "
+                "serving the stored kick-offs"
             )
 
-        try:
-            _refuted = await same_instant_refuted_on_page(db, curr_events)
-            if _refuted:
-                curr_events = [e for e in curr_events if e.id not in _refuted]
-                logger.info(
-                    "events list same-instant refutation: %d listing(s) suppressed (%s)",
-                    len(_refuted),
-                    list(_refuted.items())[:20],
+        async def _list_post_fold(curr_events: list) -> list:
+            try:
+                _drained = await market_born_duplicates_on_page(db, curr_events)
+                if _drained:
+                    curr_events = [e for e in curr_events if e.id not in _drained]
+                    logger.info(
+                        "events list market-born drain: %d ghost row(s) suppressed (%s)",
+                        len(_drained),
+                        list(_drained.items())[:20],
+                    )
+            except Exception:
+                logger.exception(
+                    "events list market-born drain failed; serving the undrained page"
                 )
-        except Exception:
-            logger.exception(
-                "events list same-instant refutation failed; serving the page"
+
+            try:
+                _refuted = await same_instant_refuted_on_page(db, curr_events)
+                if _refuted:
+                    curr_events = [e for e in curr_events if e.id not in _refuted]
+                    logger.info(
+                        "events list same-instant refutation: %d listing(s) suppressed (%s)",
+                        len(_refuted),
+                        list(_refuted.items())[:20],
+                    )
+            except Exception:
+                logger.exception(
+                    "events list same-instant refutation failed; serving the page"
+                )
+            return curr_events
+
+        from app.utils.unified_game_read import load_unified_game_reads
+
+        _unified_list = await load_unified_game_reads(
+            db,
+            events,
+            sport_key=sport,
+            collapse_in_page=True,
+            include_same_league_external=True,
+            include_odds=True,
+            include_live_projections=True,
+            include_recent_projections=True,
+            post_fold_filter_fn=_list_post_fold,
+            fold_fn=fold_twin_events,
+            fold_card_fn=folded_card_numbers_batch,
+            odds_query_fn=latest_odds_per_bookmaker_query,
+            fault_tolerant_external=True,
+            now=datetime.now(timezone.utc),
+        )
+        events = _unified_list.events
+        if _unified_list.fold_result.dropped_ids:
+            logger.info(
+                "events list twin fold: %d duplicate event rows collapsed, %d rows "
+                "gained a venue (dropped=%s)",
+                _unified_list.fold_result.folded_count,
+                len(_unified_list.fold_result.merged_sources),
+                _unified_list.fold_result.dropped_ids[:20],
             )
-        return curr_events
 
-    from app.utils.unified_game_read import load_unified_game_reads
+        folded_map = _unified_list.folded_card_map
+        _prematch_absorbed_ids: dict[int, list[int]] = {
+            eid: list(read.absorbed_ids)
+            for eid, read in _unified_list.by_id.items()
+            if read.absorbed_ids
+        }
 
-    _unified_list = await load_unified_game_reads(
-        db,
-        events,
-        sport_key=sport,
-        collapse_in_page=True,
-        include_same_league_external=True,
-        include_odds=True,
-        include_live_projections=True,
-        include_recent_projections=True,
-        post_fold_filter_fn=_list_post_fold,
-        fold_fn=fold_twin_events,
-        fold_card_fn=folded_card_numbers_batch,
-        odds_query_fn=latest_odds_per_bookmaker_query,
-        fault_tolerant_external=True,
-        now=datetime.now(timezone.utc),
-    )
-    events = _unified_list.events
-    if _unified_list.fold_result.dropped_ids:
-        logger.info(
-            "events list twin fold: %d duplicate event rows collapsed, %d rows "
-            "gained a venue (dropped=%s)",
-            _unified_list.fold_result.folded_count,
-            len(_unified_list.fold_result.merged_sources),
-            _unified_list.fold_result.dropped_ids[:20],
+        # Load GEI percentiles for formatting
+        gei_percentiles = await _load_gei_percentiles(db)
+
+        # Build team lookup for colors/logos (single batch query for all teams)
+        all_team_names = []
+        for e in events:
+            all_team_names.extend([e.home_team_name, e.away_team_name])
+        team_lookup = await _build_team_lookup(db, list(set(all_team_names)))
+
+        # Level 2: Compute time-series metrics for live events
+        # Batch-query aggregated probabilities for all live event IDs
+        live_event_ids = [e.id for e in events if e.status == "live"]
+        ts_metrics_map: dict[int, object] = {}
+        if live_event_ids:
+            try:
+                # Get median home_probability per 60-second time bucket per event
+                # This reuses the same aggregation strategy as Pulse
+                from sqlalchemy import text
+                ts_query = text("""
+                    WITH bucketed AS (
+                        SELECT
+                            event_id,
+                            date_trunc('minute', captured_at) AS bucket,
+                            percentile_cont(0.5) WITHIN GROUP (ORDER BY home_win_probability) AS median_prob,
+                            MIN(captured_at) AS bucket_time
+                        FROM odds_snapshots
+                        WHERE event_id = ANY(:event_ids)
+                          AND home_win_probability IS NOT NULL
+                        GROUP BY event_id, date_trunc('minute', captured_at)
+                        ORDER BY event_id, bucket
+                    )
+                    SELECT event_id, median_prob, bucket_time
+                    FROM bucketed
+                """)
+                ts_result = await db.execute(ts_query, {"event_ids": live_event_ids})
+                ts_rows = ts_result.fetchall()
+
+                # Group by event_id
+                from collections import defaultdict as _defaultdict
+                event_buckets: dict[int, list] = _defaultdict(list)
+                for row in ts_rows:
+                    event_buckets[row.event_id].append((float(row.median_prob), row.bucket_time))
+
+                # Compute metrics for each event
+                for eid, buckets in event_buckets.items():
+                    if len(buckets) >= 3:
+                        probs = [b[0] for b in buckets]
+                        timestamps = [b[1] for b in buckets]
+                        ts_metrics_map[eid] = compute_time_series_metrics(probs, timestamps)
+            except Exception:
+                # Time-series metrics are a bonus — don't fail the whole endpoint
+                pass
+
+        formatted = []
+        for e in events:
+            _read = _unified_list.by_id.get(e.id)
+            formatted.append(
+                _format_event_with_aggregated_odds(
+                    e,
+                    _read.odds_data if _read is not None else None,
+                    gei_percentiles,
+                    team_lookup=team_lookup,
+                    time_series_metrics=ts_metrics_map.get(e.id),
+                    folded_sources=_read.folded_sources if _read is not None else None,
+                    folded_opening=_read.folded_opening if _read is not None else None,
+                    three_way_books=_read.three_way_books if _read is not None else None,
+                )
+            )
+
+        # ── #7092: this list stops denying a result the venue already named ──
+        #
+        # #6739 put the venue's verdict on the league rails and this route was the
+        # door the page actually reads: `/sports/{key}` fetches
+        # `/api/events?sport=…`, not `/api/leagues/{sport_key}`. So the fix landed
+        # one route over from the surface in its own screenshot. Measured on
+        # production 2026-09-19 01:26Z, `/sports/tennis_atp` at phone width, the
+        # first two cards under "Live & Paused" read "No result reported · Sep 18"
+        # while `15314463` and `15314462` each held a positive venue grade — the
+        # identical pair of sentences #6739 removed one route away.
+        #
+        # THE GATE SIZES THIS, NOT THE PAGE, which is the question a 500-row route
+        # has to answer before it adopts a rail's helper. Measured the same hour:
+        # `/api/events?limit=500` served 457 rows, 31 were askable (7%), and those
+        # 31 ids returned 5 rows in 9.7 ms; `?sport=soccer_other` served 305 rows
+        # of which 3 were askable. Every row carrying a score and every fixture
+        # still ahead of its kickoff is refused before a statement is issued, so
+        # the ordinary page pays nothing at all.
+        with capture_soft_read_failures() as _soft_read_failures:
+            await attach_venue_settlement(db, events, formatted, now)
+
+            await attach_settled_prematch_odds(
+                db, events, formatted, folded_map,
+                absorbed_ids=_prematch_absorbed_ids,
+                timeout_ms=card_projection_read_timeout_ms(None), surface="events list",
+            )
+
+        # #11296: a final row's pregame projected score and its score's period, the
+        # same object search and the event page serve. `/sports/{key}` reads this
+        # route, not `/api/leagues/{sport_key}`, so without it the league page's
+        # finished cards could never print the band their own event page prints.
+        # Asked by the status the card PRINTS, after the venue pass, exactly as
+        # search does. One statement for the page; unsettled rows and unsupported
+        # sports are refused before it. This route has no request deadline and
+        # serves up to 500 rows, so the read carries the feed's server-side cap: a
+        # read that reaches it answers `read_failed` and costs the page nothing else.
+        _served_status = {f.get("id"): f.get("status") for f in formatted}
+        _projections = await read_pregame_projections(
+            db, events, loaded_sport_key,
+            status_of=lambda e: _served_status.get(e.id),
+            timeout_ms=card_projection_read_timeout_ms(None),
+        )
+        for _formatted in formatted:
+            attach_pregame_projection(_formatted, _projections.get(_formatted.get("id")))
+
+        # #3016: the games on now, then the games still to play, then the games
+        # behind us. Read off the SERVED rows, after the venue pass, and after the
+        # `limit`, so the page holds the same rows it always did. Only the order
+        # changes; `app/utils/event_list_order.py` says why not in SQL.
+        payload: dict[str, object] = {
+            "events": in_reader_order(formatted),
+            "count": len(events),
+        }
+        if league_page:
+            next_offset = offset + raw_page_count
+            payload["next_offset"] = next_offset if raw_page_count == effective_limit and next_offset < 200 else None
+
+        if publish_cache:
+            batch_complete = (not events) or bool(
+                getattr(_unified_list, "complete", True)
+                and getattr(_unified_list, "odds_complete", True)
+            )
+            projections_ok = not any(
+                isinstance(ans, dict)
+                and ans.get(_PREGAME_UNAVAILABLE_KEY) == _PREGAME_REASON_READ_FAILED
+                for ans in (_projections or {}).values()
+            )
+            if batch_complete and projections_ok and not _soft_read_failures:
+                key = cache_key or events_list_response_key(
+                    sport=sport,
+                    status=status,
+                    days=days,
+                    past_days=past_days,
+                    limit=limit,
+                    offset=offset,
+                    league_page=league_page,
+                )
+                fresh_ttl_s, stale_ttl_s = ttl_policy_for_events(
+                    payload["events"],  # type: ignore[arg-type]
+                    now=now,
+                )
+                publish_cached_entry(
+                    key,
+                    payload,
+                    fresh_ttl_s=fresh_ttl_s,
+                    stale_ttl_s=stale_ttl_s,
+                )
+        return payload
+
+    if not cacheable:
+        return await _compute_payload(publish_cache=False)
+
+    if force_refresh:
+        return await _compute_payload(publish_cache=True)
+
+    assert resp_key is not None
+
+    def _schedule_refresh() -> None:
+        _serve_stale_and_refresh(
+            f"events_list:{resp_key}",
+            lambda: _rebuild_events_list_cache(
+                sport=sport,
+                status=status,
+                days=days,
+                past_days=past_days,
+                limit=limit,
+                offset=offset,
+                league_page=league_page,
+            ),
         )
 
-    folded_map = _unified_list.folded_card_map
-    _prematch_absorbed_ids: dict[int, list[int]] = {
-        eid: list(read.absorbed_ids)
-        for eid, read in _unified_list.by_id.items()
-        if read.absorbed_ids
-    }
+    for _sf_attempt in range(2):
+        cached = await read_cached_entry(resp_key, on_stale=_schedule_refresh)
+        if cached is not None:
+            return cached
 
-    # Load GEI percentiles for formatting
-    gei_percentiles = await _load_gei_percentiles(db)
+        sf_key = f"sf:{resp_key}"
+        is_leader, fut = begin_build(sf_key)
+        if is_leader:
+            try:
+                built = await _compute_payload(publish_cache=True)
+                finish_build(sf_key, fut, result=built)
+                return built
+            except Exception as exc:
+                finish_build(sf_key, fut, exc=exc)
+                if fut.done() and not fut.cancelled():
+                    fut.exception()
+                raise
+            except BaseException:
+                finish_build(sf_key, fut, exc=EventsListBuildAbandoned())
+                if fut.done() and not fut.cancelled():
+                    fut.exception()
+                raise
 
-    # Build team lookup for colors/logos (single batch query for all teams)
-    all_team_names = []
-    for e in events:
-        all_team_names.extend([e.home_team_name, e.away_team_name])
-    team_lookup = await _build_team_lookup(db, list(set(all_team_names)))
-
-    # Level 2: Compute time-series metrics for live events
-    # Batch-query aggregated probabilities for all live event IDs
-    live_event_ids = [e.id for e in events if e.status == "live"]
-    ts_metrics_map: dict[int, object] = {}
-    if live_event_ids:
         try:
-            # Get median home_probability per 60-second time bucket per event
-            # This reuses the same aggregation strategy as Pulse
-            from sqlalchemy import text
-            ts_query = text("""
-                WITH bucketed AS (
-                    SELECT
-                        event_id,
-                        date_trunc('minute', captured_at) AS bucket,
-                        percentile_cont(0.5) WITHIN GROUP (ORDER BY home_win_probability) AS median_prob,
-                        MIN(captured_at) AS bucket_time
-                    FROM odds_snapshots
-                    WHERE event_id = ANY(:event_ids)
-                      AND home_win_probability IS NOT NULL
-                    GROUP BY event_id, date_trunc('minute', captured_at)
-                    ORDER BY event_id, bucket
-                )
-                SELECT event_id, median_prob, bucket_time
-                FROM bucketed
-            """)
-            ts_result = await db.execute(ts_query, {"event_ids": live_event_ids})
-            ts_rows = ts_result.fetchall()
-
-            # Group by event_id
-            from collections import defaultdict as _defaultdict
-            event_buckets: dict[int, list] = _defaultdict(list)
-            for row in ts_rows:
-                event_buckets[row.event_id].append((float(row.median_prob), row.bucket_time))
-
-            # Compute metrics for each event
-            for eid, buckets in event_buckets.items():
-                if len(buckets) >= 3:
-                    probs = [b[0] for b in buckets]
-                    timestamps = [b[1] for b in buckets]
-                    ts_metrics_map[eid] = compute_time_series_metrics(probs, timestamps)
-        except Exception:
-            # Time-series metrics are a bonus — don't fail the whole endpoint
-            pass
-
-    formatted = []
-    for e in events:
-        _read = _unified_list.by_id.get(e.id)
-        formatted.append(
-            _format_event_with_aggregated_odds(
-                e,
-                _read.odds_data if _read is not None else None,
-                gei_percentiles,
-                team_lookup=team_lookup,
-                time_series_metrics=ts_metrics_map.get(e.id),
-                folded_sources=_read.folded_sources if _read is not None else None,
-                folded_opening=_read.folded_opening if _read is not None else None,
-                three_way_books=_read.three_way_books if _read is not None else None,
+            return await asyncio.wait_for(
+                asyncio.shield(fut), timeout=FOLLOWER_WAIT_TIMEOUT_S
             )
-        )
+        except asyncio.CancelledError:
+            raise
+        except EventsListBuildAbandoned:
+            continue
+        except Exception:
+            break
 
-    # ── #7092: this list stops denying a result the venue already named ──
-    #
-    # #6739 put the venue's verdict on the league rails and this route was the
-    # door the page actually reads: `/sports/{key}` fetches
-    # `/api/events?sport=…`, not `/api/leagues/{sport_key}`. So the fix landed
-    # one route over from the surface in its own screenshot. Measured on
-    # production 2026-09-19 01:26Z, `/sports/tennis_atp` at phone width, the
-    # first two cards under "Live & Paused" read "No result reported · Sep 18"
-    # while `15314463` and `15314462` each held a positive venue grade — the
-    # identical pair of sentences #6739 removed one route away.
-    #
-    # THE GATE SIZES THIS, NOT THE PAGE, which is the question a 500-row route
-    # has to answer before it adopts a rail's helper. Measured the same hour:
-    # `/api/events?limit=500` served 457 rows, 31 were askable (7%), and those
-    # 31 ids returned 5 rows in 9.7 ms; `?sport=soccer_other` served 305 rows
-    # of which 3 were askable. Every row carrying a score and every fixture
-    # still ahead of its kickoff is refused before a statement is issued, so
-    # the ordinary page pays nothing at all.
-    await attach_venue_settlement(db, events, formatted, now)
-
-    await attach_settled_prematch_odds(
-        db, events, formatted, folded_map,
-        absorbed_ids=_prematch_absorbed_ids,
-        timeout_ms=card_projection_read_timeout_ms(None), surface="events list",
-    )
-
-    # #11296: a final row's pregame projected score and its score's period, the
-    # same object search and the event page serve. `/sports/{key}` reads this
-    # route, not `/api/leagues/{sport_key}`, so without it the league page's
-    # finished cards could never print the band their own event page prints.
-    # Asked by the status the card PRINTS, after the venue pass, exactly as
-    # search does. One statement for the page; unsettled rows and unsupported
-    # sports are refused before it. This route has no request deadline and
-    # serves up to 500 rows, so the read carries the feed's server-side cap: a
-    # read that reaches it answers `read_failed` and costs the page nothing else.
-    _served_status = {f.get("id"): f.get("status") for f in formatted}
-    _projections = await read_pregame_projections(
-        db, events, loaded_sport_key,
-        status_of=lambda e: _served_status.get(e.id),
-        timeout_ms=card_projection_read_timeout_ms(None),
-    )
-    for _formatted in formatted:
-        attach_pregame_projection(_formatted, _projections.get(_formatted.get("id")))
-
-    # #3016: the games on now, then the games still to play, then the games
-    # behind us. Read off the SERVED rows, after the venue pass, and after the
-    # `limit`, so the page holds the same rows it always did. Only the order
-    # changes; `app/utils/event_list_order.py` says why not in SQL.
-    payload: dict[str, object] = {
-        "events": in_reader_order(formatted),
-        "count": len(events),
-    }
-    if league_page:
-        next_offset = offset + raw_page_count
-        payload["next_offset"] = next_offset if raw_page_count == limit and next_offset < 200 else None
-    return payload
-
+    return await _compute_payload(publish_cache=True)
 
 @router.get("/live")
 async def list_live_events(db: AsyncSession = Depends(get_db)):
@@ -22721,6 +23363,39 @@ async def _cached_live_detail_is_stale(
     return True, "rebuilt"
 
 
+async def _check_event_has_price_history(
+    db: AsyncSession,
+    series_event_ids: Sequence[int],
+    *,
+    espn_event_id: Optional[int] = None,
+    latest_raw_snapshots: Sequence[Any] = (),
+) -> bool:
+    """Return True iff the history route has any row to read for this event (#14341)."""
+    if latest_raw_snapshots:
+        return True
+
+    ids: list[int] = []
+    seen: set[int] = set()
+    for raw_id in series_event_ids:
+        if raw_id is None:
+            continue
+        eid = int(raw_id)
+        if eid not in seen:
+            seen.add(eid)
+            ids.append(eid)
+    if not ids:
+        return False
+
+    from app.models.models import ESPNSnapshot, WinProbSnapshot
+
+    espn_eid = int(espn_event_id) if espn_event_id is not None else ids[0]
+    odds_cond = or_(*(exists().where(OddsSnapshot.event_id == eid) for eid in ids))
+    wp_cond = or_(*(exists().where(WinProbSnapshot.event_id == eid) for eid in ids))
+    espn_cond = exists().where(ESPNSnapshot.event_id == espn_eid)
+    res = await db.execute(select(or_(odds_cond, wp_cond, espn_cond)))
+    return bool(res.scalar_one_or_none())
+
+
 @router.get("/{event_id}")
 async def get_event(
     event_id: int,
@@ -23603,6 +24278,12 @@ async def get_event(
         )
     )
     response.update(_state_read_window)
+    response["has_price_history"] = await _check_event_has_price_history(
+        db,
+        (event.id, *(_unified_ev.absorbed_ids or ())),
+        espn_event_id=event.id,
+        latest_raw_snapshots=_latest_rows,
+    )
 
     # Q050: cache under the id the caller ASKED FOR as well as the one we
     # served. `event_id` is rebound above when a duplicate resolves, so caching
@@ -28998,6 +29679,19 @@ def _expunge_orm_rows(db: Any, rows: Sequence[Any]) -> None:
             db.expunge(row)
 
 
+def _stable_int_id(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _prop_row_tie_id(row: dict[str, Any]) -> tuple[int, int]:
+    """Deterministic `(market_id, first_outcome_id)` tiebreak for prop rows (#14341)."""
+    oids = row.get("contributor_outcome_ids") or ()
+    return (
+        _stable_int_id(row.get("_market_id")),
+        _stable_int_id(oids[0] if oids else None),
+    )
+
+
 async def _build_game_markets(
     event_id: int,
     db: AsyncSession,
@@ -29020,7 +29714,7 @@ async def _build_game_markets(
     # 1. Load event with sport
     result = await db.execute(
         select(Event)
-        .options(selectinload(Event.sport))
+        .options(joinedload(Event.sport))
         .where(Event.id == event_id)
     )
     event = result.scalar_one_or_none()
@@ -29111,6 +29805,7 @@ async def _build_game_markets(
         select(FuturesMarket)
         .options(*_GAME_MARKET_DEFER_OPTIONS)
         .where(*linked_filters)
+        .order_by(FuturesMarket.id.asc())
     )
     market_result = await db.execute(linked_query)
     markets = list(market_result.scalars().all())
@@ -29210,9 +29905,14 @@ async def _build_game_markets(
                     FuturesMarket.commence_time >= time_lower,
                     FuturesMarket.commence_time <= time_upper,
                 )
-                .limit(5)
             )
-            poly_group_ids = [r[0] for r in poly_parent_result.all() if r[0]]
+            # Sort and slice [:5] in Python rather than SQL LIMIT 5 so PostgreSQL's planner
+            # never picks an early-termination Index Scan on ix_futures_markets_group_id
+            # across all grouped rows instead of ix_futures_markets_name_trgm.
+            poly_group_ids = sorted(
+                {r[0] for r in poly_parent_result.all() if r[0]},
+                key=str,
+            )[:5]
 
             if poly_group_ids:
                 existing_ids = {m.id for m in markets}
@@ -29225,6 +29925,7 @@ async def _build_game_markets(
                         FuturesMarket.group_type == "polymarket_sub_market",
                         status_filter,
                     )
+                    .order_by(FuturesMarket.id.asc())
                 )
                 for sub in poly_sub_result.scalars().all():
                     if sub.id not in existing_ids:
@@ -29245,6 +29946,7 @@ async def _build_game_markets(
                     FuturesMarket.commence_time >= time_lower,
                     FuturesMarket.commence_time <= time_upper,
                 )
+                .order_by(FuturesMarket.id.asc())
             )
             linked_ids = {m.id for m in markets}
             from app.utils.prediction_market_matching import (
@@ -29303,7 +30005,7 @@ async def _build_game_markets(
         select(FuturesOutcome)
         .options(*_GAME_OUTCOME_DEFER_OPTIONS)
         .where(FuturesOutcome.market_id.in_(market_ids))
-        .order_by(FuturesOutcome.current_probability.desc().nullslast())
+        .order_by(FuturesOutcome.current_probability.desc().nullslast(), FuturesOutcome.id.asc())
     )
     outcomes = outcomes_result.scalars().all()
 
@@ -29393,42 +30095,11 @@ async def _build_game_markets(
         seen = _observed_at_by_outcome.get(outcome.id)
         return seen.isoformat() if seen is not None else None
 
-    # Build market_id → market lookup
+    # Build market_id → market lookup and group outcomes by market before
+    # finished-game ladder thinning / opening-quote validity so thinned or
+    # unrendered outcomes do not trigger snapshot lookups.
     market_map = {m.id: m for m in markets}
-    if skip_opening_validity:
-        _unsupported_opening_ids = set()
-    else:
-        _unsupported_opening_ids = await load_unsupported_opening_ids(
-            db, outcomes, market_map
-        )
 
-    def _trusted_opening_prob(outcome) -> Optional[float]:
-        """Return opening_probability iff quote/trade-supported (#13511 Item 3)."""
-        if outcome.id in _unsupported_opening_ids:
-            return None
-        return _stored_number(outcome.opening_probability)
-
-    # 5. Classify and group
-    #
-    # Period markets (half_spread, half_total, quarter_*, half_winner,
-    # quarter_winner) are all routed into period_markets[].  The frontend
-    # currently renders half_spread as margin maps and half_total as total
-    # maps for both 1H and 2H.  half_winner/quarter_winner entries are
-    # included in the response but the frontend does not yet have a
-    # dedicated visualization for binary period winner markets — they
-    # appear only when a frontend component iterates period_markets
-    # generically (a known display gap, not a data gap).
-    totals_thresholds: list[dict] = []
-    player_props: list[dict] = []
-    spreads: list[dict] = []
-    period_markets: list[dict] = []
-    matchups: list[dict] = []
-    other_markets: list[dict] = []
-    # Spread rungs the deep-OTM floor drops, held for the window carve-out
-    # ~370 lines below (#4845) — never for a price bucket.
-    _deep_otm_spreads: list[dict] = []
-
-    # Group outcomes by market
     from collections import defaultdict
     outcomes_by_market: dict[int, list] = defaultdict(list)
     for o in outcomes:
@@ -29440,43 +30111,6 @@ async def _build_game_markets(
     # Queue #190 Item 3: build the settled player-prop grading context once.
     # Only reads box_score_data for completed/closed events — None otherwise.
     _prop_ctx = _build_prop_grade_context(event) if event_is_finished else None
-
-    # #4189 / CERT-2335 / CERT-2340: a decomposed container parent is not served
-    # beside its own children — but only once those children have reached THE
-    # READER. `_decomposed_container_parent_candidates` says which parents are
-    # worth watching; the verdict is taken at the very bottom of this function,
-    # against the assembled payload, under "the redundant parent leaves".
-    #
-    # 🔴 NOTHING IS SUPPRESSED IN THIS LOOP, AND THAT IS THE REPAIR. Two earlier
-    # cuts decided here and both deleted groups. The first suppressed on the
-    # SERVED set, so children dropped by this loop's own gates (no outcomes,
-    # `has_no_real_price`, placeholder name) took the parent with them. The
-    # second suppressed on the BUCKETS this loop appends to, which is one layer
-    # better and still not the reader's: ten filters run after the loop, and a
-    # real-priced 99%/1% player prop appends a bucket row and is then deleted by
-    # the 5–95% guard at step 9. Both left the page empty.
-    #
-    # So the parent renders exactly as it does today and its rows are removed at
-    # the end if — and only if — a row from one of its own group's members is
-    # still standing. Every predicate short of the payload is a guess about ten
-    # filters that were written for other reasons and will change again; the
-    # payload is not a guess, and it is the only thing a reader ever sees.
-    #
-    # The cost of rendering first is that a redundant parent's rows take part in
-    # the dedup/cap/merge passes below. That is EXACTLY what master does today,
-    # so it is not a new behaviour — but two of those passes pick one row and
-    # discard the others, and a parent row that wins and is then removed takes
-    # the member's row with it. Both are given an explicit preference for the
-    # non-candidate row where they choose (steps 7 and 9b).
-    #
-    # #5273: plus the parents whose legs are, by id, their own children's lead
-    # legs — the shape test above misses them whenever the parent is not typed
-    # `field` or the children are not yet shaped. Same candidate rules, same
-    # payload verdict; only the members are named per parent rather than by shape.
-    _leg_copy_members = _leg_copy_parent_members(markets, outcomes_by_market)
-    _parent_candidates = _decomposed_container_parent_candidates(markets) | set(
-        _leg_copy_members
-    )
 
     # 🔴 #6169: WHICH MARKETS ACTUALLY SETTLED TO A WINNER. A voided market is
     # graded on EVERY leg and won by none, so "this leg lost" proves nothing
@@ -29490,9 +30124,13 @@ async def _build_game_markets(
         if any(o.is_winner is True for o in outs)
     }
 
+    # Compute leg-copy parent links BEFORE finished-game ladder thinning, as on
+    # master, because parent suppression inspects every leg of a market.
+    _leg_copy_members = _leg_copy_parent_members(markets, outcomes_by_market)
+
     # #14022 / Ruling 487: A — on finished games only, thin one-step player-prop
-    # ladders in assembly BEFORE building or grading individual rungs. Live and
-    # upcoming games keep every step untouched.
+    # ladders in assembly BEFORE building, checking opening validity, or grading
+    # individual rungs. Live and upcoming games keep every step untouched.
     if event_is_finished and outcomes_by_market:
         from app.utils.finished_ladder_thinning import thin_finished_one_step_prop_outcomes
         from app.utils.game_prop_sources import _PROTECTED_SERIES
@@ -29528,6 +30166,106 @@ async def _build_game_markets(
             leg_price_refuted_by_its_book=_leg_price_refuted_by_its_book,
             has_no_real_price=has_no_real_price,
         )
+
+    _empty_book_outcome_objs = {
+        id(_o)
+        for _mkt in markets
+        for _o in outcomes_by_market.get(_mkt.id, ())
+        if is_empty_book_midpoint(
+            _o.current_probability, _o.current_yes_bid, _o.current_yes_ask
+        )
+    }
+
+    if skip_opening_validity:
+        _unsupported_opening_ids = set()
+    else:
+        _opening_check_outcomes = []
+        for _mkt in markets:
+            _mkt_outs = outcomes_by_market.get(_mkt.id)
+            if not _mkt_outs:
+                continue
+            _mkt_name = _mkt.name or ""
+            if _PLACEHOLDER_TEAM_RE.search(_mkt_name):
+                continue
+            _mtype = _classify_game_market(_mkt_name, external_id=_mkt.external_id)
+            if _mtype in ("h2h", "3ball"):
+                continue
+            for _o in _mkt_outs:
+                if _o.opening_probability is None:
+                    continue
+                if not (event_is_finished and _mtype == "team_total") and (
+                    id(_o) in _empty_book_outcome_objs
+                    or _leg_price_refuted_by_its_book(_mkt, _o)
+                ):
+                    continue
+                _opening_check_outcomes.append(_o)
+        _unsupported_opening_ids = (
+            await load_unsupported_opening_ids(db, _opening_check_outcomes, market_map)
+            if _opening_check_outcomes
+            else set()
+        )
+
+    def _trusted_opening_prob(outcome) -> Optional[float]:
+        """Return opening_probability iff quote/trade-supported (#13511 Item 3)."""
+        if outcome.id in _unsupported_opening_ids:
+            return None
+        return _stored_number(outcome.opening_probability)
+
+    # 5. Classify and group
+    #
+    # Period markets (half_spread, half_total, quarter_*, half_winner,
+    # quarter_winner) are all routed into period_markets[].  The frontend
+    # currently renders half_spread as margin maps and half_total as total
+    # maps for both 1H and 2H.  half_winner/quarter_winner entries are
+    # included in the response but the frontend does not yet have a
+    # dedicated visualization for binary period winner markets — they
+    # appear only when a frontend component iterates period_markets
+    # generically (a known display gap, not a data gap).
+    totals_thresholds: list[dict] = []
+    player_props: list[dict] = []
+    spreads: list[dict] = []
+    period_markets: list[dict] = []
+    matchups: list[dict] = []
+    other_markets: list[dict] = []
+    # Spread rungs the deep-OTM floor drops, held for the window carve-out
+    # ~370 lines below (#4845) — never for a price bucket.
+    _deep_otm_spreads: list[dict] = []
+
+    # #4189 / CERT-2335 / CERT-2340: a decomposed container parent is not served
+    # beside its own children — but only once those children have reached THE
+    # READER. `_decomposed_container_parent_candidates` says which parents are
+    # worth watching; the verdict is taken at the very bottom of this function,
+    # against the assembled payload, under "the redundant parent leaves".
+    #
+    # 🔴 NOTHING IS SUPPRESSED IN THIS LOOP, AND THAT IS THE REPAIR. Two earlier
+    # cuts decided here and both deleted groups. The first suppressed on the
+    # SERVED set, so children dropped by this loop's own gates (no outcomes,
+    # `has_no_real_price`, placeholder name) took the parent with them. The
+    # second suppressed on the BUCKETS this loop appends to, which is one layer
+    # better and still not the reader's: ten filters run after the loop, and a
+    # real-priced 99%/1% player prop appends a bucket row and is then deleted by
+    # the 5–95% guard at step 9. Both left the page empty.
+    #
+    # So the parent renders exactly as it does today and its rows are removed at
+    # the end if — and only if — a row from one of its own group's members is
+    # still standing. Every predicate short of the payload is a guess about ten
+    # filters that were written for other reasons and will change again; the
+    # payload is not a guess, and it is the only thing a reader ever sees.
+    #
+    # The cost of rendering first is that a redundant parent's rows take part in
+    # the dedup/cap/merge passes below. That is EXACTLY what master does today,
+    # so it is not a new behaviour — but two of those passes pick one row and
+    # discard the others, and a parent row that wins and is then removed takes
+    # the member's row with it. Both are given an explicit preference for the
+    # non-candidate row where they choose (steps 7 and 9b).
+    #
+    # #5273: plus the parents whose legs are, by id, their own children's lead
+    # legs — the shape test above misses them whenever the parent is not typed
+    # `field` or the children are not yet shaped. Same candidate rules, same
+    # payload verdict; only the members are named per parent rather than by shape.
+    _parent_candidates = _decomposed_container_parent_candidates(markets) | set(
+        _leg_copy_members
+    )
 
     # #10965: every leg below whose price was refused but whose result is served.
     _all_price_withheld_ids: set = set()
@@ -29600,16 +30338,7 @@ async def _build_game_markets(
         _price_withheld_ids: set = set()
         _price_refused = [
             o for o in market_outcomes
-            if is_empty_book_midpoint(
-                o.current_probability, o.current_yes_bid, o.current_yes_ask
-            )
-            # #8753 — and a price its own live book prices out (#6532's arm,
-            # the one `/futures/{id}` already refuses on these same rows).
-            # `/events/15315945` served Indiana "scores first TD" 0.96 above its
-            # own 0.95 ask in `other[]`, so the card's three exclusive legs
-            # summed to 139% while the board's detail page withheld that leg.
-            # Same placement as #5247 so every section is covered by one rule;
-            # the predicate owns the graded-winner exemption and the Kalshi scope.
+            if id(o) in _empty_book_outcome_objs
             or _leg_price_refuted_by_its_book(market, o)
         ]
         if (
@@ -31269,9 +31998,14 @@ async def _build_game_markets(
                 # The value rule lives in ONE helper so the #10236 matrix's
                 # wider union fold cannot drift from this one (v1.1 A1).
                 avg_prob = blend_mean(probs)
-                best = max(entries, key=lambda e: 1 if e.get("source") == "kalshi" else 0)
+                best = min(
+                    entries,
+                    key=lambda e: (0 if e.get("source") == "kalshi" else 1, *_prop_row_tie_id(e)),
+                )
                 best["over_probability"] = avg_prob
-                best["all_sources"] = list({e.get("source") for e in entries})
+                best["all_sources"] = sorted(
+                    {s for e in entries if (s := e.get("source")) is not None}
+                )
                 best["source_count"] = len(best["all_sources"])
                 best["source_mark"] = fold_prop_source_marks(
                     entry.get("source_mark") for entry in entries
@@ -31364,7 +32098,7 @@ async def _build_game_markets(
             player_stat_groups[(player_part, stat, _prop_side(p.get("outcome_name")))].append(p)
         monotonic_props = []
         for group in player_stat_groups.values():
-            group.sort(key=lambda x: x.get("threshold", 0) or 0)
+            group.sort(key=lambda x: (x.get("threshold", 0) or 0, *_prop_row_tie_id(x)))
             monotonic_props.extend(_enforce_monotonicity(group))
         player_props = monotonic_props
 
@@ -31950,10 +32684,293 @@ def _strip_related_futures_american_odds(payload: Any) -> Any:
 
 _RELATED_FUTURES_INFLIGHT: dict[int, Any] = {}
 _RELATED_FUTURES_SPORT_CACHE_TTL_S = 300.0
-_RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES = 8
+_RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES = 64
 _SPORT_PLAYER_META_CACHE: dict[tuple[int, int], tuple[float, dict[str, dict]]] = {}
 _SPORT_FAMILY_ROWS_CACHE: dict[tuple[int, int, str], tuple[float, list[SimpleNamespace]]] = {}
 _SERIES_SPORTS_CACHE: dict[tuple[int, str, bool, tuple[int, ...]], tuple[float, bool]] = {}
+_SPORT_COMPAT_IDS_CACHE: dict[tuple[int, str], tuple[float, list[int]]] = {}
+
+
+_SPORT_TO_KALSHI_ROOTS: dict[str, list[str]] = {
+    "basketball": ["KXNBA", "KXWNBA", "KXNCAAMB", "KXNCAAB", "KXNCAAWB"],
+    "americanfootball": ["KXNFL", "KXNCAAF"],
+    "baseball": ["KXMLB", "KXLEADERMLB", "KXNEXTTEAMMLB", "KXCITYMLBEXPAND"],
+    "icehockey": ["KXNHL"],
+    "soccer": ["KXMLS", "KXSOCCER"],
+    "golf": [],  # Golf uses DataGolf, not Kalshi futures
+    "mma": ["KXUFC"],
+    "boxing": ["KXBOXING"],
+    "tennis": ["KXATP", "KXWTA"],
+}
+
+
+def _build_sport_discovery_filters(
+    *,
+    event_sport_key: str,
+    sport_prefix: str,
+    llm_category: str,
+    ext_id_patterns: list[str],
+    compatible_sport_ids: list[int],
+    event_is_finished: bool,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Build shared season & series discovery SQL predicates for a sport + finishedness."""
+    from app.utils import league_scope as _league_scope
+    from app.utils.serie_a_femminile_context import admission_condition
+    from app.utils.sport_keys import KALSHI_FUTURES_TICKER_TO_SPORT_KEY
+
+    now_dt = now_utc or datetime.now(timezone.utc)
+    sport_filters: list[Any] = [
+        FuturesMarket.external_id.like(pat) for pat in ext_id_patterns
+    ]
+    sport_filters.append(FuturesMarket.llm_sport_category == llm_category)
+    if compatible_sport_ids:
+        sport_filters.append(FuturesMarket.sport_id.in_(compatible_sport_ids))
+    for root in _SPORT_TO_KALSHI_ROOTS.get(sport_prefix, []):
+        sport_filters.append(FuturesMarket.external_id.ilike(f"{root}%"))
+
+    rf_status_filter = (
+        or_(
+            FuturesMarket.status.in_(("open", "resolved", "closed")),
+            FuturesMarket.status.is_(None),
+        )
+        if event_is_finished
+        else or_(FuturesMarket.status == "open", FuturesMarket.status.is_(None))
+    )
+    base_season_filters: list[Any] = [rf_status_filter, or_(*sport_filters)]
+    _league_exclusion = _league_scope.exclusion_condition(
+        event_sport_key, FuturesMarket.name, FuturesMarket.external_id
+    )
+    if _league_exclusion is not None:
+        base_season_filters.append(_league_exclusion)
+    _competition_scope = admission_condition(event_sport_key)
+    _competition_filters = [] if _competition_scope is None else [_competition_scope]
+    base_season_filters.extend(_competition_filters)
+    recency_cutoff = (
+        now_dt - timedelta(days=90) if event_is_finished else None
+    )
+    if recency_cutoff is not None:
+        base_season_filters.append(FuturesMarket.updated_at >= recency_cutoff)
+
+    series_ticker_conditions = [
+        FuturesMarket.external_id.ilike(f"{prefix}%")
+        for prefix, sk in KALSHI_FUTURES_TICKER_TO_SPORT_KEY.items()
+        if "series" in prefix and sk == event_sport_key
+    ]
+    series_detection = series_ticker_conditions + [
+        FuturesMarket.name.ilike("%series%")
+    ]
+    return {
+        "sport_filters": sport_filters,
+        "rf_status_filter": rf_status_filter,
+        "base_season_filters": base_season_filters,
+        "competition_scope": _competition_scope,
+        "competition_filters": _competition_filters,
+        "recency_cutoff": recency_cutoff,
+        "series_detection": series_detection,
+    }
+
+
+async def _query_season_market_ids(
+    db: AsyncSession, base_season_filters: list[Any]
+) -> list[int]:
+    """Query tier 1-4 season market IDs capped per tier at ``SEASON_TIER_CAP``."""
+    _tier_query = await db.execute(
+        select(FuturesMarket.id, FuturesMarket.market_tier)
+        .where(
+            *base_season_filters,
+            FuturesMarket.market_tier.in_([1, 2, 3, 4]),
+        )
+        .order_by(FuturesMarket.market_tier, FuturesMarket.id)
+        .limit(400)
+    )
+    _tier_rows = _tier_query.all()
+    _tier_counts: dict[int, int] = {}
+    season_market_ids: list[int] = []
+    for row in _tier_rows:
+        tier = row.market_tier or 4
+        _tier_counts[tier] = _tier_counts.get(tier, 0) + 1
+        if _tier_counts[tier] <= SEASON_TIER_CAP:
+            season_market_ids.append(row.id)
+    return season_market_ids
+
+
+async def _refresh_season_discovery(
+    sport_key: str,
+    event_is_finished: bool,
+    base_season_filters: list[Any],
+    smd: Any,
+) -> None:
+    """Background SWR refresh for ``season_market_discovery`` (#14074)."""
+    from app.services.database import async_session_maker
+
+    _ids, lease = await smd.claim_or_await(
+        sport_key,
+        event_is_finished,
+        max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
+    )
+    if lease is None:
+        return
+    try:
+        async with async_session_maker() as session:
+            fresh_ids = await _query_season_market_ids(session, base_season_filters)
+            await asyncio.to_thread(
+                smd.write, sport_key, event_is_finished, fresh_ids
+            )
+    finally:
+        await asyncio.to_thread(smd.release_build, lease)
+
+
+async def _refresh_series_discovery(
+    sport_key: str,
+    event_is_finished: bool,
+    compatible_sport_ids: tuple[int, ...],
+    probe_filters: list[Any],
+    bind_token: int,
+    smd: Any,
+) -> None:
+    """Background SWR refresh for series-market presence discovery (#14074)."""
+    from app.services.database import async_session_maker
+
+    _cached, lease = await smd.claim_or_await_series(
+        sport_key,
+        event_is_finished,
+        compatible_sport_ids,
+        max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
+    )
+    if lease is None:
+        return
+    try:
+        async with async_session_maker() as session:
+            probe_result = await session.execute(
+                select(FuturesMarket.id).where(*probe_filters).limit(1)
+            )
+            has_series = bool(probe_result.all())
+            _rf_cache_set(
+                _SERIES_SPORTS_CACHE,
+                (bind_token, sport_key, bool(event_is_finished), compatible_sport_ids),
+                has_series,
+                time.monotonic(),
+            )
+            await asyncio.to_thread(
+                smd.write_series,
+                sport_key,
+                event_is_finished,
+                has_series,
+                compatible_sport_ids,
+            )
+    finally:
+        await asyncio.to_thread(smd.release_build, lease)
+
+
+async def _warm_sport_discovery_slots(
+    db: AsyncSession,
+    sport_key: str,
+    event_is_finished: bool,
+    *,
+    rc: Any = None,
+) -> bool:
+    """Pre-warm primary & SWR discovery slots for one `(sport, finishedness)` pair."""
+    import importlib
+
+    _smd = importlib.import_module("app.utils.season_market_discovery")
+
+    if not sport_key:
+        return False
+    need_season = await asyncio.to_thread(
+        _smd.read, sport_key, event_is_finished, rc=rc
+    ) is None
+    sport_prefix = sport_key.split("_")[0]
+    llm_category = _SPORT_PREFIX_TO_LLM_CATEGORY.get(sport_prefix, sport_prefix)
+    is_womens = (
+        sport_key in ("basketball_wnba", "basketball_wncaab")
+        or "_women" in sport_key
+    )
+    is_mens_specific = sport_key in (
+        "basketball_nba",
+        "basketball_ncaab",
+        "americanfootball_nfl",
+        "americanfootball_ncaaf",
+    )
+    ext_id_patterns = (
+        [sport_key + "%"] if (is_womens or is_mens_specific) else [sport_prefix + "%"]
+    )
+    if is_womens or is_mens_specific:
+        prefix_result = await db.execute(select(Sport.id).where(Sport.key == sport_key))
+    else:
+        prefix_result = await db.execute(
+            select(Sport.id).where(Sport.key.like(f"{sport_prefix}%"))
+        )
+    compatible_sport_ids = [row.id for row in prefix_result.all()]
+    compat_tuple = tuple(sorted(compatible_sport_ids))
+    need_series = await asyncio.to_thread(
+        _smd.read_series, sport_key, event_is_finished, compat_tuple, rc=rc
+    ) is None
+    if not need_season and not need_series:
+        return False
+
+    ctx = _build_sport_discovery_filters(
+        event_sport_key=sport_key,
+        sport_prefix=sport_prefix,
+        llm_category=llm_category,
+        ext_id_patterns=ext_id_patterns,
+        compatible_sport_ids=compatible_sport_ids,
+        event_is_finished=event_is_finished,
+    )
+    warmed_any = False
+    if need_season:
+        _ids, lease = await _smd.claim_or_await(
+            sport_key,
+            event_is_finished,
+            max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
+            rc=rc,
+        )
+        if lease is not None:
+            try:
+                ids = await _query_season_market_ids(db, ctx["base_season_filters"])
+                await asyncio.to_thread(
+                    _smd.write, sport_key, event_is_finished, ids, rc=rc
+                )
+                warmed_any = True
+            finally:
+                await asyncio.to_thread(_smd.release_build, lease, rc=rc)
+    if need_series:
+        _has, s_lease = await _smd.claim_or_await_series(
+            sport_key,
+            event_is_finished,
+            compat_tuple,
+            max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
+            rc=rc,
+        )
+        if s_lease is not None:
+            try:
+                probe_filters = [
+                    ctx["rf_status_filter"],
+                    FuturesMarket.event_id.is_(None),
+                    or_(*ctx["sport_filters"]),
+                    or_(*ctx["series_detection"]),
+                    *ctx["competition_filters"],
+                ]
+                if event_is_finished and ctx["recency_cutoff"] is not None:
+                    probe_filters.append(
+                        FuturesMarket.updated_at >= ctx["recency_cutoff"]
+                    )
+                probe_res = await db.execute(
+                    select(FuturesMarket.id).where(*probe_filters).limit(1)
+                )
+                has_series = bool(probe_res.all())
+                await asyncio.to_thread(
+                    _smd.write_series,
+                    sport_key,
+                    event_is_finished,
+                    has_series,
+                    compat_tuple,
+                    rc=rc,
+                )
+                warmed_any = True
+            finally:
+                await asyncio.to_thread(_smd.release_build, s_lease, rc=rc)
+    return warmed_any
 
 
 async def _sport_has_open_series_markets(
@@ -31966,36 +32983,103 @@ async def _sport_has_open_series_markets(
     sport_filters: list[Any],
     series_detection: list[Any],
     competition_filters: list[Any],
+    recency_cutoff: datetime | None = None,
+    *,
+    debug: bool = False,
 ) -> bool:
     """True when this sport currently has at least one matching series-like future in DB (#14811)."""
     if not series_detection or not sport_filters:
         return False
     if bind_token == 0:
         return True
+    compat_tuple = tuple(sorted(compatible_sport_ids))
     cache_key = (
         bind_token,
         sport_key,
         bool(event_is_finished),
-        tuple(sorted(compatible_sport_ids)),
+        compat_tuple,
     )
     mono_now = time.monotonic()
-    cached = _rf_cache_get(_SERIES_SPORTS_CACHE, cache_key, mono_now)
-    if cached is not None:
-        return bool(cached)
+    lease = None
+    if not debug:
+        cached = _rf_cache_get(_SERIES_SPORTS_CACHE, cache_key, mono_now)
+        if cached is not None:
+            return bool(cached)
 
-    probe_result = await db.execute(
-        select(FuturesMarket.id)
-        .where(
+        from app.utils import season_market_discovery as _smd
+
+        shared_cached = await asyncio.to_thread(
+            _smd.read_series, sport_key, event_is_finished, compat_tuple
+        )
+        if shared_cached is not None:
+            _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, bool(shared_cached), mono_now)
+            return bool(shared_cached)
+
+        probe_filters = [
             rf_status_filter,
+            FuturesMarket.event_id.is_(None),
             or_(*sport_filters),
             or_(*series_detection),
             *competition_filters,
+        ]
+        if event_is_finished and recency_cutoff is not None:
+            probe_filters.append(FuturesMarket.updated_at >= recency_cutoff)
+
+        stale_cached = await asyncio.to_thread(
+            _smd.read_series_stale, sport_key, event_is_finished, compat_tuple
         )
-        .limit(1)
-    )
-    has_series = bool(probe_result.all())
-    _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, has_series, mono_now)
-    return has_series
+        if stale_cached is not None:
+            _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, bool(stale_cached), mono_now)
+            _serve_stale_and_refresh(
+                f"series_disc:{sport_key}:{1 if event_is_finished else 0}:{compat_tuple}",
+                lambda: _refresh_series_discovery(
+                    sport_key,
+                    event_is_finished,
+                    compat_tuple,
+                    probe_filters,
+                    bind_token,
+                    _smd,
+                ),
+            )
+            return bool(stale_cached)
+
+        leased_val, lease = await _smd.claim_or_await_series(
+            sport_key,
+            event_is_finished,
+            compat_tuple,
+            max_wait_seconds=_SEASON_DISCOVERY_LEASE_WAIT_SECONDS,
+        )
+        if leased_val is not None:
+            _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, bool(leased_val), time.monotonic())
+            return bool(leased_val)
+    else:
+        probe_filters = [
+            rf_status_filter,
+            FuturesMarket.event_id.is_(None),
+            or_(*sport_filters),
+            or_(*series_detection),
+            *competition_filters,
+        ]
+        if event_is_finished and recency_cutoff is not None:
+            probe_filters.append(FuturesMarket.updated_at >= recency_cutoff)
+
+    try:
+        probe_result = await db.execute(
+            select(FuturesMarket.id).where(*probe_filters).limit(1)
+        )
+        has_series = bool(probe_result.all())
+        if not debug:
+            _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, has_series, mono_now)
+            if _smd is not None:
+                await asyncio.to_thread(
+                    _smd.write_series, sport_key, event_is_finished, has_series, compat_tuple
+                )
+        return has_series
+    finally:
+        if lease is not None:
+            from app.utils import season_market_discovery as _smd
+
+            await asyncio.to_thread(_smd.release_build, lease)
 
 
 def _rf_cache_get(cache: dict, key: tuple, now_mono: float):
@@ -32431,6 +33515,43 @@ async def _count_bookmakers_per_outcome(
     return {row.outcome_id: row.bm_count for row in result.all()}
 
 
+async def _cached_bookmakers_per_outcome(
+    db: AsyncSession, outcome_ids: list[int], *, use_cache: bool = True
+) -> dict[int, int]:
+    """L1 + Redis L2 cached wrapper around ``_count_bookmakers_per_outcome`` (#14074)."""
+    if not outcome_ids:
+        return {}
+    from app.utils.unified_game_read import _session_bind_token
+    from app.utils.withheld_trades_cache import (
+        resolve_cached_bookmaker_counts,
+        store_cached_bookmaker_counts,
+        withheld_trades_cache_enabled,
+    )
+
+    bind_token = _session_bind_token(db) if use_cache else 0
+    cache_active = (
+        use_cache
+        and bind_token != 0
+        and isinstance(db, AsyncSession)
+        and withheld_trades_cache_enabled()
+    )
+    if not cache_active:
+        return await _count_bookmakers_per_outcome(db, outcome_ids)
+
+    cached_hits, missed_ids = await resolve_cached_bookmaker_counts(
+        outcome_ids, engine_key=bind_token
+    )
+    if not missed_ids:
+        return cached_hits
+    fresh = await _count_bookmakers_per_outcome(db, missed_ids)
+    await store_cached_bookmaker_counts(missed_ids, fresh, engine_key=bind_token)
+    if not cached_hits:
+        return fresh
+    merged = dict(cached_hits)
+    merged.update(fresh)
+    return merged
+
+
 # What disqualifies a moneyline is a colon AFTER the matchup, not a colon anywhere:
 # position is the whole distinction.
 #
@@ -32702,7 +33823,11 @@ def _can_batch_related_futures_withheld(league_futures_mod: Any, page_fn: Any) -
 
 
 async def _related_futures_withheld_ids(
-    db: AsyncSession, market_ids, *, live_play: bool = False
+    db: AsyncSession,
+    market_ids,
+    *,
+    live_play: bool = False,
+    only_outcome_ids_by_market: dict[int, set[int]] | None = None,
 ) -> set[int]:
     """The outcome ids each market's OWN page refuses to price (#9008).
 
@@ -32782,7 +33907,13 @@ async def _related_futures_withheld_ids(
     batched_ok = False
     if _can_batch_related_futures_withheld(_league_futures_mod, _page_withheld_outcome_ids):
         try:
-            by_market = await withheld_price_outcome_ids_for_markets(db, boards)
+            by_market = (
+                await withheld_price_outcome_ids_for_markets(
+                    db, boards, only_outcome_ids_by_market=only_outcome_ids_by_market
+                )
+                if only_outcome_ids_by_market is not None
+                else await withheld_price_outcome_ids_for_markets(db, boards)
+            )
             fleet_newest = (
                 await _fleet_newest_observation(db, boards[0], *boards[1:])
                 if any(getattr(b, "status", None) in ("open", "resolved") for b in boards)
@@ -32876,7 +34007,7 @@ async def _build_related_futures(
     # 1. Load event with sport
     result = await db.execute(
         select(Event)
-        .options(selectinload(Event.sport))
+        .options(joinedload(Event.sport))
         .where(Event.id == event_id)
     )
     event = result.scalar_one_or_none()
@@ -32924,16 +34055,34 @@ async def _build_related_futures(
         ext_id_patterns = [sport_prefix + "%"]
 
     # Find compatible sport IDs (for markets that have sport_id populated)
-    if is_womens or is_mens_specific:
-        # Narrow to exact sport key
-        prefix_result = await db.execute(
-            select(Sport.id).where(Sport.key == event_sport_key)
-        )
-    else:
-        prefix_result = await db.execute(
-            select(Sport.id).where(Sport.key.like(f"{sport_prefix}%"))
-        )
-    compatible_sport_ids = [row.id for row in prefix_result.all()]
+    _sport_compat_scope = (
+        event_sport_key if (is_womens or is_mens_specific) else f"{sport_prefix}*"
+    )
+    _sport_compat_key = (_bind_token, _sport_compat_scope)
+    _compat_now = time.monotonic()
+    compatible_sport_ids = (
+        _rf_cache_get(_SPORT_COMPAT_IDS_CACHE, _sport_compat_key, _compat_now)
+        if _bind_token != 0 and not debug
+        else None
+    )
+    if compatible_sport_ids is None:
+        if is_womens or is_mens_specific:
+            # Narrow to exact sport key
+            prefix_result = await db.execute(
+                select(Sport.id).where(Sport.key == event_sport_key)
+            )
+        else:
+            prefix_result = await db.execute(
+                select(Sport.id).where(Sport.key.like(f"{sport_prefix}%"))
+            )
+        compatible_sport_ids = [row.id for row in prefix_result.all()]
+        if _bind_token != 0 and not debug:
+            _rf_cache_set(
+                _SPORT_COMPAT_IDS_CACHE,
+                _sport_compat_key,
+                compatible_sport_ids,
+                _compat_now,
+            )
 
     # #8060 — THE GENDER FILTER WAS NEVER MISSING HERE, IT WAS UNREACHABLE.
     #
@@ -33013,77 +34162,21 @@ async def _build_related_futures(
     #    - external_id LIKE 'KXMLB%' (Kalshi futures tickers — championship, awards, etc.)
     #    - llm_sport_category = 'baseball' (LLM-classified markets)
     #    - sport_id IN (...) (directly linked markets)
-    sport_filters = []
-    for pat in ext_id_patterns:
-        sport_filters.append(FuturesMarket.external_id.like(pat))
-    sport_filters.append(FuturesMarket.llm_sport_category == llm_category)
-    if compatible_sport_ids:
-        sport_filters.append(FuturesMarket.sport_id.in_(compatible_sport_ids))
-
-    # Also match Kalshi futures ticker prefixes (e.g., KXNBA%, KXMLB%, KXNFL%)
-    # These don't start with the Odds API sport key but belong to the same sport.
-    # Use a compact set of root prefixes to avoid generating 30+ ILIKE patterns.
-    _SPORT_TO_KALSHI_ROOTS: dict[str, list[str]] = {
-        "basketball": ["KXNBA", "KXWNBA", "KXNCAAMB", "KXNCAAB", "KXNCAAWB"],
-        "americanfootball": ["KXNFL", "KXNCAAF"],
-        "baseball": ["KXMLB", "KXLEADERMLB", "KXNEXTTEAMMLB", "KXCITYMLBEXPAND"],
-        "icehockey": ["KXNHL"],
-        "soccer": ["KXMLS", "KXSOCCER"],
-        "golf": [],  # Golf uses DataGolf, not Kalshi futures
-        "mma": ["KXUFC"],
-        "boxing": ["KXBOXING"],
-        "tennis": ["KXATP", "KXWTA"],
-    }
-    kalshi_roots = _SPORT_TO_KALSHI_ROOTS.get(sport_prefix, [])
-    for root in kalshi_roots:
-        sport_filters.append(FuturesMarket.external_id.ilike(f"{root}%"))
-
-    # Include markets regardless of status — many Kalshi markets have status=NULL
-    # (never explicitly set). For completed events, also include resolved/closed.
     event_is_finished = _event_is_really_finished(event, datetime.now(timezone.utc))
-    rf_status_filter = (
-        or_(
-            FuturesMarket.status.in_(("open", "resolved", "closed")),
-            FuturesMarket.status.is_(None),
-        )
-        if event_is_finished
-        else or_(FuturesMarket.status == "open", FuturesMarket.status.is_(None))
+    _disc_ctx = _build_sport_discovery_filters(
+        event_sport_key=event_sport_key,
+        sport_prefix=sport_prefix,
+        llm_category=llm_category,
+        ext_id_patterns=ext_id_patterns,
+        compatible_sport_ids=compatible_sport_ids,
+        event_is_finished=event_is_finished,
     )
-    # Tier-aware market discovery:
-    # Pass 1: Season-long markets (tiers 1-4: championship, conference, awards, division)
-    #         These are relevant to any event in the sport. Relatively small set.
-    # Pass 2: Game-specific props (tier 5) — only for THIS event via event_id FK.
-    #         Avoids loading props from every other game in the sport.
-    base_season_filters = [
-        rf_status_filter,
-        or_(*sport_filters),
-    ]
-    # #5798: the five arms above are OR'd, and the two that ARE narrowed to this
-    # exact league constrain nothing because the two wide ones re-admit the same
-    # rows — so an NFL future reaches a college game's pool and
-    # `_team_name_patterns` then picks Jacksonville out of it for South Alabama's
-    # Jaguars. This refuses a market that carries the SIBLING league's mark and
-    # not this league's own. It belongs here, in the query rather than as a
-    # post-filter, because the per-tier cap of 100 below is already cutting 38
-    # markets and most of them are the college rows a college reader wants.
-    # Why the obvious alternatives are inert or harmful: `utils/league_scope.py`.
-    from app.utils import league_scope as _league_scope
-
-    _league_exclusion = _league_scope.exclusion_condition(
-        event_sport_key, FuturesMarket.name, FuturesMarket.external_id
-    )
-    if _league_exclusion is not None:
-        base_season_filters.append(_league_exclusion)
-    # #10319: this exact women's league needs positive competition evidence;
-    # the broad soccer arm and same club names cannot establish that identity.
-    from app.utils.serie_a_femminile_context import admission_condition
-
-    _competition_scope = admission_condition(event_sport_key)
-    _competition_filters = [] if _competition_scope is None else [_competition_scope]
-    base_season_filters.extend(_competition_filters)
-    if event_is_finished:
-        recency_cutoff = datetime.now(timezone.utc) - timedelta(days=90)
-        base_season_filters.append(FuturesMarket.updated_at >= recency_cutoff)
+    sport_filters = _disc_ctx["sport_filters"]
+    rf_status_filter = _disc_ctx["rf_status_filter"]
+    base_season_filters = _disc_ctx["base_season_filters"]
+    _competition_scope = _disc_ctx["competition_scope"]
+    _competition_filters = _disc_ctx["competition_filters"]
+    recency_cutoff = _disc_ctx["recency_cutoff"]
 
     # Load season markets across all tiers in one query with per-tier limits.
     # Uses a window function to rank within each tier, then filters to top 100.
@@ -33103,13 +34196,17 @@ async def _build_related_futures(
     # `debug` bypasses, in both directions, for the same reason the cache ladder
     # at the top of this route does: a debug request must be able to see the
     # uncached truth, and must never publish it to a normal reader.
-    from sqlalchemy import text as _sql_text
-
     from app.utils import season_market_discovery as _smd
 
     season_market_ids = (
         None if debug else await asyncio.to_thread(_smd.read, event_sport_key, event_is_finished)
     )
+    _season_served_from_stale = False
+    if season_market_ids is None and not debug:
+        season_market_ids = await asyncio.to_thread(
+            _smd.read_stale, event_sport_key, event_is_finished
+        )
+        _season_served_from_stale = season_market_ids is not None
     # #2316: only a genuine MISS may wait for a peer's build. A slot rejected
     # by the competition-scope re-check below must rebuild here, because the
     # wait would re-read and return the same rejected ids.
@@ -33124,6 +34221,14 @@ async def _build_related_futures(
         )
         if {row.id for row in _scope_result.all()} != set(season_market_ids):
             season_market_ids = None
+            _season_served_from_stale = False
+    if _season_served_from_stale and season_market_ids is not None and not debug:
+        _serve_stale_and_refresh(
+            f"season_disc:{event_sport_key}:{1 if event_is_finished else 0}",
+            lambda: _refresh_season_discovery(
+                event_sport_key, event_is_finished, base_season_filters, _smd
+            ),
+        )
     # #2316: one builder per slot. On a miss, a reader whose peer is already
     # running this scan waits for the peer's answer instead of running its own
     # copy (27 of 87 slow reads on 2026-10-17 overlapped another one). The
@@ -33137,23 +34242,9 @@ async def _build_related_futures(
         )
     if season_market_ids is None:
         try:
-            _tier_query = await db.execute(
-                select(FuturesMarket.id, FuturesMarket.market_tier)
-                .where(
-                    *base_season_filters,
-                    FuturesMarket.market_tier.in_([1, 2, 3, 4]),
-                )
-                .order_by(FuturesMarket.market_tier, FuturesMarket.id)
-                .limit(400)
+            season_market_ids = await _query_season_market_ids(
+                db, base_season_filters
             )
-            _tier_rows = _tier_query.all()
-            _tier_counts: dict[int, int] = {}
-            season_market_ids = []
-            for row in _tier_rows:
-                tier = row.market_tier or 4
-                _tier_counts[tier] = _tier_counts.get(tier, 0) + 1
-                if _tier_counts[tier] <= SEASON_TIER_CAP:
-                    season_market_ids.append(row.id)
             if not debug:
                 await asyncio.to_thread(
                     _smd.write, event_sport_key, event_is_finished, season_market_ids
@@ -33223,6 +34314,7 @@ async def _build_related_futures(
             FuturesMarket.name.ilike("%series%"),
         ]
         _series_detection = _series_ticker_conditions + _series_name_conditions
+        _series_recency_cutoff = recency_cutoff if event_is_finished else None
         if _series_detection and await _sport_has_open_series_markets(
             db,
             _bind_token,
@@ -33233,6 +34325,8 @@ async def _build_related_futures(
             sport_filters,
             _series_detection,
             _competition_filters,
+            recency_cutoff=_series_recency_cutoff,
+            debug=debug,
         ):
             _series_home_patterns = _team_name_patterns(event.home_team_name)
             _series_away_patterns = _team_name_patterns(event.away_team_name)
@@ -33252,17 +34346,19 @@ async def _build_related_futures(
                 )
             ]
             if _series_home_ilike and _series_away_ilike:
+                series_filters = [
+                    rf_status_filter,
+                    FuturesMarket.event_id.is_(None),
+                    or_(*sport_filters),
+                    or_(*_series_detection),
+                    or_(*_series_home_ilike),
+                    or_(*_series_away_ilike),
+                    *_competition_filters,
+                ]
+                if _series_recency_cutoff is not None:
+                    series_filters.append(FuturesMarket.updated_at >= _series_recency_cutoff)
                 series_result = await db.execute(
-                    select(FuturesMarket.id)
-                    .where(
-                        rf_status_filter,
-                        or_(*sport_filters),
-                        or_(*_series_detection),
-                        or_(*_series_home_ilike),
-                        or_(*_series_away_ilike),
-                        *_competition_filters,
-                    )
-                    .limit(50)
+                    select(FuturesMarket.id).where(*series_filters).limit(50)
                 )
                 series_market_ids = [row.id for row in series_result.all()]
     _mark_stage("series_discovery")
@@ -33494,6 +34590,7 @@ async def _build_related_futures(
     # door asks. Only markets that reach the payload are collected; a market
     # filtered out upstream has no card to withhold.
     row_markets: dict = {}
+    matched_oids_by_market: dict[int, set[int]] = {}
     # #9082 — legs that reached a side only because the MARKET's title names
     # both clubs (a `Tie`), and the markets that also admitted a leg a club
     # claimed on its own. `_side_unclaimed_matchup_legs` reads both after the
@@ -34098,6 +35195,7 @@ async def _build_related_futures(
             entry["matched_player"] = dict(matched)
 
         row_markets[market.id] = market
+        matched_oids_by_market.setdefault(market.id, set()).add(outcome.id)
         if claimed_by_a_club:
             team_leg_market_ids.add(market.id)
         elif is_home and is_away:
@@ -34115,7 +35213,10 @@ async def _build_related_futures(
     # same answer, and `relevance_score` above was scored off the refused number.
     _mark_stage("classify")
     rail_withheld = await _related_futures_withheld_ids(
-        db, row_markets.keys(), live_play=event.status == "live"
+        db,
+        row_markets.keys(),
+        live_play=event.status == "live",
+        only_outcome_ids_by_market=matched_oids_by_market,
     )
     if rail_withheld:
         home_futures = [f for f in home_futures if f["outcome_id"] not in rail_withheld]
@@ -34149,8 +35250,32 @@ async def _build_related_futures(
 
     surviving_entries = home_futures + away_futures
     if surviving_entries:
-        surviving_oids = list(dict.fromkeys(f["outcome_id"] for f in surviving_entries))
-        bookmaker_counts = await _count_bookmakers_per_outcome(db, surviving_oids)
+        # Kalshi and Polymarket single-game props (`market_tier == 5` tied to an
+        # event) belong 1:1 to a single venue (`bm_count == 1`), yet on heavy NFL
+        # and CFB slates they are ~90% of `surviving_entries` (e.g. 1,430 of 1,559
+        # outcomes). Skip the recursive loose-index-scan probes on
+        # `futures_odds_snapshots` for those single-venue game props and let
+        # `bookmaker_counts.get(oid, 1)` supply the exact `1`.
+        single_venue_sources = ("kalshi", "polymarket")
+        multi_book_oids = list(
+            dict.fromkeys(
+                f["outcome_id"]
+                for f in surviving_entries
+                if not (
+                    (f.get("source") or "").lower() in single_venue_sources
+                    and f.get("market_tier") == 5
+                    and getattr(row_markets.get(f.get("market_id")), "event_id", None)
+                    is not None
+                )
+            )
+        )
+        bookmaker_counts = (
+            await _cached_bookmakers_per_outcome(
+                db, multi_book_oids, use_cache=not debug
+            )
+            if multi_book_oids
+            else {}
+        )
         for entry in surviving_entries:
             oid = entry["outcome_id"]
             bm_count = bookmaker_counts.get(oid, 1)
@@ -35906,7 +37031,7 @@ def _wp_sources_cte_pg(event_id: int):
         select(
             cast(literal(eid), Integer).label("event_id"),
             select(func.min(WinProbSnapshot.source))
-            .where(WinProbSnapshot.event_id == eid)
+            .where(WinProbSnapshot.event_id.in_((eid,)))
             .scalar_subquery()
             .label("source"),
         )
@@ -35932,7 +37057,10 @@ def _build_odds_window_query_pg(
     lower_bound=None,
     upper_lt=None,
     upper_le=None,
+    extra_filter=None,
     limit: Optional[int] = None,
+    _bookmakers=None,
+    _columns_only: bool = False,
 ):
     """Composite-index LATERAL window read for ``odds_snapshots`` on PostgreSQL.
 
@@ -35940,7 +37068,7 @@ def _build_odds_window_query_pg(
     ``(event_id, bookmaker, captured_at)``, avoiding the planner's
     ``ix_odds_snapshots_captured_at`` full-window filter trap on Sunday slates.
     """
-    bookmakers = _odds_bookmakers_cte_pg(event_id)
+    bookmakers = _bookmakers if _bookmakers is not None else _odds_bookmakers_cte_pg(event_id)
     lateral_q = select(OddsSnapshot).where(
         OddsSnapshot.event_id == bookmakers.c.event_id,
         OddsSnapshot.bookmaker == bookmakers.c.bookmaker,
@@ -35951,13 +37079,20 @@ def _build_odds_window_query_pg(
         lateral_q = lateral_q.where(OddsSnapshot.captured_at < upper_lt)
     if upper_le is not None:
         lateral_q = lateral_q.where(OddsSnapshot.captured_at <= upper_le)
+    if extra_filter is not None:
+        lateral_q = lateral_q.where(extra_filter)
     lateral_q = lateral_q.order_by(OddsSnapshot.captured_at.asc())
     if limit is not None:
         lateral_q = lateral_q.limit(limit)
     lateral_subq = lateral_q.lateral("odds_window_snap")
     snap = aliased(OddsSnapshot, lateral_subq)
+    base_sel = (
+        select(*[getattr(snap, c.key).label(c.key) for c in OddsSnapshot.__table__.columns])
+        if _columns_only
+        else select(snap)
+    )
     stmt = (
-        select(snap)
+        base_sel
         .select_from(bookmakers)
         .join(lateral_subq, true())
         .where(bookmakers.c.bookmaker.isnot(None))
@@ -35973,9 +37108,11 @@ def _build_odds_boundary_query_pg(
     *,
     before: datetime,
     end_cap=None,
+    _bookmakers=None,
+    _columns_only: bool = False,
 ):
     """Latest pre-window snapshot per bookmaker on PG via D2 dual-LATERAL composite seek."""
-    bookmakers = _odds_bookmakers_cte_pg(event_id)
+    bookmakers = _bookmakers if _bookmakers is not None else _odds_bookmakers_cte_pg(event_id)
     clock_filters = [
         OddsSnapshot.event_id == bookmakers.c.event_id,
         OddsSnapshot.bookmaker == bookmakers.c.bookmaker,
@@ -36005,8 +37142,13 @@ def _build_odds_boundary_query_pg(
         .lateral("odds_boundary_snap")
     )
     snap = aliased(OddsSnapshot, boundary_subq)
+    base_sel = (
+        select(*[getattr(snap, c.key).label(c.key) for c in OddsSnapshot.__table__.columns])
+        if _columns_only
+        else select(snap)
+    )
     return (
-        select(snap)
+        base_sel
         .select_from(bookmakers)
         .join(clock_subq, true())
         .join(boundary_subq, true())
@@ -36019,6 +37161,8 @@ def _build_win_prob_since_start_queries_pg(
     *,
     window_start: datetime,
     end_cap=None,
+    _sources=None,
+    _columns_only: bool = False,
 ):
     """Return ``(in_window_stmt, boundary_stmt)`` for finished ``range=since_start`` PG reads.
 
@@ -36030,7 +37174,7 @@ def _build_win_prob_since_start_queries_pg(
     """
     from app.models.models import WinProbSnapshot
 
-    sources = _wp_sources_cte_pg(event_id)
+    sources = _sources if _sources is not None else _wp_sources_cte_pg(event_id)
     wp_window_start = window_start - _WIN_PROB_SINCE_START_LOOKBACK
 
     in_lateral_q = select(WinProbSnapshot).where(
@@ -36044,8 +37188,13 @@ def _build_win_prob_since_start_queries_pg(
         "wp_window_snap"
     )
     in_snap = aliased(WinProbSnapshot, in_lateral_subq)
+    in_base = (
+        select(*[getattr(in_snap, c.key).label(c.key) for c in WinProbSnapshot.__table__.columns])
+        if _columns_only
+        else select(in_snap)
+    )
     in_window_stmt = (
-        select(in_snap)
+        in_base
         .select_from(sources)
         .join(in_lateral_subq, true())
         .where(sources.c.source.isnot(None))
@@ -36081,14 +37230,102 @@ def _build_win_prob_since_start_queries_pg(
         .lateral("wp_boundary_snap")
     )
     boundary_snap = aliased(WinProbSnapshot, boundary_subq)
+    bd_base = (
+        select(*[getattr(boundary_snap, c.key).label(c.key) for c in WinProbSnapshot.__table__.columns])
+        if _columns_only
+        else select(boundary_snap)
+    )
     boundary_stmt = (
-        select(boundary_snap)
+        bd_base
         .select_from(sources)
         .join(clock_subq, true())
         .join(boundary_subq, true())
         .where(sources.c.source.isnot(None))
     )
     return in_window_stmt, boundary_stmt
+
+
+def _build_odds_since_start_combined_query_pg(
+    event_id: int,
+    *,
+    window_start: datetime,
+    end_cap=None,
+    limit: Optional[int] = EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+):
+    """Single-roundtrip shared-CTE UNION ALL of pre-window boundary and in-window odds on PG."""
+    bookmakers = _odds_bookmakers_cte_pg(event_id)
+    boundary_stmt = _build_odds_boundary_query_pg(
+        event_id, before=window_start, end_cap=end_cap, _bookmakers=bookmakers, _columns_only=True
+    )
+    in_stmt = _build_odds_window_query_pg(
+        event_id,
+        lower_bound=window_start,
+        upper_le=end_cap,
+        limit=limit,
+        _bookmakers=bookmakers,
+        _columns_only=True,
+    )
+    return select(OddsSnapshot).from_statement(
+        union_all(boundary_stmt, select(in_stmt.subquery("odds_in_arm")))
+    )
+
+
+def _build_odds_split_budget_combined_query_pg(
+    event_id: int,
+    *,
+    split_at: datetime,
+    end_cap=None,
+    pre_limit: int = EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
+    in_limit: int = EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+    pre_extra_filter=None,
+):
+    """Single-roundtrip shared-CTE UNION ALL of pre-split and in-window odds budgets on PG."""
+    bookmakers = _odds_bookmakers_cte_pg(event_id)
+    pre_stmt = _build_odds_window_query_pg(
+        event_id,
+        upper_lt=split_at,
+        upper_le=None if pre_extra_filter is not None else end_cap,
+        extra_filter=pre_extra_filter,
+        limit=pre_limit,
+        _bookmakers=bookmakers,
+        _columns_only=True,
+    )
+    in_stmt = _build_odds_window_query_pg(
+        event_id,
+        lower_bound=split_at,
+        upper_le=end_cap,
+        limit=in_limit,
+        _bookmakers=bookmakers,
+        _columns_only=True,
+    )
+    return select(OddsSnapshot).from_statement(
+        union_all(
+            select(pre_stmt.subquery("odds_pre_arm")),
+            select(in_stmt.subquery("odds_in_arm")),
+        )
+    )
+
+
+def _build_win_prob_since_start_combined_query_pg(
+    event_id: int,
+    *,
+    window_start: datetime,
+    end_cap=None,
+):
+    """Single-roundtrip shared-CTE UNION ALL of pre-window boundary and in-window win_prob on PG."""
+    from app.models.models import WinProbSnapshot
+
+    sources = _wp_sources_cte_pg(event_id)
+    in_stmt, boundary_stmt = _build_win_prob_since_start_queries_pg(
+        event_id,
+        window_start=window_start,
+        end_cap=end_cap,
+        _sources=sources,
+        _columns_only=True,
+    )
+    return select(WinProbSnapshot).from_statement(
+        union_all(boundary_stmt, select(in_stmt.subquery("wp_in_arm")))
+    )
 
 
 async def _read_odds_since_start_pg(
@@ -36099,18 +37336,52 @@ async def _read_odds_since_start_pg(
     end_cap=None,
 ) -> list:
     """Read in-game odds rows plus one latest pre-window boundary row per bookmaker."""
-    boundary_stmt = _build_odds_boundary_query_pg(
-        event_id, before=window_start, end_cap=end_cap
-    )
-    in_stmt = _build_odds_window_query_pg(
+    combined_stmt = _build_odds_since_start_combined_query_pg(
         event_id,
-        lower_bound=window_start,
-        upper_le=end_cap,
+        window_start=window_start,
+        end_cap=end_cap,
         limit=EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
     )
-    boundary_rows = (await db.execute(boundary_stmt)).scalars().all()
-    in_rows = (await db.execute(in_stmt)).scalars().all()
-    return sorted([*boundary_rows, *in_rows], key=lambda s: s.captured_at)
+    rows = (await db.execute(combined_stmt)).scalars().all()
+    return sorted(rows, key=lambda s: s.captured_at)
+
+
+def _build_win_prob_window_query_pg(
+    event_id: int,
+    *,
+    lower_bound=None,
+    upper_le=None,
+    _sources=None,
+):
+    """Composite-index LATERAL window/all read for ``win_prob_snapshots`` on PostgreSQL.
+
+    Walks distinct sources via ``_wp_sources_cte_pg`` and seeks inside
+    ``ix_winprob_event_source_captured (event_id, source, captured_at)``,
+    avoiding ``ix_winprob_captured`` traps on live/scheduled windows and
+    pre-cutoff heap scans.
+    """
+    from app.models.models import WinProbSnapshot
+
+    sources = _sources if _sources is not None else _wp_sources_cte_pg(event_id)
+    lateral_q = select(WinProbSnapshot).where(
+        WinProbSnapshot.event_id == sources.c.event_id,
+        WinProbSnapshot.source == sources.c.source,
+    )
+    if lower_bound is not None:
+        lateral_q = lateral_q.where(WinProbSnapshot.captured_at >= lower_bound)
+    if upper_le is not None:
+        lateral_q = lateral_q.where(WinProbSnapshot.captured_at <= upper_le)
+    lateral_q = lateral_q.order_by(WinProbSnapshot.captured_at.asc()).lateral(
+        "wp_window_snap"
+    )
+    snap = aliased(WinProbSnapshot, lateral_q)
+    return (
+        select(snap)
+        .select_from(sources)
+        .join(lateral_q, true())
+        .where(sources.c.source.isnot(None))
+        .order_by(snap.captured_at.asc())
+    )
 
 
 async def _read_win_prob_since_start_pg(
@@ -36121,12 +37392,11 @@ async def _read_win_prob_since_start_pg(
     end_cap=None,
 ) -> list:
     """Read in-game + 25m lookback win-prob rows plus 1 older boundary row per source."""
-    in_stmt, boundary_stmt = _build_win_prob_since_start_queries_pg(
+    combined_stmt = _build_win_prob_since_start_combined_query_pg(
         event_id, window_start=window_start, end_cap=end_cap
     )
-    boundary_rows = (await db.execute(boundary_stmt)).scalars().all()
-    in_rows = (await db.execute(in_stmt)).scalars().all()
-    return sorted([*boundary_rows, *in_rows], key=lambda s: s.captured_at)
+    rows = (await db.execute(combined_stmt)).scalars().all()
+    return sorted(rows, key=lambda s: s.captured_at)
 
 
 async def _count_pre_window_venue_win_prob_pg(
@@ -36137,19 +37407,24 @@ async def _count_pre_window_venue_win_prob_pg(
     end_cap=None,
     limit: int,
 ) -> int:
-    """Bounded count of pre-window venue rows so ``plan_on_demand_fill`` stays exact."""
+    """Bounded count of pre-window venue rows via per-source exact seeks on ``ix_winprob_event_source_captured``."""
     if limit <= 0:
         return 0
     from app.models.models import WinProbSnapshot
 
-    subq = select(WinProbSnapshot.id).where(
-        WinProbSnapshot.event_id == int(event_id),
-        WinProbSnapshot.source.in_(("kalshi", "polymarket")),
-        WinProbSnapshot.captured_at < before,
-    )
-    if end_cap is not None:
-        subq = subq.where(WinProbSnapshot.captured_at <= end_cap)
-    subq = subq.order_by(WinProbSnapshot.captured_at.desc()).limit(limit).subquery()
+    per_source_arms = []
+    for src in ("kalshi", "polymarket"):
+        arm = select(WinProbSnapshot.id).where(
+            WinProbSnapshot.event_id == int(event_id),
+            WinProbSnapshot.source == src,
+            WinProbSnapshot.captured_at < before,
+        )
+        if end_cap is not None:
+            arm = arm.where(WinProbSnapshot.captured_at <= end_cap)
+        per_source_arms.append(
+            arm.order_by(WinProbSnapshot.captured_at.desc()).limit(limit)
+        )
+    subq = union_all(*per_source_arms).limit(limit).subquery()
     count_val = (await db.execute(select(func.count()).select_from(subq))).scalar_one()
     return int(count_val or 0)
 
@@ -36238,20 +37513,24 @@ async def _snapshots_with_split_budget(
         result = await db.execute(stmt)
         return list(result.scalars().all())
 
-    if use_pg_lateral and pre_window_extra is None:
-        pre_stmt = _build_odds_window_query_pg(
+    if use_pg_lateral:
+        combined_stmt = _build_odds_split_budget_combined_query_pg(
             event_id,
-            upper_lt=split_at,
-            upper_le=end_cap,
-            limit=EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
+            split_at=split_at,
+            end_cap=end_cap,
+            pre_limit=EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP,
+            in_limit=EVENT_HISTORY_IN_WINDOW_SNAPSHOT_CAP,
+            pre_extra_filter=pre_window_extra,
         )
-    else:
-        pre_query = base_query.where(OddsSnapshot.captured_at < split_at)
-        if pre_window_extra is not None:
-            pre_query = pre_query.where(pre_window_extra)
-        pre_stmt = pre_query.order_by(OddsSnapshot.captured_at).limit(
-            EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP
-        )
+        rows = (await db.execute(combined_stmt)).scalars().all()
+        return sorted(rows, key=lambda s: s.captured_at)
+
+    pre_query = base_query.where(OddsSnapshot.captured_at < split_at)
+    if pre_window_extra is not None:
+        pre_query = pre_query.where(pre_window_extra)
+    pre_stmt = pre_query.order_by(OddsSnapshot.captured_at).limit(
+        EVENT_HISTORY_PRE_WINDOW_SNAPSHOT_CAP
+    )
     pre_rows = (await db.execute(pre_stmt)).scalars().all()
 
     in_stmt = (
@@ -37493,8 +38772,19 @@ def one_row_per_bookmaker_in_bucket(snaps: list) -> list:
 #: or ranges never share (#11186's lesson: equal hours is not the same view).
 #: The route reads no principal, so the key needs none. What is shared is the
 #: serialized body and its Cache-Control, never a session or an ORM row.
+try:
+    import orjson as _orjson
+except ImportError:  # pragma: no cover
+    _orjson = None
+
+
 def _encode_history_payload(payload: dict) -> bytes:
-    """Serialize chart history payload without per-dict ``jsonable_encoder`` overhead when pure JSON."""
+    """Serialize chart history payload via orjson when available without jsonable_encoder overhead."""
+    if _orjson is not None:
+        try:
+            return _orjson.dumps(payload)
+        except TypeError:
+            pass
     try:
         return json.dumps(
             payload,
@@ -37554,7 +38844,9 @@ async def get_event_odds_history_cached(
             headers.update(extra_headers)
         return Response(content=body, media_type="application/json", headers=headers)
 
-    async def _build(publish: bool) -> tuple[bytes, Optional[str], dict[str, str]]:
+    async def _build(
+        publish: bool, *, session: Optional[AsyncSession] = None
+    ) -> tuple[bytes, Optional[str], dict[str, str]]:
         sub = Response()
         marks, token = ehc.begin_marks()
         try:
@@ -37563,7 +38855,7 @@ async def get_event_odds_history_cached(
                 hours=hours,
                 chart_range=chart_range,
                 response=sub,
-                db=db,
+                db=session if session is not None else db,
                 fresh=fresh,
             )
         finally:
@@ -37575,11 +38867,33 @@ async def get_event_odds_history_cached(
             for name in ("X-History-Served-Range", "X-History-Range-Fallback")
             if (val := sub.headers.get(name))
         }
-        lease = ehc.lease_for(marks, payload)
-        if publish and lease > 0:
+        lease, allow_stale, stale_grace = ehc.lease_and_stale_grace_for(marks, payload)
+        if publish:
             target_key = finished_key if marks.finished else key
-            ehc.write(target_key, body, cache_control, lease)
+            if not marks.finished or lease <= 0:
+                # Never keep a stale finished copy alive once the game is no
+                # longer finished or no fresh lease may be written.
+                ehc.drop_stale(finished_key)
+            if marks.finished or lease <= 0:
+                # Drop any stale scheduled copy once the game settles or approaches kickoff.
+                ehc.drop_stale(key)
+            if lease > 0:
+                ehc.write(
+                    target_key,
+                    body,
+                    cache_control,
+                    lease,
+                    allow_stale=allow_stale,
+                    stale_grace=stale_grace,
+                    scheduled=not marks.finished,
+                )
         return body, cache_control, extra_headers
+
+    async def _refresh_finished() -> tuple[bytes, Optional[str], dict[str, str]]:
+        from app.services.database import async_session_maker
+
+        async with async_session_maker() as refresh_db:
+            return await _build(publish=True, session=refresh_db)
 
     # #10090 R3: coalesced per (event, hours, range) by the #9296 barrier, and
     # still never published. A fresh history read is the other half of the
@@ -37596,6 +38910,16 @@ async def get_event_odds_history_cached(
         hit = ehc.read(finished_key) or ehc.read(key)
         if hit is not None:
             return _respond(hit[0], hit[1], "hit")
+
+        stale_finished = ehc.read_stale(finished_key)
+        if stale_finished is not None:
+            ehc.start_stale_refresh(finished_key, _refresh_finished)
+            return _respond(stale_finished[0], stale_finished[1], "stale_hit")
+
+        stale_scheduled = ehc.read_stale(key)
+        if stale_scheduled is not None:
+            ehc.start_stale_refresh(key, _refresh_finished)
+            return _respond(stale_scheduled[0], stale_scheduled[1], "stale_hit")
 
         leader, fut = _rc.begin_build(flight_key)
         if not leader:
@@ -37662,7 +38986,7 @@ async def get_event_odds_history(
     from app.utils.event_history_cache import (
         build_is_complete as _ehc_build_is_complete,
         has_active_marks as _ehc_has_active_marks,
-        mark_finished as _history_mark_finished,
+        mark_finished as _ehc_mark_finished,
         mark_partial as _ehc_mark_partial,
         mark_skip_cache as _history_mark_skip_cache,
     )
@@ -37672,6 +38996,11 @@ async def get_event_odds_history(
 
     if not isinstance(chart_range, str):
         chart_range = EVENT_HISTORY_RANGE_ALL
+
+    def _history_mark_finished(
+        finished, *, finished_at: Optional[datetime] = None
+    ) -> None:
+        _ehc_mark_finished(finished, finished_at=finished_at)
 
     def _history_mark_partial() -> None:
         nonlocal _local_partial
@@ -37686,7 +39015,7 @@ async def get_event_odds_history(
     # Verify event exists
     event_result = await db.execute(
         select(Event)
-        .options(selectinload(Event.sport))
+        .options(joinedload(Event.sport))
         .where(Event.id == event_id)
     )
     event = event_result.scalar_one_or_none()
@@ -37863,6 +39192,13 @@ async def get_event_odds_history(
         )
 
     oriented_series_ids = oriented_series_event_ids(series_event_ids, absorbed)
+    swapped_twin_ids: set[int] = set()
+    if len(oriented_series_ids) > 1:
+        from app.utils.proven_duplicates import swapped_score_twin_ids
+
+        swapped_twin_ids = await swapped_score_twin_ids(
+            db, event, oriented_series_ids
+        )
 
     # Get snapshots within time range
     # For completed/closed events, return ALL snapshots (no time window)
@@ -37870,7 +39206,7 @@ async def get_event_odds_history(
     # For live/scheduled events, apply a time window to keep responses focused.
     now = datetime.now(timezone.utc)
     is_finished = _event_is_really_finished(event, now)
-    _history_mark_finished(is_finished)
+    _history_mark_finished(is_finished, finished_at=getattr(event, "completed_at", None))
     # Actually in progress — NOT merely "not finished", which is also every game
     # that has yet to start. Computed once so the three consumers below cannot
     # drift apart again (#6150: the time domain was the one that had).
@@ -37911,6 +39247,7 @@ async def get_event_odds_history(
                 OddsSnapshot.event_id.in_(oriented_series_ids)
             ),
             split_at=event.commence_time,
+            event_id=_series_single_id,
         )
         cutoff = None
     elif is_finished:
@@ -37964,36 +39301,43 @@ async def get_event_odds_history(
                 _finished_durable_active = True
                 _finished_write_fn = _write_finished_durable
                 _finished_write_source = FINISHED_HISTORY_READ_THROUGH_SOURCE
-                _durable_status = "unavailable"
-                _tables_fp = await _compute_small_tables_fp(
-                    db, event_id, series_event_ids
+                _durable_status, _stored = await _read_finished_durable_status(
+                    db, event_id
                 )
-                if _tables_fp is not None:
-                    _finished_fp = _build_finished_fp(
-                        event, absorbed, series_event_ids, _tables_fp
+                if (
+                    _durable_status == "hit"
+                    and _stored is not None
+                    and isinstance(_stored.get("payload"), dict)
+                ):
+                    _tables_fp = await _compute_small_tables_fp(
+                        db, event_id, series_event_ids
                     )
-                    _durable_status, _stored = await _read_finished_durable_status(
-                        db, event_id
-                    )
-                    if (
-                        _durable_status == "hit"
-                        and _stored is not None
-                        and _stored.get("fingerprint") == _finished_fp
-                        and isinstance(_stored.get("payload"), dict)
-                    ):
-                        _stored_payload = _stored["payload"]
-                        if chart_range == EVENT_HISTORY_RANGE_SINCE_START:
-                            return _derive_finished_since_start(
-                                _stored_payload,
-                                commence_time=event.commence_time,
-                                omit_fn=_omit_pre_kickoff_points,
-                                withhold_fn=_withhold_undrawable_source_series,
-                            )
-                        import copy as _copy
-
-                        return _refresh_finished_win_prob_sources(
-                            _copy.deepcopy(_stored_payload)
+                    if _tables_fp is None:
+                        # If fingerprint computation fails on a stored hit, treat the store
+                        # as unavailable and rebuild in-request rather than as a cold miss.
+                        _durable_status = "unavailable"
+                    else:
+                        _finished_fp = _build_finished_fp(
+                            event,
+                            absorbed,
+                            series_event_ids,
+                            _tables_fp,
+                            swapped_score_twins=swapped_twin_ids,
                         )
+                        if _stored.get("fingerprint") == _finished_fp:
+                            _stored_payload = _stored["payload"]
+                            if chart_range == EVENT_HISTORY_RANGE_SINCE_START:
+                                return _derive_finished_since_start(
+                                    _stored_payload,
+                                    commence_time=event.commence_time,
+                                    omit_fn=_omit_pre_kickoff_points,
+                                    withhold_fn=_withhold_undrawable_source_series,
+                                )
+                            import copy as _copy
+
+                            return _refresh_finished_win_prob_sources(
+                                _copy.deepcopy(_stored_payload)
+                            )
 
                 if _durable_status != "unavailable":
                     _miss_mode = _finished_cold_miss_mode()
@@ -38033,6 +39377,22 @@ async def get_event_odds_history(
                             response.headers["X-History-Range-Fallback"] = (
                                 EVENT_HISTORY_RANGE_SINCE_START
                             )
+                if (
+                    _durable_status != "unavailable"
+                    and chart_range != EVENT_HISTORY_RANGE_SINCE_START
+                    and _finished_fp is None
+                ):
+                    _tables_fp = await _compute_small_tables_fp(
+                        db, event_id, series_event_ids
+                    )
+                    if _tables_fp is not None:
+                        _finished_fp = _build_finished_fp(
+                            event,
+                            absorbed,
+                            series_event_ids,
+                            _tables_fp,
+                            swapped_score_twins=swapped_twin_ids,
+                        )
 
         query = select(OddsSnapshot).where(
             OddsSnapshot.event_id.in_(oriented_series_ids)
@@ -38135,6 +39495,7 @@ async def get_event_odds_history(
                 # Include if valid_until is NULL (snapshot never superseded)
                 OddsSnapshot.valid_until.is_(None),
             ),
+            event_id=_series_single_id,
         )
     snapshots = snapshots_override if snapshots_override is not None else []
     if since_start_pushed:
@@ -38393,11 +39754,18 @@ async def get_event_odds_history(
 
         if len(oriented_series_ids) > 1:
             score_series_row = series_row_for_each_source(
-                Counter((_SCORE_SERIES_KEY, s.event_id) for s in score_snapshots),
+                Counter(
+                    (_SCORE_SERIES_KEY, s.event_id)
+                    for s in score_snapshots
+                    if s.event_id not in swapped_twin_ids
+                ),
                 event_id,
             ).get(_SCORE_SERIES_KEY)
             score_snapshots = [
-                s for s in score_snapshots if s.event_id == score_series_row
+                s
+                for s in score_snapshots
+                if s.event_id == score_series_row
+                and s.event_id not in swapped_twin_ids
             ]
             score_rows_event_id = score_series_row
 
@@ -38491,6 +39859,16 @@ async def get_event_odds_history(
                 window_start=_since_start_window,
                 end_cap=end_cap,
             )
+        elif _series_single_id is not None and _is_postgresql_session(db):
+            wp_stmt = _build_win_prob_window_query_pg(
+                _series_single_id,
+                lower_bound=cutoff,
+                upper_le=end_cap if (is_finished and end_cap) else None,
+            )
+            wp_snapshots = sorted(
+                (await db.execute(wp_stmt)).scalars().all(),
+                key=lambda s: (s.captured_at, getattr(s, "id", 0) or 0),
+            )
         else:
             wp_query = select(WinProbSnapshot).where(
                 WinProbSnapshot.event_id.in_(oriented_series_ids),
@@ -38509,10 +39887,19 @@ async def get_event_odds_history(
         # same price history; concatenating them interleaves a stray point into
         # a clean line. See `series_row_for_each_source` for why the richest row
         # wins rather than the canonical.
+        from app.utils.proven_duplicates import is_espn_source
+
         series_row = series_row_for_each_source(
-            Counter((s.source, s.event_id) for s in wp_snapshots), event_id
+            Counter(
+                (s.source, s.event_id)
+                for s in wp_snapshots
+                if not (s.event_id in swapped_twin_ids and is_espn_source(s.source))
+            ),
+            event_id,
         )
         for snap in wp_snapshots:
+            if snap.event_id in swapped_twin_ids and is_espn_source(snap.source):
+                continue
             if series_row.get(snap.source) != snap.event_id:
                 continue
             source = snap.source
@@ -38671,11 +40058,34 @@ async def get_event_odds_history(
     # population (22 markets on 21 events; 643 markets on 455 unstarted events
     # untouched), and for why truncating at `settled_at` would have moved 0-2
     # points per event and fixed nothing.
+    linked_markets = None
     if _event_has_not_kicked_off(event, now):
-        from app.utils.settled_chart import withhold_settled_market_series
+        from app.utils.settled_chart import (
+            market_ids_in_series,
+            withhold_settled_market_series,
+        )
+
+        if market_ids_in_series(win_prob_history):
+            try:
+                fm_result = await db.execute(
+                    select(FuturesMarket)
+                    .options(selectinload(FuturesMarket.outcomes))
+                    .where(FuturesMarket.event_id == event_id)
+                )
+                linked_markets = fm_result.scalars().all()
+            except Exception:
+                _history_mark_partial()
+                linked_markets = None
 
         _dropped_settled, _settled_ids = await withhold_settled_market_series(
-            db, win_prob_history, win_prob_sources_meta
+            db,
+            win_prob_history,
+            win_prob_sources_meta,
+            **(
+                {"prefetched_markets": linked_markets}
+                if linked_markets is not None
+                else {}
+            ),
         )
         if _settled_ids:
             # `event.id` and not the `event_id` path parameter: same number, and
@@ -38913,9 +40323,14 @@ async def get_event_odds_history(
     # ── Prediction market spread/total binary contracts ──
     # Query FuturesMarkets linked to this event for spread/total data,
     # then derive implied spread, total, and projected final score.
+    from app.tasks.event_chart_backfill import (
+        FIRST_VENUE_MARKET_UNSET as _FIRST_VENUE_MARKET_UNSET,
+    )
+
     folded_blend_view = None
     folded_blend_revision = None
     pm_spread_data = {}
+    _prefetched_first_venue_market_at: Any = _FIRST_VENUE_MARKET_UNSET
     try:
         from app.utils.binary_spread import (
             binary_to_implied_spread,
@@ -38936,13 +40351,30 @@ async def get_event_odds_history(
         from app.utils.live_line_clock import event_state_clock as _pm_event_state_clock
         from app.models.models import FuturesOddsSnapshot
 
-        # Get all futures markets linked to this event
-        fm_result = await db.execute(
-            select(FuturesMarket)
-            .options(selectinload(FuturesMarket.outcomes))
-            .where(FuturesMarket.event_id == event_id)
-        )
-        linked_markets = fm_result.scalars().all()
+        # Get all futures markets linked to this event (reuse pre-kickoff read if already fetched)
+        if linked_markets is None:
+            fm_result = await db.execute(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.outcomes))
+                .where(FuturesMarket.event_id == event_id)
+            )
+            linked_markets = fm_result.scalars().all()
+        _venue_markets = [
+            m
+            for m in linked_markets
+            if getattr(m, "source", None) in ("kalshi", "polymarket")
+        ]
+        _venue_created = [
+            ca
+            for m in _venue_markets
+            if isinstance((ca := getattr(m, "created_at", None)), datetime)
+        ]
+        if not _venue_markets:
+            _prefetched_first_venue_market_at = None
+        elif len(_venue_created) == len(_venue_markets):
+            _prefetched_first_venue_market_at = min(_venue_created)
+        else:
+            _prefetched_first_venue_market_at = _FIRST_VENUE_MARKET_UNSET
 
         # Separate spread vs total contracts by source
         spread_contracts_by_source: dict[str, list] = {}
@@ -40197,6 +41629,7 @@ async def get_event_odds_history(
             event,
             served_points=venue_points,
             allow_claim=not _in_finished_materializer(),
+            prefetched_first_venue_market_at=_prefetched_first_venue_market_at,
         )
         if on_demand_backfill and on_demand_backfill.get("enqueue"):
             from app.tasks import backfill_event_chart_history
@@ -40446,7 +41879,7 @@ async def get_line_movement_analysis(
     # Verify event exists
     event_result = await db.execute(
         select(Event)
-        .options(selectinload(Event.sport))
+        .options(joinedload(Event.sport))
         .where(Event.id == event_id)
     )
     event = event_result.scalar_one_or_none()
@@ -40793,7 +42226,7 @@ async def debug_event_snapshots(
     # Verify event exists
     event_result = await db.execute(
         select(Event)
-        .options(selectinload(Event.sport))
+        .options(joinedload(Event.sport))
         .where(Event.id == event_id)
     )
     event = event_result.scalar_one_or_none()

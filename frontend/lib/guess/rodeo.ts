@@ -15,7 +15,32 @@
 // off (`engine.ts`), so it pays nothing past 20. "Safe" here is "would have
 // scored in the daily game": one idea, two games.
 
+import { isPlaceholderCardText } from "../text/noWordsRule";
 import { COIN_NAME } from "./engine";
+
+/** True when a card's title (`prompt`) holds real words under the Call 378 rule. */
+export function hasRodeoCardWords(card: Pick<RodeoCard, "prompt"> | null | undefined): boolean {
+  return Boolean(card && !isPlaceholderCardText(card.prompt));
+}
+
+/** Blank a card's second line when it fails the no-words rule; preserve clean text otherwise. */
+export function cleanRodeoCardSub(sub: unknown): string {
+  const text = typeof sub === "string" ? sub.trim() : "";
+  return isPlaceholderCardText(text) ? "" : text;
+}
+
+/** Keep unique cards whose title passes the no-words rule, blanking invalid second lines. */
+export function sanitizeRodeoBank(cards: readonly RodeoCard[]): RodeoCard[] {
+  const seen = new Set<string>();
+  const valid: RodeoCard[] = [];
+  for (const card of cards) {
+    if (!card || !card.id || seen.has(card.id) || !hasRodeoCardWords(card)) continue;
+    seen.add(card.id);
+    const cleanedSub = cleanRodeoCardSub(card.sub);
+    valid.push(cleanedSub === card.sub ? card : { ...card, sub: cleanedSub });
+  }
+  return valid;
+}
 
 /** How far off a guess may be and still keep the run going. Never tightens. */
 export const RODEO_WINDOW = 20;
@@ -43,6 +68,11 @@ export interface RodeoCard {
   sub: string;
   /** The world's percent, 1 to 99. */
   answer: number;
+  /** Opaque server grouping key so consecutive cards avoid the same event/group/market (Call 384). */
+  cluster?: string;
+  /** Optional market identifier used as fallback cluster key when `cluster` is absent. */
+  marketId?: string | number;
+  market_id?: string | number;
 }
 
 /** One card a person has played. This is all that is kept. */
@@ -241,19 +271,173 @@ export function dealOrder(count: number, random: () => number = Math.random): nu
   return order;
 }
 
+export const SPREAD_DEAL_BLOCK = 10;
+export const SPREAD_DEAL_TOPIC_CAP = 3;
+export const SPREAD_DEAL_NEAR = 5;
+
+export interface SpreadDealCard {
+  id: string;
+  cluster?: string | null;
+  marketId?: string | number | null;
+  market_id?: string | number | null;
+  topic?: string | null;
+}
+
+/** Opaque cluster key for Call 384 dealing: `cluster`, else market id, else card id (preserved untrimmed to match server & app). */
+export function cardClusterKey(card: SpreadDealCard): string {
+  const explicit = typeof card.cluster === "string" && card.cluster.trim() ? card.cluster : "";
+  if (explicit) return explicit;
+  const camelMid =
+    card.marketId !== undefined && card.marketId !== null && String(card.marketId).trim()
+      ? String(card.marketId)
+      : "";
+  if (camelMid) return camelMid;
+  const snakeMid =
+    card.market_id !== undefined && card.market_id !== null && String(card.market_id).trim()
+      ? String(card.market_id)
+      : "";
+  if (snakeMid) return snakeMid;
+  return card.id;
+}
+
+function spreadTake<T extends SpreadDealCard>(
+  pool: T[],
+  chosen: T[],
+  seen: Set<string>,
+  topics: Map<string, number>,
+  recent: Set<string>,
+  size: number,
+): void {
+  for (const level of [1, 2, 3, 4] as const) {
+    let i = 0;
+    while (chosen.length < size && i < pool.length) {
+      const card = pool[i];
+      const clu = cardClusterKey(card);
+      const topic = String(card.topic ?? "");
+      let ok = false;
+      if (level === 1) {
+        ok = !seen.has(clu) && !recent.has(clu) && (topics.get(topic) ?? 0) < SPREAD_DEAL_TOPIC_CAP;
+      } else if (level === 2) {
+        ok = !seen.has(clu) && (topics.get(topic) ?? 0) < SPREAD_DEAL_TOPIC_CAP;
+      } else if (level === 3) {
+        ok = !seen.has(clu);
+      } else {
+        ok = true;
+      }
+      if (ok) {
+        pool.splice(i, 1);
+        chosen.push(card);
+        seen.add(clu);
+        topics.set(topic, (topics.get(topic) ?? 0) + 1);
+      } else {
+        i += 1;
+      }
+    }
+    if (chosen.length === size || pool.length === 0) return;
+  }
+}
+
+/**
+ * Partition shuffled `bank` into unplayed (`first`) and already-seen (`rest`),
+ * preserving an `id -> card` lookup for cross-round cluster history.
+ */
+function partitionUnplayedCards(
+  bank: readonly (string | SpreadDealCard)[],
+  playedIds: readonly string[],
+  random: () => number = Math.random,
+): {
+  first: (SpreadDealCard & { bankIdx: number })[];
+  rest: (SpreadDealCard & { bankIdx: number })[];
+  byId: Map<string, SpreadDealCard>;
+} {
+  const played = new Set(playedIds);
+  const shuffled = dealOrder(bank.length, random);
+  const first: (SpreadDealCard & { bankIdx: number })[] = [];
+  const rest: (SpreadDealCard & { bankIdx: number })[] = [];
+  const byId = new Map<string, SpreadDealCard>();
+  for (const idx of shuffled) {
+    const raw = bank[idx];
+    const card: SpreadDealCard & { bankIdx: number } =
+      typeof raw === "string" ? { id: raw, bankIdx: idx } : { ...raw, bankIdx: idx };
+    byId.set(card.id, card);
+    if (played.has(card.id)) {
+      rest.push(card);
+    } else {
+      first.push(card);
+    }
+  }
+  return { first, rest, byId };
+}
+
+/**
+ * Call 384 (#15868): deal `first` before `rest` in blocks of 10 with no repeated
+ * cluster and at most 3 cards per topic inside a ten, and no cluster from the
+ * previous five cards repeated in the next ten; relax join -> topic -> cluster.
+ */
+export function spreadDeal<T extends SpreadDealCard>(
+  first: readonly T[],
+  rest: readonly T[] = [],
+  recentCards: readonly SpreadDealCard[] = [],
+): T[] {
+  const a = [...first];
+  const b = [...rest];
+  const out: T[] = [];
+  const lastRecentCluster =
+    recentCards.length > 0 ? cardClusterKey(recentCards[recentCards.length - 1]) : null;
+  while (a.length > 0 || b.length > 0) {
+    const chosen: T[] = [];
+    const seen = new Set<string>();
+    const topics = new Map<string, number>();
+    const tail: readonly SpreadDealCard[] =
+      out.length > 0 ? out.slice(-SPREAD_DEAL_NEAR) : recentCards.slice(-SPREAD_DEAL_NEAR);
+    const recent = new Set(tail.map(cardClusterKey));
+    const size = Math.min(SPREAD_DEAL_BLOCK, a.length + b.length);
+    spreadTake(a, chosen, seen, topics, recent, size);
+    if (chosen.length < size) {
+      spreadTake(b, chosen, seen, topics, recent, size);
+    }
+    if (
+      out.length === 0 &&
+      lastRecentCluster !== null &&
+      chosen.length > 1 &&
+      cardClusterKey(chosen[0]) === lastRecentCluster
+    ) {
+      const alt = chosen.findIndex((c) => cardClusterKey(c) !== lastRecentCluster);
+      if (alt > 0) [chosen[0], chosen[alt]] = [chosen[alt], chosen[0]];
+    }
+    out.push(...chosen);
+  }
+  return out;
+}
+
 /**
  * The order to deal in for someone who has played before: the cards they have
- * not seen yet first, then the ones they have. Each half is shuffled, and every
- * card still comes once before any card comes twice.
+ * not seen yet first, then the ones they have. Each half is shuffled and
+ * passed through `spreadDeal` (Call 384), and every card still comes once
+ * before any card comes twice.
  */
 export function dealUnplayedFirst(
-  bankIds: string[],
+  bank: readonly (string | SpreadDealCard)[],
   playedIds: string[],
   random: () => number = Math.random,
+  avoidingFirst?: string | null,
+  recentIds: readonly string[] = [],
 ): number[] {
-  const played = new Set(playedIds);
-  const shuffled = dealOrder(bankIds.length, random);
-  return [...shuffled.filter((i) => !played.has(bankIds[i])), ...shuffled.filter((i) => played.has(bankIds[i]))];
+  const { first, rest, byId } = partitionUnplayedCards(bank, playedIds, random);
+  if (avoidingFirst) {
+    if (first.length > 0 && first[0].id === avoidingFirst) {
+      const alt = first.findIndex((c) => c.id !== avoidingFirst);
+      if (alt > 0) [first[0], first[alt]] = [first[alt], first[0]];
+    } else if (first.length === 0 && rest.length > 0 && rest[0].id === avoidingFirst) {
+      const alt = rest.findIndex((c) => c.id !== avoidingFirst);
+      if (alt > 0) [rest[0], rest[alt]] = [rest[alt], rest[0]];
+    }
+  }
+  const recentCards = recentIds
+    .map((id) => byId.get(id))
+    .filter((card): card is SpreadDealCard => card !== undefined)
+    .slice(-SPREAD_DEAL_NEAR);
+  return spreadDeal(first, rest, recentCards).map((entry) => entry.bankIdx);
 }
 
 export interface RodeoResume {
@@ -271,7 +455,7 @@ export interface RodeoResume {
 export function resumeRodeo(
   plays: RodeoPlay[],
   savedBest: number,
-  bankIds: string[],
+  bank: readonly (string | SpreadDealCard)[],
   random: () => number = Math.random,
   alsoSeenIds: string[] = [],
   savedRun?: number,
@@ -283,7 +467,7 @@ export function resumeRodeo(
     // `alsoSeenIds`: cards Showdown has dealt on this device. A person who
     // plays one game and then the other meets new cards first (#14964).
     order: dealUnplayedFirst(
-      bankIds,
+      bank,
       [...plays.map((p) => p.cardId), ...alsoSeenIds],
       random,
     ),

@@ -8,6 +8,7 @@ import { createSearchDebouncer } from "@/lib/searchDebounce";
 import { toTitleCaseAcronymSafe } from "@/lib/titleCase";
 import { isRenderedMove } from "@/lib/probabilityDisplay";
 import { categoryEmoji } from "@/lib/categoryEmoji";
+import { describeLoadFailure } from "@/lib/loadFailure";
 import type { FuturesBrowseItem } from "@/lib/types";
 import { FailedReadNotice } from "@/components/FailedReadNotice";
 
@@ -40,6 +41,54 @@ function formatCategoryName(s: string): string {
   return toTitleCaseAcronymSafe(s);
 }
 
+export function isValidCategoryEntry(c: unknown): boolean {
+  return (
+    Boolean(c) &&
+    typeof c === "object" &&
+    !Array.isArray(c) &&
+    typeof (c as { key?: unknown }).key === "string" &&
+    (c as { key: string }).key.trim().length > 0
+  );
+}
+
+export function isMalformedCategoriesPayload(raw: unknown): boolean {
+  if (raw === null) return true;
+  if (raw === undefined) return false;
+  if (typeof raw !== "object" || Array.isArray(raw)) return true;
+  const cats = (raw as { categories?: unknown }).categories;
+  if (!Array.isArray(cats)) return true;
+  return cats.some((c) => !isValidCategoryEntry(c));
+}
+
+export async function fetchValidatedFuturesCategories() {
+  const res = await fetchFuturesCategories();
+  if (isMalformedCategoriesPayload(res)) {
+    throw { status: 502, message: "Couldn't load categories." };
+  }
+  return res;
+}
+
+export function isValidCategoryBrowseItem(m: unknown): m is FuturesBrowseItem {
+  if (!m || typeof m !== "object" || Array.isArray(m)) return false;
+  const item = m as { id?: unknown; name?: unknown; top_outcomes?: unknown };
+  return (
+    typeof item.id === "number" &&
+    Number.isFinite(item.id) &&
+    typeof item.name === "string" &&
+    item.name.trim().length > 0 &&
+    Array.isArray(item.top_outcomes)
+  );
+}
+
+export function isMalformedCategoryBrowsePayload(raw: unknown): boolean {
+  if (raw === null) return true;
+  if (raw === undefined) return false;
+  if (typeof raw !== "object" || Array.isArray(raw)) return true;
+  const items = (raw as { items?: unknown }).items;
+  if (!Array.isArray(items)) return true;
+  return items.some((m) => !isValidCategoryBrowseItem(m));
+}
+
 export default function CategoryBrowser() {
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
 
@@ -48,7 +97,7 @@ export default function CategoryBrowser() {
     error: categoriesError,
     isLoading,
     mutate: retryCategories,
-  } = useSWR("futures-categories", fetchFuturesCategories);
+  } = useSWR("futures-categories", fetchValidatedFuturesCategories);
 
   const toggleCategory = useCallback((key: string) => {
     setExpandedCategory(prev => prev === key ? null : key);
@@ -64,50 +113,118 @@ export default function CategoryBrowser() {
     );
   }
 
-  if (categoriesError && !categoriesData) {
+  const hasValidCachedCategories =
+    categoriesData !== undefined && !isMalformedCategoriesPayload(categoriesData);
+
+  if (!hasValidCachedCategories && (categoriesError || categoriesData !== undefined)) {
+    const errStatus = (categoriesError as { status?: number } | null | undefined)?.status;
+    if (!categoriesData && (errStatus === 404 || errStatus === 410)) {
+      const desc = describeLoadFailure({ status: errStatus }, "category list");
+      return (
+        <div
+          role="status"
+          data-testid="categories-error"
+          className="rounded-card border border-surface-border bg-surface-card px-5 py-6 text-center text-sm text-text-secondary space-y-2"
+        >
+          <p className="font-medium text-text-primary">{desc.title}</p>
+          <p className="text-xs text-text-muted">{desc.message}</p>
+          <Link
+            href="/sports"
+            className="inline-flex min-h-[44px] items-center text-xs font-medium text-accent-brand hover:underline"
+          >
+            Browse Sports
+          </Link>
+        </div>
+      );
+    }
     return (
       <FailedReadNotice
         message="Couldn't load categories."
-        onRetry={() => void retryCategories()}
+        onRetry={() => { void retryCategories().catch(() => {}); }}
       />
     );
   }
 
-  if (!categoriesData || categoriesData.categories.length === 0) return null;
+  const validCategories = (categoriesData?.categories ?? []).filter(
+    (c): c is NonNullable<typeof c> => isValidCategoryEntry(c),
+  );
+
+  if (validCategories.length === 0) {
+    if (categoriesError) {
+      return (
+        <FailedReadNotice
+          message="Couldn't load categories."
+          onRetry={() => { void retryCategories().catch(() => {}); }}
+        />
+      );
+    }
+    return (
+      <div
+        className="rounded-card border border-surface-border bg-surface-card px-5 py-6 text-center text-sm text-text-secondary"
+        data-testid="categories-empty-state"
+      >
+        No categories available right now.
+      </div>
+    );
+  }
+
+  const totalCount =
+    typeof categoriesData?.total === "number" && Number.isFinite(categoriesData.total)
+      ? categoriesData.total
+      : null;
 
   return (
     <div className="space-y-4">
+      {categoriesError && (
+        <FailedReadNotice
+          message="Couldn't refresh categories."
+          onRetry={() => { void retryCategories().catch(() => {}); }}
+        />
+      )}
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-semibold text-text-primary">
           Browse by category
         </h2>
-        <span className="text-micro text-text-muted">
-          {categoriesData.total.toLocaleString()} markets
-        </span>
+        {totalCount !== null && (
+          <span className="text-micro text-text-muted">
+            {totalCount.toLocaleString()} markets
+          </span>
+        )}
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-        {categoriesData.categories.map((cat) => (
-          <button
-            key={cat.key}
-            onClick={() => toggleCategory(cat.key)}
-            aria-expanded={expandedCategory === cat.key}
-            aria-label={`Browse ${formatCategoryName(cat.key)} markets (${cat.count})`}
-            className={`flex items-center gap-2 p-3 rounded-card border transition-all text-left ${
-              expandedCategory === cat.key
-                ? "bg-accent-brand/10 border-accent-brand/30 ring-1 ring-accent-brand/20"
-                : "bg-surface-card border-surface-border hover:bg-surface-elevated hover:border-text-muted"
-            }`}
-          >
-            <span className="text-lg">{categoryEmoji(cat.key) ?? "📋"}</span>
-            <div className="min-w-0">
-              <div className="text-sm font-medium text-text-primary truncate">
-                {formatCategoryName(cat.key)}
+        {validCategories.map((cat) => {
+          const categoryName = formatCategoryName(cat.key);
+          const catCount =
+            typeof cat.count === "number" && Number.isFinite(cat.count) ? cat.count : null;
+          return (
+            <button
+              key={cat.key}
+              onClick={() => toggleCategory(cat.key)}
+              aria-expanded={expandedCategory === cat.key}
+              aria-label={
+                catCount !== null
+                  ? `Browse ${categoryName} markets (${catCount})`
+                  : `Browse ${categoryName} markets`
+              }
+              className={`flex items-center gap-2 p-3 rounded-card border transition-all text-left ${
+                expandedCategory === cat.key
+                  ? "bg-accent-brand/10 border-accent-brand/30 ring-1 ring-accent-brand/20"
+                  : "bg-surface-card border-surface-border hover:bg-surface-elevated hover:border-text-muted"
+              }`}
+            >
+              <span className="text-lg">{categoryEmoji(cat.key) ?? "📋"}</span>
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-text-primary truncate">
+                  {categoryName}
+                </div>
+                {catCount !== null && (
+                  <div className="text-micro text-text-muted">{catCount}</div>
+                )}
               </div>
-              <div className="text-micro text-text-muted">{cat.count}</div>
-            </div>
-          </button>
-        ))}
+            </button>
+          );
+        })}
       </div>
 
       {expandedCategory && (
@@ -170,15 +287,24 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
 
   const { data, error: marketsError, isLoading, mutate: retryMarkets } = useSWR(
     ["futures-browse", category, offset, committedQuery, sort],
-    () => fetchFuturesBrowse({
-      category,
-      q: committedQuery || undefined,
-      sort: sort === "soonest" ? "soonest" : undefined,
-      limit: 20,
-      offset,
-    }),
+    async () => {
+      const res = await fetchFuturesBrowse({
+        category,
+        q: committedQuery || undefined,
+        sort: sort === "soonest" ? "soonest" : undefined,
+        limit: 20,
+        offset,
+      });
+      if (isMalformedCategoryBrowsePayload(res)) {
+        throw { status: 502, message: "Couldn't load these markets." };
+      }
+      return res;
+    },
     {
       onSuccess: (newData) => {
+        if (isMalformedCategoryBrowsePayload(newData) || !newData) {
+          return;
+        }
         if (offset === 0) {
           setAllItems(newData.items);
         } else {
@@ -191,9 +317,13 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
     }
   );
 
+  const hasInvalidBrowsePayload = isMalformedCategoryBrowsePayload(data);
+
   // Sync from SWR cache hits too (e.g. toggling Biggest <-> Ending soon back).
   useEffect(() => {
-    if (!data) return;
+    if (!data || isMalformedCategoryBrowsePayload(data)) {
+      return;
+    }
     if (offset === 0) {
       setAllItems(data.items);
     }
@@ -211,7 +341,7 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
         <h3 className="text-sm font-semibold text-text-primary flex items-center gap-2">
           <span>{categoryEmoji(category) ?? "📋"}</span>
           {formatCategoryName(category)}
-          {data && (
+          {data && !hasInvalidBrowsePayload && typeof data.total === "number" && Number.isFinite(data.total) && (
             <span className="text-micro text-text-muted font-normal">
               ({data.total})
             </span>
@@ -285,25 +415,50 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
         </div>
       )}
 
-      {!isLoading && marketsError && (
-        <FailedReadNotice
-          compact
-          message="Couldn't load these markets."
-          onRetry={() => void retryMarkets()}
-        />
-      )}
+      {!isLoading && (marketsError || hasInvalidBrowsePayload) && (() => {
+        const errStatus = (marketsError as { status?: number } | null | undefined)?.status;
+        if (!hasInvalidBrowsePayload && (errStatus === 404 || errStatus === 410)) {
+          const desc = describeLoadFailure({ status: errStatus }, "category");
+          return (
+            <div
+              role="status"
+              data-testid="category-markets-error"
+              className="rounded-lg border border-surface-border bg-surface-deep px-4 py-4 text-center text-xs text-text-secondary space-y-2"
+            >
+              <p className="font-medium text-text-primary">{desc.title}</p>
+              <p className="text-text-muted">{desc.message}</p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[44px] px-3 font-semibold text-accent-brand hover:underline"
+              >
+                Back to categories
+              </button>
+            </div>
+          );
+        }
+        return (
+          <FailedReadNotice
+            compact
+            message="Couldn't load these markets."
+            onRetry={() => { void retryMarkets().catch(() => {}); }}
+          />
+        );
+      })()}
 
-      {!isLoading && !marketsError && allItems.length === 0 && (
+      {!isLoading && !marketsError && !hasInvalidBrowsePayload && allItems.length === 0 && (
         <p className="text-xs text-text-muted py-4 text-center">No markets found</p>
       )}
 
-      {data?.has_more && !isLoading && (
+      {data?.has_more && !hasInvalidBrowsePayload && !isLoading && (
         <button
           onClick={handleLoadMore}
           aria-label={`Load more ${category} markets`}
           className="w-full mt-3 py-2 text-xs font-medium text-text-secondary hover:text-text-primary border border-surface-border rounded-lg hover:bg-surface-elevated transition-colors"
         >
-          Load more ({data.total - allItems.length} remaining)
+          {typeof data.total === "number" && Number.isFinite(data.total)
+            ? `Load more (${Math.max(0, data.total - allItems.length)} remaining)`
+            : "Load more"}
         </button>
       )}
     </div>
@@ -314,7 +469,8 @@ export function CategoryMarkets({ category, onClose }: { category: string; onClo
 // capture rig can render the shipped card. The first supported outcome is
 // the market's one-line description.
 export function CompactMarketCard({ market }: { market: FuturesBrowseItem }) {
-  const leader = market.top_outcomes.find((outcome) => outcome.probability != null);
+  const outcomes = Array.isArray(market.top_outcomes) ? market.top_outcomes : [];
+  const leader = outcomes.find((outcome) => outcome && outcome.probability != null);
 
   return (
     <Link href={`/futures/${market.id}`}>

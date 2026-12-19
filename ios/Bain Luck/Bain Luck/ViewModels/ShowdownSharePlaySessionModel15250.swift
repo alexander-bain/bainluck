@@ -15,10 +15,38 @@ protocol ShowdownSharePlayTransport15250: AnyObject {
 final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePlayTransport15250 {
     static let shared = ShowdownSharePlayCoordinator15250()
 
+    enum SharingSheetOwner15250: Equatable, Sendable {
+        case playDoor
+        case showdown
+    }
+
     @Published private(set) var isEligibleForGroupSession: Bool = false
     @Published private(set) var hasActiveSession: Bool = false
-    @Published var showingSharingSheet: Bool = false
+    @Published var sharingSheetOwner: SharingSheetOwner15250? = nil
     @Published private(set) var lastErrorMessage: String?
+
+    var showingSharingSheet: Bool {
+        get { sharingSheetOwner != nil }
+        set {
+            if newValue {
+                sharingSheetOwner = sharingSheetOwner ?? .showdown
+            } else {
+                sharingSheetOwner = nil
+            }
+        }
+    }
+
+    func isPresentingSharingSheet(on owner: SharingSheetOwner15250) -> Bool {
+        ShowdownSharePlayFeature15250.isEnabled && sharingSheetOwner == owner
+    }
+
+    func setPresentingSharingSheet(_ isPresented: Bool, on owner: SharingSheetOwner15250) {
+        if isPresented {
+            sharingSheetOwner = owner
+        } else if sharingSheetOwner == owner {
+            sharingSheetOwner = nil
+        }
+    }
 
     var onReceive: ((ShowdownSharePlayMessage15250) -> Void)?
     var onParticipantLeft: ((String) -> Void)?
@@ -82,14 +110,14 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
     }
 
     @MainActor
-    func startSharePlay() async {
+    func startSharePlay(from owner: SharingSheetOwner15250 = .showdown) async {
         guard ShowdownSharePlayFeature15250.isEnabled else { return }
         lastErrorMessage = nil
         if let startSharePlayHandler {
             do {
                 let started = try await startSharePlayHandler()
                 if !started {
-                    showingSharingSheet = true
+                    sharingSheetOwner = owner
                 }
             } catch {
                 lastErrorMessage = ShowdownSharePlayCopy15250.startFailedMessage
@@ -108,18 +136,32 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
                 lastErrorMessage = ShowdownSharePlayCopy15250.startFailedMessage
             }
         case .activationDisabled:
-            showingSharingSheet = true
+            sharingSheetOwner = owner
         case .cancelled:
             break
         @unknown default:
-            showingSharingSheet = true
+            sharingSheetOwner = owner
         }
     }
 
     @MainActor
-    func leaveSession() {
-        activeSession?.leave()
+    func leaveSession(sending finalMessage: ShowdownSharePlayMessage15250? = nil) {
+        let sessionToLeave = activeSession
+        let messengerToUse = messenger
+        let customSend = sendHandler
         teardownActiveSession()
+        if let finalMessage, customSend != nil || messengerToUse != nil {
+            Task {
+                if let customSend {
+                    try? await customSend(finalMessage)
+                } else if let messengerToUse {
+                    try? await messengerToUse.send(finalMessage)
+                }
+                sessionToLeave?.leave()
+            }
+        } else {
+            sessionToLeave?.leave()
+        }
     }
 
     func send(_ message: ShowdownSharePlayMessage15250) async {
@@ -220,6 +262,7 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
         knownParticipantIDs.removeAll()
         localParticipantID = nil
         lastErrorMessage = nil
+        sharingSheetOwner = nil
         hasActiveSession = false
         onSessionEnded?()
     }
@@ -273,7 +316,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     ) {
         self.localPlayerID = localPlayerID
         self.localNickname = String(localNickname.prefix(ShowdownRules14919.maxNameLength))
-        self.bank = bank
+        self.bank = RodeoRules14919.sanitizedCards(bank)
         self.phase = phase
         self.roundID = ""
         self.explicitStarterOverride = (starterID != nil)
@@ -299,6 +342,11 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         transport != nil
     }
 
+    func usesTransport(_ candidate: AnyObject) -> Bool {
+        guard let transport else { return false }
+        return (transport as AnyObject) === candidate
+    }
+
     func attachTransport(_ transport: ShowdownSharePlayTransport15250) {
         self.transport = transport
         transport.onReceive = { [weak self] message in
@@ -307,7 +355,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     }
 
     func updateBank(_ newBank: [RodeoCard14919]) {
-        self.bank = newBank
+        self.bank = RodeoRules14919.sanitizedCards(newBank)
     }
 
     func adoptSessionParticipantID(_ participantID: String) {
@@ -606,7 +654,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         )
 
         let indices = ShowdownRules14919.dealRound(
-            bankIds: bank.map(\.id),
+            cards: bank,
             seenIds: seenIds,
             random: randomSource
         )
@@ -669,9 +717,9 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         applyAdvance(to: pending)
     }
 
-    func leaveGame() {
+    func leaveGame(notifyTransport: Bool = true) {
         let msg = ShowdownSharePlayMessage15250.playerLeft(playerID: localPlayerID)
-        let currentTransport = transport
+        let currentTransport = notifyTransport ? transport : nil
         let epoch = callEpoch
         receive(msg)
         guard let currentTransport else { return }
@@ -717,7 +765,8 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
                                        currentStarter: self.starterID, currentRoundID: self.roundID) {
                 return
             }
-            let resolved = wireCards.count == ShowdownRules14919.cardsPerRound ? wireCards : resolveCards(cardIDs: cardIDs)
+            let resolvedRaw = wireCards.count == ShowdownRules14919.cardsPerRound ? wireCards : resolveCards(cardIDs: cardIDs)
+            let resolved = RodeoRules14919.sanitizedCards(resolvedRaw)
             guard resolved.count == ShowdownRules14919.cardsPerRound else { return }
             seenRoundIDs.insert(dealtRoundID)
             self.roundID = dealtRoundID
@@ -999,7 +1048,8 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
             self.localGuess = ShowdownRules14919.pureLuckGuess
             self.revealTriggeredForIndex = nil
             self.pendingAdvanceCardIndex = nil
-        } else if self.phase != .guess {
+        } else if let pending = self.pendingAdvanceCardIndex,
+                  pending <= self.currentIndex || self.phase == .final {
             self.pendingAdvanceCardIndex = nil
         }
         if hasTransport, !isLocalSeated, !autoJoinedRoundIDs.contains(snapshot.roundID) {

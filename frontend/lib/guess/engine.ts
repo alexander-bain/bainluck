@@ -18,6 +18,7 @@
 // most common tap, the average slider) scored as if it were one more player,
 // so a group can see whether it was smarter than its members.
 
+import { sha256Hex } from "../sha256";
 import type { GamePack, PackCard, PlayerEntry, TapCard } from "./types";
 
 /** What a slider pays for dead on. */
@@ -165,16 +166,31 @@ export function seeded(seed: string): () => number {
  * the Coin taps the same thing on every phone and a group sees one Coin, not
  * several. A set that carries no flips gets them from a seeded draw instead.
  */
+/** Mirrors backend `guess_daily._seeded_rng` (first 4 SHA-256 bytes, big-endian, into Mulberry32). */
+function coinSeeded(seed: string): () => number {
+  let a = parseInt(sha256Hex(seed).slice(0, 8), 16) >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 export function coinGuess(pack: GamePack, index: number): number {
   const card = pack.cards[index];
   if (!isTap(card)) {
     const drawn = pack.coinSliders?.[index] ?? null;
     if (isValidGuess(card, drawn)) return drawn;
+    if (card.kind === "count") return Math.max(0, Math.floor(card.max / 2));
     return startGuess(card) as number;
   }
   const drawn = pack.coinTaps?.[index] ?? null;
   if (isValidGuess(card, drawn)) return drawn;
-  return Math.floor(seeded(`${pack.code}:coin:${card.id}`)() * optionCount(card));
+  const count = Math.max(1, optionCount(card));
+  const seedBase = String(pack.code || pack.id || "");
+  const cardKey = String(card.id || index);
+  return Math.floor(coinSeeded(`${seedBase}:coin:${cardKey}`)() * count) % count;
 }
 
 /** What every entry starts with besides its guesses. */
@@ -251,6 +267,97 @@ export function totalPoints(pack: GamePack, entry: PlayerEntry, upTo: number = p
   return pointsByCard(pack, entry)
     .slice(0, upTo)
     .reduce((sum, p) => sum + p, 0);
+}
+
+/**
+ * Exact chance (0..100, rounded to whole times per 100) that a uniformly random
+ * player ("Pure Luck") finishes strictly ahead of `targetScore` on `pack`.
+ */
+export function pureLuckBeatChancePerHundred(pack: GamePack, targetScore: number): number {
+  if (!pack.cards.length) return 0;
+  let dist = new Map<number, number>([[0, 1]]);
+  for (const card of pack.cards) {
+    const cardDist = new Map<number, number>();
+    if (isTap(card)) {
+      const count = Math.max(1, optionCount(card));
+      const p = 1 / count;
+      for (let g = 0; g < count; g += 1) {
+        const pts = pointsFor(card, g);
+        cardDist.set(pts, (cardDist.get(pts) ?? 0) + p);
+      }
+    } else if (card.kind === "duo") {
+      const firstDist = new Map<number, number>();
+      const secondDist = new Map<number, number>();
+      const pSingle = 1 / 101;
+      for (let g = 0; g <= 100; g += 1) {
+        const p1 = Math.max(0, FULL_POINTS - Math.abs(g - card.parts[0].answer));
+        const p2 = Math.max(0, FULL_POINTS - Math.abs(g - card.parts[1].answer));
+        firstDist.set(p1, (firstDist.get(p1) ?? 0) + pSingle);
+        secondDist.set(p2, (secondDist.get(p2) ?? 0) + pSingle);
+      }
+      for (const [p1, w1] of firstDist) {
+        for (const [p2, w2] of secondDist) {
+          const pts = Math.round((p1 + p2) / 2);
+          cardDist.set(pts, (cardDist.get(pts) ?? 0) + w1 * w2);
+        }
+      }
+    } else {
+      const upper = maxGuess(card);
+      const count = upper + 1;
+      const p = 1 / count;
+      for (let g = 0; g <= upper; g += 1) {
+        const pts = pointsFor(card, g);
+        cardDist.set(pts, (cardDist.get(pts) ?? 0) + p);
+      }
+    }
+    const nextDist = new Map<number, number>();
+    for (const [totalSoFar, wTotal] of dist) {
+      for (const [pts, wCard] of cardDist) {
+        const nextScore = totalSoFar + pts;
+        nextDist.set(nextScore, (nextDist.get(nextScore) ?? 0) + wTotal * wCard);
+      }
+    }
+    dist = nextDist;
+  }
+  let beatProb = 0;
+  for (const [score, prob] of dist) {
+    if (score > targetScore) beatProb += prob;
+  }
+  return Math.min(100, Math.max(0, Math.round(beatProb * 100)));
+}
+
+/** One plain sentence giving Pure Luck's chance per 100 to beat `targetScore`. */
+export function pureLuckBeatSentence(pack: GamePack, targetScore: number): string {
+  const n = pureLuckBeatChancePerHundred(pack, targetScore);
+  if (n <= 0) {
+    return `Pure Luck beats ${targetScore} less than once in 100.`;
+  }
+  return `Pure Luck beats ${targetScore} about ${n} ${n === 1 ? "time" : "times"} in 100.`;
+}
+
+/** When the next Daily cards arrive, in whole hours (never a time zone). */
+export function hoursUntilNextDailyCards(now: Date = new Date()): string {
+  let hour = now.getUTCHours();
+  let minute = now.getUTCMinutes();
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Los_Angeles",
+      hourCycle: "h23",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).formatToParts(now);
+    const h = Number(parts.find((p) => p.type === "hour")?.value);
+    const m = Number(parts.find((p) => p.type === "minute")?.value);
+    if (Number.isInteger(h) && Number.isInteger(m)) {
+      hour = h;
+      minute = m;
+    }
+  } catch {
+    // Use UTC fallback in stripped test runtimes.
+  }
+  const minutesRemaining = Math.max(1, 24 * 60 - (hour * 60 + minute));
+  const hours = Math.max(1, Math.round(minutesRemaining / 60));
+  return hours === 1 ? "New cards in 1 hour." : `New cards in ${hours} hours.`;
 }
 
 export function answeredCount(entry: PlayerEntry): number {
@@ -509,6 +616,57 @@ export function guessLabel(card: PackCard, guess: number | null): string {
       return `${a}% and ${b}%`;
     }
   }
+}
+
+/** The real world number/answer on a finished card, concise for the results card list. */
+export function cardAnswerLabel(card: PackCard): string {
+  switch (card.kind) {
+    case "side":
+    case "four":
+    case "chance":
+      return `${card.answer}%`;
+    case "versus":
+    case "leader": {
+      const best = card.options[fullGuess(card)];
+      return best ? `${best.short} ${best.percent}%` : "";
+    }
+    case "count":
+      return `${card.answer} of ${card.max}`;
+    case "duo":
+      return `${card.parts[0].answer}% and ${card.parts[1].answer}%`;
+  }
+}
+
+/** Resolve the primary `/futures/<id>` target for a card from explicit `follow_targets`. */
+export function resolveCardMarketId(card: PackCard): number | null {
+  if (!Array.isArray(card.follow_targets) || card.follow_targets.length === 0) {
+    return null;
+  }
+  const validTargets = card.follow_targets.filter(
+    (t) => t && Number.isInteger(t.market_id) && t.market_id > 0,
+  );
+  if (validTargets.length === 0) return null;
+
+  if (card.kind === "versus" || card.kind === "leader") {
+    const bestIdx = fullGuess(card);
+    const best = card.options[bestIdx];
+    const positional = card.follow_targets[bestIdx];
+    if (
+      positional &&
+      Number.isInteger(positional.market_id) &&
+      positional.market_id > 0 &&
+      (!best || !positional.short || positional.short === best.short)
+    ) {
+      return positional.market_id;
+    }
+    if (best) {
+      const matched = validTargets.find((t) => t.short === best.short);
+      if (matched) return matched.market_id;
+    }
+    return validTargets.length === 1 ? validTargets[0].market_id : null;
+  }
+
+  return validTargets.length === 1 ? validTargets[0].market_id : null;
 }
 
 /** A short name for what the card asks the player to do. Kept short: it shares one line of a phone with the topic. */

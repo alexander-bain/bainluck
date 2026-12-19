@@ -764,3 +764,22 @@ def test_edition_year_and_named_golf_championship_14992():
         },
     )
     assert _market_edition_year(odds_market, now=now) == "2027"
+
+
+@pytest.mark.parametrize(
+    ("bad_sub", "expected_fault"),
+    (
+        ("Viewed as the clear favorite this spring.", "context_gives_away_lean"),
+        ("Currently rated unlikely after two losses.", "context_gives_away_lean"),
+        ("A coin flip heading into the final week.", "context_gives_away_lean"),
+        ("Odds sit at 65% ahead of kickoff.", "percent_or_decimal"),
+        ("Trades at 62 cents on early markets.", "context_gives_away_lean"),
+    ),
+)
+def test_rodeo_statement_faults_refuses_leaky_sub_call311(bad_sub: str, expected_fault: str):
+    faults = statement_faults("Mapleton City wins the regional cup", bad_sub)
+    assert expected_fault in faults
+
+
+def test_rodeo_statement_faults_keeps_neutral_sub_call311():
+    assert statement_faults("Mapleton City wins the regional cup", "The final is played in June.") == []

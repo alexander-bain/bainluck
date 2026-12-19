@@ -12,12 +12,16 @@ final class RelatedFuturesViewModel: ObservableObject {
     @Published var error: String?
 
     let eventId: Int
+    private let suppressUnpreloadedFetch: Bool
     private var refreshTimer: Timer?
 
-    init(eventId: Int, preloaded: RelatedFuturesResponse? = nil) {
+    init(eventId: Int, preloaded: RelatedFuturesResponse? = nil, suppressUnpreloadedFetch: Bool = false) {
         self.eventId = eventId
+        self.suppressUnpreloadedFetch = suppressUnpreloadedFetch
         if let preloaded {
             self.relatedFutures = preloaded
+            self.loading = false
+        } else if suppressUnpreloadedFetch {
             self.loading = false
         }
     }
@@ -28,8 +32,8 @@ final class RelatedFuturesViewModel: ObservableObject {
 
     @MainActor
     func load() async {
-        guard relatedFutures == nil else {
-            configureAutoRefresh()
+        guard relatedFutures == nil, !suppressUnpreloadedFetch else {
+            if relatedFutures != nil { configureAutoRefresh() }
             return
         }
         loading = true
@@ -494,7 +498,8 @@ struct RelatedFuturesView: View {
          homeTeam: String = "",
          sportKey: String? = nil,
          preloadedData: RelatedFuturesResponse? = nil,
-         seriesMarketIdsDrawnAbove: Set<Int> = []) {
+         seriesMarketIdsDrawnAbove: Set<Int> = [],
+         suppressStandaloneFetchWhenUnpreloaded: Bool = false) {
         self.eventId = eventId
         self.seriesMarketIdsDrawnAbove = seriesMarketIdsDrawnAbove
         self.awayTeamColor = awayTeamColor
@@ -502,7 +507,13 @@ struct RelatedFuturesView: View {
         self.awayTeam = awayTeam
         self.homeTeam = homeTeam
         self.sportKey = sportKey
-        _vm = StateObject(wrappedValue: RelatedFuturesViewModel(eventId: eventId, preloaded: preloadedData))
+        _vm = StateObject(
+            wrappedValue: RelatedFuturesViewModel(
+                eventId: eventId,
+                preloaded: preloadedData,
+                suppressUnpreloadedFetch: suppressStandaloneFetchWhenUnpreloaded
+            )
+        )
     }
 
     var body: some View {
@@ -1502,9 +1513,9 @@ private struct TradeWatchPairView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: isAX ? headerSize12312 : 10))
+                    .font(.system(size: headerSize12312))
                 Text("TRADE WATCH")
-                    .font(.system(size: isAX ? headerSize12312 : 10, weight: .semibold))
+                    .font(.system(size: headerSize12312, weight: .semibold))
                     .tracking(0.8)
                     .fixedSize(horizontal: false, vertical: isAX)
             }
@@ -1781,28 +1792,52 @@ private struct NoveltyCardView: View {
                 if namesLegs {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(card.legs.prefix(Self.maxLegs)) { leg in
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(noveltyLegName(leg, in: card)
-                                     ?? TickerMatchupName.display(leg.outcomeName, matchup: leg.cleanLabel ?? leg.marketName))
-                                    .font(.caption2)
-                                    .foregroundStyle(DS.textSecondaryReadable)
-                                    .lineLimit(2)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 4)
-                                if let prob = leg.probability {
-                                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                                        Text(formatProbability(prob))
-                                            .font(.subheadline)
-                                            .fontWeight(.bold)
-                                            .monospacedDigit()
-                                        if let mark = SourceMarkButton(
-                                            leg.sourceMark,
-                                            number: leg.sourceMark?.state == .settled ? nil : prob,
-                                            subject: leg.outcomeName,
-                                            numberSize: 13,
-                                            compactRow: true
-                                        ) {
-                                            mark.buttonStyle(.borderless)
+                            let legName = Text(noveltyLegName(leg, in: card)
+                                 ?? TickerMatchupName.display(leg.outcomeName, matchup: leg.cleanLabel ?? leg.marketName))
+                                .font(.caption2)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .lineLimit(isAX ? nil : 2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    legName
+                                    Spacer(minLength: 4)
+                                    if let prob = leg.probability {
+                                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                            Text(formatProbability(prob))
+                                                .font(.subheadline)
+                                                .fontWeight(.bold)
+                                                .monospacedDigit()
+                                            if let mark = SourceMarkButton(
+                                                leg.sourceMark,
+                                                number: leg.sourceMark?.state == .settled ? nil : prob,
+                                                subject: leg.outcomeName,
+                                                numberSize: 13,
+                                                compactRow: true
+                                            ) {
+                                                mark.buttonStyle(.borderless)
+                                            }
+                                        }
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    }
+                                }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    legName
+                                    if let prob = leg.probability {
+                                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                            Text(formatProbability(prob))
+                                                .font(.subheadline)
+                                                .fontWeight(.bold)
+                                                .monospacedDigit()
+                                            if let mark = SourceMarkButton(
+                                                leg.sourceMark,
+                                                number: leg.sourceMark?.state == .settled ? nil : prob,
+                                                subject: leg.outcomeName,
+                                                numberSize: 13,
+                                                compactRow: true
+                                            ) {
+                                                mark.buttonStyle(.borderless)
+                                            }
                                         }
                                     }
                                 }
@@ -1900,32 +1935,52 @@ private struct ChampionshipCard: View {
                     .lineLimit(isAX ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
 
-                HStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            if let verdict = relatedFutureVerdict(future) {
-                                Text(verdict.label)
-                                    .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundStyle(verdict == .won ? DS.emerald : teamColor)
-                            } else { Text(formatProbabilityOrDash(future.probability))
+                let champChanceRow: some View = Group {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let verdict = relatedFutureVerdict(future) {
+                            Text(verdict.label)
+                                .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(verdict == .won ? DS.emerald : teamColor)
+                        } else {
+                            Text(formatProbabilityOrDash(future.probability))
                                 .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(teamColor)
+                        }
+                        MovementPill(change: future.probabilityChange24h)
+                    }
+                }
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .bottom) {
+                        champChanceRow
+                        Spacer()
+                        if let rank = future.rank {
+                            VStack(spacing: 1) {
+                                Text("RANK")
+                                    .font(.system(size: rankLabelSize12312, weight: .semibold))
+                                    .tracking(0.5)
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                Text("#\(rank)")
+                                    .font(.system(size: rankValueSize12312, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.primary.opacity(0.7))
                             }
-                            MovementPill(change: future.probabilityChange24h)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                     }
-                    Spacer()
-                    if let rank = future.rank {
-                        VStack(spacing: 1) {
-                            Text("RANK")
-                                .font(.system(size: rankLabelSize12312, weight: .semibold))
-                                .tracking(0.5)
-                                .foregroundStyle(DS.textSecondaryReadable)
-                            Text("#\(rank)")
-                                .font(.system(size: rankValueSize12312, weight: .bold, design: .rounded))
-                                .foregroundStyle(.primary.opacity(0.7))
+                    VStack(alignment: .leading, spacing: 6) {
+                        champChanceRow
+                        if let rank = future.rank {
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text("RANK")
+                                    .font(.system(size: rankLabelSize12312, weight: .semibold))
+                                    .tracking(0.5)
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                Text("#\(rank)")
+                                    .font(.system(size: rankValueSize12312, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.primary.opacity(0.7))
+                            }
                         }
                     }
                 }
@@ -2398,37 +2453,48 @@ private struct StatTrackerRow: View {
                     let barProgress = min(1.0, current / maxVal)
                     let linePosition = min(1.0, line / maxVal)
 
-                    HStack(spacing: 8) {
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                // Track
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(Color.secondary.opacity(0.12))
-                                // Fill
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(teamColor.opacity(0.7))
-                                    .frame(width: max(0, geo.size.width * barProgress))
-                                // Line marker
-                                RoundedRectangle(cornerRadius: 1)
-                                    .fill(Color.primary.opacity(0.4))
-                                    .frame(width: 2, height: 14)
-                                    .offset(x: max(0, geo.size.width * linePosition - 1))
-                            }
+                    let gaugeBar = GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            // Track
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(Color.secondary.opacity(0.12))
+                            // Fill
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(teamColor.opacity(0.7))
+                                .frame(width: max(0, geo.size.width * barProgress))
+                            // Line marker
+                            RoundedRectangle(cornerRadius: 1)
+                                .fill(Color.primary.opacity(0.4))
+                                .frame(width: 2, height: 14)
+                                .offset(x: max(0, geo.size.width * linePosition - 1))
                         }
-                        .frame(height: 8)
+                    }
+                    .frame(height: 8)
 
-                        // Line value + probability
+                    let lineReadout: some View = Group {
                         HStack(spacing: 4) {
                             Text(lineText)
                                 .font(.system(size: lineTextSize12312, weight: .medium))
                                 .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
                             if let prob = future.probability {
                                 Text(formatProbability(prob))
                                     .font(.system(size: lineTextSize12312, weight: .semibold))
                                     .foregroundStyle(teamColor)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                         }
-                        .fixedSize()
+                    }
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            gaugeBar
+                            lineReadout.fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            gaugeBar
+                            lineReadout
+                        }
                     }
                 }
             }
@@ -2495,6 +2561,8 @@ private struct StatPropCard: View {
                     Text(line)
                         .font(.system(size: lineSize12312, weight: .semibold, design: .monospaced))
                         .foregroundStyle(DS.textSecondaryReadable)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(minWidth: isAX ? 140 : 80, maxWidth: isAX ? 180 : 80)

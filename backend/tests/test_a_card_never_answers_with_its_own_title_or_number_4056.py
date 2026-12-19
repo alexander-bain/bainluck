@@ -246,13 +246,23 @@ def test_all_three_slots_are_empty_for_the_alito_card_together():
 
 
 def test_a_field_market_still_names_its_leader():
+    """Call 383 (822: A): stationary field market stays silent; leader_change names its new leader."""
+    assert (
+        fr.generate_futures_headline(
+            highlight_reasons=[],
+            leader_name="Los Angeles Dodgers",
+            leader_probability=0.305,
+            market_name="MLB World Series Winner",
+        )
+        == ""
+    )
     headline = fr.generate_futures_headline(
-        highlight_reasons=[],
+        highlight_reasons=["leader_change"],
         leader_name="Los Angeles Dodgers",
         leader_probability=0.305,
         market_name="MLB World Series Winner",
     )
-    assert headline == "Los Angeles Dodgers leads at 31%"
+    assert headline == "New favorite: Los Angeles Dodgers (31%)"
 
 
 def test_a_moving_binary_still_gets_its_sentence():
@@ -262,11 +272,8 @@ def test_a_moving_binary_still_gets_its_sentence():
         affirmative_probability=0.04,
         top_mover_change=0.06,
     )
-    assert copy.headline == "Up 6 points today"
-    assert "4% chance" in copy.context_summary, (
-        "the number may still appear as part of a real sentence — what is banned is "
-        "the number ALONE"
-    )
+    assert copy.headline == "Yes is up 6 points today"
+    assert copy.context_summary == "Yes is up 6 points today"
     assert copy.reason.startswith("Will China invade Taiwan by end of 2026:")
 
 
@@ -276,11 +283,9 @@ def test_a_resolving_binary_still_gets_its_sentence():
         highlight_reasons=["resolving_soon_7d"],
         affirmative_probability=0.04,
     )
-    # #4805: the words are the predicate. `resolving_soon_7d` fires on a duration,
-    # not on a calendar week, so a card resolving on Monday could say "this week"
-    # on a Sunday. Flipped with the ship, not exempted from it.
+    # #4805 + Call 383 (822: A): duration without restating the hero percent.
     assert copy.headline == "Resolving within a week"
-    assert copy.context_summary == "4% chance, resolving within a week"
+    assert copy.context_summary == "Resolves within a week"
 
 
 def test_the_title_is_still_used_as_a_SUBJECT_when_a_clause_follows_it():
