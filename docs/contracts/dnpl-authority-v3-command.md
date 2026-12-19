@@ -114,9 +114,12 @@ python -m app.services.dnpl_activation_operator execute-plan \
 This is an interface specification, not a production command grant. Integrator
 must first qualify the complete operation interval, actual deployed source and
 migrations, provider behavior/ACL/standby readiness, and the two-slot legacy
-cutover. Stop and start remain separately controlled operations outside this
-program. The command neither claims nor releases a lane lock, invokes a worker
-manager, changes configuration, scans Redis, nor creates authority implicitly.
+cutover. The attended command neither claims nor releases a lane lock, invokes a
+worker manager, changes configuration, scans Redis, nor creates authority
+implicitly. Separately, WebSocket worker startup runs a bounded automatic
+identity-change bind (`dnpl_auto_rebind.py`) only when an active enabled domain
+(`incarnation > 0`) matches policy and sees a new Redis primary, under PG
+advisory lock and durable flap limits.
 
 The plan file must be a private regular file owned by the invoking user, at most
 64 KiB, with no duplicate JSON object keys. Its exact fields are:
@@ -167,8 +170,10 @@ hold. It does not start producers or establish reader/provider acceptance.
 3; later steps are not attempted. A top-level exception after execution begins
 reports `STOPPED`, `may_have_sent: true`, and only the exception class. Invalid
 input reports `REFUSED`, exit 2, before client setup. Cancellation propagates,
-releases the local hold and retains all written consumption records. Nothing
-automatically retries a plan, allocates a successor or deletes a send record.
+releases the local hold and retains all written consumption records. The command never automatically retries a plan, allocates a successor or deletes
+a send record (automatic primary-change rebind lives exclusively in
+`dnpl_auto_rebind.py` at WebSocket worker startup under durable cooldowns and
+still refuses replay or allocation on uncertain writes or disabled seeds).
 Specific readback requires a separately prepared explicit plan and renewed
 operation qualification; a new directory is not proof of safety or continuity.
 

@@ -1,7 +1,9 @@
 """#10090: durable, explicit DNPL incarnation allocation, never a Redis reseed.
 
 All calls use the primary session factory supplied by the caller. There is no
-runtime INSERT, implicit bootstrap, retry, global engine or startup hook here.
+runtime INSERT, implicit bootstrap, retry, or global engine here.
+(`dnpl_auto_rebind.py` invokes `AuthorityStore` at WebSocket startup only when
+an existing `incarnation > 0` matches policy and Redis replaced its primary.)
 The migration alone seeds disabled incarnation 0, which cannot appear on wire.
 
 prepare commits an allocation before returning. Failed/abandoned allocations
