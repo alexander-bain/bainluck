@@ -165,8 +165,29 @@ describe("LadderSection (Call 362)", () => {
       defaultHtml.match(/data-testid="evals-ladder-row-combinations-found"[\s\S]*?(?=data-testid="evals-ladder-row-|$)/)?.[0] ?? "";
     const rankingRowDefault =
       defaultHtml.match(/data-testid="evals-ladder-row-ranking-same-pool"[\s\S]*?(?=data-testid="evals-ladder-row-|$)/)?.[0] ?? "";
-    expect(combosRowDefault).toContain("Not measured");
-    expect(combosRowDefault).not.toContain("<time");
+    for (const stepKey of LADDER_STEP_ORDER) {
+      const cell =
+        combosRowDefault.match(
+          new RegExp(`data-testid="evals-ladder-cell-combinations-found-${stepKey}"[\\s\\S]*?(?=data-testid="evals-ladder-cell-|$)`),
+        )?.[0] ?? "";
+      expect(cell).toContain("Not measured");
+      expect(cell).not.toContain("<time");
+      expect(cell).not.toContain('data-evals-figure=""');
+    }
+    expect(combosRowDefault).not.toContain("no blind trial of real combinations yet");
+    const combosNote =
+      combosRowDefault.match(/data-testid="evals-ladder-note-combinations-found"[\s\S]*?(?=data-testid="evals-ladder-cell-|$)/)?.[0] ?? "";
+    expect(combosNote).toContain('dateTime="2026-12-18"');
+    expect(combosNote).toContain('data-value="18"');
+    expect(combosNote).toContain('data-value="78"');
+    expect(combosNote).toContain('data-value="8"');
+    expect(combosNote).toContain('data-value="2"');
+    expect(combosNote).toContain('data-value="65"');
+    expect(combosNote).toContain('data-value="0"');
+    expect(combosNote).toContain('data-value="63"');
+    expect(combosNote).toContain("7862190625");
+    expect(combosNote).toContain("7862548817");
+    expect(combosNote).toContain("link recovery only");
     expect(rankingRowDefault).toContain("Not measured");
     expect(rankingRowDefault).not.toContain("<time");
 

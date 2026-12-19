@@ -34,7 +34,27 @@ export type LadderCount =
       middle: string;
       second: number;
       after: string;
+    }
+  | {
+      kind: "comparison";
+      before: string;
+      firstNumerator: number;
+      firstDenominator: number;
+      middle: string;
+      secondNumerator: number;
+      secondDenominator: number;
+      after: string;
     };
+
+export interface LadderAreaNote {
+  truth: FigureTruth;
+  items: readonly LadderCount[];
+  footnote?: string;
+  footnoteSource?: {
+    label: string;
+    href: string;
+  };
+}
 
 export interface LadderCell {
   status: LadderStatus;
@@ -48,6 +68,7 @@ export interface LadderCell {
 export interface LadderAreaRow {
   key: string;
   name: string;
+  note?: LadderAreaNote;
   steps: Record<LadderStepKey, LadderCell>;
 }
 
@@ -84,6 +105,15 @@ const FUN_ROUND2_DEC_17: FigureTruth = {
   source: {
     label: "Round two tally",
     href: "https://github.com/alexander-bain/bainluck/issues/14083#issuecomment-7807209293",
+  },
+};
+
+const COMBINATIONS_TRIALS_DEC_18: FigureTruth = {
+  kind: "last_run",
+  asOf: "2026-12-18",
+  source: {
+    label: "Two archived trials",
+    href: "https://github.com/alexander-bain/bainluck/issues/14083#issuecomment-7862190625",
   },
 };
 
@@ -200,10 +230,40 @@ export const LADDER_AREAS: readonly LadderAreaRow[] = [
   {
     key: "combinations-found",
     name: "Combinations found",
+    note: {
+      truth: COMBINATIONS_TRIALS_DEC_18,
+      items: [
+        {
+          kind: "comparison",
+          before: "Archived-title checks: both machine readers would play",
+          firstNumerator: 18,
+          firstDenominator: 78,
+          middle: "matched pairs versus",
+          secondNumerator: 8,
+          secondDenominator: 78,
+          after: "shuffled.",
+        },
+        {
+          kind: "comparison",
+          before: "Exceptional pairs from ordinary parts:",
+          firstNumerator: 2,
+          firstDenominator: 65,
+          middle: "versus",
+          secondNumerator: 0,
+          secondDenominator: 63,
+          after: "shuffled.",
+        },
+      ],
+      footnote: "Invented identity test measures link recovery only; human appeal stays unmeasured.",
+      footnoteSource: {
+        label: "Identity link check",
+        href: "https://github.com/alexander-bain/bainluck/issues/14083#issuecomment-7862548817",
+      },
+    },
     steps: {
       strongModel: {
         status: "not_started",
-        summary: "Not measured: no blind trial of real combinations yet.",
+        summary: "Not measured: no strong model finder run yet; early archived-title checks used title clues only.",
         issueNumber: 14083,
         waitsOn: "Blind trial comparing combinations against their parts",
       },
