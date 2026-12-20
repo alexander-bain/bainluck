@@ -163,7 +163,6 @@ function PairSession() {
     const legacyName = isAccountMode ? "" : normalizeGraderName(grader);
     if (!deck || (!isAccountMode && !legacyName) || saving || opened === null || saved || alreadyPicked) return;
     const myGen = sessionGenRef.current;
-    const sentSecret = secretRef.current;
     setSaving(true);
     setError(null);
     try {
@@ -186,7 +185,7 @@ function PairSession() {
           if (myGen !== sessionGenRef.current) {
             throw new DOMException("Session changed", "AbortError");
           }
-          return adminFetch("/api/admin/ranking/pair-picks", sentSecret, {
+          return adminFetch("/api/admin/ranking/pair-picks", secretRef.current, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body,
@@ -286,7 +285,15 @@ function PairSession() {
         <div className="mt-1 flex gap-4">
           {[["yes", true], ["no", false]].map(([label, value]) => (
             <label key={String(label)} className="flex items-center gap-2">
-              <input type="radio" name="opened" checked={opened === value} onChange={() => setOpened(value as boolean)} />
+              <input
+                type="radio"
+                name="opened"
+                checked={opened === value}
+                disabled={saving || saved !== null || alreadyPicked}
+                onChange={() => {
+                  if (!saving && !saved && !alreadyPicked) setOpened(value as boolean);
+                }}
+              />
               {label === "yes" ? "Yes" : "No"}
             </label>
           ))}

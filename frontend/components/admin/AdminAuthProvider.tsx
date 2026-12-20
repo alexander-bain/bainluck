@@ -88,6 +88,8 @@ export default function AdminAuthProvider({
   }, []);
 
   useEffect(() => {
+    setChecking(true);
+    setAuth((prev) => (prev.mode === "account" ? ADMIN_AUTH_INITIAL : prev));
     // SECURITY (Queue #252 Item 3, C-ADHOC-4): admin token is in-memory only.
     // It is NEVER written to localStorage or sessionStorage — it lives in
     // React state for this tab session and is lost on reload by design (that's
@@ -181,7 +183,7 @@ export default function AdminAuthProvider({
   // so this is almost always free. `adminAuthRefreshToken` is a no-op unless
   // the tab is actually on the account path.
   useEffect(() => {
-    if (auth.mode !== "account" || !auth.secret) return;
+    if (checking || auth.mode !== "account" || !auth.secret) return;
     let cancelled = false;
 
     const refresh = async () => {
@@ -205,7 +207,7 @@ export default function AdminAuthProvider({
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
     };
-  }, [auth.mode, auth.secret]);
+  }, [checking, authUserUid, auth.mode, auth.secret]);
 
   if (checking) {
     return (

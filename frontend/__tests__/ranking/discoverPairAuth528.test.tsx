@@ -619,4 +619,100 @@ describe("Call 528: Discover pair authenticated binding and verified completion"
     expect(refreshed.secret).toBe("tok-2");
     expect(second.accountSessionId).not.toBe(first.accountSessionId);
   });
+
+  it("429 retry after same-account token refresh sends the refreshed credential (Checker 7891801282)", async () => {
+    mockAuth.email = "maya@example.com";
+    mockAuth.accountSessionId = 42;
+    mockAuth.secret = "token-maya-expired";
+    mockFetchJSON.mockResolvedValue(makeDeck({ already_picked: false }));
+    const rateLimitRes = {
+      ok: false,
+      status: 429,
+      headers: { get: () => "0.08" },
+      clone: () => ({ json: async () => ({ retry_after: 0.08 }) }),
+      text: async () => JSON.stringify({ detail: "busy", retry_after: 0.08 }),
+      json: async () => ({ detail: "busy", retry_after: 0.08 }),
+    } as unknown as Response;
+    mockFetch
+      .mockResolvedValueOnce(rateLimitRes)
+      .mockResolvedValueOnce(jsonResponse({ status: "ok" }, 200));
+
+    await act(async () => {
+      root?.render(React.createElement(PairPage));
+    });
+    await flush();
+    await act(async () => {
+      clickRadio(container, "Yes");
+    });
+    await act(async () => {
+      clickButton(container, "Left is better");
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0][1]).toBe("token-maya-expired");
+
+    // Same account refreshes token before the 429 retry fires.
+    mockAuth.secret = "token-maya-fresh";
+    await act(async () => {
+      root?.render(React.createElement(PairPage));
+    });
+    await flush();
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    await flush();
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch.mock.calls[1][1]).toBe("token-maya-fresh");
+    expect(container.textContent).toContain("Saved: Left is better.");
+  });
+
+  it("prior-exposure radio inputs are locked during held save and after completion (Checker 7891801282)", async () => {
+    let resolveSave: ((r: Response) => void) | null = null;
+    mockFetchJSON.mockResolvedValue(makeDeck({ already_picked: false }));
+    mockFetch.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+
+    await act(async () => {
+      root?.render(React.createElement(PairPage));
+    });
+    await flush();
+
+    const radios = () =>
+      Array.from(container.querySelectorAll("input[name='opened']")) as HTMLInputElement[];
+
+    expect(radios().every((r) => !r.disabled)).toBe(true);
+    await act(async () => {
+      clickRadio(container, "No");
+    });
+    expect(radios()[1].checked).toBe(true);
+
+    // Hold save in flight -> both radios disabled and clicking Yes does not mutate state.
+    await act(async () => {
+      clickButton(container, "Left is better");
+    });
+    expect(radios().every((r) => r.disabled)).toBe(true);
+    await act(async () => {
+      clickRadio(container, "Yes");
+    });
+    expect(radios()[1].checked).toBe(true);
+    expect(radios()[0].checked).toBe(false);
+
+    // Resolve save -> both radios remain disabled and answer stays locked at No.
+    await act(async () => {
+      resolveSave?.(jsonResponse({ status: "ok" }, 200));
+    });
+    await flush();
+    expect(container.textContent).toContain("Saved: Left is better.");
+    expect(radios().every((r) => r.disabled)).toBe(true);
+    await act(async () => {
+      clickRadio(container, "Yes");
+    });
+    expect(radios()[1].checked).toBe(true);
+    expect(radios()[0].checked).toBe(false);
+  });
 });

@@ -47,7 +47,7 @@ SLATE = {
     "id": "row-call528",
     "surface": "discover",
     "slate_id": SLATE_ID,
-    "captured_at": "2026-12-20T15:15:00+00:00",
+    "captured_at": "2025-01-15T15:15:00+00:00",
     "ranker_version": "frozen-test",
     "served_order": list(SERVED),
     "candidates": [_cand(k, n) for n, k in enumerate(SERVED, 1)],
@@ -98,7 +98,7 @@ class MemoryPairDB:
             row.id = self._next_id
             self._next_id += 1
         if row.graded_at is None:
-            row.graded_at = datetime(2026, 12, 20, 16, 0, self._next_id, tzinfo=timezone.utc)
+            row.graded_at = datetime(2025, 1, 15, 16, 0, self._next_id, tzinfo=timezone.utc)
         self.rows.append(row)
 
     async def commit(self) -> None:
