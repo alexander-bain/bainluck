@@ -2996,9 +2996,11 @@ def test_overlapping_polls_never_clear_newer_outage_or_regress_state(monkeypatch
                 if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
                     return 0
                 if int(new_ms) < old_ms:
-                    if old_active == 0 and int(new_active) == 1 and int(new_acked) == 0:
+                    if old_active == 0 and int(new_active) == 1:
                         nxt = json.loads(payload)
                         if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
                             nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
                             best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
                             if best_ts is not None:
@@ -3366,9 +3368,11 @@ def test_ack_races_delayed_b_reply_and_delayed_c_read():
                 if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
                     return 0
                 if int(new_ms) < old_ms:
-                    if old_active == 0 and int(new_active) == 1 and int(new_acked) == 0:
+                    if old_active == 0 and int(new_active) == 1:
                         nxt = json.loads(payload)
                         if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
                             nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
                             best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
                             if best_ts is not None:
@@ -3690,9 +3694,11 @@ def test_second_outage_after_other_worker_recovery_never_reuses_stale_local_ack(
                 if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
                     return 0
                 if int(new_ms) < old_ms:
-                    if old_active == 0 and int(new_active) == 1 and int(new_acked) == 0:
+                    if old_active == 0 and int(new_active) == 1:
                         nxt = json.loads(payload)
                         if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
                             nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
                             best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
                             if best_ts is not None:
@@ -4007,9 +4013,11 @@ def test_same_millisecond_new_error_beats_healthy_write(monkeypatch):
                 if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
                     return 0
                 if int(new_ms) < old_ms:
-                    if old_active == 0 and int(new_active) == 1 and int(new_acked) == 0:
+                    if old_active == 0 and int(new_active) == 1:
                         nxt = json.loads(payload)
                         if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
                             nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
                             best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
                             if best_ts is not None:
@@ -4302,9 +4310,11 @@ def test_recovery_overlapping_new_problem_never_reuses_pre_ok_ack(monkeypatch):
                 if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
                     return 0
                 if int(new_ms) < old_ms:
-                    if old_active == 0 and int(new_active) == 1 and int(new_acked) == 0:
+                    if old_active == 0 and int(new_active) == 1:
                         nxt = json.loads(payload)
                         if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
                             nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
                             best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
                             if best_ts is not None:
@@ -4587,9 +4597,11 @@ def test_three_poll_overlap_after_503_never_accepts_stale_ack(monkeypatch):
                 if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
                     return 0
                 if int(new_ms) < old_ms:
-                    if old_active == 0 and int(new_active) == 1 and int(new_acked) == 0:
+                    if old_active == 0 and int(new_active) == 1:
                         nxt = json.loads(payload)
                         if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
                             nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
                             best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
                             if best_ts is not None:
@@ -4893,9 +4905,11 @@ def test_overlapping_polls_deduplicate_same_fault_after_200_ack(monkeypatch):
                 if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
                     return 0
                 if int(new_ms) < old_ms:
-                    if old_active == 0 and int(new_active) == 1 and int(new_acked) == 0:
+                    if old_active == 0 and int(new_active) == 1:
                         nxt = json.loads(payload)
                         if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
                             nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
                             best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
                             if best_ts is not None:
@@ -5186,9 +5200,11 @@ def test_second_poll_reading_during_first_send_deduplicates(monkeypatch):
                 if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
                     return 0
                 if int(new_ms) < old_ms:
-                    if old_active == 0 and int(new_active) == 1 and int(new_acked) == 0:
+                    if old_active == 0 and int(new_active) == 1:
                         nxt = json.loads(payload)
                         if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
                             nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
                             best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
                             if best_ts is not None:
@@ -5551,9 +5567,11 @@ def test_second_poll_newer_failure_evidence_prevents_early_recovery(monkeypatch)
                 if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
                     return 0
                 if int(new_ms) < old_ms:
-                    if old_active == 0 and int(new_active) == 1 and int(new_acked) == 0:
+                    if old_active == 0 and int(new_active) == 1:
                         nxt = json.loads(payload)
                         if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
                             nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
                             best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
                             if best_ts is not None:
@@ -5951,9 +5969,11 @@ def test_same_ms_503_retains_newer_failure_evidence_and_prevents_early_recovery(
                 if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
                     return 0
                 if int(new_ms) < old_ms:
-                    if old_active == 0 and int(new_active) == 1 and int(new_acked) == 0:
+                    if old_active == 0 and int(new_active) == 1:
                         nxt = json.loads(payload)
                         if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
                             nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
                             best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
                             if best_ts is not None:
@@ -6254,9 +6274,11 @@ def test_stale_clean_poll_overlapping_failure_both_orders(monkeypatch):
                 if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
                     return 0
                 if int(new_ms) < old_ms:
-                    if old_active == 0 and int(new_active) == 1 and int(new_acked) == 0:
+                    if old_active == 0 and int(new_active) == 1:
                         nxt = json.loads(payload)
                         if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
                             nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
                             best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
                             if best_ts is not None:
@@ -6563,9 +6585,11 @@ def test_delayed_failure_ratchet_blocks_in_flight_recovery_with_matching_token(m
                 if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
                     return 0
                 if int(new_ms) < old_ms:
-                    if old_active == 0 and int(new_active) == 1 and int(new_acked) == 0:
+                    if old_active == 0 and int(new_active) == 1:
                         nxt = json.loads(payload)
                         if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
                             nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
                             best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
                             if best_ts is not None:
@@ -6732,6 +6756,400 @@ def test_delayed_failure_ratchet_blocks_in_flight_recovery_with_matching_token(m
                         assert (b_res["ok_ping_sent"] or d_res["ok_ping_sent"]) is True, (backend, src_x, src_y)
                         assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["active_outage"] is False
                         assert hits == ["/poll/fail:200", "/poll:200"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_older_acked_alert_after_intervening_ok_reasserts_fresh_fail(monkeypatch):
+    """Checker 7880166736 & Coordinator 7880173976: older acked alert after intervening OK sends fresh FAIL."""
+    hits: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(f"{self.path}:200")
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
+
+    def _rcpt(source: str, w_start: datetime, w_end: datetime, *, errors: int = 0) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 25,
+            "committed": 20,
+            "preview_errors": errors,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    def _set_src(
+        store: dict[str, str],
+        src: str,
+        w_start: datetime,
+        w_end: datetime,
+        pub_at: datetime,
+        count: int,
+        *,
+        errors: int = 0,
+        bound: bool = True,
+        authority_state: str = "ready",
+        stop_at: datetime | None = None,
+        stop_reason: str | None = None,
+    ) -> None:
+        store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+            "bound": bound,
+            "authority_state": authority_state,
+            "incarnation": 4,
+            "frames_published_total": count,
+            "last_frame_published_at": pub_at.isoformat(),
+            "dyno": "worker-ws.1",
+        })
+        store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+            _rcpt(src, w_start, w_end, errors=errors)
+        )
+        hkey = f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{src}"
+        if stop_at is not None or stop_reason is not None:
+            store[hkey] = json.dumps({
+                "source": src,
+                "bound": bound,
+                "authority_state": "stopped",
+                "reported_at": (stop_at or w_end).isoformat(),
+                "reason": stop_reason or "rebind_failed",
+                "dyno": "worker-ws.1",
+            })
+        else:
+            store.pop(hkey, None)
+
+    class _PySharedRedis(_FakeRedis):
+        def __init__(self, shared_data: dict[str, str], *, before_second_mget=None, after_second_mget=None):
+            super().__init__()
+            self.data = shared_data
+            self._mget_calls = 0
+            self._before_second_mget = before_second_mget
+            self._after_second_mget = after_second_mget
+
+        def mget(self, keys):
+            self._mget_calls += 1
+            if self._before_second_mget is not None and self._mget_calls == 2:
+                self._before_second_mget()
+            vals = super().mget(keys)
+            if self._after_second_mget is not None and self._mget_calls == 2:
+                self._after_second_mget()
+            return vals
+
+        def get(self, key):
+            if self.fail_mget:
+                raise RuntimeError("redis get down")
+            return self.data.get(key)
+
+    class _LuaSharedRedis(_PySharedRedis):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp=""):
+            assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+            assert numkeys == 1
+            cur_raw = self.data.get(key)
+            if cur_raw is not None:
+                cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
+                old_epoch = int(cur.get("fail_retry_epoch") or 0)
+                if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                    return 0
+                old_ms = int(cur.get("state_updated_at_ms") or 0)
+                old_acked = 1 if cur.get("fail_acknowledged") is True else 0
+                old_outage_id = str(cur.get("outage_id") or "")
+                old_fp = str(cur.get("outage_fingerprint") or "")
+                old_tok = str(cur.get("state_token") or "")
+                if old_active == 1 and int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
+                    return 0
+                if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
+                    return 0
+                if int(new_ms) < old_ms:
+                    if old_active == 0 and int(new_active) == 1:
+                        nxt = json.loads(payload)
+                        if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
+                            nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
+                            best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
+                            if best_ts is not None:
+                                nxt["state_updated_at"] = best_ts
+                            self.data[key] = json.dumps(nxt)
+                            return 1
+                    if (
+                        old_active == 1
+                        and old_acked == 0
+                        and int(new_active) == 1
+                        and str(expected_tok) != "__UNOBSERVED__"
+                        and old_tok == str(expected_tok)
+                        and (not old_outage_id or str(new_outage_id) == old_outage_id)
+                    ):
+                        nxt = _ratchet_active_outage_evidence(json.loads(payload), cur)
+                        nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
+                        best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
+                        if best_ts is not None:
+                            nxt["state_updated_at"] = best_ts
+                        self.data[key] = json.dumps(nxt)
+                        return 1
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                    return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
+                if (
+                    int(new_active) == 1
+                    and old_active == 1
+                    and old_acked == 1
+                    and (same_outage_late_ack or diff_outage_same_fp)
+                ):
+                    merged = _merge_acked_outage_state(cur, json.loads(payload))
+                    self.data[key] = json.dumps(merged)
+                    return 3
+                if int(new_active) == 1 and int(new_acked) == 1:
+                    if old_active == 0:
+                        return 2
+                    if old_acked == 0 and old_tok != str(expected_tok):
+                        return 2
+                    if old_outage_id and str(new_outage_id) != old_outage_id:
+                        return 2
+                if int(new_ms) == old_ms and not (old_active == 0 and int(new_active) == 1 and int(new_acked) == 0):
+                    if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
+                        return 0
+                    if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        if old_active == 1 and int(new_active) == 1:
+                            self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                        return 0
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
+            self.data[key] = payload
+            return 1
+
+    try:
+        t0 = T0.replace(microsecond=0)
+        # Part 1: Checker 7880166736 (D finishes OK first, then B with newer X error + old ack).
+        for backend in ("python", "lua"):
+            redis_cls = _PySharedRedis if backend == "python" else _LuaSharedRedis
+            for src_x, src_y in (("kalshi", "polymarket"), ("polymarket", "kalshi")):
+                hits.clear()
+                reset_dnpl_alert_monitor_fallback_state()
+                shared: dict[str, str] = {}
+                warm = redis_cls(shared)
+                for idx, offset_s in enumerate((-240, -180, -120)):
+                    ts = t0 + timedelta(seconds=offset_s)
+                    _set_src(shared, src_x, ts - timedelta(seconds=60), ts, ts - timedelta(seconds=10), 100 + idx * 20)
+                    _set_src(shared, src_y, ts - timedelta(seconds=60), ts, ts - timedelta(seconds=10), 200 + idx * 20)
+                    run_dnpl_alert_check(warm, now=ts)
+
+                hits.clear()
+                _set_src(shared, src_x, t0 - timedelta(seconds=180), t0 - timedelta(seconds=120), t0 - timedelta(seconds=70), 160)
+                _set_src(shared, src_y, t0 - timedelta(seconds=179), t0 - timedelta(seconds=119), t0 - timedelta(seconds=70), 260, errors=1)
+                a1 = run_dnpl_alert_check(redis_cls(shared), now=t0 - timedelta(seconds=60))
+                assert a1["fail_ping_delivered"] is True
+
+                _set_src(shared, src_x, t0 - timedelta(seconds=120), t0 - timedelta(seconds=60), t0 - timedelta(seconds=10), 180)
+                _set_src(shared, src_y, t0 - timedelta(seconds=119), t0 - timedelta(seconds=59), t0 - timedelta(seconds=10), 280, errors=1)
+                assert run_dnpl_alert_check(redis_cls(shared), now=t0)["deduplicated"] is True
+
+                t_x_02 = t0 + timedelta(milliseconds=200)
+                t_x_602 = t0 + timedelta(seconds=60, milliseconds=200)
+                _set_src(shared, src_x, t0 - timedelta(seconds=59, milliseconds=800), t_x_02, t_x_02, 200)
+                _set_src(shared, src_y, t0 - timedelta(seconds=59), t0 + timedelta(seconds=1), t0 + timedelta(seconds=1), 300, errors=1)
+                assert run_dnpl_alert_check(redis_cls(shared), now=t0 + timedelta(seconds=1, milliseconds=100))["deduplicated"] is True
+
+                b_before = threading.Event()
+                b_after = threading.Event()
+                rel_b_before = threading.Event()
+                rel_b_after = threading.Event()
+                b_res: dict = {}
+                b_cli = redis_cls(
+                    shared,
+                    before_second_mget=lambda: (b_before.set(), rel_b_before.wait(timeout=5.0)),
+                    after_second_mget=lambda: (b_after.set(), rel_b_after.wait(timeout=5.0)),
+                )
+                t_b = threading.Thread(
+                    target=lambda: b_res.update(run_dnpl_alert_check(b_cli, now=t0 + timedelta(seconds=61, milliseconds=400)))
+                )
+                t_b.start()
+                assert b_before.wait(timeout=5.0)
+
+                # D at +61.6 reads acked outage, X clean (+0.2), Y clean [+1, +61].
+                _set_src(shared, src_y, t0 + timedelta(seconds=1), t0 + timedelta(seconds=61), t0 + timedelta(seconds=61), 340)
+                d_after = threading.Event()
+                rel_d = threading.Event()
+                d_res: dict = {}
+                d_cli = redis_cls(shared, after_second_mget=lambda: (d_after.set(), rel_d.wait(timeout=5.0)))
+                t_d = threading.Thread(
+                    target=lambda: d_res.update(run_dnpl_alert_check(d_cli, now=t0 + timedelta(seconds=61, milliseconds=600)))
+                )
+                t_d.start()
+                assert d_after.wait(timeout=5.0)
+
+                # X error [+0.2, +60.2] arrives; B reads while outage is still acknowledged, then pauses.
+                _set_src(shared, src_x, t_x_02, t_x_602, t_x_602, 240, errors=1)
+                rel_b_before.set()
+                assert b_after.wait(timeout=5.0)
+
+                # Finish D (sends OK), then finish B (must drop stale ack and send fresh FAIL).
+                rel_d.set()
+                t_d.join(timeout=5.0)
+                assert d_res["ok_ping_sent"] is True
+
+                rel_b_after.set()
+                t_b.join(timeout=5.0)
+                assert b_res["status"] == "alert", (backend, src_x, src_y)
+                assert b_res["superseded"] is False
+                assert b_res["fail_ping_delivered"] is True
+                assert hits == ["/poll/fail:200", "/poll:200", "/poll/fail:200"]
+                saved = json.loads(shared[MONITOR_STATE_REDIS_KEY])
+                assert saved["active_outage"] is True
+                assert saved["fail_acknowledged"] is True
+
+                # Genuine later clean recovery at +122 sends OK.
+                _set_src(shared, src_x, t0 + timedelta(seconds=61, milliseconds=500), t0 + timedelta(seconds=121, milliseconds=500), t0 + timedelta(seconds=121, milliseconds=500), 280)
+                _set_src(shared, src_y, t0 + timedelta(seconds=61, milliseconds=500), t0 + timedelta(seconds=121, milliseconds=500), t0 + timedelta(seconds=121, milliseconds=500), 380)
+                r_res = run_dnpl_alert_check(redis_cls(shared), now=t0 + timedelta(seconds=122))
+                assert r_res["status"] == "ok"
+                assert r_res["ok_ping_sent"] is True
+
+        # Part 2: Coordinator 7880173976 (A at T+60.015 sees stop + old ack; B at 0/+5/+150ms writes OK first).
+        for backend in ("python", "lua"):
+            redis_cls = _PySharedRedis if backend == "python" else _LuaSharedRedis
+            for stop_src in ("kalshi", "polymarket"):
+                other_src = "polymarket" if stop_src == "kalshi" else "kalshi"
+                for b_offset_ms in (0, 5, 150):
+                    for variant in ("unbound_stop", "bound_newer_stop"):
+                        hits.clear()
+                        reset_dnpl_alert_monitor_fallback_state()
+                        shared = {}
+                        warm = redis_cls(shared)
+                        for idx, offset_s in enumerate((-180, -120, -60)):
+                            ts = t0 + timedelta(seconds=offset_s)
+                            _set_src(shared, stop_src, ts - timedelta(seconds=60), ts, ts - timedelta(seconds=10), 100 + idx * 20)
+                            _set_src(shared, other_src, ts - timedelta(seconds=60), ts, ts - timedelta(seconds=10), 200 + idx * 20)
+                            run_dnpl_alert_check(warm, now=ts)
+
+                        hits.clear()
+                        # Acknowledge error on stop_src at T (t0).
+                        _set_src(shared, stop_src, t0 - timedelta(seconds=60), t0, t0 - timedelta(seconds=10), 160, errors=1)
+                        _set_src(shared, other_src, t0 - timedelta(seconds=60), t0, t0 - timedelta(seconds=10), 260)
+                        assert run_dnpl_alert_check(redis_cls(shared), now=t0)["fail_ping_delivered"] is True
+
+                        # A at T+60.015 sees clean receipts [T, T+60], pub T+59, and stop marker on stop_src.
+                        t_a = t0 + timedelta(seconds=60, milliseconds=15)
+                        t_b = t_a + timedelta(milliseconds=b_offset_ms)
+                        _set_src(
+                            shared,
+                            stop_src,
+                            t0,
+                            t0 + timedelta(seconds=60),
+                            t0 + timedelta(seconds=59),
+                            180,
+                            bound=(variant == "bound_newer_stop"),
+                            authority_state="ready" if variant == "bound_newer_stop" else "stopped",
+                            stop_at=(t0 + timedelta(seconds=58)) if variant == "bound_newer_stop" else t_a,
+                            stop_reason="identity_changed",
+                        )
+                        _set_src(shared, other_src, t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=59), 280)
+                        a_after = threading.Event()
+                        rel_a = threading.Event()
+                        a_res: dict = {}
+                        a_cli = redis_cls(shared, after_second_mget=lambda: (a_after.set(), rel_a.wait(timeout=5.0)))
+                        t_a_thr = threading.Thread(target=lambda: a_res.update(run_dnpl_alert_check(a_cli, now=t_a)))
+                        t_a_thr.start()
+                        assert a_after.wait(timeout=5.0)
+
+                        # B sees ready feeds, writes healthy and sends OK.
+                        _set_src(shared, stop_src, t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=59), 180)
+                        _set_src(shared, other_src, t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=59), 280)
+                        b_res = run_dnpl_alert_check(redis_cls(shared), now=t_b)
+                        assert b_res["ok_ping_sent"] is True
+
+                        rel_a.set()
+                        t_a_thr.join(timeout=5.0)
+                        expected_cat = "conflict_stop_outlasts_live" if variant == "bound_newer_stop" else "failed_reconnect"
+                        assert a_res["category"] == expected_cat, (backend, stop_src, b_offset_ms, variant)
+                        assert a_res["superseded"] is False
+                        assert a_res["fail_ping_delivered"] is True
+                        assert hits == ["/poll/fail:200", "/poll:200", "/poll/fail:200"]
+                        assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["active_outage"] is True
+                        assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is True
+
+        # Control: genuinely stale acked A arriving AFTER clean [T+61, T+121] recovery at T+122 stays superseded.
+        for backend in ("python", "lua"):
+            redis_cls = _PySharedRedis if backend == "python" else _LuaSharedRedis
+            hits.clear()
+            reset_dnpl_alert_monitor_fallback_state()
+            shared = {}
+            warm = redis_cls(shared)
+            for idx, offset_s in enumerate((-180, -120, -60)):
+                ts = t0 + timedelta(seconds=offset_s)
+                _set_src(shared, "kalshi", ts - timedelta(seconds=60), ts, ts - timedelta(seconds=10), 100 + idx * 20)
+                _set_src(shared, "polymarket", ts - timedelta(seconds=60), ts, ts - timedelta(seconds=10), 200 + idx * 20)
+                run_dnpl_alert_check(warm, now=ts)
+
+            hits.clear()
+            _set_src(shared, "kalshi", t0 - timedelta(seconds=60), t0, t0 - timedelta(seconds=10), 160, errors=1)
+            _set_src(shared, "polymarket", t0 - timedelta(seconds=60), t0, t0 - timedelta(seconds=10), 260)
+            assert run_dnpl_alert_check(redis_cls(shared), now=t0)["fail_ping_delivered"] is True
+
+            t_a = t0 + timedelta(seconds=60, milliseconds=15)
+            _set_src(shared, "kalshi", t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=59), 180, bound=False, authority_state="stopped", stop_at=t_a, stop_reason="rebind_failed")
+            _set_src(shared, "polymarket", t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=59), 280)
+            a_after = threading.Event()
+            rel_a = threading.Event()
+            a_res = {}
+            a_cli = redis_cls(shared, after_second_mget=lambda: (a_after.set(), rel_a.wait(timeout=5.0)))
+            t_a_thr = threading.Thread(target=lambda: a_res.update(run_dnpl_alert_check(a_cli, now=t_a)))
+            t_a_thr.start()
+            assert a_after.wait(timeout=5.0)
+
+            # Keep monitor state continuity (<65s gap) before clean [T+61, T+121] recovery at T+122.
+            _set_src(shared, "kalshi", t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=59), 180)
+            _set_src(shared, "polymarket", t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=59), 280)
+            mid_res = run_dnpl_alert_check(redis_cls(shared), now=t0 + timedelta(seconds=61))
+            assert mid_res["ok_ping_sent"] is True
+
+            _set_src(shared, "kalshi", t0 + timedelta(seconds=61), t0 + timedelta(seconds=121), t0 + timedelta(seconds=121), 220)
+            _set_src(shared, "polymarket", t0 + timedelta(seconds=61), t0 + timedelta(seconds=121), t0 + timedelta(seconds=121), 320)
+            rec_res = run_dnpl_alert_check(redis_cls(shared), now=t0 + timedelta(seconds=122))
+            assert rec_res["ok_ping_sent"] is True
+
+            rel_a.set()
+            t_a_thr.join(timeout=5.0)
+            assert a_res["superseded"] is True
+            assert a_res["fail_ping_attempted"] is False
+            assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["active_outage"] is False
+            assert hits == ["/poll/fail:200", "/poll:200", "/poll:200"]
     finally:
         server.shutdown()
         server.server_close()

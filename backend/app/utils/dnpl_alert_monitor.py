@@ -270,9 +270,12 @@ if old_active == 1 and new_active == 0 then
 end
 
 if new_ms < old_ms then
-  if old_active == 0 and new_active == 1 and new_acked == 0 then
+  if old_active == 0 and new_active == 1 then
     local ok_n, nxt = pcall(cjson.decode, payload)
     if ok_n and type(nxt) == 'table' and not healthy_proves_post_outage(cur, nxt) then
+      if new_acked == 1 then
+        return 2
+      end
       nxt.state_updated_at_ms = math.max(old_ms, new_ms)
       local best_ts = max_iso(cur.state_updated_at, nxt.state_updated_at)
       if best_ts ~= nil then
@@ -746,9 +749,10 @@ def _persist_monitor_state_monotonic(
                     new_epoch >= old_epoch
                     and not old_active
                     and new_active
-                    and not new_acked
                     and not _healthy_proves_post_outage(existing, next_state)
                 ):
+                    if new_acked:
+                        return ("needs_fresh_fail", "")
                     accepted = dict(next_state)
                     accepted["state_updated_at_ms"] = max(old_ms, new_ms)
                     best_ts = _max_iso_str(existing.get("state_updated_at"), accepted.get("state_updated_at"))
