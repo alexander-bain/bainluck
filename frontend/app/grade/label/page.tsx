@@ -3250,6 +3250,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </div>
         )}
 
+        {retroRetryNotice && batchDetail?.batch_id.startsWith(PAIR_RETRO_PREFIX) && (
+          <p className="mb-3 text-sm text-text-secondary-strong" role="status">
+            {retroRetryNotice}
+          </p>
+        )}
+
         <UnifiedLabelCard kind={item.kind} prompt={item.prompt} card={item.card} />
 
         {played ? (
@@ -3414,11 +3420,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </p>
         )}
         {error && <p className="mt-2.5 text-sm text-accent-danger">{error}</p>}
-        {retroRetryNotice && batchDetail?.batch_id.startsWith(PAIR_RETRO_PREFIX) && (
-          <p className="mt-2.5 text-sm text-text-secondary-strong" role="status">
-            {retroRetryNotice}
-          </p>
-        )}
       </Shell>
     );
   }
