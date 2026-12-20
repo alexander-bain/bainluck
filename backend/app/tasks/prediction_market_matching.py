@@ -9546,14 +9546,20 @@ def _stored_name_is_word_prefix_of(venue_name: str, column):
 
     "Lukko" of "Lukko Rauma", "Getafe" of "Getafe CF" — never "Rauma" of it,
     and never "Luk". The trailing space on both sides is the word boundary.
+
+    A trailing ``St.`` / ``St`` token (e.g. "Cleveland St." -> "cleveland
+    state") also matches when the venue spells out "State" (#16284). Leading
+    or internal "St." ("St. Louis", "Mount St. Mary's") is never altered.
     """
     folded_column = func.translate(func.lower(column), _FOLD_FROM, _FOLD_TO)
+    venue_param = bindparam(None, fold_team_name(venue_name) + " ", type_=String)
+    expanded_st = func.regexp_replace(folded_column, r" st\.?$", " state")
     return and_(
         func.length(column) >= VENUE_NAME_EXTENSION_MIN_CHARS,
-        func.strpos(
-            bindparam(None, fold_team_name(venue_name) + " ", type_=String),
-            folded_column + " ",
-        ) == 1,
+        or_(
+            func.strpos(venue_param, folded_column + " ") == 1,
+            func.strpos(venue_param, expanded_st + " ") == 1,
+        ),
     )
 
 
