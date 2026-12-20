@@ -10,13 +10,14 @@ import { batchesPath, batchDetailPath, batchSummaryPath } from "@/lib/ranking/un
 
 let mockAccess = "owner";
 let mockUid = "acct-owner";
+let mockSecret = "";
 jest.mock("@/components/AuthProvider", () => ({
   useOptionalAuthContext: () => ({ user: { uid: mockUid } }),
 }));
 jest.mock("@/components/admin/AdminAuthProvider", () => ({
   __esModule: true,
   default: ({ children }: { children: React.ReactNode }) => children,
-  useAdminAuth: () => ({ mode: "account", accessLevel: mockAccess, secret: "", email: null }),
+  useAdminAuth: () => ({ mode: "account", accessLevel: mockAccess, secret: mockSecret, email: null }),
 }));
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
@@ -175,6 +176,7 @@ async function dismissGuideIfShown() {
 beforeEach(() => {
   mockAccess = "owner";
   mockUid = "acct-owner";
+  mockSecret = "";
   window.localStorage.clear();
   window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
   host = document.createElement("main");
@@ -2358,3 +2360,155 @@ test.each([
     }
   },
 );
+
+test("visibilitychange refresh keeps Continue disabled while detail GET is in flight", async () => {
+  mockSecret = "owner-secret";
+  const singles = makeSingles(10);
+  const deferreds: Array<(value: unknown) => void> = [];
+  let detailCalls = 0;
+  let listCalls = 0;
+
+  read.mockImplementation((path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCalls += 1;
+      return Promise.resolve({ grader: "user:acct-a", batches: [{ ...META, completed_count: 8 }] });
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      return new Promise((resolve) => {
+        deferreds.push(resolve);
+      });
+    }
+    return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+  });
+
+  await renderPage();
+  const initialListCalls = listCalls;
+  await clickButton("Continue");
+  expect(detailCalls).toBe(1);
+
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+
+  expect(listCalls).toBeGreaterThan(initialListCalls);
+  const continueBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+    b.textContent?.startsWith("Continue"),
+  ) as HTMLButtonElement | undefined;
+  expect(continueBtn?.disabled).toBe(true);
+  expect(detailCalls).toBe(1);
+
+  await act(async () => {
+    deferreds[0](makeDetail(8, singles.slice(8)));
+  });
+  await dismissGuideIfShown();
+  expect(host.textContent).toContain("Invented single 9");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("late detail GET cannot reopen a PAIR_RETRO set omitted by a visibilitychange list refresh", async () => {
+  mockSecret = "owner-secret";
+  window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+  const singles = makeSingles(10);
+  let omitBatch = false;
+  let listCalls = 0;
+  let resolveDetail: ((value: unknown) => void) | null = null;
+
+  read.mockImplementation((path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCalls += 1;
+      return Promise.resolve({
+        grader: "user:acct-a",
+        batches: omitBatch ? [] : [{ ...META, completed_count: 8 }],
+      });
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      return new Promise((resolve) => {
+        resolveDetail = resolve;
+      });
+    }
+    return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+  });
+
+  await renderPage();
+  const initialListCalls = listCalls;
+  await clickButton("Continue");
+  expect(resolveDetail).not.toBeNull();
+
+  omitBatch = true;
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(listCalls).toBeGreaterThan(initialListCalls);
+  expect(host.textContent).not.toContain("Continue");
+
+  await act(async () => {
+    resolveDetail?.(makeDetail(8, singles.slice(8)));
+  });
+
+  expect(host.textContent).not.toContain("Invented single 9");
+  expect(host.textContent).not.toContain("Continue");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("stale loadNextStageCards detail still holding saved last single shows recovery instead of repeat save", async () => {
+  const singles = makeSingles(10);
+  const lastSingle = singles[9];
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 9 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      // Both initial and refresh erroneously return the already-saved last single.
+      return makeDetail(9, [lastSingle]);
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Your last answer was saved, but the next cards could not load. Try again.");
+  expect(host.textContent).not.toContain("Invented single 10");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("stale 409 Already saved refresh still holding saved item shows recovery instead of repeat save", async () => {
+  const pairs = makePairs(5);
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 10 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      return makeDetail(10, pairs);
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Your last answer was saved, but the next cards could not load. Try again.");
+  expect(host.textContent).not.toContain("Pair left 1");
+  expect(write).toHaveBeenCalledTimes(1);
+});

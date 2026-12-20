@@ -436,11 +436,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   // Only the credential that made the request can be rejected by its response.
   const activeSecret = useRef<string | null>(secret);
   const listRequest = useRef(0);
+  const detailRequest = useRef(0);
+  const inFlightDetailBatchIdRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     activeSecret.current = secret;
     return () => {
       activeSecret.current = null;
       listRequest.current += 1;
+      detailRequest.current += 1;
+      inFlightDetailBatchIdRef.current = null;
     };
   }, [secret]);
   const clearSecret = useCallback<typeof clearAccess>((opts) => {
@@ -626,6 +630,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setInboxOrder(res.inbox_order);
         setBatches(listed);
         const available = listed.filter(b => !(b.batch_id === FUN_CHOICE && b.unavailable_reason));
+        if (
+          inFlightDetailBatchIdRef.current &&
+          !available.some((b) => b.batch_id === inFlightDetailBatchIdRef.current)
+        ) {
+          detailRequest.current += 1;
+          inFlightDetailBatchIdRef.current = null;
+        }
         setChanges(res.flagged_changes ?? []);
         setDailyStatusMessage(res.daily_status_message ?? null);
         if (typeof res.daily_streak === "number") {
@@ -669,7 +680,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
       } finally {
         if (request === listRequest.current) {
-          setLoading(false);
+          if (!inFlightDetailBatchIdRef.current) {
+            setLoading(false);
+          }
           setInitialBatchesLoaded(true);
         }
       }
@@ -887,6 +900,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       if (overrideBatchId) {
         setSelectedBatchId(overrideBatchId);
       }
+      const request = ++detailRequest.current;
+      inFlightDetailBatchIdRef.current = targetBatchId;
       if (!isAccountLabeler) {
         try {
           localStorage.setItem(GRADER_NAME_STORAGE_KEY, cleanName);
@@ -916,6 +931,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           isComparison ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : cleanName),
         );
+        if (request !== detailRequest.current) return;
         if (detail?.batch_id === targetBatchId && targetBatchId.startsWith(PAIR_RETRO_PREFIX)) {
           const expectedGrader =
             sessionGraderRef.current || (!isAccountLabeler ? cleanName : null);
@@ -1010,6 +1026,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setStage("batch");
         }
       } catch (e: unknown) {
+        if (request !== detailRequest.current) return;
         if (isComparison && !isAdminAuthError(e)) {
           setError("Could not load these comparisons. Reopen this set to try again.");
           return;
@@ -1019,8 +1036,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setError,
         });
       } finally {
-        setLoading(false);
-        setInitialBatchesLoaded(true);
+        if (request === detailRequest.current) {
+          inFlightDetailBatchIdRef.current = null;
+          setLoading(false);
+          setInitialBatchesLoaded(true);
+        }
       }
     },
     [isAccountLabeler, accountDisplayName, nameInput, selectedBatchId, secret, clearSecret, guideSeenMap, loadSummary, read, local, canCompare],
@@ -1041,6 +1061,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   const loadNextStageCards = useCallback(
     async (currentDetail: UnifiedBatchDetailResponse, currentGrader: string) => {
+      const request = ++detailRequest.current;
+      inFlightDetailBatchIdRef.current = currentDetail.batch_id;
       setNextCardsLoading(true);
       setNextCardsError(null);
       try {
@@ -1049,6 +1071,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           labelRequestInit(isAccountLabeler ? null : currentGrader),
         );
+        if (request !== detailRequest.current) return;
         if (refreshed?.batch_id !== currentDetail.batch_id) {
           throw new Error("Unexpected batch response");
         }
@@ -1065,7 +1088,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             typeof refreshed.assignment_sha256 !== "string" ||
             !refreshed.assignment_sha256.trim() ||
             !expectedSha ||
-            refreshed.assignment_sha256 !== expectedSha
+            refreshed.assignment_sha256 !== expectedSha ||
+            refreshed.items.some((it) => sessionRetroAnswersRef.current.has(it.item_key))
           ) {
             throw new Error("Unexpected batch response");
           }
@@ -1097,6 +1121,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           void loadSummary(refreshed, currentGrader);
         }
       } catch (e: unknown) {
+        if (request !== detailRequest.current) return;
         if (isAdminAuthError(e)) {
           clearSecret({ rejected: true });
           return;
@@ -1105,7 +1130,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           "Your last answer was saved, but the next cards could not load. Try again.",
         );
       } finally {
-        setNextCardsLoading(false);
+        if (request === detailRequest.current) {
+          inFlightDetailBatchIdRef.current = null;
+          setNextCardsLoading(false);
+        }
       }
     },
     [secret, isAccountLabeler, read, loadSummary, clearSecret],
@@ -1136,6 +1164,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       }
 
       setSaving(true);
+      detailRequest.current += 1;
+      inFlightDetailBatchIdRef.current = null;
       setError(null);
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
@@ -1190,11 +1220,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 if (retroText.trim()) detailMessage = retroText.trim();
               }
               try {
+                const request = ++detailRequest.current;
                 const refreshed = await read<UnifiedBatchDetailResponse>(
                   batchDetailPath(batchDetail.batch_id),
                   secret,
                   labelRequestInit(isAccountLabeler ? null : grader),
                 );
+                if (request !== detailRequest.current) return;
                 if (refreshed?.batch_id === batchDetail.batch_id) {
                   const expectedGrader =
                     (typeof batchDetail.grader === "string" && batchDetail.grader.trim()) ||
@@ -1228,6 +1260,25 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                         bucket,
                       });
                     }
+                  }
+                  if (
+                    refreshed.items.some(
+                      (it) =>
+                        it.item_key === item.item_key ||
+                        sessionRetroAnswersRef.current.has(it.item_key),
+                    )
+                  ) {
+                    setBatchDetail({ ...refreshed, items: [] });
+                    setItemIdx(0);
+                    setNote("");
+                    setFixNote("");
+                    setNoteOpen(false);
+                    setPendingFix(false);
+                    setRetroConflictNotice(detailMessage);
+                    setNextCardsError(
+                      "Your last answer was saved, but the next cards could not load. Try again.",
+                    );
+                    return;
                   }
                   setBatchDetail(refreshed);
                   setItemIdx(0);
@@ -1986,7 +2037,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 </button>
                 <button
                   type="button"
-                  onClick={() => setStage("intro")}
+                  onClick={() => {
+                    detailRequest.current += 1;
+                    inFlightDetailBatchIdRef.current = null;
+                    setStage("intro");
+                  }}
                   className="w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-semibold text-text-secondary-strong"
                 >
                   Back to Labeling
@@ -2148,6 +2203,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             saving={saving} notice={notice} error={error}
             close={() => {
               summaryRequest.current += 1;
+              detailRequest.current += 1;
+              inFlightDetailBatchIdRef.current = null;
               setBatchDetail(null);
               setComparisonOmit(null);
               setStage("intro");
@@ -2646,6 +2703,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             type="button"
             onClick={() => {
               summaryRequest.current += 1;
+              detailRequest.current += 1;
+              inFlightDetailBatchIdRef.current = null;
               // A deliberate choice still opens its summary from Past sets.
               // Leaving that summary ends the choice, so the next action
               // follows the new order even when the old row still exists.
