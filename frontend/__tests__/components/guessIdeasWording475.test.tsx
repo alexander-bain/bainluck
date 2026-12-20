@@ -317,6 +317,7 @@ test("extra-01 present in inbox opens, saves card 1, pauses, and resumes on card
         ...JSON.parse(String(req.body)),
         surface: SURFACE,
         status: "ok",
+        grader: "Helper",
       }),
     };
   });
