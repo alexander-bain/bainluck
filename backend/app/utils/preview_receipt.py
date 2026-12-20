@@ -130,11 +130,7 @@ def _safe_dyno(value: Any) -> Optional[str]:
 def _write_preview_receipt_snapshot_sync(key: str, payload: str) -> None:
     from app.tasks.redis_state import get_redis_client
 
-    client = get_redis_client(
-        socket_timeout=PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
-        socket_connect_timeout=PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
-        fast_fail=True,
-    )
+    client = get_redis_client()
     client.set(key, payload, ex=PREVIEW_RECEIPT_REDIS_TTL_S)
 
 
