@@ -803,11 +803,14 @@ function resolvePrivateDraftExpectedGrader(
   graderName: string,
 ): string | null {
   const detailGraderRaw = (detail as { grader?: unknown }).grader;
-  return (
-    (typeof detailGraderRaw === "string" && detailGraderRaw.trim()) ||
-    listingGrader ||
-    (!isAccountLabeler && graderName.trim() ? graderName.trim() : null)
-  );
+  const detailClean = typeof detailGraderRaw === "string" ? detailGraderRaw.trim() : "";
+  const listingClean = typeof listingGrader === "string" ? listingGrader.trim() : "";
+  if (isAccountLabeler) {
+    // Require a verified server-supplied account identity; fail closed if absent or conflicting.
+    if (detailClean && listingClean && detailClean !== listingClean) return null;
+    return detailClean || listingClean || null;
+  }
+  return detailClean || listingClean || (graderName.trim() || null);
 }
 
 function isValidPrivateDraftSummary(
@@ -829,7 +832,7 @@ function isValidPrivateDraftSummary(
   }
   const summaryGrader =
     typeof res.grader === "string" && res.grader.trim() ? res.grader.trim() : null;
-  if (expectedGrader !== null && summaryGrader !== expectedGrader) return false;
+  if (!expectedGrader || !summaryGrader || summaryGrader !== expectedGrader) return false;
   return true;
 }
 
@@ -3334,9 +3337,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             (isPrivateDraft && (
               answerPayload.surface !== "label_triage" ||
               answerPayload.expert !== true ||
+              !privateDraftExpectedGrader ||
               typeof answerPayload.grader !== "string" ||
-              !answerPayload.grader.trim() ||
-              (privateDraftExpectedGrader !== null && answerPayload.grader.trim() !== privateDraftExpectedGrader)
+              answerPayload.grader.trim() !== privateDraftExpectedGrader
             )) ||
             answerPayload.item_key !== item.item_key || answerPayload.position !== item.position ||
             answerPayload.answer !== answer)) {
