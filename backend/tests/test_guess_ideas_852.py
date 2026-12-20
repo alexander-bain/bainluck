@@ -1336,8 +1336,9 @@ async def test_interrupted_save_after_title_rename_refuses_retry(
         assert "changed" in r_retry.json()["detail"].lower()
         assert db.query(RankingGrade).filter_by(slate_id=SET).count() == 1
 
-        # GET /batch exposes counted_title_sha256 matching old title (or omitted when missing)
+        # GET /batch exposes grader + counted_title_sha256 matching old title (or omitted when missing)
         det_after = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
+        assert det_after["grader"] == f"user:{first.id}"
         if saved_title_mode == "renamed":
             assert det_after["counted_title_sha256"][item0["item_key"]] == ideas.title_sha256(old_title)
         else:

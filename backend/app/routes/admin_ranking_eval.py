@@ -4730,6 +4730,8 @@ async def get_unified_label_batch(
     payload["flagged_resolved_message"] = resolved_summary["banner_message"]
     payload["flagged_changes"] = resolved_summary.get("flagged_changes", [])
     if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        if clean_grader:
+            payload["grader"] = clean_grader
         payload["counted_answers"] = answered_map
         payload["counted_title_sha256"] = answered_title_sha256
     return payload

@@ -754,7 +754,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (
           refreshed?.batch_id !== detailSnapshot.batch_id ||
           refreshed.total_items !== detailSnapshot.total_items ||
-          (expectedGrader !== null && refreshedGrader !== null && refreshedGrader !== expectedGrader)
+          (expectedGrader !== null && refreshedGrader !== expectedGrader)
         ) {
           setUncertainIdeasItemKey(itemKey);
           setError("Could not confirm whether your answer saved. Check saved status before trying again.");
@@ -2078,7 +2078,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             {staleWordingReload && (
               <button
                 type="button"
-                onClick={() => void startBatch("batch", batchDetail.batch_id)}
+                onClick={() => {
+                  setUncertainIdeasItemKey(null);
+                  setStaleWordingReload(false);
+                  setReconcilingIdeasSave(false);
+                  setReconcileNotice(null);
+                  void startBatch("batch", batchDetail.batch_id);
+                }}
                 className="min-h-11 rounded-lg border border-surface-border bg-surface-elevated px-3 py-1.5 text-sm font-semibold text-text-primary"
               >
                 Reload set
