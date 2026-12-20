@@ -2762,3 +2762,59 @@ test("after normal save and reconcile, renewing with completed list closes obsol
   expect(host.textContent).not.toContain("Paperport Extra 2");
   expect(write).toHaveBeenCalledTimes(2);
 });
+
+test.each([
+  { name: "renewed list is pending", renewedMode: "pending" as const },
+  { name: "renewed list fails", renewedMode: "fail" as const },
+  { name: "renewed list regresses to 1/2", renewedMode: "regress" as const },
+])(
+  "same-account renewal preserves completed 2/2 boundary when $name so delayed 1/2 detail stays blocked",
+  async ({ renewedMode }) => {
+    mockSecret = "owner-secret-1";
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    let listCalls = 0;
+    let resolveDetail: ((value: unknown) => void) | null = null;
+
+    read.mockImplementation((path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return Promise.resolve({
+            grader: "Helper",
+            batches: [{ ...EXTRA_META, completed_count: 2 }],
+          });
+        }
+        if (renewedMode === "pending") return new Promise(() => {});
+        if (renewedMode === "fail") return Promise.reject(new Error("List offline"));
+        return Promise.resolve({
+          grader: "Helper",
+          batches: [{ ...EXTRA_META, completed_count: 1 }],
+        });
+      }
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        return new Promise((resolve) => {
+          resolveDetail = resolve;
+        });
+      }
+      return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+    });
+
+    await renderPage();
+    await clickButton("View summary");
+    expect(resolveDetail).not.toBeNull();
+
+    // Renew same account secret before delayed initial detail resolves
+    mockSecret = "owner-secret-2";
+    await act(async () => {
+      root.render(<LabelPage />);
+    });
+
+    await act(async () => {
+      resolveDetail?.(makeExtraDetail(1));
+    });
+
+    expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+    expect(host.textContent).not.toContain("Paperport Extra 2");
+    expect(write).not.toHaveBeenCalled();
+  },
+);
