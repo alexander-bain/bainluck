@@ -141,7 +141,7 @@ test("sends canonical item_key with displayed_title_sha256 and prompts reload on
   let detailCalls = 0;
 
   read.mockImplementation(async (path: string) => {
-    if (path.startsWith(batchesPath(true))) return { batches: [META] };
+    if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [META] };
     if (path === batchDetailPath(BATCH_ID)) {
       detailCalls += 1;
       return makeDetail(currentTitle);
@@ -264,6 +264,7 @@ test("explicit ?batch= missing from inbox shows notice and never opens another s
     requestedPaths.push(path);
     if (path.startsWith(batchesPath(true))) {
       return {
+        grader: "Helper",
         batches: [
           META,
           {
@@ -297,6 +298,7 @@ test("extra-01 present in inbox opens, saves card 1, pauses, and resumes on card
   read.mockImplementation(async (path: string) => {
     if (path.startsWith(batchesPath(true))) {
       return {
+        grader: "Helper",
         batches: [
           META,
           { ...EXTRA_META, completed_count: doneCount },
@@ -393,9 +395,9 @@ test.each([0, 1, 2])(
     read.mockImplementation(async (path: string) => {
       if (path.startsWith(batchesPath(true))) {
         if (phase === "omitted") {
-          return { batches: intermediateBatches, inbox_order: intermediateOrder };
+          return { grader: "Helper", batches: intermediateBatches, inbox_order: intermediateOrder };
         }
-        return { batches: initialBatches, inbox_order: initialOrder };
+        return { grader: "Helper", batches: initialBatches, inbox_order: initialOrder };
       }
       if (path === batchDetailPath(EXTRA_BATCH_ID)) {
         requestedDetails.push(path);
@@ -453,7 +455,7 @@ test.each(["wrong_item_key", "unreadable_json"] as const)(
     };
 
     read.mockImplementation(async (path: string) => {
-      if (path.startsWith(batchesPath(true))) return { batches: [lastMeta] };
+      if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [lastMeta] };
       if (path === batchDetailPath(BATCH_ID)) return lastDetail;
       if (path === batchSummaryPath(BATCH_ID)) {
         return {
@@ -560,9 +562,9 @@ test.each([0, 1, 2])(
           throw new Error("Network temporarily unavailable");
         }
         if (phase === "omitted") {
-          return { batches: omittedBatches, inbox_order: omittedOrder };
+          return { grader: "Helper", batches: omittedBatches, inbox_order: omittedOrder };
         }
-        return { batches: initialBatches, inbox_order: initialOrder };
+        return { grader: "Helper", batches: initialBatches, inbox_order: initialOrder };
       }
       if (path === batchDetailPath(EXTRA_BATCH_ID) || path === batchDetailPath(BATCH_ID)) {
         requestedDetails.push(path);
@@ -1745,4 +1747,140 @@ test("Fix panel stays editable after reconcile confirms nothing was saved", asyn
   expect(write).toHaveBeenCalledTimes(2);
   const secondBody = JSON.parse(String(write.mock.calls[1][2].body));
   expect(secondBody.note).toContain("unsent-fix-draft-2");
+});
+
+test.each([
+  {
+    name: "omitted listing grader",
+    listingGrader: {} as { grader?: string },
+    detailGrader: "OtherHelper",
+    allowed: false,
+  },
+  {
+    name: "whitespace-only listing grader",
+    listingGrader: { grader: "   " },
+    detailGrader: "OtherHelper",
+    allowed: false,
+  },
+  {
+    name: "mismatched listing and detail grader",
+    listingGrader: { grader: "Helper" },
+    detailGrader: "OtherHelper",
+    allowed: false,
+  },
+  {
+    name: "matching listing and detail grader",
+    listingGrader: { grader: "Helper" },
+    detailGrader: "Helper",
+    allowed: true,
+  },
+])(
+  "account entry for ideas batch handles $name (fail closed)",
+  async ({ listingGrader, detailGrader, allowed }) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { ...listingGrader, batches: [EXTRA_META] };
+      }
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        return { ...makeExtraDetail(0), grader: detailGrader };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementation(async (_url, _secret, req) => {
+      const body = JSON.parse(String(req.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "ok",
+          batch_id: EXTRA_BATCH_ID,
+          surface: SURFACE,
+          grader: detailGrader,
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        }),
+      };
+    });
+
+    await renderPage();
+    await clickButton("Start cards");
+    if (allowed) {
+      await dismissGuideIfShown();
+      expect(host.textContent).toContain("Paperport Extra 1");
+      await clickButton("Keep");
+      expect(write).toHaveBeenCalledTimes(1);
+    } else {
+      expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+      expect(host.textContent).not.toContain("Paperport Extra 1");
+      expect(write).not.toHaveBeenCalled();
+    }
+  },
+);
+
+test("refused stale-wording reload preserves draft and progress when detail grader mismatches", async () => {
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let detailCalls = 0;
+  let saveCalls = 0;
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "Helper", batches: [EXTRA_META] };
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      detailCalls += 1;
+      return detailCalls === 1
+        ? makeExtraDetail(0)
+        : { ...makeExtraDetail(1), grader: "OtherHelper" };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementation(async (_url, _secret, req) => {
+    saveCalls += 1;
+    const body = JSON.parse(String(req.body));
+    if (saveCalls === 1) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "ok",
+          batch_id: EXTRA_BATCH_ID,
+          surface: SURFACE,
+          grader: "Helper",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        }),
+      };
+    }
+    return {
+      ok: false,
+      status: 409,
+      text: async () => "This card changed. Reload this set before answering.",
+    };
+  });
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(1);
+
+  await clickButton("Fix");
+  const fixInput = host.querySelector(
+    'input[aria-label="What should change? A few words is enough."]',
+  ) as HTMLInputElement;
+  await setInputValue(fixInput, "keep-my-draft");
+
+  await clickButton("Save Fix");
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toContain("Reload set");
+
+  await clickButton("Reload set");
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+  expect(host.textContent).toContain("Paperport Extra 2");
+  expect(host.textContent).toContain("Card 2 of 2");
+  expect(fixInput.value).toBe("keep-my-draft");
+  expect(write).toHaveBeenCalledTimes(2);
 });

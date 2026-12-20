@@ -328,6 +328,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           typeof res.grader === "string" && res.grader.trim().length > 0
             ? res.grader.trim()
             : null;
+        if (!listingGraderRef.current) {
+          ideasBatchGraderRef.current = null;
+        }
         if (typeof res.daily_streak === "number") {
           setDailyStreak(res.daily_streak);
         }
@@ -640,6 +643,19 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const targetBatchId = overrideBatchId ?? selectedBatchId;
       const isComparison = targetBatchId === FUN_CHOICE;
       if (isComparison && !canCompare) return;
+      if (
+        isAccountLabeler &&
+        targetBatchId.startsWith("label-guess-ideas-v1-") &&
+        !listingGraderRef.current &&
+        !(
+          ideasBatchGraderRef.current?.batchId === targetBatchId &&
+          ideasBatchGraderRef.current.grader
+        )
+      ) {
+        if (fromStaleWordingReload) setStaleWordingReload(true);
+        setError("Could not verify this set. Reopen the inbox and try again.");
+        return;
+      }
       if (overrideBatchId) {
         setSelectedBatchId(overrideBatchId);
       }
@@ -661,8 +677,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setLastCheckFeedback(null);
       if (!fromStaleWordingReload) {
         setStaleWordingReload(false);
+        setNote("");
       }
-      setNote("");
       try {
         const detail = await read<UnifiedBatchDetailResponse>(
           batchDetailPath(targetBatchId),
@@ -688,7 +704,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               : null) ||
             listingGraderRef.current ||
             (!isAccountLabeler ? cleanName : null);
-          if (expectedGrader !== null && detailGrader !== expectedGrader) {
+          if (expectedGrader === null || detailGrader !== expectedGrader) {
             if (fromStaleWordingReload) setStaleWordingReload(true);
             setError("Could not verify this set. Reopen the inbox and try again.");
             return;
@@ -799,7 +815,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (
           refreshed?.batch_id !== detailSnapshot.batch_id ||
           refreshed.total_items !== detailSnapshot.total_items ||
-          (expectedGrader !== null && refreshedGrader !== expectedGrader)
+          expectedGrader === null ||
+          refreshedGrader !== expectedGrader
         ) {
           setUncertainIdeasItemKey(itemKey);
           setError("Could not confirm whether your answer saved. Check saved status before trying again.");
