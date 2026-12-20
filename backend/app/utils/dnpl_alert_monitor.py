@@ -127,6 +127,15 @@ local new_epoch = tonumber(ARGV[6]) or 0
 local new_acked = tonumber(ARGV[7]) or 0
 local new_outage_id = tostring(ARGV[8] or '')
 local new_fp = tostring(ARGV[9] or '')
+local new_seen_raw = ARGV[10] or ''
+local has_explicit_new_seen = (new_seen_raw ~= '')
+local explicit_new_seen = nil
+if has_explicit_new_seen then
+  local ok_s, decoded_s = pcall(cjson.decode, new_seen_raw)
+  if ok_s and type(decoded_s) == 'table' then
+    explicit_new_seen = decoded_s
+  end
+end
 
 if not cur_raw then
   redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
@@ -175,18 +184,15 @@ end
 
 local function merge_seen_ids(first, second)
   local merged = {}
+  local present = {}
   local function append_list(seq)
     if type(seq) ~= 'table' then
       return
     end
     for i = 1, #seq do
       local item = seq[i]
-      if type(item) == 'string' and item ~= '' then
-        for j = #merged, 1, -1 do
-          if merged[j] == item then
-            table.remove(merged, j)
-          end
-        end
+      if type(item) == 'string' and item ~= '' and not present[item] then
+        present[item] = true
         merged[#merged + 1] = item
       end
     end
@@ -202,11 +208,14 @@ local function merge_seen_ids(first, second)
   return merged
 end
 
-local function ratchet_evidence(target, donor)
-  local seen = merge_seen_ids(donor.seen_failure_ids, target.seen_failure_ids)
-  if seen ~= nil then
-    target.seen_failure_ids = seen
+local function merge_cur_and_nxt_seen(cur_list, nxt_list)
+  if has_explicit_new_seen and type(cur_list) == 'table' and #cur_list > 0 then
+    return merge_seen_ids(cur_list, explicit_new_seen)
   end
+  return merge_seen_ids(cur_list, nxt_list)
+end
+
+local function ratchet_evidence(target, donor)
   local rec = max_iso(target.recovery_after, donor.recovery_after)
   if rec ~= nil then
     target.recovery_after = rec
@@ -250,6 +259,10 @@ local function preserve_on_superseded()
     local ok_n, nxt = pcall(cjson.decode, payload)
     if ok_n and type(nxt) == 'table' then
       ratchet_evidence(cur, nxt)
+      local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
+      if seen ~= nil then
+        cur.seen_failure_ids = seen
+      end
       redis.call('SET', KEYS[1], cjson.encode(cur), 'EX', ttl_s)
     end
   end
@@ -362,7 +375,7 @@ if new_ms < old_ms then
       if best_ts ~= nil then
         nxt.state_updated_at = best_ts
       end
-      local seen = merge_seen_ids(cur.seen_failure_ids, nxt.seen_failure_ids)
+      local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
       if seen ~= nil then
         nxt.seen_failure_ids = seen
       end
@@ -381,6 +394,10 @@ if new_ms < old_ms then
         nxt.state_updated_at = best_ts
       end
       ratchet_evidence(nxt, cur)
+      local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
+      if seen ~= nil then
+        nxt.seen_failure_ids = seen
+      end
       redis.call('SET', KEYS[1], cjson.encode(nxt), 'EX', ttl_s)
       return 1
     end
@@ -438,7 +455,7 @@ if new_active == 1 and old_active == 1 and old_acked == 1
     if rec ~= nil then
       merged.recovery_after = rec
     end
-    local seen = merge_seen_ids(cur.seen_failure_ids, nxt.seen_failure_ids)
+    local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
     if seen ~= nil then
       merged.seen_failure_ids = seen
     end
@@ -495,6 +512,10 @@ if old_active == 1 and new_active == 1 then
   local ok_n, nxt = pcall(cjson.decode, payload)
   if ok_n and type(nxt) == 'table' then
     ratchet_evidence(nxt, cur)
+    local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
+    if seen ~= nil then
+      nxt.seen_failure_ids = seen
+    end
     redis.call('SET', KEYS[1], cjson.encode(nxt), 'EX', ttl_s)
     return 1
   end
@@ -503,7 +524,7 @@ end
 if type(cur.seen_failure_ids) == 'table' and #cur.seen_failure_ids > 0 then
   local ok_n, nxt = pcall(cjson.decode, payload)
   if ok_n and type(nxt) == 'table' then
-    local seen = merge_seen_ids(cur.seen_failure_ids, nxt.seen_failure_ids)
+    local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
     if seen ~= nil then
       nxt.seen_failure_ids = seen
     end
@@ -635,28 +656,53 @@ def _max_iso_str(a: Any, b: Any) -> Optional[str]:
 
 
 def _merge_seen_failure_ids(*lists: Any) -> list[str]:
-    """Deduplicate non-empty failure IDs preserving recency, capped at ``_SEEN_FAILURE_IDS_MAX``."""
+    """Append unseen non-empty failure IDs preserving existing order, capped at ``_SEEN_FAILURE_IDS_MAX``."""
     merged: list[str] = []
-    seen: dict[str, int] = {}
+    seen: set[str] = set()
     for seq in lists:
         if not isinstance(seq, (list, tuple)):
             continue
         for item in seq:
-            if not isinstance(item, str) or not item:
+            if not isinstance(item, str) or not item or item in seen:
                 continue
-            if item in seen:
-                merged.remove(item)
+            seen.add(item)
             merged.append(item)
-            seen[item] = 1
     if len(merged) > _SEEN_FAILURE_IDS_MAX:
         merged = merged[-_SEEN_FAILURE_IDS_MAX:]
     return merged
 
 
-def _ratchet_active_outage_evidence(target: dict[str, Any], donor: dict[str, Any]) -> dict[str, Any]:
+def _merge_cur_and_nxt_seen(
+    cur_seen: Any,
+    nxt_seen: Any,
+    incoming_seen_ids: Optional[list[str]] = None,
+) -> list[str]:
+    if incoming_seen_ids is not None and isinstance(cur_seen, (list, tuple)) and len(cur_seen) > 0:
+        return _merge_seen_failure_ids(cur_seen, incoming_seen_ids)
+    return _merge_seen_failure_ids(cur_seen, nxt_seen)
+
+
+def _ratchet_active_outage_evidence(
+    target: dict[str, Any],
+    donor: dict[str, Any],
+    *,
+    incoming_seen_ids: Optional[list[str]] = None,
+    cur_is_donor: bool = False,
+) -> dict[str, Any]:
     """Monotonically advance recovery_after and per-source failure/receipt timestamps only."""
     result = dict(target)
-    merged_seen = _merge_seen_failure_ids(donor.get("seen_failure_ids"), result.get("seen_failure_ids"))
+    if cur_is_donor:
+        merged_seen = _merge_cur_and_nxt_seen(
+            donor.get("seen_failure_ids"),
+            result.get("seen_failure_ids"),
+            incoming_seen_ids,
+        )
+    else:
+        merged_seen = _merge_cur_and_nxt_seen(
+            result.get("seen_failure_ids"),
+            donor.get("seen_failure_ids"),
+            incoming_seen_ids,
+        )
     if merged_seen:
         result["seen_failure_ids"] = merged_seen
     rec = _max_iso_str(result.get("recovery_after"), donor.get("recovery_after"))
@@ -696,7 +742,12 @@ def _ratchet_active_outage_evidence(target: dict[str, Any], donor: dict[str, Any
     return result
 
 
-def _merge_acked_outage_state(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+def _merge_acked_outage_state(
+    existing: dict[str, Any],
+    incoming: dict[str, Any],
+    *,
+    incoming_seen_ids: Optional[list[str]] = None,
+) -> dict[str, Any]:
     """Merge newer outage evidence into an already-acknowledged outage without dropping ack."""
     merged = dict(existing)
     merged["active_outage"] = True
@@ -720,7 +771,11 @@ def _merge_acked_outage_state(existing: dict[str, Any], incoming: dict[str, Any]
     rec = _max_iso_str(existing.get("recovery_after"), incoming.get("recovery_after"))
     if rec is not None:
         merged["recovery_after"] = rec
-    merged_seen = _merge_seen_failure_ids(existing.get("seen_failure_ids"), incoming.get("seen_failure_ids"))
+    merged_seen = _merge_cur_and_nxt_seen(
+        existing.get("seen_failure_ids"),
+        incoming.get("seen_failure_ids"),
+        incoming_seen_ids,
+    )
     if merged_seen:
         merged["seen_failure_ids"] = merged_seen
 
@@ -764,6 +819,7 @@ def _persist_monitor_state_monotonic(
     now_dt: datetime,
     *,
     expected_token: str = "__UNOBSERVED__",
+    new_failure_ids: Optional[list[str]] = None,
 ) -> tuple[str, str]:
     """Persist ``next_state`` only if it does not regress ``MONITOR_STATE_REDIS_KEY``.
 
@@ -798,6 +854,7 @@ def _persist_monitor_state_monotonic(
                 1 if new_acked else 0,
                 new_outage_id,
                 new_fp,
+                json.dumps(new_failure_ids) if new_failure_ids is not None else "",
             )
             res_code = int(res)
             if res_code == 1:
@@ -870,7 +927,11 @@ def _persist_monitor_state_monotonic(
                 and old_acked
                 and (same_outage_late_ack or diff_outage_same_fp)
             ):
-                merged = _merge_acked_outage_state(existing, next_state)
+                merged = _merge_acked_outage_state(
+                    existing,
+                    next_state,
+                    incoming_seen_ids=new_failure_ids,
+                )
                 try:
                     redis_client.set(
                         MONITOR_STATE_REDIS_KEY,
@@ -902,6 +963,13 @@ def _persist_monitor_state_monotonic(
                     best_ts = _max_iso_str(existing.get("state_updated_at"), accepted.get("state_updated_at"))
                     if best_ts is not None:
                         accepted["state_updated_at"] = best_ts
+                    merged_seen = _merge_cur_and_nxt_seen(
+                        existing.get("seen_failure_ids"),
+                        accepted.get("seen_failure_ids"),
+                        new_failure_ids,
+                    )
+                    if merged_seen:
+                        accepted["seen_failure_ids"] = merged_seen
                     try:
                         redis_client.set(
                             MONITOR_STATE_REDIS_KEY,
@@ -921,7 +989,12 @@ def _persist_monitor_state_monotonic(
                     and old_tok == expected_token
                     and (not old_outage_id or new_outage_id == old_outage_id)
                 ):
-                    accepted = _ratchet_active_outage_evidence(next_state, existing)
+                    accepted = _ratchet_active_outage_evidence(
+                        next_state,
+                        existing,
+                        incoming_seen_ids=new_failure_ids,
+                        cur_is_donor=True,
+                    )
                     accepted["state_updated_at_ms"] = max(old_ms, new_ms)
                     best_ts = _max_iso_str(existing.get("state_updated_at"), accepted.get("state_updated_at"))
                     if best_ts is not None:
@@ -945,7 +1018,11 @@ def _persist_monitor_state_monotonic(
                 new_acked=new_acked,
             ):
                 if old_active and new_active:
-                    ratcheted = _ratchet_active_outage_evidence(existing, next_state)
+                    ratcheted = _ratchet_active_outage_evidence(
+                        existing,
+                        next_state,
+                        incoming_seen_ids=new_failure_ids,
+                    )
                     try:
                         redis_client.set(
                             MONITOR_STATE_REDIS_KEY,
@@ -957,11 +1034,27 @@ def _persist_monitor_state_monotonic(
                         return ("error", "")
                 return ("superseded", "")
         try:
-            write_payload = (
-                json.dumps(_ratchet_active_outage_evidence(next_state, existing))
-                if existing is not None and old_active and new_active
-                else payload
-            )
+            if existing is not None and old_active and new_active:
+                write_payload = json.dumps(
+                    _ratchet_active_outage_evidence(
+                        next_state,
+                        existing,
+                        incoming_seen_ids=new_failure_ids,
+                        cur_is_donor=True,
+                    )
+                )
+            elif existing is not None and existing.get("seen_failure_ids"):
+                merged_doc = dict(next_state)
+                merged_seen = _merge_cur_and_nxt_seen(
+                    existing.get("seen_failure_ids"),
+                    next_state.get("seen_failure_ids"),
+                    new_failure_ids,
+                )
+                if merged_seen:
+                    merged_doc["seen_failure_ids"] = merged_seen
+                write_payload = json.dumps(merged_doc)
+            else:
+                write_payload = payload
             redis_client.set(
                 MONITOR_STATE_REDIS_KEY,
                 write_payload,
@@ -2046,6 +2139,7 @@ def _clear_active_outage_ack(
             cleared,
             cur_dt,
             expected_token=cur_tok,
+            new_failure_ids=[],
         )
         if clear_status == "written":
             cleared_written = True
@@ -2369,6 +2463,7 @@ def run_dnpl_alert_check(
                 next_state,
                 now,
                 expected_token=expected_token,
+                new_failure_ids=[],
             )
             if persist_status == "written":
                 redis_write_ok = True
@@ -2412,6 +2507,7 @@ def run_dnpl_alert_check(
                 next_state,
                 now,
                 expected_token=expected_token,
+                new_failure_ids=[],
             )
             if persist_status == "superseded":
                 superseded = True
@@ -2568,6 +2664,7 @@ def run_dnpl_alert_check(
                 next_state,
                 now,
                 expected_token=expected_token,
+                new_failure_ids=list(new_observed_failure_ids.values()),
             )
             if persist_status == "needs_fresh_fail":
                 # Current Redis state is healthy, unacknowledged under another token,
@@ -2589,6 +2686,7 @@ def run_dnpl_alert_check(
                     next_state,
                     now,
                     expected_token=expected_token,
+                    new_failure_ids=list(new_observed_failure_ids.values()),
                 )
             if persist_status in ("written", "already_acked") and new_observed_failure_ids:
                 for f_src, f_id in new_observed_failure_ids.items():
@@ -2628,6 +2726,7 @@ def run_dnpl_alert_check(
                         next_state,
                         now,
                         expected_token=written_token,
+                        new_failure_ids=[],
                     )
                     if ack_status in ("superseded", "needs_fresh_fail", "already_acked"):
                         superseded = True
