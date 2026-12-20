@@ -2512,3 +2512,158 @@ test("stale 409 Already saved refresh still holding saved item shows recovery in
   expect(host.textContent).not.toContain("Pair left 1");
   expect(write).toHaveBeenCalledTimes(1);
 });
+
+test("newer visibilitychange list omitting active PAIR_RETRO set closes guide without submitting", async () => {
+  mockSecret = "owner-secret";
+  const singles = makeSingles(10);
+  let resolveDetail: ((value: unknown) => void) | null = null;
+  let resolveSecondList: ((value: unknown) => void) | null = null;
+  let listCalls = 0;
+
+  read.mockImplementation((path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCalls += 1;
+      if (listCalls === 1) {
+        return Promise.resolve({ grader: "user:acct-a", batches: [{ ...META, completed_count: 8 }] });
+      }
+      return new Promise((resolve) => {
+        resolveSecondList = resolve;
+      });
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      return new Promise((resolve) => {
+        resolveDetail = resolve;
+      });
+    }
+    return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(resolveSecondList).not.toBeNull();
+
+  // Resolve detail to the guide first, then return the refreshed list omitting this set.
+  await act(async () => {
+    resolveDetail?.(makeDetail(8, singles.slice(8)));
+  });
+  expect(host.textContent).toContain("How to answer");
+
+  await act(async () => {
+    resolveSecondList?.({ grader: "user:acct-a", batches: [] });
+  });
+
+  expect(host.textContent).toContain("This set changed. Reopen it from the inbox.");
+  expect(host.textContent).not.toContain("How to answer");
+  expect(host.textContent).not.toContain("Invented single 9");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("pair-stage 409 Already saved returning backward 9/15 detail shows recovery instead of single 10", async () => {
+  const singles = makeSingles(10);
+  const pairs = makePairs(5);
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 10 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      return detailCalls === 1 ? makeDetail(10, pairs) : makeDetail(9, singles.slice(9));
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Your last answer was saved, but the next cards could not load. Try again.");
+  expect(host.textContent).not.toContain("Invented single 10");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("generic 409 Already saved blocks repeat save even after clicking Load next cards with stale detail", async () => {
+  const pairs = makePairs(5);
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 10 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      return makeDetail(10, pairs);
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ detail: "Already saved." }),
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Load next cards");
+
+  await clickButton("Load next cards");
+  expect(detailCalls).toBe(3);
+  expect(host.textContent).toContain("Your last answer was saved, but the next cards could not load. Try again.");
+  expect(host.textContent).not.toContain("Pair left 1");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("empty detail with withdrawn triples rejects stale 15/15 summary with zero withdrawn", async () => {
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return {
+        grader: "user:acct-a",
+        batches: [{ ...META, completed_count: 6, withdrawn_triples: 3 }],
+      };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      return { ...makeDetail(6, []), withdrawn_triples: 3 };
+    }
+    if (path === batchSummaryPath(BATCH_ID)) {
+      return {
+        ...makeSummary(),
+        done_count: 15,
+        total_items: 15,
+        retro_summary: {
+          batch_id: BATCH_ID,
+          grader: "user:acct-a",
+          total_triples: 5,
+          active_triples: 5,
+          withdrawn_triples: 0,
+          complete_triples: 5,
+          incomplete_triples: 0,
+        },
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+
+  expect(host.textContent).toContain("Could not verify completion.");
+  expect(host.textContent).not.toContain("Finished");
+  expect(host.textContent).not.toContain("All saved");
+  expect(write).not.toHaveBeenCalled();
+});
