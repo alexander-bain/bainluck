@@ -71,21 +71,21 @@ def summarize_grades(
         if it.get("item_key")
     }
     clean_grader = str(grader or "").strip()
-    latest_by_key: dict[str, str] = {}
+    first_by_key: dict[str, str] = {}
     if clean_grader:
         ordered = sorted(
             decoded_rows,
-            key=lambda row: str(row.get("graded_at") or ""),
+            key=lambda row: (str(row.get("graded_at") or ""), int(row.get("id") or 0)),
         )
         for row in ordered:
             if str(row.get("grader") or "").strip() != clean_grader:
                 continue
             item_key = str(row.get("item_key") or "")
-            if item_key not in spec_keys:
+            if item_key not in spec_keys or item_key in first_by_key:
                 continue
             raw_grade = str(row.get("grade") or "").strip().lower()
             if raw_grade in _RAW_GRADE_TO_IDEAS_BUCKET:
-                latest_by_key[item_key] = raw_grade
+                first_by_key[item_key] = raw_grade
 
     counts = {
         "great": 0,
@@ -94,14 +94,14 @@ def summarize_grades(
         "dull": 0,
         "drop": 0,
     }
-    for raw_grade in latest_by_key.values():
+    for raw_grade in first_by_key.values():
         counts[_RAW_GRADE_TO_IDEAS_BUCKET[raw_grade]] += 1
 
     return {
         "batch_id": batch_id,
         "grader": clean_grader or None,
         "counts": counts,
-        "answered_items": len(latest_by_key),
+        "answered_items": len(first_by_key),
         "total_items": len(spec_keys),
     }
 

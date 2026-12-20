@@ -4677,6 +4677,8 @@ async def get_unified_label_batch(
         allowed_categories=allowed_categories,
         completed_order=completed_order,
     )
+    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        payload["counted_answers"] = answered_map
     if spec.get("used_for"):
         payload["used_for"] = spec["used_for"]
     # Only summarize checks that this helper ALREADY answered (never reveal un-answered checks).
@@ -4805,6 +4807,63 @@ async def post_unified_label_answer(
         if acct_level is not None
         else bool(body.expert)
     )
+
+    if body.batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        existing_item_rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == surface,
+                    RankingGrade.slate_id == body.batch_id,
+                    RankingGrade.grader == grader,
+                    RankingGrade.item_key == body.item_key,
+                )
+            )
+        ).scalars().all()
+        if existing_item_rows:
+            counted_answer = str(first_grades(existing_item_rows)[0]["grade"])
+            if counted_answer != answer:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Already saved as {counted_answer}.",
+                )
+            existing_all = (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.surface == surface,
+                        RankingGrade.slate_id == body.batch_id,
+                        RankingGrade.grader == grader,
+                    )
+                )
+            ).scalars().all()
+            first_existing = first_grades(existing_all)
+            first_map_ex = {str(e["item_key"]): str(e["grade"]) for e in first_existing}
+            answered_chk = {
+                chk["item_key"]: chk
+                for chk in mixed
+                if chk.get("check_kind") in ("planted", "known_clean")
+                and chk["item_key"] in first_map_ex
+            }
+            return {
+                "status": "ok",
+                "batch_id": body.batch_id,
+                "surface": surface,
+                "item_key": body.item_key,
+                "position": body.position,
+                "answer": counted_answer,
+                "grader": grader,
+                "expert": is_expert,
+                "check_feedback": evaluate_single_check_answer(item, counted_answer),
+                "check_score": compute_check_score(
+                    score_labeler_checks(first_map_ex, answered_chk)
+                ),
+                "daily_streak": await _compute_helper_daily_streak(
+                    db,
+                    grader,
+                    allowed_categories=allowed_categories,
+                    owner_kept_cards=owner_kept_cards,
+                    slate_cache=slate_cache,
+                ),
+            }
 
     grade = build_ranking_grade(
         slate_id=body.batch_id,
@@ -4946,7 +5005,10 @@ async def get_unified_label_summary(
         if spec["surface"] == SURFACE_LABEL_OUTSIDE_100
         else None
     )
-    decoded = grades_for_label_scoring(rows, check_keys, item_kinds_by_key=item_kinds)
+    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        decoded = first_grades(rows, item_kinds_by_key=item_kinds)
+    else:
+        decoded = grades_for_label_scoring(rows, check_keys, item_kinds_by_key=item_kinds)
     out = summarize_batch_rows(
         batch_id,
         decoded,

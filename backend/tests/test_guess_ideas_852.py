@@ -915,3 +915,153 @@ def test_window_matches_legacy_first_two_across_all_243_patterns_without_extra_w
         assert got_incomplete == legacy_incomplete, (
             f"extra={extra} counts={counts}: got {got_incomplete}, expected {legacy_incomplete}"
         )
+
+
+@pytest.mark.asyncio
+async def test_lost_reply_retry_idempotent_same_answer_and_409_conflicting_answer(store):
+    db, first, books = store
+    books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+        detail = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
+        item0 = detail["items"][0]
+        assert detail["counted_answers"] == {}
+        vote = dict(
+            batch_id=SET,
+            position=item0["position"],
+            item_key=item0["item_key"],
+            displayed_title_sha256=ideas.title_sha256(item0["card"]["title"]),
+            answer="great",
+        )
+        r1 = await c.post(ROOT + "/answers", headers=auth("f"), json=vote)
+        assert r1.status_code == 200
+        assert r1.json()["answer"] == "great"
+
+        # Same-answer retry is idempotent 200 with no duplicate row.
+        r_same = await c.post(ROOT + "/answers", headers=auth("f"), json=vote)
+        assert r_same.status_code == 200
+        assert r_same.json()["answer"] == "great"
+
+        # Conflicting retry returns 409 naming what counted and writes no duplicate row.
+        r_conflict = await c.post(
+            ROOT + "/answers", headers=auth("f"), json={**vote, "answer": "keep"}
+        )
+        assert r_conflict.status_code == 409
+        assert "Already saved as great." in r_conflict.json()["detail"]
+
+        saved = db.query(RankingGrade).filter_by(slate_id=SET, item_key=item0["item_key"]).all()
+        assert len(saved) == 1
+
+        # Owner (separate account) is unaffected and sees empty counted_answers.
+        owner_det = (await c.get(ROOT + "/batch/" + SET, headers=auth("o"))).json()
+        assert owner_det["counted_answers"] == {}
+        r_owner = await c.post(
+            ROOT + "/answers", headers=auth("o"), json={**vote, "answer": "keep"}
+        )
+        assert r_owner.status_code == 200
+        assert r_owner.json()["answer"] == "keep"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tied_timestamps", [False, True])
+async def test_seeded_two_row_history_preserves_rows_and_uses_first_valid_everywhere(
+    store, tied_timestamps
+):
+    from datetime import datetime, timedelta, timezone
+
+    db, first, books = store
+    books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+        detail = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
+        item0 = detail["items"][0]
+        t0 = datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone.utc)
+        t1 = t0 if tied_timestamps else t0 + timedelta(seconds=1)
+        g1 = routes.build_ranking_grade(
+            slate_id=SET,
+            surface=ideas.SURFACE_LABEL_TRIAGE,
+            grader=f"user:{first.id}",
+            expert=False,
+            position=item0["position"],
+            item_key=item0["item_key"],
+            grade=routes.encode_label_grade(ideas.SURFACE_LABEL_TRIAGE, "great"),
+            note=None,
+            served_card=item0,
+        )
+        g1.graded_at = t0
+        g2 = routes.build_ranking_grade(
+            slate_id=SET,
+            surface=ideas.SURFACE_LABEL_TRIAGE,
+            grader=f"user:{first.id}",
+            expert=False,
+            position=item0["position"],
+            item_key=item0["item_key"],
+            grade=routes.encode_label_grade(ideas.SURFACE_LABEL_TRIAGE, "keep"),
+            note=None,
+            served_card=item0,
+        )
+        g2.graded_at = t1
+        db.add(g1)
+        db.flush()
+        db.add(g2)
+        db.commit()
+
+        # Both historical rows stay preserved in DB.
+        assert (
+            db.query(RankingGrade)
+            .filter_by(slate_id=SET, grader=f"user:{first.id}", item_key=item0["item_key"])
+            .count()
+            == 2
+        )
+
+        # GET /batch/{id} reports first-valid counted_answers.
+        det_after = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
+        assert det_after["counted_answers"][item0["item_key"]] == "great"
+
+        # GET /summary reports first-valid across top-level and ideas_summary.
+        summ = (
+            await c.get(
+                ROOT + "/summary", params={"batch_id": SET}, headers=auth("f")
+            )
+        ).json()
+        assert summ["done_count"] == 1
+        assert summ["great_count"] == 1
+        assert summ["keep_count"] == 1
+        assert summ["ideas_summary"]["answered_items"] == 1
+        assert summ["ideas_summary"]["counts"]["great"] == 1
+        assert summ["ideas_summary"]["counts"]["plain_keep"] == 0
+
+
+@pytest.mark.asyncio
+async def test_pre_save_409_wording_refusal_inserts_zero_rows_and_allows_retry(store):
+    db, first, books = store
+    books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+        detail = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
+        item0 = detail["items"][0]
+        stale_vote = dict(
+            batch_id=SET,
+            position=item0["position"],
+            item_key=item0["item_key"],
+            displayed_title_sha256="0" * 64,
+            answer="keep",
+        )
+        r_409 = await c.post(ROOT + "/answers", headers=auth("f"), json=stale_vote)
+        assert r_409.status_code == 409
+        assert "changed" in r_409.json()["detail"].lower()
+        assert db.query(RankingGrade).filter_by(slate_id=SET).count() == 0
+
+        det_after = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
+        assert det_after["counted_answers"] == {}
+        ok_vote = {
+            **stale_vote,
+            "displayed_title_sha256": ideas.title_sha256(item0["card"]["title"]),
+        }
+        assert (
+            await c.post(ROOT + "/answers", headers=auth("f"), json=ok_vote)
+        ).status_code == 200
+        assert db.query(RankingGrade).filter_by(slate_id=SET).count() == 1

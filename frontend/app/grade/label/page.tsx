@@ -195,6 +195,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const comparing = batchDetail?.batch_id === FUN_CHOICE;
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
   const [staleWordingReload, setStaleWordingReload] = useState(false);
+  const [uncertainIdeasItemKey, setUncertainIdeasItemKey] = useState<string | null>(null);
+  const [reconcilingIdeasSave, setReconcilingIdeasSave] = useState(false);
+  const [reconcileNotice, setReconcileNotice] = useState<string | null>(null);
   const visibleItem = stage === "batch" ? batchDetail?.items[itemIdx] : undefined;
   const balance = showEarnings
     ? <EarningsStrip view={earnings} cardKey={visibleItem ? JSON.stringify([batchDetail?.batch_id, visibleItem.item_key]) : undefined} />
@@ -476,6 +479,43 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           batchId === FUN_CHOICE ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : graderName),
         );
         if (request !== summaryRequest.current) return;
+        if (batchId.startsWith("label-guess-ideas-v1-")) {
+          const raw = res as unknown as Record<string, unknown> | null;
+          const ideas = raw && typeof raw === "object" ? (raw.ideas_summary as Record<string, unknown> | null | undefined) : null;
+          const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === "object" && !Array.isArray(v));
+          const isInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+          const expectedGrader = raw && typeof raw.grader === "string" ? raw.grader.trim() : null;
+          let ok = false;
+          if (isObj(raw) && isObj(ideas)) {
+            const counts = ideas.counts;
+            const topCounts = raw.answer_counts;
+            ok =
+              raw.batch_id === batchId &&
+              ideas.batch_id === batchId &&
+              (expectedGrader === null ? ideas.grader === null || ideas.grader === undefined : ideas.grader === expectedGrader) &&
+              isInt(raw.done_count) &&
+              isInt(raw.total_items) &&
+              raw.total_items > 0 &&
+              isInt(ideas.answered_items) &&
+              isInt(ideas.total_items) &&
+              ideas.answered_items === raw.done_count &&
+              ideas.total_items === raw.total_items &&
+              isObj(counts) &&
+              Object.values(counts).every(isInt) &&
+              Object.values(counts).reduce((a: number, b) => a + (b as number), 0) === raw.done_count;
+            if (ok && isObj(topCounts)) {
+              const iGreat = isInt((counts as Record<string, unknown>).great) ? ((counts as Record<string, unknown>).great as number) : 0;
+              const iPlainKeep = isInt((counts as Record<string, unknown>).plain_keep) ? ((counts as Record<string, unknown>).plain_keep as number) : 0;
+              const tGreat = isInt(topCounts.great) ? topCounts.great : 0;
+              const tKeep = isInt(topCounts.keep) ? topCounts.keep : 0;
+              ok = iGreat === tGreat && iPlainKeep + iGreat === tKeep;
+            }
+          }
+          if (!ok) {
+            setError("Could not verify these totals. Reopen this set to check your progress.");
+            return;
+          }
+        }
         if (batchId === FUN_CHOICE) {
           if (res?.batch_id !== batchId || res.surface !== FUN_SURFACE ||
               res.total_items !== detail.total_items || res.done_count !== detail.total_items) {
@@ -639,6 +679,62 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     }
   };
 
+  const reconcileIdeasSave = useCallback(
+    async (detailSnapshot: UnifiedBatchDetailResponse, itemKey: string, graderName: string) => {
+      setReconcilingIdeasSave(true);
+      try {
+        const refreshed = await read<
+          UnifiedBatchDetailResponse & { counted_answers?: Record<string, string> }
+        >(
+          batchDetailPath(detailSnapshot.batch_id),
+          secret,
+          labelRequestInit(isAccountLabeler ? null : graderName),
+        );
+        if (refreshed?.batch_id !== detailSnapshot.batch_id) {
+          setUncertainIdeasItemKey(itemKey);
+          setError("Could not confirm whether your answer saved. Check saved status before trying again.");
+          return;
+        }
+        const countedRaw = refreshed.counted_answers?.[itemKey];
+        const stillPending = refreshed.items.some((it) => it.item_key === itemKey);
+        if (countedRaw || !stillPending) {
+          setUncertainIdeasItemKey(null);
+          setError(null);
+          const label = countedRaw
+            ? detailSnapshot.choices.find((c) => c.value === countedRaw)?.label ?? countedRaw
+            : null;
+          setReconcileNotice(
+            label
+              ? `Already saved as ${label}.`
+              : "Your earlier answer was saved and counted.",
+          );
+          setBatchDetail(refreshed);
+          setItemIdx(0);
+          if (refreshed.items.length === 0) {
+            setBatches((prev) =>
+              prev.map((b) =>
+                b.batch_id === detailSnapshot.batch_id
+                  ? { ...b, completed_count: b.total_items }
+                  : b,
+              ),
+            );
+            setStage("summary");
+            void loadSummary(refreshed, graderName);
+          }
+          return;
+        }
+        setUncertainIdeasItemKey(null);
+        setError("Nothing was saved for this card. You can try again.");
+      } catch {
+        setUncertainIdeasItemKey(itemKey);
+        setError("Could not confirm whether your answer saved. Check saved status before trying again.");
+      } finally {
+        setReconcilingIdeasSave(false);
+      }
+    },
+    [read, secret, isAccountLabeler, loadSummary],
+  );
+
   const submitAnswer = useCallback(
     async (
       answer: string,
@@ -666,6 +762,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setSaving(true);
       setError(null);
       setStaleWordingReload(false);
+      setUncertainIdeasItemKey(null);
+      setReconcilingIdeasSave(false);
+      setReconcileNotice(null);
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
         const outgoingNote = answer === "fix" ? formatFixReasonNote(fixTag, fixNote, note) : note.trim();
@@ -716,6 +815,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             return;
           }
           if (isIdeasBatch && res.status === 409) {
+            if (/already saved/i.test(text)) {
+              await reconcileIdeasSave(batchDetail, item.item_key, grader);
+              return;
+            }
             setStaleWordingReload(true);
             setError("This card changed. Reload this set before answering.");
             return;
@@ -739,7 +842,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             answerPayload.position !== item.position ||
             answerPayload.answer !== answer)
         ) {
-          setError("Could not verify this answer. Try again or reload the inbox.");
+          await reconcileIdeasSave(batchDetail, item.item_key, grader);
           return;
         }
         if (showEarnings && answerPayload?.earning_detail != null) {
@@ -785,25 +888,29 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
       } catch (e: unknown) {
         clearNotice();
+        if (batchDetail.batch_id.startsWith("label-guess-ideas-v1-")) {
+          await reconcileIdeasSave(batchDetail, item.item_key, grader);
+          return;
+        }
         setError(!inInbox && !comparing && e instanceof Error ? e.message : "Could not save answer");
       } finally {
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, reconcileIdeasSave, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
   );
 
   const handleChoiceTrigger = useCallback(
     (choiceValue: string) => {
       // Assigned tasks reject free text. Only ordinary sets can collect a Fix note.
-      if (saving) return;
+      if (saving || reconcilingIdeasSave || uncertainIdeasItemKey) return;
       if (!inInbox && choiceValue === "fix") {
         setPendingFix(true);
         return;
       }
       void submitAnswer(choiceValue);
     },
-    [inInbox, saving, submitAnswer],
+    [inInbox, saving, reconcilingIdeasSave, uncertainIdeasItemKey, submitAnswer],
   );
 
   useEffect(() => {
@@ -1674,7 +1781,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     autoComplete="off"
                     maxLength={typing ? 150 : MAX_OPTIONAL_NOTE_INPUT_LENGTH}
                     onChange={(e) => {
-                      if (saving) return;
+                      if (saving || reconcilingIdeasSave || uncertainIdeasItemKey) return;
                       setNote(e.target.value);
                       setError(null);
                     }}
@@ -1793,6 +1900,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </>
         )}
 
+        {reconcileNotice && (
+          <p className="mt-2.5 text-sm text-text-secondary-strong" role="status">
+            {reconcileNotice}
+          </p>
+        )}
         {notice && (
           <p className="mt-2.5 text-sm text-text-secondary-strong" role="status">
             {notice}
@@ -1808,6 +1920,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 className="min-h-11 rounded-lg border border-surface-border bg-surface-elevated px-3 py-1.5 text-sm font-semibold text-text-primary"
               >
                 Reload set
+              </button>
+            )}
+            {uncertainIdeasItemKey && batchDetail && grader && (
+              <button
+                type="button"
+                disabled={reconcilingIdeasSave}
+                onClick={() => void reconcileIdeasSave(batchDetail, uncertainIdeasItemKey, grader)}
+                className="min-h-11 rounded-lg border border-surface-border bg-surface-elevated px-3 py-1.5 text-sm font-semibold text-text-primary"
+              >
+                {reconcilingIdeasSave ? "Checking…" : "Check saved status"}
               </button>
             )}
           </div>
@@ -1857,6 +1979,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             : inInbox ? "Set complete" : `All saved, ${grader}.`}
         </h1>
 
+        {reconcileNotice && (
+          <p className="mt-2 text-sm text-text-secondary-strong" role="status">
+            {reconcileNotice}
+          </p>
+        )}
         {consistency && <p className="mt-3 text-sm text-text-primary">{consistency}</p>}
         {showPeerResults && ((checkScore && checkScore.checks_total > 0) || dailyStreak > 0) ? (
           <div className="mt-4 rounded-lg border border-surface-border bg-surface-deep p-3">

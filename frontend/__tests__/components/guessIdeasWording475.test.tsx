@@ -155,6 +155,13 @@ test("sends canonical item_key with displayed_title_sha256 and prompts reload on
         peer_matched_items: 0,
         peer_agreement_rate: null,
         answer_counts: { great: 0, keep: 1, fix: 0, dull: 0, drop: 0 },
+        ideas_summary: {
+          batch_id: BATCH_ID,
+          grader: null,
+          answered_items: 1,
+          total_items: 1,
+          counts: { great: 0, plain_keep: 1, fix: 0, dull: 0, drop: 0 },
+        },
         check_performance: {
           planted_seen: 0,
           planted_caught: 0,
@@ -492,7 +499,7 @@ test.each(["wrong_item_key", "unreadable_json"] as const)(
 
     await clickButton("Keep");
     expect(host.textContent).toContain(
-      "Could not verify this answer. Try again or reload the inbox.",
+      "Nothing was saved for this card. You can try again.",
     );
     expect(host.textContent).toContain(ORIG_TITLE);
     expect(host.textContent).not.toContain("Finished");
@@ -596,5 +603,256 @@ test.each([0, 1, 2])(
     await clickButton("Start cards");
     await dismissGuideIfShown();
     expect(requestedDetails).toEqual([batchDetailPath(EXTRA_BATCH_ID)]);
+  },
+);
+
+test.each(["network_error", "unreadable_json"] as const)(
+  "lost reply (%s) reconciles committed Great answer and finishes without a second POST",
+  async (mode) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    const lastMeta = { ...EXTRA_META, total_items: 40, completed_count: 39 };
+    const pendingDetail = {
+      ...makeExtraDetail(39),
+      items: [{ ...makeExtraDetail(0).items[0], position: 40 }],
+    };
+    const itemKey = pendingDetail.items[0].item_key;
+    let committed = false;
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) return { grader: "user:acct-a", batches: [lastMeta] };
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        if (!committed) return pendingDetail;
+        return {
+          ...pendingDetail,
+          already_completed: 40,
+          items: [],
+          counted_answers: { [itemKey]: "great" },
+        };
+      }
+      if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
+        return {
+          ...lastMeta,
+          grader: "user:acct-a",
+          done_count: 40,
+          total_items: 40,
+          great_count: 1,
+          keep_count: 40,
+          labelers: [],
+          other_labeler_count: 0,
+          peer_overlap_items: 0,
+          peer_matched_items: 0,
+          peer_agreement_rate: null,
+          answer_counts: { great: 1, keep: 40, fix: 0, dull: 0, drop: 0 },
+          ideas_summary: {
+            batch_id: EXTRA_BATCH_ID,
+            grader: "user:acct-a",
+            answered_items: 40,
+            total_items: 40,
+            counts: { great: 1, plain_keep: 39, fix: 0, dull: 0, drop: 0 },
+          },
+          check_performance: {
+            planted_seen: 0,
+            planted_caught: 0,
+            known_clean_seen: 0,
+            known_clean_kept: 0,
+            passed: null,
+          },
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    write.mockImplementationOnce(async () => {
+      committed = true;
+      if (mode === "network_error") {
+        throw new Error("Connection reset after commit");
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new SyntaxError("Unexpected end of JSON input");
+        },
+      };
+    });
+
+    await renderPage();
+    await clickButton("Continue (1 left)");
+    await dismissGuideIfShown();
+    await clickButton("Great");
+
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("Already saved as Great.");
+    expect(host.textContent).toContain("Finished");
+    expect(host.textContent).toContain("40 of 40 cards finished");
+  },
+);
+
+test("failed reconcile GET locks card behind Check saved status with zero second POST until reconciled", async () => {
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  const lastMeta = { ...EXTRA_META, total_items: 40, completed_count: 39 };
+  const pendingDetail = {
+    ...makeExtraDetail(39),
+    items: [{ ...makeExtraDetail(0).items[0], position: 40 }],
+  };
+  const itemKey = pendingDetail.items[0].item_key;
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) return { grader: "user:acct-a", batches: [lastMeta] };
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) return pendingDetail;
+      if (detailCalls === 2) throw new Error("Temporary read failure");
+      return {
+        ...pendingDetail,
+        already_completed: 40,
+        items: [],
+        counted_answers: { [itemKey]: "great" },
+      };
+    }
+    if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
+      return {
+        ...lastMeta,
+        grader: "user:acct-a",
+        done_count: 40,
+        total_items: 40,
+        answer_counts: { great: 1, keep: 40, fix: 0, dull: 0, drop: 0 },
+        ideas_summary: {
+          batch_id: EXTRA_BATCH_ID,
+          grader: "user:acct-a",
+          answered_items: 40,
+          total_items: 40,
+          counts: { great: 1, plain_keep: 39, fix: 0, dull: 0, drop: 0 },
+        },
+        check_performance: {
+          planted_seen: 0,
+          planted_caught: 0,
+          known_clean_seen: 0,
+          known_clean_kept: 0,
+          passed: null,
+        },
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+
+  write.mockImplementationOnce(async () => {
+    throw new Error("Connection reset after commit");
+  });
+
+  await renderPage();
+  await clickButton("Continue (1 left)");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+
+  expect(host.textContent).toContain("Check saved status");
+  expect(host.textContent).not.toContain("Finished");
+  // Clicking a choice while uncertain must NOT send a second POST.
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(1);
+
+  await clickButton("Check saved status");
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain("Already saved as Great.");
+  expect(host.textContent).toContain("Finished");
+});
+
+const INVALID_IDEAS_SUMMARY_CASES: Array<{ name: string; patch: (base: Record<string, unknown>) => void }> = [
+  { name: "missing ideas_summary", patch: (b) => { delete b.ideas_summary; } },
+  { name: "null ideas_summary", patch: (b) => { b.ideas_summary = null; } },
+  {
+    name: "mismatched batch_id",
+    patch: (b) => { (b.ideas_summary as Record<string, unknown>).batch_id = "label-guess-ideas-v1-other"; },
+  },
+  {
+    name: "mismatched grader",
+    patch: (b) => { (b.ideas_summary as Record<string, unknown>).grader = "user:acct-b"; },
+  },
+  {
+    name: "mismatched answered_items",
+    patch: (b) => { (b.ideas_summary as Record<string, unknown>).answered_items = 39; },
+  },
+  {
+    name: "mismatched total_items",
+    patch: (b) => { (b.ideas_summary as Record<string, unknown>).total_items = 39; },
+  },
+  {
+    name: "counts sum mismatch",
+    patch: (b) => {
+      (b.ideas_summary as Record<string, unknown>).counts = { great: 1, plain_keep: 38, fix: 0, dull: 0, drop: 0 };
+    },
+  },
+  {
+    name: "great allocation mismatch",
+    patch: (b) => {
+      (b.ideas_summary as Record<string, unknown>).counts = { great: 2, plain_keep: 38, fix: 0, dull: 0, drop: 0 };
+    },
+  },
+];
+
+test.each(INVALID_IDEAS_SUMMARY_CASES)(
+  "rejects Extra summary with $name",
+  async ({ patch }) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    const lastMeta = { ...EXTRA_META, total_items: 40, completed_count: 39 };
+    const pendingDetail = {
+      ...makeExtraDetail(39),
+      items: [{ ...makeExtraDetail(0).items[0], position: 40 }],
+    };
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) return { grader: "user:acct-a", batches: [lastMeta] };
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) return pendingDetail;
+      if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
+        const base: Record<string, unknown> = {
+          ...lastMeta,
+          grader: "user:acct-a",
+          done_count: 40,
+          total_items: 40,
+          answer_counts: { great: 1, keep: 40, fix: 0, dull: 0, drop: 0 },
+          ideas_summary: {
+            batch_id: EXTRA_BATCH_ID,
+            grader: "user:acct-a",
+            answered_items: 40,
+            total_items: 40,
+            counts: { great: 1, plain_keep: 39, fix: 0, dull: 0, drop: 0 },
+          },
+          check_performance: {
+            planted_seen: 0,
+            planted_caught: 0,
+            known_clean_seen: 0,
+            known_clean_kept: 0,
+            passed: null,
+          },
+        };
+        patch(base);
+        return base;
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async (_url, _secret, req) => {
+      const body = JSON.parse(String(req.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "ok",
+          batch_id: EXTRA_BATCH_ID,
+          surface: SURFACE,
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        }),
+      };
+    });
+
+    await renderPage();
+    await clickButton("Continue (1 left)");
+    await dismissGuideIfShown();
+    await clickButton("Great");
+
+    expect(host.textContent).toContain("Could not verify these totals");
+    expect(host.textContent).not.toContain("40 of 40 cards finished");
   },
 );
