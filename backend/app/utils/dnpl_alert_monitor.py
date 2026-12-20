@@ -2499,12 +2499,12 @@ def evaluate_dnpl_alert(
         overall = "conflict_stop_outlasts_live"
     elif "committed_only_fallback" in fail_cats:
         overall = "committed_only_fallback"
-    elif "authority_refused" in fail_cats:
-        overall = "authority_refused"
     elif "failed_reconnect" in fail_cats:
         overall = "failed_reconnect"
     elif "explicit_stop" in fail_cats:
         overall = "explicit_stop" if len(failing) == 1 else "both_sources_stopped"
+    elif "authority_refused" in fail_cats:
+        overall = "authority_refused"
     elif "frozen_counter" in fail_cats:
         overall = "frozen_counter"
     elif "unconfirmed_recovery" in fail_cats:
@@ -2528,13 +2528,14 @@ def evaluate_dnpl_alert(
         ns.pop("clean_window_start", None)
         ns.pop("clean_published_at", None)
 
-    fingerprint = f"{overall}:{','.join(sorted(failing))}"
     prev_cat = prev.get("outage_category")
-    next_cat = (
-        overall
-        if prev_cat == "preview_errors" and overall in _ESCALATION_OVER_PREVIEW_ERRORS
-        else (prev_cat or overall)
+    escalation_cat = (
+        _escalation_category_over_warning(overall, fail_cats)
+        if prev_cat == "preview_errors"
+        else None
     )
+    next_cat = escalation_cat or prev_cat or overall
+    fingerprint = f"{escalation_cat if escalation_cat is not None else overall}:{','.join(sorted(failing))}"
     next_state = {
         "sources": next_sources,
         "active_outage": prev_active,
@@ -2559,13 +2560,28 @@ def evaluate_dnpl_alert(
     }
 
 
-_ESCALATION_OVER_PREVIEW_ERRORS = frozenset({
+_ESCALATION_OVER_PREVIEW_ERRORS_ORDER = (
     "conflict_stop_outlasts_live",
     "committed_only_fallback",
     "failed_reconnect",
     "explicit_stop",
     "both_sources_stopped",
-})
+)
+_ESCALATION_OVER_PREVIEW_ERRORS = frozenset(_ESCALATION_OVER_PREVIEW_ERRORS_ORDER)
+
+
+def _escalation_category_over_warning(
+    overall: object,
+    fail_cats: list[object],
+) -> Optional[str]:
+    """Highest-priority stop/committed-only category across overall and failing sources."""
+    if overall in _ESCALATION_OVER_PREVIEW_ERRORS:
+        return str(overall)
+    candidates = set(fail_cats)
+    for cat in _ESCALATION_OVER_PREVIEW_ERRORS_ORDER:
+        if cat in candidates:
+            return cat
+    return None
 
 
 def _get_local_uncertain_ok(env_var: str) -> str:
@@ -3293,13 +3309,17 @@ def run_dnpl_alert_check(
             next_state["fail_acknowledged"] = False
             next_state["fail_attempts"] = 0
         else:
-            escalated_from_warning = (
-                prev_category == "preview_errors"
-                and result["category"] in _ESCALATION_OVER_PREVIEW_ERRORS
+            escalation_cat = (
+                _escalation_category_over_warning(
+                    result.get("category"),
+                    [src_info.get("category") for src_info in failing_entries],
+                )
+                if prev_category == "preview_errors"
+                else None
             )
             next_state["active_outage"] = True
             next_state["outage_opened_at"] = prev_opened_at or now.isoformat()
-            if escalated_from_warning:
+            if escalation_cat is not None:
                 prev_rec_dt = _parse_iso_dt(prev_recovery_after or prev_opened_at)
                 next_state["outage_id"] = uuid.uuid4().hex
                 next_state["recovery_after"] = (
@@ -3307,7 +3327,7 @@ def run_dnpl_alert_check(
                     if prev_rec_dt is not None and prev_rec_dt > outage_anchor
                     else outage_anchor.isoformat()
                 )
-                next_state["outage_category"] = result["category"]
+                next_state["outage_category"] = escalation_cat
                 next_state["fail_acknowledged"] = False
                 next_state["fail_attempts"] = 0
             else:

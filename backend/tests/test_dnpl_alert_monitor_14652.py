@@ -14669,3 +14669,116 @@ def test_preview_errors_warning_never_suppresses_stop_or_committed_only_escalati
         ping_fail=lambda _e, _p=pings_c: (_p.append("fail") or True),
     )
     assert rc["category"] == "committed_only_fallback" and rc["fail_ping_attempted"] is True and pings_c == ["fail"]
+
+    # Coordinator 7888241088: simultaneous authority_refused=1 on the other feed must never hide a stop.
+    # Paired control: peer_refused=0 vs peer_refused=1 across both backends, both warning sources,
+    # both stopped sources, failed_reconnect & explicit_stop, and with/without restart (64 cases).
+    paired_checked = 0
+    for backend in ("python", "lua"):
+        for warn_src in ("kalshi", "polymarket"):
+            for stop_src in ("kalshi", "polymarket"):
+                other = "polymarket" if stop_src == "kalshi" else "kalshi"
+                for reason, expected_cat in (
+                    ("identity_changed", "failed_reconnect"),
+                    ("authority_stopped", "explicit_stop"),
+                ):
+                    for restart in (False, True):
+                        for peer_refused in (0, 1):
+                            reset_dnpl_alert_monitor_fallback_state()
+                            pstore: dict[str, str] = {}
+                            pcli = _EscRedis(pstore, backend=backend)
+                            _seed_errors_two_polls(pstore, pcli, warn_src)
+                            prev_st = json.loads(pstore[MONITOR_STATE_REDIS_KEY])
+                            if restart:
+                                reset_dnpl_alert_monitor_fallback_state()
+                                pcli = _EscRedis(pstore, backend=backend)
+
+                            pt2 = t0 + timedelta(seconds=60)
+                            pt3 = t0 + timedelta(seconds=120)
+                            pt4 = t0 + timedelta(seconds=180)
+                            _seed_stop(pstore, stop_src, pt3, reason=reason)
+                            _seed_live(pstore, other, pt3 - timedelta(seconds=1), 300)
+                            pstore[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{stop_src}"] = json.dumps(
+                                _rcpt(stop_src, pt2, pt3, published=20, committed=15, errors=0, refused=0)
+                            )
+                            pstore[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(
+                                _rcpt(other, pt2, pt3, published=20, committed=15, errors=0, refused=peer_refused)
+                            )
+                            pkey = (backend, warn_src, stop_src, reason, restart, peer_refused)
+                            expected_p3 = (
+                                "both_sources_stopped"
+                                if expected_cat == "explicit_stop" and (warn_src != stop_src or peer_refused == 1)
+                                else expected_cat
+                            )
+                            pp3: list[str] = []
+                            pr3 = run_dnpl_alert_check(
+                                pcli,
+                                now=pt3,
+                                ping_ok=lambda _e, _p=pp3: (_p.append("ok") or True),
+                                ping_fail=lambda _e, _p=pp3: (_p.append("fail") or True),
+                            )
+                            assert pr3["status"] == "alert", pkey
+                            assert pr3["category"] == expected_p3, (pkey, pr3["category"])
+                            assert pr3["fail_ping_attempted"] is True, (pkey, pr3)
+                            assert pr3["fail_ping_delivered"] is True, (pkey, pr3)
+                            assert pr3["deduplicated"] is False, (pkey, pr3)
+                            assert pp3 == ["fail"], (pkey, pp3)
+                            pst3 = json.loads(pstore[MONITOR_STATE_REDIS_KEY])
+                            assert pst3["active_outage"] is True
+                            assert pst3["outage_category"] == expected_p3
+                            assert pst3["outage_id"] != prev_st["outage_id"]
+                            assert pst3["fail_acknowledged"] is True
+
+                            # Poll 4 repeats the exact same condition -> deduplicates (no second page).
+                            _seed_stop(pstore, stop_src, pt4, reason=reason)
+                            _seed_live(pstore, other, pt4 - timedelta(seconds=1), 320)
+                            pstore[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{stop_src}"] = json.dumps(
+                                _rcpt(stop_src, pt3, pt4, published=20, committed=15, errors=0, refused=0)
+                            )
+                            pstore[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(
+                                _rcpt(other, pt3, pt4, published=20, committed=15, errors=0, refused=peer_refused)
+                            )
+                            pp4: list[str] = []
+                            pr4 = run_dnpl_alert_check(
+                                pcli,
+                                now=pt4,
+                                ping_ok=lambda _e, _p=pp4: (_p.append("ok") or True),
+                                ping_fail=lambda _e, _p=pp4: (_p.append("fail") or True),
+                            )
+                            assert pr4["status"] == "alert", pkey
+                            assert pr4["fail_ping_attempted"] is False and pr4["deduplicated"] is True, (pkey, pr4)
+                            assert pp4 == [], (pkey, pp4)
+                            paired_checked += 1
+
+    assert paired_checked == 64
+
+    # Failed send on stop + simultaneous peer authority_refused=1 retries on Poll 4, then dedups on Poll 5.
+    reset_dnpl_alert_monitor_fallback_state()
+    fstore: dict[str, str] = {}
+    fcli = _EscRedis(fstore, backend="python")
+    _seed_errors_two_polls(fstore, fcli, "kalshi")
+    for idx, send_ok in enumerate((False, True, True)):
+        ws = t0 + timedelta(seconds=60 * (idx + 1))
+        we = t0 + timedelta(seconds=60 * (idx + 2))
+        _seed_stop(fstore, "polymarket", we, reason="identity_changed")
+        _seed_live(fstore, "kalshi", we - timedelta(seconds=1), 400 + idx * 10)
+        fstore[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(
+            _rcpt("polymarket", ws, we, published=20, committed=15, errors=0, refused=0)
+        )
+        fstore[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}kalshi"] = json.dumps(
+            _rcpt("kalshi", ws, we, published=20, committed=15, errors=0, refused=1)
+        )
+        pf: list[str] = []
+        fr = run_dnpl_alert_check(
+            fcli,
+            now=we,
+            ping_ok=lambda _e, _p=pf: (_p.append("ok") or True),
+            ping_fail=lambda _e, _p=pf, _ok=send_ok: (_p.append("fail") or _ok),
+        )
+        assert fr["status"] == "alert" and fr["category"] == "failed_reconnect"
+        if idx in (0, 1):
+            assert fr["fail_ping_attempted"] is True and pf == ["fail"]
+            assert fr["fail_ping_delivered"] is send_ok
+        else:
+            assert fr["fail_ping_attempted"] is False and fr["deduplicated"] is True and pf == []
+        assert json.loads(fstore[MONITOR_STATE_REDIS_KEY])["outage_category"] == "failed_reconnect"
