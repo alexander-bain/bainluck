@@ -79,20 +79,43 @@ export default function AdminAuthProvider({
   const [probeTick, setProbeTick] = useState(0);
   const [checking, setChecking] = useState(true);
   const resolvedUserIdRef = useRef<number | null>(null);
+  const probeGenRef = useRef(0);
 
   const clearSecret = useCallback((opts?: { rejected?: boolean }) => {
+    probeGenRef.current += 1;
     resolvedUserIdRef.current = null;
     setAuth(adminAuthClear(opts));
   }, []);
 
   const recheckAccess = useCallback(() => {
+    probeGenRef.current += 1;
     resolvedUserIdRef.current = null;
     setChecking(true);
     setAuth((prev) => (prev.mode === "account" ? ADMIN_AUTH_INITIAL : prev));
     setProbeTick((t) => t + 1);
   }, []);
 
+  // Always listen for cross-tab fallback session changes — even while
+  // `checking === true` — so a switch-back or sign-out during an in-flight
+  // probe immediately invalidates that superseded probe.
   useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === BACKEND_AUTH_KEY ||
+        event.key === SIGNED_IN_MARKER ||
+        event.key === null
+      ) {
+        recheckAccess();
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [recheckAccess]);
+
+  useEffect(() => {
+    const myProbeGen = ++probeGenRef.current;
     resolvedUserIdRef.current = null;
     setChecking(true);
     setAuth((prev) => (prev.mode === "account" ? ADMIN_AUTH_INITIAL : prev));
@@ -145,8 +168,20 @@ export default function AdminAuthProvider({
             (await import("@/lib/firebase")).getIdTokenAfterAuthReady(),
           whoami: (token) => adminFetchJSON("/api/admin/access-levels/me", token),
         });
-        if (!cancelled) {
+        if (!cancelled && myProbeGen === probeGenRef.current) {
           if (session && accessLevelMeets(session.accessLevel, minLevel)) {
+            const liveToken = await (
+              await import("@/lib/firebase")
+            )
+              .getIdToken()
+              .catch(() => null);
+            if (cancelled || myProbeGen !== probeGenRef.current) return;
+            if (liveToken !== session.token) {
+              // Credential changed (switch-back or sign-out) while this probe
+              // was in flight: discard the superseded response and re-probe.
+              recheckAccess();
+              return;
+            }
             resolvedUserIdRef.current = session.userId;
             setPendingAccount({ signedIn: false, email: null });
             setAuth(
@@ -175,14 +210,15 @@ export default function AdminAuthProvider({
         // no prompt and no error. The prompt is the safe resting state; the
         // account path is an optimisation on top of it, and an optimisation
         // must never be able to take the fallback down with it.
-        if (!cancelled) setChecking(false);
+        if (!cancelled && myProbeGen === probeGenRef.current) setChecking(false);
       }
     })();
 
     return () => {
       cancelled = true;
+      probeGenRef.current += 1;
     };
-  }, [minLevel, authUserUid, authUserEmail, probeTick]);
+  }, [minLevel, authUserUid, authUserEmail, probeTick, recheckAccess]);
 
   // #5952: keep the account token fresh. A Firebase ID token expires in an
   // hour and /admin is a tab that stays open all day; without this the
@@ -225,28 +261,16 @@ export default function AdminAuthProvider({
       }
     };
 
-    const onStorage = (event: StorageEvent) => {
-      if (
-        event.key === BACKEND_AUTH_KEY ||
-        event.key === SIGNED_IN_MARKER ||
-        event.key === null
-      ) {
-        recheckAccess();
-      }
-    };
-
     const timer = setInterval(refresh, ACCOUNT_TOKEN_REFRESH_MS);
     // Coming back to a tab left open past the token's life or returning from an
     // offline period is the common case, so refresh on focus and online.
     window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
-    window.addEventListener("storage", onStorage);
     return () => {
       cancelled = true;
       clearInterval(timer);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
-      window.removeEventListener("storage", onStorage);
     };
   }, [checking, authUserUid, auth.mode, auth.secret, minLevel, recheckAccess]);
 

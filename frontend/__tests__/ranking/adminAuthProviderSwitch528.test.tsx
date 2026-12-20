@@ -42,7 +42,7 @@ jest.mock("@/lib/discoverInteractions", () => ({
   setDiscoverLearningGate: jest.fn(),
 }));
 jest.mock("@/lib/firebase", () => ({
-  BACKEND_AUTH_KEY: "bainluck_backend_auth",
+  BACKEND_AUTH_KEY: "bainluck_backendAuth",
   getIdTokenAfterAuthReady: () => mockGetIdTokenAfterAuthReady(),
   getIdToken: () => mockGetIdToken(),
 }));
@@ -102,6 +102,7 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
   it("unmounts Account A immediately on uid switch and blocks focus refresh during pending whoami", async () => {
     let resolveWhoamiB: ((val: unknown) => void) | null = null;
     mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya");
+    mockGetIdToken.mockResolvedValue("tok-maya");
     mockAdminFetchJSON.mockResolvedValueOnce({
       authorized: true,
       user_id: 101,
@@ -148,6 +149,7 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
     expect(container.textContent).toContain("Checking account...");
 
     // A focus event during the pending switch must NOT refresh Account A with Devon's token.
+    mockGetIdToken.mockClear();
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
@@ -156,6 +158,7 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
     expect(container.querySelector("[data-testid='child-auth']")).toBeNull();
 
     // Once Devon's whoami resolves, only Devon's session mounts.
+    mockGetIdToken.mockResolvedValue("tok-devon");
     await act(async () => {
       resolveWhoamiB?.({
         authorized: true,
@@ -214,6 +217,7 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
         } as unknown as Response;
 
         mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya");
+        mockGetIdToken.mockResolvedValue("tok-maya");
         mockAdminFetchJSON.mockImplementation(async (url: string) => {
           if (url === "/api/admin/access-levels/me") {
             return { authorized: true, user_id: 101, email: "maya@example.com", access_level: "owner", display_name: "Maya" };
@@ -252,6 +256,7 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
         } else {
           mockUser = { uid: "uid-devon", email: "devon@example.com" };
           mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-devon");
+          mockGetIdToken.mockResolvedValue("tok-devon");
           mockAdminFetchJSON.mockImplementation(async (url: string) => {
             if (url === "/api/admin/access-levels/me") {
               return { authorized: true, user_id: 202, email: "devon@example.com", access_level: "owner", display_name: "Devon" };
@@ -320,6 +325,7 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
       } as unknown as Response;
 
       mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya");
+      mockGetIdToken.mockResolvedValue("tok-maya");
       mockAdminFetchJSON.mockImplementation(async (url: string, tok: string) => {
         if (url === "/api/admin/access-levels/me") {
           return tok === "tok-devon"
@@ -412,6 +418,7 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
       mockGetIdToken.mockReset();
       mockUser = { uid: "uid-maya", email: "maya@example.com" };
       mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya");
+      mockGetIdToken.mockResolvedValue("tok-maya");
       mockAdminFetchJSON.mockImplementation(async (url: string, tok: string) => {
         if (url === "/api/admin/access-levels/me") {
           return tok === "tok-devon"
@@ -464,6 +471,7 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
       mockGetIdTokenAfterAuthReady.mockReset();
       mockGetIdToken.mockReset();
       mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya-1");
+      mockGetIdToken.mockResolvedValue("tok-maya-1");
       mockAdminFetchJSON.mockImplementation(async (url: string) => {
         if (url === "/api/admin/access-levels/me") {
           return { authorized: true, user_id: 101, email: "maya@example.com", access_level: "owner" };
@@ -515,6 +523,96 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
       expect(container.textContent).toContain("Saved: Left is better.");
     } finally {
       Object.defineProperty(window, "matchMedia", { writable: true, value: origMatchMedia });
+    }
+  });
+
+  it("switch-back or sign-out while B's whoami is in flight discards B cleanly (Checker 7893116766)", async () => {
+    for (const scenario of ["switch-back-to-a", "sign-out"] as const) {
+      mockAdminFetchJSON.mockReset();
+      mockGetIdTokenAfterAuthReady.mockReset();
+      mockGetIdToken.mockReset();
+      mockUser = { uid: "uid-maya", email: "maya@example.com" };
+
+      let resolvePendingB: ((val: unknown) => void) | null = null;
+      mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya");
+      mockGetIdToken.mockResolvedValue("tok-maya");
+      mockAdminFetchJSON.mockResolvedValueOnce({
+        authorized: true,
+        user_id: 101,
+        email: "maya@example.com",
+        access_level: "owner",
+      });
+
+      await act(async () => {
+        root?.render(
+          <AdminAuthProvider allowSecretFallback={false} minLevel="owner">
+            <ChildProbe />
+          </AdminAuthProvider>,
+        );
+      });
+      await flush();
+      expect(container.querySelector("[data-testid='child-auth']")?.getAttribute("data-secret")).toBe("tok-maya");
+
+      // Step 1: Tab 2 switches A -> B, B's whoami hangs in flight (checking === true).
+      mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-devon");
+      mockGetIdToken.mockResolvedValue("tok-devon");
+      mockAdminFetchJSON.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePendingB = resolve;
+          }),
+      );
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent("storage", { key: "bainluck_backendAuth" }));
+      });
+      await flush();
+      expect(container.querySelector("[data-testid='child-auth']")).toBeNull();
+      expect(container.textContent).toContain("Checking account...");
+
+      // Step 2: While B's whoami is still hanging, Tab 2 switches back to A OR clears sign-in.
+      if (scenario === "switch-back-to-a") {
+        mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya");
+        mockGetIdToken.mockResolvedValue("tok-maya");
+        mockAdminFetchJSON.mockResolvedValueOnce({
+          authorized: true,
+          user_id: 101,
+          email: "maya@example.com",
+          access_level: "owner",
+        });
+      } else {
+        mockUser = null;
+        mockGetIdTokenAfterAuthReady.mockResolvedValueOnce(null);
+        mockGetIdToken.mockResolvedValue(null as unknown as string);
+      }
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent("storage", { key: scenario === "sign-out" ? null : "bainluck_backendAuth" }));
+      });
+      await flush();
+
+      // Step 3: Release B's stale whoami — it MUST be discarded.
+      await act(async () => {
+        resolvePendingB?.({
+          authorized: true,
+          user_id: 202,
+          email: "devon@example.com",
+          access_level: "owner",
+        });
+      });
+      await flush();
+
+      const child = container.querySelector("[data-testid='child-auth']");
+      if (scenario === "switch-back-to-a") {
+        expect(child).not.toBeNull();
+        expect(child?.getAttribute("data-secret")).toBe("tok-maya");
+        expect(child?.getAttribute("data-email")).toBe("maya@example.com");
+      } else {
+        expect(child).toBeNull();
+        expect(container.querySelector("[data-testid='label-gate']")).not.toBeNull();
+      }
+      await act(async () => {
+        root?.unmount();
+      });
+      root = createRoot(container);
     }
   });
 });
