@@ -179,6 +179,41 @@ function ideasKeyHash(scopeHash: string, itemKey: string, titleSha?: string | nu
     : sha256Hex(`${scopeHash}\0${itemKey}`);
 }
 
+function resolvePrivateDraftExpectedGrader(
+  detail: UnifiedBatchDetailResponse,
+  listingGrader: string | null,
+  isAccountLabeler: boolean,
+  graderName: string,
+): string | null {
+  const detailGraderRaw = (detail as { grader?: unknown }).grader;
+  return (
+    (typeof detailGraderRaw === "string" && detailGraderRaw.trim()) ||
+    listingGrader ||
+    (!isAccountLabeler && graderName.trim() ? graderName.trim() : null)
+  );
+}
+
+function isValidPrivateDraftSummary(
+  res: UnifiedLabelSummaryResponse | null | undefined,
+  detail: UnifiedBatchDetailResponse,
+  expectedGrader: string | null,
+): res is UnifiedLabelSummaryResponse {
+  if (!res) return false;
+  if (res.batch_id !== detail.batch_id) return false;
+  if (res.total_items !== detail.total_items) return false;
+  if (
+    typeof res.done_count !== "number" ||
+    !Number.isSafeInteger(res.done_count) ||
+    res.done_count !== detail.total_items
+  ) {
+    return false;
+  }
+  const summaryGrader =
+    typeof res.grader === "string" && res.grader.trim() ? res.grader.trim() : null;
+  if (expectedGrader !== null && summaryGrader !== expectedGrader) return false;
+  return true;
+}
+
 function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdminAuth>; local?: LocalInbox }) {
   const { secret, mode, email, displayName, accessLevel, clearSecret: clearAccess } = auth;
   // An earlier request may be rejected after the account has renewed access.
@@ -1041,16 +1076,28 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           if (res?.batch_id !== batchId || res.surface !== FUN_SURFACE ||
               res.total_items !== detail.total_items || res.done_count !== detail.total_items) {
             setError("Could not verify these totals. Reopen this set to check your progress.");
-            return;
+            return false;
           }
           setSummary(res);
-          return;
+          return true;
+        }
+        if (batchId.startsWith("label-drafts-")) {
+          const expectedGrader = resolvePrivateDraftExpectedGrader(
+            detail,
+            listingGraderRef.current,
+            isAccountLabeler,
+            graderName,
+          );
+          if (!isValidPrivateDraftSummary(res, detail, expectedGrader)) {
+            setError("Could not verify completion. Try again or reload the inbox.");
+            return false;
+          }
         }
         if (batchId.startsWith("label-cu-") && (res?.batch_id !== batchId ||
             res.total_items !== detail.total_items || res.done_count !== detail.total_items ||
             !assignedBreakdown(res, res.done_count, res.total_items))) {
           setError("Could not verify the totals. Reopen this set to check your progress.");
-          return;
+          return false;
         }
         setSummary(res);
         if (res.flagged_changes) setChanges(res.flagged_changes);
@@ -1063,16 +1110,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (res.flagged_resolved_message !== undefined) {
           setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
         }
+        return true;
       } catch (e: unknown) {
-        if (request !== summaryRequest.current) return;
+        if (request !== summaryRequest.current) return false;
         if (batchId === FUN_CHOICE && !isAdminAuthError(e)) {
           setError("Could not load your totals. Reopen this set to try again.");
-          return;
+          return false;
+        }
+        if (batchId.startsWith("label-drafts-") && !isAdminAuthError(e)) {
+          setError("Could not verify completion. Try again or reload the inbox.");
+          return false;
         }
         handleGradeDeckReadError(e, "Could not load batch summary", {
           clearSecret,
           setError,
         });
+        return false;
       }
     },
     [secret, clearSecret, isAccountLabeler, read, seedIdeasEvidence],
@@ -1386,12 +1439,30 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         if (targetStage === "batch" && detail.items.length === 0) {
-          setStage("summary");
-          await loadSummary(detail, cleanName);
-        } else if (targetStage === "examples" && !hasPracticeExamples) {
-          if (detail.items.length === 0) {
+          if (detail.batch_id.startsWith("label-drafts-")) {
+            const ok = await loadSummary(detail, cleanName);
+            if (!ok) {
+              setStage("intro");
+              return;
+            }
+            setStage("summary");
+          } else {
             setStage("summary");
             await loadSummary(detail, cleanName);
+          }
+        } else if (targetStage === "examples" && !hasPracticeExamples) {
+          if (detail.items.length === 0) {
+            if (detail.batch_id.startsWith("label-drafts-")) {
+              const ok = await loadSummary(detail, cleanName);
+              if (!ok) {
+                setStage("intro");
+                return;
+              }
+              setStage("summary");
+            } else {
+              setStage("summary");
+              await loadSummary(detail, cleanName);
+            }
           } else if (!alreadySawGuide) {
             setGuideNextStage("batch");
             setStage("guide");
@@ -1967,11 +2038,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           recordLateIdeasNoteNotSaved(answerPayload);
           return;
         }
-        const privateDraftExpectedGraderRaw = (batchDetail as { grader?: unknown }).grader;
-        const privateDraftExpectedGrader =
-          typeof privateDraftExpectedGraderRaw === "string" && privateDraftExpectedGraderRaw.trim()
-            ? privateDraftExpectedGraderRaw.trim()
-            : null;
+        const privateDraftExpectedGrader = resolvePrivateDraftExpectedGrader(
+          batchDetail,
+          listingGraderRef.current,
+          isAccountLabeler,
+          grader,
+        );
         if ((inInbox || comparing || isPrivateDraft) && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
             (comparing && (answerPayload.surface !== FUN_SURFACE || (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
             (isPrivateDraft && (
@@ -1996,21 +2068,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               labelRequestInit(isAccountLabeler ? null : grader),
             );
             if (thisSave !== saveRequest.current) return;
-            const summaryGrader =
-              typeof summaryRes?.grader === "string" && summaryRes.grader.trim()
-                ? summaryRes.grader.trim()
-                : null;
-            if (
-              !summaryRes ||
-              summaryRes.batch_id !== batchDetail.batch_id ||
-              summaryRes.total_items !== batchDetail.total_items ||
-              typeof summaryRes.done_count !== "number" ||
-              !Number.isSafeInteger(summaryRes.done_count) ||
-              summaryRes.done_count < batchDetail.total_items ||
-              (privateDraftExpectedGrader !== null &&
-                summaryGrader !== null &&
-                summaryGrader !== privateDraftExpectedGrader)
-            ) {
+            if (!isValidPrivateDraftSummary(summaryRes, batchDetail, privateDraftExpectedGrader)) {
               setError("Could not verify completion. Try again or reload the inbox.");
               return;
             }

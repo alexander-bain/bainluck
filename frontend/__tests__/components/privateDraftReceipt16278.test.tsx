@@ -66,11 +66,15 @@ function makeItem(pos: number) {
   };
 }
 
-function makeDetail(startPos: 1 | 50) {
+function makeDetail(startPos: 1 | 50 | "done") {
+  // Real server detail shape (private_card_drafts.py -> unified_labeling.py) omits `grader`;
+  // the top-level listing response carries `grader`.
   const items =
     startPos === 1
       ? [makeItem(1), makeItem(2)]
-      : [makeItem(50)];
+      : startPos === 50
+      ? [makeItem(50)]
+      : [];
   return {
     batch_id: BATCH_ID,
     surface: SURFACE,
@@ -78,12 +82,11 @@ function makeDetail(startPos: 1 | 50) {
     title: "Daily drafts · test-50",
     short_label: "Daily drafts",
     total_items: 50,
-    completed_count: startPos === 1 ? 0 : 49,
-    already_completed: startPos === 1 ? 0 : 49,
+    completed_count: startPos === 1 ? 0 : startPos === 50 ? 49 : 50,
+    already_completed: startPos === 1 ? 0 : startPos === 50 ? 49 : 50,
     example_count: 0,
     used_for: "Private test.",
     start_here: true,
-    grader: "user:101",
     examples: [],
     instructions: [],
     choices: CHOICES,
@@ -183,6 +186,7 @@ async function openDraftBatch(container: HTMLElement, root: Root, startPos: 1 | 
         total_items: 50,
         completed_count: 50,
         done_count: 50,
+        grader: "user:101",
         labelers: [],
         other_labeler_count: 0,
         peer_overlap_items: 0,
@@ -354,7 +358,9 @@ describe("#16278 private draft receipt verification", () => {
   it("refuses contradictory completion summary (done_count 49 or mismatched grader) at 50 and completes on valid retry (Checker 7893514426)", async () => {
     for (const badSummary of [
       { label: "done_count 49", patch: { completed_count: 49, done_count: 49 } },
+      { label: "done_count 51", patch: { completed_count: 51, done_count: 51 } },
       { label: "mismatched grader", patch: { grader: "user:999" } },
+      { label: "missing grader", patch: { grader: null } },
     ] as const) {
       await act(async () => {
         root?.unmount();
@@ -435,6 +441,88 @@ describe("#16278 private draft receipt verification", () => {
 
       expect(container.textContent).not.toContain("Could not verify completion");
       expect(container.textContent).toContain("50 of 50 cards finished");
+      void badSummary.label;
+    }
+  });
+
+  it("refuses contradictory summary when reopening a completed private draft (Checker 7893939007)", async () => {
+    for (const badSummary of [
+      { label: "done_count 49", patch: { completed_count: 49, done_count: 49 } },
+      { label: "done_count 51", patch: { completed_count: 51, done_count: 51 } },
+      { label: "mismatched grader", patch: { grader: "user:999" } },
+    ] as const) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      read.mockImplementation(async (url: string) => {
+        if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
+          return {
+            batch_id: BATCH_ID,
+            total_items: 50,
+            completed_count: 50,
+            done_count: 50,
+            grader: "user:101",
+            labelers: [],
+            other_labeler_count: 0,
+            peer_overlap_items: 0,
+            peer_matched_items: 0,
+            peer_agreement_rate: null,
+            answer_counts: { great: 0, keep: 50, fix: 0, dull: 0, drop: 0 },
+            check_performance: {
+              planted_seen: 0,
+              planted_caught: 0,
+              known_clean_seen: 0,
+              known_clean_kept: 0,
+              passed: null,
+            },
+            ...badSummary.patch,
+          };
+        }
+        if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+          return makeDetail("done");
+        }
+        return {
+          grader: "user:101",
+          batches: [
+            {
+              batch_id: BATCH_ID,
+              surface: SURFACE,
+              question_kind: "keep_fix_drop",
+              title: "Daily drafts · test-50",
+              short_label: "Daily drafts",
+              total_items: 50,
+              completed_count: 50,
+              example_count: 0,
+              used_for: "Private test.",
+              start_here: true,
+            },
+          ],
+        };
+      });
+
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+      await act(async () => {
+        root!.render(React.createElement(LabelPage));
+      });
+      await flush(10);
+
+      const summaryBtn = container.querySelector(
+        `button[data-summary-for="${BATCH_ID}"]`,
+      ) as HTMLButtonElement | null;
+      if (!summaryBtn) {
+        throw new Error(`Completed summary button not found. Screen: ${container.textContent?.slice(0, 200)}`);
+      }
+      await act(async () => {
+        summaryBtn.click();
+      });
+      await flush(10);
+
+      expect(container.textContent).toContain("Could not verify completion. Try again or reload the inbox.");
+      expect(container.textContent).not.toContain("50 of 50 cards finished");
+      expect(container.textContent).not.toContain("49 of 50 cards finished");
+      expect(container.textContent).not.toContain("51 of 50 cards finished");
       void badSummary.label;
     }
   });
