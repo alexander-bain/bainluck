@@ -83,6 +83,7 @@ local new_active = tonumber(ARGV[4]) or 0
 local expected_tok = tostring(ARGV[5] or '')
 local new_epoch = tonumber(ARGV[6]) or 0
 local new_acked = tonumber(ARGV[7]) or 0
+local new_outage_id = tostring(ARGV[8] or '')
 
 if not cur_raw then
   redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
@@ -102,13 +103,23 @@ end
 
 local old_ms = tonumber(cur.state_updated_at_ms) or 0
 local old_active = (cur.active_outage == true) and 1 or 0
+local old_acked = (cur.fail_acknowledged == true) and 1 or 0
+local old_outage_id = tostring(cur.outage_id or '')
 local old_tok = tostring(cur.state_token or '')
 
 if new_ms < old_ms then
   return 0
 end
-if old_active == 0 and new_active == 1 and new_acked == 1 then
-  return 2
+if new_active == 1 and new_acked == 1 then
+  if old_active == 0 then
+    return 2
+  end
+  if old_acked == 0 and old_tok ~= expected_tok then
+    return 2
+  end
+  if old_outage_id ~= '' and new_outage_id ~= old_outage_id then
+    return 2
+  end
 end
 if new_ms == old_ms then
   if not (old_active == 0 and new_active == 1 and new_acked == 0) then
@@ -184,6 +195,7 @@ def _persist_monitor_state_monotonic(
     new_active = next_state.get("active_outage") is True
     new_acked = next_state.get("fail_acknowledged") is True
     new_epoch = _nonneg_int(next_state.get("fail_retry_epoch")) or 0
+    new_outage_id = str(next_state.get("outage_id") or "")
     written_token = uuid.uuid4().hex
     next_state["state_updated_at"] = now_dt.isoformat()
     next_state["state_updated_at_ms"] = new_ms
@@ -204,6 +216,7 @@ def _persist_monitor_state_monotonic(
                 expected_token,
                 new_epoch,
                 1 if new_acked else 0,
+                new_outage_id,
             )
             res_code = int(res)
             if res_code == 1:
@@ -243,8 +256,16 @@ def _persist_monitor_state_monotonic(
                 parsed = _parse_iso_dt(existing.get("state_updated_at"))
                 old_ms = _state_timestamp_ms(parsed) if parsed is not None else 0
             old_active = existing.get("active_outage") is True
-            if new_epoch >= old_epoch and new_ms >= old_ms and not old_active and new_active and new_acked:
-                return ("needs_fresh_fail", "")
+            old_acked = existing.get("fail_acknowledged") is True
+            old_outage_id = str(existing.get("outage_id") or "")
+            old_tok = str(existing.get("state_token") or "")
+            if new_epoch >= old_epoch and new_ms >= old_ms and new_active and new_acked:
+                if not old_active:
+                    return ("needs_fresh_fail", "")
+                if not old_acked and old_tok != expected_token:
+                    return ("needs_fresh_fail", "")
+                if old_outage_id and new_outage_id != old_outage_id:
+                    return ("needs_fresh_fail", "")
             if _is_state_superseded(
                 existing,
                 new_ms,
@@ -1186,6 +1207,7 @@ def run_dnpl_alert_check(
     prev_category = previous_state.get("outage_category")
     prev_attempts = _nonneg_int(previous_state.get("fail_attempts")) or 0
     prev_retry_epoch = _nonneg_int(previous_state.get("fail_retry_epoch")) or 0
+    prev_outage_id = str(previous_state.get("outage_id") or "")
     prev_baseline_pending = previous_state.get("baseline_pending") is True
     prev_baseline_at = _parse_iso_dt(previous_state.get("baseline_observed_at")) if prev_baseline_pending else None
     next_state = result["next_state"]
@@ -1289,6 +1311,7 @@ def run_dnpl_alert_check(
                 now.isoformat(),
             )
         next_state["active_outage"] = False
+        next_state["outage_id"] = None
         next_state["outage_opened_at"] = None
         next_state["recovery_after"] = None
         next_state["outage_category"] = None
@@ -1424,6 +1447,7 @@ def run_dnpl_alert_check(
         next_state["baseline_observed_at"] = None
         if not prev_active:
             next_state["active_outage"] = True
+            next_state["outage_id"] = uuid.uuid4().hex
             next_state["outage_opened_at"] = now.isoformat()
             next_state["recovery_after"] = now.isoformat()
             next_state["outage_category"] = result["category"]
@@ -1431,6 +1455,7 @@ def run_dnpl_alert_check(
             next_state["fail_attempts"] = 0
         else:
             next_state["active_outage"] = True
+            next_state["outage_id"] = prev_outage_id or uuid.uuid4().hex
             next_state["outage_opened_at"] = prev_opened_at or now.isoformat()
             if result["category"] == "unavailable_evidence" or state_continuity_broken:
                 next_state["recovery_after"] = now.isoformat()
@@ -1453,8 +1478,10 @@ def run_dnpl_alert_check(
                 expected_token=expected_token,
             )
             if persist_status == "needs_fresh_fail":
-                # A healthy state replaced the earlier outage before this poll wrote:
-                # drop the pre-OK acknowledgment and persist a fresh unacked outage.
+                # Current Redis state is healthy, unacknowledged under another token,
+                # or belongs to a different outage_id: drop the stale ack and persist
+                # a fresh unacked outage so retries are never suppressed.
+                next_state["outage_id"] = uuid.uuid4().hex
                 next_state["fail_acknowledged"] = False
                 next_state["outage_opened_at"] = now.isoformat()
                 next_state["recovery_after"] = now.isoformat()
