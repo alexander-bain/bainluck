@@ -2380,8 +2380,6 @@ def evaluate_dnpl_alert(
         for ns in next_sources.values():
             ns.pop("last_failure_at", None)
             ns.pop("receipt_recovery_after", None)
-            ns.pop("rejected_future_live_at", None)
-            ns.pop("rejected_future_receipt_at", None)
         w_starts: list[datetime] = []
         pub_dts: list[datetime] = []
         for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
@@ -2409,6 +2407,24 @@ def evaluate_dnpl_alert(
                 next_sources[src]["clean_published_at"] = p_dt.isoformat()
             else:
                 next_sources[src].pop("clean_published_at", None)
+            rfl_dt = _parse_iso_dt(next_sources[src].get("rejected_future_live_at"))
+            if (
+                rfl_dt is not None
+                and s_res.get("category") != "quiet_period_ok"
+                and s_res.get("bound") is True
+                and p_dt is not None
+                and (p_dt - now).total_seconds() <= MAX_FUTURE_CLOCK_SKEW_S
+                and p_dt > rfl_dt
+            ):
+                next_sources[src].pop("rejected_future_live_at", None)
+            rfr_dt = _parse_iso_dt(next_sources[src].get("rejected_future_receipt_at"))
+            if (
+                rfr_dt is not None
+                and rcpt is not None
+                and _future_receipt_timestamp(rcpt, src, now) is None
+                and _receipt_window_after(ws, we, rfr_dt)
+            ):
+                next_sources[src].pop("rejected_future_receipt_at", None)
         clean_recovery_floor = (
             min(w_starts).isoformat() if len(w_starts) == len(PREVIEW_AUTHORITY_HEALTH_SOURCES) else None
         )
