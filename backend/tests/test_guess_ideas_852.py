@@ -352,6 +352,8 @@ def test_extra_sample_preserves_the_numbered_sets_and_their_order():
 
 @pytest.mark.asyncio
 async def test_extra_uses_same_access_and_requires_every_identity(store, monkeypatch):
+    from hashlib import sha256
+
     db, first, books = store
     rows = list(ideas.groups()[SET][:6])
     monkeypatch.setattr(ideas, "groups", lambda: {ideas.EXTRA: tuple(rows)})
@@ -370,7 +372,13 @@ async def test_extra_uses_same_access_and_requires_every_identity(store, monkeyp
         assert (await c.get(url, headers=auth("f"))).status_code == 200
         item = assigned["items"][0]
         vote = dict(
-            batch_id=ideas.EXTRA, position=1, item_key=item["item_key"], answer="keep"
+            batch_id=ideas.EXTRA,
+            position=1,
+            item_key=item["item_key"],
+            answer="keep",
+            displayed_title_sha256=sha256(
+                item["card"]["title"].strip().encode("utf-8")
+            ).hexdigest(),
         )
         assert (
             await c.post(ROOT + "/answers", headers=auth("o"), json=vote)
