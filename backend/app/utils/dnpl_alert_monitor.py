@@ -116,8 +116,106 @@ local same_outage_late_ack = (old_outage_id ~= '' and new_outage_id == old_outag
                               and expected_tok ~= '__UNOBSERVED__' and old_tok ~= expected_tok)
 local diff_outage_same_fp = (old_outage_id ~= '' and new_outage_id ~= old_outage_id
                              and old_fp ~= '' and new_fp == old_fp)
+local function iso_key(v)
+  if type(v) ~= 'string' or v == '' then
+    return nil
+  end
+  local y, mo, d, h, mi, s = string.match(
+    v, '^(%d%d%d%d)%-(%d%d)%-(%d%d)[T ](%d%d):(%d%d):(%d%d)'
+  )
+  if not y then
+    return nil
+  end
+  local f = string.match(
+    v, '^%d%d%d%d%-%d%d%-%d%d[T ]%d%d:%d%d:%d%d%.(%d+)'
+  ) or ''
+  if #f < 6 then
+    f = f .. string.rep('0', 6 - #f)
+  elseif #f > 6 then
+    f = string.sub(f, 1, 6)
+  end
+  return y .. mo .. d .. h .. mi .. s .. f
+end
+
+local function max_iso(a, b)
+  local ka = iso_key(a)
+  local kb = iso_key(b)
+  if ka and kb then
+    if kb > ka then return b else return a end
+  end
+  if ka then return a end
+  if kb then return b end
+  if type(a) == 'string' and a ~= '' then return a end
+  if type(b) == 'string' and b ~= '' then return b end
+  return nil
+end
+
 if new_active == 1 and old_active == 1 and old_acked == 1
    and (same_outage_late_ack or diff_outage_same_fp) then
+  local ok_n, nxt = pcall(cjson.decode, payload)
+  if ok_n and type(nxt) == 'table' then
+    local merged = cur
+    merged.active_outage = true
+    merged.fail_acknowledged = true
+    if type(merged.outage_id) ~= 'string' or merged.outage_id == '' then
+      if type(nxt.outage_id) == 'string' and nxt.outage_id ~= '' then
+        merged.outage_id = nxt.outage_id
+      end
+    end
+    if type(merged.outage_opened_at) ~= 'string' or merged.outage_opened_at == '' then
+      if type(nxt.outage_opened_at) == 'string' and nxt.outage_opened_at ~= '' then
+        merged.outage_opened_at = nxt.outage_opened_at
+      end
+    end
+    if type(merged.outage_category) ~= 'string' or merged.outage_category == '' then
+      if type(nxt.outage_category) == 'string' and nxt.outage_category ~= '' then
+        merged.outage_category = nxt.outage_category
+      end
+    end
+    if type(merged.outage_fingerprint) ~= 'string' or merged.outage_fingerprint == '' then
+      if type(nxt.outage_fingerprint) == 'string' and nxt.outage_fingerprint ~= '' then
+        merged.outage_fingerprint = nxt.outage_fingerprint
+      end
+    end
+    merged.fail_attempts = math.max(tonumber(cur.fail_attempts) or 0, tonumber(nxt.fail_attempts) or 0)
+    merged.fail_retry_epoch = math.max(old_epoch, tonumber(nxt.fail_retry_epoch) or 0)
+    if type(nxt.state_updated_at) == 'string' and nxt.state_updated_at ~= '' then
+      merged.state_updated_at = nxt.state_updated_at
+    end
+    if type(nxt.state_updated_at_ms) == 'number' then
+      merged.state_updated_at_ms = nxt.state_updated_at_ms
+    end
+    if type(nxt.state_token) == 'string' and nxt.state_token ~= '' then
+      merged.state_token = nxt.state_token
+    end
+    if type(nxt.monitor_instance_id) == 'string' and nxt.monitor_instance_id ~= '' then
+      merged.monitor_instance_id = nxt.monitor_instance_id
+    end
+    local rec = max_iso(cur.recovery_after, nxt.recovery_after)
+    if rec ~= nil then
+      merged.recovery_after = rec
+    end
+    local merged_sources = (type(cur.sources) == 'table') and cur.sources or {}
+    if type(nxt.sources) == 'table' then
+      for src, inc_src in pairs(nxt.sources) do
+        if type(inc_src) == 'table' then
+          local cur_src = (type(merged_sources[src]) == 'table') and merged_sources[src] or {}
+          local old_lf = cur_src.last_failure_at
+          local old_rw = cur_src.last_receipt_window_end
+          for k, v in pairs(inc_src) do
+            cur_src[k] = v
+          end
+          cur_src.last_failure_at = max_iso(old_lf, inc_src.last_failure_at)
+          cur_src.last_receipt_window_end = max_iso(old_rw, inc_src.last_receipt_window_end)
+          merged_sources[src] = cur_src
+        end
+      end
+    end
+    if next(merged_sources) ~= nil or type(cur.sources) == 'table' then
+      merged.sources = merged_sources
+    end
+    redis.call('SET', KEYS[1], cjson.encode(merged), 'EX', ttl_s)
+  end
   return 3
 end
 if new_active == 1 and new_acked == 1 then
@@ -187,6 +285,75 @@ def _is_state_superseded(
             if expected_token != "__UNOBSERVED__" and old_tok != expected_token:
                 return True
     return False
+
+
+def _max_iso_str(a: Any, b: Any) -> Optional[str]:
+    dt_a = _parse_iso_dt(a)
+    dt_b = _parse_iso_dt(b)
+    if dt_a is not None and dt_b is not None:
+        return b if dt_b > dt_a else a
+    if dt_a is not None:
+        return a
+    if dt_b is not None:
+        return b
+    if isinstance(a, str) and a:
+        return a
+    if isinstance(b, str) and b:
+        return b
+    return None
+
+
+def _merge_acked_outage_state(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    """Merge newer outage evidence into an already-acknowledged outage without dropping ack."""
+    merged = dict(existing)
+    merged["active_outage"] = True
+    merged["fail_acknowledged"] = True
+    merged["outage_id"] = existing.get("outage_id") or incoming.get("outage_id")
+    merged["outage_opened_at"] = existing.get("outage_opened_at") or incoming.get("outage_opened_at")
+    merged["outage_category"] = existing.get("outage_category") or incoming.get("outage_category")
+    merged["outage_fingerprint"] = existing.get("outage_fingerprint") or incoming.get("outage_fingerprint")
+    merged["fail_attempts"] = max(
+        _nonneg_int(existing.get("fail_attempts")) or 0,
+        _nonneg_int(incoming.get("fail_attempts")) or 0,
+    )
+    merged["fail_retry_epoch"] = max(
+        _nonneg_int(existing.get("fail_retry_epoch")) or 0,
+        _nonneg_int(incoming.get("fail_retry_epoch")) or 0,
+    )
+    merged["state_updated_at"] = incoming.get("state_updated_at") or existing.get("state_updated_at")
+    merged["state_updated_at_ms"] = incoming.get("state_updated_at_ms", existing.get("state_updated_at_ms"))
+    merged["state_token"] = incoming.get("state_token") or existing.get("state_token")
+    merged["monitor_instance_id"] = incoming.get("monitor_instance_id") or existing.get("monitor_instance_id")
+    rec = _max_iso_str(existing.get("recovery_after"), incoming.get("recovery_after"))
+    if rec is not None:
+        merged["recovery_after"] = rec
+
+    old_sources = existing.get("sources") if isinstance(existing.get("sources"), dict) else {}
+    inc_sources = incoming.get("sources") if isinstance(incoming.get("sources"), dict) else {}
+    merged_sources: dict[str, Any] = {}
+    for src, src_val in old_sources.items():
+        merged_sources[src] = dict(src_val) if isinstance(src_val, dict) else src_val
+    for src, inc_src in inc_sources.items():
+        if not isinstance(inc_src, dict):
+            continue
+        cur_src = dict(merged_sources.get(src)) if isinstance(merged_sources.get(src), dict) else {}
+        old_lf = cur_src.get("last_failure_at")
+        old_rw = cur_src.get("last_receipt_window_end")
+        cur_src.update(inc_src)
+        best_lf = _max_iso_str(old_lf, inc_src.get("last_failure_at"))
+        if best_lf is not None:
+            cur_src["last_failure_at"] = best_lf
+        else:
+            cur_src.pop("last_failure_at", None)
+        best_rw = _max_iso_str(old_rw, inc_src.get("last_receipt_window_end"))
+        if best_rw is not None:
+            cur_src["last_receipt_window_end"] = best_rw
+        else:
+            cur_src.pop("last_receipt_window_end", None)
+        merged_sources[src] = cur_src
+    if merged_sources or isinstance(existing.get("sources"), dict):
+        merged["sources"] = merged_sources
+    return merged
 
 
 def _persist_monitor_state_monotonic(
@@ -294,6 +461,16 @@ def _persist_monitor_state_monotonic(
                 and old_acked
                 and (same_outage_late_ack or diff_outage_same_fp)
             ):
+                merged = _merge_acked_outage_state(existing, next_state)
+                try:
+                    redis_client.set(
+                        MONITOR_STATE_REDIS_KEY,
+                        json.dumps(merged),
+                        ex=MONITOR_STATE_REDIS_TTL_S,
+                    )
+                except Exception:
+                    logger.debug("dnpl_alert_monitor merged ack state persist failed", exc_info=True)
+                    return ("error", "")
                 return ("already_acked", "")
             if new_epoch >= old_epoch and new_ms >= old_ms and new_active and new_acked:
                 if not old_active:
@@ -1534,6 +1711,7 @@ def run_dnpl_alert_check(
                 superseded = True
                 deduplicated = True
                 confirmed_delivery = True
+                _clear_fallback_state(redis_client, env_var)
             elif persist_status == "superseded":
                 if expected_token == "__UNOBSERVED__":
                     # Unread Redis hit a higher epoch/timestamp: never silently drop
