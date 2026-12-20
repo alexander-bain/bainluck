@@ -1050,6 +1050,36 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         const countedMap = refreshed.counted_answers && typeof refreshed.counted_answers === "object" && !Array.isArray(refreshed.counted_answers)
           ? refreshed.counted_answers
           : undefined;
+        const verifiedEntry = verifiedIdeasProgressRef.current.get(
+          `${expectedGrader}\0${detailSnapshot.batch_id}`,
+        );
+        const knownCompletedFloor = Math.max(
+          detailSnapshot.already_completed,
+          verifiedEntry?.completed_count ?? 0,
+        );
+        const refreshedCompleted = refreshed.already_completed;
+        const regressedProgress =
+          typeof refreshedCompleted !== "number" ||
+          !Number.isSafeInteger(refreshedCompleted) ||
+          refreshedCompleted < knownCompletedFloor;
+        const priorSavedKeys =
+          ideasSavedAnswersRef.current.batchId === detailSnapshot.batch_id
+            ? ideasSavedAnswersRef.current.byKey
+            : null;
+        const lostConfirmedAnswer = Boolean(
+          priorSavedKeys &&
+            Array.from(priorSavedKeys.keys()).some(
+              (k) =>
+                refreshed.items.some((it) => it.item_key === k) ||
+                (countedMap !== undefined &&
+                  (countedMap[k] === undefined || countedMap[k] !== priorSavedKeys.get(k))),
+            ),
+        );
+        if (regressedProgress || lostConfirmedAnswer) {
+          setUncertainIdeasItemKey(itemKey);
+          setError("Could not confirm whether your answer saved. Check saved status before trying again.");
+          return;
+        }
         const countedRaw = countedMap?.[itemKey];
         const stillPending = refreshed.items.some((it) => it.item_key === itemKey);
         if (countedRaw !== undefined && (typeof countedRaw !== "string" || !allowedValues.has(countedRaw))) {

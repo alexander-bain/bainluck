@@ -12,11 +12,12 @@ import { batchesPath, batchDetailPath, batchSummaryPath } from "@/lib/ranking/un
 jest.mock("@/components/AuthProvider", () => ({
   useOptionalAuthContext: () => ({ user: { uid: "acct-owner" } }),
 }));
+let mockAccess = "owner";
 let mockSecret = "";
 jest.mock("@/components/admin/AdminAuthProvider", () => ({
   __esModule: true,
   default: ({ children }: { children: React.ReactNode }) => children,
-  useAdminAuth: () => ({ mode: "account", accessLevel: "owner", secret: mockSecret, email: null }),
+  useAdminAuth: () => ({ mode: "account", accessLevel: mockAccess, secret: mockSecret, email: null }),
 }));
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
@@ -3036,3 +3037,146 @@ test("different account switching in after Helper finished 2/2 can open and answ
   expect(write).toHaveBeenCalledTimes(1);
   expect(detailCalls).toBe(2);
 });
+
+test.each([
+  { role: "owner" as const, failMode: "network" as const },
+  { role: "labeler" as const, failMode: "unreadable" as const },
+  { role: "owner" as const, failMode: "conflict" as const },
+])(
+  "stale status reply losing acknowledged card keeps lost save uncertain ($role, $failMode)",
+  async ({ role, failMode }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const BATCH4 = "label-guess-ideas-v1-stale-4";
+      const make4Detail = (done: number) => ({
+        ...EXTRA_META,
+        batch_id: BATCH4,
+        grader: "Helper",
+        total_items: 4,
+        completed_count: done,
+        already_completed: done,
+        examples: [],
+        instructions: ["Great and Keep stay separate."],
+        choices: CHOICES,
+        items: [1, 2, 3, 4]
+          .filter((pos) => pos > done)
+          .map((pos) => ({
+            item_key: `fun:kalshi:stale4-${pos}`,
+            position: pos,
+            kind: "keep_fix_drop",
+            prompt: "Would you want to guess the chance?",
+            card: {
+              title: `Will it snow at Paperport Stale ${pos}?`,
+              category: "weather",
+              date_line: "",
+              layout: "bare",
+              preview_rows: [],
+              what_to_check: [],
+              footer_note: "From the archive.",
+            },
+          })),
+      });
+      const openingDetail = make4Detail(1);
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH4}`);
+      let statusMode: "opening" | "stale" | "fresh_unsaved" | "fresh_saved" = "opening";
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: "Helper",
+            batches: [{ ...EXTRA_META, batch_id: BATCH4, total_items: 4, completed_count: 1 }],
+          };
+        }
+        if (path === batchDetailPath(BATCH4)) {
+          if (statusMode === "opening" || statusMode === "stale") return openingDetail;
+          if (statusMode === "fresh_unsaved") return make4Detail(2);
+          return {
+            ...make4Detail(3),
+            counted_answers: {
+              "fun:kalshi:stale4-2": "keep",
+              "fun:kalshi:stale4-3": "great",
+            },
+            counted_title_sha256: {
+              "fun:kalshi:stale4-2": sha256Hex("Will it snow at Paperport Stale 2?"),
+              "fun:kalshi:stale4-3": sha256Hex("Will it snow at Paperport Stale 3?"),
+            },
+          };
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+      write
+        .mockImplementationOnce(async (_url, _secret, req) => {
+          const body = JSON.parse(String(req.body));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: "ok",
+              batch_id: BATCH4,
+              surface: SURFACE,
+              grader: "Helper",
+              item_key: body.item_key,
+              position: body.position,
+              answer: body.answer,
+            }),
+          };
+        })
+        .mockImplementationOnce(async () => {
+          statusMode = "stale";
+          if (failMode === "network") throw new Error("Network dropped");
+          if (failMode === "conflict") {
+            return {
+              ok: false,
+              status: 409,
+              text: async () => JSON.stringify({ detail: "Already saved as great." }),
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => {
+              throw new Error("Truncated body");
+            },
+          };
+        });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      // Acknowledge card 2 (progress 1 -> 2)
+      await clickButton("Keep");
+      expect(host.textContent).toContain("Paperport Stale 3");
+
+      // Card 3 loses reply / returns unreadable / 409, then status replays stale 1/4 detail
+      await clickButton("Great");
+      expect(host.textContent).toContain(
+        "Could not confirm whether your answer saved. Check saved status before trying again.",
+      );
+      expect(host.textContent).not.toContain("Nothing was saved for this card.");
+      expect(host.textContent).toContain("Check saved status");
+      expect(write).toHaveBeenCalledTimes(2);
+
+      // Clicking a choice while uncertain must NOT send another POST
+      await clickButton("Drop");
+      expect(write).toHaveBeenCalledTimes(2);
+
+      if (failMode === "network") {
+        // Fresh unsaved 2/4 allows retry cleanly
+        statusMode = "fresh_unsaved";
+        await clickButton("Check saved status");
+        expect(host.textContent).toContain("Nothing was saved for this card. You can try again.");
+      } else {
+        // Fresh saved 3/4 advances cleanly to card 4
+        statusMode = "fresh_saved";
+        await clickButton("Check saved status");
+        expect(host.textContent).toContain("Paperport Stale 4");
+        expect(host.textContent).toContain("Already saved as Great.");
+      }
+      expect(write).toHaveBeenCalledTimes(2);
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
