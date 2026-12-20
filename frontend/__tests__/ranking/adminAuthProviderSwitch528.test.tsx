@@ -1096,4 +1096,151 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
       Object.defineProperty(window, "matchMedia", { writable: true, value: origMatchMedia });
     }
   });
+
+  it("returning to original credential during a same-account refresh restores direct picks and parked 429 retries (Checker 7894986946)", async () => {
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: (query: string) => ({
+        matches: query.includes("min-width"),
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      }),
+    });
+
+    try {
+      const deck = {
+        slate_id: "call528-slate-01",
+        pair: "p3",
+        captured_at: new Date().toISOString(),
+        left: [{ card: { id: "l1" } }],
+        right: [{ card: { id: "r1" } }],
+        already_picked: false,
+      };
+      const rateLimitRes = {
+        ok: false,
+        status: 429,
+        headers: { get: () => "0.1" },
+        clone: () => ({ json: async () => ({ retry_after: 0.1 }) }),
+        text: async () => JSON.stringify({ detail: "busy", retry_after: 0.1 }),
+        json: async () => ({ detail: "busy", retry_after: 0.1 }),
+      } as unknown as Response;
+      const okRes = {
+        ok: true,
+        status: 200,
+        json: async () => ({ status: "ok" }),
+        text: async () => JSON.stringify({ status: "ok" }),
+      } as Response;
+
+      for (const withPendingRetry of [false, true] as const) {
+        mockAdminFetch.mockReset();
+        mockAdminFetchJSON.mockReset();
+        mockGetIdTokenAfterAuthReady.mockReset();
+        mockGetIdToken.mockReset();
+        mockUser = { uid: "uid-maya", email: "maya@example.com" };
+        window.history.replaceState({}, "", "/grade/pair");
+
+        let resolveA2: ((val: unknown) => void) | null = null;
+        mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya-1");
+        mockGetIdToken.mockResolvedValue("tok-maya-1");
+        mockAdminFetchJSON.mockImplementation(async (url: string, tok: string) => {
+          if (url === "/api/admin/access-levels/me") {
+            if (tok === "tok-maya-1") {
+              return { authorized: true, user_id: 101, email: "maya@example.com", access_level: "owner" };
+            }
+            if (tok === "tok-maya-2") {
+              return new Promise((resolve) => {
+                resolveA2 = resolve;
+              });
+            }
+          }
+          if (url.startsWith("/api/admin/ranking/pair")) return deck;
+          throw new Error(`Unexpected url: ${url} (tok=${tok})`);
+        });
+        if (withPendingRetry) {
+          mockAdminFetch.mockResolvedValueOnce(rateLimitRes).mockResolvedValueOnce(okRes);
+        } else {
+          mockAdminFetch.mockResolvedValueOnce(okRes);
+        }
+
+        await act(async () => {
+          root?.unmount();
+        });
+        root = createRoot(container);
+        await act(async () => {
+          root?.render(<PairPage />);
+        });
+        await flush();
+
+        const noLabel = Array.from(container.querySelectorAll("label")).find((l) => l.textContent?.trim() === "No");
+        await act(async () => {
+          (noLabel?.querySelector("input[type='radio']") as HTMLInputElement | null)?.click();
+        });
+        const leftBtn = () =>
+          Array.from(container.querySelectorAll("button")).find((b) =>
+            b.textContent?.includes("Left is better"),
+          ) as HTMLButtonElement | undefined;
+
+        if (withPendingRetry) {
+          await act(async () => {
+            leftBtn()?.click();
+          });
+          expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+        }
+
+        // Step 1: focus observes changed same-account credential A2 (whoami held).
+        mockGetIdToken.mockResolvedValueOnce("tok-maya-2");
+        await act(async () => {
+          window.dispatchEvent(new Event("focus"));
+        });
+        await flush();
+        expect(resolveA2).not.toBeNull();
+
+        // Step 2: online returns original credential A1.
+        mockGetIdToken.mockResolvedValue("tok-maya-1");
+        await act(async () => {
+          window.dispatchEvent(new Event("online"));
+        });
+        await flush();
+
+        if (withPendingRetry) {
+          await act(async () => {
+            await new Promise((r) => setTimeout(r, 175));
+          });
+          await flush();
+        }
+
+        // Step 3: resolve A2 to same authorized account, then focus again with A1.
+        await act(async () => {
+          resolveA2?.({ authorized: true, user_id: 101, email: "maya@example.com", access_level: "owner" });
+        });
+        await flush();
+        await act(async () => {
+          window.dispatchEvent(new Event("focus"));
+        });
+        await flush();
+
+        if (withPendingRetry) {
+          expect(mockAdminFetch).toHaveBeenCalledTimes(2);
+          expect(mockAdminFetch.mock.calls[1][1]).toBe("tok-maya-1");
+        } else {
+          expect(leftBtn()?.disabled).toBe(false);
+          await act(async () => {
+            leftBtn()?.click();
+          });
+          await flush();
+          expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+          expect(mockAdminFetch.mock.calls[0][1]).toBe("tok-maya-1");
+        }
+        expect(container.textContent).toContain("Saved: Left is better.");
+      }
+    } finally {
+      Object.defineProperty(window, "matchMedia", { writable: true, value: origMatchMedia });
+    }
+  });
 });

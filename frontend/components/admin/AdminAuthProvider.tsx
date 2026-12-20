@@ -254,7 +254,10 @@ export default function AdminAuthProvider({
           return;
         }
         if (myRefreshGen !== refreshGenRef.current) return;
-        if (token === authSecretRef.current) return;
+        if (token === authSecretRef.current) {
+          setCredentialPending(false);
+          return;
+        }
         // A different credential was observed: freeze the current form and any
         // pending retries immediately while identity verification is in flight.
         setCredentialPending(true);
