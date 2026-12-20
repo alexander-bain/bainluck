@@ -4677,8 +4677,6 @@ async def get_unified_label_batch(
         allowed_categories=allowed_categories,
         completed_order=completed_order,
     )
-    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
-        payload["counted_answers"] = answered_map
     if spec.get("used_for"):
         payload["used_for"] = spec["used_for"]
     # Only summarize checks that this helper ALREADY answered (never reveal un-answered checks).
@@ -4714,6 +4712,8 @@ async def get_unified_label_batch(
     payload["flagged_resolved_count"] = resolved_summary["resolved_count"]
     payload["flagged_resolved_message"] = resolved_summary["banner_message"]
     payload["flagged_changes"] = resolved_summary.get("flagged_changes", [])
+    if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+        payload["counted_answers"] = answered_map
     return payload
 
 

@@ -666,19 +666,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     [isAccountLabeler, accountDisplayName, nameInput, selectedBatchId, secret, clearSecret, guideSeenMap, loadSummary, read, local, canCompare],
   );
 
-  const finishExamples = () => {
-    if (!batchDetail || !grader) return;
-    markExamplesCompleted(batchDetail.batch_id);
-    setExamplesDoneMap((prev) => ({ ...prev, [batchDetail.batch_id]: true }));
-    if (batchDetail.items.length === 0) {
-      setStage("summary");
-      void loadSummary(batchDetail, grader);
-    } else {
-      setItemIdx(0);
-      setStage("batch");
-    }
-  };
-
   const reconcileIdeasSave = useCallback(
     async (detailSnapshot: UnifiedBatchDetailResponse, itemKey: string, graderName: string) => {
       setReconcilingIdeasSave(true);
@@ -734,6 +721,21 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     },
     [read, secret, isAccountLabeler, loadSummary],
   );
+  const reconcileIdeasSaveRef = useRef(reconcileIdeasSave);
+  reconcileIdeasSaveRef.current = reconcileIdeasSave;
+
+  const finishExamples = () => {
+    if (!batchDetail || !grader) return;
+    markExamplesCompleted(batchDetail.batch_id);
+    setExamplesDoneMap((prev) => ({ ...prev, [batchDetail.batch_id]: true }));
+    if (batchDetail.items.length === 0) {
+      setStage("summary");
+      void loadSummary(batchDetail, grader);
+    } else {
+      setItemIdx(0);
+      setStage("batch");
+    }
+  };
 
   const submitAnswer = useCallback(
     async (
@@ -816,7 +818,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           }
           if (isIdeasBatch && res.status === 409) {
             if (/already saved/i.test(text)) {
-              await reconcileIdeasSave(batchDetail, item.item_key, grader);
+              await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader);
               return;
             }
             setStaleWordingReload(true);
@@ -842,7 +844,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             answerPayload.position !== item.position ||
             answerPayload.answer !== answer)
         ) {
-          await reconcileIdeasSave(batchDetail, item.item_key, grader);
+          await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader);
           return;
         }
         if (showEarnings && answerPayload?.earning_detail != null) {
@@ -889,7 +891,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       } catch (e: unknown) {
         clearNotice();
         if (batchDetail.batch_id.startsWith("label-guess-ideas-v1-")) {
-          await reconcileIdeasSave(batchDetail, item.item_key, grader);
+          await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader);
           return;
         }
         setError(!inInbox && !comparing && e instanceof Error ? e.message : "Could not save answer");
@@ -897,7 +899,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, reconcileIdeasSave, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
   );
 
   const handleChoiceTrigger = useCallback(
