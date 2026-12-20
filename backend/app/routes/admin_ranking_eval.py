@@ -1812,6 +1812,22 @@ class PairPickIn(BaseModel):
 #: The fixed note a pick carries, e.g. ``opened_discover_today=no``.
 OPENED_NOTE = "opened_discover_today={}"
 
+_PAIR_PICK_LOCKS: dict[tuple[str, str, str], asyncio.Lock] = {}
+
+
+def _pair_pick_lock(slate_id: str, pair: str, grader: str) -> asyncio.Lock:
+    key = (slate_id, pair, grader)
+    lock = _PAIR_PICK_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _PAIR_PICK_LOCKS[key] = lock
+    return lock
+
+
+def _pair_pick_advisory_key(slate_id: str, pair: str, grader: str) -> int:
+    digest = hashlib.sha256(f"pair-pick:{slate_id}:{pair}:{grader}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
 
 @router.post("/pair-picks")
 async def post_pair_pick(
@@ -1870,37 +1886,50 @@ async def post_pair_pick(
             # Explicit-pair unit tests may omit a stored slate snapshot; record missing-snapshot marker.
             pair_card = None
             missing_reason = "pair_slate_unavailable"
-    # The first saved pick stands: a pick made again after grading that morning's
-    # deck is no longer blind.
-    earlier = (await db.execute(
-        select(RankingGrade).where(
-            RankingGrade.surface == SURFACE_PAIR,
-            RankingGrade.slate_id == body.slate_id,
-            RankingGrade.item_key == f"pair:{body.pair}",
-            RankingGrade.grader == grader,
+    # The first saved pick stands: serialize concurrent checks+inserts per
+    # (slate_id, pair, grader) in-process and with pg_advisory_xact_lock on Postgres.
+    async with _pair_pick_lock(body.slate_id, body.pair, grader):
+        bind = getattr(db, "bind", None)
+        if bind is None and callable(getattr(db, "get_bind", None)):
+            try:
+                bind = db.get_bind()
+            except Exception:
+                bind = None
+        dialect = getattr(bind, "dialect", None)
+        if getattr(dialect, "name", None) == "postgresql":
+            await db.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"),
+                {"key": _pair_pick_advisory_key(body.slate_id, body.pair, grader)},
+            )
+        earlier = (await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == SURFACE_PAIR,
+                RankingGrade.slate_id == body.slate_id,
+                RankingGrade.item_key == f"pair:{body.pair}",
+                RankingGrade.grader == grader,
+            )
+        )).scalars().all()
+        if earlier:
+            raise HTTPException(status_code=409, detail="already picked")
+        if body.choice == "none":
+            meaning = "none"
+        else:
+            left_is_candidate = candidate_on_left(body.slate_id, body.pair)
+            meaning = "candidate" if (body.choice == "left") == left_is_candidate else "served"
+        grade_row = build_ranking_grade(
+            slate_id=body.slate_id,
+            surface=SURFACE_PAIR,
+            grader=grader,
+            expert=True,
+            position=1,
+            item_key=f"pair:{body.pair}",
+            grade=_PAIR_TO_DB_GRADE[meaning],
+            note=OPENED_NOTE.format("yes" if body.opened_discover_today else "no"),
+            served_card=pair_card,
+            missing_reason=missing_reason,
         )
-    )).scalars().all()
-    if earlier:
-        raise HTTPException(status_code=409, detail="already picked")
-    if body.choice == "none":
-        meaning = "none"
-    else:
-        left_is_candidate = candidate_on_left(body.slate_id, body.pair)
-        meaning = "candidate" if (body.choice == "left") == left_is_candidate else "served"
-    grade_row = build_ranking_grade(
-        slate_id=body.slate_id,
-        surface=SURFACE_PAIR,
-        grader=grader,
-        expert=True,
-        position=1,
-        item_key=f"pair:{body.pair}",
-        grade=_PAIR_TO_DB_GRADE[meaning],
-        note=OPENED_NOTE.format("yes" if body.opened_discover_today else "no"),
-        served_card=pair_card,
-        missing_reason=missing_reason,
-    )
-    db.add(grade_row)
-    await db.commit()
+        db.add(grade_row)
+        await db.commit()
     return {"status": "ok"}
 
 

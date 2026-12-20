@@ -423,4 +423,137 @@ describe("Call 528: Discover pair authenticated binding and verified completion"
     expect(body.choice).toBe("right");
     expect(container.textContent).toContain("Saved: Right is better.");
   });
+
+  it("429 retry never crosses an account switch (Checker 7891190166 finding 1)", async () => {
+    mockFetchJSON.mockResolvedValue(makeDeck({ already_picked: false }));
+    const rateLimitRes = {
+      ok: false,
+      status: 429,
+      headers: { get: () => "0.08" },
+      clone: () => ({ json: async () => ({ retry_after: 0.08 }) }),
+      text: async () => JSON.stringify({ detail: "busy", retry_after: 0.08 }),
+      json: async () => ({ detail: "busy", retry_after: 0.08 }),
+    } as unknown as Response;
+    mockFetch.mockResolvedValue(rateLimitRes);
+
+    await act(async () => {
+      root?.render(React.createElement(PairPage));
+    });
+    await flush();
+
+    await act(async () => {
+      clickRadio(container, "No");
+    });
+    await act(async () => {
+      clickButton(container, "Left is better");
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Switch to Devon before the 429 retry fires.
+    mockAuth.secret = "token-devon";
+    mockAuth.email = "devon@example.com";
+    await act(async () => {
+      root?.render(React.createElement(PairPage));
+    });
+    await flush();
+
+    // Wait past the retry delay: NO retry may fire under Devon or Maya's old save.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    await flush();
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0][1]).toBe("token-maya");
+    expect(container.textContent).not.toContain("Saved:");
+    expect(container.textContent).not.toContain("The first pick stands");
+    // Devon's buttons remain usable (not stuck disabled).
+    await act(async () => {
+      clickRadio(container, "Yes");
+    });
+    const leftBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Left is better"),
+    );
+    expect(leftBtn?.disabled).toBe(false);
+  });
+
+  it("delayed save on A never leaves B stuck saving, and absent emails do not inherit completion (Checker 7891190166 finding 2)", async () => {
+    let resolveLateSave: ((r: Response) => void) | null = null;
+    mockAuth.email = null;
+    mockAuth.secret = "token-account-a";
+    mockFetchJSON.mockResolvedValue(makeDeck({ already_picked: false }));
+    mockFetch.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLateSave = resolve;
+        }),
+    );
+
+    await act(async () => {
+      root?.render(React.createElement(PairPage));
+    });
+    await flush();
+    await act(async () => {
+      clickRadio(container, "No");
+    });
+    await act(async () => {
+      clickButton(container, "Left is better");
+    });
+
+    // Switch to a second account whose email is also null.
+    mockAuth.secret = "token-account-b";
+    mockAuth.email = null;
+    mockFetchJSON.mockResolvedValue(makeDeck({ already_picked: false }));
+    await act(async () => {
+      root?.render(React.createElement(PairPage));
+    });
+    await flush();
+
+    await act(async () => {
+      clickRadio(container, "No");
+    });
+    const btnB = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Right is better"),
+    );
+    expect(btnB?.disabled).toBe(false);
+
+    await act(async () => {
+      resolveLateSave?.(jsonResponse({ status: "ok" }, 200));
+    });
+    await flush();
+    expect(container.textContent).not.toContain("Saved: Left is better.");
+    expect(container.textContent).not.toContain("The first pick stands");
+  });
+
+  it("legacy secret mode keeps name input visible while typing beyond first character", async () => {
+    mockAuth.mode = "secret";
+    mockAuth.secret = "legacy-secret";
+    mockAuth.email = null;
+    mockAuth.accessLevel = "token";
+    localStorage.clear();
+    mockFetchJSON.mockResolvedValue(makeDeck({ already_picked: false }));
+
+    await act(async () => {
+      root?.render(React.createElement(PairPage));
+    });
+    await flush();
+
+    const input = container.querySelector("input[placeholder='Your name']") as HTMLInputElement | null;
+    expect(input).not.toBeNull();
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      nativeSetter?.call(input, "M");
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+      input?.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(container.querySelector("input[placeholder='Your name']")).not.toBeNull();
+    await act(async () => {
+      nativeSetter?.call(input, "Maya");
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+      input?.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const afterInput = container.querySelector("input[placeholder='Your name']") as HTMLInputElement | null;
+    expect(afterInput).not.toBeNull();
+    expect(afterInput?.value).toBe("Maya");
+  });
 });

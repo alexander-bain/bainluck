@@ -68,12 +68,17 @@ function PairSession() {
   const isAccountMode = mode === "account";
   const secretRef = useRef(secret);
   secretRef.current = secret;
-  const sessionKey = isAccountMode ? `account:${email ?? ""}` : `secret:${secret}`;
+  const sessionKey = isAccountMode
+    ? email
+      ? `account:${email}`
+      : `account-token:${secret}`
+    : `secret:${secret}`;
   const sessionGenRef = useRef(0);
   const [ref, setRef] = useState<{ slate: string | null; pair: string | null } | null | undefined>(undefined);
   const [deck, setDeck] = useState<PairDeck | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [grader, setGrader] = useState("");
+  const [showLegacyNameInput, setShowLegacyNameInput] = useState(false);
   const [saved, setSaved] = useState<PairChoice | null>(null);
   const [saving, setSaving] = useState(false);
   // Amendment 2: asked before the columns, stored with the pick.
@@ -90,19 +95,24 @@ function PairSession() {
   useEffect(() => {
     if (isAccountMode) {
       setGrader("");
+      setShowLegacyNameInput(false);
       return;
     }
     try {
-      setGrader(localStorage.getItem(GRADER_KEY) || "");
+      const stored = localStorage.getItem(GRADER_KEY) || "";
+      setGrader(stored);
+      setShowLegacyNameInput(!normalizeGraderName(stored));
     } catch {
       // storage unavailable: the grader types a name
+      setShowLegacyNameInput(true);
     }
-  }, [isAccountMode]);
+  }, [isAccountMode, sessionKey]);
 
   useEffect(() => {
     if (!ref) return;
     let cancelled = false;
     sessionGenRef.current += 1;
+    setSaving(false);
     setDeck(null);
     setError(null);
     setSaved(null);
@@ -151,6 +161,7 @@ function PairSession() {
     const legacyName = isAccountMode ? "" : normalizeGraderName(grader);
     if (!deck || (!isAccountMode && !legacyName) || saving || opened === null || saved || alreadyPicked) return;
     const myGen = sessionGenRef.current;
+    const sentSecret = secretRef.current;
     setSaving(true);
     setError(null);
     try {
@@ -169,8 +180,30 @@ function PairSession() {
         opened_discover_today: opened === true,
       });
       const res = await saveWithOneRetry(
-        () => adminFetch("/api/admin/ranking/pair-picks", secretRef.current, { method: "POST", headers: { "Content-Type": "application/json" }, body }),
-        (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        () => {
+          if (myGen !== sessionGenRef.current) {
+            throw new DOMException("Session changed", "AbortError");
+          }
+          return adminFetch("/api/admin/ranking/pair-picks", sentSecret, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body,
+          });
+        },
+        (ms) =>
+          new Promise<void>((resolve, reject) => {
+            if (myGen !== sessionGenRef.current) {
+              reject(new DOMException("Session changed", "AbortError"));
+              return;
+            }
+            setTimeout(() => {
+              if (myGen !== sessionGenRef.current) {
+                reject(new DOMException("Session changed", "AbortError"));
+                return;
+              }
+              resolve();
+            }, ms);
+          }),
       );
       if (myGen !== sessionGenRef.current) return;
       if (res.status === 409) {
@@ -237,7 +270,7 @@ function PairSession() {
           ? "Pick first, then grade Step 2 (the deck) and Step 3 (extra set, if any)."
           : "Pick first, then grade this slate's deck."}
       </p>
-      {!isAccountMode && !normalizeGraderName(grader) && (
+      {!isAccountMode && showLegacyNameInput && (
         <input
           className="mt-3 w-full max-w-sm rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
           placeholder="Your name"

@@ -13,6 +13,7 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import urllib.parse
 from datetime import datetime, timezone
@@ -285,3 +286,50 @@ async def test_snapshots_off_returns_distinct_409_with_zero_rows(wired, monkeypa
     assert exc.value.status_code == 409
     assert exc.value.detail == "RANKING_SNAPSHOTS is off"
     assert db.rows == []
+
+
+async def test_concurrent_same_account_saves_insert_exactly_one_row(wired):
+    """Checker 7891190166 finding 3: two overlapping POSTs for one account serialize cleanly."""
+
+    class YieldingMemoryPairDB(MemoryPairDB):
+        async def execute(self, stmt):
+            res = await super().execute(stmt)
+            await asyncio.sleep(0.01)
+            return res
+
+    for second_choice in ("left", "right"):  # identical and conflicting
+        db = YieldingMemoryPairDB()
+        req = _request(account_level="owner", account_uid=77)
+        body1 = admin.PairPickIn(slate_id=SLATE_ID, pair="p3", grader="", choice="left", opened_discover_today=False)
+        body2 = admin.PairPickIn(slate_id=SLATE_ID, pair="p3", grader="", choice=second_choice, opened_discover_today=True)
+        outcomes = await asyncio.gather(
+            admin.post_pair_pick(body1, req, secret=None, db=db),
+            admin.post_pair_pick(body2, req, secret=None, db=db),
+            return_exceptions=True,
+        )
+        oks = [o for o in outcomes if o == {"status": "ok"}]
+        conflicts = [o for o in outcomes if isinstance(o, HTTPException) and o.status_code == 409 and o.detail == "already picked"]
+        assert len(oks) == 1
+        assert len(conflicts) == 1
+        assert len(db.rows) == 1
+
+    # Different accounts concurrently still each save their own row.
+    db_diff = YieldingMemoryPairDB()
+    req_a = _request(account_level="owner", account_uid=78)
+    req_b = _request(account_level="admin", account_uid=79)
+    res_diff = await asyncio.gather(
+        admin.post_pair_pick(
+            admin.PairPickIn(slate_id=SLATE_ID, pair="p3", grader="", choice="left", opened_discover_today=False),
+            req_a,
+            secret=None,
+            db=db_diff,
+        ),
+        admin.post_pair_pick(
+            admin.PairPickIn(slate_id=SLATE_ID, pair="p3", grader="", choice="right", opened_discover_today=False),
+            req_b,
+            secret=None,
+            db=db_diff,
+        ),
+    )
+    assert res_diff == [{"status": "ok"}, {"status": "ok"}]
+    assert {r.grader for r in db_diff.rows} == {"user:78", "user:79"}
