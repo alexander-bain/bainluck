@@ -343,12 +343,12 @@ test("separate graders transition independently through singles into pairs", asy
   read.mockImplementation(async (path: string) => {
     const uid = mockUid;
     if (path.startsWith(batchesPath(true))) {
-      return { grader: "user:acct-a", batches: [{ ...META, completed_count: savedByUid[uid] }] };
+      return { grader: `user:${uid}`, batches: [{ ...META, completed_count: savedByUid[uid] }] };
     }
     if (path === batchDetailPath(BATCH_ID)) {
       const done = savedByUid[uid];
-      if (done < 10) return makeDetail(done, singles.slice(done));
-      return makeDetail(done, pairs.slice(done - 10));
+      if (done < 10) return { ...makeDetail(done, singles.slice(done)), grader: `user:${uid}` };
+      return { ...makeDetail(done, pairs.slice(done - 10)), grader: `user:${uid}` };
     }
     if (path === batchSummaryPath(BATCH_ID)) {
       summaryByUid[uid] += 1;
@@ -358,7 +358,16 @@ test("separate graders transition independently through singles into pairs", asy
   });
   write.mockImplementation(async (_url, _secret, req) => {
     savedByUid[mockUid] += 1;
-    return makeReceipt(req);
+    const body = JSON.parse(String(req.body));
+    return {
+      ok: true,
+      json: async () => ({
+        ...body,
+        surface: SURFACE,
+        status: "ok",
+        grader: `user:${mockUid}`,
+      }),
+    };
   });
 
   // Owner finishes last single -> sees Pair 1
@@ -4184,6 +4193,188 @@ test.each([{ role: "owner" as const }, { role: "labeler" as const }])(
       expect(host.textContent).toContain("Current whole 1");
       expect(write).toHaveBeenCalledTimes(1);
     } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
+
+test.each([
+  { role: "owner" as const, history: "singles" as const, reentry: "stale" as const },
+  { role: "labeler" as const, history: "singles" as const, reentry: "stale" as const },
+  { role: "owner" as const, history: "wholes" as const, reentry: "stale" as const },
+  { role: "labeler" as const, history: "wholes" as const, reentry: "current" as const },
+])(
+  "Back to inbox after 409 withdrawal blocks stale 7/15 list+detail ($role, $history, $reentry)",
+  async ({ role, history, reentry }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const singles = makeSingles(10);
+      const pairs = makePairs(5);
+      const batchId = `label-pair-retro-back-${history}-${role}-${reentry}`;
+      const startC = history === "singles" ? 9 : 10;
+      const startItems = history === "singles" ? [singles[9]] : pairs;
+      const stale7 = {
+        ...makeDetail(7, [{ ...singles[7], position: 8, card: { ...singles[7].card, title: "Old single 8" } }]),
+        batch_id: batchId,
+        total_items: 15,
+        withdrawn_triples: 1,
+      };
+      const current8 = {
+        ...makeDetail(
+          8,
+          pairs.slice(1).map((p, idx) => ({
+            ...p,
+            position: 9 + idx,
+            card: { ...p.card, card_a: { ...p.card.card_a, title: `Valid next whole ${idx + 1}` } },
+          })),
+        ),
+        batch_id: batchId,
+        total_items: 15,
+        withdrawn_triples: 1,
+      };
+      window.history.replaceState({}, "", `/grade/label?batch=${batchId}`);
+      let phase: "open" | "followup" | "reentry" = "open";
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          const done = phase === "open" ? startC : reentry === "current" ? 8 : 7;
+          const w = phase === "open" ? 0 : 1;
+          return {
+            grader: "user:acct-a",
+            batches: [{ ...META, batch_id: batchId, total_items: 15, completed_count: done, withdrawn_triples: w }],
+          };
+        }
+        if (path === batchDetailPath(batchId)) {
+          if (phase === "open") {
+            return { ...makeDetail(startC, startItems), batch_id: batchId, total_items: 15, withdrawn_triples: 0 };
+          }
+          if (phase === "followup") return stale7;
+          return reentry === "current" ? current8 : stale7;
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write.mockImplementationOnce(async () => {
+        phase = "followup";
+        return {
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+        };
+      });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Great");
+      expect(host.textContent).toContain("Back to inbox");
+
+      phase = "reentry";
+      await clickButton("Back to inbox");
+      await clickButton("Continue");
+
+      if (reentry === "stale") {
+        expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+        expect(host.textContent).not.toContain("Old single 8");
+        expect(write).toHaveBeenCalledTimes(1);
+      } else {
+        expect(host.textContent).toContain("Valid next whole 1");
+      }
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
+
+test.each([
+  { role: "owner" as const, outcome: "409" as const, quota: false },
+  { role: "labeler" as const, outcome: "200" as const, quota: false },
+  { role: "owner" as const, outcome: "409" as const, quota: true },
+  { role: "labeler" as const, outcome: "200" as const, quota: true },
+])(
+  "full unmount and remount blocks stale opening list+detail ($role, $outcome, quota=$quota)",
+  async ({ role, outcome, quota }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    const origSetItem = Storage.prototype.setItem;
+    const spy = quota
+      ? jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+          this: Storage,
+          key: string,
+          value: string,
+        ) {
+          if (key === "bainluck_retro_guard_v1") {
+            throw new DOMException("Quota exceeded", "QuotaExceededError");
+          }
+          return origSetItem.call(this, key, value);
+        })
+      : null;
+    try {
+      const singles = makeSingles(10);
+      const batchId = `label-pair-retro-remount-${role}-${outcome}-${quota}`;
+      const staleOpening = {
+        ...makeDetail(1, [{ ...singles[1], position: 2, card: { ...singles[1].card, title: "Opening single 2" } }]),
+        batch_id: batchId,
+        total_items: 15,
+        withdrawn_triples: 0,
+      };
+      window.history.replaceState({}, "", `/grade/label?batch=${batchId}`);
+      let remounted = false;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: "user:acct-a",
+            batches: [{ ...META, batch_id: batchId, total_items: 15, completed_count: 1, withdrawn_triples: 0 }],
+          };
+        }
+        if (path === batchDetailPath(batchId)) {
+          if (!remounted && write.mock.calls.length === 1) throw new Error("Network dropped");
+          return staleOpening;
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write.mockImplementationOnce(async (_url, _secret, req) => {
+        if (outcome === "409") {
+          return {
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+          };
+        }
+        return makeReceipt(req);
+      });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Great");
+      expect(write).toHaveBeenCalledTimes(1);
+
+      if (!quota) {
+        const rawGuard = localStorage.getItem("bainluck_retro_guard_v1") ?? "";
+        expect(rawGuard.length).toBeGreaterThan(0);
+        expect(rawGuard).not.toContain("user:acct-a");
+        expect(rawGuard).not.toContain("great");
+        expect(rawGuard).not.toContain("keep");
+        expect(rawGuard).not.toContain("Opening single 2");
+        const parsed = JSON.parse(rawGuard) as Record<string, { exp: number }>;
+        expect(Object.values(parsed)[0].exp).toBeGreaterThan(Date.now());
+      }
+
+      await act(async () => {
+        root.unmount();
+      });
+      remounted = true;
+      root = createRoot(host);
+      await renderPage();
+      await clickButton("Continue");
+
+      expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+      expect(host.textContent).not.toContain("Opening single 2");
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      spy?.mockRestore();
       mockAccess = prevAccess;
     }
   },

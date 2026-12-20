@@ -27,6 +27,7 @@ import { useLocalInbox, type LocalInbox } from "@/lib/ranking/localSearchLabel";
 import { adminFetch, adminFetchJSON, isAdminAuthError } from "@/lib/adminFetch";
 import { describeLoadFailure } from "@/lib/loadFailure";
 import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
+import { sha256Hex } from "@/lib/sha256";
 import { handleGradeDeckReadError, saveWithOneRetry } from "@/lib/ranking/gradeSession";
 import {
   FIX_REASON_OPTIONS,
@@ -173,6 +174,201 @@ function maxRetroWithdrawalDrop(
   return maxNewlyWithdrawn * 3;
 }
 
+const RETRO_GUARD_STORAGE_KEY = "bainluck_retro_guard_v1";
+const RETRO_GUARD_TTL_MS = 24 * 60 * 60 * 1000;
+const RETRO_GUARD_MAX_ENTRIES = 20;
+type StoredRetroGuard = {
+  exp: number;
+  floor: number;
+  total: number;
+  withdrawn: number;
+  pendingPairs: number | null;
+  pendingSingles: number | null;
+  keyHashes: string[];
+};
+const retroGuardMemoryFallback = new Map<string, StoredRetroGuard>();
+
+function pruneRetroGuardMap(
+  entries: Record<string, StoredRetroGuard>,
+  now: number,
+): Record<string, StoredRetroGuard> {
+  const valid = Object.entries(entries).filter(
+    ([, v]) =>
+      v &&
+      typeof v === "object" &&
+      typeof v.exp === "number" &&
+      v.exp > now &&
+      typeof v.floor === "number" &&
+      Number.isSafeInteger(v.floor) &&
+      v.floor >= 0 &&
+      typeof v.total === "number" &&
+      Number.isSafeInteger(v.total) &&
+      v.total >= 0 &&
+      typeof v.withdrawn === "number" &&
+      Number.isSafeInteger(v.withdrawn) &&
+      v.withdrawn >= 0 &&
+      Array.isArray(v.keyHashes),
+  );
+  valid.sort((a, b) => b[1].exp - a[1].exp);
+  return Object.fromEntries(valid.slice(0, RETRO_GUARD_MAX_ENTRIES));
+}
+
+function pruneRetroFallback(now: number): void {
+  retroGuardMemoryFallback.forEach((v, k) => {
+    if (!v || v.exp <= now) retroGuardMemoryFallback.delete(k);
+  });
+  if (retroGuardMemoryFallback.size > RETRO_GUARD_MAX_ENTRIES) {
+    const ordered = Array.from(retroGuardMemoryFallback.entries()).sort(
+      (a, b) => b[1].exp - a[1].exp,
+    );
+    retroGuardMemoryFallback.clear();
+    for (const [k, v] of ordered.slice(0, RETRO_GUARD_MAX_ENTRIES)) {
+      retroGuardMemoryFallback.set(k, v);
+    }
+  }
+}
+
+function retroScopeHash(
+  graderKey: string | null | undefined,
+  batchId: string,
+  assignmentSha: string | null | undefined,
+): string | null {
+  const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
+  const cleanSha = typeof assignmentSha === "string" ? assignmentSha.trim() : "";
+  if (!cleanGrader || !cleanSha || !batchId.startsWith(PAIR_RETRO_PREFIX)) return null;
+  return sha256Hex(`${cleanGrader}\0${batchId}\0${cleanSha}`);
+}
+
+function retroKeyHash(scopeHash: string, itemKey: string): string {
+  return sha256Hex(`${scopeHash}\0${itemKey}`);
+}
+
+function readRetroGuard(
+  graderKey: string | null | undefined,
+  batchId: string,
+  assignmentSha: string | null | undefined,
+): {
+  scopeHash: string;
+  floor: number;
+  total: number;
+  withdrawn: number;
+  pendingPairs: number | null;
+  pendingSingles: number | null;
+  keyHashes: Set<string>;
+} | null {
+  const scopeHash = retroScopeHash(graderKey, batchId, assignmentSha);
+  if (!scopeHash) return null;
+  const now = Date.now();
+  let stored: StoredRetroGuard | undefined;
+  try {
+    const raw = localStorage.getItem(RETRO_GUARD_STORAGE_KEY);
+    if (raw) {
+      const parsed = pruneRetroGuardMap(JSON.parse(raw) as Record<string, StoredRetroGuard>, now);
+      stored = parsed[scopeHash];
+    }
+  } catch {
+    stored = undefined;
+  }
+  pruneRetroFallback(now);
+  const mem = retroGuardMemoryFallback.get(scopeHash);
+  if (!stored && !mem) return null;
+  const newer =
+    mem && (!stored || mem.exp >= stored.exp) ? mem : stored!;
+  const keyHashes = new Set<string>([
+    ...(stored?.keyHashes ?? []),
+    ...(mem?.keyHashes ?? []),
+  ]);
+  const sameWithdrawn =
+    stored && mem && stored.withdrawn === mem.withdrawn;
+  return {
+    scopeHash,
+    floor: sameWithdrawn ? Math.max(stored!.floor, mem!.floor) : newer.floor,
+    total: Math.max(stored?.total ?? 0, mem?.total ?? 0),
+    withdrawn: newer.withdrawn,
+    pendingPairs: newer.pendingPairs,
+    pendingSingles: newer.pendingSingles,
+    keyHashes,
+  };
+}
+
+function writeRetroGuard(
+  graderKey: string | null | undefined,
+  batchId: string,
+  assignmentSha: string | null | undefined,
+  update: {
+    floor: number;
+    total: number;
+    withdrawn: number;
+    pendingPairs: number | null;
+    pendingSingles: number | null;
+    itemKey?: string;
+    replaceBaseline?: boolean;
+  },
+): boolean {
+  const scopeHash = retroScopeHash(graderKey, batchId, assignmentSha);
+  if (!scopeHash) return true;
+  const now = Date.now();
+  const prev = readRetroGuard(graderKey, batchId, assignmentSha);
+  const keyHashes = new Set<string>(prev?.keyHashes ?? []);
+  if (update.itemKey) {
+    keyHashes.add(retroKeyHash(scopeHash, update.itemKey));
+  }
+  const keepPrevFloor =
+    prev && !update.replaceBaseline && prev.withdrawn === update.withdrawn;
+  const nextEntry: StoredRetroGuard = {
+    exp: now + RETRO_GUARD_TTL_MS,
+    floor: keepPrevFloor ? Math.max(prev.floor, update.floor) : update.floor,
+    total: Math.max(prev?.total ?? 0, update.total),
+    withdrawn: update.withdrawn,
+    pendingPairs: update.pendingPairs,
+    pendingSingles: update.pendingSingles,
+    keyHashes: Array.from(keyHashes).slice(-200),
+  };
+  try {
+    const raw = localStorage.getItem(RETRO_GUARD_STORAGE_KEY);
+    const parsed = raw
+      ? pruneRetroGuardMap(JSON.parse(raw) as Record<string, StoredRetroGuard>, now)
+      : {};
+    parsed[scopeHash] = nextEntry;
+    localStorage.setItem(
+      RETRO_GUARD_STORAGE_KEY,
+      JSON.stringify(pruneRetroGuardMap(parsed, now)),
+    );
+    return true;
+  } catch {
+    retroGuardMemoryFallback.set(scopeHash, nextEntry);
+    pruneRetroFallback(now);
+    return false;
+  }
+}
+
+function maxDropFromRetroCounts(
+  totalItems: number,
+  currentWithdrawn: number,
+  refreshedWithdrawn: number,
+  baselineCompleted: number,
+  remainingPairsBefore: number | null,
+  remainingSinglesBefore: number | null,
+): number {
+  const totalTriples = Math.floor(totalItems / 3);
+  const activeTriplesBefore = Math.max(0, totalTriples - currentWithdrawn);
+  const maxNewlyWithdrawn = Math.min(Math.max(0, refreshedWithdrawn), activeTriplesBefore);
+  if (maxNewlyWithdrawn <= 0) return 0;
+  if (remainingPairsBefore !== null) {
+    const answeredPairsBefore = Math.max(0, activeTriplesBefore - remainingPairsBefore);
+    return maxNewlyWithdrawn * 2 + Math.min(maxNewlyWithdrawn, answeredPairsBefore);
+  }
+  if (remainingSinglesBefore !== null) {
+    const activeSinglesBefore = activeTriplesBefore * 2;
+    const maxAnsweredPairsBefore = Math.max(
+      0,
+      baselineCompleted + remainingSinglesBefore - activeSinglesBefore,
+    );
+    return maxNewlyWithdrawn * 2 + Math.min(maxNewlyWithdrawn, maxAnsweredPairsBefore);
+  }
+  return maxNewlyWithdrawn * 3;
+}
+
 function isValidPairRetroDetail(
   detail: UnifiedBatchDetailResponse,
   expectedGrader: string | null,
@@ -199,6 +395,25 @@ function isValidPairRetroDetail(
   }
   if (confirmedKeys && detail.items.some((it) => confirmedKeys.has(it.item_key))) {
     return false;
+  }
+  const guard = readRetroGuard(detail.grader, detail.batch_id, detail.assignment_sha256);
+  if (guard) {
+    if (
+      detail.items.some((it) => guard.keyHashes.has(retroKeyHash(guard.scopeHash, it.item_key)))
+    ) {
+      return false;
+    }
+    const maxDrop = maxDropFromRetroCounts(
+      detail.total_items,
+      guard.withdrawn,
+      typeof detail.withdrawn_triples === "number" ? detail.withdrawn_triples : 0,
+      guard.floor,
+      guard.pendingPairs,
+      guard.pendingSingles,
+    );
+    if (detail.already_completed < guard.floor - maxDrop) {
+      return false;
+    }
   }
   return hasValidSha && hasMatchingGrader;
 }
@@ -1491,6 +1706,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               };
             }
           }
+          writeRetroGuard(refreshed.grader, refreshed.batch_id, refreshed.assignment_sha256, {
+            floor: refreshed.already_completed,
+            total: refreshed.total_items,
+            withdrawn: refreshedWithdrawn,
+            pendingPairs:
+              pendingRetroPairsRef.current?.batchId === refreshed.batch_id
+                ? pendingRetroPairsRef.current.keys.size
+                : null,
+            pendingSingles:
+              pendingRetroSinglesRef.current?.batchId === refreshed.batch_id
+                ? pendingRetroSinglesRef.current.keys.size
+                : null,
+            replaceBaseline: refreshed.already_completed < baselineCompleted,
+          });
         }
         setBatchDetail(refreshed);
         setBatches((prev) =>
@@ -1670,6 +1899,29 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   : knownBeforeConflict + 1,
               );
               maxRetroCompletedRef.current = trustedCompleted;
+              const confirmedScopeAfter = getConfirmedRetroScope(
+                confirmedGrader,
+                batchDetail.batch_id,
+                batchDetail.assignment_sha256,
+              );
+              const countUnanswered = (ref: { batchId: string; keys: Set<string> } | null) => {
+                if (!ref || ref.batchId !== batchDetail.batch_id) return null;
+                let count = 0;
+                ref.keys.forEach((k) => {
+                  if (!sessionRetroAnswersRef.current.has(k) && !confirmedScopeAfter?.has(k)) {
+                    count += 1;
+                  }
+                });
+                return count;
+              };
+              writeRetroGuard(confirmedGrader, batchDetail.batch_id, batchDetail.assignment_sha256, {
+                floor: trustedCompleted,
+                total: batchDetail.total_items,
+                withdrawn: currentWithdrawn,
+                pendingPairs: countUnanswered(pendingRetroPairsRef.current),
+                pendingSingles: countUnanswered(pendingRetroSinglesRef.current),
+                itemKey: item.item_key,
+              });
               const savedMatch = /already saved as\s+([a-z_]+)/i.exec(detailMessage);
               if (savedMatch) {
                 const rawSaved = savedMatch[1].toLowerCase();
@@ -1803,6 +2055,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       };
                     }
                   }
+                  writeRetroGuard(refreshed.grader, refreshed.batch_id, refreshed.assignment_sha256, {
+                    floor: refreshed.already_completed,
+                    total: refreshed.total_items,
+                    withdrawn: refreshedWithdrawn,
+                    pendingPairs:
+                      pendingRetroPairsRef.current?.batchId === refreshed.batch_id
+                        ? pendingRetroPairsRef.current.keys.size
+                        : null,
+                    pendingSingles:
+                      pendingRetroSinglesRef.current?.batchId === refreshed.batch_id
+                        ? pendingRetroSinglesRef.current.keys.size
+                        : null,
+                    replaceBaseline: refreshed.already_completed < trustedCompleted,
+                  });
                   lastAnswerWasRejectedRef.current = false;
                   setBatchDetail(refreshed);
                   setItemIdx(0);
@@ -1948,6 +2214,32 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               maxRetroCompletedRef.current,
               batchDetail.already_completed + itemIdx + 1,
             );
+            const confirmedScope200 = getConfirmedRetroScope(
+              confirmedGrader,
+              batchDetail.batch_id,
+              batchDetail.assignment_sha256,
+            );
+            const countUnanswered200 = (ref: { batchId: string; keys: Set<string> } | null) => {
+              if (!ref || ref.batchId !== batchDetail.batch_id) return null;
+              let count = 0;
+              ref.keys.forEach((k) => {
+                if (!sessionRetroAnswersRef.current.has(k) && !confirmedScope200?.has(k)) {
+                  count += 1;
+                }
+              });
+              return count;
+            };
+            writeRetroGuard(confirmedGrader, batchDetail.batch_id, batchDetail.assignment_sha256, {
+              floor: maxRetroCompletedRef.current,
+              total: batchDetail.total_items,
+              withdrawn:
+                typeof batchDetail.withdrawn_triples === "number"
+                  ? batchDetail.withdrawn_triples
+                  : 0,
+              pendingPairs: countUnanswered200(pendingRetroPairsRef.current),
+              pendingSingles: countUnanswered200(pendingRetroSinglesRef.current),
+              itemKey: item.item_key,
+            });
           }
         }
         setNote("");
