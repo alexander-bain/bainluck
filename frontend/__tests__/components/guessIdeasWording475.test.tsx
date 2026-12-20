@@ -3327,3 +3327,331 @@ test.each([
     }
   },
 );
+
+test.each([
+  { role: "owner" as const, mode: "stale_reentry" as const },
+  { role: "labeler" as const, mode: "stale_reentry" as const },
+  { role: "owner" as const, mode: "fresh_reentry" as const },
+  { role: "labeler" as const, mode: "other_account" as const },
+])(
+  "full unmount and remount after 409 Already saved persists conflict protection ($role, $mode)",
+  async ({ role, mode }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const BATCH4 = "label-guess-ideas-v1-restart-4";
+      const make4Detail = (done: number, grader = "Helper") => ({
+        ...EXTRA_META,
+        batch_id: BATCH4,
+        grader,
+        total_items: 4,
+        completed_count: done,
+        already_completed: done,
+        examples: [],
+        instructions: ["Great and Keep stay separate."],
+        choices: CHOICES,
+        items: [1, 2, 3, 4]
+          .filter((pos) => pos > done)
+          .map((pos) => ({
+            item_key: `fun:kalshi:restart4-${pos}`,
+            position: pos,
+            kind: "keep_fix_drop",
+            prompt: "Would you want to guess the chance?",
+            card: {
+              title: `Will it snow at Paperport Restart ${pos}?`,
+              category: "weather",
+              date_line: "",
+              layout: "bare",
+              preview_rows: [],
+              what_to_check: [],
+              footer_note: "From the archive.",
+            },
+          })),
+      });
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH4}`);
+      let remounted = false;
+      const staleOpening = make4Detail(1, "Helper");
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          if (remounted && mode === "other_account") {
+            return {
+              grader: "Helper B",
+              batches: [{ ...EXTRA_META, batch_id: BATCH4, total_items: 4, completed_count: 1 }],
+            };
+          }
+          return {
+            grader: "Helper",
+            batches: [
+              {
+                ...EXTRA_META,
+                batch_id: BATCH4,
+                total_items: 4,
+                completed_count: remounted && mode === "fresh_reentry" ? 2 : 1,
+              },
+            ],
+          };
+        }
+        if (path === batchDetailPath(BATCH4)) {
+          if (!remounted) {
+            return staleOpening;
+          }
+          if (mode === "other_account") return make4Detail(1, "Helper B");
+          if (mode === "fresh_reentry") return make4Detail(2, "Helper");
+          return staleOpening;
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+      write.mockImplementationOnce(async () => {
+        throw new Error("should not be used first");
+      });
+      write.mockReset();
+      write.mockImplementationOnce(async () => ({
+        ok: false,
+        status: 409,
+        text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+      }));
+      // Fail the follow-up status read so the card locks before unmount
+      const origImpl = read.getMockImplementation()!;
+      read.mockImplementation(async (path: string) => {
+        if (path === batchDetailPath(BATCH4) && write.mock.calls.length === 1 && !remounted) {
+          throw new Error("Network dropped");
+        }
+        return origImpl(path);
+      });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Great");
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(host.textContent).toContain("Check saved status");
+
+      // Full unmount and remount
+      await act(async () => {
+        root.unmount();
+      });
+      remounted = true;
+      mockSecret = mode === "other_account" ? "owner-secret-2" : "owner-secret-1";
+      root = createRoot(host);
+      await renderPage();
+      await clickButton("Continue");
+
+      if (mode === "stale_reentry") {
+        expect(host.textContent).toContain(
+          "Could not verify this set. Reopen the inbox and try again.",
+        );
+        expect(host.textContent).not.toContain("Paperport Restart 2");
+        expect(write).toHaveBeenCalledTimes(1);
+      } else if (mode === "fresh_reentry") {
+        expect(host.textContent).toContain("Paperport Restart 3");
+      } else {
+        expect(host.textContent).toContain("Paperport Restart 2");
+      }
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
+
+test.each([{ role: "owner" as const }, { role: "labeler" as const }])(
+  "contradictory explicit 409 grade vs counted_answers stays uncertain ($role)",
+  async ({ role }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const BATCH4 = "label-guess-ideas-v1-contra-4";
+      const make4Detail = (done: number) => ({
+        ...EXTRA_META,
+        batch_id: BATCH4,
+        grader: "Helper",
+        total_items: 4,
+        completed_count: done,
+        already_completed: done,
+        examples: [],
+        instructions: ["Great and Keep stay separate."],
+        choices: CHOICES,
+        items: [1, 2, 3, 4]
+          .filter((pos) => pos > done)
+          .map((pos) => ({
+            item_key: `fun:kalshi:contra4-${pos}`,
+            position: pos,
+            kind: "keep_fix_drop",
+            prompt: "Would you want to guess the chance?",
+            card: {
+              title: `Will it snow at Paperport Contra ${pos}?`,
+              category: "weather",
+              date_line: "",
+              layout: "bare",
+              preview_rows: [],
+              what_to_check: [],
+              footer_note: "From the archive.",
+            },
+          })),
+      });
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH4}`);
+      let statusPhase: "open" | "contradictory" | "consistent" = "open";
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: "Helper",
+            batches: [{ ...EXTRA_META, batch_id: BATCH4, total_items: 4, completed_count: 1 }],
+          };
+        }
+        if (path === batchDetailPath(BATCH4)) {
+          if (statusPhase === "open") return make4Detail(1);
+          return {
+            ...make4Detail(2),
+            counted_answers: {
+              "fun:kalshi:contra4-2": statusPhase === "contradictory" ? "keep" : "great",
+            },
+            counted_title_sha256: {
+              "fun:kalshi:contra4-2": sha256Hex("Will it snow at Paperport Contra 2?"),
+            },
+          };
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+      write.mockImplementationOnce(async () => {
+        statusPhase = "contradictory";
+        return {
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({ detail: "Already saved as great." }),
+        };
+      });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Keep");
+
+      expect(host.textContent).toContain("Check saved status");
+      expect(host.textContent).not.toContain("Already saved as Keep.");
+      expect(host.textContent).not.toContain("Paperport Contra 3");
+      expect(write).toHaveBeenCalledTimes(1);
+
+      statusPhase = "consistent";
+      await clickButton("Check saved status");
+      expect(host.textContent).toContain("Paperport Contra 3");
+      expect(host.textContent).toContain("Already saved as Great.");
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
+
+test.each([{ role: "owner" as const }, { role: "labeler" as const }])(
+  "ordinary 200 then omit and re-list substituting acknowledged key stays blocked ($role)",
+  async ({ role }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const BATCH4 = "label-guess-ideas-v1-subst-4";
+      const make4Detail = (done: number) => ({
+        ...EXTRA_META,
+        batch_id: BATCH4,
+        grader: "Helper",
+        total_items: 4,
+        completed_count: done,
+        already_completed: done,
+        examples: [],
+        instructions: ["Great and Keep stay separate."],
+        choices: CHOICES,
+        items: [1, 2, 3, 4]
+          .filter((pos) => pos > done)
+          .map((pos) => ({
+            item_key: `fun:kalshi:subst4-${pos}`,
+            position: pos,
+            kind: "keep_fix_drop",
+            prompt: "Would you want to guess the chance?",
+            card: {
+              title: `Will it snow at Paperport Subst ${pos}?`,
+              category: "weather",
+              date_line: "",
+              layout: "bare",
+              preview_rows: [],
+              what_to_check: [],
+              footer_note: "From the archive.",
+            },
+          })),
+      });
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH4}`);
+      let phase: "open" | "omitted" | "substituted" = "open";
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          if (phase === "omitted") return { grader: "Helper", batches: [] };
+          return {
+            grader: "Helper",
+            batches: [
+              {
+                ...EXTRA_META,
+                batch_id: BATCH4,
+                total_items: 4,
+                completed_count: phase === "open" ? 1 : 2,
+              },
+            ],
+          };
+        }
+        if (path === batchDetailPath(BATCH4)) {
+          if (phase === "open") return make4Detail(1);
+          // Substitutes card 3 for acknowledged card 2 and puts card 2 back in pending
+          const openItems = make4Detail(1).items;
+          return {
+            ...make4Detail(2),
+            items: [openItems[0], openItems[2]],
+            counted_answers: { "fun:kalshi:subst4-3": "keep" },
+          };
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+      write.mockImplementationOnce(async (_url, _secret, req) => {
+        const body = JSON.parse(String(req.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: "ok",
+            batch_id: BATCH4,
+            surface: SURFACE,
+            grader: "Helper",
+            item_key: body.item_key,
+            position: body.position,
+            answer: body.answer,
+          }),
+        };
+      });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Keep");
+      expect(host.textContent).toContain("Paperport Subst 3");
+
+      phase = "omitted";
+      mockSecret = "owner-secret-2";
+      await act(async () => {
+        root.render(<LabelPage />);
+      });
+      phase = "substituted";
+      mockSecret = "owner-secret-3";
+      await act(async () => {
+        root.render(<LabelPage />);
+      });
+      await clickButton("Continue");
+      expect(host.textContent).toContain(
+        "Could not verify this set. Reopen the inbox and try again.",
+      );
+      expect(host.textContent).not.toContain("Paperport Subst 2");
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
