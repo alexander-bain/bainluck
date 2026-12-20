@@ -497,8 +497,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     batchId: string;
     grader: string | null;
     alreadyCompleted: number;
+    knownCompleted: number;
     totalItems: number;
     withdrawnTriples?: number;
+    summaryDoneCount?: number;
   } | null>(null);
   const stageRef = useRef<Stage>("intro");
   useLayoutEffect(() => {
@@ -507,7 +509,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       activeSecret.current = null;
       listRequest.current += 1;
       detailRequest.current += 1;
-      saveRequest.current += 1;
       inFlightDetailBatchIdRef.current = null;
       listedProgressByBatchRef.current.clear();
     };
@@ -545,28 +546,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   }
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
-  const activeDetailGraderRaw = (batchDetail as { grader?: unknown } | null)?.grader;
-  const activeDetailWithdrawnRaw = (batchDetail as { withdrawn_triples?: unknown } | null)?.withdrawn_triples;
-  activeDetailRef.current = batchDetail
-    ? {
-        batchId: batchDetail.batch_id,
-        grader:
-          typeof activeDetailGraderRaw === "string" && activeDetailGraderRaw.trim().length > 0
-            ? activeDetailGraderRaw.trim()
-            : null,
-        alreadyCompleted: batchDetail.already_completed,
-        totalItems: batchDetail.total_items,
-        withdrawnTriples:
-          typeof activeDetailWithdrawnRaw === "number" ? activeDetailWithdrawnRaw : undefined,
-      }
-    : null;
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
   const [summaryFailed, setSummaryFailed] = useState(false);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const sessionGraderRef = useRef<string | null>(null);
   // Returning to the inbox or opening another set invalidates late totals and errors.
   const summaryRequest = useRef(0);
-  useEffect(() => () => { summaryRequest.current += 1; }, []);
+  useEffect(() => () => { summaryRequest.current += 1; saveRequest.current += 1; }, []);
   const [nameInput, setNameInput] = useState("");
   const [expert, setExpert] = useState(false);
   const effectiveExpert = isAccountLabeler
@@ -600,6 +586,23 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const searchTask = activeItem?.choices?.some((choice) => choice.value === "preview");
   const { elapsed, waitForResult } = useVisibleLabelTime(visibleItem ? `${batchDetail?.batch_id}:${visibleItem.item_key}` : null);
   const [sessionSaved, setSessionSaved] = useState(0);
+  const activeDetailGraderRaw = (batchDetail as { grader?: unknown } | null)?.grader;
+  const activeDetailWithdrawnRaw = (batchDetail as { withdrawn_triples?: unknown } | null)?.withdrawn_triples;
+  activeDetailRef.current = batchDetail
+    ? {
+        batchId: batchDetail.batch_id,
+        grader:
+          typeof activeDetailGraderRaw === "string" && activeDetailGraderRaw.trim().length > 0
+            ? activeDetailGraderRaw.trim()
+            : null,
+        alreadyCompleted: batchDetail.already_completed,
+        knownCompleted: Math.min(batchDetail.total_items, batchDetail.already_completed + sessionSaved),
+        totalItems: batchDetail.total_items,
+        withdrawnTriples:
+          typeof activeDetailWithdrawnRaw === "number" ? activeDetailWithdrawnRaw : undefined,
+        summaryDoneCount: summary?.done_count,
+      }
+    : null;
   const [sessionSkipped, setSessionSkipped] = useState(0);
   const sessionRetroAnswersRef = useRef<Map<string, { role: "single" | "pair"; bucket: string }>>(new Map());
   const blockedRetroKeysRef = useRef<Set<string>>(new Set());
@@ -760,13 +763,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const progressAhead =
             stageRef.current !== "summary" &&
             refreshedEntry !== undefined &&
-            (refreshedEntry.completed_count > activeDetail.alreadyCompleted ||
+            (refreshedEntry.completed_count > activeDetail.knownCompleted ||
               (refreshedEntry.completed_count >= refreshedEntry.total_items &&
-                activeDetail.alreadyCompleted < activeDetail.totalItems));
+                activeDetail.knownCompleted < activeDetail.totalItems));
+          const expectedSummaryDone =
+            activeDetail.summaryDoneCount ??
+            (activeDetail.withdrawnTriples && activeDetail.withdrawnTriples > 0
+              ? activeDetail.alreadyCompleted
+              : activeDetail.totalItems);
           const summaryRegressed =
             stageRef.current === "summary" &&
             refreshedEntry !== undefined &&
-            refreshedEntry.completed_count < activeDetail.alreadyCompleted;
+            refreshedEntry.completed_count < expectedSummaryDone;
           if (!refreshedEntry || graderChanged || withdrawnChanged || progressAhead || summaryRegressed) {
             activeDetailInvalidated = true;
             detailRequest.current += 1;
@@ -1228,6 +1236,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             sessionGraderRef.current ||
             (!isAccountLabeler ? currentGrader.trim() : null);
           const expectedSha = currentDetail.assignment_sha256;
+          const currentWithdrawn =
+            typeof currentDetail.withdrawn_triples === "number" ? currentDetail.withdrawn_triples : 0;
+          const refreshedWithdrawn =
+            typeof refreshed.withdrawn_triples === "number" ? refreshed.withdrawn_triples : 0;
+          const withdrawalIncreased = refreshedWithdrawn > currentWithdrawn;
           if (
             typeof refreshed.grader !== "string" ||
             !refreshed.grader.trim() ||
@@ -1236,8 +1249,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             !refreshed.assignment_sha256.trim() ||
             !expectedSha ||
             refreshed.assignment_sha256 !== expectedSha ||
-            refreshed.already_completed <
-              Math.max(currentDetail.already_completed, maxRetroCompletedRef.current) ||
+            (!withdrawalIncreased &&
+              refreshed.already_completed <
+                Math.max(currentDetail.already_completed, maxRetroCompletedRef.current)) ||
             refreshed.items.some(
               (it) =>
                 blockedRetroKeysRef.current.has(it.item_key) ||
@@ -1246,10 +1260,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           ) {
             throw new Error("Unexpected batch response");
           }
-          maxRetroCompletedRef.current = Math.max(
-            maxRetroCompletedRef.current,
-            refreshed.already_completed,
-          );
+          maxRetroCompletedRef.current = withdrawalIncreased
+            ? refreshed.already_completed
+            : Math.max(maxRetroCompletedRef.current, refreshed.already_completed);
         }
         setBatchDetail(refreshed);
         setBatches((prev) =>
@@ -1367,6 +1380,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               }),
             sleep,
             startWait,
+            () => thisSave === saveRequest.current,
           );
         }
         clearNotice();
@@ -1496,6 +1510,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               return;
             }
             setError("This set changed. Reload the inbox before answering.");
+            return;
+          }
+          if (batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) && res.status === 422) {
+            const retro422Text = await res.text().catch(() => "");
+            if (thisSave !== saveRequest.current) return;
+            blockedRetroKeysRef.current.add(item.item_key);
+            setBatchDetail({ ...batchDetail, items: [] });
+            setItemIdx(0);
+            setNote("");
+            setFixNote("");
+            setNoteOpen(false);
+            setPendingFix(false);
+            setError(
+              retro422Text.trim() || "This card changed. Load fresh cards or return to the inbox.",
+            );
+            setNextCardsError(
+              "This card is no longer available in this set. Load fresh cards or return to the inbox.",
+            );
             return;
           }
           const text = inInbox || comparing ? "" : await res.text().catch(() => "");

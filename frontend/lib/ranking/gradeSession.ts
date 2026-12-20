@@ -153,12 +153,16 @@ export async function saveWithOneRetry<R extends Answer>(
   send: () => Promise<R>,
   sleep: (ms: number) => Promise<void>,
   onWait?: (ms: number) => void,
+  isActive?: () => boolean,
 ): Promise<R> {
   const first = await send();
+  if (isActive && !isActive()) return first;
   const wait = await retryWaitMs(first);
   if (wait == null) return first;
+  if (isActive && !isActive()) return first;
   onWait?.(wait);
   await sleep(wait);
+  if (isActive && !isActive()) return first;
   return send();
 }
 

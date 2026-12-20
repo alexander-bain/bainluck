@@ -2898,3 +2898,127 @@ test("entry rejects detail whose withdrawn_triples disagrees with the listing", 
   expect(host.textContent).not.toContain("Invented single 1");
   expect(write).not.toHaveBeenCalled();
 });
+
+test("422 on PAIR_RETRO card locks it behind recovery panel without repeating POST", async () => {
+  const pairs = makePairs(5);
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 10 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      return makeDetail(10, pairs);
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 422,
+    text: async () => "This card is no longer available.",
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+
+  expect(host.textContent).toContain("This card is no longer available in this set.");
+  expect(host.textContent).toContain("Load next cards");
+  expect(host.textContent).not.toContain("Pair left 1");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("loadNextStageCards accepts lower already_completed when withdrawn_triples increased", async () => {
+  const singles = makeSingles(10);
+  const pairs = makePairs(4);
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 9, withdrawn_triples: 0 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) {
+        return { ...makeDetail(9, singles.slice(9)), withdrawn_triples: 0 };
+      }
+      return { ...makeDetail(8, pairs), withdrawn_triples: 1 };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Pair left 1");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("429 retry is cancelled when visibilitychange list closes PAIR_RETRO set during wait", async () => {
+  jest.useFakeTimers();
+  try {
+    mockSecret = "owner-secret";
+    const singles = makeSingles(10);
+    let listCalls = 0;
+    let resolveDetail: ((value: unknown) => void) | null = null;
+    let resolveSecondList: ((value: unknown) => void) | null = null;
+
+    read.mockImplementation((path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return Promise.resolve({ grader: "user:acct-a", batches: [{ ...META, completed_count: 7 }] });
+        }
+        return new Promise((resolve) => {
+          resolveSecondList = resolve;
+        });
+      }
+      if (path === batchDetailPath(BATCH_ID)) {
+        return new Promise((resolve) => {
+          resolveDetail = resolve;
+        });
+      }
+      return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+    });
+    write.mockImplementation(async () => ({
+      ok: false,
+      status: 429,
+      headers: { get: (k: string) => (k.toLowerCase() === "retry-after" ? "2" : null) },
+      clone() {
+        return this;
+      },
+      json: async () => ({ retry_after: 2 }),
+      text: async () => "busy",
+    }));
+
+    await renderPage();
+    await clickButton("Continue");
+    await act(async () => {
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => {
+      resolveDetail?.(makeDetail(7, singles.slice(7)));
+    });
+    await dismissGuideIfShown();
+    await clickButton("Keep");
+    expect(write).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSecondList?.({ grader: "user:acct-a", batches: [] });
+    });
+    expect(host.textContent).toContain("This set changed. Reopen it from the inbox.");
+
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(write).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});
