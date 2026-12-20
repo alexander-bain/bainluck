@@ -113,7 +113,9 @@ function makeSummary() {
     peer_overlap_items: 0,
     peer_matched_items: 0,
     peer_agreement_rate: null,
-    answer_counts: { great: 5, keep: 10, fix: 0, dull: 0, drop: 0 },
+    great_count: 5,
+    keep_count: 15,
+    answer_counts: { great: 5, keep: 15, fix: 0, dull: 0, drop: 0 },
     check_performance: {
       planted_seen: 0,
       planted_caught: 0,
@@ -547,7 +549,9 @@ test("inconsistent final receipt with incomplete summary (14/15) renders Not fin
         ...makeSummary(),
         done_count: 14,
         total_items: 15,
-        answer_counts: { great: 4, keep: 10, fix: 0, dull: 0, drop: 0 },
+        great_count: 4,
+        keep_count: 14,
+        answer_counts: { great: 4, keep: 14, fix: 0, dull: 0, drop: 0 },
       };
     }
     throw new Error(`Unexpected GET ${path}`);
@@ -577,7 +581,9 @@ test("withdrawal summary (6/9, withdrawn_triples=1) renders Not finished and wit
         ...makeSummary(),
         total_items: 9,
         done_count: 6,
-        answer_counts: { great: 2, keep: 4, fix: 0, dull: 0, drop: 0 },
+        great_count: 2,
+        keep_count: 6,
+        answer_counts: { great: 2, keep: 6, fix: 0, dull: 0, drop: 0 },
         retro_summary: {
           total_triples: 3,
           active_triples: 2,
@@ -616,7 +622,9 @@ test("reopen at 12/15 with withdrawn triple and rejected summary GET never shows
         ...makeSummary(),
         total_items: 15,
         done_count: 12,
-        answer_counts: { great: 4, keep: 8, fix: 0, dull: 0, drop: 0 },
+        great_count: 4,
+        keep_count: 12,
+        answer_counts: { great: 4, keep: 12, fix: 0, dull: 0, drop: 0 },
         retro_summary: {
           total_triples: 5,
           active_triples: 4,
@@ -714,7 +722,9 @@ test("delayed pending retry stays unverified until resolved with 12/15 withdrawa
       ...makeSummary(),
       done_count: 12,
       total_items: 15,
-      answer_counts: { great: 4, keep: 8, fix: 0, dull: 0, drop: 0 },
+      great_count: 4,
+      keep_count: 12,
+      answer_counts: { great: 4, keep: 12, fix: 0, dull: 0, drop: 0 },
       retro_summary: {
         total_triples: 5,
         active_triples: 4,
@@ -1026,7 +1036,9 @@ const PAIR_NESTED_MUTATIONS: Array<{
     build: () => ({
       ...makeSummary(),
       grader: "user:acct-a",
-      answer_counts: { great: 4, keep: 10, fix: 0, dull: 0, drop: 0 },
+      great_count: 4,
+      keep_count: 14,
+      answer_counts: { great: 4, keep: 14, fix: 0, dull: 0, drop: 0 },
     }),
   },
   {
@@ -1175,12 +1187,23 @@ function makeExtraSummary() {
     grader: "user:acct-a",
     done_count: 40,
     total_items: 40,
-    labelers: [{ grader: "user:acct-a", done_count: 40, total_items: 40 }],
+    great_count: 10,
+    keep_count: 40,
+    labelers: [
+      {
+        grader: "user:acct-a",
+        done_count: 40,
+        total_items: 40,
+        great_count: 10,
+        keep_count: 40,
+        answer_counts: { great: 10, keep: 40, fix: 0, dull: 0, drop: 0 },
+      },
+    ],
     other_labeler_count: 0,
     peer_overlap_items: 0,
     peer_matched_items: 0,
     peer_agreement_rate: null,
-    answer_counts: { great: 10, keep: 30, fix: 0, dull: 0, drop: 0 },
+    answer_counts: { great: 10, keep: 40, fix: 0, dull: 0, drop: 0 },
     check_performance: {
       planted_seen: 0,
       planted_caught: 0,
@@ -1208,7 +1231,9 @@ const EXTRA_INVALID_CASES: Array<{ name: string; build: () => Record<string, unk
     name: "nested answer_counts 39 under 40/40",
     build: () => ({
       ...makeExtraSummary(),
-      answer_counts: { great: 9, keep: 30, fix: 0, dull: 0, drop: 0 },
+      great_count: 9,
+      keep_count: 39,
+      answer_counts: { great: 9, keep: 39, fix: 0, dull: 0, drop: 0 },
     }),
   },
   {
@@ -1216,6 +1241,64 @@ const EXTRA_INVALID_CASES: Array<{ name: string; build: () => Record<string, unk
     build: () => ({
       ...makeExtraSummary(),
       labelers: [{ grader: "user:acct-a", done_count: 39, total_items: 40 }],
+    }),
+  },
+  {
+    name: "nested labelers grader mismatch",
+    build: () => ({
+      ...makeExtraSummary(),
+      labelers: [{ grader: "user:acct-b", done_count: 40, total_items: 40 }],
+    }),
+  },
+  {
+    name: "nested labelers batch_id mismatch",
+    build: () => ({
+      ...makeExtraSummary(),
+      labelers: [{ grader: "user:acct-a", batch_id: "label-guess-ideas-v1-other", done_count: 40, total_items: 40 }],
+    }),
+  },
+  {
+    name: "nested labelers total_items mismatch",
+    build: () => ({
+      ...makeExtraSummary(),
+      labelers: [{ grader: "user:acct-a", done_count: 40, total_items: 39 }],
+    }),
+  },
+  {
+    name: "answered_count 39 under 40/40",
+    build: () => ({ ...makeExtraSummary(), answered_count: 39 }),
+  },
+  {
+    name: "great_count mismatch",
+    build: () => ({ ...makeExtraSummary(), great_count: 2 }),
+  },
+  {
+    name: "keep_count mismatch",
+    build: () => ({ ...makeExtraSummary(), keep_count: 39 }),
+  },
+  {
+    name: "nested labelers great_count mismatch",
+    build: () => ({
+      ...makeExtraSummary(),
+      labelers: [
+        {
+          grader: "user:acct-a",
+          done_count: 40,
+          total_items: 40,
+          great_count: 2,
+          keep_count: 40,
+          answer_counts: { great: 10, keep: 40, fix: 0, dull: 0, drop: 0 },
+        },
+      ],
+    }),
+  },
+  {
+    name: "great exceeds keep",
+    build: () => ({
+      ...makeExtraSummary(),
+      great_count: 5,
+      keep_count: 4,
+      answer_counts: { great: 5, keep: 4, fix: 36, dull: 0, drop: 0 },
     }),
   },
   { name: "empty object", build: () => ({}) },
@@ -1301,4 +1384,111 @@ test("Extra retry accepts matching 40/40 summary without a second save", async (
   expect(host.textContent).toContain("Finished");
   expect(host.textContent).toContain("40 of 40 cards finished");
   expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("valid Great inclusive-keep summary finishes cleanly on both Pairs (5 great + 10 plain_keep) and Extra (1 great + 39 plain_keep)", async () => {
+  const pairs = makePairs(5);
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+    if (path === batchSummaryPath(BATCH_ID)) {
+      return {
+        ...makeSummary(),
+        grader: "user:acct-a",
+        great_count: 5,
+        keep_count: 15,
+        answer_counts: { great: 5, keep: 15, fix: 0, dull: 0, drop: 0 },
+        labelers: [
+          {
+            grader: "user:acct-a",
+            done_count: 15,
+            total_items: 15,
+            great_count: 5,
+            keep_count: 15,
+            answer_counts: { great: 5, keep: 15, fix: 0, dull: 0, drop: 0 },
+          },
+        ],
+        retro_summary: {
+          batch_id: BATCH_ID,
+          grader: "user:acct-a",
+          total_triples: 5,
+          active_triples: 5,
+          withdrawn_triples: 0,
+          complete_triples: 5,
+          incomplete_triples: 0,
+          counts: { great: 5, plain_keep: 10, fix: 0, dull: 0, drop: 0 },
+          by_role: {
+            single: { great: 3, plain_keep: 7, fix: 0, dull: 0, drop: 0 },
+            pair: { great: 2, plain_keep: 3, fix: 0, dull: 0, drop: 0 },
+          },
+        },
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    const body = JSON.parse(String(req.body));
+    return {
+      ok: true,
+      json: async () => ({ ...body, surface: SURFACE, status: "ok", grader: "user:acct-a" }),
+    };
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+
+  expect(host.textContent).toContain("Finished");
+  expect(host.textContent).toContain("15 of 15 cards finished");
+
+  act(() => root.unmount());
+  host.innerHTML = "";
+  root = createRoot(host);
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  const item = { ...makeSingles(1)[0], item_key: "idea:extra:40", position: 40 };
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [EXTRA_META] };
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      return { ...EXTRA_META, already_completed: 39, examples: [], instructions: [], choices: CHOICES, items: [item] };
+    }
+    if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
+      return {
+        ...makeExtraSummary(),
+        great_count: 1,
+        keep_count: 40,
+        answer_counts: { great: 1, keep: 40, fix: 0, dull: 0, drop: 0 },
+        labelers: [
+          {
+            grader: "user:acct-a",
+            done_count: 40,
+            total_items: 40,
+            great_count: 1,
+            keep_count: 40,
+            answer_counts: { great: 1, keep: 40, fix: 0, dull: 0, drop: 0 },
+          },
+        ],
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    const body = JSON.parse(String(req.body));
+    return {
+      ok: true,
+      json: async () => ({ ...body, surface: SURFACE, status: "ok", grader: "user:acct-a" }),
+    };
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+
+  expect(host.textContent).toContain("Finished");
+  expect(host.textContent).toContain("40 of 40 cards finished");
 });

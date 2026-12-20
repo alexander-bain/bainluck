@@ -272,6 +272,9 @@ export interface LabelerSummaryRow extends CheckPerformance {
   expert: boolean;
   pool: "expert_gold" | "helper_separate";
   done_count: number;
+  great_count?: number;
+  keep_count?: number;
+  answer_counts?: Record<string, number>;
   total_items?: number;
   last_answered_at: string | null;
   peer_overlap_items: number;
@@ -299,6 +302,8 @@ export interface UnifiedLabelSummaryResponse {
   grader_expert: boolean;
   grader_pool: "expert_gold" | "helper_separate";
   done_count: number;
+  great_count?: number;
+  keep_count?: number;
   answer_counts?: Record<string, number>;
   peer_overlap_items: number;
   peer_matched_items: number;

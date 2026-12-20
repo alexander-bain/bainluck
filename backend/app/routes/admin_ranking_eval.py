@@ -4836,7 +4836,12 @@ async def post_unified_label_answer(
         item_key=body.item_key,
         grade=encoded_grade,
         note=(body.note or "").strip() or None,
-        served_card=item,
+        served_card=(
+            {**item, "retro_assignment_sha256": spec["assigned_membership_sha256"]}
+            if body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX)
+            and spec.get("assigned_membership_sha256")
+            else item
+        ),
     )
     credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
     db.add(grade)

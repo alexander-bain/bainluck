@@ -79,6 +79,23 @@ def _pair_id_token(left: MarketKey, right: MarketKey) -> str:
     return _sha256_text(json.dumps(sorted([left, right]), separators=(",", ":")))[:24]
 
 
+def _assigned_membership_sha256(assigned_cases: Collection[Mapping[str, Any]]) -> str:
+    """Order-independent digest of the full assigned pair set (including market_id)."""
+    entries = []
+    for case in assigned_cases:
+        left = case["left"]
+        right = case["right"]
+        pair_norm = sorted(
+            [
+                [left["source"], left["external_id"], int(left["market_id"])],
+                [right["source"], right["external_id"], int(right["market_id"])],
+            ]
+        )
+        entries.append(pair_norm)
+    entries.sort()
+    return _sha256_text(json.dumps(entries, separators=(",", ":")))
+
+
 def _item_wording_tag(role: str, id_token: str, triple_digest: str) -> str:
     """Derive an unlinkable per-item wording tag bound to the full triple digest."""
     return _sha256_text(f"retro-tag:{role}:{id_token}:{triple_digest}")[:16]
@@ -117,8 +134,8 @@ def _saved_wording_digest(served_card_json: Any) -> str | None:
 
 async def _load_issued_wording_digests(
     db: AsyncSession, batch_id: str
-) -> tuple[dict[tuple[str, str], set[tuple[str, str | None]]], bool]:
-    """Load saved triple+card digests by stable identity slot (no grader/answer leak)."""
+) -> tuple[dict[tuple[str, str], set[tuple[str, str | None]]], set[str], bool]:
+    """Load saved triple+card digests and assignment pins (no grader/answer leak)."""
     expected_version = batch_id.removeprefix(RETRO_PREFIX)
     res = await db.execute(
         select(RankingGrade.item_key, RankingGrade.served_card_json).where(
@@ -127,6 +144,7 @@ async def _load_issued_wording_digests(
         )
     )
     issued: dict[tuple[str, str], set[tuple[str, str | None]]] = {}
+    issued_memberships: set[str] = set()
     has_malformed = False
     for item_key, served_card_json in res.all():
         key = str(item_key or "")
@@ -139,7 +157,13 @@ async def _load_issued_wording_digests(
         issued.setdefault(slot, set()).add(
             (digest16, _saved_wording_digest(served_card_json))
         )
-    return issued, has_malformed
+        if isinstance(served_card_json, Mapping) and "retro_assignment_sha256" in served_card_json:
+            pin = served_card_json.get("retro_assignment_sha256")
+            if not isinstance(pin, str) or _SHA256_RE.fullmatch(pin) is None:
+                has_malformed = True
+            else:
+                issued_memberships.add(pin)
+    return issued, issued_memberships, has_malformed
 
 
 def is_reserved_market(source: str, external_id: str) -> bool:
@@ -376,8 +400,14 @@ async def specs(
         for row in res.all()
     }
 
-    issued_by_slot, has_malformed = await _load_issued_wording_digests(db, batch_id)
+    current_membership_sha256 = _assigned_membership_sha256(assigned_cases)
+
+    issued_by_slot, issued_memberships, has_malformed = await _load_issued_wording_digests(
+        db, batch_id
+    )
     if has_malformed:
+        return []
+    if issued_memberships and issued_memberships != {current_membership_sha256}:
         return []
 
     assigned_slots: set[tuple[str, str]] = set()
@@ -517,6 +547,7 @@ async def specs(
                 for case in admitted
             ],
             "assigned_triples": assigned_triples,
+            "assigned_membership_sha256": current_membership_sha256,
             "withdrawn_triples": max(0, assigned_triples - len(admitted)),
             "examples": [],
             "real_items": [*single_cards[:MAX_SINGLES], *pair_cards[:MAX_PAIRS]],

@@ -99,6 +99,32 @@ function sumCountMap(value: unknown): number | null {
   return Number.isSafeInteger(total) ? total : null;
 }
 
+/**
+ * Real server ``unified_labeling._summarize_answer_counts`` counts ``great``
+ * both inside ``keep`` and in ``great`` (inclusive keep).
+ */
+function inclusiveAnswerCountTotal(value: unknown): number | null {
+  if (!isPlainRecord(value)) return null;
+  const total = sumCountMap(value);
+  if (total === null) return null;
+  const great = value.great === undefined ? 0 : value.great;
+  const keep = value.keep === undefined ? 0 : value.keep;
+  if (!isNonNegSafeInt(great) || !isNonNegSafeInt(keep)) return null;
+  if (great > keep) return null;
+  return total - great;
+}
+
+function countMapsEqual(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const k of keys) {
+    if ((a[k] ?? 0) !== (b[k] ?? 0)) return false;
+  }
+  return true;
+}
+
 function matchesTrustedGrader(
   actual: unknown,
   expectedGrader: string | null,
@@ -130,8 +156,25 @@ function isValidTrackedSummary(
   if (!isPlainRecord(res.check_performance)) return false;
 
   if (res.answer_counts !== undefined) {
-    const sum = sumCountMap(res.answer_counts);
-    if (sum === null || sum !== res.done_count) return false;
+    const distinctTotal = inclusiveAnswerCountTotal(res.answer_counts);
+    if (distinctTotal === null || distinctTotal !== res.done_count) return false;
+  }
+  if (res.great_count !== undefined && !isNonNegSafeInt(res.great_count)) return false;
+  if (res.keep_count !== undefined && !isNonNegSafeInt(res.keep_count)) return false;
+  if (
+    res.great_count !== undefined &&
+    res.keep_count !== undefined &&
+    res.great_count > res.keep_count
+  ) {
+    return false;
+  }
+  if (res.great_count !== undefined && res.great_count > res.done_count) return false;
+  if (res.keep_count !== undefined && res.keep_count > res.done_count) return false;
+  if (isPlainRecord(res.answer_counts)) {
+    const topGreat = isNonNegSafeInt(res.answer_counts.great) ? res.answer_counts.great : 0;
+    const topKeep = isNonNegSafeInt(res.answer_counts.keep) ? res.answer_counts.keep : 0;
+    if (res.great_count !== undefined && res.great_count !== topGreat) return false;
+    if (res.keep_count !== undefined && res.keep_count !== topKeep) return false;
   }
 
   if (res.answered_count !== undefined || res.skipped_count !== undefined) {
@@ -159,8 +202,41 @@ function isValidTrackedSummary(
       }
       if (row.batch_id !== undefined && row.batch_id !== opts.batchId) return false;
       if (row.answer_counts !== undefined) {
-        const rowSum = sumCountMap(row.answer_counts);
-        if (rowSum === null || rowSum !== res.done_count) return false;
+        const rowTotal = inclusiveAnswerCountTotal(row.answer_counts);
+        if (rowTotal === null || rowTotal !== res.done_count) return false;
+        if (
+          isPlainRecord(res.answer_counts) &&
+          isPlainRecord(row.answer_counts) &&
+          !countMapsEqual(res.answer_counts, row.answer_counts)
+        ) {
+          return false;
+        }
+      }
+      if (row.great_count !== undefined && !isNonNegSafeInt(row.great_count)) return false;
+      if (row.keep_count !== undefined && !isNonNegSafeInt(row.keep_count)) return false;
+      if (
+        row.great_count !== undefined &&
+        row.keep_count !== undefined &&
+        row.great_count > row.keep_count
+      ) {
+        return false;
+      }
+      if (res.great_count !== undefined && row.great_count !== undefined && row.great_count !== res.great_count) {
+        return false;
+      }
+      if (res.keep_count !== undefined && row.keep_count !== undefined && row.keep_count !== res.keep_count) {
+        return false;
+      }
+      if (isPlainRecord(row.answer_counts)) {
+        const rowGreat = isNonNegSafeInt(row.answer_counts.great) ? row.answer_counts.great : 0;
+        const rowKeep = isNonNegSafeInt(row.answer_counts.keep) ? row.answer_counts.keep : 0;
+        if (row.great_count !== undefined && row.great_count !== rowGreat) return false;
+        if (row.keep_count !== undefined && row.keep_count !== rowKeep) return false;
+      } else if (isPlainRecord(res.answer_counts)) {
+        const topGreat = isNonNegSafeInt(res.answer_counts.great) ? res.answer_counts.great : 0;
+        const topKeep = isNonNegSafeInt(res.answer_counts.keep) ? res.answer_counts.keep : 0;
+        if (row.great_count !== undefined && row.great_count !== topGreat) return false;
+        if (row.keep_count !== undefined && row.keep_count !== topKeep) return false;
       }
     }
   }
@@ -217,15 +293,22 @@ function isValidTrackedSummary(
       }
     }
     if (isPlainRecord(res.answer_counts) && isPlainRecord(retro.counts)) {
+      // Compare inclusive top-level answer_counts (keep includes great) against
+      // exclusive retro_summary.counts (plain_keep excludes great).
       const topMap = res.answer_counts as Record<string, number>;
-      const retroNorm: Record<string, number> = {};
-      for (const [k, v] of Object.entries(retro.counts as Record<string, number>)) {
-        const canon = k === "plain_keep" ? "keep" : k;
-        retroNorm[canon] = (retroNorm[canon] ?? 0) + v;
-      }
-      const allKeys = new Set([...Object.keys(topMap), ...Object.keys(retroNorm)]);
-      for (const k of allKeys) {
-        if ((topMap[k] ?? 0) !== (retroNorm[k] ?? 0)) return false;
+      const retroMap = retro.counts as Record<string, number>;
+      const retroGreat = retroMap.great ?? 0;
+      const retroPlainKeep = retroMap.plain_keep ?? 0;
+      const topGreat = topMap.great ?? 0;
+      const topKeep = topMap.keep ?? 0;
+      if (retroGreat !== topGreat) return false;
+      if (retroPlainKeep + retroGreat !== topKeep) return false;
+      const otherKeys = new Set([
+        ...Object.keys(topMap).filter((k) => k !== "great" && k !== "keep"),
+        ...Object.keys(retroMap).filter((k) => k !== "great" && k !== "plain_keep"),
+      ]);
+      for (const k of otherKeys) {
+        if ((topMap[k] ?? 0) !== (retroMap[k] ?? 0)) return false;
       }
     }
   }
