@@ -200,6 +200,8 @@ function isValidPrivateDraftSummary(
 ): res is UnifiedLabelSummaryResponse {
   if (!res) return false;
   if (res.batch_id !== detail.batch_id) return false;
+  if (res.surface !== "label_triage") return false;
+  if (res.grader_expert !== true) return false;
   if (res.total_items !== detail.total_items) return false;
   if (
     typeof res.done_count !== "number" ||
@@ -3446,7 +3448,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         )}
 
         {showPeerResults && (() => {
-          const checkLines = formatPlainCheckResultLines(summary.check_performance);
+          const checkLines =
+            summary.check_performance && typeof summary.check_performance === "object"
+              ? formatPlainCheckResultLines(summary.check_performance)
+              : [];
           if (checkLines.length === 0) return null;
           return (
             <div className="mt-3 rounded-lg border border-surface-border bg-surface-deep p-3">

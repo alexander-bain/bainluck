@@ -183,10 +183,12 @@ async function openDraftBatch(container: HTMLElement, root: Root, startPos: 1 | 
     if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
       return {
         batch_id: BATCH_ID,
+        surface: SURFACE,
         total_items: 50,
         completed_count: 50,
         done_count: 50,
         grader: "user:101",
+        grader_expert: true,
         labelers: [],
         other_labeler_count: 0,
         peer_overlap_items: 0,
@@ -361,6 +363,8 @@ describe("#16278 private draft receipt verification", () => {
       { label: "done_count 51", patch: { completed_count: 51, done_count: 51 } },
       { label: "mismatched grader", patch: { grader: "user:999" } },
       { label: "missing grader", patch: { grader: null } },
+      { label: "wrong surface", patch: { surface: "other" } },
+      { label: "grader_expert false", patch: { grader_expert: false } },
     ] as const) {
       await act(async () => {
         root?.unmount();
@@ -374,10 +378,12 @@ describe("#16278 private draft receipt verification", () => {
         if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
           return {
             batch_id: BATCH_ID,
+            surface: SURFACE,
             total_items: 50,
             completed_count: 50,
             done_count: 50,
             grader: "user:101",
+            grader_expert: true,
             labelers: [],
             other_labeler_count: 0,
             peer_overlap_items: 0,
@@ -412,10 +418,12 @@ describe("#16278 private draft receipt verification", () => {
         if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
           return {
             batch_id: BATCH_ID,
+            surface: SURFACE,
             total_items: 50,
             completed_count: 50,
             done_count: 50,
             grader: "user:101",
+            grader_expert: true,
             labelers: [],
             other_labeler_count: 0,
             peer_overlap_items: 0,
@@ -450,6 +458,8 @@ describe("#16278 private draft receipt verification", () => {
       { label: "done_count 49", patch: { completed_count: 49, done_count: 49 } },
       { label: "done_count 51", patch: { completed_count: 51, done_count: 51 } },
       { label: "mismatched grader", patch: { grader: "user:999" } },
+      { label: "wrong surface", patch: { surface: "other" } },
+      { label: "grader_expert false", patch: { grader_expert: false } },
     ] as const) {
       await act(async () => {
         root?.unmount();
@@ -460,10 +470,12 @@ describe("#16278 private draft receipt verification", () => {
         if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
           return {
             batch_id: BATCH_ID,
+            surface: SURFACE,
             total_items: 50,
             completed_count: 50,
             done_count: 50,
             grader: "user:101",
+            grader_expert: true,
             labelers: [],
             other_labeler_count: 0,
             peer_overlap_items: 0,
@@ -524,6 +536,103 @@ describe("#16278 private draft receipt verification", () => {
       expect(container.textContent).not.toContain("49 of 50 cards finished");
       expect(container.textContent).not.toContain("51 of 50 cards finished");
       void badSummary.label;
+    }
+  });
+
+  it("handles omitted or null check_performance safely on finish and reopen (Checker 7894392040)", async () => {
+    for (const mode of ["finish", "reopen"] as const) {
+      for (const cp of [undefined, null] as const) {
+        await act(async () => {
+          root?.unmount();
+        });
+        root = createRoot(container);
+        jest.clearAllMocks();
+
+        const summaryPayload: Record<string, unknown> = {
+          batch_id: BATCH_ID,
+          surface: SURFACE,
+          total_items: 50,
+          completed_count: 50,
+          done_count: 50,
+          grader: "user:101",
+          grader_expert: true,
+          labelers: [],
+          other_labeler_count: 0,
+          peer_overlap_items: 0,
+          peer_matched_items: 0,
+          peer_agreement_rate: null,
+          answer_counts: { great: 0, keep: 50, fix: 0, dull: 0, drop: 0 },
+        };
+        if (cp === null) summaryPayload.check_performance = null;
+
+        read.mockImplementation(async (url: string) => {
+          if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
+            return summaryPayload;
+          }
+          if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+            return makeDetail(mode === "finish" ? 50 : "done");
+          }
+          return {
+            grader: "user:101",
+            batches: [
+              {
+                batch_id: BATCH_ID,
+                surface: SURFACE,
+                question_kind: "keep_fix_drop",
+                title: "Daily drafts · test-50",
+                short_label: "Daily drafts",
+                total_items: 50,
+                completed_count: mode === "finish" ? 49 : 50,
+                example_count: 0,
+                used_for: "Private test.",
+                start_here: true,
+              },
+            ],
+          };
+        });
+
+        window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+        await act(async () => {
+          root!.render(React.createElement(LabelPage));
+        });
+        await flush(10);
+
+        if (mode === "finish") {
+          const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+            (b.textContent?.trim() ?? "").startsWith("Continue"),
+          );
+          await act(async () => {
+            openBtn?.click();
+          });
+          await flush(10);
+          for (let i = 0; i < 4; i++) {
+            const startBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+              /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+            );
+            if (!startBtn) break;
+            await act(async () => {
+              startBtn.click();
+            });
+            await flush(6);
+          }
+          write.mockResolvedValueOnce(jsonRes(validReceipt(50, "keep")));
+          await act(async () => {
+            clickButton(container, "Keep");
+          });
+          await flush(10);
+        } else {
+          const summaryBtn = container.querySelector(
+            `button[data-summary-for="${BATCH_ID}"]`,
+          ) as HTMLButtonElement | null;
+          await act(async () => {
+            summaryBtn?.click();
+          });
+          await flush(10);
+        }
+
+        expect(container.textContent).toContain("50 of 50 cards finished");
+        expect(container.textContent).not.toContain("Could not verify completion");
+      }
     }
   });
 });
