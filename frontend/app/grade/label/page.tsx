@@ -1117,7 +1117,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       }
       const request = ++detailRequest.current;
       inFlightDetailBatchIdRef.current = targetBatchId;
-      lastVerifiedIdeasDetailRef.current = null;
       saveRequest.current += 1;
       setSaving(false);
       if (!isAccountLabeler) {
@@ -1140,6 +1139,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setStaleWordingReload(false);
         setNote("");
       }
+      lastVerifiedIdeasDetailRef.current = null;
       try {
         const detail = await read<UnifiedBatchDetailResponse>(
           batchDetailPath(targetBatchId),
@@ -1758,16 +1758,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
       setSaving(true);
       const thisSave = ++saveRequest.current;
-      const thisUserSaveSeq = ++ideasUserSaveSeqRef.current;
       detailRequest.current += 1;
       inFlightDetailBatchIdRef.current = null;
-      lastVerifiedIdeasDetailRef.current = null;
       setError(null);
       setStaleWordingReload(false);
       setUncertainIdeasItemKey(null);
       setReconcilingIdeasSave(false);
       setReconcileNotice(null);
       pendingIdeasReconcileOptsRef.current = null;
+      const thisUserSaveSeq = ++ideasUserSaveSeqRef.current;
+      lastVerifiedIdeasDetailRef.current = null;
       const isIdeasBatchEarly = batchDetail.batch_id.startsWith("label-guess-ideas-v1-");
       const earlyDetailGraderRaw = (batchDetail as { grader?: unknown }).grader;
       const earlyIdeasGrader = isIdeasBatchEarly
