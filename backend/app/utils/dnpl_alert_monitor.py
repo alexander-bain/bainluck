@@ -462,10 +462,34 @@ local function ratchet_evidence(target, donor, cur_is_donor)
 end
 
 local old_active = (cur.active_outage == true) and 1 or 0
+local old_acked = (cur.fail_acknowledged == true) and 1 or 0
+local function is_confirmed_stop_category(cat)
+  return cat == 'conflict_stop_outlasts_live'
+      or cat == 'committed_only_fallback'
+      or cat == 'failed_reconnect'
+      or cat == 'explicit_stop'
+      or cat == 'both_sources_stopped'
+end
+local function is_non_stop_warning_category(cat)
+  return cat == 'preview_errors'
+      or cat == 'authority_refused'
+      or cat == 'missing_receipt'
+      or cat == 'stale_receipt'
+      or cat == 'unavailable_evidence'
+end
+local function is_escalation_over_warning(old_cat, new_cat)
+  if not is_non_stop_warning_category(old_cat) then
+    return false
+  end
+  return is_confirmed_stop_category(new_cat)
+end
 local function preserve_on_superseded()
   if old_active == 1 and new_active == 1 then
     local ok_n, nxt = pcall(cjson.decode, payload)
     if ok_n and type(nxt) == 'table' then
+      if old_acked == 1 and new_acked == 0 and is_escalation_over_warning(cur.outage_category, nxt.outage_category) then
+        return
+      end
       ratchet_evidence(cur, nxt, false)
       local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
       if seen ~= nil then
@@ -570,7 +594,6 @@ local function healthy_clears_active_outage(cur_st, nxt_st)
 end
 
 local old_ms = tonumber(cur.state_updated_at_ms) or 0
-local old_acked = (cur.fail_acknowledged == true) and 1 or 0
 local old_outage_id = tostring(cur.outage_id or '')
 local old_fp = tostring(cur.outage_fingerprint or '')
 local old_tok = tostring(cur.state_token or '')
@@ -751,26 +774,6 @@ if new_active == 1 and new_acked == 1 then
   if old_outage_id ~= '' and new_outage_id ~= old_outage_id then
     return 2
   end
-end
-local function is_confirmed_stop_category(cat)
-  return cat == 'conflict_stop_outlasts_live'
-      or cat == 'committed_only_fallback'
-      or cat == 'failed_reconnect'
-      or cat == 'explicit_stop'
-      or cat == 'both_sources_stopped'
-end
-local function is_non_stop_warning_category(cat)
-  return cat == 'preview_errors'
-      or cat == 'authority_refused'
-      or cat == 'missing_receipt'
-      or cat == 'stale_receipt'
-      or cat == 'unavailable_evidence'
-end
-local function is_escalation_over_warning(old_cat, new_cat)
-  if not is_non_stop_warning_category(old_cat) then
-    return false
-  end
-  return is_confirmed_stop_category(new_cat)
 end
 if new_ms == old_ms then
   local same_ms_escalation = false
@@ -1542,21 +1545,28 @@ def _persist_monitor_state_monotonic(
                 new_category=next_state.get("outage_category"),
             ):
                 if old_active and new_active:
-                    ratcheted = _ratchet_active_outage_evidence(
-                        existing,
-                        next_state,
-                        incoming_seen_ids=new_failure_ids,
-                        incoming_windows=new_observed_windows,
+                    skip_escalation_burn = (
+                        existing.get("fail_acknowledged") is True
+                        and not new_acked
+                        and existing.get("outage_category") in _NON_STOP_WARNING_CATEGORIES
+                        and next_state.get("outage_category") in _ESCALATION_OVER_PREVIEW_ERRORS
                     )
-                    try:
-                        redis_client.set(
-                            MONITOR_STATE_REDIS_KEY,
-                            json.dumps(ratcheted),
-                            ex=MONITOR_STATE_REDIS_TTL_S,
+                    if not skip_escalation_burn:
+                        ratcheted = _ratchet_active_outage_evidence(
+                            existing,
+                            next_state,
+                            incoming_seen_ids=new_failure_ids,
+                            incoming_windows=new_observed_windows,
                         )
-                    except Exception:
-                        logger.debug("dnpl_alert_monitor ratcheted state persist failed", exc_info=True)
-                        return ("error", "")
+                        try:
+                            redis_client.set(
+                                MONITOR_STATE_REDIS_KEY,
+                                json.dumps(ratcheted),
+                                ex=MONITOR_STATE_REDIS_TTL_S,
+                            )
+                        except Exception:
+                            logger.debug("dnpl_alert_monitor ratcheted state persist failed", exc_info=True)
+                            return ("error", "")
                 return ("superseded", "")
         try:
             if existing is not None and old_active and new_active:
