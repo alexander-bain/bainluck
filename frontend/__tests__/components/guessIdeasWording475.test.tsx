@@ -4904,3 +4904,165 @@ test("note_not_saved retry warns grader and does not increment saved count on ID
   expect(host.textContent).toContain("0 saved");
   expect(host.textContent).toContain("Paperport NNS 9");
 });
+
+test.each([
+  { role: "owner" as const, pos: 8, total: 40, failReads: 1, finish: false },
+  { role: "labeler" as const, pos: 8, total: 40, failReads: 2, finish: false },
+  { role: "owner" as const, pos: 40, total: 40, failReads: 1, finish: true },
+  { role: "labeler" as const, pos: 40, total: 40, failReads: 2, finish: true },
+])(
+  "note_not_saved warning survives interrupted status check and clears on next unflagged save ($role, pos $pos/$total, fails=$failReads)",
+  async ({ role, pos, total, failReads, finish }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const BATCHR = `label-guess-ideas-v1-nns-retry-${role}-${pos}-${failReads}`;
+      const graderName = "Helper";
+      const makeItem = (p: number) => ({
+        item_key: `fun:kalshi:nnsr-${p}`,
+        position: p,
+        kind: "keep_fix_drop",
+        prompt: "Would you want to guess the chance?",
+        card: {
+          title: `Will it snow at Paperport NNSR ${p}?`,
+          category: "weather",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: "From the archive.",
+        },
+      });
+      const startDone = pos - 1;
+      let serverDone = startDone;
+      let remainingFails = 0;
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCHR}`);
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: graderName,
+            batches: [{ ...EXTRA_META, batch_id: BATCHR, total_items: total, completed_count: serverDone }],
+          };
+        }
+        if (path === batchDetailPath(BATCHR)) {
+          if (remainingFails > 0) {
+            remainingFails -= 1;
+            throw new Error("Interrupted detail read");
+          }
+          const items =
+            serverDone >= total
+              ? []
+              : [makeItem(serverDone + 1), ...(serverDone + 2 <= total ? [makeItem(serverDone + 2)] : [])];
+          const counted: Record<string, string> = {};
+          const digests: Record<string, string> = {};
+          if (serverDone >= pos) {
+            counted[`fun:kalshi:nnsr-${pos}`] = "fix";
+            digests[`fun:kalshi:nnsr-${pos}`] = sha256Hex(`Will it snow at Paperport NNSR ${pos}?`);
+          }
+          if (serverDone >= pos + 1) {
+            counted[`fun:kalshi:nnsr-${pos + 1}`] = "keep";
+            digests[`fun:kalshi:nnsr-${pos + 1}`] = sha256Hex(`Will it snow at Paperport NNSR ${pos + 1}?`);
+          }
+          return {
+            ...EXTRA_META,
+            batch_id: BATCHR,
+            grader: graderName,
+            total_items: total,
+            completed_count: serverDone,
+            already_completed: serverDone,
+            examples: [],
+            instructions: ["Great and Keep stay separate."],
+            choices: CHOICES,
+            items,
+            counted_answers: counted,
+            counted_title_sha256: digests,
+          };
+        }
+        if (path === batchSummaryPath(BATCHR)) {
+          const baseSummary = buildIdeasSummaryPayload(
+            { ...EXTRA_META, batch_id: BATCHR, total_items: total, completed_count: total },
+            graderName,
+            0,
+            total,
+            BATCHR,
+          );
+          return {
+            ...baseSummary,
+            keep_count: total - 1,
+            answer_counts: { great: 0, keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            ideas_summary: {
+              ...baseSummary.ideas_summary,
+              counts: { great: 0, plain_keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            },
+          };
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+      write
+        .mockImplementationOnce(async (_url, _secret, req) => {
+          serverDone = pos;
+          remainingFails = failReads;
+          const body = JSON.parse(String(req.body));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: "ok",
+              batch_id: BATCHR,
+              surface: SURFACE,
+              grader: graderName,
+              item_key: body.item_key,
+              position: body.position,
+              answer: body.answer,
+              already_saved: true,
+              note_not_saved: true,
+            }),
+          };
+        })
+        .mockImplementationOnce(async (_url, _secret, req) => {
+          serverDone = pos + 1;
+          const body = JSON.parse(String(req.body));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: "ok",
+              batch_id: BATCHR,
+              surface: SURFACE,
+              grader: graderName,
+              item_key: body.item_key,
+              position: body.position,
+              answer: body.answer,
+            }),
+          };
+        });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Fix");
+      await clickButton("Name unclear");
+
+      expect(host.textContent).toContain("Check saved status");
+      for (let i = 0; i < failReads; i += 1) {
+        await clickButton("Check saved status");
+      }
+
+      expect(host.textContent).toContain("Already saved as Fix. Your new note was not saved.");
+      expect(write).toHaveBeenCalledTimes(1);
+      if (finish) {
+        expect(host.textContent).toContain(`${total} of ${total} cards finished`);
+      } else {
+        expect(host.textContent).toContain(`Paperport NNSR ${pos + 1}`);
+        // Subsequent fresh unflagged save must clear the revised-note warning.
+        await clickButton("Keep");
+        expect(write).toHaveBeenCalledTimes(2);
+        expect(host.textContent).not.toContain("Your new note was not saved.");
+      }
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);

@@ -306,6 +306,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const reconcilingIdeasSaveRef = useRef(reconcilingIdeasSave);
   reconcilingIdeasSaveRef.current = reconcilingIdeasSave;
   const [reconcileNotice, setReconcileNotice] = useState<string | null>(null);
+  const pendingIdeasReconcileOptsRef = useRef<{
+    batchId: string;
+    itemKey: string;
+    fromFreshSave: boolean;
+    noteNotSaved: boolean;
+  } | null>(null);
   const listingGraderRef = useRef<string | null>(null);
   const ideasBatchGraderRef = useRef<{ batchId: string; grader: string } | null>(null);
   const ideasSavedAnswersRef = useRef<{ batchId: string; byKey: Map<string, string> }>({
@@ -1264,6 +1270,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setUncertainIdeasItemKey(null);
         setReconcilingIdeasSave(false);
         setReconcileNotice(null);
+        pendingIdeasReconcileOptsRef.current = null;
         setBatchDetail(detail);
         if (detail.flagged_changes) setChanges(detail.flagged_changes);
         setCheckScore(detail.check_score ?? null);
@@ -1520,9 +1527,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setUncertainIdeasItemKey(null);
           setError(null);
           const label = detailSnapshot.choices.find((c) => c.value === countedRaw)?.label ?? countedRaw;
-          if (opts?.noteNotSaved) {
+          const pendingOpts =
+            pendingIdeasReconcileOptsRef.current?.batchId === detailSnapshot.batch_id &&
+            pendingIdeasReconcileOptsRef.current?.itemKey === itemKey
+              ? pendingIdeasReconcileOptsRef.current
+              : null;
+          pendingIdeasReconcileOptsRef.current = null;
+          const effectiveNoteNotSaved = Boolean(opts?.noteNotSaved ?? pendingOpts?.noteNotSaved);
+          const effectiveFromFreshSave = Boolean(opts?.fromFreshSave ?? pendingOpts?.fromFreshSave);
+          if (effectiveNoteNotSaved) {
             setReconcileNotice(`Already saved as ${label}. Your new note was not saved.`);
-          } else if (opts?.fromFreshSave) {
+          } else if (effectiveFromFreshSave) {
             setReconcileNotice(null);
           } else {
             setReconcileNotice(`Already saved as ${label}.`);
@@ -1578,6 +1593,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   )))),
         );
         if (stillPending && countedRaw === undefined && !isConfirmedConflictKey) {
+          pendingIdeasReconcileOptsRef.current = null;
           setUncertainIdeasItemKey(null);
           setError("Nothing was saved for this card. You can try again.");
           return;
@@ -1652,6 +1668,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setUncertainIdeasItemKey(null);
       setReconcilingIdeasSave(false);
       setReconcileNotice(null);
+      pendingIdeasReconcileOptsRef.current = null;
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
         const outgoingNote = answer === "fix" ? formatFixReasonNote(fixTag, fixNote, note) : note.trim();
@@ -1705,11 +1722,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             return;
           }
           if (isIdeasBatch && res.status === 404) {
+            pendingIdeasReconcileOptsRef.current = null;
             setStaleWordingReload(true);
             setError("This set is no longer available. Reopen the inbox to check your sets.");
             return;
           }
           if (isIdeasBatch && res.status === 409) {
+            pendingIdeasReconcileOptsRef.current = null;
             if (/already saved/i.test(text)) {
               const detailGraderRaw = (batchDetail as { grader?: unknown }).grader;
               const effectiveIdeasGrader =
@@ -1865,10 +1884,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               total: batchDetail.total_items,
             });
           }
-          await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader, {
+          const reconcileOpts = {
             fromFreshSave: answerPayload?.already_saved !== true,
             noteNotSaved: answerPayload?.note_not_saved === true,
-          });
+          };
+          pendingIdeasReconcileOptsRef.current = {
+            batchId: batchDetail.batch_id,
+            itemKey: item.item_key,
+            ...reconcileOpts,
+          };
+          await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader, reconcileOpts);
           return;
         }
         if (nextIdx >= batchDetail.items.length) {
