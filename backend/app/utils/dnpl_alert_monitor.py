@@ -64,6 +64,7 @@ HEARTBEAT_ENV_VAR = "HEARTBEAT_URL_DNPL_PREVIEW"
 UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR = "HEARTBEAT_URL_DNPL_MONITOR_ERROR"
 STARTUP_REBIND_HEARTBEAT_ENV_VAR = "HEARTBEAT_URL_DNPL_STARTUP_REBIND"
 MONITOR_STATE_REDIS_KEY = "bainluck:dnpl_alert_monitor:state"
+MONITOR_UNCERTAIN_OK_REDIS_KEY = "bainluck:dnpl_alert_monitor:uncertain_ok"
 MONITOR_STATE_REDIS_TTL_S = 86400
 _FALLBACK_STATE_MAX_ENTRIES = 64
 _FALLBACK_LOCK = threading.Lock()
@@ -1653,6 +1654,39 @@ def evaluate_dnpl_alert(
     }
 
 
+def _mark_uncertain_ok(redis_client: Any, now: datetime, written_token: str) -> None:
+    """Write-only marker flagging that a post-OK re-check could not verify/clear Redis state."""
+    try:
+        redis_client.set(
+            MONITOR_UNCERTAIN_OK_REDIS_KEY,
+            json.dumps(
+                {
+                    "active": True,
+                    "uncertain_at": now.isoformat(),
+                    "written_token": written_token,
+                }
+            ),
+            ex=MONITOR_STATE_REDIS_TTL_S,
+        )
+    except Exception:
+        logger.debug("dnpl_alert_monitor uncertain_ok marker write failed", exc_info=True)
+
+
+def _clear_uncertain_ok(redis_client: Any) -> None:
+    """Clear ``MONITOR_UNCERTAIN_OK_REDIS_KEY`` once a fresh FAIL is acked or OK is verified."""
+    try:
+        if hasattr(redis_client, "delete"):
+            redis_client.delete(MONITOR_UNCERTAIN_OK_REDIS_KEY)
+        else:
+            redis_client.set(
+                MONITOR_UNCERTAIN_OK_REDIS_KEY,
+                json.dumps({"active": False}),
+                ex=1,
+            )
+    except Exception:
+        logger.debug("dnpl_alert_monitor uncertain_ok marker clear failed", exc_info=True)
+
+
 def _is_valid_post_ok_state(state: Optional[dict[str, Any]]) -> bool:
     """True iff post-OK monitor state is structurally complete enough to trust."""
     if not isinstance(state, dict):
@@ -1767,11 +1801,13 @@ def run_dnpl_alert_check(
     receipts: dict[str, Optional[dict[str, Any]]] = {}
     redis_state: Optional[dict[str, Any]] = None
     expected_token = "__UNOBSERVED__"
+    uncertain_ok_active = False
     if redis_client is not None:
         try:
             extra_keys = [
                 *(f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}" for src in PREVIEW_AUTHORITY_HEALTH_SOURCES),
                 MONITOR_STATE_REDIS_KEY,
+                MONITOR_UNCERTAIN_OK_REDIS_KEY,
             ]
             raw_extras = redis_client.mget(extra_keys)
             n = len(PREVIEW_AUTHORITY_HEALTH_SOURCES)
@@ -1779,10 +1815,13 @@ def run_dnpl_alert_check(
                 receipts[src] = _decode_json_dict(raw)
             redis_state = _decode_json_dict(raw_extras[n])
             expected_token = str(redis_state.get("state_token") or "") if isinstance(redis_state, dict) else ""
+            uncertain_ok_doc = _decode_json_dict(raw_extras[n + 1]) if len(raw_extras) > n + 1 else None
+            uncertain_ok_active = isinstance(uncertain_ok_doc, dict) and uncertain_ok_doc.get("active") is True
         except Exception:
             receipts = {}
             redis_state = None
             expected_token = "__UNOBSERVED__"
+            uncertain_ok_active = False
 
     fallback = _get_fallback_state(redis_client, env_var) if redis_client is not None else None
     previous_state: dict[str, Any] = {}
@@ -1872,6 +1911,7 @@ def run_dnpl_alert_check(
         and redis_state is not None
         and redis_state.get("active_outage") is True
         and redis_state.get("fail_acknowledged") is True
+        and not uncertain_ok_active
     )
     prev_opened_at = previous_state.get("outage_opened_at")
     prev_recovery_after = previous_state.get("recovery_after")
@@ -2057,6 +2097,8 @@ def run_dnpl_alert_check(
                                     send_fail_fn=send_fail,
                                     send_error_on_failure=True,
                                 )
+                        elif uncertain_ok_active:
+                            _clear_uncertain_ok(redis_client)
                     except Exception:
                         logger.debug("dnpl_alert_monitor post-ok re-check failed", exc_info=True)
                         alert_channel = error_env_var
@@ -2067,7 +2109,7 @@ def run_dnpl_alert_check(
                             logger.debug("dnpl_alert_monitor error channel /fail failed", exc_info=True)
                             fail_ping_delivered = False
                         confirmed_delivery = False
-                        _clear_active_outage_ack(
+                        cleared_written, _ = _clear_active_outage_ack(
                             redis_client,
                             env_var,
                             error_env_var,
@@ -2076,6 +2118,8 @@ def run_dnpl_alert_check(
                             send_fail_fn=send_fail,
                             send_error_on_failure=False,
                         )
+                        if not cleared_written:
+                            _mark_uncertain_ok(redis_client, now, written_token)
         else:
             t_send = time.monotonic()
             ok_ping_sent = bool(send_ok(env_var))
@@ -2103,6 +2147,8 @@ def run_dnpl_alert_check(
             next_state["outage_category"] = prev_category or result["category"]
             next_state["fail_acknowledged"] = prev_acked
             next_state["fail_attempts"] = prev_attempts
+            if uncertain_ok_active:
+                next_state["fail_retry_epoch"] = prev_retry_epoch + 1
 
         # Persist active_outage monotonically BEFORE sending /fail so no sibling
         # worker can send OK against a stale pre-outage record.
@@ -2173,6 +2219,8 @@ def run_dnpl_alert_check(
                         confirmed_delivery = False
                     else:
                         confirmed_delivery = fail_ping_delivered
+                        if uncertain_ok_active and fail_ping_delivered and ack_status == "written":
+                            _clear_uncertain_ok(redis_client)
                 else:
                     confirmed_delivery = fail_ping_delivered
             else:
