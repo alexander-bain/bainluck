@@ -54,6 +54,7 @@ from app.utils.dnpl_alert_monitor import (
     _MONITOR_STATE_ATOMIC_SET_LUA,
     _merge_acked_outage_state,
     _persist_monitor_state_monotonic,
+    _ratchet_active_outage_evidence,
     evaluate_dnpl_alert,
     handle_startup_rebind_log_line,
     install_startup_rebind_alert_handler,
@@ -2976,16 +2977,20 @@ def test_overlapping_polls_never_clear_newer_outage_or_regress_state(monkeypatch
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
                 old_epoch = int(cur.get("fail_retry_epoch") or 0)
                 if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 old_ms = int(cur.get("state_updated_at_ms") or 0)
-                old_active = 1 if cur.get("active_outage") is True else 0
                 old_acked = 1 if cur.get("fail_acknowledged") is True else 0
                 old_outage_id = str(cur.get("outage_id") or "")
                 old_fp = str(cur.get("outage_fingerprint") or "")
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 same_outage_late_ack = (
                     bool(old_outage_id)
@@ -3019,7 +3024,12 @@ def test_overlapping_polls_never_clear_newer_outage_or_regress_state(monkeypatch
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
                     if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        if old_active == 1 and int(new_active) == 1:
+                            self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                         return 0
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
             self.data[key] = payload
             return 1
 
@@ -3309,16 +3319,20 @@ def test_ack_races_delayed_b_reply_and_delayed_c_read():
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
                 old_epoch = int(cur.get("fail_retry_epoch") or 0)
                 if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 old_ms = int(cur.get("state_updated_at_ms") or 0)
-                old_active = 1 if cur.get("active_outage") is True else 0
                 old_acked = 1 if cur.get("fail_acknowledged") is True else 0
                 old_outage_id = str(cur.get("outage_id") or "")
                 old_fp = str(cur.get("outage_fingerprint") or "")
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 same_outage_late_ack = (
                     bool(old_outage_id)
@@ -3352,7 +3366,12 @@ def test_ack_races_delayed_b_reply_and_delayed_c_read():
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
                     if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        if old_active == 1 and int(new_active) == 1:
+                            self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                         return 0
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
             self.data[key] = payload
             return 1
 
@@ -3596,16 +3615,20 @@ def test_second_outage_after_other_worker_recovery_never_reuses_stale_local_ack(
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
                 old_epoch = int(cur.get("fail_retry_epoch") or 0)
                 if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 old_ms = int(cur.get("state_updated_at_ms") or 0)
-                old_active = 1 if cur.get("active_outage") is True else 0
                 old_acked = 1 if cur.get("fail_acknowledged") is True else 0
                 old_outage_id = str(cur.get("outage_id") or "")
                 old_fp = str(cur.get("outage_fingerprint") or "")
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 same_outage_late_ack = (
                     bool(old_outage_id)
@@ -3639,7 +3662,12 @@ def test_second_outage_after_other_worker_recovery_never_reuses_stale_local_ack(
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
                     if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        if old_active == 1 and int(new_active) == 1:
+                            self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                         return 0
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
             self.data[key] = payload
             return 1
 
@@ -3876,16 +3904,20 @@ def test_same_millisecond_new_error_beats_healthy_write(monkeypatch):
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
                 old_epoch = int(cur.get("fail_retry_epoch") or 0)
                 if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 old_ms = int(cur.get("state_updated_at_ms") or 0)
-                old_active = 1 if cur.get("active_outage") is True else 0
                 old_acked = 1 if cur.get("fail_acknowledged") is True else 0
                 old_outage_id = str(cur.get("outage_id") or "")
                 old_fp = str(cur.get("outage_fingerprint") or "")
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 same_outage_late_ack = (
                     bool(old_outage_id)
@@ -3919,7 +3951,12 @@ def test_same_millisecond_new_error_beats_healthy_write(monkeypatch):
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
                     if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        if old_active == 1 and int(new_active) == 1:
+                            self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                         return 0
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
             self.data[key] = payload
             return 1
 
@@ -4134,16 +4171,20 @@ def test_recovery_overlapping_new_problem_never_reuses_pre_ok_ack(monkeypatch):
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
                 old_epoch = int(cur.get("fail_retry_epoch") or 0)
                 if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 old_ms = int(cur.get("state_updated_at_ms") or 0)
-                old_active = 1 if cur.get("active_outage") is True else 0
                 old_acked = 1 if cur.get("fail_acknowledged") is True else 0
                 old_outage_id = str(cur.get("outage_id") or "")
                 old_fp = str(cur.get("outage_fingerprint") or "")
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 same_outage_late_ack = (
                     bool(old_outage_id)
@@ -4177,7 +4218,12 @@ def test_recovery_overlapping_new_problem_never_reuses_pre_ok_ack(monkeypatch):
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
                     if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        if old_active == 1 and int(new_active) == 1:
+                            self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                         return 0
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
             self.data[key] = payload
             return 1
 
@@ -4382,16 +4428,20 @@ def test_three_poll_overlap_after_503_never_accepts_stale_ack(monkeypatch):
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
                 old_epoch = int(cur.get("fail_retry_epoch") or 0)
                 if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 old_ms = int(cur.get("state_updated_at_ms") or 0)
-                old_active = 1 if cur.get("active_outage") is True else 0
                 old_acked = 1 if cur.get("fail_acknowledged") is True else 0
                 old_outage_id = str(cur.get("outage_id") or "")
                 old_fp = str(cur.get("outage_fingerprint") or "")
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 same_outage_late_ack = (
                     bool(old_outage_id)
@@ -4425,7 +4475,12 @@ def test_three_poll_overlap_after_503_never_accepts_stale_ack(monkeypatch):
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
                     if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        if old_active == 1 and int(new_active) == 1:
+                            self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                         return 0
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
             self.data[key] = payload
             return 1
 
@@ -4651,16 +4706,20 @@ def test_overlapping_polls_deduplicate_same_fault_after_200_ack(monkeypatch):
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
                 old_epoch = int(cur.get("fail_retry_epoch") or 0)
                 if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 old_ms = int(cur.get("state_updated_at_ms") or 0)
-                old_active = 1 if cur.get("active_outage") is True else 0
                 old_acked = 1 if cur.get("fail_acknowledged") is True else 0
                 old_outage_id = str(cur.get("outage_id") or "")
                 old_fp = str(cur.get("outage_fingerprint") or "")
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 same_outage_late_ack = (
                     bool(old_outage_id)
@@ -4694,7 +4753,12 @@ def test_overlapping_polls_deduplicate_same_fault_after_200_ack(monkeypatch):
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
                     if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        if old_active == 1 and int(new_active) == 1:
+                            self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                         return 0
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
             self.data[key] = payload
             return 1
 
@@ -4907,16 +4971,20 @@ def test_second_poll_reading_during_first_send_deduplicates(monkeypatch):
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
                 old_epoch = int(cur.get("fail_retry_epoch") or 0)
                 if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 old_ms = int(cur.get("state_updated_at_ms") or 0)
-                old_active = 1 if cur.get("active_outage") is True else 0
                 old_acked = 1 if cur.get("fail_acknowledged") is True else 0
                 old_outage_id = str(cur.get("outage_id") or "")
                 old_fp = str(cur.get("outage_fingerprint") or "")
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 same_outage_late_ack = (
                     bool(old_outage_id)
@@ -4950,7 +5018,12 @@ def test_second_poll_reading_during_first_send_deduplicates(monkeypatch):
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
                     if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        if old_active == 1 and int(new_active) == 1:
+                            self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                         return 0
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
             self.data[key] = payload
             return 1
 
@@ -5235,16 +5308,20 @@ def test_second_poll_newer_failure_evidence_prevents_early_recovery(monkeypatch)
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
                 old_epoch = int(cur.get("fail_retry_epoch") or 0)
                 if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 old_ms = int(cur.get("state_updated_at_ms") or 0)
-                old_active = 1 if cur.get("active_outage") is True else 0
                 old_acked = 1 if cur.get("fail_acknowledged") is True else 0
                 old_outage_id = str(cur.get("outage_id") or "")
                 old_fp = str(cur.get("outage_fingerprint") or "")
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                     return 0
                 same_outage_late_ack = (
                     bool(old_outage_id)
@@ -5278,7 +5355,12 @@ def test_second_poll_newer_failure_evidence_prevents_early_recovery(monkeypatch)
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
                     if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        if old_active == 1 and int(new_active) == 1:
+                            self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
                         return 0
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
             self.data[key] = payload
             return 1
 
@@ -5415,6 +5497,355 @@ def test_second_poll_newer_failure_evidence_prevents_early_recovery(monkeypatch)
                                 assert c_res["status"] == "ok", (backend, a_src, b_src, b_kind, mode)
                                 assert c_res["ok_ping_sent"] is True
                                 assert hits == ["/poll/fail:200", "/poll:200"]
+    finally:
+        first_send_hook["event_in"] = None
+        first_send_hook["event_release"] = None
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_same_ms_503_retains_newer_failure_evidence_and_prevents_early_recovery(monkeypatch):
+    """Checker FAIL (PR #16280 comment 7879708325): retain +0.3ms evidence across same-ms 503."""
+    assert "local function ratchet_evidence" in _MONITOR_STATE_ATOMIC_SET_LUA
+    assert "local function preserve_on_superseded" in _MONITOR_STATE_ATOMIC_SET_LUA
+    assert ")?" not in _MONITOR_STATE_ATOMIC_SET_LUA
+
+    t_base = T0.replace(microsecond=0)
+    t_300us = t_base + timedelta(microseconds=300)
+    assert int(round(t_base.timestamp() * 1000.0)) == int(round(t_300us.timestamp() * 1000.0))
+
+    ratcheted = _ratchet_active_outage_evidence(
+        {
+            "active_outage": True,
+            "fail_acknowledged": False,
+            "outage_id": "oid-a",
+            "outage_opened_at": t_base.isoformat(),
+            "outage_category": "preview_errors",
+            "outage_fingerprint": "preview_errors:kalshi",
+            "recovery_after": t_base.isoformat(),
+            "fail_attempts": 1,
+            "fail_retry_epoch": 3,
+            "state_updated_at": t_base.isoformat(),
+            "state_updated_at_ms": 1000,
+            "state_token": "tok-a2",
+            "sources": {
+                "kalshi": {
+                    "last_failure_at": (t_base - timedelta(seconds=59, microseconds=999700)).isoformat(),
+                    "last_receipt_window_end": (t_base - timedelta(seconds=59, microseconds=999700)).isoformat(),
+                },
+            },
+        },
+        {
+            "active_outage": True,
+            "fail_acknowledged": True,
+            "outage_id": "oid-b",
+            "recovery_after": t_300us.isoformat(),
+            "fail_attempts": 9,
+            "fail_retry_epoch": 9,
+            "state_updated_at_ms": 2000,
+            "state_token": "tok-b",
+            "sources": {
+                "kalshi": {
+                    "last_failure_at": t_300us.isoformat(),
+                    "last_receipt_window_end": t_300us.isoformat(),
+                },
+                "polymarket": {
+                    "last_failure_at": t_300us.isoformat(),
+                },
+            },
+        },
+    )
+    assert ratcheted["state_token"] == "tok-a2"
+    assert ratcheted["fail_acknowledged"] is False
+    assert ratcheted["outage_id"] == "oid-a"
+    assert ratcheted["fail_attempts"] == 1
+    assert ratcheted["fail_retry_epoch"] == 3
+    assert ratcheted["state_updated_at_ms"] == 1000
+    assert ratcheted["recovery_after"] == t_300us.isoformat()
+    assert ratcheted["sources"]["kalshi"]["last_failure_at"] == t_300us.isoformat()
+    assert ratcheted["sources"]["kalshi"]["last_receipt_window_end"] == t_300us.isoformat()
+    assert ratcheted["sources"]["polymarket"]["last_failure_at"] == t_300us.isoformat()
+
+    hits: list[str] = []
+    first_send_hook = {"event_in": None, "event_release": None, "count": 0}
+    fail_codes: list[int] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path.endswith("/fail"):
+                idx = first_send_hook["count"]
+                first_send_hook["count"] += 1
+                code = fail_codes[idx] if idx < len(fail_codes) else 200
+                hits.append(f"{self.path}:{code}")
+                if idx == 0 and first_send_hook["event_in"] is not None:
+                    first_send_hook["event_in"].set()
+                    assert first_send_hook["event_release"].wait(timeout=5.0)
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(b"ok" if code == 200 else b"err")
+                return
+            hits.append(f"{self.path}:200")
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
+
+    def _rcpt(source: str, w_start: datetime, w_end: datetime, *, errors: int = 0) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 25,
+            "committed": 20,
+            "preview_errors": errors,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    def _seed(
+        store: dict[str, str],
+        w_start: datetime,
+        w_end: datetime,
+        pub_at: datetime,
+        count: int,
+        *,
+        err_src: str | None = None,
+        stop_src: str | None = None,
+        stop_at: datetime | None = None,
+    ) -> None:
+        for idx, src in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": pub_at.isoformat(),
+                "dyno": "worker-ws.1",
+            })
+            store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                _rcpt(src, w_start, w_end, errors=1 if src == err_src else 0)
+            )
+            health_key = f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{src}"
+            if src == stop_src and stop_at is not None:
+                store[health_key] = json.dumps({
+                    "source": src,
+                    "bound": False,
+                    "authority_state": "stopped",
+                    "reported_at": stop_at.isoformat(),
+                    "stop_reason": "rebind_failed",
+                    "dyno": "worker-ws.1",
+                })
+            else:
+                store.pop(health_key, None)
+
+    class _PySharedRedis(_FakeRedis):
+        def __init__(self, shared_data: dict[str, str], *, pause_on_second_mget=None):
+            super().__init__()
+            self.data = shared_data
+            self._mget_calls = 0
+            self._pause_on_second_mget = pause_on_second_mget
+
+        def mget(self, keys):
+            self._mget_calls += 1
+            vals = super().mget(keys)
+            if self._pause_on_second_mget is not None and self._mget_calls == 2:
+                self._pause_on_second_mget()
+            return vals
+
+        def get(self, key):
+            if self.fail_mget:
+                raise RuntimeError("redis get down")
+            return self.data.get(key)
+
+    class _LuaSharedRedis(_PySharedRedis):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp=""):
+            assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+            assert numkeys == 1
+            cur_raw = self.data.get(key)
+            if cur_raw is not None:
+                cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
+                old_epoch = int(cur.get("fail_retry_epoch") or 0)
+                if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                    return 0
+                old_ms = int(cur.get("state_updated_at_ms") or 0)
+                old_acked = 1 if cur.get("fail_acknowledged") is True else 0
+                old_outage_id = str(cur.get("outage_id") or "")
+                old_fp = str(cur.get("outage_fingerprint") or "")
+                old_tok = str(cur.get("state_token") or "")
+                if int(new_ms) < old_ms:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                    return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
+                if (
+                    int(new_active) == 1
+                    and old_active == 1
+                    and old_acked == 1
+                    and (same_outage_late_ack or diff_outage_same_fp)
+                ):
+                    merged = _merge_acked_outage_state(cur, json.loads(payload))
+                    self.data[key] = json.dumps(merged)
+                    return 3
+                if int(new_active) == 1 and int(new_acked) == 1:
+                    if old_active == 0:
+                        return 2
+                    if old_acked == 0 and old_tok != str(expected_tok):
+                        return 2
+                    if old_outage_id and str(new_outage_id) != old_outage_id:
+                        return 2
+                if int(new_ms) == old_ms and not (old_active == 0 and int(new_active) == 1 and int(new_acked) == 0):
+                    if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
+                        return 0
+                    if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        if old_active == 1 and int(new_active) == 1:
+                            self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                        return 0
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
+            self.data[key] = payload
+            return 1
+
+    try:
+        t_a_end = t_base - timedelta(seconds=59, microseconds=999700)
+        t_a_start = t_a_end - timedelta(seconds=60)
+        t_plus62 = t_base + timedelta(seconds=62)
+        for backend in ("python", "lua"):
+            redis_cls = _PySharedRedis if backend == "python" else _LuaSharedRedis
+            for a_src in ("kalshi", "polymarket"):
+                other_src = "polymarket" if a_src == "kalshi" else "kalshi"
+                for b_src, b_kind in (
+                    (a_src, "receipt"),
+                    (other_src, "receipt"),
+                    (a_src, "stop_marker"),
+                    (other_src, "stop_marker"),
+                ):
+                    for rec_window in ("overlap_0_60", "clean_1_61"):
+                        hits.clear()
+                        fail_codes[:] = [503, 200]
+                        reset_dnpl_alert_monitor_fallback_state()
+                        shared: dict[str, str] = {}
+                        warm = redis_cls(shared)
+                        for idx, offset_s in enumerate((-180, -120, -60)):
+                            ts = t_base + timedelta(seconds=offset_s)
+                            _seed(shared, ts - timedelta(seconds=60), ts, ts - timedelta(seconds=10), 100 + idx * 25)
+                            w_res = run_dnpl_alert_check(warm, now=ts)
+                            if offset_s == -60:
+                                assert w_res["status"] == "ok"
+
+                        hits.clear()
+                        _seed(shared, t_a_start, t_a_end, t_base - timedelta(seconds=60), 200, err_src=a_src)
+                        a_in_fail = threading.Event()
+                        rel_a = threading.Event()
+                        b_paused = threading.Event()
+                        rel_b = threading.Event()
+                        a_res: dict = {}
+                        b_res: dict = {}
+                        first_send_hook["event_in"] = a_in_fail
+                        first_send_hook["event_release"] = rel_a
+                        first_send_hook["count"] = 0
+
+                        t_a = threading.Thread(
+                            target=lambda: a_res.update(run_dnpl_alert_check(redis_cls(shared), now=t_base))
+                        )
+                        t_a.start()
+                        assert a_in_fail.wait(timeout=5.0)
+                        assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is False
+
+                        # At +0.3ms (rounds to same ms as t_base): newer receipt error or stop marker.
+                        if b_kind == "receipt":
+                            _seed(shared, t_a_end, t_300us, t_base - timedelta(seconds=10), 210, err_src=b_src)
+                        else:
+                            _seed(
+                                shared,
+                                t_a_start,
+                                t_a_end,
+                                t_base - timedelta(seconds=60),
+                                200,
+                                err_src=a_src,
+                                stop_src=b_src,
+                                stop_at=t_300us,
+                            )
+                        b_cli = redis_cls(
+                            shared,
+                            pause_on_second_mget=lambda _p=b_paused, _r=rel_b: (_p.set(), _r.wait(timeout=5.0)),
+                        )
+                        t_b = threading.Thread(
+                            target=lambda: b_res.update(run_dnpl_alert_check(b_cli, now=t_300us))
+                        )
+                        t_b.start()
+                        assert b_paused.wait(timeout=5.0)
+
+                        # A gets 503 and completes first, rotating state_token at the same ms.
+                        rel_a.set()
+                        t_a.join(timeout=5.0)
+                        assert a_res["fail_ping_delivered"] is False
+                        assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is False
+
+                        # B finishes: superseded on stale token, yet preserves +0.3ms failure evidence.
+                        rel_b.set()
+                        t_b.join(timeout=5.0)
+                        assert not t_a.is_alive() and not t_b.is_alive()
+                        assert b_res["superseded"] is True
+                        assert b_res["fail_ping_attempted"] is False
+                        assert hits == ["/poll/fail:503"]
+
+                        saved = json.loads(shared[MONITOR_STATE_REDIS_KEY])
+                        assert saved["active_outage"] is True
+                        assert saved["fail_acknowledged"] is False
+                        assert saved["sources"][b_src]["last_failure_at"] == t_300us.isoformat()
+
+                        # At +62: clean positive receipts with stop marker removed.
+                        if rec_window == "overlap_0_60":
+                            w_start = t_base
+                            w_end = t_base + timedelta(seconds=60)
+                        else:
+                            w_start = t_base + timedelta(seconds=1)
+                            w_end = t_base + timedelta(seconds=61)
+                        _seed(shared, w_start, w_end, t_base + timedelta(seconds=61), 260)
+                        c_res = run_dnpl_alert_check(redis_cls(shared), now=t_plus62)
+
+                        if rec_window == "overlap_0_60":
+                            assert c_res["status"] == "alert", (backend, a_src, b_src, b_kind)
+                            assert c_res["ok_ping_sent"] is False
+                            assert c_res["fail_ping_attempted"] is True
+                            assert c_res["fail_ping_delivered"] is True
+                            assert hits == ["/poll/fail:503", "/poll/fail:200"]
+                            assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is True
+                        else:
+                            assert c_res["status"] == "ok", (backend, a_src, b_src, b_kind)
+                            assert c_res["ok_ping_sent"] is True
+                            assert hits == ["/poll/fail:503", "/poll:200"]
     finally:
         first_send_hook["event_in"] = None
         first_send_hook["event_release"] = None

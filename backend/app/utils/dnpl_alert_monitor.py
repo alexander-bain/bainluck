@@ -97,25 +97,6 @@ if not ok or type(cur) ~= 'table' then
   return 1
 end
 
-local old_epoch = tonumber(cur.fail_retry_epoch) or 0
-if new_epoch < old_epoch then
-  return 0
-end
-
-local old_ms = tonumber(cur.state_updated_at_ms) or 0
-local old_active = (cur.active_outage == true) and 1 or 0
-local old_acked = (cur.fail_acknowledged == true) and 1 or 0
-local old_outage_id = tostring(cur.outage_id or '')
-local old_fp = tostring(cur.outage_fingerprint or '')
-local old_tok = tostring(cur.state_token or '')
-
-if new_ms < old_ms then
-  return 0
-end
-local same_outage_late_ack = (old_outage_id ~= '' and new_outage_id == old_outage_id
-                              and expected_tok ~= '__UNOBSERVED__' and old_tok ~= expected_tok)
-local diff_outage_same_fp = (old_outage_id ~= '' and new_outage_id ~= old_outage_id
-                             and old_fp ~= '' and new_fp == old_fp)
 local function iso_key(v)
   if type(v) ~= 'string' or v == '' then
     return nil
@@ -149,6 +130,71 @@ local function max_iso(a, b)
   if type(b) == 'string' and b ~= '' then return b end
   return nil
 end
+
+local function ratchet_evidence(target, donor)
+  local rec = max_iso(target.recovery_after, donor.recovery_after)
+  if rec ~= nil then
+    target.recovery_after = rec
+  end
+  if type(donor.sources) == 'table' then
+    local t_sources = (type(target.sources) == 'table') and target.sources or {}
+    local changed = false
+    for src, d_src in pairs(donor.sources) do
+      if type(d_src) == 'table' then
+        local has_lf = type(d_src.last_failure_at) == 'string' and d_src.last_failure_at ~= ''
+        local has_rw = type(d_src.last_receipt_window_end) == 'string' and d_src.last_receipt_window_end ~= ''
+        if has_lf or has_rw then
+          local t_src = (type(t_sources[src]) == 'table') and t_sources[src] or {}
+          local best_lf = max_iso(t_src.last_failure_at, d_src.last_failure_at)
+          if best_lf ~= nil then
+            t_src.last_failure_at = best_lf
+          end
+          local best_rw = max_iso(t_src.last_receipt_window_end, d_src.last_receipt_window_end)
+          if best_rw ~= nil then
+            t_src.last_receipt_window_end = best_rw
+          end
+          t_sources[src] = t_src
+          changed = true
+        end
+      end
+    end
+    if changed or type(target.sources) == 'table' then
+      target.sources = t_sources
+    end
+  end
+end
+
+local old_active = (cur.active_outage == true) and 1 or 0
+local function preserve_on_superseded()
+  if old_active == 1 and new_active == 1 then
+    local ok_n, nxt = pcall(cjson.decode, payload)
+    if ok_n and type(nxt) == 'table' then
+      ratchet_evidence(cur, nxt)
+      redis.call('SET', KEYS[1], cjson.encode(cur), 'EX', ttl_s)
+    end
+  end
+end
+
+local old_epoch = tonumber(cur.fail_retry_epoch) or 0
+if new_epoch < old_epoch then
+  preserve_on_superseded()
+  return 0
+end
+
+local old_ms = tonumber(cur.state_updated_at_ms) or 0
+local old_acked = (cur.fail_acknowledged == true) and 1 or 0
+local old_outage_id = tostring(cur.outage_id or '')
+local old_fp = tostring(cur.outage_fingerprint or '')
+local old_tok = tostring(cur.state_token or '')
+
+if new_ms < old_ms then
+  preserve_on_superseded()
+  return 0
+end
+local same_outage_late_ack = (old_outage_id ~= '' and new_outage_id == old_outage_id
+                              and expected_tok ~= '__UNOBSERVED__' and old_tok ~= expected_tok)
+local diff_outage_same_fp = (old_outage_id ~= '' and new_outage_id ~= old_outage_id
+                             and old_fp ~= '' and new_fp == old_fp)
 
 if new_active == 1 and old_active == 1 and old_acked == 1
    and (same_outage_late_ack or diff_outage_same_fp) then
@@ -232,11 +278,22 @@ end
 if new_ms == old_ms then
   if not (old_active == 0 and new_active == 1 and new_acked == 0) then
     if new_active == 0 and (expected_tok == '__UNOBSERVED__' or old_tok ~= expected_tok) then
+      preserve_on_superseded()
       return 0
     end
     if expected_tok ~= '__UNOBSERVED__' and old_tok ~= expected_tok then
+      preserve_on_superseded()
       return 0
     end
+  end
+end
+
+if old_active == 1 and new_active == 1 then
+  local ok_n, nxt = pcall(cjson.decode, payload)
+  if ok_n and type(nxt) == 'table' then
+    ratchet_evidence(nxt, cur)
+    redis.call('SET', KEYS[1], cjson.encode(nxt), 'EX', ttl_s)
+    return 1
   end
 end
 
@@ -301,6 +358,42 @@ def _max_iso_str(a: Any, b: Any) -> Optional[str]:
     if isinstance(b, str) and b:
         return b
     return None
+
+
+def _ratchet_active_outage_evidence(target: dict[str, Any], donor: dict[str, Any]) -> dict[str, Any]:
+    """Monotonically advance recovery_after and per-source failure/receipt timestamps only."""
+    result = dict(target)
+    rec = _max_iso_str(result.get("recovery_after"), donor.get("recovery_after"))
+    if rec is not None:
+        result["recovery_after"] = rec
+
+    donor_sources = donor.get("sources")
+    if isinstance(donor_sources, dict):
+        raw_t_sources = result.get("sources")
+        t_sources: dict[str, Any] = (
+            {k: dict(v) if isinstance(v, dict) else v for k, v in raw_t_sources.items()}
+            if isinstance(raw_t_sources, dict)
+            else {}
+        )
+        changed = False
+        for src, d_src in donor_sources.items():
+            if not isinstance(d_src, dict):
+                continue
+            d_lf = d_src.get("last_failure_at")
+            d_rw = d_src.get("last_receipt_window_end")
+            if (isinstance(d_lf, str) and d_lf) or (isinstance(d_rw, str) and d_rw):
+                t_src = dict(t_sources.get(src)) if isinstance(t_sources.get(src), dict) else {}
+                best_lf = _max_iso_str(t_src.get("last_failure_at"), d_lf)
+                if best_lf is not None:
+                    t_src["last_failure_at"] = best_lf
+                best_rw = _max_iso_str(t_src.get("last_receipt_window_end"), d_rw)
+                if best_rw is not None:
+                    t_src["last_receipt_window_end"] = best_rw
+                t_sources[src] = t_src
+                changed = True
+        if changed or isinstance(raw_t_sources, dict):
+            result["sources"] = t_sources
+    return result
 
 
 def _merge_acked_outage_state(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
@@ -487,11 +580,27 @@ def _persist_monitor_state_monotonic(
                 new_epoch=new_epoch,
                 new_acked=new_acked,
             ):
+                if old_active and new_active:
+                    ratcheted = _ratchet_active_outage_evidence(existing, next_state)
+                    try:
+                        redis_client.set(
+                            MONITOR_STATE_REDIS_KEY,
+                            json.dumps(ratcheted),
+                            ex=MONITOR_STATE_REDIS_TTL_S,
+                        )
+                    except Exception:
+                        logger.debug("dnpl_alert_monitor ratcheted state persist failed", exc_info=True)
+                        return ("error", "")
                 return ("superseded", "")
         try:
+            write_payload = (
+                json.dumps(_ratchet_active_outage_evidence(next_state, existing))
+                if existing is not None and old_active and new_active
+                else payload
+            )
             redis_client.set(
                 MONITOR_STATE_REDIS_KEY,
-                payload,
+                write_payload,
                 ex=MONITOR_STATE_REDIS_TTL_S,
             )
             return ("written", written_token)
@@ -1721,6 +1830,7 @@ def run_dnpl_alert_check(
                     superseded = True
                     deduplicated = False
                     confirmed_delivery = False
+                    _clear_fallback_state(redis_client, env_var)
 
         if not superseded:
             # Unpersisted outages route strictly to the fail-only error channel so
