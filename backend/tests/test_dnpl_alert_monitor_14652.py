@@ -47,6 +47,7 @@ from app.utils.dnpl_alert_monitor import (
     HEARTBEAT_ENV_VAR,
     MONITOR_INTERVAL_S,
     MONITOR_STATE_REDIS_KEY,
+    STARTUP_REBIND_HEARTBEAT_ENV_VAR,
     STARTUP_REBIND_OFF_CODES,
     evaluate_dnpl_alert,
     handle_startup_rebind_log_line,
@@ -367,12 +368,12 @@ def test_old_marker_cannot_clear_active_outage():
         "fail_attempts": 1,
         "sources": {},
     }
-    t_later = T0 + timedelta(seconds=60)
+    t_later = T0 + timedelta(seconds=80)
     # Live marker published at T0 - 10s (before outage_opened_at) must NOT clear outage.
     h_old = _health(
         t_later,
-        kalshi=_live_src(t_later, count=100, age_s=70.0),
-        polymarket=_live_src(t_later, count=200, age_s=70.0),
+        kalshi=_live_src(t_later, count=100, age_s=90.0),
+        polymarket=_live_src(t_later, count=200, age_s=90.0),
     )
     r_fresh = {
         "kalshi": _receipt("kalshi", t_later, age_s=10.0),
@@ -714,8 +715,9 @@ def test_startup_rebind_log_parser_and_disabled_mode():
 def test_end_to_end_loopback_receiver_startup_stalled_and_redis_down(monkeypatch):
     server, thread, base_url, hits = _start_loopback_receiver()
     monkeypatch.setenv(HEARTBEAT_ENV_VAR, base_url)
+    monkeypatch.setenv(STARTUP_REBIND_HEARTBEAT_ENV_VAR, f"{base_url}-startup")
     try:
-        # 1. Startup rebind failure log line (zero Redis) -> real HTTP /fail 200.
+        # 1. Startup rebind failure log line (zero Redis) -> real HTTP /fail 200 on separate heartbeat.
         res_log = handle_startup_rebind_log_line(
             "app[worker-ws.1]: DNPL_STARTUP_REBIND_OFF code=error reason=error:ConnectionError latch=stay_committed fallback_mode=committed_only",
             now=T0,
@@ -725,7 +727,7 @@ def test_end_to_end_loopback_receiver_startup_stalled_and_redis_down(monkeypatch
         assert res_log["confirmed_committed_delivery"] is False
         assert res_log["detection_ms"] >= 0.0
         assert res_log["send_ms"] is not None and res_log["send_ms"] >= 0.0
-        assert hits[-1] == "/api/v1/heartbeat/invented-tok-477/fail"
+        assert hits[-1] == "/api/v1/heartbeat/invented-tok-477-startup/fail"
 
         # 2. Stalled worker (empty Redis) -> /fail, dedup on tick 2, recovery -> healthy GET.
         hits_before = len(hits)
@@ -905,7 +907,7 @@ def test_nonblocking_log_handler_and_betterstack_filter(monkeypatch):
 
     # Attach non-blocking handler to an isolated logger pointing at a slow (250ms) loopback receiver.
     server, thread, base_url, hits = _start_loopback_receiver(delay_s=0.25)
-    monkeypatch.setenv(HEARTBEAT_ENV_VAR, base_url)
+    monkeypatch.setenv(STARTUP_REBIND_HEARTBEAT_ENV_VAR, base_url)
     done = threading.Event()
     results: list[dict] = []
     test_logger = logging.getLogger("ws_runner.test_477_nonblocking")
@@ -941,7 +943,7 @@ def test_nonblocking_log_handler_and_betterstack_filter(monkeypatch):
         sock.bind(("127.0.0.1", 0))
         dead_port = sock.getsockname()[1]
         sock.close()
-        monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{dead_port}/api/v1/heartbeat/dead")
+        monkeypatch.setenv(STARTUP_REBIND_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{dead_port}/api/v1/heartbeat/dead")
         done.clear()
         results.clear()
         t1 = time.monotonic()
@@ -1087,3 +1089,201 @@ def test_equal_time_receipt_windows_fail_safe():
     # Older emitted_at_ms at same window_end_ms and same failure state -> rejected.
     assert should_replace_preview_receipt(json.dumps(ok_same), ok_earlier_emit) is False
     assert should_replace_preview_receipt(json.dumps(ok_same), ok_later_emit) is True
+
+
+def test_startup_alarm_stays_independent_after_redis_state_loss(monkeypatch):
+    """Coordinator Case 1 (PR #16280 comment 7877527074) via real HTTP sender callbacks."""
+    assert STARTUP_REBIND_HEARTBEAT_ENV_VAR != HEARTBEAT_ENV_VAR
+    hits: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(STARTUP_REBIND_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/startup")
+
+    done = threading.Event()
+    results: list[dict] = []
+    test_logger = logging.getLogger("ws_runner.test_477_case1")
+    test_logger.handlers.clear()
+    test_logger.propagate = False
+    install_startup_rebind_alert_handler(
+        "ws_runner.test_477_case1",
+        on_result=lambda res: (results.append(res), done.set()),
+    )
+    try:
+        # Feed OFF line at T0 through the real startup handler.
+        test_logger.error(
+            "DNPL_STARTUP_REBIND_OFF code=error reason=error:ConnectionError latch=stay_committed fallback_mode=committed_only"
+        )
+        assert done.wait(timeout=3.0) is True
+        assert len(results) == 1
+        assert results[0]["confirmed_delivery"] is True
+
+        # Poll at T0 + 2s with pre-failure live markers (T0 - 10s), receipts (T0 - 5s),
+        # and NO saved monitor state (simulating Redis state loss).
+        t_poll = T0 + timedelta(seconds=2)
+        t_marker = T0 - timedelta(seconds=10)
+        t_rcpt = T0 - timedelta(seconds=5)
+        r = _seed_redis(
+            t_poll,
+            kalshi_live={
+                "bound": True, "authority_state": "ready", "incarnation": 4,
+                "frames_published_total": 100, "last_frame_published_at": t_marker.isoformat(),
+                "dyno": "worker-ws.1",
+            },
+            poly_live={
+                "bound": True, "authority_state": "ready", "incarnation": 4,
+                "frames_published_total": 200, "last_frame_published_at": t_marker.isoformat(),
+                "dyno": "worker-ws.1",
+            },
+            kalshi_receipt=_snapshot_at("kalshi", t_rcpt, emitted_at=t_rcpt, published=30, committed=20),
+            poly_receipt=_snapshot_at("polymarket", t_rcpt, emitted_at=t_rcpt, published=40, committed=25),
+        )
+        run_dnpl_alert_check(r, now=t_poll)
+
+        assert "/startup/fail" in hits
+        # Normal poll MUST NEVER send OK to the startup heartbeat.
+        assert "/startup" not in hits
+        assert hits == ["/startup/fail", "/poll"]
+    finally:
+        test_logger.handlers.clear()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_late_emitted_pre_outage_receipt_window_cannot_clear_outage(monkeypatch):
+    """Coordinator Case 2 (PR #16280 comment 7877527074) via real HTTP sender callbacks."""
+    hits: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+
+    def _window_rcpt(source: str, w_start: datetime, w_end: datetime, emitted: datetime) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 25,
+            "committed": 20,
+            "preview_errors": 0,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": emitted.isoformat(),
+            "emitted_at_ms": int(round(emitted.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    try:
+        # 1. Start an acknowledged outage with empty storage at T0.
+        r = _FakeRedis()
+        out0 = run_dnpl_alert_check(r, now=T0)
+        assert out0["status"] == "alert"
+        assert out0["fail_ping_delivered"] is True
+        assert hits == ["/poll/fail"]
+
+        # 2. At T0+80s, live markers at T0+70s and receipts covering T0-70s..T0-10s emitted at T0+75s -> STAY ALERT.
+        t_80 = T0 + timedelta(seconds=80)
+        r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}kalshi"] = json.dumps({
+            "bound": True, "authority_state": "ready", "incarnation": 4,
+            "frames_published_total": 150, "last_frame_published_at": (T0 + timedelta(seconds=70)).isoformat(),
+            "dyno": "worker-ws.1",
+        })
+        r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}polymarket"] = json.dumps({
+            "bound": True, "authority_state": "ready", "incarnation": 4,
+            "frames_published_total": 250, "last_frame_published_at": (T0 + timedelta(seconds=70)).isoformat(),
+            "dyno": "worker-ws.1",
+        })
+        r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}kalshi"] = json.dumps(
+            _window_rcpt("kalshi", T0 - timedelta(seconds=70), T0 - timedelta(seconds=10), T0 + timedelta(seconds=75))
+        )
+        r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(
+            _window_rcpt("polymarket", T0 - timedelta(seconds=70), T0 - timedelta(seconds=10), T0 + timedelta(seconds=75))
+        )
+        out_old_win = run_dnpl_alert_check(r, now=t_80)
+        assert out_old_win["status"] == "alert"
+        assert out_old_win["category"] == "stale_recovery_marker"
+        assert out_old_win["deduplicated"] is True
+        assert hits == ["/poll/fail"]
+
+        # 3. Straddling window (T0-30s..T0+30s emitted at T0+31s) -> STAY ALERT.
+        r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}kalshi"] = json.dumps(
+            _window_rcpt("kalshi", T0 - timedelta(seconds=30), T0 + timedelta(seconds=30), T0 + timedelta(seconds=31))
+        )
+        r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(
+            _window_rcpt("polymarket", T0 - timedelta(seconds=30), T0 + timedelta(seconds=30), T0 + timedelta(seconds=31))
+        )
+        out_straddle = run_dnpl_alert_check(r, now=t_80)
+        assert out_straddle["status"] == "alert"
+        assert out_straddle["category"] == "stale_recovery_marker"
+        assert hits == ["/poll/fail"]
+
+        # 4. Control: old live marker (T0-10s) with later clean minute (T0+10s..T0+70s) -> STAY ALERT.
+        r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}kalshi"] = json.dumps({
+            "bound": True, "authority_state": "ready", "incarnation": 4,
+            "frames_published_total": 150, "last_frame_published_at": (T0 - timedelta(seconds=10)).isoformat(),
+            "dyno": "worker-ws.1",
+        })
+        r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}polymarket"] = json.dumps({
+            "bound": True, "authority_state": "ready", "incarnation": 4,
+            "frames_published_total": 250, "last_frame_published_at": (T0 - timedelta(seconds=10)).isoformat(),
+            "dyno": "worker-ws.1",
+        })
+        r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}kalshi"] = json.dumps(
+            _window_rcpt("kalshi", T0 + timedelta(seconds=10), T0 + timedelta(seconds=70), T0 + timedelta(seconds=71))
+        )
+        r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(
+            _window_rcpt("polymarket", T0 + timedelta(seconds=10), T0 + timedelta(seconds=70), T0 + timedelta(seconds=71))
+        )
+        out_old_marker = run_dnpl_alert_check(r, now=t_80)
+        assert out_old_marker["status"] == "alert"
+        assert out_old_marker["category"] == "stale_recovery_marker"
+        assert hits == ["/poll/fail"]
+
+        # 5. Genuine recovery: live markers at T0+70s AND clean minute T0+10s..T0+70s emitted at T0+71s -> OK.
+        r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}kalshi"] = json.dumps({
+            "bound": True, "authority_state": "ready", "incarnation": 4,
+            "frames_published_total": 160, "last_frame_published_at": (T0 + timedelta(seconds=70)).isoformat(),
+            "dyno": "worker-ws.1",
+        })
+        r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}polymarket"] = json.dumps({
+            "bound": True, "authority_state": "ready", "incarnation": 4,
+            "frames_published_total": 260, "last_frame_published_at": (T0 + timedelta(seconds=70)).isoformat(),
+            "dyno": "worker-ws.1",
+        })
+        out_rec = run_dnpl_alert_check(r, now=t_80)
+        assert out_rec["status"] == "ok"
+        assert out_rec["ok_ping_sent"] is True
+        assert hits == ["/poll/fail", "/poll"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)

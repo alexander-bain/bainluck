@@ -13,15 +13,19 @@ startup-failure log records emitted by `#14866` (`ws_runner`):
 - `DNPL_STARTUP_REBIND_DISABLED reason=<reason> fallback_mode=<mode>`
   (deliberate disabled mode; never alarms).
 
-Alerts via a dedicated Better Stack heartbeat (`HEARTBEAT_URL_DNPL_PREVIEW`):
-- Healthy ticks send GET `<url>`.
-- Outage ticks track `fail_acknowledged` separately from `active_outage`:
-  every tick retries GET `<url>/fail` until acknowledged (HTTP 2xx), then
-  deduplicates until recovery. If the source recovers before `/fail` is ever
-  acknowledged, the unacknowledged outage is recorded in `last_unacked_outage`,
-  returned as `unacked_fail_delivery`, and logged as a WARNING.
-- Loss of the monitor's own signal is caught by Better Stack's dead-man's
-  switch after ``BETTERSTACK_PERIOD_S + BETTERSTACK_GRACE_S`` (240s).
+Alerts via two independent Better Stack heartbeats:
+- Poll monitor (`HEARTBEAT_URL_DNPL_PREVIEW`):
+  - Healthy ticks send GET `<url>`.
+  - Outage ticks track `fail_acknowledged` separately from `active_outage`:
+    every tick retries GET `<url>/fail` until acknowledged (HTTP 2xx), then
+    deduplicates until recovery. If the source recovers before `/fail` is ever
+    acknowledged, the unacknowledged outage is recorded in `last_unacked_outage`,
+    returned as `unacked_fail_delivery`, and logged as a WARNING.
+  - Loss of the monitor's own signal is caught by Better Stack's dead-man's
+    switch after ``BETTERSTACK_PERIOD_S + BETTERSTACK_GRACE_S`` (240s).
+- Startup-rebind failure handler (`HEARTBEAT_URL_DNPL_STARTUP_REBIND`):
+  - Separate heartbeat so a normal poll can NEVER send OK over a startup
+    rebind alarm, even if Redis loses all prior monitor state.
 
 Evidence scope is strictly producer and health markers only. Actual reader SSE
 delivery verification remains separate (`reader_delivery_verified=False`).
@@ -47,6 +51,7 @@ from app.utils.preview_receipt import PREVIEW_RECEIPT_REDIS_KEY_PREFIX
 logger = logging.getLogger(__name__)
 
 HEARTBEAT_ENV_VAR = "HEARTBEAT_URL_DNPL_PREVIEW"
+STARTUP_REBIND_HEARTBEAT_ENV_VAR = "HEARTBEAT_URL_DNPL_STARTUP_REBIND"
 MONITOR_STATE_REDIS_KEY = "bainluck:dnpl_alert_monitor:state"
 MONITOR_STATE_REDIS_TTL_S = 86400
 MONITOR_INTERVAL_S = 60
@@ -171,7 +176,7 @@ def parse_startup_rebind_log_line(line: str) -> Optional[dict[str, Any]]:
 def handle_startup_rebind_log_line(
     line: str,
     *,
-    env_var: str = HEARTBEAT_ENV_VAR,
+    env_var: str = STARTUP_REBIND_HEARTBEAT_ENV_VAR,
     ping_fail: Optional[Callable[[str], bool]] = None,
     now: Optional[datetime] = None,
 ) -> dict[str, Any]:
@@ -251,7 +256,7 @@ class StartupRebindAlertLogHandler(logging.Handler):
     def __init__(
         self,
         *,
-        env_var: str = HEARTBEAT_ENV_VAR,
+        env_var: str = STARTUP_REBIND_HEARTBEAT_ENV_VAR,
         ping_fail: Optional[Callable[[str], bool]] = None,
         on_result: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> None:
@@ -292,7 +297,7 @@ class StartupRebindAlertLogHandler(logging.Handler):
 def install_startup_rebind_alert_handler(
     logger_name: str = "ws_runner",
     *,
-    env_var: str = HEARTBEAT_ENV_VAR,
+    env_var: str = STARTUP_REBIND_HEARTBEAT_ENV_VAR,
     ping_fail: Optional[Callable[[str], bool]] = None,
     on_result: Optional[Callable[[dict[str, Any]], None]] = None,
 ) -> StartupRebindAlertLogHandler:
@@ -375,6 +380,9 @@ def _evaluate_source(
 
     # Check per-source minute receipt freshness, completeness, and semantics.
     receipt_present = isinstance(receipt, dict)
+    receipt_window_start: Optional[datetime] = None
+    receipt_window_end: Optional[datetime] = None
+    receipt_emitted_at: Optional[datetime] = None
     receipt_ts: Optional[datetime] = None
     receipt_age_s: Optional[float] = None
     receipt_fresh = False
@@ -384,7 +392,10 @@ def _evaluate_source(
     r_refused: Optional[int] = None
     receipt_valid = False
     if receipt_present:
-        receipt_ts = _parse_iso_dt(receipt.get("emitted_at")) or _parse_iso_dt(receipt.get("window_end"))
+        receipt_window_start = _parse_iso_dt(receipt.get("window_start"))
+        receipt_window_end = _parse_iso_dt(receipt.get("window_end"))
+        receipt_emitted_at = _parse_iso_dt(receipt.get("emitted_at"))
+        receipt_ts = receipt_window_end or receipt_emitted_at
         r_published = _nonneg_int(receipt.get("published"))
         r_committed = _nonneg_int(receipt.get("committed"))
         r_errors = _nonneg_int(receipt.get("preview_errors"))
@@ -520,7 +531,13 @@ def _evaluate_source(
     # An active outage may only be cleared by fresh, bound, positive post-outage
     # publishing evidence with zero preview errors and zero authority refusals.
     if outage_opened_at is not None:
-        receipt_is_post_outage = receipt_ts is not None and receipt_ts > outage_opened_at
+        receipt_is_post_outage = (
+            receipt_window_start is not None
+            and receipt_window_end is not None
+            and receipt_window_start >= outage_opened_at
+            and receipt_window_end > outage_opened_at
+            and receipt_window_end > receipt_window_start
+        )
         live_is_post_outage = published_at is not None and published_at > outage_opened_at
         if not live_fresh or r_published is None or r_published <= 0:
             return (
