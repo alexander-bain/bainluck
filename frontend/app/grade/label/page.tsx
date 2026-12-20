@@ -916,12 +916,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           isComparison ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : cleanName),
         );
-        if (detail?.batch_id !== targetBatchId || (local && !targetBatchId.startsWith("label-cu-")) ||
-            (isComparison ? !validFunChoiceBatch(detail) : detail.surface === FUN_SURFACE)) {
-          setError("Could not verify this set. Reopen the inbox and try again.");
-          return;
-        }
-        if (targetBatchId.startsWith(PAIR_RETRO_PREFIX)) {
+        if (detail?.batch_id === targetBatchId && targetBatchId.startsWith(PAIR_RETRO_PREFIX)) {
           const expectedGrader =
             sessionGraderRef.current || (!isAccountLabeler ? cleanName : null);
           const hasValidSha =
@@ -936,6 +931,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             setError("Could not verify this set. Reopen the inbox and try again.");
             return;
           }
+        }
+        if (detail?.batch_id !== targetBatchId || (local && !targetBatchId.startsWith("label-cu-")) ||
+            (isComparison ? !validFunChoiceBatch(detail) : detail.surface === FUN_SURFACE)) {
+          setError("Could not verify this set. Reopen the inbox and try again.");
+          return;
         }
         setBatchDetail(detail);
         if (detail.flagged_changes) setChanges(detail.flagged_changes);
