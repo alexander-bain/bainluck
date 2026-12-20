@@ -2502,6 +2502,7 @@ test("later same-grader list at 1/2 closes finished 2/2 summary", async () => {
     if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
       return Promise.resolve({
         batch_id: EXTRA_BATCH_ID,
+        surface: SURFACE,
         grader: "Helper",
         done_count: 2,
         total_items: 2,
