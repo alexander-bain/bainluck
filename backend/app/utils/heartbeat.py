@@ -18,7 +18,6 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT_S = 5.0
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
-_DEFAULT_URLOPEN = urllib.request.urlopen
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -72,11 +71,7 @@ def _ping_heartbeat_url(
             method="GET",
             headers={"User-Agent": "bainluck-heartbeat/1.0"},
         )
-        open_fn = (
-            _NO_REDIRECT_OPENER.open
-            if suffix and urllib.request.urlopen is _DEFAULT_URLOPEN
-            else urllib.request.urlopen
-        )
+        open_fn = _NO_REDIRECT_OPENER.open if suffix else urllib.request.urlopen
         with open_fn(req, timeout=timeout_s) as resp:  # nosec B310 — scheme validated above
             status = getattr(resp, "status", 200)
             if suffix and hasattr(resp, "geturl"):

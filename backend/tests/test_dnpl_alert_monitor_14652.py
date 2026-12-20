@@ -258,7 +258,7 @@ def test_ping_heartbeat_fail_contract(monkeypatch, caplog):
         seen.append(req.full_url)
         return _FakeResp(200)
 
-    monkeypatch.setattr(hb_mod.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(hb_mod._NO_REDIRECT_OPENER, "open", fake_urlopen)
     assert hb_mod.ping_heartbeat_fail("HEARTBEAT_FAIL_UNIT_UNSET") is False
     assert seen == []
 
@@ -275,7 +275,7 @@ def test_ping_heartbeat_fail_contract(monkeypatch, caplog):
     def boom(_req, timeout=5.0):
         raise RuntimeError(f"failed {secret_url}")
 
-    monkeypatch.setattr(hb_mod.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(hb_mod._NO_REDIRECT_OPENER, "open", boom)
     caplog.clear()
     with caplog.at_level("WARNING"):
         assert hb_mod.ping_heartbeat_fail("HEARTBEAT_FAIL_UNIT_OK") is False
@@ -11619,6 +11619,7 @@ def test_dnpl_monitor_inert_when_heartbeat_env_vars_unset(monkeypatch):
         pytest.fail("unexpected outbound HTTP call while HEARTBEAT_URL_DNPL_* env vars are unset")
 
     monkeypatch.setattr(urllib.request, "urlopen", _forbid_http)
+    monkeypatch.setattr(hb_mod._NO_REDIRECT_OPENER, "open", _forbid_http)
 
     def _seed_clean_live(store: dict[str, str], ts: datetime, count: int) -> None:
         for idx, s in enumerate(("kalshi", "polymarket")):
@@ -19133,68 +19134,100 @@ def test_checker_7892984999_heartbeat_fail_redirect_never_acknowledges_failure(m
         (f"http://127.0.0.1:{port}/poll?k=1#frag", "k=1"),
     )
 
+    from app.utils.heartbeat import ping_heartbeat
+
+    orig_urlopen = hb_mod.urllib.request.urlopen
+
     try:
         caplog.set_level(logging.WARNING)
-        for channel in ("primary", "error"):
-            for redirect_code in (301, 302, 303, 307, 308):
-                for url, expected_query in urls:
-                    monkeypatch.setenv(HEARTBEAT_ENV_VAR, url)
-                    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, url)
-                    reset_dnpl_alert_monitor_fallback_state()
-                    cli = _FakeRedis()
-                    for w_idx, w_off in enumerate((-120, -60, 0)):
-                        w_ts = t0 + timedelta(seconds=w_off)
-                        for s_idx, s in enumerate(("kalshi", "polymarket")):
-                            cli.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
-                                "bound": True,
-                                "authority_state": "ready",
-                                "incarnation": 4,
-                                "frames_published_total": 70 + w_idx * 10 + s_idx * 100,
-                                "last_frame_published_at": w_ts.isoformat(),
-                                "dyno": "worker-ws.1",
-                            })
-                            cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
-                                _mk(s, w_ts - timedelta(seconds=60), w_ts)
-                            )
-                        run_dnpl_alert_check(cli, now=w_ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        for wrapped_urlopen in (False, True):
+            if wrapped_urlopen:
+                monkeypatch.setattr(
+                    hb_mod.urllib.request,
+                    "urlopen",
+                    lambda *args, _orig=orig_urlopen, **kwargs: _orig(*args, **kwargs),
+                )
+            else:
+                monkeypatch.setattr(hb_mod.urllib.request, "urlopen", orig_urlopen)
 
-                    cli.data[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}kalshi"] = json.dumps({
-                        "source": "kalshi",
-                        "bound": False,
-                        "authority_state": "stopped",
-                        "reported_at": (t_60 - timedelta(milliseconds=100)).isoformat(),
-                        "reason": "identity_changed",
-                        "dyno": "worker-ws.1",
-                    })
-                    for s in ("kalshi", "polymarket"):
-                        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(_mk(s, t0, t_60))
+            # Ordinary check-in still reaches /poll 200 unchanged under both direct and wrapped urlopen.
+            monkeypatch.setenv(HEARTBEAT_ENV_VAR, urls[0][0])
+            hits.clear()
+            assert ping_heartbeat(HEARTBEAT_ENV_VAR) is True
+            assert hits == [("/poll", "")], (wrapped_urlopen, hits)
 
-                    # 1. Redirect from /poll/fail -> /poll must NOT be followed and must NOT ack.
-                    mode["code"] = redirect_code
-                    hits.clear()
-                    caplog.clear()
-                    target_cli = cli if channel == "primary" else _FailingWriteRedis(cli.data)
-                    r1 = run_dnpl_alert_check(target_cli, now=t_61)
-                    assert r1["status"] == "alert" and r1["category"] == "failed_reconnect"
-                    assert r1["fail_ping_delivered"] is False and r1["confirmed_delivery"] is False
-                    assert hits == [("/poll/fail", expected_query)], (channel, redirect_code, url, hits)
-                    for rec in caplog.records:
-                        msg = rec.getMessage()
-                        assert f"127.0.0.1:{port}" not in msg and "k=1" not in msg and "#frag" not in msg
+            for channel in ("primary", "error"):
+                for redirect_code in (301, 302, 303, 307, 308):
+                    for url, expected_query in urls:
+                        monkeypatch.setenv(HEARTBEAT_ENV_VAR, url)
+                        monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, url)
+                        reset_dnpl_alert_monitor_fallback_state()
+                        cli = _FakeRedis()
+                        for w_idx, w_off in enumerate((-120, -60, 0)):
+                            w_ts = t0 + timedelta(seconds=w_off)
+                            for s_idx, s in enumerate(("kalshi", "polymarket")):
+                                cli.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                                    "bound": True,
+                                    "authority_state": "ready",
+                                    "incarnation": 4,
+                                    "frames_published_total": 70 + w_idx * 10 + s_idx * 100,
+                                    "last_frame_published_at": w_ts.isoformat(),
+                                    "dyno": "worker-ws.1",
+                                })
+                                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                                    _mk(s, w_ts - timedelta(seconds=60), w_ts)
+                                )
+                            run_dnpl_alert_check(cli, now=w_ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
 
-                    # 2. Next poll at +60s retries /poll/fail; direct 204 confirms delivery.
-                    mode["code"] = 204
-                    hits.clear()
-                    for s in ("kalshi", "polymarket"):
-                        target_cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(_mk(s, t_60, t_120))
-                    r2 = run_dnpl_alert_check(target_cli, now=t_121)
-                    assert r2["fail_ping_delivered"] is True and r2["confirmed_delivery"] is True
-                    assert hits == [("/poll/fail", expected_query)], (channel, redirect_code, url, hits)
+                        cli.data[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}kalshi"] = json.dumps({
+                            "source": "kalshi",
+                            "bound": False,
+                            "authority_state": "stopped",
+                            "reported_at": (t_60 - timedelta(milliseconds=100)).isoformat(),
+                            "reason": "identity_changed",
+                            "dyno": "worker-ws.1",
+                        })
+                        for s in ("kalshi", "polymarket"):
+                            cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(_mk(s, t0, t_60))
 
-                    if channel == "primary":
+                        # 1. Redirect from /poll/fail -> /poll must NOT be followed and must NOT ack.
+                        mode["code"] = redirect_code
                         hits.clear()
-                        r3 = run_dnpl_alert_check(target_cli, now=t_121 + timedelta(seconds=1))
-                        assert r3["deduplicated"] is True and hits == [], (redirect_code, url, r3, hits)
+                        caplog.clear()
+                        target_cli = cli if channel == "primary" else _FailingWriteRedis(cli.data)
+                        r1 = run_dnpl_alert_check(target_cli, now=t_61)
+                        assert r1["status"] == "alert" and r1["category"] == "failed_reconnect"
+                        assert r1["fail_ping_delivered"] is False and r1["confirmed_delivery"] is False
+                        assert hits == [("/poll/fail", expected_query)], (
+                            wrapped_urlopen,
+                            channel,
+                            redirect_code,
+                            url,
+                            hits,
+                        )
+                        for rec in caplog.records:
+                            msg = rec.getMessage()
+                            assert f"127.0.0.1:{port}" not in msg and "k=1" not in msg and "#frag" not in msg
+
+                        # 2. Next poll at +60s retries /poll/fail; direct 204 confirms delivery.
+                        mode["code"] = 204
+                        hits.clear()
+                        for s in ("kalshi", "polymarket"):
+                            target_cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(_mk(s, t_60, t_120))
+                        r2 = run_dnpl_alert_check(target_cli, now=t_121)
+                        assert r2["fail_ping_delivered"] is True and r2["confirmed_delivery"] is True
+                        assert hits == [("/poll/fail", expected_query)], (
+                            wrapped_urlopen,
+                            channel,
+                            redirect_code,
+                            url,
+                            hits,
+                        )
+
+                        if channel == "primary":
+                            hits.clear()
+                            r3 = run_dnpl_alert_check(target_cli, now=t_121 + timedelta(seconds=1))
+                            assert r3["deduplicated"] is True and hits == [], (wrapped_urlopen, redirect_code, url, r3, hits)
     finally:
         server.shutdown()
         server.server_close()
