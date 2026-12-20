@@ -9606,6 +9606,9 @@ _EXTENSION_SLUG_TO_SPORT_KEY: dict[str, str] = {
     "cfb": "americanfootball_ncaaf",
     "mlb": "baseball_mlb",
     "nhl": "icehockey_nhl",
+    "nwsl": "soccer_usa_nwsl",
+    "wsl": "soccer_england_wsl",
+    "wwc": "soccer_fifa_world_cup_women",
 }
 
 

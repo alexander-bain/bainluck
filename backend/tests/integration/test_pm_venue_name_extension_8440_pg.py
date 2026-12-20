@@ -779,3 +779,73 @@ class TestDivisionAndTruncationGuards16284:
         picked = await _find(pg, mkt)
         assert picked is not None
         assert picked["event_id"] == 453
+
+    @pytest.mark.parametrize(
+        "comp_sport_key",
+        ["soccer_italy_serie_a_women", "soccer_fifa_world_cup_women"],
+    )
+    @pytest.mark.parametrize("abbrev", ["St.", "St"])
+    async def test_nwsl_slug_refuses_unlisted_conflicting_league_alone(
+        self, pg, comp_sport_key, abbrev
+    ):
+        comp_id = 31
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, :k, :k, true)"),
+            {"i": comp_id, "k": comp_sport_key},
+        )
+        await pg.commit()
+        await _event(pg, 460, f"Maple {abbrev}", "Birch", sport=comp_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084802, source="polymarket", external_id="1069492",
+            name="Maple State Lions vs. Birch Wolves (W)",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069492",
+                "polymarket_event_slug": "nwsl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        assert await _find(pg, mkt) is None
+
+    @pytest.mark.parametrize(
+        "comp_sport_key",
+        ["soccer_italy_serie_a_women", "soccer_fifa_world_cup_women"],
+    )
+    @pytest.mark.parametrize("insert_order", ["wrong_first", "correct_first"])
+    @pytest.mark.parametrize("swapped", [False, True])
+    @pytest.mark.parametrize("comp_abbrev", ["St.", "St"])
+    @pytest.mark.parametrize("nwsl_form", ["Maple State", "Maple St.", "Maple St"])
+    async def test_nwsl_slug_picks_nwsl_over_closer_unlisted_conflicting_league(
+        self, pg, comp_sport_key, insert_order, swapped, comp_abbrev, nwsl_form
+    ):
+        comp_id, nwsl_id = 31, 30
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, :k, :k, true)"),
+            {"i": comp_id, "k": comp_sport_key},
+        )
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_usa_nwsl', 'nwsl', true)"),
+            {"i": nwsl_id},
+        )
+        await pg.commit()
+        ch, ca = (f"Maple {comp_abbrev}", "Birch") if not swapped else ("Birch", f"Maple {comp_abbrev}")
+        nh, na = (nwsl_form, "Birch") if not swapped else ("Birch", nwsl_form)
+        if insert_order == "wrong_first":
+            await _event(pg, 461, ch, ca, sport=comp_id, at=GAME)
+            await _event(pg, 462, nh, na, sport=nwsl_id, at=GAME + timedelta(seconds=400))
+        else:
+            await _event(pg, 462, nh, na, sport=nwsl_id, at=GAME + timedelta(seconds=400))
+            await _event(pg, 461, ch, ca, sport=comp_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084803, source="polymarket", external_id="1069493",
+            name="Maple State Lions vs. Birch Wolves (W)",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069493",
+                "polymarket_event_slug": "nwsl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 462
