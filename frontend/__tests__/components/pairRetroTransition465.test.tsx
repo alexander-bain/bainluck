@@ -2667,3 +2667,234 @@ test("empty detail with withdrawn triples rejects stale 15/15 summary with zero 
   expect(host.textContent).not.toContain("All saved");
   expect(write).not.toHaveBeenCalled();
 });
+
+test("delayed save receipt after list refresh and reopen to card 9 does not skip card 9", async () => {
+  mockSecret = "owner-secret";
+  const singles = makeSingles(10);
+  let listCount = 0;
+  let resolveSecondList: ((value: unknown) => void) | null = null;
+  let resolveFirstSave: ((value: unknown) => void) | null = null;
+  let resolveFirstDetail: ((value: unknown) => void) | null = null;
+  let detailCalls = 0;
+  let saveCalls = 0;
+
+  read.mockImplementation((path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCount += 1;
+      if (listCount === 1) {
+        return Promise.resolve({ grader: "user:acct-a", batches: [{ ...META, completed_count: 7 }] });
+      }
+      if (listCount === 2) {
+        return new Promise((resolve) => {
+          resolveSecondList = resolve;
+        });
+      }
+      return Promise.resolve({ grader: "user:acct-a", batches: [{ ...META, completed_count: 8 }] });
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) {
+        return new Promise((resolve) => {
+          resolveFirstDetail = resolve;
+        });
+      }
+      return Promise.resolve(makeDetail(8, singles.slice(8)));
+    }
+    return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+  });
+  write.mockImplementation((_url, _secret, req) => {
+    saveCalls += 1;
+    if (saveCalls === 1) {
+      return new Promise((resolve) => {
+        resolveFirstSave = resolve;
+      });
+    }
+    return Promise.resolve(makeReceipt(req));
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await act(async () => {
+    resolveFirstDetail?.(makeDetail(7, singles.slice(7)));
+  });
+  await dismissGuideIfShown();
+  expect(host.textContent).toContain("Invented single 8");
+
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(1);
+
+  // Advanced list arrives while save for 8 is still in flight -> closes back to inbox
+  await act(async () => {
+    resolveSecondList?.({ grader: "user:acct-a", batches: [{ ...META, completed_count: 8 }] });
+  });
+  expect(host.textContent).toContain("This set changed. Reopen it from the inbox.");
+
+  // Reopen at card 9, then release held receipt for card 8 -> must stay on card 9
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  expect(host.textContent).toContain("Invented single 9");
+
+  const firstBody = JSON.parse(String(write.mock.calls[0][2].body));
+  await act(async () => {
+    resolveFirstSave?.({
+      ok: true,
+      json: async () => ({ ...firstBody, surface: SURFACE, status: "ok", grader: "user:acct-a" }),
+    });
+  });
+
+  expect(host.textContent).toContain("Invented single 9");
+  expect(host.textContent).not.toContain("Invented single 10");
+
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(2);
+  const secondBody = JSON.parse(String(write.mock.calls[1][2].body));
+  expect(secondBody.item_key).toBe(singles[8].item_key);
+});
+
+test("pair-stage 409 Already saved returning 9/15 keeps trusted progress through Load next cards retry", async () => {
+  const singles = makeSingles(10);
+  const pairs = makePairs(5);
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 10 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      return detailCalls === 1 ? makeDetail(10, pairs) : makeDetail(9, singles.slice(9));
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ detail: "Already saved." }),
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Load next cards");
+
+  await clickButton("Load next cards");
+  expect(detailCalls).toBe(3);
+  expect(host.textContent).toContain("Your last answer was saved, but the next cards could not load. Try again.");
+  expect(host.textContent).not.toContain("Invented single 10");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("409 Already saved whose reconciliation GET fails locks the card behind recovery panel", async () => {
+  const pairs = makePairs(5);
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 10 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) return makeDetail(10, pairs);
+      throw new Error("Transient GET failure");
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Your last answer was saved, but the next cards could not load. Try again.");
+  expect(host.textContent).not.toContain("Pair left 1");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("partial withdrawal invalidates stale entry detail and closes finished 15/15 summary", async () => {
+  mockSecret = "owner-secret";
+  let resolveDetail: ((value: unknown) => void) | null = null;
+  let resolveSecondList: ((value: unknown) => void) | null = null;
+  let listCalls = 0;
+
+  read.mockImplementation((path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCalls += 1;
+      if (listCalls === 1) {
+        return Promise.resolve({
+          grader: "user:acct-a",
+          batches: [{ ...META, completed_count: 15, withdrawn_triples: 0 }],
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecondList = resolve;
+      });
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      return new Promise((resolve) => {
+        resolveDetail = resolve;
+      });
+    }
+    if (path === batchSummaryPath(BATCH_ID)) {
+      return Promise.resolve({ ...makeSummary(), grader: "user:acct-a" });
+    }
+    return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+  });
+
+  await renderPage();
+  await clickButton("View summary");
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await act(async () => {
+    resolveDetail?.({ ...makeDetail(15, []), withdrawn_triples: 0 });
+  });
+  expect(host.textContent).toContain("Finished");
+
+  await act(async () => {
+    resolveSecondList?.({
+      grader: "user:acct-a",
+      batches: [{ ...META, completed_count: 12, withdrawn_triples: 1 }],
+    });
+  });
+
+  expect(host.textContent).toContain("This set changed. Reopen it from the inbox.");
+  expect(host.textContent).not.toContain("Finished");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("entry rejects detail whose withdrawn_triples disagrees with the listing", async () => {
+  const singles = makeSingles(10);
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return {
+        grader: "user:acct-a",
+        batches: [{ ...META, completed_count: 0, withdrawn_triples: 1 }],
+      };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      return { ...makeDetail(0, singles), withdrawn_triples: 0 };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+
+  await renderPage();
+  await clickButton("Start cards");
+
+  expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+  expect(host.textContent).not.toContain("Invented single 1");
+  expect(write).not.toHaveBeenCalled();
+});
