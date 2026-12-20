@@ -71,6 +71,7 @@ STARTUP_REBIND_HEARTBEAT_ENV_VAR = "HEARTBEAT_URL_DNPL_STARTUP_REBIND"
 MONITOR_STATE_REDIS_KEY = "bainluck:dnpl_alert_monitor:state"
 MONITOR_UNCERTAIN_OK_REDIS_KEY = "bainluck:dnpl_alert_monitor:uncertain_ok"
 MONITOR_STATE_REDIS_TTL_S = 86400
+_SEEN_FAILURE_IDS_MAX = 32
 _FALLBACK_STATE_MAX_ENTRIES = 64
 _FALLBACK_LOCK = threading.Lock()
 _LOCAL_STATE_CAS_LOCK = threading.Lock()
@@ -548,9 +549,31 @@ def _max_iso_str(a: Any, b: Any) -> Optional[str]:
     return None
 
 
+def _merge_seen_failure_ids(*lists: Any) -> list[str]:
+    """Deduplicate non-empty failure IDs preserving recency, capped at ``_SEEN_FAILURE_IDS_MAX``."""
+    merged: list[str] = []
+    seen: dict[str, int] = {}
+    for seq in lists:
+        if not isinstance(seq, (list, tuple)):
+            continue
+        for item in seq:
+            if not isinstance(item, str) or not item:
+                continue
+            if item in seen:
+                merged.remove(item)
+            merged.append(item)
+            seen[item] = 1
+    if len(merged) > _SEEN_FAILURE_IDS_MAX:
+        merged = merged[-_SEEN_FAILURE_IDS_MAX:]
+    return merged
+
+
 def _ratchet_active_outage_evidence(target: dict[str, Any], donor: dict[str, Any]) -> dict[str, Any]:
     """Monotonically advance recovery_after and per-source failure/receipt timestamps only."""
     result = dict(target)
+    merged_seen = _merge_seen_failure_ids(donor.get("seen_failure_ids"), result.get("seen_failure_ids"))
+    if merged_seen:
+        result["seen_failure_ids"] = merged_seen
     rec = _max_iso_str(result.get("recovery_after"), donor.get("recovery_after"))
     if rec is not None:
         result["recovery_after"] = rec
@@ -608,6 +631,9 @@ def _merge_acked_outage_state(existing: dict[str, Any], incoming: dict[str, Any]
     rec = _max_iso_str(existing.get("recovery_after"), incoming.get("recovery_after"))
     if rec is not None:
         merged["recovery_after"] = rec
+    merged_seen = _merge_seen_failure_ids(existing.get("seen_failure_ids"), incoming.get("seen_failure_ids"))
+    if merged_seen:
+        merged["seen_failure_ids"] = merged_seen
 
     old_sources = existing.get("sources") if isinstance(existing.get("sources"), dict) else {}
     inc_sources = incoming.get("sources") if isinstance(incoming.get("sources"), dict) else {}
@@ -1563,6 +1589,7 @@ def evaluate_dnpl_alert(
             "fail_acknowledged": prev.get("fail_acknowledged") is True,
             "fail_attempts": _nonneg_int(prev.get("fail_attempts")) or 0,
             "last_unacked_outage": prev.get("last_unacked_outage"),
+            "seen_failure_ids": _merge_seen_failure_ids(prev.get("seen_failure_ids")),
         }
         return {
             **base,
@@ -1646,6 +1673,7 @@ def evaluate_dnpl_alert(
             "baseline_pending": False,
             "baseline_observed_at": None,
             "last_unacked_outage": prev.get("last_unacked_outage"),
+            "seen_failure_ids": _merge_seen_failure_ids(prev.get("seen_failure_ids")),
         }
         return {
             **base,
@@ -1703,6 +1731,7 @@ def evaluate_dnpl_alert(
         "fail_acknowledged": prev.get("fail_acknowledged") is True,
         "fail_attempts": _nonneg_int(prev.get("fail_attempts")) or 0,
         "last_unacked_outage": prev.get("last_unacked_outage"),
+        "seen_failure_ids": _merge_seen_failure_ids(prev.get("seen_failure_ids")),
     }
     return {
         **base,
@@ -2025,11 +2054,6 @@ def run_dnpl_alert_check(
             redis_state = None
             expected_token = "__UNOBSERVED__"
             redis_uncertain_marker_id = ""
-    observed_failure_ids = {
-        src: str(doc.get("failure_id") or "")
-        for src, doc in receipt_failures.items()
-        if isinstance(doc, dict) and doc.get("failure_id")
-    }
     uncertain_ok_active = bool(redis_uncertain_marker_id or local_uncertain_marker_id)
 
     fallback = _get_fallback_state(redis_client, env_var) if redis_client is not None else None
@@ -2097,12 +2121,31 @@ def run_dnpl_alert_check(
         elif previous_state.get("baseline_pending") is True:
             previous_state["baseline_observed_at"] = now.isoformat()
 
+    seen_failure_ids = _merge_seen_failure_ids(
+        previous_state.get("seen_failure_ids"),
+        (redis_state or {}).get("seen_failure_ids") if isinstance(redis_state, dict) else None,
+    )
+    seen_failure_set = set(seen_failure_ids)
+    effective_receipt_failures: dict[str, Optional[dict[str, Any]]] = {}
+    new_observed_failure_ids: dict[str, str] = {}
+    for src, doc in receipt_failures.items():
+        if isinstance(doc, dict):
+            fid = str(doc.get("failure_id") or "")
+            if fid and fid in seen_failure_set:
+                effective_receipt_failures[src] = None
+                if redis_client is not None:
+                    _clear_preview_receipt_failure(redis_client, src, fid)
+                continue
+            if fid:
+                new_observed_failure_ids[src] = fid
+        effective_receipt_failures[src] = doc
+
     result = evaluate_dnpl_alert(
         health,
         receipts,
         previous_state,
         now=now,
-        receipt_failures=receipt_failures,
+        receipt_failures=effective_receipt_failures,
     )
     detection_ms = round((time.monotonic() - t_start) * 1000.0, 3)
 
@@ -2383,6 +2426,11 @@ def run_dnpl_alert_check(
 
         # Persist active_outage monotonically BEFORE sending /fail so no sibling
         # worker can send OK against a stale pre-outage record.
+        if new_observed_failure_ids:
+            next_state["seen_failure_ids"] = _merge_seen_failure_ids(
+                seen_failure_ids,
+                list(new_observed_failure_ids.values()),
+            )
         next_state["monitor_instance_id"] = instance_id
         persist_status = "error"
         written_token = ""
@@ -2403,14 +2451,19 @@ def run_dnpl_alert_check(
                 next_state["recovery_after"] = outage_anchor.isoformat()
                 next_state["outage_category"] = result["category"]
                 next_state["fail_attempts"] = 0
+                if new_observed_failure_ids:
+                    next_state["seen_failure_ids"] = _merge_seen_failure_ids(
+                        seen_failure_ids,
+                        list(new_observed_failure_ids.values()),
+                    )
                 persist_status, written_token = _persist_monitor_state_monotonic(
                     redis_client,
                     next_state,
                     now,
                     expected_token=expected_token,
                 )
-            if persist_status in ("written", "already_acked") and observed_failure_ids:
-                for f_src, f_id in observed_failure_ids.items():
+            if persist_status in ("written", "already_acked") and new_observed_failure_ids:
+                for f_src, f_id in new_observed_failure_ids.items():
                     _clear_preview_receipt_failure(redis_client, f_src, f_id)
             if persist_status == "written":
                 redis_write_ok = True

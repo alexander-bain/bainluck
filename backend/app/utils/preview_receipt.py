@@ -362,13 +362,19 @@ def _write_preview_receipt_snapshot_sync(
     )
 
 
-async def _write_preview_receipt_snapshot(snapshot: dict[str, Any]) -> None:
+async def _write_preview_receipt_snapshot(
+    snapshot: dict[str, Any],
+    *,
+    timeout_s: float = PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
+) -> bool:
     try:
         source = snapshot.get("source")
         if not isinstance(source, str) or not source:
-            return
+            return False
         fail_flag = _snapshot_fail_flag(snapshot)
-        failure_id = uuid.uuid4().hex if fail_flag == 1 else ""
+        failure_id = str(snapshot.get("failure_id") or "")
+        if fail_flag == 1 and not failure_id:
+            failure_id = uuid.uuid4().hex
         await asyncio.wait_for(
             asyncio.to_thread(
                 _write_preview_receipt_snapshot_sync,
@@ -382,10 +388,12 @@ async def _write_preview_receipt_snapshot(snapshot: dict[str, Any]) -> None:
                 failure_id,
                 PREVIEW_RECEIPT_FAILURE_REDIS_TTL_S,
             ),
-            timeout=PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
+            timeout=timeout_s,
         )
+        return True
     except Exception:
         logger.debug("preview_receipt snapshot write failed", exc_info=True)
+        return False
 
 #: The 5-minute readout's matcher keys on this shape.
 PREVIEW_RECEIPT_FORMAT = (
@@ -713,28 +721,58 @@ class PreviewReceipt:
             return
         self._schedule_preview_receipt_snapshot(snapshot)
 
+    def _restash_pending_failure(self, snapshot: dict[str, Any]) -> None:
+        if _snapshot_fail_flag(snapshot) != 1:
+            return
+        if (
+            self._pending_failure_snapshot is None
+            or should_replace_preview_receipt_failure(self._pending_failure_snapshot, snapshot)
+        ):
+            self._pending_failure_snapshot = snapshot
+
+    async def flush_pending_failure(
+        self,
+        timeout_s: float = PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
+    ) -> bool:
+        """Write any pending failing snapshot directly with a bounded timeout."""
+        snap = self._pending_failure_snapshot
+        if snap is None:
+            return True
+        self._pending_failure_snapshot = None
+        if self._pending_snapshot is snap:
+            self._pending_snapshot = None
+        ok = await _write_preview_receipt_snapshot(snap, timeout_s=timeout_s)
+        if not ok:
+            self._restash_pending_failure(snap)
+        return ok
+
     async def _drain_preview_receipt_snapshots(self) -> None:
         while self._pending_failure_snapshot is not None or self._pending_snapshot is not None:
             fail_snap = self._pending_failure_snapshot
             self._pending_failure_snapshot = None
             latest_snap = self._pending_snapshot
             if fail_snap is not None and fail_snap is not latest_snap:
-                await _write_preview_receipt_snapshot(fail_snap)
+                ok = await _write_preview_receipt_snapshot(fail_snap)
+                if not ok:
+                    self._restash_pending_failure(fail_snap)
+                    break
             if self._pending_snapshot is not None:
                 snap = self._pending_snapshot
                 self._pending_snapshot = None
-                await _write_preview_receipt_snapshot(snap)
+                ok = await _write_preview_receipt_snapshot(snap)
+                if not ok and _snapshot_fail_flag(snap) == 1:
+                    self._restash_pending_failure(snap)
+                    break
 
     def _schedule_preview_receipt_snapshot(self, snapshot: dict[str, Any]) -> None:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        if _snapshot_fail_flag(snapshot) == 1 and (
-            self._pending_failure_snapshot is None
-            or should_replace_preview_receipt_failure(self._pending_failure_snapshot, snapshot)
-        ):
-            self._pending_failure_snapshot = snapshot
+        if _snapshot_fail_flag(snapshot) == 1 and not snapshot.get("failure_id"):
+            snapshot = {**snapshot, "failure_id": uuid.uuid4().hex}
+        if _snapshot_fail_flag(snapshot) == 1:
+            self._restash_pending_failure(snapshot)
         if self._pending_snapshot is None or should_replace_preview_receipt(
             self._pending_snapshot, snapshot
         ):

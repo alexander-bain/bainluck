@@ -8717,6 +8717,9 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                 preview_receipt = getattr(blend_refresher, "preview_receipt", None)
                 if preview_receipt is not None:
                     preview_receipt.close()
+                    flush_fail = getattr(preview_receipt, "flush_pending_failure", None)
+                    if flush_fail is not None:
+                        await flush_fail()
             # #11929 27-B: the stats loop is reaped above, so no tick races
             # this; every open span closes at its last tick alive. A failure or
             # an interrupt leaves them for the next run's `recover`.

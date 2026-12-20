@@ -10507,3 +10507,366 @@ def test_unseen_failure_latch_survives_delayed_poll_and_overlap_and_recovers_cle
                         ping_fail=lambda _e, _p=pings: (_p.append("fail") or True),
                     )
                     assert r["status"] == "ok" and pings == ["ok"], (impl, src, fail_kind, t_mark, r)
+
+
+@pytest.mark.asyncio
+async def test_lost_failing_write_retries_without_replay_and_flushes_on_shutdown(monkeypatch):
+    """Checker FAIL (PR #16280 comment 7881864501): lost write retries w/ stable failure_id, no replay, bounded shutdown flush."""
+    import asyncio
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    # 4. Source wiring guard: flush_pending_failure awaited right after preview_receipt.close().
+    backend_root = Path(__file__).resolve().parents[1]
+    for rel in ("app/tasks/kalshi_ws.py", "app/tasks/polymarket_ws.py"):
+        text = (backend_root / rel).read_text()
+        assert "preview_receipt.close()" in text
+        assert 'getattr(preview_receipt, "flush_pending_failure", None)' in text
+        assert "await flush_fail()" in text
+
+    def _seed_live(store: dict[str, str], ts: datetime, count: int) -> None:
+        for idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=1)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _clean_rcpt(source: str, w_start: datetime, w_end: datetime, *, emit_offset_ms: int = 10) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round(max(0.0, (w_end - w_start).total_seconds()), 3),
+            "published": 20,
+            "committed": 10,
+            "preview_errors": 0,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": (w_end + timedelta(milliseconds=emit_offset_ms)).isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)) + emit_offset_ms,
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    def _make_redis_cls(shared: dict[str, str], behavior: dict):
+        lock = threading.Lock()
+
+        class _R(_FakeRedis):
+            def __init__(self):
+                super().__init__()
+                self.data = shared
+
+            def eval(self, script, numkeys, key, *args):
+                if script == _PREVIEW_RECEIPT_ATOMIC_SET_LUA:
+                    assert numkeys == 2
+                    fail_key, payload, ttl_s, new_end, new_emit, new_fail = args[:6]
+                    failure_id = args[7] if len(args) > 7 else ""
+                    candidate = json.loads(payload)
+                    mode = behavior.get("mode")
+                    if int(new_fail) == 1 and mode in ("fail_before_apply_immediate", "fail_before_apply_timeout") and behavior.get("armed"):
+                        behavior["armed"] = False
+                        behavior["failed_fid"] = failure_id
+                        if mode == "fail_before_apply_timeout":
+                            time.sleep(0.6)
+                        raise TimeoutError("simulated lost write before apply")
+                    if int(new_fail) == 0 and mode == "hold_clean_200ms" and behavior.get("armed"):
+                        behavior["armed"] = False
+                        behavior["clean_entered"].set()
+                        behavior["release_clean"].wait(timeout=0.35)
+                    with lock:
+                        if fail_key and int(new_fail) == 1 and should_replace_preview_receipt_failure(self.data.get(fail_key), candidate):
+                            fdoc = dict(candidate)
+                            if failure_id:
+                                fdoc["failure_id"] = failure_id
+                            self.data[fail_key] = json.dumps(fdoc)
+                        if should_replace_preview_receipt(self.data.get(key), candidate):
+                            self.data[key] = payload
+                    if int(new_fail) == 1 and mode == "apply_then_timeout" and behavior.get("armed"):
+                        behavior["armed"] = False
+                        behavior["applied_fid"] = failure_id
+                        raise TimeoutError("simulated lost reply after apply")
+                    return 1
+                if script == _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA:
+                    assert numkeys == 1
+                    expected_id = str(args[0] or "")
+                    with lock:
+                        cur_raw = self.data.get(key)
+                        if cur_raw is None or not expected_id:
+                            return 0
+                        cur = json.loads(cur_raw)
+                        if str(cur.get("failure_id") or "") != expected_id:
+                            return 0
+                        self.data.pop(key, None)
+                        return 1
+                assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+                assert numkeys == 1
+                payload, _ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked = args[:7]
+                with lock:
+                    cur_raw = self.data.get(key)
+                    if cur_raw is not None:
+                        cur = json.loads(cur_raw)
+                        old_epoch = int(cur.get("fail_retry_epoch") or 0)
+                        if int(new_epoch) < old_epoch:
+                            return 0
+                        old_ms = int(cur.get("state_updated_at_ms") or 0)
+                        if int(new_ms) < old_ms:
+                            return 0
+                    self.data[key] = payload
+                    return 1
+
+        return _R
+
+    t0 = T0.replace(microsecond=0)
+    t0_wall = t0.timestamp()
+
+    # 1. Lost write before apply (immediate + held past 0.5s timeout): retries on next roll, alerts FAIL, recovers OK.
+    for src in ("kalshi", "polymarket"):
+        other = "polymarket" if src == "kalshi" else "kalshi"
+        for fail_kind, expected_cat in (
+            ("preview_errors", "preview_errors"),
+            ("authority_refused", "authority_refused"),
+            ("committed_only", "committed_only_fallback"),
+        ):
+            for mode in ("fail_before_apply_immediate", "fail_before_apply_timeout"):
+                reset_dnpl_alert_monitor_fallback_state()
+                shared: dict[str, str] = {}
+                behavior: dict = {"mode": mode, "armed": False}
+                r_cls = _make_redis_cls(shared, behavior)
+                monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda _c=r_cls: _c())
+                cli = r_cls()
+
+                for idx, off in enumerate((-180, -120, -60, 0)):
+                    ts = t0 + timedelta(seconds=off)
+                    _seed_live(shared, ts, 100 + idx * 20)
+                    for s in ("kalshi", "polymarket"):
+                        shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                            _clean_rcpt(s, ts - timedelta(seconds=60), ts)
+                        )
+                    w = run_dnpl_alert_check(cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                    if off == 0:
+                        assert w["status"] == "ok"
+
+                t_60 = t0 + timedelta(seconds=60)
+                t_120 = t0 + timedelta(seconds=120)
+                t_180 = t0 + timedelta(seconds=180)
+                t_240 = t0 + timedelta(seconds=240)
+
+                clock = {"wall": t0_wall}
+                counters = {"published": 0, "publish_errors": 0, "authority_refused": 0}
+                rcpt = PreviewReceipt(
+                    source=src,
+                    counters=lambda _c=counters: dict(_c),
+                    wall=lambda _clk=clock: _clk["wall"],
+                    mono=lambda _clk=clock: _clk["wall"],
+                )
+                rcpt.roll()
+                clock["wall"] = t0_wall + 30.0
+                if fail_kind == "preview_errors":
+                    counters["published"] = 20
+                    counters["publish_errors"] = 1
+                elif fail_kind == "authority_refused":
+                    counters["published"] = 20
+                    counters["authority_refused"] = 1
+                else:
+                    rcpt.committed({1: SimpleNamespace(recv_mono=clock["wall"])})
+
+                behavior["armed"] = True
+                clock["wall"] = t0_wall + 60.010
+                rcpt.roll()
+                assert rcpt._snapshot_task is not None
+                await rcpt._snapshot_task
+                # Pending failure retained for retry after failed write!
+                assert rcpt._pending_failure_snapshot is not None
+                assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" not in shared
+
+                # +60.100 poll sees no latch yet (write never reached Redis).
+                shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(_clean_rcpt(other, t0, t_60))
+                _seed_live(shared, t_60 + timedelta(milliseconds=100), 200)
+                run_dnpl_alert_check(cli, now=t_60 + timedelta(milliseconds=100), ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+
+                # +120.010 clean roll retries pending +60 failure latch first, then writes +120 clean.
+                clock["wall"] = t0_wall + 90.0
+                counters["published"] += 20
+                clock["wall"] = t0_wall + 120.010
+                rcpt.roll()
+                assert rcpt._snapshot_task is not None
+                await rcpt._snapshot_task
+                assert rcpt._pending_failure_snapshot is None
+
+                shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(_clean_rcpt(other, t_60, t_120))
+                _seed_live(shared, t_120 + timedelta(milliseconds=100), 220)
+                pings: list[str] = []
+                r120 = run_dnpl_alert_check(
+                    cli,
+                    now=t_120 + timedelta(milliseconds=100),
+                    ping_ok=lambda _e, _p=pings: (_p.append("ok") or True),
+                    ping_fail=lambda _e, _p=pings: (_p.append("fail") or True),
+                )
+                assert r120["status"] == "alert", (src, fail_kind, mode, r120)
+                assert r120["category"] == expected_cat
+                assert pings == ["fail"]
+
+                # +180.100 recovers OK, +240.100 stays OK.
+                for idx, t_mark in enumerate((t_180, t_240), start=1):
+                    pings.clear()
+                    clock["wall"] = t_mark.timestamp() - 30.0
+                    counters["published"] += 20
+                    clock["wall"] = t_mark.timestamp() + 0.010
+                    rcpt.roll()
+                    await rcpt._snapshot_task
+                    shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(
+                        _clean_rcpt(other, t_mark - timedelta(seconds=60), t_mark)
+                    )
+                    _seed_live(shared, t_mark + timedelta(milliseconds=100), 220 + idx * 20)
+                    r = run_dnpl_alert_check(
+                        cli,
+                        now=t_mark + timedelta(milliseconds=100),
+                        ping_ok=lambda _e, _p=pings: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=pings: (_p.append("fail") or True),
+                    )
+                    assert r["status"] == "ok" and pings == ["ok"], (src, fail_kind, mode, t_mark, r)
+
+    # 2. Applied-then-lost-reply: retry re-writes same failure_id, monitor ignores seen failure_id (no replay!).
+    reset_dnpl_alert_monitor_fallback_state()
+    shared = {}
+    behavior = {"mode": "apply_then_timeout", "armed": False}
+    r_cls = _make_redis_cls(shared, behavior)
+    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda _c=r_cls: _c())
+    cli = r_cls()
+    for idx, off in enumerate((-180, -120, -60, 0)):
+        ts = t0 + timedelta(seconds=off)
+        _seed_live(shared, ts, 100 + idx * 20)
+        for s in ("kalshi", "polymarket"):
+            shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(_clean_rcpt(s, ts - timedelta(seconds=60), ts))
+        run_dnpl_alert_check(cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+
+    t_60 = t0 + timedelta(seconds=60)
+    t_120 = t0 + timedelta(seconds=120)
+    t_180 = t0 + timedelta(seconds=180)
+    clock = {"wall": t0_wall}
+    counters = {"published": 0, "publish_errors": 0, "authority_refused": 0}
+    rcpt = PreviewReceipt(
+        source="kalshi",
+        counters=lambda _c=counters: dict(_c),
+        wall=lambda _clk=clock: _clk["wall"],
+        mono=lambda _clk=clock: _clk["wall"],
+    )
+    rcpt.roll()
+    clock["wall"] = t0_wall + 30.0
+    counters["published"] = 20
+    counters["publish_errors"] = 1
+    behavior["armed"] = True
+    clock["wall"] = t0_wall + 60.010
+    rcpt.roll()
+    await rcpt._snapshot_task
+    applied_fid = behavior["applied_fid"]
+    assert rcpt._pending_failure_snapshot["failure_id"] == applied_fid
+
+    # +60.100 observes applied_fid, alerts FAIL, records seen_failure_ids, and CAS-clears latch.
+    shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(_clean_rcpt("polymarket", t0, t_60))
+    _seed_live(shared, t_60 + timedelta(milliseconds=100), 200)
+    pings = []
+    r60 = run_dnpl_alert_check(
+        cli,
+        now=t_60 + timedelta(milliseconds=100),
+        ping_ok=lambda _e, _p=pings: (_p.append("ok") or True),
+        ping_fail=lambda _e, _p=pings: (_p.append("fail") or True),
+    )
+    assert r60["status"] == "alert" and pings == ["fail"]
+    assert applied_fid in json.loads(shared[MONITOR_STATE_REDIS_KEY])["seen_failure_ids"]
+
+    # +120.010 clean roll retries same applied_fid, then writes +120 clean.
+    clock["wall"] = t0_wall + 90.0
+    counters["published"] += 20
+    clock["wall"] = t0_wall + 120.010
+    rcpt.roll()
+    await rcpt._snapshot_task
+    # +120.100 ignores already-seen applied_fid and CAS-clears it (no duplicate FAIL, holds underway [+60,+120]).
+    pings.clear()
+    shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(_clean_rcpt("polymarket", t_60, t_120))
+    _seed_live(shared, t_120 + timedelta(milliseconds=100), 220)
+    r120 = run_dnpl_alert_check(
+        cli,
+        now=t_120 + timedelta(milliseconds=100),
+        ping_ok=lambda _e, _p=pings: (_p.append("ok") or True),
+        ping_fail=lambda _e, _p=pings: (_p.append("fail") or True),
+    )
+    assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi" not in shared
+    assert pings == []  # zero duplicate FAIL
+
+    # +180.100 recovers OK with zero stale replay.
+    pings.clear()
+    clock["wall"] = t0_wall + 150.0
+    counters["published"] += 20
+    clock["wall"] = t0_wall + 180.010
+    rcpt.roll()
+    await rcpt._snapshot_task
+    shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(_clean_rcpt("polymarket", t_120, t_180))
+    _seed_live(shared, t_180 + timedelta(milliseconds=100), 240)
+    r180 = run_dnpl_alert_check(
+        cli,
+        now=t_180 + timedelta(milliseconds=100),
+        ping_ok=lambda _e, _p=pings: (_p.append("ok") or True),
+        ping_fail=lambda _e, _p=pings: (_p.append("fail") or True),
+    )
+    assert r180["status"] == "ok" and pings == ["ok"]
+
+    # 3. Bounded shutdown flush behind held 200ms clean write completes in < 0.1s and lands failing partial.
+    reset_dnpl_alert_monitor_fallback_state()
+    shared = {}
+    clean_entered = threading.Event()
+    release_clean = threading.Event()
+    behavior = {
+        "mode": "hold_clean_200ms",
+        "armed": True,
+        "clean_entered": clean_entered,
+        "release_clean": release_clean,
+    }
+    r_cls = _make_redis_cls(shared, behavior)
+    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda _c=r_cls: _c())
+    cli = r_cls()
+    for idx, off in enumerate((-180, -120, -60)):
+        ts = t0 + timedelta(seconds=off)
+        _seed_live(shared, ts, 100 + idx * 20)
+        for s in ("kalshi", "polymarket"):
+            shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(_clean_rcpt(s, ts - timedelta(seconds=60), ts))
+        run_dnpl_alert_check(cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+
+    clock = {"wall": t0_wall - 60.0}
+    counters = {"published": 0, "publish_errors": 0, "authority_refused": 0}
+    rcpt = PreviewReceipt(
+        source="kalshi",
+        counters=lambda _c=counters: dict(_c),
+        wall=lambda _clk=clock: _clk["wall"],
+        mono=lambda _clk=clock: _clk["wall"],
+    )
+    rcpt.roll()
+    clock["wall"] = t0_wall - 5.0
+    counters["published"] = 5
+    clock["wall"] = t0_wall + 0.010
+    rcpt.roll()
+    assert await asyncio.to_thread(clean_entered.wait, 2.0) is True
+    # Fault at +0.020, close + flush_pending_failure at +0.030 while clean write is still held!
+    clock["wall"] = t0_wall + 0.020
+    counters["publish_errors"] = 1
+    clock["wall"] = t0_wall + 0.030
+    rcpt.close()
+    t_flush = time.monotonic()
+    flushed = await rcpt.flush_pending_failure()
+    elapsed = time.monotonic() - t_flush
+    assert flushed is True
+    assert elapsed < 0.1
+    assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi" in shared
+    release_clean.set()
+    await rcpt._snapshot_task
+
+    shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(_clean_rcpt("polymarket", t0 - timedelta(seconds=60), t0))
+    _seed_live(shared, t0 + timedelta(seconds=5), 200)
+    r_shut = run_dnpl_alert_check(cli, now=t0 + timedelta(seconds=5), ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    assert r_shut["status"] == "alert" and r_shut["category"] == "preview_errors"
