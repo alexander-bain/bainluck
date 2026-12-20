@@ -79,7 +79,7 @@ final class DailyGameEveryoneLink352Tests: XCTestCase {
         let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
         vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished)
 
-        // (a) dayRankSlot link renders "2nd of 5 today · See everyone" cleanly at default & AX5.
+        // (a) dayRankSlot link scrolled fully into view at real 390x844 default & AX5.
         let view = NavigationStack {
             DailyGameView12619(
                 vm: vm,
@@ -91,11 +91,21 @@ final class DailyGameEveryoneLink352Tests: XCTestCase {
                 publicBoardVM: pubVM
             )
         }
-        let defaultRender = try await Self.render(view, size: CGSize(width: 390, height: 1100), dynamicType: .large)
+        let outDir = URL(fileURLWithPath: "/tmp/renders-16290")
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let defaultRender = try await Self.render(
+            view,
+            size: CGSize(width: 390, height: 844),
+            dynamicType: .large,
+            scrollToText: "See everyone"
+        )
         let defaultOCR = try Self.recognizeText(in: defaultRender.image)
+        let normalizedDefaultOCR = defaultOCR.replacingOccurrences(of: " | ", with: " ")
+        print("[Report352 default 390x844 scrolled] OCR=\(defaultOCR)")
         XCTAssertTrue(
-            defaultOCR.contains("2nd of 5 today · See everyone") || defaultOCR.contains("See everyone"),
-            "Expected explicit 'See everyone' cue on dayRankSlot at default size; OCR=\(defaultOCR)"
+            normalizedDefaultOCR.contains("2nd of 5 today") && normalizedDefaultOCR.contains("See everyone"),
+            "Expected complete '2nd of 5 today · See everyone' cue scrolled into view at 390x844 default; OCR=\(defaultOCR)"
         )
         let axStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: defaultRender.host).joined(separator: " | ")
         XCTAssertTrue(
@@ -103,18 +113,27 @@ final class DailyGameEveryoneLink352Tests: XCTestCase {
             "Expected exact link text '2nd of 5 today · See everyone' at default size; ax=\(axStrings)"
         )
         XCTAssertFalse(defaultOCR.contains("…"), "Default OCR must not truncate: \(defaultOCR)")
+        try XCTUnwrap(defaultRender.image.pngData()).write(to: outDir.appendingPathComponent("report352-default-390x844.png"))
         defaultRender.window.isHidden = true
         defaultRender.window.rootViewController = nil
 
-        let axRender = try await Self.render(view, size: CGSize(width: 390, height: 2800), dynamicType: .accessibility5)
+        let axRender = try await Self.render(
+            view,
+            size: CGSize(width: 390, height: 844),
+            dynamicType: .accessibility5,
+            scrollToText: "See everyone"
+        )
         let axOCR = try Self.recognizeText(in: axRender.image)
+        let normalizedAxOCR = axOCR.replacingOccurrences(of: " | ", with: " ")
         let axAllStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: axRender.host).joined(separator: " | ")
+        print("[Report352 AX5 390x844 scrolled] OCR=\(axOCR)")
         XCTAssertTrue(
-            axOCR.contains("See everyone") || axAllStrings.contains("2nd of 5 today · See everyone"),
-            "AX5 must show 'See everyone' cue cleanly; OCR=\(axOCR); ax=\(axAllStrings)"
+            normalizedAxOCR.contains("See everyone") && normalizedAxOCR.contains("2nd of 5 today"),
+            "AX5 must show complete '2nd of 5 today · See everyone' cue scrolled into view at 390x844; OCR=\(axOCR); ax=\(axAllStrings)"
         )
         XCTAssertFalse(axOCR.contains("…"), "AX5 OCR must not truncate: \(axOCR)")
         XCTAssertTrue(axAllStrings.contains("2nd of 5 today · See everyone"), "AX5 AX tree missing full link text")
+        try XCTUnwrap(axRender.image.pngData()).write(to: outDir.appendingPathComponent("report352-ax5-390x844.png"))
         axRender.window.isHidden = true
         axRender.window.rootViewController = nil
 
@@ -180,26 +199,96 @@ final class DailyGameEveryoneLink352Tests: XCTestCase {
         let image: UIImage
     }
 
-    private static func render<V: View>(_ view: V, size: CGSize, dynamicType: DynamicTypeSize) async throws -> RenderOutput {
+    private static func findScrollView(in view: UIView) -> UIScrollView? {
+        if let sv = view as? UIScrollView { return sv }
+        for sub in view.subviews {
+            if let found = findScrollView(in: sub) { return found }
+        }
+        return nil
+    }
+
+    private static func findElementFrame(matching needle: String, in root: NSObject, window: UIWindow) -> CGRect? {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        var queue: [NSObject] = [root]
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            let label = current.accessibilityLabel ?? ""
+            let title = (current as? UILabel)?.text ?? (current as? UIButton)?.currentTitle ?? ""
+            if label.localizedCaseInsensitiveContains(needle) || title.localizedCaseInsensitiveContains(needle) {
+                let r = window.convert(current.accessibilityFrame, from: nil)
+                if !r.isNull && !r.isEmpty { return r }
+            }
+            for child in DailyGameAXTreeCall227.children(of: current) {
+                if visited.insert(ObjectIdentifier(child)).inserted {
+                    queue.append(child)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func render<V: View>(
+        _ view: V,
+        size: CGSize,
+        dynamicType: DynamicTypeSize,
+        scrollToText: String? = nil
+    ) async throws -> RenderOutput {
         let host = hostForMeasurement(
             view.environment(\.colorScheme, .light),
             at: dynamicType
         )
-        host.view.frame = CGRect(origin: .zero, size: size)
-        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        let frame = CGRect(origin: .zero, size: size)
+        host.view.frame = frame
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: frame)
+        window.frame = frame
+        window.overrideUserInterfaceStyle = .light
         window.rootViewController = host
+        window.isHidden = false
         window.makeKeyAndVisible()
         host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
-        try? await Task.sleep(nanoseconds: 220_000_000)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
+
+        if let needle = scrollToText, let sv = findScrollView(in: host.view), sv.contentSize.height > sv.bounds.height + 1 {
+            let maxOffset = max(0, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+            // Walk scroll offsets in small steps until target frame is fully inside viewport with breathing room.
+            if let initial = findElementFrame(matching: needle, in: host, window: window) {
+                let targetY = min(maxOffset, max(0, sv.contentOffset.y + (initial.midY - size.height * 0.5)))
+                sv.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            } else {
+                var offset: CGFloat = 0
+                while offset <= maxOffset {
+                    sv.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                    if let found = findElementFrame(matching: needle, in: host, window: window) {
+                        let centered = min(maxOffset, max(0, sv.contentOffset.y + (found.midY - size.height * 0.5)))
+                        sv.setContentOffset(CGPoint(x: 0, y: centered), animated: false)
+                        host.view.setNeedsLayout()
+                        host.view.layoutIfNeeded()
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                        break
+                    }
+                    offset += 250
+                }
+            }
+        }
+
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 2
+        fmt.opaque = true
         let img = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
             UIColor.white.setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
-            if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
-                window.layer.render(in: ctx.cgContext)
+            ctx.fill(frame)
+            if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
+                host.view.layer.render(in: ctx.cgContext)
             }
         }
         return RenderOutput(host: host, window: window, image: img)
