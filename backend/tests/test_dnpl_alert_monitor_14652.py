@@ -18903,3 +18903,156 @@ def test_checker_7892122693_post_recovery_delayed_warning_and_cross_ms_stale_dow
                             )
                             assert r_rec["unacked_fail_delivery"]["category"] in expected_cats, (key, r_rec)
                             assert json.loads(store[MONITOR_STATE_REDIS_KEY])["last_unacked_outage"]["category"] in expected_cats, key
+
+
+def test_coordinator_7892863014_heartbeat_fail_suffix_before_query_and_fragment(monkeypatch, caplog):
+    """Coordinator 7892863014: /fail suffix goes on path before ?query/#fragment on both channels."""
+    import logging
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from urllib.parse import urlsplit
+
+    from app.utils.heartbeat import ping_heartbeat
+
+    hits: list[tuple[str, str]] = []
+    fail_status = {"code": 503}
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            sp = urlsplit(self.path)
+            hits.append((sp.path, sp.query))
+            if sp.path.endswith("/fail"):
+                self.send_response(fail_status["code"])
+            else:
+                self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def _mk(src, ws, we):
+        return {
+            "source": src,
+            "window_start": ws.isoformat(),
+            "window_end": we.isoformat(),
+            "window_end_ms": int(round(we.timestamp() * 1000)),
+            "window_s": round((we - ws).total_seconds(), 3),
+            "published": 10,
+            "committed": 5,
+            "preview_errors": 0,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": we.isoformat(),
+            "emitted_at_ms": int(round(we.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    class _FailingWriteRedis(_FakeRedis):
+        def __init__(self, initial: dict[str, str]):
+            super().__init__()
+            self.data = dict(initial)
+
+        def eval(self, *args, **kwargs):
+            raise OSError("simulated write failure for error channel")
+
+        def set(self, *args, **kwargs):
+            raise OSError("simulated write failure for error channel")
+
+    t0 = T0.replace(microsecond=0)
+    t_60 = t0 + timedelta(seconds=60)
+    t_61 = t0 + timedelta(seconds=61)
+    t_120 = t0 + timedelta(seconds=120)
+    t_121 = t0 + timedelta(seconds=121)
+    url_cases = (
+        (f"http://127.0.0.1:{port}/poll", "/poll", ""),
+        (f"http://127.0.0.1:{port}/poll/", "/poll", ""),
+        (f"http://127.0.0.1:{port}/poll?k=1&m=2", "/poll", "k=1&m=2"),
+        (f"http://127.0.0.1:{port}/poll#frag", "/poll", ""),
+        (f"http://127.0.0.1:{port}/poll?k=1#frag", "/poll", "k=1"),
+        (f"http://127.0.0.1:{port}/poll/?k=1#frag", "/poll", "k=1"),
+    )
+
+    try:
+        caplog.set_level(logging.WARNING)
+        for channel in ("primary", "error"):
+            for url, expected_base_path, expected_query in url_cases:
+                # Normal check-in stays unchanged (never adds /fail).
+                hits.clear()
+                monkeypatch.setenv(HEARTBEAT_ENV_VAR, url)
+                monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, url)
+                assert ping_heartbeat(HEARTBEAT_ENV_VAR) is True
+                assert hits[0][0].rstrip("/") == expected_base_path
+                assert hits[0][1] == expected_query
+
+                reset_dnpl_alert_monitor_fallback_state()
+                cli = _FakeRedis()
+                for w_idx, w_off in enumerate((-120, -60, 0)):
+                    w_ts = t0 + timedelta(seconds=w_off)
+                    for s_idx, s in enumerate(("kalshi", "polymarket")):
+                        cli.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                            "bound": True,
+                            "authority_state": "ready",
+                            "incarnation": 4,
+                            "frames_published_total": 70 + w_idx * 10 + s_idx * 100,
+                            "last_frame_published_at": w_ts.isoformat(),
+                            "dyno": "worker-ws.1",
+                        })
+                        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                            _mk(s, w_ts - timedelta(seconds=60), w_ts)
+                        )
+                    run_dnpl_alert_check(cli, now=w_ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+
+                # Failed reconnect marker on kalshi.
+                cli.data[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}kalshi"] = json.dumps({
+                    "source": "kalshi",
+                    "bound": False,
+                    "authority_state": "stopped",
+                    "reported_at": (t_60 - timedelta(milliseconds=100)).isoformat(),
+                    "reason": "identity_changed",
+                    "dyno": "worker-ws.1",
+                })
+                for s in ("kalshi", "polymarket"):
+                    cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(_mk(s, t0, t_60))
+
+                # 1. /fail returns 503 while ordinary /poll returns 200 -> must NOT falsely ack, must retry at +60.
+                fail_status["code"] = 503
+                hits.clear()
+                caplog.clear()
+                target_cli = cli if channel == "primary" else _FailingWriteRedis(cli.data)
+                r1 = run_dnpl_alert_check(target_cli, now=t_61)
+                assert r1["status"] == "alert" and r1["category"] == "failed_reconnect"
+                assert r1["alert_channel"] == (
+                    HEARTBEAT_ENV_VAR if channel == "primary" else UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
+                )
+                assert r1["fail_ping_delivered"] is False and r1["confirmed_delivery"] is False
+                assert hits == [(f"{expected_base_path}/fail", expected_query)], (channel, url, hits)
+                for rec in caplog.records:
+                    msg = rec.getMessage()
+                    assert f"127.0.0.1:{port}" not in msg and "k=1" not in msg and "#frag" not in msg
+
+                # Retry at +60 hits /poll/fail again; returning 200 confirms delivery.
+                fail_status["code"] = 200
+                hits.clear()
+                for s in ("kalshi", "polymarket"):
+                    target_cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(_mk(s, t_60, t_120))
+                r2 = run_dnpl_alert_check(target_cli, now=t_121)
+                assert r2["fail_ping_delivered"] is True and r2["confirmed_delivery"] is True
+                assert hits == [(f"{expected_base_path}/fail", expected_query)], (channel, url, hits)
+
+                # Primary channel deduplicates after 200 confirmation.
+                if channel == "primary":
+                    hits.clear()
+                    r3 = run_dnpl_alert_check(target_cli, now=t_121 + timedelta(seconds=1))
+                    assert r3["deduplicated"] is True and hits == [], (url, r3, hits)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)

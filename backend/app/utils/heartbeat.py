@@ -12,7 +12,7 @@ import asyncio
 import logging
 import os
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ def _ping_heartbeat_url(
     if not raw:
         return False
 
-    parsed = urlparse(raw)
+    parsed = urlsplit(raw)
     if parsed.scheme not in _ALLOWED_SCHEMES or not parsed.netloc:
         logger.warning(
             "heartbeat skipped: %s has invalid URL",
@@ -48,7 +48,13 @@ def _ping_heartbeat_url(
         )
         return False
 
-    target = f"{raw.rstrip('/')}{suffix}" if suffix else raw
+    if suffix:
+        base_path = parsed.path.rstrip("/")
+        if not base_path.endswith(suffix):
+            base_path = f"{base_path}{suffix}"
+        target = urlunsplit((parsed.scheme, parsed.netloc, base_path, parsed.query, parsed.fragment))
+    else:
+        target = raw
     try:
         req = urllib.request.Request(
             target,
