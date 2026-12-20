@@ -2155,7 +2155,7 @@ def run_dnpl_alert_check(
                                 fail_ping_delivered = False
                             confirmed_delivery = fail_ping_delivered
                             if not fail_ping_delivered:
-                                _, alert_channel = _clear_active_outage_ack(
+                                cleared_written, alert_channel = _clear_active_outage_ack(
                                     redis_client,
                                     env_var,
                                     error_env_var,
@@ -2164,6 +2164,8 @@ def run_dnpl_alert_check(
                                     send_fail_fn=send_fail,
                                     send_error_on_failure=True,
                                 )
+                                if not cleared_written:
+                                    _mark_uncertain_ok(redis_client, env_var, now, written_token)
                         elif uncertain_ok_active:
                             if redis_uncertain_marker_id:
                                 _clear_uncertain_ok(redis_client, redis_uncertain_marker_id)
