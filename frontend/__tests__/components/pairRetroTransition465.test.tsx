@@ -4418,6 +4418,7 @@ test.each([
     }
 
     try {
+      window.history.replaceState({}, "", `/grade/label?batch=${batchId}`);
       let serverDone = startDone;
       let detailCalls = 0;
 
