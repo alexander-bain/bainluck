@@ -2391,7 +2391,7 @@ def _evaluate_source(
     if frozen_counter:
         return ({**base_info, "ok": False, "category": "frozen_counter", "reason": "counter_or_marker_stale"}, next_src)
 
-    if not live_fresh and not quiet_period_ok:
+    if not live_fresh and (not quiet_period_ok or unseen_failure_at is not None):
         reason = "no_fresh_live_marker_or_receipt" if (receipt_missing or receipt_stale) else "no_fresh_live_marker"
         return ({**base_info, "ok": False, "category": "silent_source", "reason": reason}, next_src)
 
