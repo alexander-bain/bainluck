@@ -1361,6 +1361,19 @@ test.each(EXTRA_INVALID_CASES)(
         return { grader: "user:acct-a", batches: [EXTRA_META] };
       }
       if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        if (write.mock.calls.length > 0) {
+          return {
+            ...EXTRA_META,
+            grader: "user:acct-a",
+            already_completed: 40,
+            examples: [],
+            instructions: [],
+            choices: CHOICES,
+            items: [],
+            counted_answers: { "idea:extra:40": "keep" },
+            counted_title_sha256: { "idea:extra:40": sha256Hex(item.card.title) },
+          };
+        }
         return { ...EXTRA_META, grader: "user:acct-a", already_completed: 39, examples: [], instructions: [], choices: CHOICES, items: [item] };
       }
       if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
@@ -1402,6 +1415,19 @@ test("Extra retry accepts matching 40/40 summary without a second save", async (
       return { grader: "user:acct-a", batches: [EXTRA_META] };
     }
     if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      if (write.mock.calls.length > 0) {
+        return {
+          ...EXTRA_META,
+          grader: "user:acct-a",
+          already_completed: 40,
+          examples: [],
+          instructions: [],
+          choices: CHOICES,
+          items: [],
+          counted_answers: { "idea:extra:40": "keep" },
+          counted_title_sha256: { "idea:extra:40": sha256Hex(item.card.title) },
+        };
+      }
       return { ...EXTRA_META, grader: "user:acct-a", already_completed: 39, examples: [], instructions: [], choices: CHOICES, items: [item] };
     }
     if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
@@ -1501,6 +1527,19 @@ test("valid Great inclusive-keep summary finishes cleanly on both Pairs (5 great
       return { grader: "user:acct-a", batches: [EXTRA_META] };
     }
     if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      if (write.mock.calls.length >= 2) {
+        return {
+          ...EXTRA_META,
+          grader: "user:acct-a",
+          already_completed: 40,
+          examples: [],
+          instructions: [],
+          choices: CHOICES,
+          items: [],
+          counted_answers: { "idea:extra:40": "great" },
+          counted_title_sha256: { "idea:extra:40": sha256Hex(item.card.title) },
+        };
+      }
       return { ...EXTRA_META, grader: "user:acct-a", already_completed: 39, examples: [], instructions: [], choices: CHOICES, items: [item] };
     }
     if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
