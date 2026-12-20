@@ -1967,13 +1967,59 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           recordLateIdeasNoteNotSaved(answerPayload);
           return;
         }
+        const privateDraftExpectedGraderRaw = (batchDetail as { grader?: unknown }).grader;
+        const privateDraftExpectedGrader =
+          typeof privateDraftExpectedGraderRaw === "string" && privateDraftExpectedGraderRaw.trim()
+            ? privateDraftExpectedGraderRaw.trim()
+            : null;
         if ((inInbox || comparing || isPrivateDraft) && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
             (comparing && (answerPayload.surface !== FUN_SURFACE || (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
-            (isPrivateDraft && answerPayload.surface !== "label_triage") ||
+            (isPrivateDraft && (
+              answerPayload.surface !== "label_triage" ||
+              answerPayload.expert !== true ||
+              typeof answerPayload.grader !== "string" ||
+              !answerPayload.grader.trim() ||
+              (privateDraftExpectedGrader !== null && answerPayload.grader.trim() !== privateDraftExpectedGrader)
+            )) ||
             answerPayload.item_key !== item.item_key || answerPayload.position !== item.position ||
             answerPayload.answer !== answer)) {
           setError("Could not verify this answer. Try again or reload the inbox.");
           return;
+        }
+        const nextIdx = itemIdx + 1;
+        let verifiedPrivateDraftSummary: UnifiedLabelSummaryResponse | null = null;
+        if (isPrivateDraft && nextIdx >= batchDetail.items.length) {
+          try {
+            const summaryRes = await read<UnifiedLabelSummaryResponse>(
+              batchSummaryPath(batchDetail.batch_id),
+              secret,
+              labelRequestInit(isAccountLabeler ? null : grader),
+            );
+            if (thisSave !== saveRequest.current) return;
+            const summaryGrader =
+              typeof summaryRes?.grader === "string" && summaryRes.grader.trim()
+                ? summaryRes.grader.trim()
+                : null;
+            if (
+              !summaryRes ||
+              summaryRes.batch_id !== batchDetail.batch_id ||
+              summaryRes.total_items !== batchDetail.total_items ||
+              typeof summaryRes.done_count !== "number" ||
+              !Number.isSafeInteger(summaryRes.done_count) ||
+              summaryRes.done_count < batchDetail.total_items ||
+              (privateDraftExpectedGrader !== null &&
+                summaryGrader !== null &&
+                summaryGrader !== privateDraftExpectedGrader)
+            ) {
+              setError("Could not verify completion. Try again or reload the inbox.");
+              return;
+            }
+            verifiedPrivateDraftSummary = summaryRes;
+          } catch {
+            if (thisSave !== saveRequest.current) return;
+            setError("Could not verify completion. Try again or reload the inbox.");
+            return;
+          }
         }
         if (
           isIdeasBatch &&
@@ -2021,7 +2067,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           }
           ideasSavedAnswersRef.current.byKey.set(item.item_key, answerPayload.answer);
         }
-        const nextIdx = itemIdx + 1;
         if (isIdeasBatch) {
           const detailGraderRaw = (batchDetail as { grader?: unknown }).grader;
           const effectiveIdeasGrader =
@@ -2097,8 +2142,25 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 : b,
             ),
           );
-          setStage("summary");
-          void loadSummary(batchDetail, grader);
+          if (isPrivateDraft && verifiedPrivateDraftSummary) {
+            setSummary(verifiedPrivateDraftSummary);
+            if (verifiedPrivateDraftSummary.flagged_changes) {
+              setChanges(verifiedPrivateDraftSummary.flagged_changes);
+            }
+            if (verifiedPrivateDraftSummary.check_score) {
+              setCheckScore(verifiedPrivateDraftSummary.check_score);
+            }
+            if (typeof verifiedPrivateDraftSummary.daily_streak === "number") {
+              setDailyStreak(verifiedPrivateDraftSummary.daily_streak);
+            }
+            if (verifiedPrivateDraftSummary.flagged_resolved_message !== undefined) {
+              setFlaggedResolvedMessage(verifiedPrivateDraftSummary.flagged_resolved_message ?? null);
+            }
+            setStage("summary");
+          } else {
+            setStage("summary");
+            void loadSummary(batchDetail, grader);
+          }
         } else {
           setItemIdx(nextIdx);
         }

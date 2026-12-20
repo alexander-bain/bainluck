@@ -282,6 +282,11 @@ describe("#16278 private draft receipt verification", () => {
     ["wrong position", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "keep", { position: pos + 1 })))],
     ["wrong answer", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "drop")))],
     ["wrong surface", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "keep", { surface: "other" })))],
+    ["mismatched grader", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "keep", { grader: "user:999" })))],
+    ["missing grader", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "keep", { grader: undefined })))],
+    ["blank grader", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "keep", { grader: "  " })))],
+    ["expert false", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "keep", { expert: false })))],
+    ["missing expert", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "keep", { expert: undefined })))],
     [
       "429 followed by empty 200",
       () => {
@@ -343,5 +348,94 @@ describe("#16278 private draft receipt verification", () => {
     });
     await flush();
     expect(container.textContent).not.toContain("Could not verify this answer");
+    expect(container.textContent).toContain("50 of 50 cards finished");
+  });
+
+  it("refuses contradictory completion summary (done_count 49 or mismatched grader) at 50 and completes on valid retry (Checker 7893514426)", async () => {
+    for (const badSummary of [
+      { label: "done_count 49", patch: { completed_count: 49, done_count: 49 } },
+      { label: "mismatched grader", patch: { grader: "user:999" } },
+    ] as const) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      await openDraftBatch(container, root!, 50);
+
+      const baseReadImpl = read.getMockImplementation();
+      read.mockImplementation(async (url: string, ...rest: unknown[]) => {
+        if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
+          return {
+            batch_id: BATCH_ID,
+            total_items: 50,
+            completed_count: 50,
+            done_count: 50,
+            grader: "user:101",
+            labelers: [],
+            other_labeler_count: 0,
+            peer_overlap_items: 0,
+            peer_matched_items: 0,
+            peer_agreement_rate: null,
+            answer_counts: { great: 0, keep: 50, fix: 0, dull: 0, drop: 0 },
+            check_performance: {
+              planted_seen: 0,
+              planted_caught: 0,
+              known_clean_seen: 0,
+              known_clean_kept: 0,
+              passed: null,
+            },
+            ...badSummary.patch,
+          };
+        }
+        return baseReadImpl ? baseReadImpl(url, ...rest) : makeDetail(50);
+      });
+
+      write.mockResolvedValueOnce(jsonRes(validReceipt(50, "keep")));
+      await act(async () => {
+        clickButton(container, "Keep");
+      });
+      await flush();
+
+      expect(container.textContent).toContain("Could not verify completion. Try again or reload the inbox.");
+      expect(container.textContent).toContain("Will Harbor Club 50 announce");
+      expect(container.textContent).not.toContain("50 of 50 cards finished");
+
+      // Retry with matching summary now completes cleanly.
+      read.mockImplementation(async (url: string, ...rest: unknown[]) => {
+        if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
+          return {
+            batch_id: BATCH_ID,
+            total_items: 50,
+            completed_count: 50,
+            done_count: 50,
+            grader: "user:101",
+            labelers: [],
+            other_labeler_count: 0,
+            peer_overlap_items: 0,
+            peer_matched_items: 0,
+            peer_agreement_rate: null,
+            answer_counts: { great: 0, keep: 50, fix: 0, dull: 0, drop: 0 },
+            check_performance: {
+              planted_seen: 0,
+              planted_caught: 0,
+              known_clean_seen: 0,
+              known_clean_kept: 0,
+              passed: null,
+            },
+          };
+        }
+        return baseReadImpl ? baseReadImpl(url, ...rest) : makeDetail(50);
+      });
+      write.mockResolvedValueOnce(jsonRes(validReceipt(50, "keep", { already_saved: true })));
+      await act(async () => {
+        clickButton(container, "Keep");
+      });
+      await flush();
+
+      expect(container.textContent).not.toContain("Could not verify completion");
+      expect(container.textContent).toContain("50 of 50 cards finished");
+      void badSummary.label;
+    }
   });
 });
