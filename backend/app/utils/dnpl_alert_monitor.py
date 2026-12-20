@@ -1869,6 +1869,17 @@ def install_startup_rebind_alert_handler(
     return handler
 
 
+def _future_receipt_timestamp(receipt: Any, source_name: str, now: datetime) -> Optional[datetime]:
+    """Return the preferred future timestamp (> MAX_FUTURE_CLOCK_SKEW_S ahead of ``now``) from a receipt."""
+    if not isinstance(receipt, dict) or receipt.get("source") != source_name:
+        return None
+    for key in ("window_end", "emitted_at", "window_start"):
+        dt = _parse_iso_dt(receipt.get(key))
+        if dt is not None and (dt - now).total_seconds() > MAX_FUTURE_CLOCK_SKEW_S:
+            return dt
+    return None
+
+
 def _evaluate_source(
     source_name: str,
     src_health: Any,
@@ -1973,22 +1984,13 @@ def _evaluate_source(
             and r_refused is not None
         )
         if receipt_ts is not None:
-            receipt_future = any(
-                (dt - now).total_seconds() > MAX_FUTURE_CLOCK_SKEW_S
-                for dt in (receipt_window_start, receipt_window_end, receipt_emitted_at)
-                if dt is not None
-            )
-            if receipt_future:
-                future_receipt_dt: Optional[datetime] = None
-                for cand in (receipt_window_end, receipt_emitted_at, receipt_window_start):
-                    if cand is not None and (cand - now).total_seconds() > MAX_FUTURE_CLOCK_SKEW_S:
-                        future_receipt_dt = cand
-                        break
-                if future_receipt_dt is not None:
-                    r_cands = [
-                        dt for dt in (effective_rejected_future_receipt_at, future_receipt_dt) if dt is not None
-                    ]
-                    effective_rejected_future_receipt_at = max(r_cands)
+            future_receipt_dt = _future_receipt_timestamp(receipt, source_name, now)
+            receipt_future = future_receipt_dt is not None
+            if future_receipt_dt is not None:
+                r_cands = [
+                    dt for dt in (effective_rejected_future_receipt_at, future_receipt_dt) if dt is not None
+                ]
+                effective_rejected_future_receipt_at = max(r_cands)
             receipt_after_rejected_future = (
                 effective_rejected_future_receipt_at is None
                 or _receipt_window_after(
@@ -2316,8 +2318,26 @@ def evaluate_dnpl_alert(
     }
 
     if not isinstance(health, dict) or not isinstance(health.get("sources"), dict):
+        fallback_sources = {
+            k: dict(v) if isinstance(v, dict) else v for k, v in prev_sources.items()
+        }
+        for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
+            f_live = (future_live_markers or {}).get(src)
+            if f_live is not None and (f_live - now).total_seconds() > MAX_FUTURE_CLOCK_SKEW_S:
+                cur_s = dict(fallback_sources.get(src)) if isinstance(fallback_sources.get(src), dict) else {}
+                best_rfl = _max_iso_str(cur_s.get("rejected_future_live_at"), f_live.isoformat())
+                if best_rfl is not None:
+                    cur_s["rejected_future_live_at"] = best_rfl
+                fallback_sources[src] = cur_s
+            f_rcpt = _future_receipt_timestamp(_decode_json_dict(receipts_map.get(src)), src, now)
+            if f_rcpt is not None:
+                cur_s = dict(fallback_sources.get(src)) if isinstance(fallback_sources.get(src), dict) else {}
+                best_rfr = _max_iso_str(cur_s.get("rejected_future_receipt_at"), f_rcpt.isoformat())
+                if best_rfr is not None:
+                    cur_s["rejected_future_receipt_at"] = best_rfr
+                fallback_sources[src] = cur_s
         next_state = {
-            "sources": prev_sources,
+            "sources": fallback_sources,
             "active_outage": prev_active,
             "outage_opened_at": prev.get("outage_opened_at"),
             "recovery_after": prev.get("recovery_after"),
@@ -2767,8 +2787,12 @@ def run_dnpl_alert_check(
         except Exception:
             redis_client = None
 
-    health = read_preview_authority_health(redis_client, now=now) if redis_client is not None else None
     future_live_markers: dict[str, datetime] = {}
+    health = (
+        read_preview_authority_health(redis_client, now=now, future_live_out=future_live_markers)
+        if redis_client is not None
+        else None
+    )
     receipts: dict[str, Optional[dict[str, Any]]] = {}
     receipt_failures: dict[str, Optional[dict[str, Any]]] = {}
     redis_state: Optional[dict[str, Any]] = None
@@ -2806,11 +2830,11 @@ def run_dnpl_alert_check(
                         continue
                     dt = _parse_iso_dt(doc.get("last_frame_published_at"))
                     if dt is not None and (dt - now).total_seconds() > MAX_FUTURE_CLOCK_SKEW_S:
-                        future_live_markers[src] = dt
+                        prev_dt = future_live_markers.get(src)
+                        future_live_markers[src] = dt if prev_dt is None else max(prev_dt, dt)
         except Exception:
             receipts = {}
             receipt_failures = {}
-            future_live_markers = {}
             redis_state = None
             expected_token = "__UNOBSERVED__"
             redis_uncertain_marker_id = ""

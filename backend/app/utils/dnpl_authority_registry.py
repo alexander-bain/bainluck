@@ -462,7 +462,10 @@ def _marker_time(value: Any) -> Optional[datetime]:
 
 
 def read_preview_authority_health(
-    redis_client, *, now: Optional[datetime] = None,
+    redis_client,
+    *,
+    now: Optional[datetime] = None,
+    future_live_out: Optional[dict[str, datetime]] = None,
 ) -> Optional[dict[str, Any]]:
     """Read stop reports and recent publication evidence in one bounded MGET."""
     if redis_client is None:
@@ -492,6 +495,13 @@ def read_preview_authority_health(
         count = live.get("frames_published_total")
         raw_age_s = (now - published_at).total_seconds() if published_at is not None else None
         age_s = max(0.0, raw_age_s) if raw_age_s is not None else None
+        if (
+            future_live_out is not None
+            and published_at is not None
+            and raw_age_s is not None
+            and raw_age_s < -PREVIEW_AUTHORITY_MAX_FUTURE_SKEW_S
+        ):
+            future_live_out[src] = published_at
         recent = (
             live.get("bound") is True and live.get("authority_state") == "ready"
             and type(incarnation) is int and incarnation >= 0

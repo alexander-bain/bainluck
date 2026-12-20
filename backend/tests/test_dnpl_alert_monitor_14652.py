@@ -13805,3 +13805,227 @@ def test_rejected_future_evidence_cannot_clear_later_poll_or_restart(monkeypatch
     ctrl_shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(_mk_rcpt("polymarket", t0, t_60, emitted_at=t_60))
     r_ctrl = run_dnpl_alert_check(ctrl_cli, now=t_60, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
     assert r_ctrl["status"] == "ok" and r_ctrl["sources"]["kalshi"]["stop_superseded_by_recovery"] is True
+
+
+def test_partial_mget_timeout_preserves_rejected_future_watermarks(monkeypatch):
+    """Checker 7884958115: single MGET timeout at T still preserves rejected_future_* watermarks."""
+    from app.utils.dnpl_alert_monitor import _merge_observed_watermarks
+
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    t0 = T0.replace(microsecond=0)
+    t_60 = t0 + timedelta(seconds=60)
+    t_120 = t0 + timedelta(seconds=120)
+
+    def _mk_rcpt(source: str, w_start: datetime, w_end: datetime, *, emitted_at: datetime | None = None) -> dict:
+        em = emitted_at or w_end
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 20,
+            "committed": 10,
+            "preview_errors": 0,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": em.isoformat(),
+            "emitted_at_ms": int(round(em.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    def _seed_live(store: dict[str, str], src: str, ts: datetime, count: int) -> None:
+        store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": 4,
+            "frames_published_total": count,
+            "last_frame_published_at": ts.isoformat(),
+            "dyno": "worker-ws.1",
+        })
+
+    def _seed_stop(store: dict[str, str], src: str, stop_at: datetime) -> None:
+        store[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{src}"] = json.dumps({
+            "source": src,
+            "bound": False,
+            "authority_state": "stopped",
+            "reported_at": stop_at.isoformat(),
+            "reason": "identity_changed",
+            "dyno": "worker-ws.1",
+        })
+
+    class _FaultingMgetRedis(_FakeRedis):
+        def __init__(self, shared: dict[str, str], *, backend: str):
+            super().__init__()
+            self.data = shared
+            self._backend = backend
+            self._mget_calls = 0
+            self._fail_mget_num: int | None = None
+
+        def arm_mget_timeout(self, call_num: int) -> None:
+            self._mget_calls = 0
+            self._fail_mget_num = call_num
+
+        def __getattribute__(self, name: str):
+            if name == "eval" and object.__getattribute__(self, "_backend") == "python":
+                raise AttributeError("eval disabled for python backend")
+            return object.__getattribute__(self, name)
+
+        def mget(self, keys):
+            self._mget_calls += 1
+            if self._fail_mget_num is not None and self._mget_calls == self._fail_mget_num:
+                self._fail_mget_num = None
+                raise TimeoutError(f"simulated mget #{self._mget_calls} timeout")
+            return [self.data.get(k) for k in keys]
+
+        def get(self, key):
+            return self.data.get(key)
+
+        def delete(self, key):
+            self.data.pop(key, None)
+
+        def eval(self, script, numkeys, key, *args):
+            if script == _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA:
+                return 0
+            assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+            payload, _ttl_s, _new_ms, new_active, expected_tok, _new_epoch, _new_acked = args[:7]
+            new_seen_raw = args[9] if len(args) > 9 else ""
+            new_wins_raw = args[10] if len(args) > 10 else ""
+            explicit_new_seen = json.loads(new_seen_raw) if new_seen_raw else None
+            explicit_new_wins = json.loads(new_wins_raw) if new_wins_raw else None
+            cur_raw = self.data.get(key)
+            if cur_raw is not None:
+                cur = json.loads(cur_raw)
+                nxt = json.loads(payload)
+                old_active = 1 if cur.get("active_outage") is True else 0
+                if old_active == 1 and int(new_active) == 0:
+                    if str(expected_tok) == "__UNOBSERVED__" or str(cur.get("state_token") or "") != str(expected_tok):
+                        return 0
+                    if not _healthy_clears_active_outage(cur, nxt):
+                        return 0
+                merged_doc = (
+                    _ratchet_active_outage_evidence(
+                        nxt,
+                        cur,
+                        incoming_seen_ids=explicit_new_seen,
+                        incoming_windows=explicit_new_wins,
+                        cur_is_donor=True,
+                    )
+                    if old_active == 1 and int(new_active) == 1
+                    else _merge_observed_watermarks(
+                        nxt,
+                        cur,
+                        incoming_windows=explicit_new_wins,
+                        cur_is_donor=True,
+                    )
+                )
+                self.data[key] = json.dumps(merged_doc)
+                return 1
+            self.data[key] = payload
+            return 1
+
+    # 16/16 for timeout_first_mget + 16/16 for timeout_second_mget.
+    for fail_mget_num in (1, 2):
+        for backend in ("python", "lua"):
+            for src in ("kalshi", "polymarket"):
+                peer = "polymarket" if src == "kalshi" else "kalshi"
+                for fail_accepted in (True, False):
+                    for restart in (False, True):
+                        reset_dnpl_alert_monitor_fallback_state()
+                        shared: dict[str, str] = {}
+                        cli = _FaultingMgetRedis(shared, backend=backend)
+                        for idx, off in enumerate((-180, -120, -60)):
+                            ts = t0 + timedelta(seconds=off)
+                            for s_idx, s in enumerate(("kalshi", "polymarket")):
+                                _seed_live(shared, s, ts - timedelta(seconds=1), 100 + idx * 20 + s_idx * 100)
+                                shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                                    _mk_rcpt(s, ts - timedelta(seconds=60), ts)
+                                )
+                            run_dnpl_alert_check(cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+
+                        _seed_live(shared, src, t0 + timedelta(seconds=59), 200)
+                        shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                            _mk_rcpt(src, t0, t_60, emitted_at=t_60)
+                        )
+                        _seed_stop(shared, src, t0 - timedelta(seconds=5))
+                        _seed_live(shared, peer, t0 - timedelta(seconds=1), 300)
+                        shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(
+                            _mk_rcpt(peer, t0 - timedelta(seconds=60), t0)
+                        )
+
+                        cli.arm_mget_timeout(fail_mget_num)
+                        pings: list[str] = []
+                        r_t0 = run_dnpl_alert_check(
+                            cli,
+                            now=t0,
+                            ping_ok=lambda _e, _p=pings: (_p.append("ok") or True),
+                            ping_fail=lambda _e, _p=pings: (_p.append("fail") or fail_accepted),
+                        )
+                        assert r_t0["status"] == "alert", (fail_mget_num, backend, src, fail_accepted, restart, r_t0)
+                        st_t0 = json.loads(shared[MONITOR_STATE_REDIS_KEY])
+                        assert st_t0["sources"][src]["rejected_future_live_at"] == (t0 + timedelta(seconds=59)).isoformat()
+                        if fail_mget_num == 1:
+                            assert st_t0["sources"][src]["rejected_future_receipt_at"] == t_60.isoformat()
+
+                        if restart:
+                            reset_dnpl_alert_monitor_fallback_state()
+                            cli_next = _FaultingMgetRedis(shared, backend=backend)
+                        else:
+                            cli_next = cli
+
+                        _seed_live(shared, peer, t_60 - timedelta(seconds=1), 320)
+                        shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(
+                            _mk_rcpt(peer, t0, t_60, emitted_at=t_60)
+                        )
+                        pings_before = len(pings)
+                        r_t60 = run_dnpl_alert_check(
+                            cli_next,
+                            now=t_60,
+                            ping_ok=lambda _e, _p=pings: (_p.append("ok") or True),
+                            ping_fail=lambda _e, _p=pings: (_p.append("fail") or True),
+                        )
+                        assert r_t60["status"] == "alert", (fail_mget_num, backend, src, fail_accepted, restart, r_t60)
+                        assert r_t60["sources"][src]["stop_superseded_by_recovery"] is False
+                        assert "ok" not in pings[pings_before:], (fail_mget_num, backend, src, fail_accepted, restart, pings)
+
+                        # Genuine subsequent full window [T+60, T+120] + new live frame T+119 recovers cleanly.
+                        _seed_live(shared, src, t_120 - timedelta(seconds=1), 220)
+                        shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                            _mk_rcpt(src, t_60, t_120, emitted_at=t_120)
+                        )
+                        _seed_live(shared, peer, t_120 - timedelta(seconds=1), 340)
+                        shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(
+                            _mk_rcpt(peer, t_60, t_120, emitted_at=t_120)
+                        )
+                        r_t120 = run_dnpl_alert_check(
+                            cli_next,
+                            now=t_120,
+                            ping_ok=lambda _e, _p=pings: (_p.append("ok") or True),
+                            ping_fail=lambda _e, _p=pings: (_p.append("fail") or True),
+                        )
+                        assert r_t120["status"] == "ok", (fail_mget_num, backend, src, fail_accepted, restart, r_t120)
+                        assert r_t120["sources"][src]["stop_superseded_by_recovery"] is True
+                        assert pings[-1] == "ok"
+
+    # Control: first-seen on-time [T, T+60] arriving at T+60 clears cleanly.
+    reset_dnpl_alert_monitor_fallback_state()
+    ctrl_shared: dict[str, str] = {}
+    ctrl_cli = _FaultingMgetRedis(ctrl_shared, backend="lua")
+    for idx, off in enumerate((-120, -60, 0)):
+        ts = t0 + timedelta(seconds=off)
+        for s_idx, s in enumerate(("kalshi", "polymarket")):
+            _seed_live(ctrl_shared, s, ts - timedelta(seconds=1), 100 + idx * 20 + s_idx * 100)
+            ctrl_shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                _mk_rcpt(s, ts - timedelta(seconds=60), ts)
+            )
+        run_dnpl_alert_check(ctrl_cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    _seed_stop(ctrl_shared, "kalshi", t0 - timedelta(seconds=5))
+    _seed_live(ctrl_shared, "kalshi", t_60 - timedelta(seconds=1), 220)
+    ctrl_shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}kalshi"] = json.dumps(_mk_rcpt("kalshi", t0, t_60, emitted_at=t_60))
+    _seed_live(ctrl_shared, "polymarket", t_60 - timedelta(seconds=1), 320)
+    ctrl_shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(_mk_rcpt("polymarket", t0, t_60, emitted_at=t_60))
+    r_ctrl = run_dnpl_alert_check(ctrl_cli, now=t_60, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    assert r_ctrl["status"] == "ok" and r_ctrl["sources"]["kalshi"]["stop_superseded_by_recovery"] is True
