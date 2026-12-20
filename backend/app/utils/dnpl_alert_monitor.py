@@ -53,6 +53,7 @@ from typing import Any, Callable, Optional
 
 from app.utils.dnpl_authority_registry import (
     PREVIEW_AUTHORITY_HEALTH_SOURCES,
+    PREVIEW_AUTHORITY_LIVE_KEY_PREFIX,
     PREVIEW_AUTHORITY_MAX_FUTURE_SKEW_S,
     read_preview_authority_health,
 )
@@ -403,7 +404,9 @@ local function ratchet_evidence(target, donor, cur_is_donor)
         local has_lf = type(d_src.last_failure_at) == 'string' and d_src.last_failure_at ~= ''
         local has_rr = type(d_src.receipt_recovery_after) == 'string' and d_src.receipt_recovery_after ~= ''
         local has_rw = type(d_src.last_receipt_window_end) == 'string' and d_src.last_receipt_window_end ~= ''
-        if has_lf or has_rr or has_rw then
+        local has_rfl = type(d_src.rejected_future_live_at) == 'string' and d_src.rejected_future_live_at ~= ''
+        local has_rfr = type(d_src.rejected_future_receipt_at) == 'string' and d_src.rejected_future_receipt_at ~= ''
+        if has_lf or has_rr or has_rw or has_rfl or has_rfr then
           local t_src = (type(t_sources[src]) == 'table') and t_sources[src] or {}
           local best_lf = max_iso(t_src.last_failure_at, d_src.last_failure_at)
           if best_lf ~= nil then
@@ -416,6 +419,14 @@ local function ratchet_evidence(target, donor, cur_is_donor)
           local best_rw = max_iso(t_src.last_receipt_window_end, d_src.last_receipt_window_end)
           if best_rw ~= nil then
             t_src.last_receipt_window_end = best_rw
+          end
+          local best_rfl = max_iso(t_src.rejected_future_live_at, d_src.rejected_future_live_at)
+          if best_rfl ~= nil then
+            t_src.rejected_future_live_at = best_rfl
+          end
+          local best_rfr = max_iso(t_src.rejected_future_receipt_at, d_src.rejected_future_receipt_at)
+          if best_rfr ~= nil then
+            t_src.rejected_future_receipt_at = best_rfr
           end
           t_sources[src] = t_src
           changed = true
@@ -485,7 +496,12 @@ local function healthy_clears_active_outage(cur_st, nxt_st)
   if type(cur_st.sources) == 'table' then
     for src, c_src in pairs(cur_st.sources) do
       src_set[src] = true
-      if type(c_src) == 'table' and (iso_key(c_src.last_failure_at) ~= nil or iso_key(c_src.receipt_recovery_after) ~= nil) then
+      if type(c_src) == 'table' and (
+        iso_key(c_src.last_failure_at) ~= nil
+        or iso_key(c_src.receipt_recovery_after) ~= nil
+        or iso_key(c_src.rejected_future_live_at) ~= nil
+        or iso_key(c_src.rejected_future_receipt_at) ~= nil
+      ) then
         has_floor = true
       end
     end
@@ -501,19 +517,29 @@ local function healthy_clears_active_outage(cur_st, nxt_st)
   for src, _ in pairs(src_set) do
     local c_src = (type(cur_st.sources) == 'table' and type(cur_st.sources[src]) == 'table') and cur_st.sources[src] or nil
     local src_floor = global_floor
+    local rfl_k = nil
+    local rfr_k = nil
     if c_src ~= nil then
       src_floor = max_iso(src_floor, c_src.last_failure_at)
       src_floor = max_iso(src_floor, c_src.receipt_recovery_after)
+      rfl_k = iso_key(c_src.rejected_future_live_at)
+      rfr_k = iso_key(c_src.rejected_future_receipt_at)
     end
     local fk = iso_key(src_floor)
-    if fk ~= nil then
+    if fk ~= nil or rfl_k ~= nil or rfr_k ~= nil then
       local n_src = (type(nxt_st.sources) == 'table' and type(nxt_st.sources[src]) == 'table') and nxt_st.sources[src] or nil
       if n_src == nil then
         return false
       end
       local ws = iso_key(n_src.clean_window_start)
       local pa = iso_key(n_src.clean_published_at)
-      if ws == nil or pa == nil or ws < fk or pa <= fk then
+      if fk ~= nil and (ws == nil or pa == nil or ws < fk or pa <= fk) then
+        return false
+      end
+      if rfl_k ~= nil and (pa == nil or pa <= rfl_k) then
+        return false
+      end
+      if rfr_k ~= nil and (ws == nil or ws < rfr_k) then
         return false
       end
     end
@@ -642,6 +668,8 @@ if new_active == 1 and old_active == 1 and old_acked == 1
           local old_lf = cur_src.last_failure_at
           local old_rr = cur_src.receipt_recovery_after
           local old_rw = cur_src.last_receipt_window_end
+          local old_rfl = cur_src.rejected_future_live_at
+          local old_rfr = cur_src.rejected_future_receipt_at
           local old_oe = cur_src.last_observed_failure_end
           local old_oi = cur_src.last_observed_failure_id
           local old_ow = cur_src.observed_failure_windows
@@ -651,6 +679,8 @@ if new_active == 1 and old_active == 1 and old_acked == 1
           cur_src.last_failure_at = max_iso(old_lf, inc_src.last_failure_at)
           cur_src.receipt_recovery_after = max_iso(old_rr, inc_src.receipt_recovery_after)
           cur_src.last_receipt_window_end = max_iso(old_rw, inc_src.last_receipt_window_end)
+          cur_src.rejected_future_live_at = max_iso(old_rfl, inc_src.rejected_future_live_at)
+          cur_src.rejected_future_receipt_at = max_iso(old_rfr, inc_src.rejected_future_receipt_at)
           local merged_ow = merge_cur_and_nxt_windows(src, old_ow, inc_src.observed_failure_windows)
           if merged_ow ~= nil then
             cur_src.observed_failure_windows = merged_ow
@@ -793,6 +823,8 @@ def _healthy_clears_active_outage(existing: dict[str, Any], incoming: dict[str, 
         if isinstance(c_src, dict) and (
             _parse_iso_dt(c_src.get("last_failure_at")) is not None
             or _parse_iso_dt(c_src.get("receipt_recovery_after")) is not None
+            or _parse_iso_dt(c_src.get("rejected_future_live_at")) is not None
+            or _parse_iso_dt(c_src.get("rejected_future_receipt_at")) is not None
         ):
             has_floor = True
     if not has_floor:
@@ -804,14 +836,20 @@ def _healthy_clears_active_outage(existing: dict[str, Any], incoming: dict[str, 
             c_src.get("receipt_recovery_after") if c_src is not None else None,
         )
         src_floor = _parse_iso_dt(src_floor_raw)
-        if src_floor is None:
+        rfl_dt = _parse_iso_dt(c_src.get("rejected_future_live_at")) if c_src is not None else None
+        rfr_dt = _parse_iso_dt(c_src.get("rejected_future_receipt_at")) if c_src is not None else None
+        if src_floor is None and rfl_dt is None and rfr_dt is None:
             continue
         n_src = inc_sources.get(src) if isinstance(inc_sources.get(src), dict) else None
         if n_src is None:
             return False
         ws = _parse_iso_dt(n_src.get("clean_window_start"))
         pa = _parse_iso_dt(n_src.get("clean_published_at"))
-        if ws is None or pa is None or ws < src_floor or pa <= src_floor:
+        if src_floor is not None and (ws is None or pa is None or ws < src_floor or pa <= src_floor):
+            return False
+        if rfl_dt is not None and (pa is None or pa <= rfl_dt):
+            return False
+        if rfr_dt is not None and (ws is None or ws < rfr_dt):
             return False
     return True
 
@@ -1076,7 +1114,15 @@ def _ratchet_active_outage_evidence(
             d_lf = d_src.get("last_failure_at")
             d_rr = d_src.get("receipt_recovery_after")
             d_rw = d_src.get("last_receipt_window_end")
-            if (isinstance(d_lf, str) and d_lf) or (isinstance(d_rr, str) and d_rr) or (isinstance(d_rw, str) and d_rw):
+            d_rfl = d_src.get("rejected_future_live_at")
+            d_rfr = d_src.get("rejected_future_receipt_at")
+            if (
+                (isinstance(d_lf, str) and d_lf)
+                or (isinstance(d_rr, str) and d_rr)
+                or (isinstance(d_rw, str) and d_rw)
+                or (isinstance(d_rfl, str) and d_rfl)
+                or (isinstance(d_rfr, str) and d_rfr)
+            ):
                 t_src = dict(t_sources.get(src)) if isinstance(t_sources.get(src), dict) else {}
                 best_lf = _max_iso_str(t_src.get("last_failure_at"), d_lf)
                 if best_lf is not None:
@@ -1087,6 +1133,12 @@ def _ratchet_active_outage_evidence(
                 best_rw = _max_iso_str(t_src.get("last_receipt_window_end"), d_rw)
                 if best_rw is not None:
                     t_src["last_receipt_window_end"] = best_rw
+                best_rfl = _max_iso_str(t_src.get("rejected_future_live_at"), d_rfl)
+                if best_rfl is not None:
+                    t_src["rejected_future_live_at"] = best_rfl
+                best_rfr = _max_iso_str(t_src.get("rejected_future_receipt_at"), d_rfr)
+                if best_rfr is not None:
+                    t_src["rejected_future_receipt_at"] = best_rfr
                 t_sources[src] = t_src
                 changed = True
         if changed or isinstance(raw_t_sources, dict):
@@ -1144,6 +1196,8 @@ def _merge_acked_outage_state(
         old_lf = cur_src.get("last_failure_at")
         old_rr = cur_src.get("receipt_recovery_after")
         old_rw = cur_src.get("last_receipt_window_end")
+        old_rfl = cur_src.get("rejected_future_live_at")
+        old_rfr = cur_src.get("rejected_future_receipt_at")
         old_oe = cur_src.get("last_observed_failure_end")
         old_oi = str(cur_src.get("last_observed_failure_id") or "")
         old_ow = cur_src.get("observed_failure_windows")
@@ -1163,6 +1217,16 @@ def _merge_acked_outage_state(
             cur_src["last_receipt_window_end"] = best_rw
         else:
             cur_src.pop("last_receipt_window_end", None)
+        best_rfl = _max_iso_str(old_rfl, inc_src.get("rejected_future_live_at"))
+        if best_rfl is not None:
+            cur_src["rejected_future_live_at"] = best_rfl
+        else:
+            cur_src.pop("rejected_future_live_at", None)
+        best_rfr = _max_iso_str(old_rfr, inc_src.get("rejected_future_receipt_at"))
+        if best_rfr is not None:
+            cur_src["rejected_future_receipt_at"] = best_rfr
+        else:
+            cur_src.pop("rejected_future_receipt_at", None)
         merged_ow = _merge_cur_and_nxt_windows(
             src,
             old_ow,
@@ -1814,6 +1878,7 @@ def _evaluate_source(
     *,
     outage_opened_at: Optional[datetime] = None,
     receipt_failure: Optional[dict[str, Any]] = None,
+    future_live_marker_at: Optional[datetime] = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if not isinstance(src_health, dict):
         return (
@@ -1840,9 +1905,26 @@ def _evaluate_source(
     else:
         live_age_s = None
 
+    prev_rejected_future_live_at = _parse_iso_dt(prev_src.get("rejected_future_live_at"))
+    prev_rejected_future_receipt_at = _parse_iso_dt(prev_src.get("rejected_future_receipt_at"))
+    live_future_candidates = [
+        dt
+        for dt in (published_at, future_live_marker_at)
+        if dt is not None and (dt - now).total_seconds() > MAX_FUTURE_CLOCK_SKEW_S
+    ]
+    rejected_future_live_candidates = [
+        dt for dt in (prev_rejected_future_live_at, *live_future_candidates) if dt is not None
+    ]
+    effective_rejected_future_live_at = (
+        max(rejected_future_live_candidates) if rejected_future_live_candidates else None
+    )
     live_not_future = (
         published_at is not None
         and (published_at - now).total_seconds() <= MAX_FUTURE_CLOCK_SKEW_S
+    )
+    live_after_rejected_future = (
+        effective_rejected_future_live_at is None
+        or (published_at is not None and published_at > effective_rejected_future_live_at)
     )
     live_fresh = (
         bound
@@ -1851,6 +1933,7 @@ def _evaluate_source(
         and count > 0
         and published_at is not None
         and live_not_future
+        and live_after_rejected_future
         and live_age_s is not None
         and live_age_s <= MAX_LIVE_MARKER_AGE_S
     )
@@ -1869,6 +1952,7 @@ def _evaluate_source(
     r_errors: Optional[int] = None
     r_refused: Optional[int] = None
     receipt_valid = False
+    effective_rejected_future_receipt_at = prev_rejected_future_receipt_at
     if receipt_present:
         r_source = receipt.get("source")
         receipt_partial = receipt.get("partial") is True
@@ -1894,8 +1978,32 @@ def _evaluate_source(
                 for dt in (receipt_window_start, receipt_window_end, receipt_emitted_at)
                 if dt is not None
             )
+            if receipt_future:
+                future_receipt_dt: Optional[datetime] = None
+                for cand in (receipt_window_end, receipt_emitted_at, receipt_window_start):
+                    if cand is not None and (cand - now).total_seconds() > MAX_FUTURE_CLOCK_SKEW_S:
+                        future_receipt_dt = cand
+                        break
+                if future_receipt_dt is not None:
+                    r_cands = [
+                        dt for dt in (effective_rejected_future_receipt_at, future_receipt_dt) if dt is not None
+                    ]
+                    effective_rejected_future_receipt_at = max(r_cands)
+            receipt_after_rejected_future = (
+                effective_rejected_future_receipt_at is None
+                or _receipt_window_after(
+                    receipt_window_start,
+                    receipt_window_end,
+                    effective_rejected_future_receipt_at,
+                )
+            )
             receipt_age_s = max(0.0, (now - receipt_ts).total_seconds())
-            receipt_fresh = receipt_valid and (not receipt_future) and receipt_age_s <= MAX_RECEIPT_AGE_S
+            receipt_fresh = (
+                receipt_valid
+                and (not receipt_future)
+                and receipt_after_rejected_future
+                and receipt_age_s <= MAX_RECEIPT_AGE_S
+            )
 
     receipt_missing = (not receipt_present) or (not receipt_valid)
     receipt_stale = receipt_valid and (not receipt_fresh)
@@ -2006,6 +2114,14 @@ def _evaluate_source(
     prev_advanced_at = _parse_iso_dt(prev_src.get("last_advanced_at"))
 
     next_src = dict(prev_src)
+    if effective_rejected_future_live_at is not None:
+        next_src["rejected_future_live_at"] = effective_rejected_future_live_at.isoformat()
+    else:
+        next_src.pop("rejected_future_live_at", None)
+    if effective_rejected_future_receipt_at is not None:
+        next_src["rejected_future_receipt_at"] = effective_rejected_future_receipt_at.isoformat()
+    else:
+        next_src.pop("rejected_future_receipt_at", None)
     if receipt_valid and receipt_window_end is not None:
         next_src["last_receipt_window_end"] = receipt_window_end.isoformat()
     if latest_source_failure_at is not None:
@@ -2178,6 +2294,7 @@ def evaluate_dnpl_alert(
     *,
     now: Optional[datetime] = None,
     receipt_failures: Optional[dict[str, Optional[dict[str, Any]]]] = None,
+    future_live_markers: Optional[dict[str, datetime]] = None,
 ) -> dict[str, Any]:
     """Pure evaluation of DNPL preview health + per-source minute receipts."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -2233,6 +2350,7 @@ def evaluate_dnpl_alert(
             now,
             outage_opened_at=effective_outage_floor,
             receipt_failure=_decode_json_dict(receipt_failures_map.get(src)),
+            future_live_marker_at=(future_live_markers or {}).get(src),
         )
         src_results[src] = res
         next_sources[src] = ns
@@ -2242,6 +2360,8 @@ def evaluate_dnpl_alert(
         for ns in next_sources.values():
             ns.pop("last_failure_at", None)
             ns.pop("receipt_recovery_after", None)
+            ns.pop("rejected_future_live_at", None)
+            ns.pop("rejected_future_receipt_at", None)
         w_starts: list[datetime] = []
         pub_dts: list[datetime] = []
         for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
@@ -2648,6 +2768,7 @@ def run_dnpl_alert_check(
             redis_client = None
 
     health = read_preview_authority_health(redis_client, now=now) if redis_client is not None else None
+    future_live_markers: dict[str, datetime] = {}
     receipts: dict[str, Optional[dict[str, Any]]] = {}
     receipt_failures: dict[str, Optional[dict[str, Any]]] = {}
     redis_state: Optional[dict[str, Any]] = None
@@ -2661,6 +2782,7 @@ def run_dnpl_alert_check(
                 *(f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" for src in PREVIEW_AUTHORITY_HEALTH_SOURCES),
                 MONITOR_STATE_REDIS_KEY,
                 MONITOR_UNCERTAIN_OK_REDIS_KEY,
+                *(f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}" for src in PREVIEW_AUTHORITY_HEALTH_SOURCES),
             ]
             raw_extras = redis_client.mget(extra_keys)
             n = len(PREVIEW_AUTHORITY_HEALTH_SOURCES)
@@ -2673,9 +2795,22 @@ def run_dnpl_alert_check(
             uncertain_ok_doc = _decode_json_dict(raw_extras[2 * n + 1]) if len(raw_extras) > 2 * n + 1 else None
             if isinstance(uncertain_ok_doc, dict) and uncertain_ok_doc.get("active") is True:
                 redis_uncertain_marker_id = str(uncertain_ok_doc.get("marker_id") or "")
+            if len(raw_extras) >= 3 * n + 2:
+                for src, raw in zip(
+                    PREVIEW_AUTHORITY_HEALTH_SOURCES,
+                    raw_extras[2 * n + 2 : 3 * n + 2],
+                    strict=True,
+                ):
+                    doc = _decode_json_dict(raw)
+                    if doc is None:
+                        continue
+                    dt = _parse_iso_dt(doc.get("last_frame_published_at"))
+                    if dt is not None and (dt - now).total_seconds() > MAX_FUTURE_CLOCK_SKEW_S:
+                        future_live_markers[src] = dt
         except Exception:
             receipts = {}
             receipt_failures = {}
+            future_live_markers = {}
             redis_state = None
             expected_token = "__UNOBSERVED__"
             redis_uncertain_marker_id = ""
@@ -2803,6 +2938,7 @@ def run_dnpl_alert_check(
         previous_state,
         now=now,
         receipt_failures=effective_receipt_failures,
+        future_live_markers=future_live_markers,
     )
     detection_ms = round((time.monotonic() - t_start) * 1000.0, 3)
 
