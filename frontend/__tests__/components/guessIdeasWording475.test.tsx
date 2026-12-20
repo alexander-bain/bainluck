@@ -3180,3 +3180,150 @@ test.each([
     }
   },
 );
+
+test.each([
+  { role: "owner" as const, scenario: "same_count_stale" as const },
+  { role: "labeler" as const, scenario: "same_count_stale" as const },
+  { role: "owner" as const, scenario: "omit_then_relist" as const },
+  { role: "labeler" as const, scenario: "omit_then_relist" as const },
+])(
+  "409 Already saved on card 3 stays blocked against unchanged 2/4 stale reply ($role, $scenario)",
+  async ({ role, scenario }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const BATCH4 = "label-guess-ideas-v1-conflict-4";
+      const make4Detail = (done: number) => ({
+        ...EXTRA_META,
+        batch_id: BATCH4,
+        grader: "Helper",
+        total_items: 4,
+        completed_count: done,
+        already_completed: done,
+        examples: [],
+        instructions: ["Great and Keep stay separate."],
+        choices: CHOICES,
+        items: [1, 2, 3, 4]
+          .filter((pos) => pos > done)
+          .map((pos) => ({
+            item_key: `fun:kalshi:conflict4-${pos}`,
+            position: pos,
+            kind: "keep_fix_drop",
+            prompt: "Would you want to guess the chance?",
+            card: {
+              title: `Will it snow at Paperport Conflict ${pos}?`,
+              category: "weather",
+              date_line: "",
+              layout: "bare",
+              preview_rows: [],
+              what_to_check: [],
+              footer_note: "From the archive.",
+            },
+          })),
+      });
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH4}`);
+      let phase: "open" | "after_conflict" | "omitted" | "relisted" | "fresh_saved" = "open";
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          if (phase === "omitted") return { grader: "Helper", batches: [] };
+          const listCount = phase === "open" ? 1 : 2;
+          return {
+            grader: "Helper",
+            batches: [{ ...EXTRA_META, batch_id: BATCH4, total_items: 4, completed_count: listCount }],
+          };
+        }
+        if (path === batchDetailPath(BATCH4)) {
+          if (phase === "open") return make4Detail(1);
+          if (phase === "after_conflict") {
+            if (scenario === "omit_then_relist") throw new Error("Network disconnected");
+            return make4Detail(2);
+          }
+          if (phase === "fresh_saved") {
+            return {
+              ...make4Detail(3),
+              counted_answers: {
+                "fun:kalshi:conflict4-2": "keep",
+                "fun:kalshi:conflict4-3": "great",
+              },
+              counted_title_sha256: {
+                "fun:kalshi:conflict4-2": sha256Hex("Will it snow at Paperport Conflict 2?"),
+                "fun:kalshi:conflict4-3": sha256Hex("Will it snow at Paperport Conflict 3?"),
+              },
+            };
+          }
+          return make4Detail(2);
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+      write
+        .mockImplementationOnce(async (_url, _secret, req) => {
+          const body = JSON.parse(String(req.body));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: "ok",
+              batch_id: BATCH4,
+              surface: SURFACE,
+              grader: "Helper",
+              item_key: body.item_key,
+              position: body.position,
+              answer: body.answer,
+            }),
+          };
+        })
+        .mockImplementationOnce(async () => {
+          phase = "after_conflict";
+          return {
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({ detail: "Already saved as great." }),
+          };
+        });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Keep");
+      expect(host.textContent).toContain("Paperport Conflict 3");
+
+      // Card 3 returns 409 Already saved; status replays unchanged 2/4 or fails
+      await clickButton("Great");
+      expect(host.textContent).toContain(
+        "Could not confirm whether your answer saved. Check saved status before trying again.",
+      );
+      expect(host.textContent).not.toContain("Nothing was saved for this card.");
+      expect(write).toHaveBeenCalledTimes(2);
+
+      await clickButton("Drop");
+      expect(write).toHaveBeenCalledTimes(2);
+
+      if (scenario === "omit_then_relist") {
+        phase = "omitted";
+        mockSecret = "owner-secret-2";
+        await act(async () => {
+          root.render(<LabelPage />);
+        });
+        phase = "relisted";
+        mockSecret = "owner-secret-3";
+        await act(async () => {
+          root.render(<LabelPage />);
+        });
+        await clickButton("Continue");
+        expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+        expect(host.textContent).not.toContain("Paperport Conflict 3");
+        expect(write).toHaveBeenCalledTimes(2);
+      } else {
+        phase = "fresh_saved";
+        await clickButton("Check saved status");
+        expect(host.textContent).toContain("Paperport Conflict 4");
+        expect(host.textContent).toContain("Already saved as Great.");
+        expect(write).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);

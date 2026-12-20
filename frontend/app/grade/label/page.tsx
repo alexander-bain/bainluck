@@ -254,6 +254,30 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     batchId: "",
     byKey: new Map(),
   });
+  const confirmedIdeasByScopeRef = useRef<Map<string, Set<string>>>(new Map());
+  const recordConfirmedIdeasKey = (
+    graderKey: string | null | undefined,
+    batchId: string,
+    itemKey: string,
+  ) => {
+    const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
+    if (!cleanGrader || !batchId.startsWith("label-guess-ideas-v1-")) return;
+    const scopeKey = `${cleanGrader}\0${batchId}`;
+    let set = confirmedIdeasByScopeRef.current.get(scopeKey);
+    if (!set) {
+      set = new Set();
+      confirmedIdeasByScopeRef.current.set(scopeKey, set);
+    }
+    set.add(itemKey);
+  };
+  const getConfirmedIdeasScope = (
+    graderKey: string | null | undefined,
+    batchId: string,
+  ): ReadonlySet<string> | undefined => {
+    const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
+    if (!cleanGrader || !batchId.startsWith("label-guess-ideas-v1-")) return undefined;
+    return confirmedIdeasByScopeRef.current.get(`${cleanGrader}\0${batchId}`);
+  };
   const visibleItem = stage === "batch" ? batchDetail?.items[itemIdx] : undefined;
   const balance = showEarnings
     ? <EarningsStrip view={earnings} cardKey={visibleItem ? JSON.stringify([batchDetail?.batch_id, visibleItem.item_key]) : undefined} />
@@ -911,10 +935,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             : undefined;
           const knownFloor = Math.max(listed?.completed_count ?? 0, verified?.completed_count ?? 0);
           const knownTotal = verified?.total_items ?? listed?.total_items ?? detail.total_items;
+          const confirmedIdeasScope = expectedGrader
+            ? getConfirmedIdeasScope(expectedGrader, targetBatchId)
+            : undefined;
           const staleVsListing = Boolean(
-            (listed || verified) &&
+            ((listed || verified) &&
               (detail.already_completed < knownFloor ||
-                (knownFloor >= knownTotal && detail.items.length > 0)),
+                (knownFloor >= knownTotal && detail.items.length > 0))) ||
+              (confirmedIdeasScope && detail.items.some((it) => confirmedIdeasScope.has(it.item_key))),
           );
           if (expectedGrader === null || detailGrader !== expectedGrader || staleVsListing) {
             if (fromStaleWordingReload) setStaleWordingReload(true);
@@ -1170,7 +1198,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           }
           return;
         }
-        if (stillPending && countedRaw === undefined) {
+        const isConfirmedConflictKey = Boolean(
+          getConfirmedIdeasScope(expectedGrader, detailSnapshot.batch_id)?.has(itemKey),
+        );
+        if (stillPending && countedRaw === undefined && !isConfirmedConflictKey) {
           setUncertainIdeasItemKey(null);
           setError("Nothing was saved for this card. You can try again.");
           return;
@@ -1304,6 +1335,34 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           }
           if (isIdeasBatch && res.status === 409) {
             if (/already saved/i.test(text)) {
+              const detailGraderRaw = (batchDetail as { grader?: unknown }).grader;
+              const effectiveIdeasGrader =
+                (typeof detailGraderRaw === "string" && detailGraderRaw.trim()) ||
+                (ideasBatchGraderRef.current?.batchId === batchDetail.batch_id
+                  ? ideasBatchGraderRef.current.grader
+                  : null) ||
+                listingGraderRef.current ||
+                (!isAccountLabeler ? grader.trim() : null);
+              const wasAlreadyKnown = Boolean(
+                getConfirmedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)?.has(
+                  item.item_key,
+                ) ||
+                  (ideasSavedAnswersRef.current.batchId === batchDetail.batch_id &&
+                    ideasSavedAnswersRef.current.byKey.has(item.item_key)),
+              );
+              recordConfirmedIdeasKey(effectiveIdeasGrader, batchDetail.batch_id, item.item_key);
+              const prevFloor = effectiveIdeasGrader
+                ? verifiedIdeasProgressRef.current.get(
+                    `${effectiveIdeasGrader}\0${batchDetail.batch_id}`,
+                  )?.completed_count ?? 0
+                : 0;
+              recordVerifiedIdeasProgress(
+                effectiveIdeasGrader,
+                batchDetail.batch_id,
+                Math.max(batchDetail.already_completed + itemIdx, prevFloor) +
+                  (wasAlreadyKnown ? 0 : 1),
+                batchDetail.total_items,
+              );
               await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader);
               return;
             }
