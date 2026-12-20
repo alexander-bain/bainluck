@@ -69,10 +69,12 @@ final class DailyGameEveryoneLink352Tests: XCTestCase {
                 DailyGamePublicBoardEntry12619(entryId: 101, rank: 2, nickname: "Sora", points: mine.total, stepPoints: mine.points, stepLabels: mine.labels),
                 DailyGamePublicBoardEntry12619(entryId: 202, rank: 3, nickname: "Toby", points: 155, stepPoints: [30, 45, 80], stepLabels: ["3 of 5", "3 of 5", "80"]),
                 DailyGamePublicBoardEntry12619(entryId: 203, rank: 4, nickname: "Devon", points: 140, stepPoints: [25, 40, 75], stepLabels: ["2 of 5", "3 of 5", "75"]),
+                DailyGamePublicBoardEntry12619(entryId: 204, rank: 5, nickname: "Rory", points: 125, stepPoints: [20, 35, 70], stepLabels: ["2 of 5", "2 of 5", "70"]),
             ],
             me: DailyGamePublicBoardEntry12619(entryId: 101, rank: 2, nickname: "Sora", points: mine.total),
-            pureLuck: DailyGamePublicBoardPureLuck12619(rank: 5, points: pureLuck.total, stepPoints: pureLuck.points, stepLabels: pureLuck.labels)
+            pureLuck: DailyGamePublicBoardPureLuck12619(rank: 6, points: pureLuck.total, stepPoints: pureLuck.points, stepLabels: pureLuck.labels)
         )
+        XCTAssertEqual(pubBoard.totalCount, pubBoard.entries.count, "Public board totalCount must equal human entry count (Pure Luck is separate)")
         let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubBoard })
         await pubVM.load(day: edition.day, page: 1, entryId: 101)
 
@@ -91,8 +93,11 @@ final class DailyGameEveryoneLink352Tests: XCTestCase {
                 publicBoardVM: pubVM
             )
         }
-        let outDir = URL(fileURLWithPath: "/tmp/renders-16290")
-        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        // Optional PNG capture only when explicitly requested via env var.
+        let captureDir = ProcessInfo.processInfo.environment["CAPTURE_352_DIR"].map { URL(fileURLWithPath: $0) }
+        if let captureDir {
+            try FileManager.default.createDirectory(at: captureDir, withIntermediateDirectories: true)
+        }
 
         let defaultRender = try await Self.render(
             view,
@@ -113,7 +118,9 @@ final class DailyGameEveryoneLink352Tests: XCTestCase {
             "Expected exact link text '2nd of 5 today · See everyone' at default size; ax=\(axStrings)"
         )
         XCTAssertFalse(defaultOCR.contains("…"), "Default OCR must not truncate: \(defaultOCR)")
-        try XCTUnwrap(defaultRender.image.pngData()).write(to: outDir.appendingPathComponent("report352-default-390x844.png"))
+        if let captureDir {
+            try XCTUnwrap(defaultRender.image.pngData()).write(to: captureDir.appendingPathComponent("report352-default-390x844.png"))
+        }
         defaultRender.window.isHidden = true
         defaultRender.window.rootViewController = nil
 
@@ -133,9 +140,52 @@ final class DailyGameEveryoneLink352Tests: XCTestCase {
         )
         XCTAssertFalse(axOCR.contains("…"), "AX5 OCR must not truncate: \(axOCR)")
         XCTAssertTrue(axAllStrings.contains("2nd of 5 today · See everyone"), "AX5 AX tree missing full link text")
-        try XCTUnwrap(axRender.image.pngData()).write(to: outDir.appendingPathComponent("report352-ax5-390x844.png"))
+        if let captureDir {
+            try XCTUnwrap(axRender.image.pngData()).write(to: captureDir.appendingPathComponent("report352-ax5-390x844.png"))
+        }
         axRender.window.isHidden = true
         axRender.window.rootViewController = nil
+
+        // (a2) Complete membership overlap: when Your group contains all 5 human entries from Everyone today,
+        // isFullDayOverlap suppresses the duplicate 'See everyone' link cleanly.
+        let fullGroupBoard = DailyGameGroupBoardResponse12619(
+            day: edition.day,
+            editionCode: edition.editionCode,
+            groupCode: "full352a",
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 201, nickname: "Mina", points: 190, stepPoints: [40, 60, 90], stepLabels: ["4 of 5", "4 of 5", "90"], totalTimeSeconds: 40),
+                DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Sora", points: mine.total, stepPoints: mine.points, stepLabels: mine.labels, totalTimeSeconds: 42),
+                DailyGameGroupBoardEntry12619(entryId: 202, nickname: "Toby", points: 155, stepPoints: [30, 45, 80], stepLabels: ["3 of 5", "3 of 5", "80"], totalTimeSeconds: 44),
+                DailyGameGroupBoardEntry12619(entryId: 203, nickname: "Devon", points: 140, stepPoints: [25, 40, 75], stepLabels: ["2 of 5", "3 of 5", "75"], totalTimeSeconds: 46),
+                DailyGameGroupBoardEntry12619(entryId: 204, nickname: "Rory", points: 125, stepPoints: [20, 35, 70], stepLabels: ["2 of 5", "2 of 5", "70"], totalTimeSeconds: 48),
+            ]
+        )
+        let fullGroupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in fullGroupBoard })
+        await fullGroupVM.load(groupCode: "full352a", day: edition.day)
+        let fullView = NavigationStack {
+            DailyGameView12619(
+                vm: vm,
+                isSignedIn: true,
+                playerName: "Sora",
+                groupCode: "full352a",
+                groupBoardVM: fullGroupVM,
+                groupStore: store,
+                publicBoardVM: pubVM
+            )
+        }
+        let fullRender = try await Self.render(fullView, size: CGSize(width: 390, height: 844), dynamicType: .large)
+        let fullAXStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: fullRender.host).joined(separator: " | ")
+        let fullOCR = try Self.recognizeText(in: fullRender.image)
+        XCTAssertFalse(
+            fullAXStrings.contains("See everyone"),
+            "Complete 5-of-5 group/day overlap must suppress 'See everyone' link; ax=\(fullAXStrings)"
+        )
+        XCTAssertFalse(
+            fullOCR.contains("See everyone"),
+            "Complete 5-of-5 group/day overlap must not render 'See everyone' in OCR; OCR=\(fullOCR)"
+        )
+        fullRender.window.isHidden = true
+        fullRender.window.rootViewController = nil
 
         // (b) Public board card renders invented other players' names when shown.
         let pubCard = DailyGamePublicBoardCard12619(
