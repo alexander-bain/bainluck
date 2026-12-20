@@ -4833,7 +4833,7 @@ async def _run_kalshi_ws_consumer(*, sessions, prices):
                     preview_receipt.close()
                     flush_fail = getattr(preview_receipt, "flush_pending_failure", None)
                     if flush_fail is not None:
-                        await flush_fail()
+                        await asyncio.wait_for(flush_fail(), timeout=1.0)
             await asyncio.gather(admission_task, *open_tasks, return_exceptions=True)
             # #10657: reaped after the drain like the tasks above — a loop
             # that lost its cancellation must end here, not outlive the run

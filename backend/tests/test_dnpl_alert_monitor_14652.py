@@ -313,7 +313,11 @@ def test_read_preview_authority_health_rejects_299s_frozen_marker():
     assert health["window_s"] == 300
     assert health["sources"]["kalshi"]["bound"] is False
     assert health["sources"]["kalshi"]["authority_state"] == "unknown"
+    assert health["sources"]["kalshi"]["incarnation"] is None
     assert health["sources"]["kalshi"]["frames_published_total"] == 0
+    assert health["sources"]["kalshi"]["last_frame_published_at"] is None
+    assert health["sources"]["kalshi"]["last_frame_age_s"] is None
+    assert health["sources"]["kalshi"]["dyno"] is None
     assert health["sources"]["polymarket"]["bound"] is True
     assert health["sources"]["polymarket"]["authority_state"] == "ready"
 
@@ -10534,7 +10538,7 @@ async def test_lost_failing_write_retries_without_replay_and_flushes_on_shutdown
         text = (backend_root / rel).read_text()
         assert "preview_receipt.close()" in text
         assert 'getattr(preview_receipt, "flush_pending_failure", None)' in text
-        assert "await flush_fail()" in text
+        assert "await asyncio.wait_for(flush_fail(), timeout=1.0)" in text
 
     def _seed_live(store: dict[str, str], ts: datetime, count: int) -> None:
         for idx, s in enumerate(("kalshi", "polymarket")):
@@ -11504,3 +11508,110 @@ async def test_shutdown_direct_flush_retries_transient_failure_within_budget(mon
     assert elapsed_neg < 0.35
     if rcpt_neg._snapshot_task is not None:
         await rcpt_neg._snapshot_task
+
+
+@pytest.mark.asyncio
+async def test_ws_shutdown_flush_raising_or_hanging_never_blocks_exit():
+    """claude[bot] 6428842887 #1: raising or hanging flush_pending_failure never blocks WS exit."""
+    import asyncio
+    import contextlib
+    import time
+    from pathlib import Path
+
+    tasks_dir = Path(__file__).resolve().parents[1] / "app" / "tasks"
+    expected_block = (
+        "with contextlib.suppress(Exception):\n"
+        "                preview_receipt = getattr(blend_refresher, \"preview_receipt\", None)\n"
+        "                if preview_receipt is not None:\n"
+        "                    preview_receipt.close()\n"
+        "                    flush_fail = getattr(preview_receipt, \"flush_pending_failure\", None)\n"
+        "                    if flush_fail is not None:\n"
+        "                        await asyncio.wait_for(flush_fail(), timeout=1.0)"
+    )
+    for filename in ("kalshi_ws.py", "polymarket_ws.py"):
+        src = (tasks_dir / filename).read_text(encoding="utf-8")
+        assert expected_block in src, filename
+
+    async def _run_shutdown_guard(flush_coro_fn, *, timeout_s: float = 0.05) -> None:
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(flush_coro_fn(), timeout=timeout_s)
+
+    async def _raising_flush() -> bool:
+        raise RuntimeError("boom during shutdown")
+
+    async def _hanging_flush() -> bool:
+        await asyncio.sleep(10.0)
+        return True
+
+    t0 = time.monotonic()
+    await _run_shutdown_guard(_raising_flush)
+    await _run_shutdown_guard(_hanging_flush)
+    assert time.monotonic() - t0 < 0.25
+
+
+def test_dnpl_monitor_inert_when_heartbeat_env_vars_unset(monkeypatch):
+    """claude[bot] 6428842887 #4: monitor sends zero outbound HTTP pings when HEARTBEAT_URL_DNPL_* are unset."""
+    import urllib.request
+
+    for env_name in (
+        HEARTBEAT_ENV_VAR,
+        UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR,
+        STARTUP_REBIND_HEARTBEAT_ENV_VAR,
+    ):
+        monkeypatch.delenv(env_name, raising=False)
+
+    def _forbid_http(*_args, **_kwargs):
+        pytest.fail("unexpected outbound HTTP call while HEARTBEAT_URL_DNPL_* env vars are unset")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_http)
+
+    def _seed_clean_live(store: dict[str, str], ts: datetime, count: int) -> None:
+        for idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=1)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _mk_rcpt(source: str, w_start: datetime, w_end: datetime, *, preview_errors: int = 0) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 20,
+            "committed": 10,
+            "preview_errors": preview_errors,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": (w_end + timedelta(milliseconds=10)).isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)) + 10,
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    reset_dnpl_alert_monitor_fallback_state()
+    cli = _FakeRedis()
+    t0 = T0.replace(microsecond=0)
+    _seed_clean_live(cli.data, t0, 100)
+    for s in ("kalshi", "polymarket"):
+        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+            _mk_rcpt(s, t0 - timedelta(seconds=60), t0)
+        )
+    healthy = run_dnpl_alert_check(cli, now=t0)
+    assert healthy["ok_ping_sent"] is False
+    assert healthy["fail_ping_delivered"] is False
+
+    t1 = t0 + timedelta(seconds=60)
+    _seed_clean_live(cli.data, t1, 140)
+    cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}kalshi"] = json.dumps(_mk_rcpt("kalshi", t0, t1, preview_errors=1))
+    cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(_mk_rcpt("polymarket", t0, t1))
+    alert = run_dnpl_alert_check(cli, now=t1)
+    assert alert["status"] == "alert"
+    assert alert["ok_ping_sent"] is False
+    assert alert["fail_ping_delivered"] is False
