@@ -6,6 +6,7 @@ import {
   useState,
   useEffect,
   useCallback,
+  useRef,
   type ReactNode,
 } from "react";
 
@@ -24,6 +25,7 @@ import {
   accessLevelMeets,
   hasStoredAccountSession,
   probeAccessSession,
+  readAccessWhoami,
   type AdminAccessLevel,
   type AdminRequiredLevel,
 } from "@/lib/adminAccountSession";
@@ -76,18 +78,22 @@ export default function AdminAuthProvider({
   }>({ signedIn: false, email: null });
   const [probeTick, setProbeTick] = useState(0);
   const [checking, setChecking] = useState(true);
+  const resolvedUserIdRef = useRef<number | null>(null);
 
-  const clearSecret = useCallback(
-    (opts?: { rejected?: boolean }) => setAuth(adminAuthClear(opts)),
-    []
-  );
+  const clearSecret = useCallback((opts?: { rejected?: boolean }) => {
+    resolvedUserIdRef.current = null;
+    setAuth(adminAuthClear(opts));
+  }, []);
 
   const recheckAccess = useCallback(() => {
+    resolvedUserIdRef.current = null;
     setChecking(true);
+    setAuth((prev) => (prev.mode === "account" ? ADMIN_AUTH_INITIAL : prev));
     setProbeTick((t) => t + 1);
   }, []);
 
   useEffect(() => {
+    resolvedUserIdRef.current = null;
     setChecking(true);
     setAuth((prev) => (prev.mode === "account" ? ADMIN_AUTH_INITIAL : prev));
     // SECURITY (Queue #252 Item 3, C-ADHOC-4): admin token is in-memory only.
@@ -141,6 +147,7 @@ export default function AdminAuthProvider({
         });
         if (!cancelled) {
           if (session && accessLevelMeets(session.accessLevel, minLevel)) {
+            resolvedUserIdRef.current = session.userId;
             setPendingAccount({ signedIn: false, email: null });
             setAuth(
               adminAuthAccount(
@@ -151,6 +158,7 @@ export default function AdminAuthProvider({
               )
             );
           } else {
+            resolvedUserIdRef.current = null;
             const signedIn = Boolean(session || authUserUid);
             setPendingAccount({
               signedIn,
@@ -189,10 +197,41 @@ export default function AdminAuthProvider({
     const refresh = async () => {
       try {
         const token = await (await import("@/lib/firebase")).getIdToken();
-        if (!cancelled) setAuth((prev) => adminAuthRefreshToken(prev, token));
+        if (cancelled) return;
+        if (!token) {
+          recheckAccess();
+          return;
+        }
+        if (token === auth.secret) return;
+        const body = await adminFetchJSON("/api/admin/access-levels/me", token);
+        if (cancelled) return;
+        const refreshed = readAccessWhoami(body, token);
+        if (
+          refreshed &&
+          accessLevelMeets(refreshed.accessLevel, minLevel) &&
+          refreshed.userId !== null &&
+          refreshed.userId === resolvedUserIdRef.current
+        ) {
+          setAuth((prev) => adminAuthRefreshToken(prev, token));
+        } else {
+          // Different account, missing user id, or unauthorized credential:
+          // never swap another grader's token onto this form.
+          recheckAccess();
+        }
       } catch {
-        // A failed refresh is not a failed session: the current token is still
-        // valid until it is not, and the server is the one that decides.
+        // A failed refresh probe is never allowed to swap credentials;
+        // re-probe if the active token cannot be verified.
+        if (!cancelled) recheckAccess();
+      }
+    };
+
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === BACKEND_AUTH_KEY ||
+        event.key === SIGNED_IN_MARKER ||
+        event.key === null
+      ) {
+        recheckAccess();
       }
     };
 
@@ -201,13 +240,15 @@ export default function AdminAuthProvider({
     // offline period is the common case, so refresh on focus and online.
     window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
+    window.addEventListener("storage", onStorage);
     return () => {
       cancelled = true;
       clearInterval(timer);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
+      window.removeEventListener("storage", onStorage);
     };
-  }, [checking, authUserUid, auth.mode, auth.secret]);
+  }, [checking, authUserUid, auth.mode, auth.secret, minLevel, recheckAccess]);
 
   if (checking) {
     return (

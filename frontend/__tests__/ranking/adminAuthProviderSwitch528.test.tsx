@@ -104,6 +104,7 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
     mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya");
     mockAdminFetchJSON.mockResolvedValueOnce({
       authorized: true,
+      user_id: 101,
       email: "maya@example.com",
       access_level: "owner",
       display_name: "Maya",
@@ -158,6 +159,7 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
     await act(async () => {
       resolveWhoamiB?.({
         authorized: true,
+        user_id: 202,
         email: "devon@example.com",
         access_level: "owner",
         display_name: "Devon",
@@ -214,7 +216,7 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
         mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya");
         mockAdminFetchJSON.mockImplementation(async (url: string) => {
           if (url === "/api/admin/access-levels/me") {
-            return { authorized: true, email: "maya@example.com", access_level: "owner", display_name: "Maya" };
+            return { authorized: true, user_id: 101, email: "maya@example.com", access_level: "owner", display_name: "Maya" };
           }
           if (url.startsWith("/api/admin/ranking/pair")) return deck;
           throw new Error(`Unexpected url: ${url}`);
@@ -252,7 +254,7 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
           mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-devon");
           mockAdminFetchJSON.mockImplementation(async (url: string) => {
             if (url === "/api/admin/access-levels/me") {
-              return { authorized: true, email: "devon@example.com", access_level: "owner", display_name: "Devon" };
+              return { authorized: true, user_id: 202, email: "devon@example.com", access_level: "owner", display_name: "Devon" };
             }
             if (url.startsWith("/api/admin/ranking/pair")) return deck;
             throw new Error(`Unexpected url: ${url}`);
@@ -272,6 +274,245 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
         // Zero retries may fire after unmount in any of the three cases.
         expect(mockAdminFetch).toHaveBeenCalledTimes(1);
       }
+    } finally {
+      Object.defineProperty(window, "matchMedia", { writable: true, value: origMatchMedia });
+    }
+  });
+
+  it("cross-tab BACKEND_AUTH_KEY storage switch unmounts A, cancels 429 retry, and re-probes B (Checker 7892596442)", async () => {
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: (query: string) => ({
+        matches: query.includes("min-width"),
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      }),
+    });
+    try {
+      mockAdminFetch.mockReset();
+      mockAdminFetchJSON.mockReset();
+      mockGetIdTokenAfterAuthReady.mockReset();
+      mockGetIdToken.mockReset();
+      mockUser = { uid: "uid-maya", email: "maya@example.com" };
+      window.history.replaceState({}, "", "/grade/pair");
+
+      const deck = {
+        slate_id: "call528-slate-01",
+        pair: "p3",
+        captured_at: new Date().toISOString(),
+        left: [{ card: { id: "l1" } }],
+        right: [{ card: { id: "r1" } }],
+        already_picked: false,
+      };
+      const rateLimitRes = {
+        ok: false,
+        status: 429,
+        headers: { get: () => "0.1" },
+        clone: () => ({ json: async () => ({ retry_after: 0.1 }) }),
+        text: async () => JSON.stringify({ detail: "busy", retry_after: 0.1 }),
+        json: async () => ({ detail: "busy", retry_after: 0.1 }),
+      } as unknown as Response;
+
+      mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya");
+      mockAdminFetchJSON.mockImplementation(async (url: string, tok: string) => {
+        if (url === "/api/admin/access-levels/me") {
+          return tok === "tok-devon"
+            ? { authorized: true, user_id: 202, email: "devon@example.com", access_level: "owner" }
+            : { authorized: true, user_id: 101, email: "maya@example.com", access_level: "owner" };
+        }
+        if (url.startsWith("/api/admin/ranking/pair")) return deck;
+        throw new Error(`Unexpected url: ${url}`);
+      });
+      mockAdminFetch.mockResolvedValue(rateLimitRes);
+
+      await act(async () => {
+        root?.render(<PairPage />);
+      });
+      await flush();
+
+      const noLabel = Array.from(container.querySelectorAll("label")).find((l) => l.textContent?.trim() === "No");
+      await act(async () => {
+        (noLabel?.querySelector("input[type='radio']") as HTMLInputElement | null)?.click();
+      });
+      const leftBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Left is better"),
+      );
+      await act(async () => {
+        leftBtn?.click();
+      });
+      expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+      expect(mockAdminFetch.mock.calls[0][1]).toBe("tok-maya");
+
+      // Tab 2 switches backend fallback session to Devon and fires storage + focus.
+      mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-devon");
+      mockGetIdToken.mockResolvedValue("tok-devon");
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent("storage", { key: "bainluck_backendAuth" }));
+        window.dispatchEvent(new Event("focus"));
+      });
+      await flush();
+
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 220));
+      });
+      await flush();
+
+      // Zero retries or direct picks attributed to Devon from A's form; fresh blank exposure radio.
+      expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+      const radios = Array.from(container.querySelectorAll("input[name='opened']")) as HTMLInputElement[];
+      expect(radios.every((r) => !r.checked)).toBe(true);
+    } finally {
+      Object.defineProperty(window, "matchMedia", { writable: true, value: origMatchMedia });
+    }
+  });
+
+  it("focus refresh with another account's token (no storage event) refuses swap and re-probes; same user_id allows retry (Checker 7892596442)", async () => {
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: (query: string) => ({
+        matches: query.includes("min-width"),
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      }),
+    });
+    try {
+      const deck = {
+        slate_id: "call528-slate-01",
+        pair: "p3",
+        captured_at: new Date().toISOString(),
+        left: [{ card: { id: "l1" } }],
+        right: [{ card: { id: "r1" } }],
+        already_picked: false,
+      };
+      const rateLimitRes = {
+        ok: false,
+        status: 429,
+        headers: { get: () => "0.1" },
+        clone: () => ({ json: async () => ({ retry_after: 0.1 }) }),
+        text: async () => JSON.stringify({ detail: "busy", retry_after: 0.1 }),
+        json: async () => ({ detail: "busy", retry_after: 0.1 }),
+      } as unknown as Response;
+
+      // Case A: focus returns Devon's token (user_id 202 != 101) WITHOUT storage event.
+      mockAdminFetch.mockReset();
+      mockAdminFetchJSON.mockReset();
+      mockGetIdTokenAfterAuthReady.mockReset();
+      mockGetIdToken.mockReset();
+      mockUser = { uid: "uid-maya", email: "maya@example.com" };
+      mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya");
+      mockAdminFetchJSON.mockImplementation(async (url: string, tok: string) => {
+        if (url === "/api/admin/access-levels/me") {
+          return tok === "tok-devon"
+            ? { authorized: true, user_id: 202, email: "devon@example.com", access_level: "owner" }
+            : { authorized: true, user_id: 101, email: "maya@example.com", access_level: "owner" };
+        }
+        if (url.startsWith("/api/admin/ranking/pair")) return deck;
+        throw new Error(`Unexpected url: ${url}`);
+      });
+      mockAdminFetch.mockResolvedValue(rateLimitRes);
+
+      await act(async () => {
+        root?.render(<PairPage />);
+      });
+      await flush();
+
+      const noLabel = Array.from(container.querySelectorAll("label")).find((l) => l.textContent?.trim() === "No");
+      await act(async () => {
+        (noLabel?.querySelector("input[type='radio']") as HTMLInputElement | null)?.click();
+      });
+      const leftBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Left is better"),
+      );
+      await act(async () => {
+        leftBtn?.click();
+      });
+      expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+
+      // Focus returns Devon's token (no storage event fired).
+      mockGetIdToken.mockResolvedValueOnce("tok-devon");
+      mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-devon");
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await flush();
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 220));
+      });
+      await flush();
+
+      // Zero retries fired under Devon; fresh blank exposure radio after re-probe.
+      expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+      expect(mockAdminFetch.mock.calls[0][1]).toBe("tok-maya");
+      const radiosAfterSwap = Array.from(container.querySelectorAll("input[name='opened']")) as HTMLInputElement[];
+      expect(radiosAfterSwap.every((r) => !r.checked)).toBe(true);
+
+      // Case B: same-account rotation (user_id 101 === 101) keeps form and retries with rotated token.
+      mockAdminFetch.mockReset();
+      mockAdminFetchJSON.mockReset();
+      mockGetIdTokenAfterAuthReady.mockReset();
+      mockGetIdToken.mockReset();
+      mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya-1");
+      mockAdminFetchJSON.mockImplementation(async (url: string) => {
+        if (url === "/api/admin/access-levels/me") {
+          return { authorized: true, user_id: 101, email: "maya@example.com", access_level: "owner" };
+        }
+        if (url.startsWith("/api/admin/ranking/pair")) return deck;
+        throw new Error(`Unexpected url: ${url}`);
+      });
+      mockAdminFetch
+        .mockResolvedValueOnce(rateLimitRes)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ status: "ok" }),
+          json: async () => ({ status: "ok" }),
+        } as Response);
+
+      await act(async () => {
+        root?.unmount();
+      });
+      root = createRoot(container);
+      await act(async () => {
+        root?.render(<PairPage />);
+      });
+      await flush();
+
+      const yesLabel = Array.from(container.querySelectorAll("label")).find((l) => l.textContent?.trim() === "Yes");
+      await act(async () => {
+        (yesLabel?.querySelector("input[type='radio']") as HTMLInputElement | null)?.click();
+      });
+      const leftBtn2 = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Left is better"),
+      );
+      await act(async () => {
+        leftBtn2?.click();
+      });
+      expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+      mockGetIdToken.mockResolvedValueOnce("tok-maya-2");
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await flush();
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 220));
+      });
+      await flush();
+
+      expect(mockAdminFetch).toHaveBeenCalledTimes(2);
+      expect(mockAdminFetch.mock.calls[1][1]).toBe("tok-maya-2");
+      expect(container.textContent).toContain("Saved: Left is better.");
     } finally {
       Object.defineProperty(window, "matchMedia", { writable: true, value: origMatchMedia });
     }
