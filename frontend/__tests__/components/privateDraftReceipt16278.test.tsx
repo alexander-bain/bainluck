@@ -735,4 +735,183 @@ describe("#16278 private draft receipt verification", () => {
       expect(container.textContent).not.toContain("Could not verify completion");
     }
   });
+
+  it("fails closed on private draft advance, completion, 429 retry, and reopen when inbox listing loses grader identity (Checker 7895951986)", async () => {
+    const badListingGraders: unknown[] = [null, undefined, "", "   ", 123];
+
+    const renderSession = async (
+      mode: 1 | 50 | "done",
+      listingGrader: unknown,
+      summaryGrader: unknown,
+    ) => {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = createRoot(container);
+      jest.clearAllMocks();
+
+      const summaryBody: Record<string, unknown> = {
+        batch_id: BATCH_ID,
+        surface: SURFACE,
+        total_items: 50,
+        completed_count: 50,
+        done_count: 50,
+        grader_expert: true,
+        used_for: "Private test.",
+        labelers: [],
+        other_labeler_count: 0,
+        peer_overlap_items: 0,
+        peer_matched_items: 0,
+        peer_agreement_rate: null,
+        answer_counts: { great: 0, keep: 50, fix: 0, dull: 0, drop: 0 },
+        check_performance: {
+          planted_seen: 0,
+          planted_caught: 0,
+          known_clean_seen: 0,
+          known_clean_kept: 0,
+          passed: null,
+        },
+      };
+      if (summaryGrader !== "__OMIT__") {
+        summaryBody.grader = summaryGrader;
+      }
+
+      read.mockImplementation(async (url: string) => {
+        if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
+          return summaryBody;
+        }
+        if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+          return makeDetail(mode);
+        }
+        const listRes: Record<string, unknown> = {
+          batches: [
+            {
+              batch_id: BATCH_ID,
+              surface: SURFACE,
+              question_kind: "keep_fix_drop",
+              title: "Daily drafts · test-50",
+              short_label: "Daily drafts",
+              total_items: 50,
+              completed_count: mode === 1 ? 0 : mode === 50 ? 49 : 50,
+              example_count: 0,
+              used_for: "Private test.",
+              start_here: true,
+            },
+          ],
+        };
+        if (listingGrader !== undefined) {
+          listRes.grader = listingGrader;
+        }
+        return listRes;
+      });
+
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+      await act(async () => {
+        root!.render(React.createElement(LabelPage));
+      });
+      await flush(10);
+
+      if (mode === "done") {
+        const summaryBtn = container.querySelector(
+          `button[data-summary-for="${BATCH_ID}"]`,
+        ) as HTMLButtonElement | null;
+        await act(async () => {
+          summaryBtn?.click();
+        });
+        await flush(10);
+      } else {
+        const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+          (b.textContent?.trim() ?? "").startsWith(mode === 1 ? "Start cards" : "Continue"),
+        );
+        if (!openBtn) {
+          throw new Error(`Open button not found (mode=${mode}, grader=${String(listingGrader)}): ${container.textContent?.slice(0, 200)}`);
+        }
+        await act(async () => {
+          openBtn.click();
+        });
+        await flush(10);
+        for (let i = 0; i < 4; i++) {
+          const startBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+            /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+          );
+          if (!startBtn) break;
+          await act(async () => {
+            startBtn.click();
+          });
+          await flush(6);
+        }
+        if (!Array.from(container.querySelectorAll("button")).some((b) => b.textContent?.trim().startsWith("Keep"))) {
+          throw new Error(`Keep not found (mode=${mode}, grader=${String(listingGrader)}): ${container.textContent?.slice(0, 300)}`);
+        }
+      }
+    };
+
+    // 1) Position 1 & 50 with missing/blank/numeric listing identity must never advance or finish
+    for (const bad of badListingGraders) {
+      await renderSession(1, bad, "user:C");
+      write.mockResolvedValueOnce(jsonRes(validReceipt(1, "keep", { grader: "user:B" })));
+      await act(async () => {
+        clickButton(container, "Keep");
+      });
+      await flush(10);
+      expect(container.textContent).toContain("Could not verify this answer. Try again or reload the inbox.");
+      expect(container.textContent).not.toContain("Will Harbor Club 2 announce");
+
+      for (const badSummaryGrader of ["user:C", "__OMIT__"]) {
+        await renderSession(50, bad, badSummaryGrader);
+        write.mockResolvedValueOnce(jsonRes(validReceipt(50, "keep", { grader: "user:B" })));
+        await act(async () => {
+          clickButton(container, "Keep");
+        });
+        await flush(10);
+        expect(container.textContent).not.toContain("50 of 50 cards finished");
+        expect(container.textContent).toContain("Could not verify this answer. Try again or reload the inbox.");
+      }
+    }
+
+    // 2) 429 retry before successful reply with null or blank listing identity still fails closed
+    for (const bad of [null, ""]) {
+      await renderSession(50, bad, "user:C");
+      write
+        .mockResolvedValueOnce(rateLimit429())
+        .mockResolvedValueOnce(jsonRes(validReceipt(50, "keep", { grader: "user:B" })));
+      await act(async () => {
+        clickButton(container, "Keep");
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 80));
+      });
+      await flush(10);
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(container.textContent).not.toContain("50 of 50 cards finished");
+      expect(container.textContent).toContain("Could not verify this answer. Try again or reload the inbox.");
+    }
+
+    // 3) Reopen of completed listing (0 remaining) with missing/blank/numeric listing identity fails closed
+    for (const bad of badListingGraders) {
+      for (const badSummaryGrader of ["__OMIT__", "user:C"]) {
+        await renderSession("done", bad, badSummaryGrader);
+        expect(container.textContent).not.toContain("50 of 50 cards finished");
+        expect(container.textContent).toContain("Could not verify completion. Try again or reload the inbox.");
+      }
+    }
+
+    // 4) Positive control: listing "user:101" rejects "user:999" and accepts "user:101"
+    await renderSession(50, "user:101", "user:101");
+    write.mockResolvedValueOnce(jsonRes(validReceipt(50, "keep", { grader: "user:999" })));
+    await act(async () => {
+      clickButton(container, "Keep");
+    });
+    await flush(10);
+    expect(container.textContent).not.toContain("50 of 50 cards finished");
+    expect(container.textContent).toContain("Could not verify this answer. Try again or reload the inbox.");
+
+    write.mockResolvedValueOnce(jsonRes(validReceipt(50, "keep", { grader: "user:101" })));
+    await act(async () => {
+      clickButton(container, "Keep");
+    });
+    await flush(10);
+    expect(container.textContent).toContain("50 of 50 cards finished");
+    expect(container.textContent).not.toContain("Could not verify completion");
+  });
 });
