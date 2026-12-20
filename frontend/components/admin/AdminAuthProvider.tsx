@@ -80,15 +80,20 @@ export default function AdminAuthProvider({
   const [checking, setChecking] = useState(true);
   const resolvedUserIdRef = useRef<number | null>(null);
   const probeGenRef = useRef(0);
+  const refreshGenRef = useRef(0);
+  const authSecretRef = useRef(auth.secret);
+  authSecretRef.current = auth.secret;
 
   const clearSecret = useCallback((opts?: { rejected?: boolean }) => {
     probeGenRef.current += 1;
+    refreshGenRef.current += 1;
     resolvedUserIdRef.current = null;
     setAuth(adminAuthClear(opts));
   }, []);
 
   const recheckAccess = useCallback(() => {
     probeGenRef.current += 1;
+    refreshGenRef.current += 1;
     resolvedUserIdRef.current = null;
     setChecking(true);
     setAuth((prev) => (prev.mode === "account" ? ADMIN_AUTH_INITIAL : prev));
@@ -116,6 +121,7 @@ export default function AdminAuthProvider({
 
   useEffect(() => {
     const myProbeGen = ++probeGenRef.current;
+    refreshGenRef.current += 1;
     resolvedUserIdRef.current = null;
     setChecking(true);
     setAuth((prev) => (prev.mode === "account" ? ADMIN_AUTH_INITIAL : prev));
@@ -217,6 +223,7 @@ export default function AdminAuthProvider({
     return () => {
       cancelled = true;
       probeGenRef.current += 1;
+      refreshGenRef.current += 1;
     };
   }, [minLevel, authUserUid, authUserEmail, probeTick, recheckAccess]);
 
@@ -227,20 +234,21 @@ export default function AdminAuthProvider({
   // so this is almost always free. `adminAuthRefreshToken` is a no-op unless
   // the tab is actually on the account path.
   useEffect(() => {
-    if (checking || auth.mode !== "account" || !auth.secret) return;
+    if (checking || auth.mode !== "account" || !authSecretRef.current) return;
     let cancelled = false;
 
     const refresh = async () => {
+      const myRefreshGen = ++refreshGenRef.current;
       try {
         const token = await (await import("@/lib/firebase")).getIdToken();
-        if (cancelled) return;
+        if (cancelled || myRefreshGen !== refreshGenRef.current) return;
         if (!token) {
           recheckAccess();
           return;
         }
-        if (token === auth.secret) return;
+        if (token === authSecretRef.current) return;
         const body = await adminFetchJSON("/api/admin/access-levels/me", token);
-        if (cancelled) return;
+        if (cancelled || myRefreshGen !== refreshGenRef.current) return;
         const refreshed = readAccessWhoami(body, token);
         if (
           refreshed &&
@@ -257,7 +265,7 @@ export default function AdminAuthProvider({
       } catch {
         // A failed refresh probe is never allowed to swap credentials;
         // re-probe if the active token cannot be verified.
-        if (!cancelled) recheckAccess();
+        if (!cancelled && myRefreshGen === refreshGenRef.current) recheckAccess();
       }
     };
 
@@ -268,11 +276,12 @@ export default function AdminAuthProvider({
     window.addEventListener("online", refresh);
     return () => {
       cancelled = true;
+      refreshGenRef.current += 1;
       clearInterval(timer);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
     };
-  }, [checking, authUserUid, auth.mode, auth.secret, minLevel, recheckAccess]);
+  }, [checking, authUserUid, auth.mode, minLevel, recheckAccess]);
 
   if (checking) {
     return (

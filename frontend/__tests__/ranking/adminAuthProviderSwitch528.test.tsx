@@ -615,4 +615,180 @@ describe("Call 528: AdminAuthProvider pending account switch & focus refresh gua
       root = createRoot(container);
     }
   });
+
+  it("overlapping focus (same-account A2) and online (account B) refreshes keep B in both reply orders (Checker 7893501574)", async () => {
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: (query: string) => ({
+        matches: query.includes("min-width"),
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      }),
+    });
+
+    try {
+      const deck = {
+        slate_id: "call528-slate-01",
+        pair: "p3",
+        captured_at: new Date().toISOString(),
+        left: [{ card: { id: "l1" } }],
+        right: [{ card: { id: "r1" } }],
+        already_picked: false,
+      };
+      const rateLimitRes = {
+        ok: false,
+        status: 429,
+        headers: { get: () => "0.18" },
+        clone: () => ({ json: async () => ({ retry_after: 0.18 }) }),
+        text: async () => JSON.stringify({ detail: "busy", retry_after: 0.18 }),
+        json: async () => ({ detail: "busy", retry_after: 0.18 }),
+      } as unknown as Response;
+
+      for (const order of ["a2-first", "b-first"] as const) {
+        for (const withPendingRetry of [false, true] as const) {
+          mockAdminFetch.mockReset();
+          mockAdminFetchJSON.mockReset();
+          mockGetIdTokenAfterAuthReady.mockReset();
+          mockGetIdToken.mockReset();
+          mockUser = { uid: "uid-maya", email: "maya@example.com" };
+          window.history.replaceState({}, "", "/grade/pair");
+
+          let resolveA2: ((val: unknown) => void) | null = null;
+          let resolveB: ((val: unknown) => void) | null = null;
+          let resolveReprobeB: ((val: unknown) => void) | null = null;
+
+          mockGetIdTokenAfterAuthReady.mockResolvedValueOnce("tok-maya-1");
+          mockGetIdToken.mockResolvedValue("tok-maya-1");
+          mockAdminFetchJSON.mockImplementation(async (url: string, tok: string) => {
+            if (url === "/api/admin/access-levels/me") {
+              if (tok === "tok-maya-1") {
+                return { authorized: true, user_id: 101, email: "maya@example.com", access_level: "owner" };
+              }
+              if (tok === "tok-maya-2") {
+                return new Promise((resolve) => {
+                  resolveA2 = resolve;
+                });
+              }
+              if (tok === "tok-devon") {
+                if (!resolveB) {
+                  return new Promise((resolve) => {
+                    resolveB = resolve;
+                  });
+                }
+                if (resolveReprobeB) {
+                  return resolveReprobeB;
+                }
+                return { authorized: true, user_id: 202, email: "devon@example.com", access_level: "owner" };
+              }
+            }
+            if (url.startsWith("/api/admin/ranking/pair")) return deck;
+            throw new Error(`Unexpected url: ${url} (tok=${tok})`);
+          });
+          mockAdminFetch.mockResolvedValue(rateLimitRes);
+
+          await act(async () => {
+            root?.unmount();
+          });
+          root = createRoot(container);
+          await act(async () => {
+            root?.render(<PairPage />);
+          });
+          await flush();
+
+          const noLabel = Array.from(container.querySelectorAll("label")).find((l) => l.textContent?.trim() === "No");
+          await act(async () => {
+            (noLabel?.querySelector("input[type='radio']") as HTMLInputElement | null)?.click();
+          });
+
+          if (withPendingRetry) {
+            const leftBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+              b.textContent?.includes("Left is better"),
+            );
+            await act(async () => {
+              leftBtn?.click();
+            });
+            expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+            expect(mockAdminFetch.mock.calls[0][1]).toBe("tok-maya-1");
+          }
+
+          // Start focus refresh returning same-account A2 (whoami held).
+          mockGetIdToken.mockResolvedValueOnce("tok-maya-2");
+          await act(async () => {
+            window.dispatchEvent(new Event("focus"));
+          });
+          await flush();
+          expect(resolveA2).not.toBeNull();
+
+          // Start overlapping online refresh returning account B (whoami held).
+          mockGetIdToken.mockResolvedValue("tok-devon");
+          mockGetIdTokenAfterAuthReady.mockResolvedValue("tok-devon");
+          await act(async () => {
+            window.dispatchEvent(new Event("online"));
+          });
+          await flush();
+          expect(resolveB).not.toBeNull();
+
+          if (order === "a2-first") {
+            await act(async () => {
+              resolveA2?.({ authorized: true, user_id: 101, email: "maya@example.com", access_level: "owner" });
+            });
+            await flush();
+            await act(async () => {
+              resolveB?.({ authorized: true, user_id: 202, email: "devon@example.com", access_level: "owner" });
+            });
+          } else {
+            await act(async () => {
+              resolveB?.({ authorized: true, user_id: 202, email: "devon@example.com", access_level: "owner" });
+            });
+            await flush();
+            await act(async () => {
+              resolveA2?.({ authorized: true, user_id: 101, email: "maya@example.com", access_level: "owner" });
+            });
+          }
+          await flush();
+
+          if (withPendingRetry) {
+            await act(async () => {
+              await new Promise((r) => setTimeout(r, 260));
+            });
+            await flush();
+            // A's pending 429 retry must NEVER fire after B supersedes.
+            expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+          } else {
+            // Re-probed B renders a fresh blank form; picking sends as B, never A.
+            const radiosAfter = Array.from(container.querySelectorAll("input[name='opened']")) as HTMLInputElement[];
+            expect(radiosAfter.every((r) => !r.checked)).toBe(true);
+            const yesLabelB = Array.from(container.querySelectorAll("label")).find((l) => l.textContent?.trim() === "Yes");
+            await act(async () => {
+              (yesLabelB?.querySelector("input[type='radio']") as HTMLInputElement | null)?.click();
+            });
+            const leftBtnB = Array.from(container.querySelectorAll("button")).find((b) =>
+              b.textContent?.includes("Left is better"),
+            );
+            mockAdminFetch.mockResolvedValueOnce({
+              ok: true,
+              status: 200,
+              text: async () => JSON.stringify({ status: "ok" }),
+              json: async () => ({ status: "ok" }),
+            } as Response);
+            await act(async () => {
+              leftBtnB?.click();
+            });
+            await flush();
+            expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+            expect(mockAdminFetch.mock.calls[0][1]).toBe("tok-devon");
+          }
+          resolveReprobeB = null;
+        }
+      }
+    } finally {
+      Object.defineProperty(window, "matchMedia", { writable: true, value: origMatchMedia });
+    }
+  });
 });
