@@ -121,12 +121,26 @@ def _make_event_and_market(eid: int, src: str, now_dt: datetime, *, prob: float 
     return (market, event), outcome
 
 
+def _decode_dnpl3_pending_value(raw_arg: object, src: str) -> float | None:
+    """Decode a wire `DNPL3 <json>` publish payload and return preview.pending[src]."""
+    text = str(raw_arg)
+    if not text.startswith("DNPL3 "):
+        return None
+    body = json.loads(text.removeprefix("DNPL3 "))
+    frame = body.get("frame") or {}
+    pending = (frame.get("preview") or {}).get("pending") or {}
+    val = pending.get(src)
+    return float(val) if val is not None else None
+
+
 def _make_fake_redis_client(
     state: dict,
     *,
     base_json: str = "{}",
     settle_sibling_entry: bool = False,
     fail_on_publish_index: int | None = None,
+    fail_on_command_index: int | None = None,
+    propose_value_override: float | None = None,
     fail_committed_index: int | None = None,
     committed_subscribers: int = 1,
 ):
@@ -174,18 +188,21 @@ def _make_fake_redis_client(
                                     except ValueError:
                                         pass
                                     break
-                        elif op == "publish" and idx + 6 < len(args):
+                        elif op == "publish" and idx + 8 < len(args):
                             seq = str(args[idx + 6])
-                            for tok in args[idx + 7 :]:
-                                s = str(tok)
-                                if s.startswith("{") and '"p"' in s:
-                                    try:
-                                        payload_val = json.loads(s).get("p")
-                                    except ValueError:
-                                        pass
-                                    break
+                            payload_val = _decode_dnpl3_pending_value(
+                                args[idx + 8], state["src"]
+                            )
                         break
             state["sends"].append((op, eid, seq, payload_val))
+            state["command_calls"] = state.get("command_calls", 0) + 1
+            if (
+                fail_on_command_index is not None
+                and op in ("propose", "settle", "publish", "revoke", "retire_idle", "terminal")
+                and state["command_calls"] == fail_on_command_index
+            ):
+                await replies.put(("timeout", op))
+                return
             now_ms = int(state["clock"][0] * 1000)
             exp_ms = now_ms + 60_000
             if op == "publish":
@@ -199,6 +216,8 @@ def _make_fake_redis_client(
                 await replies.put(("ledger", ["published", 1]))
             elif op == "propose":
                 val = 0.6 if payload_val is None else payload_val
+                if propose_value_override is not None:
+                    val = propose_value_override
                 payload = json.dumps(
                     {
                         "value": val,
@@ -207,6 +226,7 @@ def _make_fake_redis_client(
                 )
                 state["seq_counter"] = state.get("seq_counter", 1) + 1
                 s_num = str(state["seq_counter"])
+                # _compose_readset reads JSON base from slot [5] and "0" at slot [6].
                 await replies.put(
                     (
                         "ledger",
@@ -216,8 +236,8 @@ def _make_fake_redis_client(
                             s_num,
                             str(now_ms),
                             "1",
-                            "live",
                             base_json,
+                            "0",
                             state["src"],
                             "1",
                             str(exp_ms),
@@ -751,169 +771,188 @@ async def test_committed_publish_independent_ordered_acks_and_lost_reply(monkeyp
     assert s2["disconnects"] == 1
 
 
+async def _run_lost_third_reply_scenario(
+    monkeypatch,
+    *,
+    src: str,
+    n_pending: int,
+    loss_point: str,
+    nonrecursive_control: bool,
+    followup_propose_override: float | None = None,
+) -> dict:
+    clock_box = [1000.0]
+    mono_box = [1000.0]
+    now_dt = datetime.now(timezone.utc)
+    reg = _make_reg(src, clock_box)
+    eids = list(range(1, n_pending + 1))
+    await _seed_pending(reg, src, eids, clock_box, now_dt, value=0.60)
+    clock_box[0] += 200.0  # past max_uncommitted_s=180.0
+
+    pair, outcome = _make_event_and_market(n_pending, src, now_dt, prob=0.65)
+    session = _RecordingSession(
+        [pair], [outcome], {src: {"value": 0.65, "updated_at": now_dt.isoformat()}}
+    )
+    session.returned_rev = 2
+    base_json = json.dumps(
+        {
+            "status": "live",
+            "sources": {
+                s: {
+                    "value": 0.5,
+                    "updated_at": (now_dt - timedelta(seconds=10)).isoformat(),
+                }
+                for s in ("kalshi", "polymarket")
+            },
+        }
+    )
+    state = {
+        "sends": [],
+        "replies": [],
+        "committed_sends": 0,
+        "disconnects": 0,
+        "clock": clock_box,
+        "src": src,
+        "now_dt": now_dt,
+        "publish_calls": 0,
+        "command_calls": 0,
+    }
+    client = _make_fake_redis_client(
+        state,
+        base_json=base_json,
+        settle_sibling_entry=True,
+        fail_on_publish_index=3 if loss_point == "publish_3" else None,
+        fail_on_command_index=3 if loss_point == "command_3" else None,
+    )
+    committed_seen: list[dict] = []
+    worker = _wire_worker(
+        monkeypatch,
+        src,
+        reg,
+        clock_box,
+        mono_box,
+        session,
+        outcome,
+        client,
+        committed_seen,
+        prob=0.65,
+    )
+
+    if nonrecursive_control:
+        orig_pub = worker._publish_previews
+
+        async def _iterative_control(frames, *, prepare_frames=None, refused=None):
+            if prepare_frames is None and len(frames) > PREVIEW_PUBLISH_CHUNK:
+                for part in _chunk_items(frames, lbr._frame_event):
+                    await orig_pub(part)
+                return
+            await orig_pub(frames, prepare_frames=prepare_frames, refused=refused)
+
+        worker._publish_previews = _iterative_control
+
+    # T0: lost 3rd preview reply during expired-batch flush + target event.
+    await worker.refresh([n_pending])
+    pending_after_loss = sum(len(st.pending) for st in reg._events.values())
+    updates_after_loss = len(session.updates)
+    errors_after_loss = worker.preview_stats.get("publish_errors", 0)
+    disconnects_after_loss = state["disconnects"]
+    sends_after_loss = list(state["sends"])
+    assert not reg.claim_lock.locked()
+
+    # Empty ticks must not replay the failed chunk.
+    for offset in (4.9, 5.1, 10.2):
+        mono_box[0] = 1000.0 + offset
+        await worker.refresh([])
+        assert not reg.claim_lock.locked()
+    assert len(state["sends"]) == len(sends_after_loss)
+
+    # Advance past expiry again and present a NEWER eligible preview (0.77).
+    newer_dt = now_dt + timedelta(seconds=210)
+    clock_box[0] += 210.0
+    mono_box[0] = 1210.0
+    state["now_dt"] = newer_dt
+    outcome.probability = 0.77
+    outcome.implied_prob = 0.77
+    outcome.last_updated = newer_dt
+    pair[1].preview_context_at = newer_dt
+    pair[0].last_updated = newer_dt
+    session._returned = {src: {"value": 0.77, "updated_at": newer_dt.isoformat()}}
+    session.returned_rev = 3
+    monkeypatch.setattr(
+        live_blend,
+        "compute_source_home_probability",
+        lambda *_a, **_k: SimpleNamespace(
+            home_probability=0.77,
+            away_probability=None,
+            draw_probability=None,
+            eligibility=None,
+            outcome=outcome,
+            contributing_outcomes=[outcome],
+        ),
+    )
+    state_next_client = _make_fake_redis_client(
+        state,
+        base_json=base_json,
+        settle_sibling_entry=True,
+        propose_value_override=followup_propose_override,
+    )
+    worker._redis = state_next_client
+    worker._client = lambda: worker._redis or state_next_client
+
+    pre_followup = len(state["sends"])
+    await worker.refresh([n_pending])
+    followup_sends = state["sends"][pre_followup:]
+    followup_target_wire_values = [
+        val
+        for op, eid, _seq, val in followup_sends
+        if op == "publish" and eid == n_pending
+    ]
+    all_pub_keys = [
+        (eid, seq) for op, eid, seq, _val in state["sends"] if op == "publish"
+    ]
+    return {
+        "updates_after_loss": updates_after_loss,
+        "total_updates": len(session.updates),
+        "pending_after_loss": pending_after_loss,
+        "pending_final": sum(len(st.pending) for st in reg._events.values()),
+        "errors_after_loss": errors_after_loss,
+        "disconnects_after_loss": disconnects_after_loss,
+        "publish_calls_loss": sum(
+            1 for op, *_ in sends_after_loss if op == "publish"
+        ),
+        "dup_publish_keys": len(all_pub_keys) - len(set(all_pub_keys)),
+        "followup_target_wire_values": followup_target_wire_values,
+        "batch_errors": worker.stats["errors"],
+        "lock_unlocked": not reg.claim_lock.locked(),
+    }
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("loss_point", ["publish_3", "command_3"])
 @pytest.mark.parametrize("src", ["kalshi", "polymarket"])
 @pytest.mark.parametrize("n_pending", [8, 16])
 async def test_lost_third_preview_reply_matches_nonrecursive_control_through_expiry_and_next_preview(
-    monkeypatch, src: str, n_pending: int
+    monkeypatch, loss_point: str, src: str, n_pending: int
 ):
     """Compare patched 2-hunk split guards against an iterative nonrecursive control.
 
-    Both execute identical JSON-base `expire()` + `propose()` batches with a
-    lost 3rd preview `publish` reply, then empty ticks, clock expiry, and a
-    newer eligible preview carrying a distinct higher probability (0.77).
+    Covers both loss points (`publish_3` and `command_3`) with JSON base in slot
+    [5] and decoded `DNPL3 ` wire `frame.preview.pending[src]` assertions so
+    stale values (0.60/0.65) cannot pass.
     """
-
-    async def _run_variant(nonrecursive_control: bool) -> dict:
-        clock_box = [1000.0]
-        mono_box = [1000.0]
-        now_dt = datetime.now(timezone.utc)
-        reg = _make_reg(src, clock_box)
-        eids = list(range(1, n_pending + 1))
-        await _seed_pending(reg, src, eids, clock_box, now_dt, value=0.60)
-        clock_box[0] += 200.0  # past max_uncommitted_s=180.0
-
-        pair, outcome = _make_event_and_market(n_pending, src, now_dt, prob=0.65)
-        session = _RecordingSession(
-            [pair], [outcome], {src: {"value": 0.65, "updated_at": now_dt.isoformat()}}
-        )
-        session.returned_rev = 2
-        base_json = json.dumps(
-            {
-                "status": "live",
-                "sources": {
-                    s: {
-                        "value": 0.5,
-                        "updated_at": (now_dt - timedelta(seconds=10)).isoformat(),
-                    }
-                    for s in ("kalshi", "polymarket")
-                },
-            }
-        )
-        state = {
-            "sends": [],
-            "replies": [],
-            "committed_sends": 0,
-            "disconnects": 0,
-            "clock": clock_box,
-            "src": src,
-            "now_dt": now_dt,
-            "publish_calls": 0,
-        }
-        client = _make_fake_redis_client(
-            state,
-            base_json=base_json,
-            settle_sibling_entry=True,
-            fail_on_publish_index=3,
-        )
-        committed_seen: list[dict] = []
-        worker = _wire_worker(
-            monkeypatch,
-            src,
-            reg,
-            clock_box,
-            mono_box,
-            session,
-            outcome,
-            client,
-            committed_seen,
-            prob=0.65,
-        )
-
-        if nonrecursive_control:
-            orig_pub = worker._publish_previews
-
-            async def _iterative_control(frames, *, prepare_frames=None, refused=None):
-                if prepare_frames is None and len(frames) > PREVIEW_PUBLISH_CHUNK:
-                    for part in _chunk_items(frames, lbr._frame_event):
-                        await orig_pub(part)
-                    return
-                await orig_pub(frames, prepare_frames=prepare_frames, refused=refused)
-
-            worker._publish_previews = _iterative_control
-
-        # T0: lost 3rd preview reply during expired-batch flush + target event.
-        await worker.refresh([n_pending])
-        pending_after_loss = sum(len(st.pending) for st in reg._events.values())
-        updates_after_loss = len(session.updates)
-        errors_after_loss = worker.preview_stats.get("publish_errors", 0)
-        disconnects_after_loss = state["disconnects"]
-        sends_after_loss = list(state["sends"])
-        assert not reg.claim_lock.locked()
-
-        # Empty ticks must not replay the failed chunk.
-        for offset in (4.9, 5.1, 10.2):
-            mono_box[0] = 1000.0 + offset
-            await worker.refresh([])
-            assert not reg.claim_lock.locked()
-        assert len(state["sends"]) == len(sends_after_loss)
-
-        # Advance past expiry again and present a NEWER eligible preview (0.77).
-        newer_dt = now_dt + timedelta(seconds=210)
-        clock_box[0] += 210.0
-        mono_box[0] = 1210.0
-        state["now_dt"] = newer_dt
-        outcome.probability = 0.77
-        outcome.implied_prob = 0.77
-        outcome.last_updated = newer_dt
-        pair[1].preview_context_at = newer_dt
-        pair[0].last_updated = newer_dt
-        session._returned = {src: {"value": 0.77, "updated_at": newer_dt.isoformat()}}
-        session.returned_rev = 3
-        monkeypatch.setattr(
-            live_blend,
-            "compute_source_home_probability",
-            lambda *_a, **_k: SimpleNamespace(
-                home_probability=0.77,
-                away_probability=None,
-                draw_probability=None,
-                eligibility=None,
-                outcome=outcome,
-                contributing_outcomes=[outcome],
-            ),
-        )
-        # Re-seed client with no injected fault for the next eligible preview.
-        state_next_client = _make_fake_redis_client(
-            state, base_json=base_json, settle_sibling_entry=True
-        )
-        worker._redis = state_next_client
-        worker._client = lambda: worker._redis or state_next_client
-
-        # Capture the pre-existing sends length so we inspect only follow-up sends.
-        pre_followup = len(state["sends"])
-        await worker.refresh([n_pending])
-        followup_sends = state["sends"][pre_followup:]
-        followup_publishes = [
-            (eid, seq, val) for op, eid, seq, val in followup_sends if op == "publish"
-        ]
-        # No duplicate (event_id, seq) inside publish sends across the whole run.
-        all_pub_keys = [
-            (eid, seq) for op, eid, seq, _val in state["sends"] if op == "publish"
-        ]
-        return {
-            "updates_after_loss": updates_after_loss,
-            "total_updates": len(session.updates),
-            "pending_after_loss": pending_after_loss,
-            "pending_final": sum(len(st.pending) for st in reg._events.values()),
-            "errors_after_loss": errors_after_loss,
-            "disconnects_after_loss": disconnects_after_loss,
-            "publish_calls_loss": sum(
-                1 for op, *_ in sends_after_loss if op == "publish"
-            ),
-            "dup_publish_keys": len(all_pub_keys) - len(set(all_pub_keys)),
-            "followup_has_newer_target": any(
-                eid == n_pending for eid, _seq, _val in followup_publishes
-            ),
-            "followup_sent_stale_065_for_target": any(
-                eid == n_pending and val == 0.65
-                for eid, _seq, val in followup_publishes
-            ),
-            "batch_errors": worker.stats["errors"],
-            "lock_unlocked": not reg.claim_lock.locked(),
-        }
-
-    patched = await _run_variant(nonrecursive_control=False)
-    control = await _run_variant(nonrecursive_control=True)
+    patched = await _run_lost_third_reply_scenario(
+        monkeypatch,
+        src=src,
+        n_pending=n_pending,
+        loss_point=loss_point,
+        nonrecursive_control=False,
+    )
+    control = await _run_lost_third_reply_scenario(
+        monkeypatch,
+        src=src,
+        n_pending=n_pending,
+        loss_point=loss_point,
+        nonrecursive_control=True,
+    )
 
     assert patched == control
     assert patched["updates_after_loss"] == 1
@@ -924,6 +963,23 @@ async def test_lost_third_preview_reply_matches_nonrecursive_control_through_exp
     assert patched["pending_after_loss"] >= 1
     assert patched["pending_final"] == 0
     assert patched["dup_publish_keys"] == 0
-    assert patched["followup_has_newer_target"] is True
-    assert patched["followup_sent_stale_065_for_target"] is False
+    assert patched["followup_target_wire_values"] == [0.77, None]
     assert patched["lock_unlocked"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loss_point", ["publish_3", "command_3"])
+async def test_stale_propose_payload_fails_wire_freshness_check(
+    monkeypatch, loss_point: str
+):
+    """Negative control (Checker #16283 7881878597): stale 0.65 in propose reply is caught on wire."""
+    mutated = await _run_lost_third_reply_scenario(
+        monkeypatch,
+        src="kalshi",
+        n_pending=8,
+        loss_point=loss_point,
+        nonrecursive_control=False,
+        followup_propose_override=0.65,
+    )
+    assert mutated["followup_target_wire_values"] == [0.65, None]
+    assert mutated["followup_target_wire_values"] != [0.77, None]
