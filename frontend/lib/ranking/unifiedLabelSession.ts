@@ -210,6 +210,7 @@ export interface UnifiedLabelAnswerResponse {
   check_feedback?: AnswerCheckFeedback;
   check_score?: CheckScoreSummary;
   daily_streak?: number;
+  already_saved?: boolean;
 }
 
 export interface FlaggedChange {

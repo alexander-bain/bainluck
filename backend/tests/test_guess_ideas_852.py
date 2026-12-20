@@ -1462,3 +1462,30 @@ async def test_listing_requires_ideas_wording_digest_opt_in_and_post_stays_stric
         )
         assert r_stale.status_code == 409
         assert len(db.query(RankingGrade).all()) == 0
+
+
+@pytest.mark.asyncio
+async def test_ideas_existing_answer_marks_already_saved_only_on_retry(store):
+    """Idempotent matching retry returns already_saved=True; fresh save does not."""
+    db, first, books = store
+    books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+        detail = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
+        item0 = detail["items"][0]
+        payload = {
+            "batch_id": SET,
+            "position": item0["position"],
+            "item_key": item0["item_key"],
+            "answer": "keep",
+            "displayed_title_sha256": ideas.title_sha256(item0["card"]["title"]),
+        }
+        r_first = await c.post(ROOT + "/answers", headers=auth("f"), json=payload)
+        assert r_first.status_code == 200
+        assert r_first.json().get("already_saved") is not True
+
+        r_retry = await c.post(ROOT + "/answers", headers=auth("f"), json=payload)
+        assert r_retry.status_code == 200
+        assert r_retry.json().get("already_saved") is True
+        assert db.query(RankingGrade).filter_by(slate_id=SET).count() == 1

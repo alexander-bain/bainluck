@@ -1795,6 +1795,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (comparing) setComparisonOmit(null);
         if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
         else setSessionSaved((s) => s + 1);
+        const hadIdeasSavedAnswer200 =
+          isIdeasBatch &&
+          ideasSavedAnswersRef.current.batchId === batchDetail.batch_id &&
+          ideasSavedAnswersRef.current.byKey.has(item.item_key);
         if (isIdeasBatch && answerPayload?.answer) {
           if (ideasSavedAnswersRef.current.batchId !== batchDetail.batch_id) {
             ideasSavedAnswersRef.current = { batchId: batchDetail.batch_id, byKey: new Map() };
@@ -1811,13 +1815,39 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               : null) ||
             listingGraderRef.current ||
             (!isAccountLabeler ? grader.trim() : null);
+          const prevPersistedIdeasBeforeSave = effectiveIdeasGrader
+            ? readPersistedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)
+            : null;
+          const prevIdeasScopeHashBeforeSave = effectiveIdeasGrader
+            ? ideasScopeHash(effectiveIdeasGrader, batchDetail.batch_id)
+            : null;
+          const currentItemTitleSha = itemCardTitleSha256(item);
+          const currentItemAlreadySaved = Boolean(
+            hadIdeasSavedAnswer200 ||
+              getConfirmedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)?.has(
+                item.item_key,
+              ) ||
+              (prevPersistedIdeasBeforeSave &&
+                prevIdeasScopeHashBeforeSave &&
+                (prevPersistedIdeasBeforeSave.keyHashes.has(
+                  ideasKeyHash(prevIdeasScopeHashBeforeSave, item.item_key),
+                ) ||
+                  (currentItemTitleSha !== null &&
+                    prevPersistedIdeasBeforeSave.keyHashes.has(
+                      ideasKeyHash(
+                        prevIdeasScopeHashBeforeSave,
+                        item.item_key,
+                        currentItemTitleSha,
+                      ),
+                    )))),
+          );
           const prevFloorBeforeSave = Math.max(
             effectiveIdeasGrader
               ? verifiedIdeasProgressRef.current.get(
                   `${effectiveIdeasGrader}\0${batchDetail.batch_id}`,
                 )?.completed_count ?? 0
               : 0,
-            readPersistedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)?.floor ?? 0,
+            prevPersistedIdeasBeforeSave?.floor ?? 0,
           );
           const localFloorAfterSave = Math.min(
             batchDetail.total_items,
@@ -1876,6 +1906,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   })())),
           );
           if (
+            answerPayload?.already_saved === true ||
+            currentItemAlreadySaved ||
             prevFloorBeforeSave > localFloorAfterSave ||
             nextItemAlreadySaved ||
             !guardWriteSucceeded

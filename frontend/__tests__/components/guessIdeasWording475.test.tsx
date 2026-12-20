@@ -4440,3 +4440,133 @@ test.each([
     }
   },
 );
+
+test.each([
+  { role: "owner" as const, total: 4, startDone: 1, bSavedDone: 3, expectedNextPos: 4, mode: "firstReceiptOnly" as const },
+  { role: "labeler" as const, total: 4, startDone: 1, bSavedDone: 3, expectedNextPos: 4, mode: "firstReceiptOnly" as const },
+  { role: "owner" as const, total: 40, startDone: 7, bSavedDone: 9, expectedNextPos: 10, mode: "serverAlreadySaved" as const },
+  { role: "labeler" as const, total: 40, startDone: 37, bSavedDone: 39, expectedNextPos: 40, mode: "serverAlreadySaved" as const },
+])(
+  "matching retry 200 reconciles from first receipt or server already_saved ($role, $startDone/$total->$bSavedDone, $mode)",
+  async ({ role, total, startDone, bSavedDone, expectedNextPos, mode }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const BATCHA = `label-guess-ideas-v1-as-${role}-${startDone}-${total}-${mode}`;
+      const graderName = "Helper";
+      const makeItem = (pos: number) => ({
+        item_key: `fun:kalshi:as-${pos}`,
+        position: pos,
+        kind: "keep_fix_drop",
+        prompt: "Would you want to guess the chance?",
+        card: {
+          title: `Will it snow at Paperport AS ${pos}?`,
+          category: "weather",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: "From the archive.",
+        },
+      });
+      const makeAsDetail = (done: number) => ({
+        ...EXTRA_META,
+        batch_id: BATCHA,
+        grader: graderName,
+        total_items: total,
+        completed_count: done,
+        already_completed: done,
+        examples: [],
+        instructions: ["Great and Keep stay separate."],
+        choices: CHOICES,
+        items: Array.from({ length: total - done }, (_, i) => makeItem(done + 1 + i)),
+        ...(done > 0
+          ? {
+              counted_answers: Object.fromEntries(
+                Array.from({ length: done }, (_, i) => [`fun:kalshi:as-${i + 1}`, "great"]),
+              ),
+              counted_title_sha256: Object.fromEntries(
+                Array.from({ length: done }, (_, i) => [
+                  `fun:kalshi:as-${i + 1}`,
+                  sha256Hex(`Will it snow at Paperport AS ${i + 1}?`),
+                ]),
+              ),
+            }
+          : {}),
+      });
+
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCHA}`);
+      let serverDone = startDone;
+      let detailCalls = 0;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: graderName,
+            batches: [{ ...EXTRA_META, batch_id: BATCHA, total_items: total, completed_count: serverDone }],
+          };
+        }
+        if (path === batchDetailPath(BATCHA)) {
+          detailCalls += 1;
+          return makeAsDetail(serverDone);
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+      write.mockImplementationOnce(async (_url, _secret, req) => {
+        const body = JSON.parse(String(req.body));
+        serverDone = bSavedDone;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: "ok",
+            batch_id: BATCHA,
+            surface: SURFACE,
+            grader: graderName,
+            item_key: body.item_key,
+            position: body.position,
+            answer: body.answer,
+            ...(mode === "serverAlreadySaved" ? { already_saved: true } : {}),
+          }),
+        };
+      });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      expect(host.textContent).toContain(`Paperport AS ${startDone + 1}`);
+
+      if (mode === "firstReceiptOnly") {
+        // B received only the 1st receipt and closed without reopening.
+        const scopeHash = sha256Hex(`${graderName}\0${BATCHA}`);
+        const firstKey = `fun:kalshi:as-${startDone + 1}`;
+        const firstSha = sha256Hex(`Will it snow at Paperport AS ${startDone + 1}?`);
+        const existingRaw = localStorage.getItem("bainluck_ideas_guard_v1");
+        const existingMap = existingRaw ? JSON.parse(existingRaw) : {};
+        existingMap[scopeHash] = {
+          exp: Date.now() + 24 * 60 * 60 * 1000,
+          floor: startDone + 1,
+          total,
+          keyHashes: [sha256Hex(`${scopeHash}\0${firstKey}\0${firstSha}`)],
+          digestHashes: {
+            [sha256Hex(`${scopeHash}\0${firstKey}`)]: sha256Hex(
+              `${scopeHash}\0${firstKey}\0${firstSha}`,
+            ),
+          },
+        };
+        localStorage.setItem("bainluck_ideas_guard_v1", JSON.stringify(existingMap));
+      }
+
+      const callsBeforeSave = detailCalls;
+      await clickButton("Great");
+
+      expect(detailCalls).toBe(callsBeforeSave + 1);
+      expect(host.textContent).not.toContain(`Paperport AS ${bSavedDone}?`);
+      expect(host.textContent).toContain(`Paperport AS ${expectedNextPos}`);
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
