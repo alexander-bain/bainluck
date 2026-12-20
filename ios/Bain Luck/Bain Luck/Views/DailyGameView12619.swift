@@ -2625,9 +2625,9 @@ struct DailyGameView12619: View {
             : "on \(DailyGameCopy12619.formattedBoardDay(currentBoardDayPT ?? ""))"
         ZStack(alignment: .leading) {
             if dynamicTypeSize.isAccessibilitySize {
-                Text("You are 2nd of 99 today.\nEveryone today")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
+                Text(DailyGameCopy12619.dayRankEveryoneTodayLink(rank: 2, totalCount: 99, noun: "today"))
+                    .font(.subheadline.weight(.bold))
+                    .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .hidden()
                     .accessibilityHidden(true)
@@ -2663,10 +2663,17 @@ struct DailyGameView12619: View {
                                 }
                             }
                         } label: {
-                            Text("\(DailyGamePublicBoardLogic12619.ordinal(me.rank)) of \(board.totalCount) \(noun)")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(DS.blueReadable)
-                                .underline()
+                            Text(
+                                DailyGameCopy12619.dayRankEveryoneTodayLink(
+                                    rank: me.rank,
+                                    totalCount: board.totalCount,
+                                    noun: noun
+                                )
+                            )
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DS.blueReadable)
+                            .underline()
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                         .buttonStyle(.plain)
                         .frame(minHeight: 44, alignment: .leading)
