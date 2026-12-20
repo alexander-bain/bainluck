@@ -27,51 +27,21 @@ import contextlib
 
 
 class PriorityLock:
-    """`asyncio.Lock` (``async with lock``, ``locked()``) plus ``urgent()`` and ``reentry()``.
-
-    Priority order: ``_urgent`` (FIFO) -> ``_reentry`` (FIFO) -> ``_waiters`` (FIFO).
-    ``reentry()`` resumes an interrupted multi-event batch ahead of newly queued
-    ordinary waiters while still yielding to urgent receipt previews.
-    """
+    """`asyncio.Lock` (``async with lock``, ``locked()``) plus ``urgent()``."""
 
     def __init__(self) -> None:
         self._locked = False
         self._waiters: collections.deque = collections.deque()
-        self._reentry: collections.deque = collections.deque()
         self._urgent: collections.deque = collections.deque()
-        self._parked: list = []
 
     def locked(self) -> bool:
         return self._locked
 
-    def park_connection(self, parked) -> None:
-        """Store a yielded batch's clean connection for reuse or same-pool lending."""
-        self._parked.append(parked)
-
-    def unpark_connection(self, parked) -> None:
-        """Remove a parked connection entry if still present."""
-        if parked is None:
-            return
-        with contextlib.suppress(ValueError):
-            self._parked.remove(parked)
-
-    def borrow_parked(self, pool):
-        """Borrow the first clean parked connection belonging to ``pool``."""
-        for parked in self._parked:
-            if parked.pool is pool and parked.try_borrow():
-                return parked
-        return None
-
-    async def acquire(self, urgent: bool = False, *, reentry: bool = False) -> bool:
-        if not self._locked and not self._waiters and not self._reentry and not self._urgent:
+    async def acquire(self, urgent: bool = False) -> bool:
+        if not self._locked and not self._waiters and not self._urgent:
             self._locked = True
             return True
-        if urgent:
-            queue = self._urgent
-        elif reentry:
-            queue = self._reentry
-        else:
-            queue = self._waiters
+        queue = self._urgent if urgent else self._waiters
         waiter = asyncio.get_running_loop().create_future()
         queue.append(waiter)
         try:
@@ -89,7 +59,7 @@ class PriorityLock:
     def release(self) -> None:
         if not self._locked:
             raise RuntimeError("Lock is not acquired.")
-        for queue in (self._urgent, self._reentry, self._waiters):
+        for queue in (self._urgent, self._waiters):
             while queue:
                 waiter = queue.popleft()
                 if not waiter.done():
@@ -130,14 +100,6 @@ class PriorityLock:
     @contextlib.asynccontextmanager
     async def urgent(self):
         await self.acquire(urgent=True)
-        try:
-            yield
-        finally:
-            self.release()
-
-    @contextlib.asynccontextmanager
-    async def reentry(self):
-        await self.acquire(reentry=True)
         try:
             yield
         finally:

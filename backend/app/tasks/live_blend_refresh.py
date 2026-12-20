@@ -657,127 +657,6 @@ def _frame_event(frame) -> Any:
     return frame.get("event_id") if isinstance(frame, dict) else None
 
 
-def _group_by_event(items: list) -> list[list]:
-    """Group consecutive items with equal `_frame_event` into event-atomic slices.
-
-    When all items share one event (single group), returns ``[items]`` with the
-    original list object intact so callers/tests relying on identity see no copy.
-    """
-    if not items:
-        return []
-    groups: list[list] = []
-    start = 0
-    current = _frame_event(items[0])
-    for idx in range(1, len(items)):
-        ev = _frame_event(items[idx])
-        if ev != current:
-            groups.append(items[start:idx])
-            start = idx
-            current = ev
-    if start == 0:
-        return [items]
-    groups.append(items[start:])
-    return groups
-
-
-def _pool_is_saturated(pool) -> bool:
-    """True when a Redis ``BlockingConnectionPool`` has no free connection slot.
-
-    Works on both redis-py 5.x (``pool.pool.empty()``) and 7.x/8.x
-    (``len(pool._in_use_connections) >= pool.max_connections``). Returns False
-    for simple mock pools.
-    """
-    inner = getattr(pool, "pool", None)
-    empty = getattr(inner, "empty", None)
-    if callable(empty):
-        return bool(empty())
-    max_conns = getattr(pool, "max_connections", None)
-    in_use = getattr(pool, "_in_use_connections", None)
-    if isinstance(max_conns, int) and max_conns > 0 and isinstance(in_use, set):
-        return len(in_use) >= max_conns
-    return False
-
-
-async def _wait_for_pool_slot(pool) -> None:
-    """Wait until ``pool`` has a free slot without holding a connection or lock.
-
-    Stock redis-py ``BlockingConnectionPool.release()`` calls ``cond.notify()``
-    for a single waiter. Forward ``notify()`` on exit (including cancellation)
-    whenever a slot is free, because this waiter does not borrow a slot.
-    """
-    cond = getattr(pool, "_condition", None)
-    if cond is not None and hasattr(cond, "wait_for"):
-        async with cond:
-            try:
-                await cond.wait_for(lambda: not _pool_is_saturated(pool))
-            finally:
-                if not _pool_is_saturated(pool):
-                    cond.notify()
-        return
-    while _pool_is_saturated(pool):
-        await asyncio.sleep(0.005)
-
-
-class _ParkedConnection:
-    """Owns a clean Redis connection across a boundary yield with safe same-pool lending.
-
-    Exactly-once ownership across the owning batch and any same-pool borrower
-    holding ``claim_lock``:
-    - ``try_borrow()`` lends the clean socket while idle.
-    - ``return_from_borrow()`` returns it cleanly (or asks the borrower to
-      release it once if the owner detached while it was borrowed).
-    - ``invalidate_from_borrow()`` marks it broken so the borrower disconnects
-      and releases it once.
-    - ``reclaim()`` returns it to the resuming owner if still idle and clean.
-    - ``detach()`` transfers final release responsibility to an active borrower
-      or returns the idle socket for immediate release by the exiting owner.
-    """
-
-    def __init__(self, pool, connection) -> None:
-        self.pool = pool
-        self.connection = connection
-        self._borrowed = False
-        self._detached = False
-        self._released = False
-
-    def try_borrow(self) -> bool:
-        if self._borrowed or self._detached or self._released or self.connection is None:
-            return False
-        self._borrowed = True
-        return True
-
-    def return_from_borrow(self) -> bool:
-        self._borrowed = False
-        if self._detached and not self._released:
-            self._released = True
-            return True
-        return False
-
-    def invalidate_from_borrow(self) -> None:
-        self._borrowed = False
-        self._released = True
-        self.connection = None
-
-    def reclaim(self):
-        if self._borrowed or self._released or self.connection is None:
-            return None
-        conn = self.connection
-        self.connection = None
-        self._released = True
-        return conn
-
-    def detach(self):
-        if self._released:
-            return None
-        if self._borrowed:
-            self._detached = True
-            return None
-        conn = self.connection
-        self.connection = None
-        self._released = True
-        return conn
-
-
 def _receipt_graph_max_age() -> float:
     """`RECEIPT_GRAPH_MAX_AGE_ENV` when set to 3-900, else the default."""
     try:
@@ -11404,22 +11283,25 @@ class LiveBlendRefresher:
         try:
             if preview.claim_lock is None:
                 preview.claim_lock = _new_claim_lock()
-            if idle and len(idle) == len(items):
-                async with contextlib.AsyncExitStack() as lock_stack:
-                    async with asyncio.timeout(PREVIEW_PUBLISH_LOCK_WAIT_S):
-                        await lock_stack.enter_async_context(preview.claim_lock)
-                    async with asyncio.timeout(PREVIEW_PUBLISH_EXEC_TIMEOUT_S):
-                        if _is_preview_authority_stopped(preview):
-                            self._note_preview_authority_stopped("settlement", preview)
+            async with contextlib.AsyncExitStack() as lock_stack:
+                async with asyncio.timeout(PREVIEW_PUBLISH_LOCK_WAIT_S):
+                    await lock_stack.enter_async_context(preview.claim_lock)
+                async with asyncio.timeout(PREVIEW_PUBLISH_EXEC_TIMEOUT_S):
+                    if _is_preview_authority_stopped(preview):
+                        self._note_preview_authority_stopped("settlement", preview)
+                        if idle:
                             raise PreviewSettlementUncertain("authority stopped")
-                        pool = self._client().connection_pool
-                        held_from = _mono()
-                        connection = await _checkout(pool)
-                        first_error = None
-                        try:
-                            if preview.unclaimed(self.source):
-                                await self._claim_preview_epoch(connection, preview)
-                            call = self._preview_call(connection, send_before=send_before)
+                        return []
+                    pool = self._client().connection_pool
+                    held_from = _mono()
+                    connection = await _checkout(pool)
+                    first_error = None
+                    try:
+                        if preview.unclaimed(self.source):
+                            await self._claim_preview_epoch(connection, preview)
+                        call = (self._preview_call(connection, send_before=send_before)
+                                if idle else self._preview_call(connection))
+                        if idle and len(idle) == len(items):
                             # One capacity batch, proved by one locked read.
                             reclaimed = self.preview_stats.get("capacity_reclaimed", 0)
                             retired = await preview.prepare_retirements(items, call,
@@ -11431,189 +11313,31 @@ class LiveBlendRefresher:
                                 # them at once, before their next tick needs them.
                                 self._refetch_all_graphs()
                             return retired
-                        except (Exception, asyncio.CancelledError) as exc:
-                            first_error = exc
-                            self._redis = None
-                            try:
-                                await connection.disconnect()
-                            except (Exception, asyncio.CancelledError) as cleanup_error:
-                                # A shutdown may arrive while cleaning up an ordinary
-                                # transport failure. Preserve the first cancellation.
-                                if (isinstance(cleanup_error, asyncio.CancelledError)
-                                        and not isinstance(first_error, asyncio.CancelledError)):
-                                    first_error = cleanup_error
-                            raise first_error
-                        finally:
-                            self._note_claim_hold("led_idle", held_from, items)
-                            try:
-                                await pool.release(connection)
-                            except (Exception, asyncio.CancelledError) as cleanup_error:
-                                if (isinstance(cleanup_error, asyncio.CancelledError)
-                                        and not isinstance(first_error, asyncio.CancelledError)):
-                                    first_error = cleanup_error
-                                if first_error is not None:
-                                    raise first_error
-                                raise
-            groups = _group_by_event(items)
-            prepared: list = []
-            idx = 0
-            remaining_exec_s = PREVIEW_PUBLISH_EXEC_TIMEOUT_S
-            remaining_pool_wait_s = PREVIEW_PUBLISH_EXEC_TIMEOUT_S
-            reentering = False
-            parked: Optional[_ParkedConnection] = None
-            park_fn = getattr(preview.claim_lock, "park_connection", None)
-            unpark_fn = getattr(preview.claim_lock, "unpark_connection", None)
-            borrow_fn = getattr(preview.claim_lock, "borrow_parked", None)
-            outer_error = None
-            try:
-                while idx < len(groups):
-                    if _is_preview_authority_stopped(preview):
-                        self._note_preview_authority_stopped("settlement", preview)
-                        if idle:
-                            raise PreviewSettlementUncertain("authority stopped")
-                        return prepared
-                    reentry_fn = getattr(preview.claim_lock, "reentry", None)
-                    lock_cm = (
-                        reentry_fn()
-                        if reentering and reentry_fn is not None
-                        else preview.claim_lock
-                    )
-                    pool_saturated = False
-                    async with contextlib.AsyncExitStack() as lock_stack:
-                        async with asyncio.timeout(PREVIEW_PUBLISH_LOCK_WAIT_S):
-                            await lock_stack.enter_async_context(lock_cm)
-                        if _is_preview_authority_stopped(preview):
-                            self._note_preview_authority_stopped("settlement", preview)
-                            if idle:
-                                raise PreviewSettlementUncertain("authority stopped")
-                            return prepared
-                        pool = self._client().connection_pool
-                        reused_connection = None
-                        if parked is not None:
-                            if unpark_fn is not None:
-                                unpark_fn(parked)
-                            parked_pool = parked.pool
-                            candidate_conn = parked.reclaim()
-                            parked = None
-                            if candidate_conn is not None and parked_pool is pool:
-                                reused_connection = candidate_conn
-                            elif candidate_conn is not None:
-                                await parked_pool.release(candidate_conn)
-                        if reused_connection is None and reentering and _pool_is_saturated(pool):
-                            # Only a batch resuming without a parked clean socket releases
-                            # claim_lock on a saturated pool; first-time calls keep master's
-                            # lock-then-checkout order (#16285#issuecomment-7890240175).
-                            await lock_stack.aclose()
-                            pool_saturated = True
-                        else:
-                            if remaining_exec_s <= 0:
-                                if reused_connection is not None:
-                                    await pool.release(reused_connection)
-                                raise TimeoutError()
-                            exec_started = _mono()
-                            held_from = exec_started
-                            hold_items: list = []
-                            async with asyncio.timeout(remaining_exec_s):
-                                borrowed_parked = None
-                                if reused_connection is not None:
-                                    connection = reused_connection
-                                else:
-                                    borrowed_parked = (
-                                        borrow_fn(pool) if borrow_fn is not None else None
-                                    )
-                                    connection = (
-                                        borrowed_parked.connection
-                                        if borrowed_parked is not None
-                                        else await _checkout(pool)
-                                    )
-                                first_error = None
-                                skip_release = False
-                                try:
-                                    if preview.unclaimed(self.source):
-                                        await self._claim_preview_epoch(connection, preview)
-                                    call = (self._preview_call(connection, send_before=send_before)
-                                            if idle else self._preview_call(connection))
-                                    while idx < len(groups):
-                                        group = groups[idx]
-                                        hold_items.extend(group)
-                                        prepared.extend(await preview.prepare(group, call, self.preview_stats))
-                                        idx += 1
-                                        remaining_pool_wait_s = PREVIEW_PUBLISH_EXEC_TIMEOUT_S
-                                        urgent_waiting = getattr(preview.claim_lock, "urgent_waiting", None)
-                                        if (idx < len(groups) and not idle
-                                                and urgent_waiting is not None and urgent_waiting()):
-                                            preview.yielded_claims = getattr(preview, "yielded_claims", 0) + 1
-                                            reentering = True
-                                            if borrowed_parked is None and park_fn is not None:
-                                                parked = _ParkedConnection(pool, connection)
-                                                park_fn(parked)
-                                                skip_release = True
-                                            break
-                                except (Exception, asyncio.CancelledError) as exc:
-                                    first_error = exc
-                                    if borrowed_parked is not None:
-                                        borrowed_parked.invalidate_from_borrow()
-                                        if unpark_fn is not None:
-                                            unpark_fn(borrowed_parked)
-                                    self._redis = None
-                                    try:
-                                        await connection.disconnect()
-                                    except (Exception, asyncio.CancelledError) as cleanup_error:
-                                        # Preserve an incoming CancelledError over any disconnect OSError.
-                                        if (isinstance(cleanup_error, asyncio.CancelledError)
-                                                and not isinstance(first_error, asyncio.CancelledError)):
-                                            first_error = cleanup_error
-                                    raise first_error
-                                finally:
-                                    self._note_claim_hold("led_idle" if idle else "led_settle", held_from, hold_items)
-                                    if borrowed_parked is not None:
-                                        should_release = (
-                                            True if first_error is not None
-                                            else borrowed_parked.return_from_borrow()
-                                        )
-                                    else:
-                                        should_release = not skip_release
-                                    if should_release:
-                                        try:
-                                            await pool.release(connection)
-                                        except (Exception, asyncio.CancelledError) as cleanup_error:
-                                            if isinstance(first_error, asyncio.CancelledError):
-                                                raise first_error
-                                            if (isinstance(cleanup_error, asyncio.CancelledError)
-                                                    and not isinstance(first_error, asyncio.CancelledError)):
-                                                first_error = cleanup_error
-                                            if first_error is not None:
-                                                raise first_error
-                                            raise
-                            remaining_exec_s -= (_mono() - exec_started)
-                    if pool_saturated:
-                        if remaining_pool_wait_s <= 0:
-                            raise TimeoutError()
-                        pool_wait_started = _mono()
-                        async with asyncio.timeout(remaining_pool_wait_s):
-                            await _wait_for_pool_slot(pool)
-                        remaining_pool_wait_s -= (_mono() - pool_wait_started)
-                        continue
-                return prepared
-            except (Exception, asyncio.CancelledError) as exc:
-                outer_error = exc
-                raise
-            finally:
-                if parked is not None:
-                    if unpark_fn is not None:
-                        unpark_fn(parked)
-                    conn_to_release = parked.detach()
-                    if conn_to_release is not None:
+                        return await preview.prepare(items, call, self.preview_stats)
+                    except (Exception, asyncio.CancelledError) as exc:
+                        first_error = exc
+                        self._redis = None
                         try:
-                            await parked.pool.release(conn_to_release)
+                            await connection.disconnect()
                         except (Exception, asyncio.CancelledError) as cleanup_error:
-                            if isinstance(outer_error, asyncio.CancelledError):
-                                raise outer_error
+                            # A shutdown may arrive while cleaning up an ordinary
+                            # transport failure. Preserve the first cancellation.
                             if (isinstance(cleanup_error, asyncio.CancelledError)
-                                    and not isinstance(outer_error, asyncio.CancelledError)):
-                                outer_error = cleanup_error
-                            if outer_error is not None:
-                                raise outer_error
+                                    and not isinstance(first_error, asyncio.CancelledError)):
+                                first_error = cleanup_error
+                        raise first_error
+                    finally:
+                        self._note_claim_hold("led_idle" if idle else "led_settle", held_from, items)
+                        try:
+                            await pool.release(connection)
+                        except (Exception, asyncio.CancelledError) as cleanup_error:
+                            if isinstance(first_error, asyncio.CancelledError):
+                                raise first_error
+                            if (isinstance(cleanup_error, asyncio.CancelledError)
+                                    and not isinstance(first_error, asyncio.CancelledError)):
+                                first_error = cleanup_error
+                            if first_error is not None:
+                                raise first_error
                             raise
         except Exception as exc:
             if _is_preview_authority_stopped(preview, exc):
@@ -11687,233 +11411,101 @@ class LiveBlendRefresher:
             # #10090: a receipt preview (the price a reader waits for) is
             # handed the lock before stamp work (`PriorityLock`).
             urgent = getattr(preview.claim_lock, "urgent", None)
-            reentry_fn = getattr(preview.claim_lock, "reentry", None)
-            groups = _group_by_event(frames) if (prepare_frames is None and preview.ledger) else None
-            idx = 0
-            remaining_exec_s = PREVIEW_PUBLISH_EXEC_TIMEOUT_S
-            remaining_pool_wait_s = PREVIEW_PUBLISH_EXEC_TIMEOUT_S
-            pending_prepare = prepare_frames is not None
-            reentering = False
-            hold_label = ("pub_receipt" if refused is not None
-                          else "pub_prep" if prepare_frames is not None else "pub_frames")
-            published = 0
-            fenced = 0
-            owner = ""
-            parked: Optional[_ParkedConnection] = None
-            park_fn = getattr(preview.claim_lock, "park_connection", None)
-            unpark_fn = getattr(preview.claim_lock, "unpark_connection", None)
-            borrow_fn = getattr(preview.claim_lock, "borrow_parked", None)
-            outer_error = None
-            try:
-                while pending_prepare or groups is None or idx < len(groups):
+            lock_cm = urgent() if refused is not None and urgent is not None else preview.claim_lock
+            async with contextlib.AsyncExitStack() as lock_stack:
+                async with asyncio.timeout(PREVIEW_PUBLISH_LOCK_WAIT_S):
+                    await lock_stack.enter_async_context(lock_cm)
+                waited = _mono() - lock_asked
+                lock_wait_ms = waited * 1000.0
+                phase = "publish"
+                async with asyncio.timeout(PREVIEW_PUBLISH_EXEC_TIMEOUT_S):
                     if _is_preview_authority_stopped(preview):
                         self._note_preview_authority_stopped("publication", preview)
                         return
-                    phase = "lock_wait"
-                    lock_asked = _mono()
-                    if refused is not None and urgent is not None:
-                        lock_cm = urgent()
-                    elif reentering and reentry_fn is not None:
-                        lock_cm = reentry_fn()
-                    else:
-                        lock_cm = preview.claim_lock
-                    pool_saturated = False
-                    async with contextlib.AsyncExitStack() as lock_stack:
-                        async with asyncio.timeout(PREVIEW_PUBLISH_LOCK_WAIT_S):
-                            await lock_stack.enter_async_context(lock_cm)
-                        waited = _mono() - lock_asked
-                        lock_wait_ms = waited * 1000.0
-                        if _is_preview_authority_stopped(preview):
-                            self._note_preview_authority_stopped("publication", preview)
+                    if prepare_frames is not None:
+                        lw = self._receipt_lock_wait
+                        lw[0] += 1
+                        lw[1] += waited
+                        lw[2] = max(lw[2], waited)
+                    held_from = _mono()
+                    hold_label = ("pub_receipt" if refused is not None
+                                  else "pub_prep" if prepare_frames is not None else "pub_frames")
+                    pool = self._client().connection_pool
+                    connection = await _checkout(pool)
+                    first_error = None
+                    try:
+                        if preview.unclaimed(self.source):
+                            await self._claim_preview_epoch(connection, preview)
+                        if prepare_frames is not None:
+                            frames = await prepare_frames()
+                            if not frames:
+                                return
+                        if preview.ledger:
+                            # TSP-1: operations and prepared frames run through
+                            # the ledger CAS; nothing is relabeled here.
+                            # #10090: the stage trace and the preview receipt
+                            # see each send, after it; neither changes it.
+                            observe = self._preview_observer(
+                                authority_bound=(
+                                    self._owns_preview_maintenance
+                                    and getattr(preview, "authority", None) is not None
+                                ),
+                            )
+                            extra = {} if observe is None else {"observe": observe}
+                            if refused is not None and _accepts_refused(preview):
+                                extra["refused"] = refused
+                            await preview.execute(
+                                frames, self._preview_call(connection), event_channel,
+                                self.preview_stats, **extra,
+                            )
                             return
-                        pool = self._client().connection_pool
-                        reused_connection = None
-                        if parked is not None:
-                            if unpark_fn is not None:
-                                unpark_fn(parked)
-                            parked_pool = parked.pool
-                            candidate_conn = parked.reclaim()
-                            parked = None
-                            if candidate_conn is not None and parked_pool is pool:
-                                reused_connection = candidate_conn
-                            elif candidate_conn is not None:
-                                await parked_pool.release(candidate_conn)
-                        if reused_connection is None and refused is None and reentering and _pool_is_saturated(pool):
-                            # Only a batch resuming without a parked clean socket releases
-                            # claim_lock on a saturated pool; first-time ordinary, settlement,
-                            # and urgent calls keep master's lock-then-checkout order
-                            # (#16285#issuecomment-7889945713 & -7890240175).
-                            await lock_stack.aclose()
-                            pool_saturated = True
-                        else:
-                            phase = "publish"
-                            if remaining_exec_s <= 0:
-                                if reused_connection is not None:
-                                    await pool.release(reused_connection)
-                                raise TimeoutError()
-                            exec_started = _mono()
-                            async with asyncio.timeout(remaining_exec_s):
-                                if pending_prepare:
-                                    lw = self._receipt_lock_wait
-                                    lw[0] += 1
-                                    lw[1] += waited
-                                    lw[2] = max(lw[2], waited)
-                                held_from = _mono()
-                                hold_frames: list = frames
-                                borrowed_parked = None
-                                if reused_connection is not None:
-                                    connection = reused_connection
-                                else:
-                                    borrowed_parked = (
-                                        borrow_fn(pool) if borrow_fn is not None else None
-                                    )
-                                    connection = (
-                                        borrowed_parked.connection
-                                        if borrowed_parked is not None
-                                        else await _checkout(pool)
-                                    )
-                                first_error = None
-                                skip_release = False
-                                try:
-                                    if preview.unclaimed(self.source):
-                                        await self._claim_preview_epoch(connection, preview)
-                                    if pending_prepare:
-                                        pending_prepare = False
-                                        frames = await prepare_frames()
-                                        hold_frames = frames
-                                        if not frames:
-                                            return
-                                        if preview.ledger:
-                                            groups = _group_by_event(frames)
-                                    if preview.ledger:
-                                        # TSP-1: operations and prepared frames run through
-                                        # the ledger CAS; nothing is relabeled here.
-                                        # #10090: the stage trace and the preview receipt
-                                        # see each send, after it; neither changes it.
-                                        observe = self._preview_observer(
-                                            authority_bound=(
-                                                self._owns_preview_maintenance
-                                                and getattr(preview, "authority", None) is not None
-                                            ),
-                                        )
-                                        extra = {} if observe is None else {"observe": observe}
-                                        if refused is not None and _accepts_refused(preview):
-                                            extra["refused"] = refused
-                                        hold_frames = []
-                                        if groups is None:
-                                            groups = _group_by_event(frames)
-                                        while idx < len(groups):
-                                            group = groups[idx]
-                                            hold_frames.extend(group)
-                                            await preview.execute(
-                                                group, self._preview_call(connection), event_channel,
-                                                self.preview_stats, **extra,
-                                            )
-                                            idx += 1
-                                            remaining_pool_wait_s = PREVIEW_PUBLISH_EXEC_TIMEOUT_S
-                                            urgent_waiting = getattr(preview.claim_lock, "urgent_waiting", None)
-                                            if (idx < len(groups)
-                                                    and urgent_waiting is not None and urgent_waiting()):
-                                                preview.yielded_claims = getattr(preview, "yielded_claims", 0) + 1
-                                                reentering = True
-                                                if (refused is None and borrowed_parked is None
-                                                        and park_fn is not None):
-                                                    parked = _ParkedConnection(pool, connection)
-                                                    park_fn(parked)
-                                                    skip_release = True
-                                                break
-                                        if idx >= len(groups):
-                                            return
-                                    else:
-                                        # A blend composed before this lock may be older than a
-                                        # revoke another batch sent while it waited (#10090).
-                                        kept = [f for f in frames if not preview.withdrawn(f)]
-                                        if len(kept) < len(frames):
-                                            self.preview_stats["withdrawn"] = (
-                                                self.preview_stats.get("withdrawn", 0) + len(frames) - len(kept)
-                                            )
-                                            frames = kept
-                                            hold_frames = frames
-                                            if not frames:
-                                                return
-                                        argv: list = [preview.epoch]
-                                        for frame in frames:
-                                            preview.sending(frame)
-                                            frame["preview"]["epoch"] = preview.epoch
-                                            argv.extend((
-                                                frame["preview"]["kind"],
-                                                event_channel(frame["event_id"]),
-                                                json.dumps(frame),
-                                            ))
-                                        await connection.send_command(
-                                            "EVAL", FENCE_PUBLISH_SCRIPT, 1, owner_key, *argv,
-                                        )
-                                        published, fenced, owner = await connection.read_response()
-                                        break
-                                except (Exception, asyncio.CancelledError) as exc:
-                                    first_error = exc
-                                    if borrowed_parked is not None:
-                                        borrowed_parked.invalidate_from_borrow()
-                                        if unpark_fn is not None:
-                                            unpark_fn(borrowed_parked)
-                                    self._redis = None
-                                    try:
-                                        await connection.disconnect()
-                                    except (Exception, asyncio.CancelledError) as cleanup_error:
-                                        # Preserve an incoming CancelledError over any disconnect OSError.
-                                        if (isinstance(cleanup_error, asyncio.CancelledError)
-                                                and not isinstance(first_error, asyncio.CancelledError)):
-                                            first_error = cleanup_error
-                                    raise first_error
-                                finally:
-                                    self._note_claim_hold(hold_label, held_from, hold_frames)
-                                    if borrowed_parked is not None:
-                                        should_release = (
-                                            True if first_error is not None
-                                            else borrowed_parked.return_from_borrow()
-                                        )
-                                    else:
-                                        should_release = not skip_release
-                                    if should_release:
-                                        try:
-                                            await pool.release(connection)
-                                        except (Exception, asyncio.CancelledError) as cleanup_error:
-                                            if isinstance(first_error, asyncio.CancelledError):
-                                                raise first_error
-                                            if (isinstance(cleanup_error, asyncio.CancelledError)
-                                                    and not isinstance(first_error, asyncio.CancelledError)):
-                                                first_error = cleanup_error
-                                            if first_error is not None:
-                                                raise first_error
-                                            raise
-                            remaining_exec_s -= (_mono() - exec_started)
-                    if pool_saturated:
-                        if remaining_pool_wait_s <= 0:
-                            raise TimeoutError()
-                        pool_wait_started = _mono()
-                        async with asyncio.timeout(remaining_pool_wait_s):
-                            await _wait_for_pool_slot(pool)
-                        remaining_pool_wait_s -= (_mono() - pool_wait_started)
-                        continue
-            except (Exception, asyncio.CancelledError) as exc:
-                outer_error = exc
-                raise
-            finally:
-                if parked is not None:
-                    if unpark_fn is not None:
-                        unpark_fn(parked)
-                    conn_to_release = parked.detach()
-                    if conn_to_release is not None:
+                        # A blend composed before this lock may be older than a
+                        # revoke another batch sent while it waited (#10090).
+                        kept = [f for f in frames if not preview.withdrawn(f)]
+                        if len(kept) < len(frames):
+                            self.preview_stats["withdrawn"] = (
+                                self.preview_stats.get("withdrawn", 0) + len(frames) - len(kept)
+                            )
+                            frames = kept
+                            if not frames:
+                                return
+                        argv: list = [preview.epoch]
+                        for frame in frames:
+                            preview.sending(frame)
+                            frame["preview"]["epoch"] = preview.epoch
+                            argv.extend((
+                                frame["preview"]["kind"],
+                                event_channel(frame["event_id"]),
+                                json.dumps(frame),
+                            ))
+                        await connection.send_command(
+                            "EVAL", FENCE_PUBLISH_SCRIPT, 1, owner_key, *argv,
+                        )
+                        published, fenced, owner = await connection.read_response()
+                    except (Exception, asyncio.CancelledError) as exc:
+                        first_error = exc
+                        self._redis = None
                         try:
-                            await parked.pool.release(conn_to_release)
+                            await connection.disconnect()
                         except (Exception, asyncio.CancelledError) as cleanup_error:
-                            if isinstance(outer_error, asyncio.CancelledError):
-                                raise outer_error
+                            # A shutdown may arrive while cleaning up an ordinary
+                            # transport failure. Preserve the first cancellation.
                             if (isinstance(cleanup_error, asyncio.CancelledError)
-                                    and not isinstance(outer_error, asyncio.CancelledError)):
-                                outer_error = cleanup_error
-                            if outer_error is not None:
-                                raise outer_error
+                                    and not isinstance(first_error, asyncio.CancelledError)):
+                                first_error = cleanup_error
+                        raise first_error
+                    finally:
+                        self._note_claim_hold(hold_label, held_from, frames)
+                        try:
+                            await pool.release(connection)
+                        except (Exception, asyncio.CancelledError) as cleanup_error:
+                            if isinstance(first_error, asyncio.CancelledError):
+                                raise first_error
+                            if (isinstance(cleanup_error, asyncio.CancelledError)
+                                    and not isinstance(first_error, asyncio.CancelledError)):
+                                first_error = cleanup_error
+                            if first_error is not None:
+                                raise first_error
                             raise
             revokes = sum(1 for f in frames if f["preview"]["kind"] == "revoke")
             self.preview_stats["revoked"] += revokes
