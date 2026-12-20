@@ -4881,6 +4881,54 @@ async def post_unified_label_answer(
                     return True
             return False
 
+        async def _retro_existing_response(
+            rows_for_item: list[RankingGrade],
+        ) -> dict[str, Any]:
+            counted_answer = str(first_grades(rows_for_item)[0]["grade"])
+            if counted_answer != answer:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Already saved as {counted_answer}.",
+                )
+            existing_all = (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.surface == surface,
+                        RankingGrade.slate_id == body.batch_id,
+                        RankingGrade.grader == grader,
+                    )
+                )
+            ).scalars().all()
+            first_existing = first_grades(existing_all)
+            first_map_ex = {str(e["item_key"]): str(e["grade"]) for e in first_existing}
+            answered_chk = {
+                chk["item_key"]: chk
+                for chk in mixed
+                if chk.get("check_kind") in ("planted", "known_clean")
+                and chk["item_key"] in first_map_ex
+            }
+            return {
+                "status": "ok",
+                "batch_id": body.batch_id,
+                "surface": surface,
+                "item_key": body.item_key,
+                "position": body.position,
+                "answer": counted_answer,
+                "grader": grader,
+                "expert": is_expert,
+                "check_feedback": evaluate_single_check_answer(item, counted_answer),
+                "check_score": compute_check_score(
+                    score_labeler_checks(first_map_ex, answered_chk)
+                ),
+                "daily_streak": await _compute_helper_daily_streak(
+                    db,
+                    grader,
+                    allowed_categories=allowed_categories,
+                    owner_kept_cards=owner_kept_cards,
+                    slate_cache=slate_cache,
+                ),
+            }
+
         existing_retro_rows = (
             await db.execute(
                 select(RankingGrade)
@@ -4896,6 +4944,13 @@ async def post_unified_label_answer(
                 status_code=409,
                 detail="This set changed. Reload the inbox before answering.",
             )
+        existing_same_key = [
+            r
+            for r in existing_retro_rows
+            if r.grader == grader and r.item_key == body.item_key
+        ]
+        if existing_same_key:
+            return await _retro_existing_response(existing_same_key)
 
         db.add(grade)
         try:
@@ -4918,6 +4973,32 @@ async def post_unified_label_answer(
                     status_code=409,
                     detail="This set changed. Reload the inbox before answering.",
                 )
+            post_same_key = [
+                r
+                for r in post_retro_rows
+                if r.grader == grader and r.item_key == body.item_key
+            ]
+            if post_same_key and post_same_key[0].id != grade.id:
+                if hasattr(db, "rollback"):
+                    await db.rollback()
+                winner_rows = (
+                    await db.execute(
+                        select(RankingGrade)
+                        .where(
+                            RankingGrade.surface == surface,
+                            RankingGrade.slate_id == body.batch_id,
+                            RankingGrade.grader == grader,
+                            RankingGrade.item_key == body.item_key,
+                        )
+                        .order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+                    )
+                ).scalars().all()
+                if winner_rows:
+                    return await _retro_existing_response(list(winner_rows))
+                raise HTTPException(
+                    status_code=409,
+                    detail="Already saved.",
+                )
             await db.commit()
         except OperationalError:
             if hasattr(db, "rollback"):
@@ -4937,6 +5018,13 @@ async def post_unified_label_answer(
                     status_code=409,
                     detail="This set changed. Reload the inbox before answering.",
                 ) from None
+            after_same_key = [
+                r
+                for r in after_err_rows
+                if r.grader == grader and r.item_key == body.item_key
+            ]
+            if after_same_key:
+                return await _retro_existing_response(after_same_key)
             raise HTTPException(
                 status_code=503,
                 detail="Could not save. Refresh and try again.",

@@ -605,13 +605,13 @@ def summarize_retro_grades(
     if clean_grader:
         ordered = sorted(
             decoded_rows,
-            key=lambda row: str(row.get("graded_at") or ""),
+            key=lambda row: (str(row.get("graded_at") or ""), int(row.get("id") or 0)),
         )
         for row in ordered:
             if str(row.get("grader") or "").strip() != clean_grader:
                 continue
             item_key = str(row.get("item_key") or "")
-            if item_key not in role_by_key:
+            if item_key not in role_by_key or item_key in answers_by_key:
                 continue
             raw_grade = str(row.get("grade") or "").strip().lower()
             if raw_grade in _RAW_GRADE_TO_RETRO_BUCKET:

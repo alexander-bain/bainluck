@@ -3406,3 +3406,157 @@ async def test_overlapping_first_saves_across_manifest_drift_keep_single_digest(
     verify_engine.dispose()
     assert len(rows) == 1
     assert rows[0].served_card_json["retro_assignment_sha256"] == spec_orig["assigned_membership_sha256"]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_set_repeats_are_idempotent_same_and_409_conflict_both_roles(
+    tmp_path: Path, monkeypatch
+):
+    """Builder B 7880076416: post-completion retries never append duplicate rows or flip results."""
+    pairs = _pick_unreserved_pairs(2)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    cases: list[dict[str, Any]] = []
+    for idx, (left_ext, right_ext) in enumerate(pairs, 1):
+        lm, rm = idx * 100 + 1, idx * 100 + 2
+        lt, rt = f"Repeat left {idx}", f"Repeat right {idx}"
+        _add_market(db, lm, left_ext[0], left_ext[1], lt, status="closed", topic="weather")
+        _add_market(db, rm, right_ext[0], right_ext[1], rt, status="closed", topic="weather")
+        cases.append(_case_dict(lm, left_ext, lt, rm, right_ext, rt))
+    db.commit()
+
+    manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    monkeypatch.setattr(guess_ideas, "assigned", AsyncMock(return_value=True))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            det = (
+                await client.get(
+                    "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            sha = det["assignment_sha256"]
+            singles = det["items"]
+            assert len(singles) == 4
+            # Save singles: Keep, Keep, Great, Keep
+            single_answers = ["keep", "keep", "great", "keep"]
+            for it, ans in zip(singles, single_answers):
+                r = await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers={"Authorization": "Bearer owner-tok"},
+                    json={
+                        "batch_id": "label-pair-retro-v1",
+                        "assignment_sha256": sha,
+                        "item_key": it["item_key"],
+                        "position": it["position"],
+                        "answer": ans,
+                    },
+                )
+                assert r.status_code == 200, r.text
+
+            det_pairs = (
+                await client.get(
+                    "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            wholes = det_pairs["items"]
+            assert len(wholes) == 2
+            # Save wholes: AB Great, CD Keep
+            for it, ans in zip(wholes, ["great", "keep"]):
+                r = await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers={"Authorization": "Bearer owner-tok"},
+                    json={
+                        "batch_id": "label-pair-retro-v1",
+                        "assignment_sha256": sha,
+                        "item_key": it["item_key"],
+                        "position": it["position"],
+                        "answer": ans,
+                    },
+                )
+                assert r.status_code == 200, r.text
+
+            assert len(db.execute(select(RankingGrade)).scalars().all()) == 6
+
+            # Identical retries on single and whole return 200 with zero new rows
+            for it, ans in [(singles[0], "keep"), (wholes[0], "great")]:
+                r_dup = await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers={"Authorization": "Bearer owner-tok"},
+                    json={
+                        "batch_id": "label-pair-retro-v1",
+                        "assignment_sha256": sha,
+                        "item_key": it["item_key"],
+                        "position": it["position"],
+                        "answer": ans,
+                    },
+                )
+                assert r_dup.status_code == 200, r_dup.text
+                assert r_dup.json()["answer"] == ans
+            assert len(db.execute(select(RankingGrade)).scalars().all()) == 6
+
+            # Conflicting repeats on A (keep -> great), C (great -> keep), AB (great -> keep), CD (keep -> great)
+            for it, bad_ans, orig_ans in [
+                (singles[0], "great", "keep"),
+                (singles[2], "keep", "great"),
+                (wholes[0], "keep", "great"),
+                (wholes[1], "great", "keep"),
+            ]:
+                r_bad = await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers={"Authorization": "Bearer owner-tok"},
+                    json={
+                        "batch_id": "label-pair-retro-v1",
+                        "assignment_sha256": sha,
+                        "item_key": it["item_key"],
+                        "position": it["position"],
+                        "answer": bad_ans,
+                    },
+                )
+                assert r_bad.status_code == 409, (it["item_key"], r_bad.status_code, r_bad.text)
+                assert f"Already saved as {orig_ans}." in r_bad.json()["detail"]
+
+            assert len(db.execute(select(RankingGrade)).scalars().all()) == 6
+            summ = (
+                await client.get(
+                    "/api/admin/ranking/label/summary",
+                    params={"batch_id": "label-pair-retro-v1"},
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            assert summ["done_count"] == 6
+            assert summ["retro_summary"]["by_role"]["single"]["great"] == 1
+            assert summ["retro_summary"]["by_role"]["pair"]["great"] == 1
+
+            # Also verify summarize_retro_grades keeps first-valid row even with a seeded later row
+            spec = (await pair_retro_inbox.specs(_AsyncSessionAdapter(db), None, manifest_path=manifest))[0]
+            decoded_first = [
+                {
+                    "grader": f"user:{owner.id}",
+                    "item_key": singles[0]["item_key"],
+                    "grade": "keep",
+                    "graded_at": "2025-01-15T12:00:00+00:00",
+                    "id": 1,
+                },
+                {
+                    "grader": f"user:{owner.id}",
+                    "item_key": singles[0]["item_key"],
+                    "grade": "great",
+                    "graded_at": "2025-01-15T12:01:00+00:00",
+                    "id": 2,
+                },
+            ]
+            retro_first = pair_retro_inbox.summarize_retro_grades(
+                "label-pair-retro-v1", spec, decoded_first, grader=f"user:{owner.id}"
+            )
+            assert retro_first["by_role"]["single"]["plain_keep"] == 1
+            assert retro_first["by_role"]["single"]["great"] == 0
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
