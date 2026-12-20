@@ -4652,6 +4652,7 @@ async def get_unified_label_batch(
     completed_keys: set[str] = set()
     completed_order: list[str] = []
     answered_map: dict[str, str] = {}
+    answered_title_sha256: dict[str, str] = {}
     if clean_grader:
         rows = (
             await db.execute(
@@ -4668,6 +4669,19 @@ async def get_unified_label_batch(
         completed_keys = {str(r.item_key) for r in rows}
         completed_order = _ordered_unique_item_keys(rows)
         answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded}
+        if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+            for r in sorted(
+                rows,
+                key=lambda row: (
+                    str(getattr(row, "graded_at", "") or ""),
+                    int(getattr(row, "id", 0) or 0),
+                ),
+            ):
+                ikey = str(r.item_key)
+                if ikey not in answered_title_sha256:
+                    dig = saved_title_sha256(r)
+                    if dig:
+                        answered_title_sha256[ikey] = dig
 
     payload = build_batch_payload(
         batch_id,
@@ -4714,6 +4728,7 @@ async def get_unified_label_batch(
     payload["flagged_changes"] = resolved_summary.get("flagged_changes", [])
     if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
         payload["counted_answers"] = answered_map
+        payload["counted_title_sha256"] = answered_title_sha256
     return payload
 
 
@@ -4823,6 +4838,19 @@ async def post_unified_label_answer(
         async def _ideas_existing_response(
             rows_for_item: list[RankingGrade],
         ) -> dict[str, Any]:
+            winner_row = sorted(
+                rows_for_item,
+                key=lambda r: (
+                    str(getattr(r, "graded_at", "") or ""),
+                    int(getattr(r, "id", 0) or 0),
+                ),
+            )[0]
+            saved_sha = saved_title_sha256(winner_row)
+            if not saved_sha or body.displayed_title_sha256 != saved_sha:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This card changed since your earlier answer was saved. Reload this set before answering.",
+                )
             counted_answer = str(first_grades(rows_for_item)[0]["grade"])
             if counted_answer != answer:
                 raise HTTPException(

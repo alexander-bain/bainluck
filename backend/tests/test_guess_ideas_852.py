@@ -1261,3 +1261,84 @@ async def test_overlapping_ideas_post_retains_single_winner_on_file_sqlite(
     verify_engine.dispose()
     assert len(rows) == 1
     assert rows[0].grade == routes.encode_label_grade(ideas.SURFACE_LABEL_TRIAGE, first_ans)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first_ans,retry_ans,saved_title_mode",
+    [
+        ("keep", "keep", "renamed"),
+        ("great", "great", "renamed"),
+        ("keep", "great", "renamed"),
+        ("great", "keep", "renamed"),
+        ("keep", "keep", "missing"),
+    ],
+)
+async def test_interrupted_save_after_title_rename_refuses_retry(
+    store, monkeypatch, first_ans, retry_ans, saved_title_mode
+):
+    """Coordinator 7880179010 / Checker 7880132687: saved wording must match on retry."""
+    db, first, books = store
+    books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+        detail = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
+        item0 = detail["items"][0]
+        old_title = item0["card"]["title"]
+        new_title = f"{old_title} (Updated)"
+
+        r_first = await c.post(
+            ROOT + "/answers",
+            headers=auth("f"),
+            json={
+                "batch_id": SET,
+                "position": item0["position"],
+                "item_key": item0["item_key"],
+                "displayed_title_sha256": ideas.title_sha256(old_title),
+                "answer": first_ans,
+            },
+        )
+        assert r_first.status_code == 200, r_first.text
+
+        if saved_title_mode == "missing":
+            saved_row = db.query(RankingGrade).filter_by(slate_id=SET).first()
+            saved_row.served_card_json = {**saved_row.served_card_json, "card": {}}
+            db.commit()
+
+        # Simulate catalog rename to new_title
+        orig_get_mixed = routes.get_mixed_batch_items
+
+        def _renamed_mixed(bid, **kw):
+            items = orig_get_mixed(bid, **kw)
+            out = []
+            for it in items:
+                if it["item_key"] == item0["item_key"]:
+                    it = {**it, "card": {**it["card"], "title": new_title}}
+                out.append(it)
+            return out
+
+        monkeypatch.setattr(routes, "get_mixed_batch_items", _renamed_mixed)
+
+        # Retry with the new catalog title's valid digest must still return 409 mentioning "changed"
+        r_retry = await c.post(
+            ROOT + "/answers",
+            headers=auth("f"),
+            json={
+                "batch_id": SET,
+                "position": item0["position"],
+                "item_key": item0["item_key"],
+                "displayed_title_sha256": ideas.title_sha256(new_title),
+                "answer": retry_ans,
+            },
+        )
+        assert r_retry.status_code == 409, (r_retry.status_code, r_retry.text)
+        assert "changed" in r_retry.json()["detail"].lower()
+        assert db.query(RankingGrade).filter_by(slate_id=SET).count() == 1
+
+        # GET /batch exposes counted_title_sha256 matching old title (or omitted when missing)
+        det_after = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
+        if saved_title_mode == "renamed":
+            assert det_after["counted_title_sha256"][item0["item_key"]] == ideas.title_sha256(old_title)
+        else:
+            assert item0["item_key"] not in det_after["counted_title_sha256"]

@@ -1120,3 +1120,88 @@ test.each([
     expect(host.textContent).not.toContain("Already saved as");
   },
 );
+
+test("immediate first summary read rejects zero Great when counted_answers has five Great", async () => {
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  const counted: Record<string, string> = {};
+  for (let i = 1; i <= 40; i += 1) {
+    counted[`fun:kalshi:extra-${i}`] = i <= 5 ? "great" : "keep";
+  }
+  const doneMeta = { ...EXTRA_META, total_items: 40, completed_count: 40 };
+  const doneDetail = {
+    ...makeExtraDetail(40),
+    total_items: 40,
+    already_completed: 40,
+    items: [],
+    counted_answers: counted,
+  };
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [doneMeta] };
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) return doneDetail;
+    if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
+      return buildIdeasSummaryPayload(doneMeta, "Helper", 0, 40);
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+
+  await renderPage();
+  await clickButton("View summary");
+
+  expect(host.textContent).toContain("Could not load summary");
+  expect(host.textContent).toContain("Could not verify these totals");
+  expect(host.textContent).not.toContain("Finished");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test.each([
+  {
+    name: "mismatched saved title digest",
+    digests: (k: string) => ({ [k]: sha256Hex("Different older title?") }),
+  },
+  {
+    name: "absent saved title digest",
+    digests: () => ({}),
+  },
+])(
+  "reconcile refuses $name without showing Finished",
+  async ({ digests }) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    const lastMeta = { ...EXTRA_META, total_items: 40, completed_count: 39 };
+    const pendingDetail = {
+      ...makeExtraDetail(39),
+      total_items: 40,
+      items: [{ ...makeExtraDetail(0).items[0], position: 40 }],
+    };
+    const itemKey = pendingDetail.items[0].item_key;
+    let committed = false;
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [lastMeta] };
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        if (!committed) return pendingDetail;
+        return {
+          ...pendingDetail,
+          already_completed: 40,
+          items: [],
+          counted_answers: buildCountedAnswers(40, itemKey, "great"),
+          counted_title_sha256: digests(itemKey),
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async () => {
+      committed = true;
+      throw new Error("Connection reset after commit");
+    });
+
+    await renderPage();
+    await clickButton("Continue (1 left)");
+    await dismissGuideIfShown();
+    await clickButton("Great");
+
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("This card changed since your earlier answer was saved.");
+    expect(host.textContent).not.toContain("Finished");
+    expect(host.textContent).not.toContain("Already saved as");
+  },
+);

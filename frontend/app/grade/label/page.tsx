@@ -477,8 +477,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     };
   }, [accessLevel, secret, mode, displayName, email, probeAttempt]);
 
+  const seedIdeasEvidence = useCallback((detail: UnifiedBatchDetailResponse) => {
+    if (!detail.batch_id.startsWith("label-guess-ideas-v1-")) return;
+    if (ideasSavedAnswersRef.current.batchId !== detail.batch_id) {
+      ideasSavedAnswersRef.current = { batchId: detail.batch_id, byKey: new Map() };
+    }
+    const seeded = (detail as { counted_answers?: unknown }).counted_answers;
+    if (!seeded || typeof seeded !== "object" || Array.isArray(seeded)) return;
+    const allowedValues = new Set(detail.choices.map((c) => c.value));
+    for (const [key, value] of Object.entries(seeded as Record<string, unknown>)) {
+      if (typeof value === "string" && allowedValues.has(value)) {
+        ideasSavedAnswersRef.current.byKey.set(key, value);
+      }
+    }
+  }, []);
+
   const loadSummary = useCallback(
     async (detail: UnifiedBatchDetailResponse, graderName: string) => {
+      seedIdeasEvidence(detail);
       const request = ++summaryRequest.current;
       const batchId = detail.batch_id;
       try {
@@ -599,7 +615,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         });
       }
     },
-    [secret, clearSecret, isAccountLabeler, read],
+    [secret, clearSecret, isAccountLabeler, read, seedIdeasEvidence],
   );
 
   const startBatch = useCallback(
@@ -716,7 +732,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setReconcilingIdeasSave(true);
       try {
         const refreshed = await read<
-          UnifiedBatchDetailResponse & { counted_answers?: Record<string, string>; grader?: string | null }
+          UnifiedBatchDetailResponse & {
+            counted_answers?: Record<string, string>;
+            counted_title_sha256?: Record<string, string>;
+            grader?: string | null;
+          }
         >(
           batchDetailPath(detailSnapshot.batch_id),
           secret,
@@ -757,6 +777,27 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         if (typeof countedRaw === "string" && allowedValues.has(countedRaw) && !stillPending) {
+          const displayedCard = detailSnapshot.items.find((it) => it.item_key === itemKey)?.card;
+          const displayedTitle =
+            displayedCard && "title" in displayedCard && typeof displayedCard.title === "string"
+              ? displayedCard.title.trim()
+              : "";
+          const displayedSha = displayedTitle ? sha256Hex(displayedTitle) : "";
+          const digestMap =
+            refreshed.counted_title_sha256 &&
+            typeof refreshed.counted_title_sha256 === "object" &&
+            !Array.isArray(refreshed.counted_title_sha256)
+              ? refreshed.counted_title_sha256
+              : undefined;
+          if (digestMap !== undefined) {
+            const savedSha = digestMap[itemKey];
+            if (!savedSha || typeof savedSha !== "string" || !displayedSha || savedSha !== displayedSha) {
+              setStaleWordingReload(true);
+              setUncertainIdeasItemKey(itemKey);
+              setError("This card changed since your earlier answer was saved. Reload this set before answering.");
+              return;
+            }
+          }
           if (ideasSavedAnswersRef.current.batchId !== detailSnapshot.batch_id) {
             ideasSavedAnswersRef.current = { batchId: detailSnapshot.batch_id, byKey: new Map() };
           }
