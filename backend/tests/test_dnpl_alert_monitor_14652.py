@@ -3026,3 +3026,169 @@ def test_overlapping_polls_never_clear_newer_outage_or_regress_state(monkeypatch
     )
     assert st_eq_seq == "written"
     assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["state_token"] == new_tok
+
+
+def test_uncertain_late_ok_or_failed_correction_clears_ack_for_retries():
+    """Checker FAIL (PR #16280 comment 7878489262): lost compensating /fail or lost OK reply."""
+
+    def _rcpt(source: str, w_start: datetime, w_end: datetime, *, errors: int = 0) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 25,
+            "committed": 20,
+            "preview_errors": errors,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    def _seed_at(store: dict[str, str], ts: datetime, count: int, *, kalshi_errors: int = 0) -> None:
+        for idx, src in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=10)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+            store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                _rcpt(
+                    src,
+                    ts - timedelta(seconds=65),
+                    ts - timedelta(seconds=5),
+                    errors=kalshi_errors if src == "kalshi" else 0,
+                )
+            )
+
+    class _SharedRedis(_FakeRedis):
+        def __init__(self, shared_data: dict[str, str]):
+            super().__init__()
+            self.data = shared_data
+
+        def get(self, key):
+            if self.fail_mget:
+                raise RuntimeError("redis get down")
+            return self.data.get(key)
+
+    t_b = T0 + timedelta(seconds=1)
+
+    def _run_scenario(mode: str) -> None:
+        reset_dnpl_alert_monitor_fallback_state()
+        shared: dict[str, str] = {}
+        receiver: list[str] = []
+        sig_lock = threading.Lock()
+        a_paused = threading.Event()
+        release_a = threading.Event()
+        a_result: dict = {}
+        fail_drop_left = {"count": 1 if mode in ("v1_drop_comp_fail", "v2b_lost_ok_reply_and_drop_comp") else 0}
+
+        def _ping_ok(env_name: str) -> bool:
+            if threading.current_thread().name == "thread-a":
+                a_paused.set()
+                assert release_a.wait(timeout=5.0)
+                if mode == "ctrl_ok_never_arrived":
+                    return False
+                with sig_lock:
+                    receiver.append(f"OK:{env_name}")
+                if mode in ("v2a_lost_ok_reply_comp_ok", "v2b_lost_ok_reply_and_drop_comp"):
+                    return False
+                return True
+            with sig_lock:
+                receiver.append(f"OK:{env_name}")
+            return True
+
+        def _ping_fail(env_name: str) -> bool:
+            if threading.current_thread().name == "thread-a" and fail_drop_left["count"] > 0:
+                fail_drop_left["count"] -= 1
+                return False
+            with sig_lock:
+                receiver.append(f"FAIL:{env_name}")
+            return True
+
+        workers = [_SharedRedis(shared) for _ in range(3)]
+        for idx, offset_s in enumerate((-180, -120, -60)):
+            ts = T0 + timedelta(seconds=offset_s)
+            _seed_at(shared, ts, 100 + idx * 25)
+            res = run_dnpl_alert_check(workers[0], now=ts, ping_ok=_ping_ok, ping_fail=_ping_fail)
+            if offset_s == -60:
+                assert res["status"] == "ok"
+
+        _seed_at(shared, T0, 200)
+        t_a = threading.Thread(
+            target=lambda: a_result.update(
+                run_dnpl_alert_check(workers[0], now=T0, ping_ok=_ping_ok, ping_fail=_ping_fail)
+            ),
+            name="thread-a",
+        )
+        t_a.start()
+        assert a_paused.wait(timeout=5.0)
+
+        # B observes fresh Kalshi preview error at T0+1s, delivers FAIL, persists acknowledged outage.
+        _seed_at(shared, t_b, 210, kalshi_errors=1)
+        b_res = run_dnpl_alert_check(workers[1], now=t_b, ping_ok=_ping_ok, ping_fail=_ping_fail)
+        assert b_res["status"] == "alert"
+        assert b_res["fail_ping_delivered"] is True
+        assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is True
+
+        release_a.set()
+        t_a.join(timeout=5.0)
+        assert not t_a.is_alive()
+
+        stored_after_a = json.loads(shared[MONITOR_STATE_REDIS_KEY])
+        assert stored_after_a["active_outage"] is True
+        assert stored_after_a["state_updated_at"] == t_b.isoformat()
+
+        if mode in ("v1_drop_comp_fail", "v2b_lost_ok_reply_and_drop_comp"):
+            # Undelivered compensating FAIL must clear fail_acknowledged so next poll retries.
+            assert stored_after_a["fail_acknowledged"] is False
+            assert receiver[-1] == f"OK:{HEARTBEAT_ENV_VAR}"
+        else:
+            # Successful correction or OK that never arrived ends at FAIL.
+            assert receiver[-1] == f"FAIL:{HEARTBEAT_ENV_VAR}"
+
+        # Poll at +61, +121, +181 across 3 workers with 1 new Kalshi preview error per minute.
+        retry_attempts = 0
+        for idx, offset_s in enumerate((61, 121, 181)):
+            ts = T0 + timedelta(seconds=offset_s)
+            _seed_at(shared, ts, 240 + idx * 30, kalshi_errors=1)
+            r_err = run_dnpl_alert_check(
+                workers[(idx + 2) % 3],
+                now=ts,
+                ping_ok=_ping_ok,
+                ping_fail=_ping_fail,
+            )
+            assert r_err["status"] == "alert"
+            if r_err["fail_ping_attempted"]:
+                retry_attempts += 1
+            assert receiver[-1] == f"FAIL:{HEARTBEAT_ENV_VAR}"
+
+        if mode in ("v1_drop_comp_fail", "v2b_lost_ok_reply_and_drop_comp"):
+            assert retry_attempts == 1
+        assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is True
+
+        # Three later clean advancing minutes allow genuine synthetic recovery.
+        for idx, offset_s in enumerate((241, 301, 361)):
+            ts = T0 + timedelta(seconds=offset_s)
+            _seed_at(shared, ts, 350 + idx * 30, kalshi_errors=0)
+            r_rec = run_dnpl_alert_check(
+                workers[idx % 3],
+                now=ts,
+                ping_ok=_ping_ok,
+                ping_fail=_ping_fail,
+            )
+        assert r_rec["status"] == "ok"
+        assert receiver[-1] == f"OK:{HEARTBEAT_ENV_VAR}"
+
+    for _run in range(6):
+        _run_scenario("v1_drop_comp_fail")
+        _run_scenario("v2a_lost_ok_reply_comp_ok")
+        _run_scenario("v2b_lost_ok_reply_and_drop_comp")
+    _run_scenario("ctrl_ok_never_arrived")
