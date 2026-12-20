@@ -487,7 +487,7 @@ local function preserve_on_superseded()
   if old_active == 1 and new_active == 1 then
     local ok_n, nxt = pcall(cjson.decode, payload)
     if ok_n and type(nxt) == 'table' then
-      if (old_acked == 1 or cur.outage_category == 'unavailable_evidence' or cur.evidence_unavailable == true or cur.fail_send_in_flight == true) and new_acked == 0 and is_escalation_over_warning(cur.outage_category, nxt.outage_category) then
+      if new_acked == 0 and is_escalation_over_warning(cur.outage_category, nxt.outage_category) then
         return
       end
       ratchet_evidence(cur, nxt, false)
@@ -794,7 +794,7 @@ if new_active == 1 and new_acked == 1 then
 end
 if new_ms == old_ms then
   local same_ms_escalation = false
-  if old_active == 1 and (old_acked == 1 or cur.outage_category == 'unavailable_evidence' or cur.evidence_unavailable == true or cur.fail_send_in_flight == true) and new_active == 1 and new_acked == 0 then
+  if old_active == 1 and new_active == 1 and new_acked == 0 then
     local ok_e, nxt_e = pcall(cjson.decode, payload)
     if ok_e and type(nxt_e) == 'table' then
       same_ms_escalation = is_escalation_over_warning(cur.outage_category, nxt_e.outage_category)
@@ -883,12 +883,6 @@ def _is_state_superseded(
         old_cat = existing.get("outage_category")
         same_ms_escalation = (
             old_active
-            and (
-                existing.get("fail_acknowledged") is True
-                or old_cat == "unavailable_evidence"
-                or existing.get("evidence_unavailable") is True
-                or existing.get("fail_send_in_flight") is True
-            )
             and new_active
             and not new_acked
             and old_cat in _NON_STOP_WARNING_CATEGORIES
@@ -1597,13 +1591,7 @@ def _persist_monitor_state_monotonic(
             ):
                 if old_active and new_active:
                     skip_escalation_burn = (
-                        (
-                            existing.get("fail_acknowledged") is True
-                            or existing.get("outage_category") == "unavailable_evidence"
-                            or existing.get("evidence_unavailable") is True
-                            or existing.get("fail_send_in_flight") is True
-                        )
-                        and not new_acked
+                        not new_acked
                         and existing.get("outage_category") in _NON_STOP_WARNING_CATEGORIES
                         and next_state.get("outage_category") in _ESCALATION_OVER_PREVIEW_ERRORS
                     )
@@ -3559,7 +3547,6 @@ def run_dnpl_alert_check(
             next_state["outage_opened_at"] = outage_anchor.isoformat()
             next_state["recovery_after"] = outage_anchor.isoformat()
             next_state["outage_category"] = result["category"]
-            next_state["evidence_unavailable"] = result["category"] == "unavailable_evidence"
             next_state["fail_acknowledged"] = False
             next_state["fail_attempts"] = 0
         else:
@@ -3582,7 +3569,6 @@ def run_dnpl_alert_check(
                     else outage_anchor.isoformat()
                 )
                 next_state["outage_category"] = escalation_cat
-                next_state["evidence_unavailable"] = False
                 next_state["fail_acknowledged"] = False
                 next_state["fail_attempts"] = 0
             else:
@@ -3592,7 +3578,6 @@ def run_dnpl_alert_check(
                 else:
                     next_state["recovery_after"] = prev_recovery_after or prev_opened_at or now.isoformat()
                 next_state["outage_category"] = prev_category or result["category"]
-                next_state["evidence_unavailable"] = result["category"] == "unavailable_evidence"
                 next_state["fail_acknowledged"] = prev_acked
                 next_state["fail_attempts"] = prev_attempts
             if uncertain_ok_active:
@@ -3641,7 +3626,6 @@ def run_dnpl_alert_check(
         persist_status = "error"
         written_token = ""
         if redis_client is not None:
-            next_state["fail_send_in_flight"] = not bool(next_state.get("fail_acknowledged"))
             persist_status, written_token = _persist_monitor_state_monotonic(
                 redis_client,
                 next_state,
@@ -3656,7 +3640,6 @@ def run_dnpl_alert_check(
                 # a fresh unacked outage so retries are never suppressed.
                 next_state["outage_id"] = uuid.uuid4().hex
                 next_state["fail_acknowledged"] = False
-                next_state["fail_send_in_flight"] = True
                 next_state["outage_opened_at"] = outage_anchor.isoformat()
                 next_state["recovery_after"] = outage_anchor.isoformat()
                 next_state["outage_category"] = result["category"]
@@ -3712,7 +3695,6 @@ def run_dnpl_alert_check(
                 send_ms = round((time.monotonic() - t_send) * 1000.0, 3)
                 if redis_write_ok:
                     next_state["fail_acknowledged"] = fail_ping_delivered
-                    next_state["fail_send_in_flight"] = False
                     ack_status, _ = _persist_monitor_state_monotonic(
                         redis_client,
                         next_state,
