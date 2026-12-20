@@ -517,6 +517,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [sessionSaved, setSessionSaved] = useState(0);
   const [sessionSkipped, setSessionSkipped] = useState(0);
   const sessionRetroAnswersRef = useRef<Map<string, { role: "single" | "pair"; bucket: string }>>(new Map());
+  const [retroConflictNotice, setRetroConflictNotice] = useState<string | null>(null);
   const sessionTally = `${sessionSaved} saved${sessionSkipped ? ` · ${sessionSkipped} skipped` : ""}`;
   const [dailyStatusMessage, setDailyStatusMessage] = useState<string | null>(null);
   const [dailyStreak, setDailyStreak] = useState<number>(0);
@@ -900,6 +901,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setSessionSaved(0);
       setSessionSkipped(0);
       sessionRetroAnswersRef.current.clear();
+      setRetroConflictNotice(null);
       setComparisonOmit(null);
       summaryRequest.current += 1;
       setSummary(null);
@@ -1160,6 +1162,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 if (refreshed?.batch_id === batchDetail.batch_id) {
                   setBatchDetail(refreshed);
                   setItemIdx(0);
+                  setRetroConflictNotice(detailMessage);
                   setError(detailMessage);
                   if (refreshed.items.length === 0) {
                     setStage("summary");
@@ -2430,6 +2433,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           >
             Last card: {lastCheckFeedback.line}
           </div>
+        )}
+
+        {retroConflictNotice && batchDetail?.batch_id.startsWith(PAIR_RETRO_PREFIX) && (
+          <p role="status" className="mt-2 text-sm text-text-secondary-strong">
+            {retroConflictNotice}
+          </p>
         )}
 
         {showPeerResults && (() => {

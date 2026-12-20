@@ -1835,3 +1835,53 @@ test("PAIR_RETRO 409 Already saved distinguishes saved answer from assignment dr
   expect(host.textContent).not.toContain("This set changed.");
   expect(detailCalls).toBe(2);
 });
+
+test("PAIR_RETRO 409 Already saved on last whole keeps saved message visible on summary", async () => {
+  const pairs = makePairs(5);
+  let detailCalls = 0;
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      return detailCalls === 1
+        ? makeDetail(14, pairs.slice(4))
+        : { ...makeDetail(15, []), already_completed: 15, items: [] };
+    }
+    if (path === batchSummaryPath(BATCH_ID)) {
+      return {
+        ...makeSummary(),
+        grader: "user:acct-a",
+        great_count: 4,
+        keep_count: 15,
+        answer_counts: { great: 4, keep: 15, fix: 0, dull: 0, drop: 0 },
+        labelers: [
+          {
+            grader: "user:acct-a",
+            done_count: 15,
+            total_items: 15,
+            great_count: 4,
+            keep_count: 15,
+            answer_counts: { great: 4, keep: 15, fix: 0, dull: 0, drop: 0 },
+          },
+        ],
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+
+  expect(host.textContent).toContain("Finished");
+  expect(host.textContent).toContain("Already saved as keep.");
+  expect(host.textContent).not.toContain("This set changed.");
+});
