@@ -64,14 +64,16 @@ function Column({ side, label }: { side: PairSide[]; label: string }) {
 }
 
 function PairSession() {
-  const { secret, mode, email, clearSecret } = useAdminAuth();
+  const { secret, mode, email, accountSessionId, clearSecret } = useAdminAuth();
   const isAccountMode = mode === "account";
   const secretRef = useRef(secret);
   secretRef.current = secret;
   const sessionKey = isAccountMode
-    ? email
-      ? `account:${email}`
-      : `account-token:${secret}`
+    ? accountSessionId != null
+      ? `account-session:${accountSessionId}`
+      : email
+        ? `account:${email}`
+        : `account-token:${secret}`
     : `secret:${secret}`;
   const sessionGenRef = useRef(0);
   const [ref, setRef] = useState<{ slate: string | null; pair: string | null } | null | undefined>(undefined);

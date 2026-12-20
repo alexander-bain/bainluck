@@ -18,6 +18,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import PairPage from "@/app/grade/pair/page";
 import { adminFetch, adminFetchJSON, AdminApiError } from "@/lib/adminFetch";
+import { adminAuthAccount, adminAuthRefreshToken } from "@/lib/adminAuthState";
 import { loadWaitingAdminGradingRows, probePair } from "@/lib/ranking/otherGradingInbox373";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -26,6 +27,7 @@ interface MockAuthState {
   secret: string;
   mode: "account" | "secret";
   email: string | null;
+  accountSessionId: number | null;
   accessLevel: "owner" | "admin" | "token";
   clearSecret: jest.Mock;
 }
@@ -34,6 +36,7 @@ const mockAuth: MockAuthState = {
   secret: "token-maya",
   mode: "account",
   email: "maya@example.com",
+  accountSessionId: 1,
   accessLevel: "owner",
   clearSecret: jest.fn(),
 };
@@ -143,6 +146,7 @@ describe("Call 528: Discover pair authenticated binding and verified completion"
     mockAuth.secret = "token-maya";
     mockAuth.mode = "account";
     mockAuth.email = "maya@example.com";
+    mockAuth.accountSessionId = 1;
     mockAuth.accessLevel = "owner";
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -378,6 +382,7 @@ describe("Call 528: Discover pair authenticated binding and verified completion"
     });
     mockAuth.secret = "token-devon";
     mockAuth.email = "devon@example.com";
+    mockAuth.accountSessionId = 2;
     await act(async () => {
       root?.render(React.createElement(PairPage));
     });
@@ -452,6 +457,7 @@ describe("Call 528: Discover pair authenticated binding and verified completion"
     // Switch to Devon before the 429 retry fires.
     mockAuth.secret = "token-devon";
     mockAuth.email = "devon@example.com";
+    mockAuth.accountSessionId = 2;
     await act(async () => {
       root?.render(React.createElement(PairPage));
     });
@@ -500,9 +506,10 @@ describe("Call 528: Discover pair authenticated binding and verified completion"
       clickButton(container, "Left is better");
     });
 
-    // Switch to a second account whose email is also null.
+    // Switch to a second account whose email is also null (new accountSessionId).
     mockAuth.secret = "token-account-b";
     mockAuth.email = null;
+    mockAuth.accountSessionId = 2;
     mockFetchJSON.mockResolvedValue(makeDeck({ already_picked: false }));
     await act(async () => {
       root?.render(React.createElement(PairPage));
@@ -555,5 +562,61 @@ describe("Call 528: Discover pair authenticated binding and verified completion"
     const afterInput = container.querySelector("input[placeholder='Your name']") as HTMLInputElement | null;
     expect(afterInput).not.toBeNull();
     expect(afterInput?.value).toBe("Maya");
+  });
+
+  it("same-account token refresh without email keeps selection and completes pending 429 retry (Checker 7891445064)", async () => {
+    mockAuth.email = null;
+    mockAuth.accountSessionId = 10;
+    mockAuth.secret = "token-maya-1";
+    mockFetchJSON.mockResolvedValue(makeDeck({ already_picked: false }));
+    const rateLimitRes = {
+      ok: false,
+      status: 429,
+      headers: { get: () => "0.06" },
+      clone: () => ({ json: async () => ({ retry_after: 0.06 }) }),
+      text: async () => JSON.stringify({ detail: "busy", retry_after: 0.06 }),
+      json: async () => ({ detail: "busy", retry_after: 0.06 }),
+    } as unknown as Response;
+    mockFetch
+      .mockResolvedValueOnce(rateLimitRes)
+      .mockResolvedValueOnce(jsonResponse({ status: "ok" }, 200));
+
+    await act(async () => {
+      root?.render(React.createElement(PairPage));
+    });
+    await flush();
+    await act(async () => {
+      clickRadio(container, "No");
+    });
+    await act(async () => {
+      clickButton(container, "Left is better");
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Same account, absent email, rotated bearer token -> accountSessionId unchanged.
+    mockAuth.secret = "token-maya-2";
+    await act(async () => {
+      root?.render(React.createElement(PairPage));
+    });
+    await flush();
+    expect(mockFetchJSON).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 120));
+    });
+    await flush();
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Saved: Left is better.");
+  });
+
+  it("adminAuthRefreshToken preserves accountSessionId while adminAuthAccount increments it", () => {
+    const first = adminAuthAccount("tok-1", null, "owner");
+    const refreshed = adminAuthRefreshToken(first, "tok-2");
+    const second = adminAuthAccount("tok-3", null, "owner");
+    expect(typeof first.accountSessionId).toBe("number");
+    expect(refreshed.accountSessionId).toBe(first.accountSessionId);
+    expect(refreshed.secret).toBe("tok-2");
+    expect(second.accountSessionId).not.toBe(first.accountSessionId);
   });
 });
