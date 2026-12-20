@@ -3002,7 +3002,7 @@ def test_overlapping_polls_never_clear_newer_outage_or_regress_state(monkeypatch
     eval_calls: list[tuple] = []
 
     class _EvalFakeRedis(_SharedRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch=0, new_acked=0, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch=0, new_acked=0, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             eval_calls.append((key, int(new_ms), int(new_active), str(expected_tok), int(new_epoch), int(new_acked)))
@@ -3375,7 +3375,7 @@ def test_ack_races_delayed_b_reply_and_delayed_c_read():
             return self.data.get(key)
 
     class _LuaSharedRedis(_PySharedRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked=0, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked=0, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -3701,7 +3701,7 @@ def test_second_outage_after_other_worker_recovery_never_reuses_stale_local_ack(
                 raise RuntimeError("redis get down")
             return self.data.get(key)
 
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked=0, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked=0, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -4020,7 +4020,7 @@ def test_same_millisecond_new_error_beats_healthy_write(monkeypatch):
                 raise RuntimeError("redis get down")
             return self.data.get(key)
 
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -4317,7 +4317,7 @@ def test_recovery_overlapping_new_problem_never_reuses_pre_ok_ack(monkeypatch):
                 raise RuntimeError("redis get down")
             return self.data.get(key)
 
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -4604,7 +4604,7 @@ def test_three_poll_overlap_after_503_never_accepts_stale_ack(monkeypatch):
             return self.data.get(key)
 
     class _LuaSharedRedis(_PySharedRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -4912,7 +4912,7 @@ def test_overlapping_polls_deduplicate_same_fault_after_200_ack(monkeypatch):
             return self.data.get(key)
 
     class _LuaSharedRedis(_PySharedRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -5207,7 +5207,7 @@ def test_second_poll_reading_during_first_send_deduplicates(monkeypatch):
             return self.data.get(key)
 
     class _LuaSharedRedis(_PySharedRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -5574,7 +5574,7 @@ def test_second_poll_newer_failure_evidence_prevents_early_recovery(monkeypatch)
             return self.data.get(key)
 
     class _LuaSharedRedis(_PySharedRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -5988,7 +5988,7 @@ def test_same_ms_503_retains_newer_failure_evidence_and_prevents_early_recovery(
             return self.data.get(key)
 
     class _LuaSharedRedis(_PySharedRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -6293,7 +6293,7 @@ def test_stale_clean_poll_overlapping_failure_both_orders(monkeypatch):
             return self.data.get(key)
 
     class _LuaSharedRedis(_PySharedRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -6604,7 +6604,7 @@ def test_delayed_failure_ratchet_blocks_in_flight_recovery_with_matching_token(m
             return self.data.get(key)
 
     class _LuaSharedRedis(_PySharedRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -6903,7 +6903,7 @@ def test_older_acked_alert_after_intervening_ok_reasserts_fresh_fail(monkeypatch
             return self.data.get(key)
 
     class _LuaSharedRedis(_PySharedRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -7504,7 +7504,7 @@ def test_post_ok_damaged_state_and_refused_error_signal_retry(monkeypatch):
             return self.data.get(key)
 
     class _LuaFaultRedis(_PyFaultRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw=""):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp="", new_seen_raw="", new_wins_raw=""):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -12227,7 +12227,7 @@ def test_late_retry_after_32_intervening_failures_suppressed_without_losing_unse
     from app.utils.dnpl_alert_monitor import _SEEN_FAILURE_IDS_MAX, _merge_observed_watermarks
 
     assert _SEEN_FAILURE_IDS_MAX == 32
-    assert "local function merge_observed_watermarks(target, donor)" in _MONITOR_STATE_ATOMIC_SET_LUA
+    assert "local function merge_observed_watermarks(target, donor, cur_is_donor)" in _MONITOR_STATE_ATOMIC_SET_LUA
     assert "last_observed_failure_end" in _MONITOR_STATE_ATOMIC_SET_LUA
 
     def _seed_live(store: dict[str, str], ts: datetime, count: int) -> None:
@@ -12310,6 +12310,8 @@ def test_late_retry_after_32_intervening_failures_suppressed_without_losing_unse
             payload, _ttl_s, _new_ms, new_active, _expected_tok, _new_epoch, _new_acked = args[:7]
             new_seen_raw = args[9] if len(args) > 9 else ""
             explicit_new_seen = json.loads(new_seen_raw) if new_seen_raw else None
+            new_wins_raw = args[10] if len(args) > 10 else ""
+            explicit_new_wins = json.loads(new_wins_raw) if new_wins_raw else None
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
@@ -12320,10 +12322,16 @@ def test_late_retry_after_32_intervening_failures_suppressed_without_losing_unse
                         nxt,
                         cur,
                         incoming_seen_ids=explicit_new_seen,
+                        incoming_windows=explicit_new_wins,
                         cur_is_donor=True,
                     )
                     if old_active == 1 and int(new_active) == 1
-                    else _merge_observed_watermarks(nxt, cur)
+                    else _merge_observed_watermarks(
+                        nxt,
+                        cur,
+                        incoming_windows=explicit_new_wins,
+                        cur_is_donor=True,
+                    )
                 )
                 self.data[key] = json.dumps(merged_doc)
                 return 1
@@ -12570,6 +12578,8 @@ def test_separate_earlier_unseen_incident_alerts_while_covered_interval_stays_qu
             payload, _ttl_s, _new_ms, new_active, _expected_tok, _new_epoch, _new_acked = args[:7]
             new_seen_raw = args[9] if len(args) > 9 else ""
             explicit_new_seen = json.loads(new_seen_raw) if new_seen_raw else None
+            new_wins_raw = args[10] if len(args) > 10 else ""
+            explicit_new_wins = json.loads(new_wins_raw) if new_wins_raw else None
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
@@ -12580,10 +12590,16 @@ def test_separate_earlier_unseen_incident_alerts_while_covered_interval_stays_qu
                         nxt,
                         cur,
                         incoming_seen_ids=explicit_new_seen,
+                        incoming_windows=explicit_new_wins,
                         cur_is_donor=True,
                     )
                     if old_active == 1 and int(new_active) == 1
-                    else _merge_observed_watermarks(nxt, cur)
+                    else _merge_observed_watermarks(
+                        nxt,
+                        cur,
+                        incoming_windows=explicit_new_wins,
+                        cur_is_donor=True,
+                    )
                 )
                 self.data[key] = json.dumps(merged_doc)
                 return 1
@@ -12841,6 +12857,8 @@ def test_concurrent_writers_older_interval_boundary_id_preserved(monkeypatch):
             payload, _ttl_s, _new_ms, new_active, _expected_tok, _new_epoch, _new_acked = args[:7]
             new_seen_raw = args[9] if len(args) > 9 else ""
             explicit_new_seen = json.loads(new_seen_raw) if new_seen_raw else None
+            new_wins_raw = args[10] if len(args) > 10 else ""
+            explicit_new_wins = json.loads(new_wins_raw) if new_wins_raw else None
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
@@ -12851,10 +12869,16 @@ def test_concurrent_writers_older_interval_boundary_id_preserved(monkeypatch):
                         nxt,
                         cur,
                         incoming_seen_ids=explicit_new_seen,
+                        incoming_windows=explicit_new_wins,
                         cur_is_donor=True,
                     )
                     if old_active == 1 and int(new_active) == 1
-                    else _merge_observed_watermarks(nxt, cur)
+                    else _merge_observed_watermarks(
+                        nxt,
+                        cur,
+                        incoming_windows=explicit_new_wins,
+                        cur_is_donor=True,
+                    )
                 )
                 self.data[key] = json.dumps(merged_doc)
                 return 1
@@ -12990,3 +13014,263 @@ def test_concurrent_writers_older_interval_boundary_id_preserved(monkeypatch):
     _seed_live(shared_leg, t_120 + timedelta(milliseconds=100), 300)
     r_leg = run_dnpl_alert_check(cli_leg, now=t_120 + timedelta(milliseconds=100), ping_ok=lambda _e: True, ping_fail=lambda _e: True)
     assert r_leg["status"] == "alert"
+
+
+def test_boundary_end_ids_evict_oldest_and_keep_newest_eight_on_persistence(monkeypatch):
+    """Coordinator 7884057021: adding 9th ID at one window_end keeps newest 8 (2..9) on persistence."""
+    from app.utils.dnpl_alert_monitor import (
+        _merge_observed_failure_windows,
+        _merge_observed_watermarks,
+        _persist_monitor_state_monotonic,
+    )
+
+    assert "local function merge_cur_and_nxt_windows(src, cur_wins, nxt_wins)" in _MONITOR_STATE_ATOMIC_SET_LUA
+    assert "local new_wins_raw = ARGV[11] or ''" in _MONITOR_STATE_ATOMIC_SET_LUA
+
+    t0 = T0.replace(microsecond=0)
+    t_60 = t0 + timedelta(seconds=60)
+    first_eight = [f"id-{i}" for i in range(1, 9)]
+    expected_newest_eight = [f"id-{i}" for i in range(2, 10)]
+
+    # 1. Direct _persist_monitor_state_monotonic checks on Python fallback and simulated Lua.
+    class _DeltaRedis(_FakeRedis):
+        def __init__(self, shared: dict[str, str], *, backend: str):
+            super().__init__()
+            self.data = shared
+            self._backend = backend
+
+        def __getattribute__(self, name: str):
+            if name == "eval" and object.__getattribute__(self, "_backend") == "python":
+                raise AttributeError("eval disabled for python backend")
+            return object.__getattribute__(self, name)
+
+        def get(self, key):
+            return self.data.get(key)
+
+        def delete(self, key):
+            self.data.pop(key, None)
+
+        def eval(self, script, numkeys, key, *args):
+            if script == _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA:
+                return 0
+            assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+            payload, _ttl_s, _new_ms, new_active, _expected_tok, _new_epoch, _new_acked = args[:7]
+            new_seen_raw = args[9] if len(args) > 9 else ""
+            new_wins_raw = args[10] if len(args) > 10 else ""
+            explicit_new_seen = json.loads(new_seen_raw) if new_seen_raw else None
+            explicit_new_wins = json.loads(new_wins_raw) if new_wins_raw else None
+            cur_raw = self.data.get(key)
+            if cur_raw is not None:
+                cur = json.loads(cur_raw)
+                nxt = json.loads(payload)
+                old_active = 1 if cur.get("active_outage") is True else 0
+                if old_active == 1 and int(new_active) == 1:
+                    merged_doc = _ratchet_active_outage_evidence(
+                        nxt,
+                        cur,
+                        incoming_seen_ids=explicit_new_seen,
+                        incoming_windows=explicit_new_wins,
+                        cur_is_donor=True,
+                    )
+                else:
+                    merged_doc = _merge_observed_watermarks(
+                        nxt,
+                        cur,
+                        incoming_windows=explicit_new_wins,
+                        cur_is_donor=True,
+                    )
+                self.data[key] = json.dumps(merged_doc)
+                return 1
+            self.data[key] = payload
+            return 1
+
+    for backend in ("python", "lua"):
+        for old_active, new_active in ((False, True), (True, True), (False, False)):
+            shared: dict[str, str] = {
+                MONITOR_STATE_REDIS_KEY: json.dumps({
+                    "active_outage": old_active,
+                    "fail_acknowledged": False,
+                    "fail_retry_epoch": 1,
+                    "state_token": "tok-8",
+                    "state_updated_at": t_60.isoformat(),
+                    "state_updated_at_ms": int(round(t_60.timestamp() * 1000)),
+                    "seen_failure_ids": first_eight,
+                    "sources": {
+                        "kalshi": {
+                            "last_observed_failure_end": t_60.isoformat(),
+                            "last_observed_failure_id": "id-8",
+                            "observed_failure_windows": [[t0.isoformat(), t_60.isoformat(), first_eight]],
+                        }
+                    },
+                })
+            }
+            delta = {"kalshi": [[t0.isoformat(), t_60.isoformat(), ["id-9"]]]}
+            next_wins = _merge_observed_failure_windows(
+                [[t0.isoformat(), t_60.isoformat(), first_eight]],
+                delta["kalshi"],
+            )
+            assert next_wins == [[t0.isoformat(), t_60.isoformat(), expected_newest_eight]]
+            next_state = {
+                "active_outage": new_active,
+                "fail_acknowledged": False,
+                "fail_retry_epoch": 1,
+                "seen_failure_ids": expected_newest_eight,
+                "sources": {
+                    "kalshi": {
+                        "last_observed_failure_end": t_60.isoformat(),
+                        "last_observed_failure_id": "id-9",
+                        "observed_failure_windows": next_wins,
+                    }
+                },
+            }
+            cli = _DeltaRedis(shared, backend=backend)
+            status, _ = _persist_monitor_state_monotonic(
+                cli,
+                next_state,
+                t_60 + timedelta(seconds=1),
+                expected_token="tok-8",
+                new_failure_ids=["id-9"],
+                new_observed_windows=delta,
+            )
+            assert status == "written", (backend, old_active, new_active, status)
+            saved_wins = json.loads(shared[MONITOR_STATE_REDIS_KEY])["sources"]["kalshi"]["observed_failure_windows"]
+            assert saved_wins == [[t0.isoformat(), t_60.isoformat(), expected_newest_eight]], (
+                backend,
+                old_active,
+                new_active,
+                saved_wins,
+            )
+
+            # Delayed poll carrying no new window must keep newest 8 untouched.
+            stale_status, _ = _persist_monitor_state_monotonic(
+                cli,
+                {
+                    "active_outage": new_active,
+                    "fail_acknowledged": False,
+                    "fail_retry_epoch": 1,
+                    "seen_failure_ids": first_eight,
+                    "sources": {
+                        "kalshi": {
+                            "last_observed_failure_end": t_60.isoformat(),
+                            "last_observed_failure_id": "id-8",
+                            "observed_failure_windows": [[t0.isoformat(), t_60.isoformat(), first_eight]],
+                        }
+                    },
+                },
+                t_60 + timedelta(seconds=2),
+                expected_token="tok-8",
+                new_failure_ids=[],
+                new_observed_windows={},
+            )
+            assert stale_status in ("written", "superseded", "already_acked")
+            after_stale = json.loads(shared[MONITOR_STATE_REDIS_KEY])["sources"]["kalshi"]["observed_failure_windows"]
+            assert after_stale == [[t0.isoformat(), t_60.isoformat(), expected_newest_eight]], (backend, after_stale)
+
+            # Repeating an already-retained ID ("id-8") keeps newest 8 untouched.
+            _persist_monitor_state_monotonic(
+                cli,
+                next_state,
+                t_60 + timedelta(seconds=3),
+                expected_token="tok-8",
+                new_failure_ids=[],
+                new_observed_windows={"kalshi": [[t0.isoformat(), t_60.isoformat(), ["id-8"]]]},
+            )
+            after_repeat = json.loads(shared[MONITOR_STATE_REDIS_KEY])["sources"]["kalshi"]["observed_failure_windows"]
+            assert after_repeat == [[t0.isoformat(), t_60.isoformat(), expected_newest_eight]], (backend, after_repeat)
+
+    # 2. Full run_dnpl_alert_check end-to-end: 8 distinct IDs at [t0, t_60], then 9th ID persists 2..9.
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    for backend in ("python", "lua"):
+        reset_dnpl_alert_monitor_fallback_state()
+        shared = {}
+        cli = _DeltaRedis(shared, backend=backend)
+        for idx, off in enumerate((-120, -60, 0)):
+            ts = t0 + timedelta(seconds=off)
+            for s_idx, s in enumerate(("kalshi", "polymarket")):
+                shared[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                    "bound": True,
+                    "authority_state": "ready",
+                    "incarnation": 4,
+                    "frames_published_total": 100 + idx * 20 + s_idx * 100,
+                    "last_frame_published_at": (ts - timedelta(seconds=1)).isoformat(),
+                    "dyno": "worker-ws.1",
+                })
+                shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps({
+                    "source": s,
+                    "window_start": (ts - timedelta(seconds=60)).isoformat(),
+                    "window_end": ts.isoformat(),
+                    "window_end_ms": int(round(ts.timestamp() * 1000)),
+                    "window_s": 60.0,
+                    "published": 20,
+                    "committed": 10,
+                    "preview_errors": 0,
+                    "authority_refused": 0,
+                    "revoked": 0,
+                    "unpreviewed": 0,
+                    "emitted_at": (ts + timedelta(milliseconds=10)).isoformat(),
+                    "emitted_at_ms": int(round(ts.timestamp() * 1000)) + 10,
+                    "dyno": "worker-ws.1",
+                    "partial": False,
+                })
+            run_dnpl_alert_check(cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        seed_state = json.loads(shared[MONITOR_STATE_REDIS_KEY])
+        seed_state["active_outage"] = False
+        seed_state["seen_failure_ids"] = list(first_eight)
+        seed_state["sources"] = {
+            "kalshi": {
+                "last_observed_failure_end": t_60.isoformat(),
+                "last_observed_failure_id": "id-8",
+                "observed_failure_windows": [[t0.isoformat(), t_60.isoformat(), list(first_eight)]],
+            }
+        }
+        shared[MONITOR_STATE_REDIS_KEY] = json.dumps(seed_state)
+        t_120 = t0 + timedelta(seconds=120)
+        for s_idx, s in enumerate(("kalshi", "polymarket")):
+            shared[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": 300 + s_idx * 100,
+                "last_frame_published_at": (t_120 - timedelta(seconds=1)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+            shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps({
+                "source": s,
+                "window_start": t_60.isoformat(),
+                "window_end": t_120.isoformat(),
+                "window_end_ms": int(round(t_120.timestamp() * 1000)),
+                "window_s": 60.0,
+                "published": 20,
+                "committed": 10,
+                "preview_errors": 0,
+                "authority_refused": 0,
+                "revoked": 0,
+                "unpreviewed": 0,
+                "emitted_at": (t_120 + timedelta(milliseconds=10)).isoformat(),
+                "emitted_at_ms": int(round(t_120.timestamp() * 1000)) + 10,
+                "dyno": "worker-ws.1",
+                "partial": False,
+            })
+        shared[f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi"] = json.dumps({
+            "source": "kalshi",
+            "window_start": t0.isoformat(),
+            "window_end": t_60.isoformat(),
+            "window_end_ms": int(round(t_60.timestamp() * 1000)),
+            "window_s": 60.0,
+            "published": 20,
+            "committed": 10,
+            "preview_errors": 1,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": (t_60 + timedelta(milliseconds=10)).isoformat(),
+            "emitted_at_ms": int(round(t_60.timestamp() * 1000)) + 10,
+            "dyno": "worker-ws.1",
+            "partial": False,
+            "failure_id": "id-9",
+        })
+        res = run_dnpl_alert_check(cli, now=t_120 + timedelta(milliseconds=100), ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        assert res["status"] == "alert", (backend, res)
+        saved_end = json.loads(shared[MONITOR_STATE_REDIS_KEY])["sources"]["kalshi"]["observed_failure_windows"]
+        assert saved_end == [[t0.isoformat(), t_60.isoformat(), expected_newest_eight]], (backend, saved_end)

@@ -138,6 +138,15 @@ if has_explicit_new_seen then
     explicit_new_seen = decoded_s
   end
 end
+local new_wins_raw = ARGV[11] or ''
+local has_explicit_new_wins = (new_wins_raw ~= '')
+local explicit_new_wins = nil
+if has_explicit_new_wins then
+  local ok_w, decoded_w = pcall(cjson.decode, new_wins_raw)
+  if ok_w and type(decoded_w) == 'table' then
+    explicit_new_wins = decoded_w
+  end
+end
 
 if not cur_raw then
   redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
@@ -322,7 +331,15 @@ local function merge_observed_windows(a, b)
   return out
 end
 
-local function merge_observed_watermarks(target, donor)
+local function merge_cur_and_nxt_windows(src, cur_wins, nxt_wins)
+  if has_explicit_new_wins and type(cur_wins) == 'table' and #cur_wins > 0 then
+    local inc_w = (type(explicit_new_wins) == 'table') and explicit_new_wins[src] or nil
+    return merge_observed_windows(cur_wins, inc_w)
+  end
+  return merge_observed_windows(cur_wins, nxt_wins)
+end
+
+local function merge_observed_watermarks(target, donor, cur_is_donor)
   if type(donor.sources) ~= 'table' then
     return
   end
@@ -352,7 +369,12 @@ local function merge_observed_watermarks(target, donor)
         elseif dk == nil and tk == nil and (type(t_id) ~= 'string' or t_id == '') and has_d_id then
           t_src.last_observed_failure_id = d_id
         end
-        local merged_wins = merge_observed_windows(t_src.observed_failure_windows, d_wins)
+        local merged_wins = nil
+        if cur_is_donor then
+          merged_wins = merge_cur_and_nxt_windows(src, d_wins, t_src.observed_failure_windows)
+        else
+          merged_wins = merge_cur_and_nxt_windows(src, t_src.observed_failure_windows, d_wins)
+        end
         if merged_wins ~= nil then
           t_src.observed_failure_windows = merged_wins
         end
@@ -366,8 +388,8 @@ local function merge_observed_watermarks(target, donor)
   end
 end
 
-local function ratchet_evidence(target, donor)
-  merge_observed_watermarks(target, donor)
+local function ratchet_evidence(target, donor, cur_is_donor)
+  merge_observed_watermarks(target, donor, cur_is_donor)
   local rec = max_iso(target.recovery_after, donor.recovery_after)
   if rec ~= nil then
     target.recovery_after = rec
@@ -410,7 +432,7 @@ local function preserve_on_superseded()
   if old_active == 1 and new_active == 1 then
     local ok_n, nxt = pcall(cjson.decode, payload)
     if ok_n and type(nxt) == 'table' then
-      ratchet_evidence(cur, nxt)
+      ratchet_evidence(cur, nxt, false)
       local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
       if seen ~= nil then
         cur.seen_failure_ids = seen
@@ -545,7 +567,7 @@ if new_ms < old_ms then
       if best_ts ~= nil then
         nxt.state_updated_at = best_ts
       end
-      ratchet_evidence(nxt, cur)
+      ratchet_evidence(nxt, cur, true)
       local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
       if seen ~= nil then
         nxt.seen_failure_ids = seen
@@ -628,7 +650,7 @@ if new_active == 1 and old_active == 1 and old_acked == 1
           cur_src.last_failure_at = max_iso(old_lf, inc_src.last_failure_at)
           cur_src.receipt_recovery_after = max_iso(old_rr, inc_src.receipt_recovery_after)
           cur_src.last_receipt_window_end = max_iso(old_rw, inc_src.last_receipt_window_end)
-          local merged_ow = merge_observed_windows(old_ow, inc_src.observed_failure_windows)
+          local merged_ow = merge_cur_and_nxt_windows(src, old_ow, inc_src.observed_failure_windows)
           if merged_ow ~= nil then
             cur_src.observed_failure_windows = merged_ow
           end
@@ -688,7 +710,7 @@ end
 if old_active == 1 and new_active == 1 then
   local ok_n, nxt = pcall(cjson.decode, payload)
   if ok_n and type(nxt) == 'table' then
-    ratchet_evidence(nxt, cur)
+    ratchet_evidence(nxt, cur, true)
     local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
     if seen ~= nil then
       nxt.seen_failure_ids = seen
@@ -705,7 +727,7 @@ if (type(cur.seen_failure_ids) == 'table' and #cur.seen_failure_ids > 0) or type
     if seen ~= nil then
       nxt.seen_failure_ids = seen
     end
-    merge_observed_watermarks(nxt, cur)
+    merge_observed_watermarks(nxt, cur, true)
     redis.call('SET', KEYS[1], cjson.encode(nxt), 'EX', ttl_s)
     return 1
   end
@@ -928,7 +950,24 @@ def _merge_observed_failure_windows(*window_lists: Any) -> list[list[Any]]:
     return out
 
 
-def _merge_observed_watermarks(target: dict[str, Any], donor: dict[str, Any]) -> dict[str, Any]:
+def _merge_cur_and_nxt_windows(
+    src: str,
+    cur_wins: Any,
+    nxt_wins: Any,
+    incoming_windows: Optional[dict[str, list[list[Any]]]] = None,
+) -> list[list[Any]]:
+    if incoming_windows is not None and isinstance(cur_wins, (list, tuple)) and len(cur_wins) > 0:
+        return _merge_observed_failure_windows(cur_wins, incoming_windows.get(src))
+    return _merge_observed_failure_windows(cur_wins, nxt_wins)
+
+
+def _merge_observed_watermarks(
+    target: dict[str, Any],
+    donor: dict[str, Any],
+    *,
+    incoming_windows: Optional[dict[str, list[list[Any]]]] = None,
+    cur_is_donor: bool = False,
+) -> dict[str, Any]:
     """Monotonically merge per-source observed failure watermark, ID, and coalesced intervals."""
     donor_sources = donor.get("sources")
     if not isinstance(donor_sources, dict):
@@ -963,7 +1002,20 @@ def _merge_observed_watermarks(target: dict[str, Any], donor: dict[str, Any]) ->
             t_src["last_observed_failure_id"] = d_id
         elif d_end_dt is None and t_end_dt is None and not t_id and has_d_id:
             t_src["last_observed_failure_id"] = d_id
-        merged_wins = _merge_observed_failure_windows(t_src.get("observed_failure_windows"), d_wins)
+        if cur_is_donor:
+            merged_wins = _merge_cur_and_nxt_windows(
+                src,
+                d_wins,
+                t_src.get("observed_failure_windows"),
+                incoming_windows,
+            )
+        else:
+            merged_wins = _merge_cur_and_nxt_windows(
+                src,
+                t_src.get("observed_failure_windows"),
+                d_wins,
+                incoming_windows,
+            )
         if merged_wins:
             t_src["observed_failure_windows"] = merged_wins
         t_sources[src] = t_src
@@ -980,10 +1032,16 @@ def _ratchet_active_outage_evidence(
     donor: dict[str, Any],
     *,
     incoming_seen_ids: Optional[list[str]] = None,
+    incoming_windows: Optional[dict[str, list[list[Any]]]] = None,
     cur_is_donor: bool = False,
 ) -> dict[str, Any]:
     """Monotonically advance recovery_after and per-source failure/receipt timestamps only."""
-    result = _merge_observed_watermarks(target, donor)
+    result = _merge_observed_watermarks(
+        target,
+        donor,
+        incoming_windows=incoming_windows,
+        cur_is_donor=cur_is_donor,
+    )
     if cur_is_donor:
         merged_seen = _merge_cur_and_nxt_seen(
             donor.get("seen_failure_ids"),
@@ -1040,6 +1098,7 @@ def _merge_acked_outage_state(
     incoming: dict[str, Any],
     *,
     incoming_seen_ids: Optional[list[str]] = None,
+    incoming_windows: Optional[dict[str, list[list[Any]]]] = None,
 ) -> dict[str, Any]:
     """Merge newer outage evidence into an already-acknowledged outage without dropping ack."""
     merged = dict(existing)
@@ -1103,7 +1162,12 @@ def _merge_acked_outage_state(
             cur_src["last_receipt_window_end"] = best_rw
         else:
             cur_src.pop("last_receipt_window_end", None)
-        merged_ow = _merge_observed_failure_windows(old_ow, inc_src.get("observed_failure_windows"))
+        merged_ow = _merge_cur_and_nxt_windows(
+            src,
+            old_ow,
+            inc_src.get("observed_failure_windows"),
+            incoming_windows,
+        )
         if merged_ow:
             cur_src["observed_failure_windows"] = merged_ow
         ok_old = _parse_iso_dt(old_oe)
@@ -1134,6 +1198,7 @@ def _persist_monitor_state_monotonic(
     *,
     expected_token: str = "__UNOBSERVED__",
     new_failure_ids: Optional[list[str]] = None,
+    new_observed_windows: Optional[dict[str, list[list[Any]]]] = None,
 ) -> tuple[str, str]:
     """Persist ``next_state`` only if it does not regress ``MONITOR_STATE_REDIS_KEY``.
 
@@ -1169,6 +1234,7 @@ def _persist_monitor_state_monotonic(
                 new_outage_id,
                 new_fp,
                 json.dumps(new_failure_ids) if new_failure_ids is not None else "",
+                json.dumps(new_observed_windows) if new_observed_windows is not None else "",
             )
             res_code = int(res)
             if res_code == 1:
@@ -1245,6 +1311,7 @@ def _persist_monitor_state_monotonic(
                     existing,
                     next_state,
                     incoming_seen_ids=new_failure_ids,
+                    incoming_windows=new_observed_windows,
                 )
                 try:
                     redis_client.set(
@@ -1307,6 +1374,7 @@ def _persist_monitor_state_monotonic(
                         next_state,
                         existing,
                         incoming_seen_ids=new_failure_ids,
+                        incoming_windows=new_observed_windows,
                         cur_is_donor=True,
                     )
                     accepted["state_updated_at_ms"] = max(old_ms, new_ms)
@@ -1336,6 +1404,7 @@ def _persist_monitor_state_monotonic(
                         existing,
                         next_state,
                         incoming_seen_ids=new_failure_ids,
+                        incoming_windows=new_observed_windows,
                     )
                     try:
                         redis_client.set(
@@ -1354,11 +1423,17 @@ def _persist_monitor_state_monotonic(
                         next_state,
                         existing,
                         incoming_seen_ids=new_failure_ids,
+                        incoming_windows=new_observed_windows,
                         cur_is_donor=True,
                     )
                 )
             elif existing is not None and (existing.get("seen_failure_ids") or isinstance(existing.get("sources"), dict)):
-                merged_doc = _merge_observed_watermarks(next_state, existing)
+                merged_doc = _merge_observed_watermarks(
+                    next_state,
+                    existing,
+                    incoming_windows=new_observed_windows,
+                    cur_is_donor=True,
+                )
                 merged_seen = _merge_cur_and_nxt_seen(
                     existing.get("seen_failure_ids"),
                     next_state.get("seen_failure_ids"),
@@ -2454,6 +2529,7 @@ def _clear_active_outage_ack(
             cur_dt,
             expected_token=cur_tok,
             new_failure_ids=[],
+            new_observed_windows={},
         )
         if clear_status == "written":
             cleared_written = True
@@ -2810,6 +2886,7 @@ def run_dnpl_alert_check(
                 now,
                 expected_token=expected_token,
                 new_failure_ids=[],
+                new_observed_windows={},
             )
             if persist_status == "written":
                 redis_write_ok = True
@@ -2854,6 +2931,7 @@ def run_dnpl_alert_check(
                 now,
                 expected_token=expected_token,
                 new_failure_ids=[],
+                new_observed_windows={},
             )
             if persist_status == "superseded":
                 superseded = True
@@ -3001,6 +3079,7 @@ def run_dnpl_alert_check(
                 seen_failure_ids,
                 list(new_observed_failure_ids.values()),
             )
+        new_observed_windows: dict[str, list[list[Any]]] = {}
         if new_observed_failure_meta:
             ns_sources = (
                 {k: dict(v) if isinstance(v, dict) else v for k, v in next_state.get("sources", {}).items()}
@@ -3020,6 +3099,7 @@ def run_dnpl_alert_check(
                     win_entry: list[Any] = [f_start.isoformat(), f_end.isoformat()]
                     if f_id:
                         win_entry.append([f_id])
+                    new_observed_windows[f_src] = [win_entry]
                     cur_ns["observed_failure_windows"] = _merge_observed_failure_windows(
                         cur_ns.get("observed_failure_windows"),
                         [win_entry],
@@ -3036,6 +3116,7 @@ def run_dnpl_alert_check(
                 now,
                 expected_token=expected_token,
                 new_failure_ids=list(new_observed_failure_ids.values()),
+                new_observed_windows=new_observed_windows,
             )
             if persist_status == "needs_fresh_fail":
                 # Current Redis state is healthy, unacknowledged under another token,
@@ -3058,6 +3139,7 @@ def run_dnpl_alert_check(
                     now,
                     expected_token=expected_token,
                     new_failure_ids=list(new_observed_failure_ids.values()),
+                    new_observed_windows=new_observed_windows,
                 )
             if persist_status in ("written", "already_acked") and new_observed_failure_ids:
                 for f_src, f_id in new_observed_failure_ids.items():
@@ -3098,6 +3180,7 @@ def run_dnpl_alert_check(
                         now,
                         expected_token=written_token,
                         new_failure_ids=[],
+                        new_observed_windows={},
                     )
                     if ack_status in ("superseded", "needs_fresh_fail", "already_acked"):
                         superseded = True
