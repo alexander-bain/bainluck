@@ -1838,6 +1838,54 @@ def _clear_active_outage_ack(
     return (cleared_written, alert_channel)
 
 
+def _select_newer_monitor_state(
+    redis_state: dict[str, Any],
+    fallback: dict[str, Any],
+) -> dict[str, Any]:
+    """Choose the authoritative monitor state between Redis and local fallback."""
+    r_epoch = _nonneg_int(redis_state.get("fail_retry_epoch")) or 0
+    f_epoch = _nonneg_int(fallback.get("fail_retry_epoch")) or 0
+    if r_epoch > f_epoch:
+        return redis_state
+    if f_epoch > r_epoch:
+        return fallback
+
+    r_ts = _parse_iso_dt(redis_state.get("state_updated_at"))
+    f_ts = _parse_iso_dt(fallback.get("state_updated_at"))
+    if f_ts is not None and r_ts is not None:
+        if f_ts > r_ts:
+            return fallback
+        if r_ts > f_ts:
+            return redis_state
+    elif f_ts is not None:
+        return fallback
+    elif r_ts is not None:
+        return redis_state
+
+    r_ms = _nonneg_int(redis_state.get("state_updated_at_ms"))
+    f_ms = _nonneg_int(fallback.get("state_updated_at_ms"))
+    if f_ms is not None and r_ms is not None:
+        if f_ms > r_ms:
+            return fallback
+        if r_ms > f_ms:
+            return redis_state
+
+    r_active = redis_state.get("active_outage") is True
+    f_active = fallback.get("active_outage") is True
+    if f_active and not r_active:
+        return fallback
+    if r_active and not f_active:
+        return redis_state
+
+    if r_active and f_active:
+        if redis_state.get("fail_acknowledged") is not True:
+            return redis_state
+        if fallback.get("fail_acknowledged") is not True:
+            return fallback
+
+    return redis_state
+
+
 def run_dnpl_alert_check(
     redis_client=None,
     *,
@@ -1894,21 +1942,7 @@ def run_dnpl_alert_check(
     previous_state: dict[str, Any] = {}
     state_record_missing = False
     if redis_state is not None and fallback is not None:
-        r_ts = _parse_iso_dt(redis_state.get("state_updated_at"))
-        f_ts = _parse_iso_dt(fallback.get("state_updated_at"))
-        if f_ts is not None and r_ts is not None:
-            if f_ts > r_ts:
-                previous_state = fallback
-            elif r_ts > f_ts:
-                previous_state = redis_state
-            else:
-                previous_state = fallback if fallback.get("active_outage") is True else redis_state
-        elif f_ts is not None:
-            previous_state = fallback
-        elif r_ts is not None:
-            previous_state = redis_state
-        else:
-            previous_state = fallback if fallback.get("active_outage") is True else redis_state
+        previous_state = _select_newer_monitor_state(redis_state, fallback)
     elif fallback is not None:
         previous_state = fallback
     elif redis_state is not None:
