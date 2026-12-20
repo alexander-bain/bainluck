@@ -4927,6 +4927,7 @@ async def post_unified_label_answer(
             }
             return {
                 "status": "ok",
+                "already_saved": True,
                 "batch_id": body.batch_id,
                 "surface": surface,
                 "item_key": body.item_key,

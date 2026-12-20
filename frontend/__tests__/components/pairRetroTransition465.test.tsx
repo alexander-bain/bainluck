@@ -4531,3 +4531,101 @@ test.each([
     }
   },
 );
+
+test.each([
+  { role: "owner" as const, startDone: 7, bSavedDone: 9, stage: "singles" as const, mode: "firstReceiptOnly" as const },
+  { role: "labeler" as const, startDone: 10, bSavedDone: 12, stage: "wholes" as const, mode: "firstReceiptOnly" as const },
+  { role: "owner" as const, startDone: 7, bSavedDone: 9, stage: "singles" as const, mode: "serverAlreadySaved" as const },
+  { role: "labeler" as const, startDone: 10, bSavedDone: 12, stage: "wholes" as const, mode: "serverAlreadySaved" as const },
+])(
+  "two-view matching retry 200 reconciles from first receipt or server already_saved ($role, $stage, $mode)",
+  async ({ role, startDone, bSavedDone, stage, mode }) => {
+    const prevAccess = mockAccess;
+    const prevUid = mockUid;
+    mockAccess = role;
+    mockUid = `acct-as-${role}-${stage}-${mode}`;
+    const graderName = `user:${mockUid}`;
+    const singles = makeSingles(10);
+    const pairs = makePairs(5);
+    const batchId = `label-pair-retro-v1-as-${role}-${stage}-${mode}`;
+    const sha = "d".repeat(64);
+    const makeAsDetail = (done: number) => ({
+      ...makeDetail(done, done < 10 ? singles.slice(done) : pairs.slice(done - 10)),
+      batch_id: batchId,
+      grader: graderName,
+      assignment_sha256: sha,
+    });
+
+    try {
+      window.history.replaceState({}, "", `/grade/label?batch=${batchId}`);
+      let serverDone = startDone;
+      let detailCalls = 0;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: graderName,
+            batches: [{ ...META, batch_id: batchId, completed_count: serverDone }],
+          };
+        }
+        if (path === batchDetailPath(batchId)) {
+          detailCalls += 1;
+          return makeAsDetail(serverDone);
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write.mockImplementationOnce(async (_url, _secret, req) => {
+        serverDone = bSavedDone;
+        const body = JSON.parse(String(req.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...body,
+            surface: SURFACE,
+            status: "ok",
+            grader: graderName,
+            ...(mode === "serverAlreadySaved" ? { already_saved: true } : {}),
+          }),
+        };
+      });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      const firstExpectedLabel = stage === "singles" ? `Invented single ${startDone + 1}` : `Pair left ${startDone - 9}`;
+      const secondAlreadySavedLabel = stage === "singles" ? `Invented single ${bSavedDone}` : `Pair left ${bSavedDone - 10}`;
+      const nextUnsavedLabel = stage === "singles" ? `Invented single ${bSavedDone + 1}` : `Pair left ${bSavedDone - 9}`;
+      expect(host.textContent).toContain(firstExpectedLabel);
+
+      if (mode === "firstReceiptOnly") {
+        // B received only the 1st receipt (no floor past startDone+1, no 2nd key) and closed without reopening.
+        const scopeHash = sha256Hex(`${graderName}\0${batchId}\0${sha}`);
+        const firstKey = stage === "singles" ? singles[startDone].item_key : pairs[startDone - 10].item_key;
+        const prevRaw = localStorage.getItem("bainluck_retro_guard_v1");
+        const parsed = prevRaw ? JSON.parse(prevRaw) : {};
+        parsed[scopeHash] = {
+          exp: Date.now() + 24 * 60 * 60 * 1000,
+          floor: startDone + 1,
+          total: 15,
+          withdrawn: 0,
+          pendingPairs: null,
+          pendingSingles: null,
+          keyHashes: [sha256Hex(`${scopeHash}\0${firstKey}`)],
+        };
+        localStorage.setItem("bainluck_retro_guard_v1", JSON.stringify(parsed));
+      }
+
+      const callsBeforeSave = detailCalls;
+      await clickButton("Keep");
+
+      expect(detailCalls).toBe(callsBeforeSave + 1);
+      expect(host.textContent).not.toContain(secondAlreadySavedLabel);
+      expect(host.textContent).toContain(nextUnsavedLabel);
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      mockAccess = prevAccess;
+      mockUid = prevUid;
+    }
+  },
+);

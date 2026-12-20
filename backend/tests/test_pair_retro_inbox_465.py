@@ -3766,3 +3766,66 @@ async def test_listing_requires_retro_assignment_digest_opt_in_and_detail_return
     finally:
         app.dependency_overrides.clear()
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_retro_existing_answer_marks_already_saved_only_on_retry(tmp_path: Path, monkeypatch):
+    """Idempotent matching retry returns already_saved=True; fresh save does not."""
+    pairs = _pick_unreserved_pairs(1)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    left_ext, right_ext = pairs[0]
+    _add_market(db, 911, left_ext[0], left_ext[1], "Already Saved Left 1", status="closed", topic="weather")
+    _add_market(db, 912, right_ext[0], right_ext[1], "Already Saved Right 1", status="closed", topic="weather")
+    db.commit()
+    manifest = _write_manifest(
+        tmp_path,
+        "v1",
+        [_case_dict(911, left_ext, "Already Saved Left 1", 912, right_ext, "Already Saved Right 1")],
+    )
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    monkeypatch.setattr(guess_ideas, "assigned", AsyncMock(return_value=True))
+    monkeypatch.setattr(guess_ideas, "specs", AsyncMock(return_value=[]))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_list = await client.get(
+                "/api/admin/ranking/label/batches?cu_inbox=1&retro_assignment_digest=1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_list.status_code == 200
+            r_det = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_det.status_code == 200
+            det = r_det.json()
+            item0 = det["items"][0]
+            payload = {
+                "batch_id": "label-pair-retro-v1",
+                "position": item0["position"],
+                "item_key": item0["item_key"],
+                "answer": "keep",
+                "assignment_sha256": det["assignment_sha256"],
+            }
+            r_first = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json=payload,
+            )
+            assert r_first.status_code == 200
+            assert r_first.json().get("already_saved") is not True
+
+            r_retry = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json=payload,
+            )
+            assert r_retry.status_code == 200
+            assert r_retry.json().get("already_saved") is True
+            assert len(db.execute(select(RankingGrade)).scalars().all()) == 1
+    finally:
+        app.dependency_overrides.clear()
+        db.close()

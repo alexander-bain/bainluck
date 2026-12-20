@@ -2225,6 +2225,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             return;
           }
           if (batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX)) {
+            const hadSessionRetroAnswer200 = sessionRetroAnswersRef.current.has(item.item_key);
             sessionRetroAnswersRef.current.set(item.item_key, {
               role: item.kind === "compare_pair" ? "pair" : "single",
               bucket: answer === "keep" ? "plain_keep" : answer,
@@ -2241,6 +2242,19 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               confirmedGrader,
               batchDetail.batch_id,
               batchDetail.assignment_sha256,
+            );
+            const confirmedScopeBeforeSave200 = getConfirmedRetroScope(
+              confirmedGrader,
+              batchDetail.batch_id,
+              batchDetail.assignment_sha256,
+            );
+            const currentItemAlreadySaved200 = Boolean(
+              hadSessionRetroAnswer200 ||
+                confirmedScopeBeforeSave200?.has(item.item_key) ||
+                (prevRetroGuardBeforeSave &&
+                  prevRetroGuardBeforeSave.keyHashes.has(
+                    retroKeyHash(prevRetroGuardBeforeSave.scopeHash, item.item_key),
+                  )),
             );
             const prevRetroFloorBeforeSave =
               prevRetroGuardBeforeSave &&
@@ -2305,7 +2319,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             );
             if (
               nextItem200 &&
-              (withdrawnChanged200 ||
+              (answerPayload?.already_saved === true ||
+                currentItemAlreadySaved200 ||
+                withdrawnChanged200 ||
                 prevRetroFloorBeforeSave > localFloorAfterSave200 ||
                 nextItemAlreadySaved200 ||
                 !retroGuardWriteOk)
