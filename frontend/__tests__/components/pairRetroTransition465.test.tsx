@@ -3811,3 +3811,100 @@ test.each([
     }
   },
 );
+
+test.each([
+  { role: "owner" as const, followUp: "stale" as const, reentry: "stale" as const },
+  { role: "labeler" as const, followUp: "lost" as const, reentry: "stale" as const },
+  { role: "owner" as const, followUp: "stale" as const, reentry: "current" as const },
+  { role: "labeler" as const, followUp: "lost" as const, reentry: "current" as const },
+  { role: "owner" as const, followUp: "stale" as const, reentry: "different_sha" as const },
+])(
+  "after 409 Already saved ($role, $followUp follow-up), Back to inbox -> Continue with $reentry detail",
+  async ({ role, followUp, reentry }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const singles = makeSingles(10);
+      const pairs = makePairs(5);
+      const staleDetail = {
+        ...makeDetail(8, singles.slice(8, 10)),
+        total_items: 15,
+        withdrawn_triples: 0,
+      };
+      const currentDetail = {
+        ...makeDetail(9, [
+          { ...singles[9], card: { ...singles[9].card, title: "Current next single 10" } },
+          ...pairs,
+        ] as ReturnType<typeof makeSingles> | ReturnType<typeof makePairs>),
+        total_items: 15,
+        withdrawn_triples: 0,
+      };
+      const differentShaDetail = {
+        ...staleDetail,
+        assignment_sha256: "c".repeat(64),
+      };
+      let phase: "initial" | "followup" | "reentry" = "initial";
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: "user:acct-a",
+            batches: [
+              {
+                ...META,
+                total_items: 15,
+                completed_count: phase === "reentry" && reentry === "current" ? 9 : 8,
+                withdrawn_triples: 0,
+              },
+            ],
+          };
+        }
+        if (path === batchDetailPath(BATCH_ID)) {
+          if (phase === "initial") return staleDetail;
+          if (phase === "followup") {
+            if (followUp === "lost") throw new Error("Network disconnected");
+            return staleDetail;
+          }
+          if (reentry === "current") return currentDetail;
+          if (reentry === "different_sha") return differentShaDetail;
+          return staleDetail;
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write.mockImplementationOnce(async () => {
+        phase = "followup";
+        return {
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+        };
+      });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Great");
+      expect(host.textContent).toContain("Back to inbox");
+      expect(write).toHaveBeenCalledTimes(1);
+
+      phase = "reentry";
+      await clickButton("Back to inbox");
+      await clickButton("Continue");
+
+      if (reentry === "stale") {
+        expect(host.textContent).toContain(
+          "Could not verify this set. Reopen the inbox and try again.",
+        );
+        expect(host.textContent).not.toContain("Invented single 9");
+        expect(write).toHaveBeenCalledTimes(1);
+      } else if (reentry === "current") {
+        expect(host.textContent).toContain("Current next single 10");
+        expect(host.textContent).not.toContain("Invented single 9");
+      } else {
+        expect(host.textContent).toContain("Invented single 9");
+      }
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);

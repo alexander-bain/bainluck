@@ -665,6 +665,34 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   };
   const maxRetroCompletedRef = useRef<number>(0);
   const pendingRetroPairsRef = useRef<{ batchId: string; keys: Set<string> } | null>(null);
+  const confirmedRetroByScopeRef = useRef<Map<string, Set<string>>>(new Map());
+  const recordConfirmedRetroKey = (
+    graderKey: string | null | undefined,
+    batchId: string,
+    assignmentSha: string | null | undefined,
+    itemKey: string,
+  ) => {
+    const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
+    const cleanSha = typeof assignmentSha === "string" ? assignmentSha.trim() : "";
+    if (!cleanGrader || !cleanSha || !batchId.startsWith(PAIR_RETRO_PREFIX)) return;
+    const scopeKey = `${cleanGrader}\0${batchId}\0${cleanSha}`;
+    let set = confirmedRetroByScopeRef.current.get(scopeKey);
+    if (!set) {
+      set = new Set();
+      confirmedRetroByScopeRef.current.set(scopeKey, set);
+    }
+    set.add(itemKey);
+  };
+  const getConfirmedRetroScope = (
+    graderKey: string | null | undefined,
+    batchId: string,
+    assignmentSha: string | null | undefined,
+  ): ReadonlySet<string> | undefined => {
+    const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
+    const cleanSha = typeof assignmentSha === "string" ? assignmentSha.trim() : "";
+    if (!cleanGrader || !cleanSha || !batchId.startsWith(PAIR_RETRO_PREFIX)) return undefined;
+    return confirmedRetroByScopeRef.current.get(`${cleanGrader}\0${batchId}\0${cleanSha}`);
+  };
   const lastAnswerWasRejectedRef = useRef<boolean>(false);
   const [retroConflictNotice, setRetroConflictNotice] = useState<string | null>(null);
   const sessionTally = `${sessionSaved} saved${sessionSkipped ? ` · ${sessionSkipped} skipped` : ""}`;
@@ -1203,6 +1231,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setError("Could not verify this set. Reopen the inbox and try again.");
           return;
         }
+        if (targetBatchId.startsWith(PAIR_RETRO_PREFIX)) {
+          const confirmedScope = getConfirmedRetroScope(
+            detail.grader,
+            detail.batch_id,
+            detail.assignment_sha256,
+          );
+          if (confirmedScope && detail.items.some((it) => confirmedScope.has(it.item_key))) {
+            setError("Could not verify this set. Reopen the inbox and try again.");
+            return;
+          }
+        }
         setBatchDetail(detail);
         if (detail.batch_id.startsWith(PAIR_RETRO_PREFIX)) {
           maxRetroCompletedRef.current = detail.already_completed;
@@ -1360,6 +1399,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             refreshed.already_completed < baselineCompleted - maxAllowedDrop;
           const allowBlockedAfterSwap = (it: { item_key: string }) =>
             refreshed.items.length > 0 && refreshed.items[0].item_key !== it.item_key;
+          const confirmedScope = getConfirmedRetroScope(
+            refreshed.grader,
+            refreshed.batch_id,
+            refreshed.assignment_sha256,
+          );
           if (
             typeof refreshed.grader !== "string" ||
             !refreshed.grader.trim() ||
@@ -1371,6 +1415,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             progressDroppedTooFar ||
             refreshed.items.some((it) => {
               if (sessionRetroAnswersRef.current.has(it.item_key)) return true;
+              if (confirmedScope?.has(it.item_key)) return true;
               const blockedEntry = blockedRetroKeysRef.current.get(it.item_key);
               if (blockedEntry?.permanent) return true;
               if (allowBlockedAfterSwap(it)) return false;
@@ -1569,6 +1614,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 withdrawn: currentWithdrawn,
                 permanent: true,
               });
+              const confirmedGrader =
+                (typeof batchDetail.grader === "string" && batchDetail.grader.trim()) ||
+                sessionGraderRef.current ||
+                (!isAccountLabeler ? grader.trim() : null);
+              recordConfirmedRetroKey(
+                confirmedGrader,
+                batchDetail.batch_id,
+                batchDetail.assignment_sha256,
+                item.item_key,
+              );
               lastAnswerWasRejectedRef.current = false;
               const knownBeforeConflict = Math.max(
                 batchDetail.already_completed + itemIdx,
@@ -1658,11 +1713,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       : null,
                     sessionRetroAnswersRef.current,
                   );
+                  const confirmedScope409 = getConfirmedRetroScope(
+                    refreshed.grader,
+                    refreshed.batch_id,
+                    refreshed.assignment_sha256,
+                  );
                   if (
                     refreshed.already_completed < trustedCompleted - maxAllowedDrop409 ||
                     refreshed.items.some(
                       (it) =>
                         it.item_key === item.item_key ||
+                        Boolean(confirmedScope409?.has(it.item_key)) ||
                         isBlockedRetroItem(it, refreshedWithdrawn) ||
                         sessionRetroAnswersRef.current.has(it.item_key),
                     )
@@ -1827,6 +1888,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               role: item.kind === "compare_pair" ? "pair" : "single",
               bucket: answer === "keep" ? "plain_keep" : answer,
             });
+            const confirmedGrader =
+              (typeof batchDetail.grader === "string" && batchDetail.grader.trim()) ||
+              sessionGraderRef.current ||
+              (!isAccountLabeler ? grader.trim() : null);
+            recordConfirmedRetroKey(
+              confirmedGrader,
+              batchDetail.batch_id,
+              batchDetail.assignment_sha256,
+              item.item_key,
+            );
             lastAnswerWasRejectedRef.current = false;
             maxRetroCompletedRef.current = Math.max(
               maxRetroCompletedRef.current,
