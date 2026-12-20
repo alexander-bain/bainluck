@@ -4841,6 +4841,23 @@ async def post_unified_label_answer(
         else bool(body.expert)
     )
 
+    grade = build_ranking_grade(
+        slate_id=body.batch_id,
+        surface=surface,
+        grader=grader,
+        expert=is_expert,
+        position=body.position,
+        item_key=body.item_key,
+        grade=encoded_grade,
+        note=(body.note or "").strip() or None,
+        served_card=(
+            {**item, "retro_assignment_sha256": spec["assigned_membership_sha256"]}
+            if body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX)
+            and spec.get("assigned_membership_sha256")
+            else item
+        ),
+    )
+    credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
     if body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
         try:
             dialect_name = db.get_bind().dialect.name
@@ -4880,22 +4897,6 @@ async def post_unified_label_answer(
                 detail="This set changed. Reload the inbox before answering.",
             )
 
-        grade = build_ranking_grade(
-            slate_id=body.batch_id,
-            surface=surface,
-            grader=grader,
-            expert=is_expert,
-            position=body.position,
-            item_key=body.item_key,
-            grade=encoded_grade,
-            note=(body.note or "").strip() or None,
-            served_card=(
-                {**item, "retro_assignment_sha256": expected_sha}
-                if expected_sha
-                else item
-            ),
-        )
-        credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
         db.add(grade)
         try:
             if hasattr(db, "flush"):
@@ -4940,68 +4941,9 @@ async def post_unified_label_answer(
                 status_code=503,
                 detail="Could not save. Refresh and try again.",
             ) from None
-
-        grader_rows = (
-            await db.execute(
-                select(RankingGrade).where(
-                    RankingGrade.surface == surface,
-                    RankingGrade.slate_id == body.batch_id,
-                    RankingGrade.grader == grader,
-                )
-            )
-        ).scalars().all()
-        first_rows = first_grades(grader_rows)
-        first_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_rows}
-        first_answer = first_map.get(body.item_key, answer)
-        answered_keys = set(first_map)
-        answered_check_specs = {
-            chk["item_key"]: chk
-            for chk in mixed
-            if chk.get("check_kind") in ("planted", "known_clean")
-            and chk["item_key"] in answered_keys
-        }
-        return {
-            "status": "ok",
-            "batch_id": body.batch_id,
-            "surface": surface,
-            "item_key": body.item_key,
-            "position": body.position,
-            "answer": first_answer,
-            "grader": grader,
-            "expert": is_expert,
-            "check_feedback": evaluate_single_check_answer(item, first_answer),
-            **credit,
-            "check_score": compute_check_score(
-                score_labeler_checks(first_map, answered_check_specs)
-            ),
-            "daily_streak": await _compute_helper_daily_streak(
-                db,
-                grader,
-                allowed_categories=allowed_categories,
-                owner_kept_cards=owner_kept_cards,
-                slate_cache=slate_cache,
-            ),
-        }
-
-    grade = build_ranking_grade(
-        slate_id=body.batch_id,
-        surface=surface,
-        grader=grader,
-        expert=is_expert,
-        position=body.position,
-        item_key=body.item_key,
-        grade=encoded_grade,
-        note=(body.note or "").strip() or None,
-        served_card=(
-            {**item, "retro_assignment_sha256": spec["assigned_membership_sha256"]}
-            if body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX)
-            and spec.get("assigned_membership_sha256")
-            else item
-        ),
-    )
-    credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
-    db.add(grade)
-    await cu_inbox_service.commit_answer(db)
+    else:
+        db.add(grade)
+        await cu_inbox_service.commit_answer(db)
 
     item_kinds = (
         {str(it["item_key"]): str(it.get("kind") or "") for it in mixed}
