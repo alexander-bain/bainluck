@@ -912,3 +912,98 @@ async def test_cancellation_with_disconnect_oserror_stops_9_event_batch(monkeypa
     assert worker._redis is None
     assert not lock.locked()
     assert len(pool._in_use_connections) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_src,second_src", [("kalshi", "polymarket"), ("polymarket", "kalshi")])
+@pytest.mark.parametrize(
+    "slots,extra_committed",
+    [
+        (1, None),            # Checker #7889352079: 1 slot/feed, M=580ms @ +770ms
+        (2, (0.795, 0.610)),  # Checker #7889352079: 2 slots/feed, M=580ms @ +770ms + N=610ms @ +795ms
+    ],
+)
+async def test_checker_separate_pool_committed_contention_completes_all_sends(
+    monkeypatch, first_src, second_src, slots, extra_committed
+):
+    """Checker (#16285#issuecomment-7889352079): committed send holding feed-1 socket must not starve feed-2 D or expire A2."""
+    stats1 = {"sends": 0, "disconnects": 0, "committed": []}
+    stats2 = {"sends": 0, "disconnects": 0}
+    order: list[str] = []
+    lock = PriorityLock()
+
+    async def handler1(args):
+        if args and args[0] == "COMMITTED":
+            label, delay_s = args[1], args[2]
+            order.append(f"{label}_start")
+            await asyncio.sleep(delay_s)
+            stats1["committed"].append(label)
+            order.append(label)
+            return 1
+        return [1, 0, ""]
+
+    async def handler2(_args):
+        return [1, 0, ""]
+
+    pool1 = _make_pool(handler1, stats1, max_connections=slots)
+    pool2 = _make_pool(handler2, stats2, max_connections=slots)
+    client1 = SimpleNamespace(connection_pool=pool1)
+    client2 = SimpleNamespace(connection_pool=pool2)
+
+    durations = {101: 0.590, 102: 0.050, 201: 0.240, 301: 0.060}
+    names = {101: "A1", 102: "A2", 201: "B", 301: "D"}
+
+    async def execute_fn(frames, call, channel, pstats, **kwargs):
+        ev = frames[0]["event_id"]
+        await asyncio.sleep(durations[ev])
+        await call("EXEC", ev)
+        order.append(names[ev])
+        pstats["published"] = pstats.get("published", 0) + 1
+
+    reg = _make_registry(lock, execute_fn)
+    w1 = LiveBlendRefresher(first_src)
+    w2 = LiveBlendRefresher(second_src)
+    w1._redis = client1
+    w2._redis = client2
+    monkeypatch.setattr(blend_preview, "registry", lambda: reg)
+    monkeypatch.setattr(w1, "_client", lambda: client1)
+    monkeypatch.setattr(w2, "_client", lambda: client2)
+
+    async def prep_b():
+        return [_frame(201)]
+
+    async def run_committed(label: str, start_s: float, delay_s: float):
+        await asyncio.sleep(start_s)
+        conn = await pool1.get_connection()
+        try:
+            await conn.send_command("COMMITTED", label, delay_s)
+            await conn.read_response()
+        finally:
+            await pool1.release(conn)
+
+    t_a = asyncio.create_task(w1._publish_previews([_frame(101), _frame(102)]))
+    await asyncio.sleep(0.005)
+    t_b = asyncio.create_task(w2._publish_previews([], prepare_frames=prep_b, refused=lambda *_: None))
+    await asyncio.sleep(0.130)
+    t_d = asyncio.create_task(w2._publish_previews([_frame(301)]))
+    t_m = asyncio.create_task(run_committed("M", 0.635, 0.580))  # ~+770ms from start
+    tasks = [t_a, t_b, t_d, t_m]
+    if extra_committed is not None:
+        n_start, n_delay = extra_committed
+        tasks.append(asyncio.create_task(run_committed("N", n_start - 0.135, n_delay)))
+    await asyncio.gather(*tasks)
+
+    assert w1.preview_stats["published"] == 2
+    assert w2.preview_stats["published"] == 2
+    assert w1.preview_stats["publish_errors"] == 0
+    assert w2.preview_stats["publish_errors"] == 0
+    assert "M" in stats1["committed"]
+    assert "A1" in order and "A2" in order and "B" in order and "D" in order
+    if extra_committed is not None:
+        assert "N" in stats1["committed"]
+    # Committed M started before A2 completed (early handoff preserved).
+    assert order.index("M_start") < order.index("A2")
+    assert stats1["disconnects"] == 0 and stats2["disconnects"] == 0
+    assert not lock.locked()
+    assert len(pool1._in_use_connections) == 0
+    assert len(pool2._in_use_connections) == 0

@@ -680,6 +680,24 @@ def _group_by_event(items: list) -> list[list]:
     return groups
 
 
+def _pool_is_saturated(pool) -> bool:
+    """True when a Redis ``BlockingConnectionPool`` has no free connection slot.
+
+    Works on both redis-py 5.x (``pool.pool.empty()``) and 7.x/8.x
+    (``len(pool._in_use_connections) >= pool.max_connections``). Returns False
+    for simple mock pools.
+    """
+    inner = getattr(pool, "pool", None)
+    empty = getattr(inner, "empty", None)
+    if callable(empty):
+        return bool(empty())
+    max_conns = getattr(pool, "max_connections", None)
+    in_use = getattr(pool, "_in_use_connections", None)
+    if isinstance(max_conns, int) and max_conns > 0 and isinstance(in_use, set):
+        return len(in_use) >= max_conns
+    return False
+
+
 def _receipt_graph_max_age() -> float:
     """`RECEIPT_GRAPH_MAX_AGE_ENV` when set to 3-900, else the default."""
     try:
@@ -11373,22 +11391,52 @@ class LiveBlendRefresher:
                     if reentering and reentry_fn is not None
                     else preview.claim_lock
                 )
+                wait_deadline = _mono() + PREVIEW_PUBLISH_LOCK_WAIT_S
+                pre_connection = None
                 async with contextlib.AsyncExitStack() as lock_stack:
-                    async with asyncio.timeout(PREVIEW_PUBLISH_LOCK_WAIT_S):
+                    async with asyncio.timeout(max(0.0, wait_deadline - _mono())):
                         await lock_stack.enter_async_context(lock_cm)
                     if _is_preview_authority_stopped(preview):
                         self._note_preview_authority_stopped("settlement", preview)
                         if idle:
                             raise PreviewSettlementUncertain("authority stopped")
                         return prepared
+                    pool = self._client().connection_pool
+                    if _pool_is_saturated(pool):
+                        # Release claim_lock while waiting for this feed's pool so
+                        # the other feed does not starve, and charge checkout wait
+                        # to lock_wait rather than remaining_exec_s.
+                        await lock_stack.aclose()
+                        reacq_cm = (
+                            reentry_fn()
+                            if reentering and reentry_fn is not None
+                            else preview.claim_lock
+                        )
+                        async with asyncio.timeout(max(0.0, wait_deadline - _mono())):
+                            pre_connection = await _checkout(pool)
+                        try:
+                            async with asyncio.timeout(max(0.0, wait_deadline - _mono())):
+                                await lock_stack.enter_async_context(reacq_cm)
+                        except (Exception, asyncio.CancelledError):
+                            await pool.release(pre_connection)
+                            raise
+                        if _is_preview_authority_stopped(preview):
+                            self._note_preview_authority_stopped("settlement", preview)
+                            await pool.release(pre_connection)
+                            if idle:
+                                raise PreviewSettlementUncertain("authority stopped")
+                            return prepared
                     if remaining_exec_s <= 0:
+                        if pre_connection is not None:
+                            await pool.release(pre_connection)
                         raise TimeoutError()
                     exec_started = _mono()
                     held_from = exec_started
                     hold_items: list = []
                     async with asyncio.timeout(remaining_exec_s):
-                        pool = self._client().connection_pool
-                        connection = await _checkout(pool)
+                        connection = (
+                            pre_connection if pre_connection is not None else await _checkout(pool)
+                        )
                         first_error = None
                         try:
                             if preview.unclaimed(self.source):
@@ -11527,16 +11575,44 @@ class LiveBlendRefresher:
                     lock_cm = reentry_fn()
                 else:
                     lock_cm = preview.claim_lock
+                wait_deadline = lock_asked + PREVIEW_PUBLISH_LOCK_WAIT_S
+                pre_connection = None
                 async with contextlib.AsyncExitStack() as lock_stack:
-                    async with asyncio.timeout(PREVIEW_PUBLISH_LOCK_WAIT_S):
+                    async with asyncio.timeout(max(0.0, wait_deadline - _mono())):
                         await lock_stack.enter_async_context(lock_cm)
-                    waited = _mono() - lock_asked
-                    lock_wait_ms = waited * 1000.0
-                    phase = "publish"
                     if _is_preview_authority_stopped(preview):
                         self._note_preview_authority_stopped("publication", preview)
                         return
+                    pool = self._client().connection_pool
+                    if _pool_is_saturated(pool):
+                        # Release claim_lock while waiting for this feed's pool so
+                        # the other feed does not starve, and charge checkout wait
+                        # to lock_wait rather than remaining_exec_s.
+                        await lock_stack.aclose()
+                        if refused is not None and urgent is not None:
+                            reacq_cm = urgent()
+                        elif reentering and reentry_fn is not None:
+                            reacq_cm = reentry_fn()
+                        else:
+                            reacq_cm = preview.claim_lock
+                        async with asyncio.timeout(max(0.0, wait_deadline - _mono())):
+                            pre_connection = await _checkout(pool)
+                        try:
+                            async with asyncio.timeout(max(0.0, wait_deadline - _mono())):
+                                await lock_stack.enter_async_context(reacq_cm)
+                        except (Exception, asyncio.CancelledError):
+                            await pool.release(pre_connection)
+                            raise
+                        if _is_preview_authority_stopped(preview):
+                            self._note_preview_authority_stopped("publication", preview)
+                            await pool.release(pre_connection)
+                            return
+                    waited = _mono() - lock_asked
+                    lock_wait_ms = waited * 1000.0
+                    phase = "publish"
                     if remaining_exec_s <= 0:
+                        if pre_connection is not None:
+                            await pool.release(pre_connection)
                         raise TimeoutError()
                     exec_started = _mono()
                     async with asyncio.timeout(remaining_exec_s):
@@ -11547,8 +11623,9 @@ class LiveBlendRefresher:
                             lw[2] = max(lw[2], waited)
                         held_from = _mono()
                         hold_frames: list = frames
-                        pool = self._client().connection_pool
-                        connection = await _checkout(pool)
+                        connection = (
+                            pre_connection if pre_connection is not None else await _checkout(pool)
+                        )
                         first_error = None
                         try:
                             if preview.unclaimed(self.source):
