@@ -17120,7 +17120,7 @@ def test_checker_7890715615_overlapping_worker_superseded_escalation_preserves_u
     assert pos_old_acked < pos_preserve
     assert pos_esc_fn < pos_preserve
     assert (
-        "if (old_acked == 1 or cur.outage_category == 'unavailable_evidence' or cur.evidence_unavailable == true) and new_acked == 0 and is_escalation_over_warning(cur.outage_category, nxt.outage_category) then"
+        "if (old_acked == 1 or cur.outage_category == 'unavailable_evidence' or cur.evidence_unavailable == true or cur.fail_send_in_flight == true) and new_acked == 0 and is_escalation_over_warning(cur.outage_category, nxt.outage_category) then"
         in _MONITOR_STATE_ATOMIC_SET_LUA[pos_preserve:]
     )
 
@@ -17336,7 +17336,7 @@ def test_checker_7890854584_ack_in_flight_and_short_stop_marker_escalation(monke
     pos_new_ms_lt = _MONITOR_STATE_ATOMIC_SET_LUA.index("if new_ms < old_ms then")
     pos_new_ms_eq = _MONITOR_STATE_ATOMIC_SET_LUA.index("if new_ms == old_ms then")
     assert (
-        "if (old_acked == 1 or cur.outage_category == 'unavailable_evidence' or cur.evidence_unavailable == true) and new_acked == 0 and is_escalation_over_warning(cur.outage_category, nxt.outage_category) then"
+        "if (old_acked == 1 or cur.outage_category == 'unavailable_evidence' or cur.evidence_unavailable == true or cur.fail_send_in_flight == true) and new_acked == 0 and is_escalation_over_warning(cur.outage_category, nxt.outage_category) then"
         in _MONITOR_STATE_ATOMIC_SET_LUA[pos_preserve:pos_new_ms_lt]
     )
     assert (
@@ -17352,7 +17352,7 @@ def test_checker_7890854584_ack_in_flight_and_short_stop_marker_escalation(monke
         not in _MONITOR_STATE_ATOMIC_SET_LUA[pos_new_ms_lt:pos_new_ms_eq]
     )
     assert (
-        "if old_active == 1 and (old_acked == 1 or cur.outage_category == 'unavailable_evidence' or cur.evidence_unavailable == true) and new_active == 1 and new_acked == 0 then"
+        "if old_active == 1 and (old_acked == 1 or cur.outage_category == 'unavailable_evidence' or cur.evidence_unavailable == true or cur.fail_send_in_flight == true) and new_active == 1 and new_acked == 0 then"
         in _MONITOR_STATE_ATOMIC_SET_LUA[pos_new_ms_eq:]
     )
 
@@ -17755,3 +17755,338 @@ def test_checker_7890854584_ack_in_flight_and_short_stop_marker_escalation(monke
             ping_fail=lambda _x: (p_retry.append("fail") or True),
         )
         assert r_retry["status"] == "alert" and r_retry["fail_ping_delivered"] is True and p_retry == ["fail"]
+
+
+def test_checker_7891339997_same_rounded_ms_working_reads_short_stop_during_warning_retry(monkeypatch):
+    """Checker 7891339997: short stop between two working reads in the same rounded ms escalates over in-flight B."""
+    import threading
+
+    from app.utils.preview_receipt import (
+        PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX,
+        merge_preview_receipt_failure,
+        should_replace_preview_receipt,
+    )
+
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+
+    t0 = T0.replace(microsecond=0)
+    t_60 = t0 + timedelta(seconds=60)
+    t_61 = t0 + timedelta(seconds=61)
+    t_119_94 = t0 + timedelta(seconds=119, milliseconds=940)
+    t_a = t0 + timedelta(seconds=119, microseconds=980400)
+    t_120 = t0 + timedelta(seconds=120)
+    t_180 = t0 + timedelta(seconds=180)
+    t_181 = t0 + timedelta(seconds=181)
+    t_182 = t0 + timedelta(seconds=182)
+    t_240 = t0 + timedelta(seconds=240)
+    t_241 = t0 + timedelta(seconds=241)
+
+    def _mk(src, ws, we, *, pub, com, err=0, ref=0, fid=""):
+        d = {
+            "source": src,
+            "window_start": ws.isoformat(),
+            "window_end": we.isoformat(),
+            "window_end_ms": int(round(we.timestamp() * 1000)),
+            "window_s": round((we - ws).total_seconds(), 3),
+            "published": pub,
+            "committed": com,
+            "preview_errors": err,
+            "authority_refused": ref,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": we.isoformat(),
+            "emitted_at_ms": int(round(we.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+        if fid:
+            d["failure_id"] = fid
+        return d
+
+    class _LockedRedis(_FakeRedis):
+        def __init__(self, store_map: dict[str, str], lock: threading.Lock):
+            super().__init__()
+            self.data = store_map
+            self._lock = lock
+            self.after_state_mget_hook = None
+
+        def get(self, key):
+            with self._lock:
+                return self.data.get(key)
+
+        def set(self, key, val, ex=None, **kwargs):
+            with self._lock:
+                self.data[key] = val
+                return True
+
+        def delete(self, *keys):
+            with self._lock:
+                removed = 0
+                for k in keys:
+                    if self.data.pop(k, None) is not None:
+                        removed += 1
+                return removed
+
+        def mget(self, keys):
+            with self._lock:
+                vals = [self.data.get(k) for k in keys]
+                hook = self.after_state_mget_hook if MONITOR_STATE_REDIS_KEY in keys else None
+                if hook is not None:
+                    self.after_state_mget_hook = None
+            if hook is not None:
+                hook()
+            return vals
+
+    def _apply_atomic_write(store_map: dict[str, str], snap: dict) -> None:
+        s = snap["source"]
+        main_key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"
+        fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{s}"
+        merged_f = merge_preview_receipt_failure(store_map.get(fail_key), snap)
+        if merged_f is not None:
+            store_map[fail_key] = json.dumps(merged_f)
+        if store_map.get(main_key) is None or should_replace_preview_receipt(
+            json.loads(store_map[main_key]), snap
+        ):
+            store_map[main_key] = json.dumps(snap)
+
+    def _set_live(store_map: dict[str, str], s: str, ts: datetime, cnt: int) -> None:
+        store_map[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": 4,
+            "frames_published_total": cnt,
+            "last_frame_published_at": ts.isoformat(),
+            "dyno": "worker-ws.1",
+        })
+
+    def _warm_refused(cli, store, src, peer, init_kind):
+        for w_idx, w_off in enumerate((-120, -60, 0)):
+            w_ts = t0 + timedelta(seconds=w_off)
+            _set_live(store, src, w_ts, 70 + w_idx * 10)
+            _set_live(store, peer, w_ts, 170 + w_idx * 10)
+            _apply_atomic_write(store, _mk(src, w_ts - timedelta(seconds=60), w_ts, pub=10, com=5))
+            _apply_atomic_write(store, _mk(peer, w_ts - timedelta(seconds=60), w_ts, pub=10, com=5))
+            run_dnpl_alert_check(cli, now=w_ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        _set_live(store, src, t_60, 100)
+        _set_live(store, peer, t_60, 200)
+        kw = {"err": 1} if init_kind == "preview_errors" else {"ref": 1}
+        _apply_atomic_write(store, _mk(src, t0, t_60, pub=10, com=5, fid=f"w-{src}", **kw))
+        _apply_atomic_write(store, _mk(peer, t0, t_60, pub=10, com=5))
+        p1: list[str] = []
+        r1 = run_dnpl_alert_check(
+            cli,
+            now=t_61,
+            ping_ok=lambda _e, _p=p1: (_p.append("ok") or True),
+            ping_fail=lambda _e, _p=p1: (_p.append("fail") or False),
+        )
+        assert r1["status"] == "alert" and r1["category"] == init_kind and p1 == ["fail"]
+        assert r1["fail_ping_delivered"] is False
+
+    # Full 48-case matrix: src x init_kind x reason x b_us x restart.
+    for src in ("kalshi", "polymarket"):
+        peer = "polymarket" if src == "kalshi" else "kalshi"
+        for init_kind in ("preview_errors", "authority_refused"):
+            for reason, expected_cat in (
+                ("authority_stopped", "explicit_stop"),
+                ("identity_changed", "failed_reconnect"),
+            ):
+                for b_us in (979600, 980000, 980300):
+                    for restart in (False, True):
+                        key = (src, init_kind, reason, b_us, restart)
+                        reset_dnpl_alert_monitor_fallback_state()
+                        store: dict[str, str] = {}
+                        lock = threading.Lock()
+                        cli_b = _LockedRedis(store, lock)
+                        cli_a = _LockedRedis(store, lock)
+                        _warm_refused(cli_b, store, src, peer, init_kind)
+
+                        _set_live(store, src, t_119_94, 110)
+                        _set_live(store, peer, t_119_94, 210)
+                        t_b = t0 + timedelta(seconds=119, microseconds=b_us)
+                        t_stop = t_b + (t_a - t_b) / 2
+
+                        b_read_done = threading.Event()
+                        release_b_read = threading.Event()
+                        b_in_fail = threading.Event()
+                        release_b_fail = threading.Event()
+                        a_read_done = threading.Event()
+                        release_a = threading.Event()
+                        a_pings: list[str] = []
+                        b_pings: list[str] = []
+                        a_out: dict = {}
+                        b_out: dict = {}
+
+                        def _b_after_read() -> None:
+                            b_read_done.set()
+                            release_b_read.wait(timeout=5.0)
+
+                        def _b_fail(_e) -> bool:
+                            b_pings.append("fail")
+                            b_in_fail.set()
+                            release_b_fail.wait(timeout=5.0)
+                            return True
+
+                        def _a_after_read() -> None:
+                            a_read_done.set()
+                            release_a.wait(timeout=5.0)
+
+                        cli_b.after_state_mget_hook = _b_after_read
+                        cli_a.after_state_mget_hook = _a_after_read
+
+                        t_b_thread = threading.Thread(
+                            target=lambda: b_out.update(
+                                run_dnpl_alert_check(
+                                    cli_b,
+                                    now=t_b,
+                                    ping_ok=lambda _e: (b_pings.append("ok") or True),
+                                    ping_fail=_b_fail,
+                                )
+                            )
+                        )
+                        t_b_thread.start()
+                        assert b_read_done.wait(timeout=5.0)
+
+                        # Record stop marker halfway from B's time to A's time (+119.9804).
+                        with lock:
+                            store[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{src}"] = json.dumps({
+                                "source": src,
+                                "bound": False,
+                                "authority_state": "stopped",
+                                "reported_at": t_stop.isoformat(),
+                                "reason": reason,
+                                "dyno": "worker-ws.1",
+                            })
+
+                        t_a_thread = threading.Thread(
+                            target=lambda: a_out.update(
+                                run_dnpl_alert_check(
+                                    cli_a,
+                                    now=t_a,
+                                    ping_ok=lambda _e: (a_pings.append("ok") or True),
+                                    ping_fail=lambda _e: (a_pings.append("fail") or True),
+                                )
+                            )
+                        )
+                        t_a_thread.start()
+                        assert a_read_done.wait(timeout=5.0)
+
+                        # B enters its warning retry callback first and pauses; A finishes and wins the stop.
+                        release_b_read.set()
+                        assert b_in_fail.wait(timeout=5.0)
+                        release_a.set()
+                        t_a_thread.join(timeout=5.0)
+                        release_b_fail.set()
+                        t_b_thread.join(timeout=5.0)
+                        assert not t_a_thread.is_alive() and not t_b_thread.is_alive()
+
+                        expected_cats = (
+                            ("explicit_stop", "both_sources_stopped")
+                            if expected_cat == "explicit_stop"
+                            else (expected_cat,)
+                        )
+                        assert a_out["status"] == "alert" and a_out["category"] in expected_cats, (key, a_out, b_out)
+                        assert a_out["superseded"] is False and a_pings == ["fail"], (key, a_out, a_pings)
+                        assert b_out["superseded"] is True, (key, b_out)
+                        st = json.loads(store[MONITOR_STATE_REDIS_KEY])
+                        assert st["outage_category"] in expected_cats and st["fail_acknowledged"] is True, (key, st)
+                        assert st["fail_send_in_flight"] is False, (key, st)
+
+                        if restart:
+                            reset_dnpl_alert_monitor_fallback_state()
+                        cli_next = _LockedRedis(store, lock)
+                        _apply_atomic_write(store, _mk(src, t_60, t_120, pub=10, com=5))
+                        _apply_atomic_write(store, _mk(peer, t_60, t_120, pub=10, com=5))
+                        _apply_atomic_write(store, _mk(src, t_120, t_180, pub=10, com=5))
+                        _apply_atomic_write(store, _mk(peer, t_120, t_180, pub=10, com=5))
+                        _set_live(store, src, t_180, 120)
+                        _set_live(store, peer, t_180, 220)
+                        for t_chk in (t_181, t_182):
+                            px: list[str] = []
+                            run_dnpl_alert_check(
+                                cli_next,
+                                now=t_chk,
+                                ping_ok=lambda _e, _p=px: (_p.append("ok") or True),
+                                ping_fail=lambda _e, _p=px: (_p.append("fail") or True),
+                            )
+                            assert "fail" not in px, (key, t_chk, px)
+                        _set_live(store, src, t_240, 130)
+                        _set_live(store, peer, t_240, 230)
+                        p241: list[str] = []
+                        run_dnpl_alert_check(
+                            cli_next,
+                            now=t_241,
+                            ping_ok=lambda _e, _p=p241: (_p.append("ok") or True),
+                            ping_fail=lambda _e, _p=p241: (_p.append("fail") or True),
+                        )
+                        assert "fail" not in p241, (key, p241)
+
+    # Retry-on-rejection control: if A's escalated stop send returns False, next poll retries.
+    reset_dnpl_alert_monitor_fallback_state()
+    store = {}
+    lock = threading.Lock()
+    cli_b = _LockedRedis(store, lock)
+    cli_a = _LockedRedis(store, lock)
+    _warm_refused(cli_b, store, "kalshi", "polymarket", "preview_errors")
+    _set_live(store, "kalshi", t_119_94, 110)
+    _set_live(store, "polymarket", t_119_94, 210)
+    t_b = t0 + timedelta(seconds=119, microseconds=980000)
+    b_rd = threading.Event()
+    rel_br = threading.Event()
+    b_if = threading.Event()
+    rel_bf = threading.Event()
+    a_rd = threading.Event()
+    rel_a = threading.Event()
+    a_out = {}
+    a_pings = []
+    cli_b.after_state_mget_hook = lambda: (b_rd.set(), rel_br.wait(timeout=5.0))
+    cli_a.after_state_mget_hook = lambda: (a_rd.set(), rel_a.wait(timeout=5.0))
+    tb = threading.Thread(
+        target=lambda: run_dnpl_alert_check(
+            cli_b,
+            now=t_b,
+            ping_ok=lambda _e: True,
+            ping_fail=lambda _e: (b_if.set(), rel_bf.wait(timeout=5.0), True)[2],
+        )
+    )
+    tb.start()
+    assert b_rd.wait(timeout=5.0)
+    with lock:
+        store[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}kalshi"] = json.dumps({
+            "source": "kalshi",
+            "bound": False,
+            "authority_state": "stopped",
+            "reported_at": (t_b + (t_a - t_b) / 2).isoformat(),
+            "reason": "identity_changed",
+            "dyno": "worker-ws.1",
+        })
+    ta = threading.Thread(
+        target=lambda: a_out.update(
+            run_dnpl_alert_check(
+                cli_a,
+                now=t_a,
+                ping_ok=lambda _e: True,
+                ping_fail=lambda _e: (a_pings.append("fail") or False),
+            )
+        )
+    )
+    ta.start()
+    assert a_rd.wait(timeout=5.0)
+    rel_br.set()
+    assert b_if.wait(timeout=5.0)
+    rel_a.set()
+    ta.join(timeout=5.0)
+    rel_bf.set()
+    tb.join(timeout=5.0)
+    assert a_out["category"] == "failed_reconnect" and a_out["fail_ping_delivered"] is False and a_pings == ["fail"]
+    st_rej = json.loads(store[MONITOR_STATE_REDIS_KEY])
+    assert st_rej["outage_category"] == "failed_reconnect" and st_rej["fail_acknowledged"] is False
+    assert st_rej["fail_send_in_flight"] is False
+    p_retry: list[str] = []
+    r_retry = run_dnpl_alert_check(
+        _LockedRedis(store, lock),
+        now=t_a + timedelta(seconds=1),
+        ping_ok=lambda _e: True,
+        ping_fail=lambda _e: (p_retry.append("fail") or True),
+    )
+    assert r_retry["status"] == "alert" and r_retry["fail_ping_delivered"] is True and p_retry == ["fail"]
