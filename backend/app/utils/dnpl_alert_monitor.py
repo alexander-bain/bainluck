@@ -764,6 +764,7 @@ local function is_non_stop_warning_category(cat)
       or cat == 'authority_refused'
       or cat == 'missing_receipt'
       or cat == 'stale_receipt'
+      or cat == 'unavailable_evidence'
 end
 local function is_escalation_over_warning(old_cat, new_cat)
   if not is_non_stop_warning_category(old_cat) then
@@ -2617,6 +2618,7 @@ _NON_STOP_WARNING_CATEGORIES = frozenset({
     "authority_refused",
     "missing_receipt",
     "stale_receipt",
+    "unavailable_evidence",
 })
 _ESCALATION_OVER_PREVIEW_ERRORS_ORDER = (
     "conflict_stop_outlasts_live",

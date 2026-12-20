@@ -16856,3 +16856,246 @@ def test_checker_7889985008_lost_clear_reply_and_late_duplicate_nested_warning(m
         ping_fail=lambda _e, _p=pq: (_p.append("fail") or True),
     )
     assert rq["status"] == "ok" and rq["ok_ping_sent"] is True and pq == ["ok"], (rq, pq)
+
+
+def test_checker_7890232348_unavailable_evidence_escalates_to_confirmed_stop(monkeypatch):
+    """Checker 7890232348 & Coordinator 7890249140: acked unavailable_evidence escalates on confirmed stop."""
+    from app.utils.dnpl_alert_monitor import (
+        _MONITOR_STATE_ATOMIC_SET_LUA,
+        _NON_STOP_WARNING_CATEGORIES,
+        _is_state_superseded,
+    )
+    from app.utils.preview_receipt import (
+        PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX,
+        merge_preview_receipt_failure,
+        should_replace_preview_receipt,
+    )
+
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+
+    # 1. Both state writers (Lua contract + Python _is_state_superseded) treat unavailable_evidence
+    # as escalatable to confirmed stops at equal state_updated_at_ms.
+    assert "unavailable_evidence" in _NON_STOP_WARNING_CATEGORIES
+    assert "cat == 'unavailable_evidence'" in _MONITOR_STATE_ATOMIC_SET_LUA
+    existing = {
+        "active_outage": True,
+        "fail_acknowledged": True,
+        "outage_category": "unavailable_evidence",
+        "outage_opened_at": T0.isoformat(),
+        "recovery_after": T0.isoformat(),
+        "write_token": "tok-old",
+    }
+    for stop_cat in ("explicit_stop", "failed_reconnect", "committed_only_fallback"):
+        assert _is_state_superseded(
+            existing,
+            new_ms=int(round(T0.timestamp() * 1000)),
+            new_active=True,
+            new_acked=False,
+            expected_token="tok-stale",
+            new_category=stop_cat,
+        ) is False, stop_cat
+
+    t0 = T0.replace(microsecond=0)
+
+    def _mk(src, ws, we, *, pub, com, err=0, ref=0, partial=False, fid=""):
+        d = {
+            "source": src,
+            "window_start": ws.isoformat(),
+            "window_end": we.isoformat(),
+            "window_end_ms": int(round(we.timestamp() * 1000)),
+            "window_s": round((we - ws).total_seconds(), 3),
+            "published": pub,
+            "committed": com,
+            "preview_errors": err,
+            "authority_refused": ref,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": we.isoformat(),
+            "emitted_at_ms": int(round(we.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": partial,
+        }
+        if fid:
+            d["failure_id"] = fid
+        return d
+
+    class _FaultyMarkerRedis(_FakeRedis):
+        def __init__(self, store_map: dict[str, str]):
+            super().__init__()
+            self.data = store_map
+            self.fail_marker_mget_once = False
+
+        def get(self, key):
+            return self.data.get(key)
+
+        def delete(self, *keys):
+            removed = 0
+            for k in keys:
+                if self.data.pop(k, None) is not None:
+                    removed += 1
+            return removed
+
+        def mget(self, keys):
+            if (
+                self.fail_marker_mget_once
+                and len(keys) == 4
+                and any(k.startswith(PREVIEW_AUTHORITY_LIVE_KEY_PREFIX) for k in keys)
+            ):
+                self.fail_marker_mget_once = False
+                raise OSError("simulated 4-key marker MGET fault")
+            return super().mget(keys)
+
+    def _apply_atomic_write(store_map: dict[str, str], snap: dict) -> None:
+        s = snap["source"]
+        main_key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"
+        fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{s}"
+        merged_f = merge_preview_receipt_failure(store_map.get(fail_key), snap)
+        if merged_f is not None:
+            store_map[fail_key] = json.dumps(merged_f)
+        if store_map.get(main_key) is None or should_replace_preview_receipt(
+            json.loads(store_map[main_key]), snap
+        ):
+            store_map[main_key] = json.dumps(snap)
+
+    def _set_live(store_map: dict[str, str], s: str, ts: datetime, cnt: int) -> None:
+        store_map[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": 4,
+            "frames_published_total": cnt,
+            "last_frame_published_at": ts.isoformat(),
+            "dyno": "worker-ws.1",
+        })
+
+    def _set_stop(store_map: dict[str, str], s: str, ts: datetime, reason: str) -> None:
+        store_map[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{s}"] = json.dumps({
+            "source": s,
+            "bound": False,
+            "authority_state": "stopped",
+            "reported_at": ts.isoformat(),
+            "reason": reason,
+            "dyno": "worker-ws.1",
+        })
+        store_map.pop(f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}", None)
+
+    # 2. Exact 32-case matrix: 4 stop kinds x 2 feeds x second_fault x restart.
+    for stop_kind in ("explicit_stop", "failed_reconnect", "committed_only", "zero_pub_refusal"):
+        for src in ("kalshi", "polymarket"):
+            peer = "polymarket" if src == "kalshi" else "kalshi"
+            for second_fault in (False, True):
+                for restart in (False, True):
+                    reset_dnpl_alert_monitor_fallback_state()
+                    store: dict[str, str] = {}
+                    cli = _FaultyMarkerRedis(store)
+
+                    # Warm both feeds through +1s, clean full minutes ending +60.
+                    for w_idx, w_off in enumerate((-120, -60, 0)):
+                        w_ts = t0 + timedelta(seconds=w_off)
+                        _set_live(store, src, w_ts, 70 + w_idx * 10)
+                        _set_live(store, peer, w_ts, 170 + w_idx * 10)
+                        _apply_atomic_write(store, _mk(src, w_ts - timedelta(seconds=60), w_ts, pub=10, com=5))
+                        _apply_atomic_write(store, _mk(peer, w_ts - timedelta(seconds=60), w_ts, pub=10, com=5))
+                        run_dnpl_alert_check(cli, now=w_ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                    run_dnpl_alert_check(cli, now=t0 + timedelta(seconds=1), ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+
+                    t_60 = t0 + timedelta(seconds=60)
+                    _apply_atomic_write(store, _mk(src, t0, t_60, pub=10, com=5))
+                    _apply_atomic_write(store, _mk(peer, t0, t_60, pub=10, com=5))
+                    _set_live(store, src, t_60, 100)
+                    _set_live(store, peer, t_60, 200)
+
+                    # At +61 fail only the first 4-key health marker MGET; ack unavailable_evidence.
+                    cli.fail_marker_mget_once = True
+                    p1: list[str] = []
+                    r1 = run_dnpl_alert_check(
+                        cli,
+                        now=t0 + timedelta(seconds=61),
+                        ping_ok=lambda _e, _p=p1: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p1: (_p.append("fail") or True),
+                    )
+                    key = (stop_kind, src, second_fault, restart)
+                    assert r1["status"] == "alert" and r1["category"] == "unavailable_evidence" and p1 == ["fail"], (key, r1)
+                    st1 = json.loads(store[MONITOR_STATE_REDIS_KEY])
+                    oid1 = st1["outage_id"]
+
+                    stop_end = t0 + timedelta(seconds=120)
+                    if second_fault:
+                        _apply_atomic_write(store, _mk(src, t_60, stop_end, pub=10, com=5))
+                        _apply_atomic_write(store, _mk(peer, t_60, stop_end, pub=10, com=5))
+                        _set_live(store, src, stop_end, 110)
+                        _set_live(store, peer, stop_end, 210)
+                        cli.fail_marker_mget_once = True
+                        p1b: list[str] = []
+                        r1b = run_dnpl_alert_check(
+                            cli,
+                            now=t0 + timedelta(seconds=121),
+                            ping_ok=lambda _e, _p=p1b: (_p.append("ok") or True),
+                            ping_fail=lambda _e, _p=p1b: (_p.append("fail") or True),
+                        )
+                        assert r1b["category"] == "unavailable_evidence" and p1b == [], (key, r1b, p1b)
+                        prev_end = stop_end
+                        stop_end = t0 + timedelta(seconds=180)
+                    else:
+                        prev_end = t_60
+
+                    if restart:
+                        reset_dnpl_alert_monitor_fallback_state()
+                        cli = _FaultyMarkerRedis(store)
+
+                    # Introduce confirmed stop at stop_end.
+                    if stop_kind == "explicit_stop":
+                        _apply_atomic_write(store, _mk(src, prev_end, stop_end, pub=10, com=5))
+                        _apply_atomic_write(store, _mk(peer, prev_end, stop_end, pub=10, com=5))
+                        _set_live(store, peer, stop_end, 220)
+                        _set_stop(store, src, stop_end + timedelta(seconds=1), "authority_stopped")
+                        expected_cat = "explicit_stop"
+                    elif stop_kind == "failed_reconnect":
+                        _apply_atomic_write(store, _mk(src, prev_end, stop_end, pub=10, com=5))
+                        _apply_atomic_write(store, _mk(peer, prev_end, stop_end, pub=10, com=5))
+                        _set_live(store, peer, stop_end, 220)
+                        _set_stop(store, src, stop_end + timedelta(seconds=1), "identity_changed")
+                        expected_cat = "failed_reconnect"
+                    elif stop_kind == "committed_only":
+                        _apply_atomic_write(
+                            store, _mk(src, prev_end, stop_end, pub=0, com=1, fid=f"co-{src}")
+                        )
+                        _apply_atomic_write(store, _mk(peer, prev_end, stop_end, pub=10, com=5))
+                        _set_live(store, src, stop_end, 120)
+                        _set_live(store, peer, stop_end, 220)
+                        expected_cat = "committed_only_fallback"
+                    else:
+                        _apply_atomic_write(
+                            store, _mk(src, prev_end, stop_end, pub=0, com=0, ref=1, fid=f"zr-{src}")
+                        )
+                        _apply_atomic_write(store, _mk(peer, prev_end, stop_end, pub=10, com=5))
+                        _set_live(store, src, stop_end, 120)
+                        _set_live(store, peer, stop_end, 220)
+                        expected_cat = "committed_only_fallback"
+
+                    p2: list[str] = []
+                    r2 = run_dnpl_alert_check(
+                        cli,
+                        now=stop_end + timedelta(seconds=1),
+                        ping_ok=lambda _e, _p=p2: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p2: (_p.append("fail") or True),
+                    )
+                    expected_cats = (
+                        ("explicit_stop", "both_sources_stopped")
+                        if expected_cat == "explicit_stop"
+                        else (expected_cat,)
+                    )
+                    assert r2["status"] == "alert" and r2["category"] in expected_cats, (key, r2)
+                    assert r2["fail_ping_attempted"] is True and p2 == ["fail"], (key, r2, p2)
+                    st2 = json.loads(store[MONITOR_STATE_REDIS_KEY])
+                    assert st2["outage_category"] in expected_cats and st2["outage_id"] != oid1, (key, st2)
+
+                    # Repeat poll 1s later stays deduplicated (0/32 duplicate stops).
+                    p3: list[str] = []
+                    r3 = run_dnpl_alert_check(
+                        cli,
+                        now=stop_end + timedelta(seconds=2),
+                        ping_ok=lambda _e, _p=p3: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p3: (_p.append("fail") or True),
+                    )
+                    assert r3["status"] == "alert" and r3["deduplicated"] is True and p3 == [], (key, r3, p3)
