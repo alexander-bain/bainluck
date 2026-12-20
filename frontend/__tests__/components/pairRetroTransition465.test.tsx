@@ -97,6 +97,7 @@ const TEST_ASSIGNMENT_SHA = "a".repeat(64);
 function makeDetail(alreadyCompleted: number, items: ReturnType<typeof makeSingles> | ReturnType<typeof makePairs>) {
   return {
     ...META,
+    grader: "user:acct-a",
     already_completed: alreadyCompleted,
     assignment_sha256: TEST_ASSIGNMENT_SHA,
     examples: [],
@@ -137,6 +138,7 @@ function makeReceipt(req: RequestInit) {
       ...body,
       surface: SURFACE,
       status: "ok",
+      grader: "user:acct-a",
     }),
   };
 }
@@ -550,6 +552,7 @@ test("inconsistent final receipt with incomplete summary (14/15) renders Not fin
     if (path === batchSummaryPath(BATCH_ID)) {
       return {
         ...makeSummary(),
+        grader: "user:acct-a",
         done_count: 14,
         total_items: 15,
         great_count: 4,
@@ -623,6 +626,7 @@ test("reopen at 12/15 with withdrawn triple and rejected summary GET never shows
       if (summaryAttempts === 1) throw new Error("Summary temporarily unavailable");
       return {
         ...makeSummary(),
+        grader: "user:acct-a",
         total_items: 15,
         done_count: 12,
         great_count: 4,
@@ -723,6 +727,7 @@ test("delayed pending retry stays unverified until resolved with 12/15 withdrawa
   await act(async () => {
     resolveRetry({
       ...makeSummary(),
+      grader: "user:acct-a",
       done_count: 12,
       total_items: 15,
       great_count: 4,
@@ -841,7 +846,7 @@ test.each(INCONSISTENT_RETRY_CASES)(
       if (path === batchDetailPath(BATCH_ID)) {
         return {
           ...makeDetail(14, pairs.slice(4)),
-          ...(detailGrader ? { grader: detailGrader } : {}),
+          grader: batchesGrader ?? detailGrader ?? "user:acct-a",
         };
       }
       if (path === batchSummaryPath(BATCH_ID)) {
@@ -852,8 +857,7 @@ test.each(INCONSISTENT_RETRY_CASES)(
       throw new Error(`Unexpected GET ${path}`);
     });
     write.mockImplementationOnce(async (_url, _secret, req) => {
-      const expected = batchesGrader ?? detailGrader;
-      if (!expected) return makeReceipt(req);
+      const expected = batchesGrader ?? detailGrader ?? "user:acct-a";
       const body = JSON.parse(String(req.body));
       return {
         ok: true,
@@ -890,7 +894,7 @@ test("retry returning matching 15/15 summary renders Finished without a second s
     if (path.startsWith(batchesPath(true))) {
       return { grader: "user:acct-owner", batches: [{ ...META, completed_count: 14 }] };
     }
-    if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+    if (path === batchDetailPath(BATCH_ID)) return { ...makeDetail(14, pairs.slice(4)), grader: "user:acct-owner" };
     if (path === batchSummaryPath(BATCH_ID)) {
       summaryAttempts += 1;
       if (summaryAttempts === 1) throw new Error("Summary fetch failed");
@@ -2025,6 +2029,115 @@ test("PAIR_RETRO 409 Already saved clears Add a note so it does not leak to the 
   expect(secondBody.note).toBeNull();
 });
 
+test.each([
+  { name: "mismatched grader", detailGrader: { grader: "user:acct-b" } },
+  { name: "omitted grader", detailGrader: { grader: undefined } },
+])(
+  "PAIR_RETRO entry rejects first detail with $name even when assignment_sha256 matches",
+  async ({ detailGrader }) => {
+    const singles = makeSingles(1);
+    const requestedPaths: string[] = [];
+    read.mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [{ ...META, completed_count: 9 }] };
+      }
+      if (path === batchDetailPath(BATCH_ID)) {
+        return { ...makeDetail(9, singles), ...detailGrader };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    await renderPage();
+    expect(requestedPaths.some((p) => p.includes("retro_assignment_digest=1"))).toBe(true);
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+
+    expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+    expect(host.textContent).not.toContain("Card 10 of 15");
+    expect(write).not.toHaveBeenCalled();
+  },
+);
+
+test.each([
+  { name: "mismatched grader", refreshGrader: { grader: "user:acct-b" } },
+  { name: "omitted grader", refreshGrader: { grader: undefined } },
+])(
+  "PAIR_RETRO stage change rejects refreshed detail with $name even when assignment_sha256 matches",
+  async ({ refreshGrader }) => {
+    const singles = makeSingles(1);
+    const pairs = makePairs(5);
+    let detailCalls = 0;
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [{ ...META, completed_count: 9 }] };
+      }
+      if (path === batchDetailPath(BATCH_ID)) {
+        detailCalls += 1;
+        return detailCalls === 1
+          ? makeDetail(9, singles)
+          : { ...makeDetail(10, pairs), ...refreshGrader };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async (_url, _secret, req) => {
+      const body = JSON.parse(String(req.body));
+      return {
+        ok: true,
+        json: async () => ({ ...body, surface: SURFACE, status: "ok", grader: "user:acct-a" }),
+      };
+    });
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Keep");
+
+    expect(detailCalls).toBe(2);
+    expect(host.textContent).toContain("Your last answer was saved, but the next cards could not load.");
+    expect(host.textContent).not.toContain("Pair left 1");
+  },
+);
+
+test.each([
+  { name: "mismatched grader", refreshGrader: { grader: "user:acct-b" } },
+  { name: "omitted grader", refreshGrader: { grader: undefined } },
+])(
+  "PAIR_RETRO 409 Already saved recovery rejects refreshed detail with $name even when assignment_sha256 matches",
+  async ({ refreshGrader }) => {
+    const pairs = makePairs(5);
+    let detailCalls = 0;
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [{ ...META, completed_count: 10 }] };
+      }
+      if (path === batchDetailPath(BATCH_ID)) {
+        detailCalls += 1;
+        return detailCalls === 1
+          ? makeDetail(10, pairs)
+          : { ...makeDetail(12, pairs.slice(2)), ...refreshGrader };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async () => ({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+    }));
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Great");
+
+    expect(detailCalls).toBe(2);
+    expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+    expect(host.textContent).not.toContain("Card 13 of 15");
+    expect(host.textContent).not.toContain("Pair left 3");
+    expect(write).toHaveBeenCalledTimes(1);
+  },
+);
+
 test("PAIR_RETRO 409 Already saved closes Fix panel and clears fix note before the next item", async () => {
   const pairs = makePairs(5);
   let detailCalls = 0;
@@ -2067,3 +2180,112 @@ test("PAIR_RETRO 409 Already saved closes Fix panel and clears fix note before t
   const secondBody = JSON.parse(String(write.mock.calls[1][2].body));
   expect(secondBody.note).toBeNull();
 });
+
+test.each([
+  { name: "mismatched grader", detailGrader: { grader: "user:acct-b" } },
+  { name: "omitted grader", detailGrader: { grader: undefined } },
+])(
+  "PAIR_RETRO entry rejects first detail with $name even when assignment_sha256 matches",
+  async ({ detailGrader }) => {
+    const singles = makeSingles(1);
+    const requestedPaths: string[] = [];
+    read.mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [{ ...META, completed_count: 9 }] };
+      }
+      if (path === batchDetailPath(BATCH_ID)) {
+        return { ...makeDetail(9, singles), ...detailGrader };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    await renderPage();
+    expect(requestedPaths.some((p) => p.includes("retro_assignment_digest=1"))).toBe(true);
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+
+    expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+    expect(host.textContent).not.toContain("Card 10 of 15");
+    expect(write).not.toHaveBeenCalled();
+  },
+);
+
+test.each([
+  { name: "mismatched grader", refreshGrader: { grader: "user:acct-b" } },
+  { name: "omitted grader", refreshGrader: { grader: undefined } },
+])(
+  "PAIR_RETRO stage change rejects refreshed detail with $name even when assignment_sha256 matches",
+  async ({ refreshGrader }) => {
+    const singles = makeSingles(1);
+    const pairs = makePairs(5);
+    let detailCalls = 0;
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [{ ...META, completed_count: 9 }] };
+      }
+      if (path === batchDetailPath(BATCH_ID)) {
+        detailCalls += 1;
+        return detailCalls === 1
+          ? makeDetail(9, singles)
+          : { ...makeDetail(10, pairs), ...refreshGrader };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async (_url, _secret, req) => {
+      const body = JSON.parse(String(req.body));
+      return {
+        ok: true,
+        json: async () => ({ ...body, surface: SURFACE, status: "ok", grader: "user:acct-a" }),
+      };
+    });
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Keep");
+
+    expect(detailCalls).toBe(2);
+    expect(host.textContent).toContain("Your last answer was saved, but the next cards could not load.");
+    expect(host.textContent).not.toContain("Pair left 1");
+  },
+);
+
+test.each([
+  { name: "mismatched grader", refreshGrader: { grader: "user:acct-b" } },
+  { name: "omitted grader", refreshGrader: { grader: undefined } },
+])(
+  "PAIR_RETRO 409 Already saved recovery rejects refreshed detail with $name even when assignment_sha256 matches",
+  async ({ refreshGrader }) => {
+    const pairs = makePairs(5);
+    let detailCalls = 0;
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [{ ...META, completed_count: 10 }] };
+      }
+      if (path === batchDetailPath(BATCH_ID)) {
+        detailCalls += 1;
+        return detailCalls === 1
+          ? makeDetail(10, pairs)
+          : { ...makeDetail(12, pairs.slice(2)), ...refreshGrader };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async () => ({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+    }));
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Great");
+
+    expect(detailCalls).toBe(2);
+    expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+    expect(host.textContent).not.toContain("Card 13 of 15");
+    expect(host.textContent).not.toContain("Pair left 3");
+    expect(write).toHaveBeenCalledTimes(1);
+  },
+);

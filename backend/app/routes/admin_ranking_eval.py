@@ -4353,6 +4353,15 @@ def _add_finished_check_scores(
             )
 
 
+def _client_digest_capabilities(
+    *,
+    ideas_wording_digest: bool,
+    retro_assignment_digest: bool,
+) -> tuple[bool, bool]:
+    """Return explicit opt-in capabilities for digest-requiring label sets (Call 502)."""
+    return bool(ideas_wording_digest), bool(retro_assignment_digest)
+
+
 @router.get("/label/batches")
 async def list_unified_label_batches(
     request: Request,
@@ -4364,6 +4373,8 @@ async def list_unified_label_batches(
     waiting_links: str = Query("", max_length=256),
     finished_links: str = Query("", max_length=256),
     fun_compare: bool = Query(False),
+    ideas_wording_digest: bool = Query(False),
+    retro_assignment_digest: bool = Query(False),
 ) -> dict[str, Any]:
     """List the daily Discover card set (when captured) plus static 506: A sets (#11996, #14562)."""
     _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4493,7 +4504,6 @@ async def list_unified_label_batches(
             if trial:
                 extra_specs.append(trial)
         extra_specs.extend(await guess_ideas.specs(db, allowed_categories))
-        extra_specs.extend(await pair_retro_inbox.specs(db, allowed_categories))
     access = account_access_level(request)
     if access == "owner":
         if cu_inbox is True and fun_compare is True:
@@ -4530,6 +4540,12 @@ async def list_unified_label_batches(
         card_lines_spec = load_card_lines_pair_spec()
         if card_lines_spec and card_lines_spec.get("real_items"):
             extra_specs.append(card_lines_spec)
+    _, can_retro_digest = _client_digest_capabilities(
+        ideas_wording_digest=ideas_wording_digest,
+        retro_assignment_digest=retro_assignment_digest,
+    )
+    if cu_inbox is True and can_retro_digest and await guess_ideas.assigned(db, request):
+        extra_specs.extend(await pair_retro_inbox.specs(db, allowed_categories))
     game_cards_spec = await _load_cached_game_cards_triage_spec(
         db, limit=OWNER_GAME_CARDS_MAX_ITEMS if access == "owner" else None
     )
@@ -4692,6 +4708,8 @@ async def get_unified_label_batch(
         payload["withdrawn_triples"] = int(spec.get("withdrawn_triples", 0))
         if spec.get("assigned_membership_sha256"):
             payload["assignment_sha256"] = spec["assigned_membership_sha256"]
+        if clean_grader:
+            payload["grader"] = clean_grader
     if spec.get("used_for"):
         payload["used_for"] = spec["used_for"]
     # Only summarize checks that this helper ALREADY answered (never reveal un-answered checks).

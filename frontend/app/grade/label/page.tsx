@@ -585,6 +585,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   if (canCompare) query.set("fun_compare", "1");
   if (waiting.length) query.set("waiting_links", waiting.join(","));
   if (finished.length) query.set("finished_links", finished.join(","));
+  query.set("retro_assignment_digest", "1");
   const listPath = batchesPath(isAccountLabeler) + (isAccountLabeler && query.size ? `&${query}` : "");
   const linksReady = otherGradingSettled && searchEvalSettled;
 
@@ -920,6 +921,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setError("Could not verify this set. Reopen the inbox and try again.");
           return;
         }
+        if (targetBatchId.startsWith(PAIR_RETRO_PREFIX)) {
+          const expectedGrader =
+            sessionGraderRef.current || (!isAccountLabeler ? cleanName : null);
+          const hasValidSha =
+            typeof detail.assignment_sha256 === "string" &&
+            detail.assignment_sha256.trim().length > 0;
+          const hasMatchingGrader =
+            typeof detail.grader === "string" &&
+            detail.grader.trim().length > 0 &&
+            (expectedGrader === null ||
+              matchesTrustedGrader(detail.grader, expectedGrader));
+          if (!hasValidSha || !hasMatchingGrader) {
+            setError("Could not verify this set. Reopen the inbox and try again.");
+            return;
+          }
+        }
         setBatchDetail(detail);
         if (detail.flagged_changes) setChanges(detail.flagged_changes);
         setCheckScore(detail.check_score ?? null);
@@ -1033,6 +1050,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         );
         if (refreshed?.batch_id !== currentDetail.batch_id) {
           throw new Error("Unexpected batch response");
+        }
+        if (currentDetail.batch_id.startsWith(PAIR_RETRO_PREFIX)) {
+          const expectedGrader =
+            (typeof currentDetail.grader === "string" && currentDetail.grader.trim()) ||
+            sessionGraderRef.current ||
+            (!isAccountLabeler ? currentGrader.trim() : null);
+          const expectedSha = currentDetail.assignment_sha256;
+          if (
+            typeof refreshed.grader !== "string" ||
+            !refreshed.grader.trim() ||
+            !matchesTrustedGrader(refreshed.grader, expectedGrader) ||
+            typeof refreshed.assignment_sha256 !== "string" ||
+            !refreshed.assignment_sha256.trim() ||
+            !expectedSha ||
+            refreshed.assignment_sha256 !== expectedSha
+          ) {
+            throw new Error("Unexpected batch response");
+          }
         }
         setBatchDetail(refreshed);
         setBatches((prev) =>
@@ -1160,6 +1195,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   labelRequestInit(isAccountLabeler ? null : grader),
                 );
                 if (refreshed?.batch_id === batchDetail.batch_id) {
+                  const expectedGrader =
+                    (typeof batchDetail.grader === "string" && batchDetail.grader.trim()) ||
+                    sessionGraderRef.current ||
+                    (!isAccountLabeler ? grader.trim() : null);
+                  if (
+                    typeof refreshed.grader !== "string" ||
+                    !refreshed.grader.trim() ||
+                    !matchesTrustedGrader(refreshed.grader, expectedGrader)
+                  ) {
+                    setError("Could not verify this set. Reopen the inbox and try again.");
+                    return;
+                  }
                   const expectedSha = batchDetail.assignment_sha256;
                   if (
                     typeof refreshed.assignment_sha256 !== "string" ||
@@ -2120,9 +2167,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       );
     }
     const typing = choices.some((c) => c.value === "typed");
-    const isPairRetroBatch = batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX);
-    const total = isPairRetroBatch ? batchDetail.total_items : batchDetail.items.length;
-    const currentCardNum = isPairRetroBatch
+    const useSetWideCounter =
+      batchDetail.batch_id.startsWith("label-pair-retro-") ||
+      batchDetail.batch_id.startsWith("label-guess-ideas-v1-");
+    const total = useSetWideCounter ? batchDetail.total_items : batchDetail.items.length;
+    const currentCardNum = useSetWideCounter
       ? Math.min(total, batchDetail.already_completed + itemIdx + 1)
       : itemIdx + 1;
     const progressPct = Math.round((currentCardNum / Math.max(1, total)) * 100);

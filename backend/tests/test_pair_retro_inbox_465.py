@@ -569,7 +569,7 @@ async def test_route_isolation_for_unassigned_and_two_accounts(tmp_path: Path, m
             # Owner sees batch prioritized first with 3 items (2 singles then 1 pair)
             r_list = await client.get(
                 "/api/admin/ranking/label/batches",
-                params={"cu_inbox": 1},
+                params={"cu_inbox": 1, "retro_assignment_digest": 1},
                 headers={"Authorization": "Bearer owner-tok"},
             )
             assert r_list.status_code == 200
@@ -2056,7 +2056,7 @@ async def test_catalog_withdrawal_preserves_assigned_denominator_and_reports_wit
                 b
                 for b in (
                     await client.get(
-                        "/api/admin/ranking/label/batches?cu_inbox=1",
+                        "/api/admin/ranking/label/batches?cu_inbox=1&retro_assignment_digest=1",
                         headers={"Authorization": "Bearer owner-tok"},
                     )
                 ).json()["batches"]
@@ -2154,7 +2154,7 @@ async def test_twelve_case_manifest_never_refills_from_spare_on_withdrawal(
                 b
                 for b in (
                     await client.get(
-                        "/api/admin/ranking/label/batches?cu_inbox=1",
+                        "/api/admin/ranking/label/batches?cu_inbox=1&retro_assignment_digest=1",
                         headers={"Authorization": "Bearer owner-tok"},
                     )
                 ).json()["batches"]
@@ -2305,7 +2305,7 @@ async def test_same_version_manifest_flags_preserve_five_case_assignment_and_den
                     b
                     for b in (
                         await client.get(
-                            "/api/admin/ranking/label/batches?cu_inbox=1",
+                            "/api/admin/ranking/label/batches?cu_inbox=1&retro_assignment_digest=1",
                             headers={"Authorization": "Bearer owner-tok"},
                         )
                     ).json()["batches"]
@@ -2752,7 +2752,7 @@ async def test_unanswered_displayed_case_mutation_refuses_replacement_and_restor
 
                 batches = (
                     await client.get(
-                        "/api/admin/ranking/label/batches?cu_inbox=1",
+                        "/api/admin/ranking/label/batches?cu_inbox=1&retro_assignment_digest=1",
                         headers={"Authorization": "Bearer owner-tok"},
                     )
                 ).json()["batches"]
@@ -3680,6 +3680,89 @@ async def test_summary_route_uses_first_valid_over_seeded_conflicting_history(
             assert "Already saved as keep." in r_a_bad.json()["detail"]
             # Export preserves all 8 rows
             assert len(db.execute(select(RankingGrade)).scalars().all()) == 8
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_listing_requires_retro_assignment_digest_opt_in_and_detail_returns_grader(
+    tmp_path: Path, monkeypatch
+):
+    """Call 502 + Checker 7881174356: withhold pair-retro unless retro_assignment_digest=1 and expose grader."""
+    pairs = _pick_unreserved_pairs(1)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    left_ext, right_ext = pairs[0]
+    _add_market(db, 901, left_ext[0], left_ext[1], "Opt-in left 1", status="closed", topic="weather")
+    _add_market(db, 902, right_ext[0], right_ext[1], "Opt-in right 1", status="closed", topic="weather")
+    db.commit()
+    manifest = _write_manifest(
+        tmp_path,
+        "v1",
+        [_case_dict(901, left_ext, "Opt-in left 1", 902, right_ext, "Opt-in right 1")],
+    )
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    monkeypatch.setattr(guess_ideas, "assigned", AsyncMock(return_value=True))
+    monkeypatch.setattr(guess_ideas, "specs", AsyncMock(return_value=[]))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            # 1. Old client (no flag) does not see pair-retro.
+            r_old = await client.get(
+                "/api/admin/ranking/label/batches?cu_inbox=1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_old.status_code == 200
+            assert not any(
+                b["batch_id"].startswith(pair_retro_inbox.RETRO_PREFIX)
+                for b in r_old.json()["batches"]
+            )
+            # 2. Partial client (ideas flag only) still does not see pair-retro.
+            r_partial = await client.get(
+                "/api/admin/ranking/label/batches?cu_inbox=1&ideas_wording_digest=1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_partial.status_code == 200
+            assert not any(
+                b["batch_id"].startswith(pair_retro_inbox.RETRO_PREFIX)
+                for b in r_partial.json()["batches"]
+            )
+            # 3. Capable client (retro_assignment_digest=1) sees pair-retro.
+            r_new = await client.get(
+                "/api/admin/ranking/label/batches?cu_inbox=1&retro_assignment_digest=1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_new.status_code == 200
+            assert any(
+                b["batch_id"].startswith(pair_retro_inbox.RETRO_PREFIX)
+                for b in r_new.json()["batches"]
+            )
+            # 4. Detail endpoint includes grader identity alongside assignment_sha256.
+            r_det = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_det.status_code == 200
+            det = r_det.json()
+            assert det["grader"] == f"user:{owner.id}"
+            assert det["assignment_sha256"]
+            # 5. Stale/direct POST without assignment_sha256 still returns 409 (0 writes).
+            item0 = det["items"][0]
+            r_stale = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "position": item0["position"],
+                    "item_key": item0["item_key"],
+                    "answer": "keep",
+                },
+            )
+            assert r_stale.status_code == 409
+            assert len(db.execute(select(RankingGrade)).scalars().all()) == 0
     finally:
         app.dependency_overrides.clear()
         db.close()
