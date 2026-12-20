@@ -12687,3 +12687,306 @@ def test_separate_earlier_unseen_incident_alerts_while_covered_interval_stays_qu
                 r_cov = run_dnpl_alert_check(cli, now=t_600 + timedelta(milliseconds=100), ping_ok=_ok, ping_fail=_fail)
                 assert r_cov["status"] == "ok", (backend, src, fail_kind, r_cov)
                 assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" not in shared
+
+
+def test_concurrent_writers_older_interval_boundary_id_preserved(monkeypatch):
+    """Checker 7883763819 / Coordinator 7883874745: retain bounded end IDs on disjoint intervals."""
+    from app.utils.dnpl_alert_monitor import (
+        _OBSERVED_FAILURE_WINDOWS_MAX,
+        _OBSERVED_WINDOW_END_IDS_MAX,
+        _SEEN_FAILURE_IDS_MAX,
+        _merge_observed_failure_windows,
+        _merge_observed_watermarks,
+    )
+
+    assert _SEEN_FAILURE_IDS_MAX == 32
+    assert _OBSERVED_FAILURE_WINDOWS_MAX == 16
+    assert _OBSERVED_WINDOW_END_IDS_MAX == 8
+    assert "local function merge_end_ids(first, second)" in _MONITOR_STATE_ATOMIC_SET_LUA
+    assert "local function merge_observed_windows(a, b)" in _MONITOR_STATE_ATOMIC_SET_LUA
+
+    t0 = T0.replace(microsecond=0)
+
+    def _iso(sec: float) -> str:
+        return (t0 + timedelta(seconds=sec)).isoformat()
+
+    # Coalescing, legacy 2-element compatibility, and delayed-donor append-only priority.
+    assert _merge_observed_failure_windows(
+        [[_iso(0), _iso(60), ["id-a"]]],
+        [[_iso(60), _iso(120), ["id-b"]]],
+    ) == [[_iso(0), _iso(120), ["id-b"]]]
+    assert _merge_observed_failure_windows(
+        [[_iso(0), _iso(60), ["id-a"]]],
+        [[_iso(30), _iso(60), ["id-b"]]],
+    ) == [[_iso(0), _iso(60), ["id-a", "id-b"]]]
+    # Legacy 2-element saved state merges safely in both orders without wiping IDs.
+    assert _merge_observed_failure_windows(
+        [[_iso(0), _iso(60)]],
+        [[_iso(0), _iso(60), ["id-a"]]],
+    ) == [[_iso(0), _iso(60), ["id-a"]]]
+    assert _merge_observed_failure_windows(
+        [[_iso(0), _iso(60), ["id-a"]]],
+        [[_iso(0), _iso(60)]],
+    ) == [[_iso(0), _iso(60), ["id-a"]]]
+    assert _merge_observed_failure_windows([[_iso(0), _iso(60)]]) == [[_iso(0), _iso(60)]]
+    # Non-string / empty IDs are filtered out; empty list serializes as legacy 2-element.
+    assert _merge_observed_failure_windows(
+        [[_iso(0), _iso(60), ["", None, 123, "ok-id"]]],
+    ) == [[_iso(0), _iso(60), ["ok-id"]]]
+    assert _merge_observed_failure_windows(
+        [[_iso(0), _iso(60), ["", None]]],
+    ) == [[_iso(0), _iso(60)]]
+    # Delayed donor repeating older IDs must never evict current state's newest ID (same or different start).
+    cur_full = [f"id-{i}" for i in range(1, 9)]
+    donor_old = [f"id-{i}" for i in range(1, 8)]
+    merged_same_start = _merge_observed_failure_windows(
+        [[_iso(0), _iso(60), cur_full]],
+        [[_iso(0), _iso(60), donor_old]],
+    )
+    assert merged_same_start == [[_iso(0), _iso(60), cur_full]]
+    merged_diff_start = _merge_observed_failure_windows(
+        [[_iso(30), _iso(60), cur_full]],
+        [[_iso(0), _iso(60), donor_old]],
+    )
+    assert merged_diff_start == [[_iso(0), _iso(60), cur_full]]
+    # Cap enforcement: <= 8 end IDs and <= 16 intervals.
+    capped_ids = _merge_observed_failure_windows(
+        [[_iso(0), _iso(60), [f"e-{i}" for i in range(1, 12)]]],
+    )
+    assert len(capped_ids[0][2]) == 8
+    assert capped_ids[0][2] == [f"e-{i}" for i in range(4, 12)]
+    capped_wins = _merge_observed_failure_windows(
+        [[_iso(i * 120), _iso(i * 120 + 60), [f"w-{i}"]] for i in range(20)],
+    )
+    assert len(capped_wins) == 16
+    assert capped_wins[0][2] == ["w-4"]
+    assert capped_wins[-1][2] == ["w-19"]
+
+    def _seed_live(store: dict[str, str], ts: datetime, count: int) -> None:
+        for idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=1)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _mk_rcpt(
+        source: str,
+        w_start: datetime,
+        w_end: datetime,
+        *,
+        published: int = 20,
+        committed: int = 10,
+        preview_errors: int = 0,
+        authority_refused: int = 0,
+    ) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": published,
+            "committed": committed,
+            "preview_errors": preview_errors,
+            "authority_refused": authority_refused,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": (w_end + timedelta(milliseconds=10)).isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)) + 10,
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    class _BoundaryRedis(_FakeRedis):
+        def __init__(self, shared: dict[str, str], *, backend: str):
+            super().__init__()
+            self.data = shared
+            self._backend = backend
+
+        def __getattribute__(self, name: str):
+            if name == "eval" and object.__getattribute__(self, "_backend") == "python":
+                raise AttributeError("eval disabled for python backend")
+            return object.__getattribute__(self, name)
+
+        def get(self, key):
+            return self.data.get(key)
+
+        def delete(self, key):
+            self.data.pop(key, None)
+
+        def write_latch(self, snap: dict, fid: str) -> None:
+            fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{snap['source']}"
+            if fid and should_replace_preview_receipt_failure(self.data.get(fail_key), snap):
+                self.data[fail_key] = json.dumps({**snap, "failure_id": fid})
+            key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{snap['source']}"
+            if should_replace_preview_receipt(self.data.get(key), snap):
+                self.data[key] = json.dumps(snap)
+
+        def eval(self, script, numkeys, key, *args):
+            if script == _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA:
+                expected_id = str(args[0] or "")
+                cur_raw = self.data.get(key)
+                if cur_raw is None or not expected_id:
+                    return 0
+                cur = json.loads(cur_raw)
+                if str(cur.get("failure_id") or "") != expected_id:
+                    return 0
+                self.data.pop(key, None)
+                return 1
+            assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+            payload, _ttl_s, _new_ms, new_active, _expected_tok, _new_epoch, _new_acked = args[:7]
+            new_seen_raw = args[9] if len(args) > 9 else ""
+            explicit_new_seen = json.loads(new_seen_raw) if new_seen_raw else None
+            cur_raw = self.data.get(key)
+            if cur_raw is not None:
+                cur = json.loads(cur_raw)
+                nxt = json.loads(payload)
+                old_active = 1 if cur.get("active_outage") is True else 0
+                merged_doc = (
+                    _ratchet_active_outage_evidence(
+                        nxt,
+                        cur,
+                        incoming_seen_ids=explicit_new_seen,
+                        cur_is_donor=True,
+                    )
+                    if old_active == 1 and int(new_active) == 1
+                    else _merge_observed_watermarks(nxt, cur)
+                )
+                self.data[key] = json.dumps(merged_doc)
+                return 1
+            self.data[key] = payload
+            return 1
+
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+
+    for backend in ("python", "lua"):
+        for src in ("kalshi", "polymarket"):
+            peer = "polymarket" if src == "kalshi" else "kalshi"
+            for fail_kind, f_kw in (
+                ("preview_errors", {"published": 20, "committed": 10, "preview_errors": 1}),
+                ("authority_refused", {"published": 20, "committed": 10, "authority_refused": 1}),
+                ("committed_only", {"published": 0, "committed": 10}),
+            ):
+                reset_dnpl_alert_monitor_fallback_state()
+                shared: dict[str, str] = {}
+                pings: list[str] = []
+
+                def _ok(_e: str, _p: list[str] = pings) -> bool:
+                    _p.append("ok")
+                    return True
+
+                def _fail(_e: str, _p: list[str] = pings) -> bool:
+                    _p.append("fail")
+                    return True
+
+                cli = _BoundaryRedis(shared, backend=backend)
+                for idx, off in enumerate((-120, -60, 0)):
+                    ts = t0 + timedelta(seconds=off)
+                    _seed_live(shared, ts, 100 + idx * 20)
+                    for s in ("kalshi", "polymarket"):
+                        cli.write_latch(_mk_rcpt(s, ts - timedelta(seconds=60), ts), "")
+                    run_dnpl_alert_check(cli, now=ts, ping_ok=_ok, ping_fail=_fail)
+
+                # Writer A fails at [0, +60]; alert acknowledged at +60.1.
+                t_60 = t0 + timedelta(seconds=60)
+                a_snap = _mk_rcpt(src, t0, t_60, **f_kw)
+                a_fid = f"writer-a-60-{src}"
+                cli.write_latch(a_snap, a_fid)
+                cli.write_latch(_mk_rcpt(peer, t0, t_60), "")
+                _seed_live(shared, t_60 + timedelta(milliseconds=100), 200)
+                pings.clear()
+                r_a = run_dnpl_alert_check(cli, now=t_60 + timedelta(milliseconds=100), ping_ok=_ok, ping_fail=_fail)
+                assert r_a["status"] == "alert" and pings == ["fail"]
+
+                # Independent writer B reports clean +120, then fails +180..+1080 (16 IDs).
+                # Peer fails +120..+1020 (16 IDs). Total = 32 later IDs, evicting a_fid.
+                for m in range(2, 19):
+                    w_s = t0 + timedelta(seconds=(m - 1) * 60)
+                    w_e = t0 + timedelta(seconds=m * 60)
+                    poll_at = w_e + timedelta(milliseconds=100)
+                    _seed_live(shared, poll_at, 200 + m * 20)
+                    if m >= 3:
+                        cli.write_latch(_mk_rcpt(src, w_s, w_e, **f_kw), f"writer-b-{m}-{src}")
+                    else:
+                        cli.write_latch(_mk_rcpt(src, w_s, w_e), "")
+                    if m <= 17:
+                        cli.write_latch(_mk_rcpt(peer, w_s, w_e, **f_kw), f"peer-{m}-{peer}")
+                    else:
+                        cli.write_latch(_mk_rcpt(peer, w_s, w_e), "")
+                    run_dnpl_alert_check(cli, now=poll_at, ping_ok=_ok, ping_fail=_fail)
+
+                # Both clean at +1140 and +1200 -> OK recovery.
+                for m in (19, 20):
+                    w_s = t0 + timedelta(seconds=(m - 1) * 60)
+                    w_e = t0 + timedelta(seconds=m * 60)
+                    poll_at = w_e + timedelta(milliseconds=100)
+                    _seed_live(shared, poll_at, 600 + m * 20)
+                    cli.write_latch(_mk_rcpt(src, w_s, w_e), "")
+                    cli.write_latch(_mk_rcpt(peer, w_s, w_e), "")
+                    rec = run_dnpl_alert_check(cli, now=poll_at, ping_ok=_ok, ping_fail=_fail)
+                    if m == 20:
+                        assert rec["status"] == "ok" and rec["ok_ping_sent"] is True
+
+                saved = json.loads(shared[MONITOR_STATE_REDIS_KEY])
+                assert a_fid not in saved["seen_failure_ids"]
+                assert saved["sources"][src]["last_observed_failure_id"] != a_fid
+                src_wins = saved["sources"][src]["observed_failure_windows"]
+                assert len(src_wins) == 2
+                assert src_wins[0][1] == t_60.isoformat()
+                assert a_fid in src_wins[0][2]
+
+                # Writer A retries identical ID at +1260.02 -> MUST stay quiet at +1260.1!
+                t_1200 = t0 + timedelta(seconds=1200)
+                t_1260 = t0 + timedelta(seconds=1260)
+                cli.write_latch(a_snap, a_fid)
+                cli.write_latch(_mk_rcpt(src, t_1200, t_1260), "")
+                cli.write_latch(_mk_rcpt(peer, t_1200, t_1260), "")
+                _seed_live(shared, t_1260 + timedelta(milliseconds=100), 1100)
+                pings_before = len(pings)
+                r_retry = run_dnpl_alert_check(cli, now=t_1260 + timedelta(milliseconds=100), ping_ok=_ok, ping_fail=_fail)
+                assert r_retry["status"] == "ok", (backend, src, fail_kind, r_retry)
+                assert "fail" not in pings[pings_before:]
+                assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" not in shared
+
+                # Control: distinct failure_id ending at exact same +60 MUST STILL ALERT!
+                t_1320 = t0 + timedelta(seconds=1320)
+                distinct_fid = f"distinct-same-end-60-{src}"
+                cli.write_latch(a_snap, distinct_fid)
+                cli.write_latch(_mk_rcpt(src, t_1260, t_1320), "")
+                cli.write_latch(_mk_rcpt(peer, t_1260, t_1320), "")
+                _seed_live(shared, t_1320 + timedelta(milliseconds=100), 1150)
+                r_dist = run_dnpl_alert_check(cli, now=t_1320 + timedelta(milliseconds=100), ping_ok=_ok, ping_fail=_fail)
+                assert r_dist["status"] == "alert", (backend, src, fail_kind, r_dist)
+                assert pings[-1] == "fail"
+                after_dist = json.loads(shared[MONITOR_STATE_REDIS_KEY])["sources"][src]["observed_failure_windows"]
+                assert a_fid in after_dist[0][2] and distinct_fid in after_dist[0][2]
+
+    # Legacy 2-element state control: never matches an arbitrary ID at f_end == iv_e.
+    reset_dnpl_alert_monitor_fallback_state()
+    shared_leg: dict[str, str] = {}
+    cli_leg = _BoundaryRedis(shared_leg, backend="lua")
+    for idx, off in enumerate((-120, -60, 0)):
+        ts = t0 + timedelta(seconds=off)
+        _seed_live(shared_leg, ts, 100 + idx * 20)
+        for s in ("kalshi", "polymarket"):
+            cli_leg.write_latch(_mk_rcpt(s, ts - timedelta(seconds=60), ts), "")
+        run_dnpl_alert_check(cli_leg, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    st_leg = json.loads(shared_leg[MONITOR_STATE_REDIS_KEY])
+    st_leg["sources"] = {
+        "kalshi": {
+            "observed_failure_windows": [[t0.isoformat(), (t0 + timedelta(seconds=60)).isoformat()]],
+        }
+    }
+    shared_leg[MONITOR_STATE_REDIS_KEY] = json.dumps(st_leg)
+    t_120 = t0 + timedelta(seconds=120)
+    cli_leg.write_latch(_mk_rcpt("kalshi", t0, t0 + timedelta(seconds=60), preview_errors=1), "legacy-unknown-id")
+    cli_leg.write_latch(_mk_rcpt("kalshi", t0 + timedelta(seconds=60), t_120), "")
+    cli_leg.write_latch(_mk_rcpt("polymarket", t0 + timedelta(seconds=60), t_120), "")
+    _seed_live(shared_leg, t_120 + timedelta(milliseconds=100), 300)
+    r_leg = run_dnpl_alert_check(cli_leg, now=t_120 + timedelta(milliseconds=100), ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    assert r_leg["status"] == "alert"

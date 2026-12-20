@@ -72,6 +72,7 @@ MONITOR_UNCERTAIN_OK_REDIS_KEY = "bainluck:dnpl_alert_monitor:uncertain_ok"
 MONITOR_STATE_REDIS_TTL_S = 86400
 _SEEN_FAILURE_IDS_MAX = 32
 _OBSERVED_FAILURE_WINDOWS_MAX = 16
+_OBSERVED_WINDOW_END_IDS_MAX = 8
 _FALLBACK_STATE_MAX_ENTRIES = 64
 _FALLBACK_LOCK = threading.Lock()
 _LOCAL_STATE_CAS_LOCK = threading.Lock()
@@ -216,9 +217,32 @@ local function merge_cur_and_nxt_seen(cur_list, nxt_list)
   return merge_seen_ids(cur_list, nxt_list)
 end
 
+local function merge_end_ids(first, second)
+  local out = {}
+  local seen = {}
+  local function append_ids(seq)
+    if type(seq) ~= 'table' then
+      return
+    end
+    for i = 1, #seq do
+      local v = seq[i]
+      if type(v) == 'string' and v ~= '' and not seen[v] then
+        seen[v] = true
+        out[#out + 1] = v
+      end
+    end
+  end
+  append_ids(first)
+  append_ids(second)
+  while #out > 8 do
+    table.remove(out, 1)
+  end
+  return out
+end
+
 local function merge_observed_windows(a, b)
   local intervals = {}
-  local function append_list(seq)
+  local function append_list(seq, rank)
     if type(seq) ~= 'table' then
       return
     end
@@ -228,13 +252,25 @@ local function merge_observed_windows(a, b)
         local sk = iso_key(iv[1])
         local ek = iso_key(iv[2])
         if sk ~= nil and ek ~= nil and sk <= ek then
-          intervals[#intervals + 1] = { s = iv[1], e = iv[2], sk = sk, ek = ek }
+          local eids = {}
+          if type(iv[3]) == 'table' then
+            eids = merge_end_ids(iv[3], nil)
+          end
+          intervals[#intervals + 1] = {
+            s = iv[1],
+            e = iv[2],
+            sk = sk,
+            ek = ek,
+            end_ids = eids,
+            rank = rank,
+            ord = #intervals + 1,
+          }
         end
       end
     end
   end
-  append_list(a)
-  append_list(b)
+  append_list(a, 0)
+  append_list(b, 1)
   if #intervals == 0 then
     return nil
   end
@@ -242,7 +278,13 @@ local function merge_observed_windows(a, b)
     if x.sk ~= y.sk then
       return x.sk < y.sk
     end
-    return x.ek < y.ek
+    if x.ek ~= y.ek then
+      return x.ek < y.ek
+    end
+    if x.rank ~= y.rank then
+      return x.rank < y.rank
+    end
+    return x.ord < y.ord
   end)
   local coalesced = { intervals[1] }
   for i = 2, #intervals do
@@ -252,6 +294,15 @@ local function merge_observed_windows(a, b)
       if cur.ek > last.ek then
         last.ek = cur.ek
         last.e = cur.e
+        last.end_ids = cur.end_ids
+        last.rank = cur.rank
+      elseif cur.ek == last.ek then
+        if cur.rank < last.rank then
+          last.end_ids = merge_end_ids(cur.end_ids, last.end_ids)
+          last.rank = cur.rank
+        else
+          last.end_ids = merge_end_ids(last.end_ids, cur.end_ids)
+        end
       end
     else
       coalesced[#coalesced + 1] = cur
@@ -262,7 +313,11 @@ local function merge_observed_windows(a, b)
   end
   local out = {}
   for i = 1, #coalesced do
-    out[i] = { coalesced[i].s, coalesced[i].e }
+    if #coalesced[i].end_ids > 0 then
+      out[i] = { coalesced[i].s, coalesced[i].e, coalesced[i].end_ids }
+    else
+      out[i] = { coalesced[i].s, coalesced[i].e }
+    end
   end
   return out
 end
@@ -805,14 +860,31 @@ def _merge_cur_and_nxt_seen(
     return _merge_seen_failure_ids(cur_seen, nxt_seen)
 
 
-def _merge_observed_failure_windows(*window_lists: Any) -> list[list[str]]:
-    """Coalesce valid ``[start_iso, end_iso]`` intervals, capped at ``_OBSERVED_FAILURE_WINDOWS_MAX``."""
-    parsed: list[tuple[datetime, datetime, str, str]] = []
-    for seq in window_lists:
+def _merge_window_end_ids(first: Any, second: Any = None) -> list[str]:
+    """Append-only deduplicated boundary failure IDs capped at ``_OBSERVED_WINDOW_END_IDS_MAX``."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for seq in (first, second):
+        if not isinstance(seq, (list, tuple)):
+            continue
+        for item in seq:
+            if isinstance(item, str) and item and item not in seen:
+                seen.add(item)
+                out.append(item)
+    if len(out) > _OBSERVED_WINDOW_END_IDS_MAX:
+        out = out[-_OBSERVED_WINDOW_END_IDS_MAX:]
+    return out
+
+
+def _merge_observed_failure_windows(*window_lists: Any) -> list[list[Any]]:
+    """Coalesce valid ``[start_iso, end_iso[, end_ids]]`` intervals, capped at ``_OBSERVED_FAILURE_WINDOWS_MAX``."""
+    parsed: list[tuple[datetime, datetime, str, str, list[str], int, int]] = []
+    ord_idx = 0
+    for rank, seq in enumerate(window_lists):
         if not isinstance(seq, (list, tuple)):
             continue
         for iv in seq:
-            if not isinstance(iv, (list, tuple)) or len(iv) != 2:
+            if not isinstance(iv, (list, tuple)) or len(iv) < 2:
                 continue
             s_raw, e_raw = iv[0], iv[1]
             if not isinstance(s_raw, str) or not isinstance(e_raw, str):
@@ -821,21 +893,39 @@ def _merge_observed_failure_windows(*window_lists: Any) -> list[list[str]]:
             e_dt = _parse_iso_dt(e_raw)
             if s_dt is None or e_dt is None or s_dt > e_dt:
                 continue
-            parsed.append((s_dt, e_dt, s_raw, e_raw))
+            end_ids = _merge_window_end_ids(iv[2]) if len(iv) >= 3 else []
+            parsed.append((s_dt, e_dt, s_raw, e_raw, end_ids, rank, ord_idx))
+            ord_idx += 1
     if not parsed:
         return []
-    parsed.sort(key=lambda item: (item[0], item[1]))
-    coalesced: list[tuple[datetime, datetime, str, str]] = [parsed[0]]
-    for s_dt, e_dt, s_raw, e_raw in parsed[1:]:
-        last_s_dt, last_e_dt, last_s_raw, last_e_raw = coalesced[-1]
+    parsed.sort(key=lambda item: (item[0], item[1], item[5], item[6]))
+    coalesced: list[tuple[datetime, datetime, str, str, list[str], int]] = [
+        (parsed[0][0], parsed[0][1], parsed[0][2], parsed[0][3], list(parsed[0][4]), parsed[0][5])
+    ]
+    for s_dt, e_dt, s_raw, e_raw, end_ids, rank, _ in parsed[1:]:
+        last_s_dt, last_e_dt, last_s_raw, last_e_raw, last_ids, last_rank = coalesced[-1]
         if s_dt <= last_e_dt:
             if e_dt > last_e_dt:
-                coalesced[-1] = (last_s_dt, e_dt, last_s_raw, e_raw)
+                coalesced[-1] = (last_s_dt, e_dt, last_s_raw, e_raw, list(end_ids), rank)
+            elif e_dt == last_e_dt:
+                if rank < last_rank:
+                    merged_ids = _merge_window_end_ids(end_ids, last_ids)
+                    new_rank = rank
+                else:
+                    merged_ids = _merge_window_end_ids(last_ids, end_ids)
+                    new_rank = last_rank
+                coalesced[-1] = (last_s_dt, last_e_dt, last_s_raw, last_e_raw, merged_ids, new_rank)
         else:
-            coalesced.append((s_dt, e_dt, s_raw, e_raw))
+            coalesced.append((s_dt, e_dt, s_raw, e_raw, list(end_ids), rank))
     if len(coalesced) > _OBSERVED_FAILURE_WINDOWS_MAX:
         coalesced = coalesced[-_OBSERVED_FAILURE_WINDOWS_MAX:]
-    return [[s_raw, e_raw] for _, _, s_raw, e_raw in coalesced]
+    out: list[list[Any]] = []
+    for _, _, s_raw, e_raw, end_ids, _ in coalesced:
+        if end_ids:
+            out.append([s_raw, e_raw, end_ids])
+        else:
+            out.append([s_raw, e_raw])
+    return out
 
 
 def _merge_observed_watermarks(target: dict[str, Any], donor: dict[str, Any]) -> dict[str, Any]:
@@ -2589,13 +2679,20 @@ def run_dnpl_alert_check(
                 obs_wins = prev_src.get("observed_failure_windows")
                 if isinstance(obs_wins, list):
                     for iv in obs_wins:
-                        if not isinstance(iv, (list, tuple)) or len(iv) != 2:
+                        if not isinstance(iv, (list, tuple)) or len(iv) < 2:
                             continue
                         iv_s = _parse_iso_dt(iv[0])
                         iv_e = _parse_iso_dt(iv[1])
-                        if iv_s is not None and iv_e is not None and iv_s <= f_start and f_end < iv_e:
+                        if iv_s is None or iv_e is None:
+                            continue
+                        if iv_s <= f_start and f_end < iv_e:
                             covered_by_observed_window = True
                             break
+                        if iv_s <= f_start and f_end == iv_e and fid and len(iv) >= 3:
+                            raw_end_ids = iv[2]
+                            if isinstance(raw_end_ids, (list, tuple)) and fid in raw_end_ids:
+                                covered_by_observed_window = True
+                                break
             already_seen = (
                 bool(fid and fid in seen_failure_set)
                 or bool(fid and prev_obs_id and fid == prev_obs_id)
@@ -2920,9 +3017,12 @@ def run_dnpl_alert_check(
                     if f_id:
                         cur_ns["last_observed_failure_id"] = f_id
                 if f_start is not None and f_start <= f_end:
+                    win_entry: list[Any] = [f_start.isoformat(), f_end.isoformat()]
+                    if f_id:
+                        win_entry.append([f_id])
                     cur_ns["observed_failure_windows"] = _merge_observed_failure_windows(
                         cur_ns.get("observed_failure_windows"),
-                        [[f_start.isoformat(), f_end.isoformat()]],
+                        [win_entry],
                     )
                 ns_sources[f_src] = cur_ns
             next_state["sources"] = ns_sources
