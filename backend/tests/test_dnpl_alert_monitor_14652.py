@@ -9054,7 +9054,7 @@ def test_receipt_writer_preserves_committed_only_fallback_on_equal_window():
     """Coordinator CHANGES (PR #16280 comment 7880929298): equal-window writer keeps committed_only_fallback."""
     assert "local old_pub = tonumber(cur.published)" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
     assert "local old_com = tonumber(cur.committed) or 0" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
-    assert "local old_committed_only = (old_pub == 0 and old_com > 0)" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+    assert "local old_committed_only = (old_pub == 0 and (old_com > 0 or old_ref > 0))" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
     assert "local old_fail = (old_err > 0 or old_ref > 0 or old_committed_only) and 1 or 0" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
 
     def _mk_receipt(
@@ -15204,3 +15204,263 @@ def test_unseen_committed_only_latch_survives_later_warning_receipt(monkeypatch)
                         )
                         assert r3["status"] == "ok" and p3 == ["ok"], (case_key, r3, p3)
                         assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" not in store, case_key
+
+
+def test_coordinator_7889033780_zero_pub_refusal_and_shorter_severe_partial(monkeypatch):
+    """Coordinator 7889033780: consistent zero-pub refusal priority and shorter severe partials."""
+    from app.utils.preview_receipt import (
+        PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX,
+        _PREVIEW_RECEIPT_ATOMIC_SET_LUA,
+        _is_committed_only_snapshot,
+        should_replace_preview_receipt,
+        should_replace_preview_receipt_failure,
+    )
+
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    t0 = T0.replace(microsecond=0)
+    t_59_8 = t0 + timedelta(seconds=59, milliseconds=800)
+    t_60 = t0 + timedelta(seconds=60)
+    t_120 = t0 + timedelta(seconds=120)
+    t_120_21 = t0 + timedelta(seconds=120, milliseconds=210)
+    t_121 = t0 + timedelta(seconds=121)
+
+    def _mk(src, ws, we, *, pub, com, err=0, ref=0, partial=False, fid=""):
+        d = {
+            "source": src,
+            "window_start": ws.isoformat(),
+            "window_end": we.isoformat(),
+            "window_end_ms": int(round(we.timestamp() * 1000)),
+            "window_s": round((we - ws).total_seconds(), 3),
+            "published": pub,
+            "committed": com,
+            "preview_errors": err,
+            "authority_refused": ref,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": we.isoformat(),
+            "emitted_at_ms": int(round(we.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": partial,
+        }
+        if fid:
+            d["failure_id"] = fid
+        return d
+
+    class _LatchRedis(_FakeRedis):
+        def get(self, key):
+            return self.data.get(key)
+
+        def delete(self, *keys):
+            removed = 0
+            for k in keys:
+                if self.data.pop(k, None) is not None:
+                    removed += 1
+            return removed
+
+    def _apply_atomic_write(store_map: dict[str, str], snap: dict) -> None:
+        s = snap["source"]
+        main_key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"
+        fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{s}"
+        if should_replace_preview_receipt_failure(store_map.get(fail_key), snap):
+            store_map[fail_key] = json.dumps(snap)
+        if store_map.get(main_key) is None or should_replace_preview_receipt(
+            json.loads(store_map[main_key]), snap
+        ):
+            store_map[main_key] = json.dumps(snap)
+
+    # 1. Pure predicate + Lua contract for zero-publication refusal (pub=0, com=0, ref=1).
+    zref = _mk("kalshi", t_60, t_120, pub=0, com=0, ref=1, fid="zref-1")
+    err_next = _mk("kalshi", t_120, t_120_21, pub=5, com=2, err=1, partial=True, fid="err-2")
+    ref_next = _mk("kalshi", t_120, t_120_21, pub=5, com=2, ref=1, partial=True, fid="ref-2")
+    assert _is_committed_only_snapshot(zref) is True
+    assert _is_committed_only_snapshot(err_next) is False
+    assert _is_committed_only_snapshot(ref_next) is False
+    assert should_replace_preview_receipt_failure(json.dumps(zref), err_next) is False
+    assert should_replace_preview_receipt_failure(json.dumps(zref), ref_next) is False
+    assert should_replace_preview_receipt_failure(json.dumps(err_next), zref) is True
+    assert should_replace_preview_receipt_failure(json.dumps(ref_next), zref) is True
+    assert "ef_committed_only = (ef_pub == 0 and (ef_com > 0 or ef_ref > 0))" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+    assert "new_committed_only = (new_pub == 0 and (new_com > 0 or new_ref > 0))" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+    assert "old_committed_only = (old_pub == 0 and (old_com > 0 or old_ref > 0))" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+
+    def _set_live(store_map: dict[str, str], s: str, ts: datetime, cnt: int) -> None:
+        store_map[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": 4,
+            "frames_published_total": cnt,
+            "last_frame_published_at": ts.isoformat(),
+            "dyno": "worker-ws.1",
+        })
+
+    # 2. Finding 1: ack publishing warning at +61, then zero-pub refusal [+60, +120] plus
+    # later publishing warning [+120, +120.21] in EITHER arrival order -> must escalate to
+    # committed_only_fallback at +121, and repeat poll is deduplicated.
+    for warn_cat, w_err, w_ref in (("preview_errors", 1, 0), ("authority_refused", 0, 1)):
+        for src in ("kalshi", "polymarket"):
+            peer = "polymarket" if src == "kalshi" else "kalshi"
+            for restart in (False, True):
+                for order in ("refusal_first", "warning_first"):
+                    reset_dnpl_alert_monitor_fallback_state()
+                    store: dict[str, str] = {}
+                    cli = _LatchRedis()
+                    cli.data = store
+                    _set_live(store, src, t_60, 100)
+                    _set_live(store, peer, t_60, 200)
+                    _apply_atomic_write(store, _mk(src, t0, t_60, pub=10, com=5, err=w_err, ref=w_ref, fid="w1"))
+                    _apply_atomic_write(store, _mk(peer, t0, t_60, pub=10, com=5))
+                    p1: list[str] = []
+                    r1 = run_dnpl_alert_check(
+                        cli,
+                        now=t_60 + timedelta(seconds=1),
+                        ping_ok=lambda _e, _p=p1: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p1: (_p.append("fail") or True),
+                    )
+                    assert r1["status"] == "alert" and r1["category"] == warn_cat and p1 == ["fail"]
+
+                    if restart:
+                        reset_dnpl_alert_monitor_fallback_state()
+                        cli = _LatchRedis()
+                        cli.data = store
+
+                    zref_snap = _mk(src, t_60, t_120, pub=0, com=0, ref=1, fid=f"zref-{src}-{order}")
+                    warn_snap = _mk(
+                        src, t_120, t_120_21, pub=5, com=2, err=w_err, ref=w_ref,
+                        partial=True, fid=f"warn-{src}-{order}",
+                    )
+                    if order == "refusal_first":
+                        _apply_atomic_write(store, zref_snap)
+                        _apply_atomic_write(store, warn_snap)
+                    else:
+                        _apply_atomic_write(store, warn_snap)
+                        _apply_atomic_write(store, zref_snap)
+                    _apply_atomic_write(store, _mk(peer, t_60, t_120, pub=10, com=5))
+                    _set_live(store, src, t_121 - timedelta(milliseconds=500), 105)
+                    _set_live(store, peer, t_121 - timedelta(milliseconds=500), 210)
+
+                    p2: list[str] = []
+                    r2 = run_dnpl_alert_check(
+                        cli,
+                        now=t_121,
+                        ping_ok=lambda _e, _p=p2: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p2: (_p.append("fail") or True),
+                    )
+                    key = (warn_cat, src, restart, order)
+                    assert r2["status"] == "alert" and r2["category"] == "committed_only_fallback", (key, r2)
+                    assert r2["fail_ping_attempted"] is True and p2 == ["fail"], (key, r2, p2)
+                    assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" not in store, key
+
+                    # Repeat poll stays deduplicated.
+                    p3: list[str] = []
+                    r3 = run_dnpl_alert_check(
+                        cli,
+                        now=t_121 + timedelta(seconds=1),
+                        ping_ok=lambda _e, _p=p3: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p3: (_p.append("fail") or True),
+                    )
+                    assert r3["status"] == "alert" and r3["deduplicated"] is True and p3 == [], (key, r3, p3)
+
+    # 3. Finding 2: ack publishing warning covering [0, 60] (recorded in observed_failure_windows),
+    # then a DIFFERENT delayed partial [0, 59.8] with pub=0, com=1 (or pub=0, com=0, ref=1) ->
+    # must escalate immediately as committed_only_fallback across all 8 combinations.
+    for sev_label, s_com, s_ref in (("committed_only", 1, 0), ("zero_pub_refusal", 0, 1)):
+        for warn_cat, w_err, w_ref in (("preview_errors", 1, 0), ("authority_refused", 0, 1)):
+            for src in ("kalshi", "polymarket"):
+                peer = "polymarket" if src == "kalshi" else "kalshi"
+                for restart in (False, True):
+                    reset_dnpl_alert_monitor_fallback_state()
+                    store = {}
+                    cli = _LatchRedis()
+                    cli.data = store
+                    _set_live(store, src, t_60, 100)
+                    _set_live(store, peer, t_60, 200)
+                    _apply_atomic_write(
+                        store, _mk(src, t0, t_60, pub=10, com=5, err=w_err, ref=w_ref, fid=f"w0-{src}")
+                    )
+                    _apply_atomic_write(store, _mk(peer, t0, t_60, pub=10, com=5))
+                    p1 = []
+                    r1 = run_dnpl_alert_check(
+                        cli,
+                        now=t_60 + timedelta(seconds=1),
+                        ping_ok=lambda _e, _p=p1: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p1: (_p.append("fail") or True),
+                    )
+                    assert r1["status"] == "alert" and r1["category"] == warn_cat and p1 == ["fail"]
+                    obs = json.loads(store[MONITOR_STATE_REDIS_KEY])["sources"][src]["observed_failure_windows"]
+                    assert obs, obs
+
+                    if restart:
+                        reset_dnpl_alert_monitor_fallback_state()
+                        cli = _LatchRedis()
+                        cli.data = store
+
+                    shorter_sev = _mk(
+                        src, t0, t_59_8, pub=0, com=s_com, ref=s_ref,
+                        partial=True, fid=f"sev-598-{sev_label}-{src}",
+                    )
+                    _apply_atomic_write(store, shorter_sev)
+                    _set_live(store, src, t_60 + timedelta(seconds=2), 101)
+                    _set_live(store, peer, t_60 + timedelta(seconds=2), 201)
+
+                    p2 = []
+                    r2 = run_dnpl_alert_check(
+                        cli,
+                        now=t_60 + timedelta(seconds=2),
+                        ping_ok=lambda _e, _p=p2: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p2: (_p.append("fail") or True),
+                    )
+                    key = (sev_label, warn_cat, src, restart)
+                    assert r2["status"] == "alert" and r2["category"] == "committed_only_fallback", (key, r2)
+                    assert r2["fail_ping_attempted"] is True and p2 == ["fail"], (key, r2, p2)
+
+                    # Already-handled stop control: shorter [0, 59.8] partial after committed_only_fallback
+                    # was already handled must stay suppressed.
+                    if sev_label == "committed_only" and warn_cat == "preview_errors" and not restart:
+                        shorter_dup_stop = _mk(
+                            src, t0, t_59_8, pub=0, com=1, partial=True, fid=f"dup-stop-{src}",
+                        )
+                        store[f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}"] = json.dumps(shorter_dup_stop)
+                        p3 = []
+                        r3 = run_dnpl_alert_check(
+                            cli,
+                            now=t_60 + timedelta(seconds=3),
+                            ping_ok=lambda _e, _p=p3: (_p.append("ok") or True),
+                            ping_fail=lambda _e, _p=p3: (_p.append("fail") or True),
+                        )
+                        assert r3["status"] == "alert" and r3["deduplicated"] is True and p3 == [], (key, r3, p3)
+                        assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" not in store, key
+
+    # 4. Suppression control: genuine duplicate warning [0, 59.8] (distinct failure_id,
+    # still publishing) during an acked [0, 60] warning stays suppressed.
+    for warn_cat, w_err, w_ref in (("preview_errors", 1, 0), ("authority_refused", 0, 1)):
+        reset_dnpl_alert_monitor_fallback_state()
+        store = {}
+        cli = _LatchRedis()
+        cli.data = store
+        _set_live(store, "kalshi", t_60, 100)
+        _set_live(store, "polymarket", t_60, 200)
+        _apply_atomic_write(store, _mk("kalshi", t0, t_60, pub=10, com=5, err=w_err, ref=w_ref, fid="w-orig"))
+        _apply_atomic_write(store, _mk("polymarket", t0, t_60, pub=10, com=5))
+        p1 = []
+        r1 = run_dnpl_alert_check(
+            cli,
+            now=t_60 + timedelta(seconds=1),
+            ping_ok=lambda _e, _p=p1: (_p.append("ok") or True),
+            ping_fail=lambda _e, _p=p1: (_p.append("fail") or True),
+        )
+        assert r1["status"] == "alert" and r1["category"] == warn_cat and p1 == ["fail"]
+
+        dup_warn = _mk(
+            "kalshi", t0, t_59_8, pub=5, com=2, err=w_err, ref=w_ref, partial=True, fid="w-dup-598",
+        )
+        store[f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi"] = json.dumps(dup_warn)
+        p2 = []
+        r2 = run_dnpl_alert_check(
+            cli,
+            now=t_60 + timedelta(seconds=2),
+            ping_ok=lambda _e, _p=p2: (_p.append("ok") or True),
+            ping_fail=lambda _e, _p=p2: (_p.append("fail") or True),
+        )
+        assert r2["status"] == "alert" and r2["deduplicated"] is True and p2 == [], (warn_cat, r2, p2)
+        assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi" not in store, warn_cat

@@ -163,10 +163,12 @@ local function ratchet_failure()
   local old_f_emit = tonumber(ef.emitted_at_ms) or 0
   local ef_pub = tonumber(ef.published)
   local ef_com = tonumber(ef.committed) or 0
-  local ef_committed_only = (ef_pub == 0 and ef_com > 0)
+  local ef_ref = tonumber(ef.authority_refused) or 0
+  local ef_committed_only = (ef_pub == 0 and (ef_com > 0 or ef_ref > 0))
   local new_pub = tonumber(fdoc.published)
   local new_com = tonumber(fdoc.committed) or 0
-  local new_committed_only = (new_pub == 0 and new_com > 0)
+  local new_ref = tonumber(fdoc.authority_refused) or 0
+  local new_committed_only = (new_pub == 0 and (new_com > 0 or new_ref > 0))
   -- Never let a lesser warning (preview_errors / authority_refused while publishing)
   -- overwrite an unseen committed_only_fallback failure latch.
   if ef_committed_only and not new_committed_only then
@@ -202,7 +204,7 @@ local old_err = tonumber(cur.preview_errors) or 0
 local old_ref = tonumber(cur.authority_refused) or 0
 local old_pub = tonumber(cur.published)
 local old_com = tonumber(cur.committed) or 0
-local old_committed_only = (old_pub == 0 and old_com > 0)
+local old_committed_only = (old_pub == 0 and (old_com > 0 or old_ref > 0))
 local old_fail = (old_err > 0 or old_ref > 0 or old_committed_only) and 1 or 0
 local old_partial = (cur.partial == true) and 1 or 0
 
@@ -248,7 +250,8 @@ def _snapshot_int(value: Any) -> Optional[int]:
 def _is_committed_only_snapshot(snapshot: dict[str, Any]) -> bool:
     pub = _snapshot_int(snapshot.get("published"))
     com = _snapshot_int(snapshot.get("committed")) or 0
-    return pub == 0 and com > 0
+    ref = _snapshot_int(snapshot.get("authority_refused")) or 0
+    return pub == 0 and (com > 0 or ref > 0)
 
 
 def _snapshot_fail_flag(snapshot: dict[str, Any]) -> int:

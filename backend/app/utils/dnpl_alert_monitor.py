@@ -61,6 +61,7 @@ from app.utils.heartbeat import ping_heartbeat, ping_heartbeat_fail
 from app.utils.preview_receipt import (
     PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX,
     PREVIEW_RECEIPT_REDIS_KEY_PREFIX,
+    _is_committed_only_snapshot,
     _snapshot_fail_flag,
 )
 
@@ -2131,7 +2132,7 @@ def _evaluate_source(
             f_refused = _nonneg_int(receipt_failure.get("authority_refused")) or 0
             f_published = _nonneg_int(receipt_failure.get("published"))
             f_committed = _nonneg_int(receipt_failure.get("committed"))
-            if f_published == 0 and f_committed is not None and f_committed > 0:
+            if f_published == 0 and ((f_committed is not None and f_committed > 0) or f_refused > 0):
                 unseen_failure_cat = "committed_only_fallback"
             elif f_refused > 0:
                 unseen_failure_cat = "authority_refused"
@@ -3014,6 +3015,11 @@ def run_dnpl_alert_check(
             prev_src = prev_sources_map.get(src) if isinstance(prev_sources_map.get(src), dict) else {}
             prev_obs_id = str(prev_src.get("last_observed_failure_id") or "")
             covered_by_observed_window = False
+            escalating_over_warning = (
+                previous_state.get("active_outage") is True
+                and previous_state.get("outage_category") in _NON_STOP_WARNING_CATEGORIES
+                and _is_committed_only_snapshot(doc)
+            )
             if f_start is not None and f_end is not None:
                 obs_wins = prev_src.get("observed_failure_windows")
                 if isinstance(obs_wins, list):
@@ -3024,7 +3030,7 @@ def run_dnpl_alert_check(
                         iv_e = _parse_iso_dt(iv[1])
                         if iv_s is None or iv_e is None:
                             continue
-                        if iv_s <= f_start and f_end < iv_e:
+                        if iv_s <= f_start and f_end < iv_e and not escalating_over_warning:
                             covered_by_observed_window = True
                             break
                         if iv_s <= f_start and f_end == iv_e and fid and len(iv) >= 3:
