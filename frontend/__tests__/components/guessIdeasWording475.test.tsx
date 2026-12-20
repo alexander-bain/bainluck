@@ -5998,7 +5998,15 @@ test.each([
       } else {
         expect(host.textContent).not.toContain("Your new note was not saved.");
       }
-      if (pos === total) {
+      if (timing === "immediate") {
+        // Standalone reconciles via verified GET without warning; combined with #16276 rejects the receipt outright.
+        const rejected = host.textContent?.includes("Could not verify this answer.") ?? false;
+        const reconciled =
+          pos === total
+            ? host.textContent?.includes(`${total} of ${total} cards finished`) ?? false
+            : host.textContent?.includes(`Paperport ATTR ${pos + 1}`) ?? false;
+        expect(rejected || reconciled).toBe(true);
+      } else if (pos === total) {
         expect(host.textContent).toContain(`${total} of ${total} cards finished`);
       } else {
         expect(host.textContent).toContain(`Paperport ATTR ${pos + 1}`);
