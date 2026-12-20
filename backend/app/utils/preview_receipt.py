@@ -172,6 +172,12 @@ local function ratchet_failure()
   if ef_committed_only and not new_committed_only then
     return
   end
+  -- Symmetric priority: let a committed_only_fallback failure replace a lesser warning
+  -- even when the committed_only snapshot is older (e.g. delayed write / shutdown timeout).
+  if new_committed_only and not ef_committed_only then
+    redis.call('SET', fail_key, cjson.encode(fdoc), 'EX', fail_ttl_s)
+    return
+  end
   if new_end > old_f_end or (new_end == old_f_end and new_emit >= old_f_emit) then
     redis.call('SET', fail_key, cjson.encode(fdoc), 'EX', fail_ttl_s)
   end
@@ -320,6 +326,8 @@ def should_replace_preview_receipt_failure(
 
     if _is_committed_only_snapshot(cur) and not _is_committed_only_snapshot(candidate):
         return False
+    if _is_committed_only_snapshot(candidate) and not _is_committed_only_snapshot(cur):
+        return True
 
     new_end = int(candidate.get("window_end_ms") or 0)
     new_emit = int(candidate.get("emitted_at_ms") or 0)

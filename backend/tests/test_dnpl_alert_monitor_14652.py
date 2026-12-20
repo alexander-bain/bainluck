@@ -14965,16 +14965,21 @@ def test_unseen_committed_only_latch_survives_later_warning_receipt(monkeypatch)
             d["failure_id"] = fid
         return d
 
-    # 1. Pure Python predicate and Lua contract both preserve committed_only over lesser warnings.
+    # 1. Pure Python predicate and Lua contract both enforce symmetric committed_only priority.
     co = _mk("kalshi", t_60, t_120, pub=0, com=1, fid="co-1")
-    err_next = _mk("kalshi", t_120, t_121, pub=1, com=1, err=1, partial=True, fid="err-2")
-    ref_next = _mk("kalshi", t_120, t_121, pub=1, com=1, ref=1, partial=True, fid="ref-2")
+    t_120_21 = t0 + timedelta(seconds=120, milliseconds=210)
+    err_next = _mk("kalshi", t_120, t_120_21, pub=1, com=1, err=1, partial=True, fid="err-2")
+    ref_next = _mk("kalshi", t_120, t_120_21, pub=1, com=1, ref=1, partial=True, fid="ref-2")
     co_next = _mk("kalshi", t_120, t_121, pub=0, com=2, partial=True, fid="co-2")
     assert should_replace_preview_receipt_failure(json.dumps(co), err_next) is False
     assert should_replace_preview_receipt_failure(json.dumps(co), ref_next) is False
     assert should_replace_preview_receipt_failure(json.dumps(co), co_next) is True
     assert should_replace_preview_receipt_failure(json.dumps(err_next), co_next) is True
+    # Symmetric: older committed_only beats newer lesser warnings (preview_errors / authority_refused).
+    assert should_replace_preview_receipt_failure(json.dumps(err_next), co) is True
+    assert should_replace_preview_receipt_failure(json.dumps(ref_next), co) is True
     assert "if ef_committed_only and not new_committed_only then" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+    assert "if new_committed_only and not ef_committed_only then" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
 
     class _LatchRedis(_FakeRedis):
         def get(self, key):
@@ -15053,3 +15058,149 @@ def test_unseen_committed_only_latch_survives_later_warning_receipt(monkeypatch)
                 assert r2["status"] == "alert" and r2["category"] == "committed_only_fallback", (key, r2)
                 assert r2["fail_ping_attempted"] is True and p2 == ["fail"], (key, r2, p2)
                 assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" not in store, key
+
+    # 3. Checker 7888585871: symmetric priority when older committed_only arrives SECOND
+    # (timeout/restash behind newer lesser warning OR late Redis write behind newer warning),
+    # plus replay control verifying an already-seen committed_only failure_id is suppressed.
+    import asyncio
+    from app.utils import preview_receipt as pr_mod
+    from app.utils.preview_receipt import PreviewReceipt, should_replace_preview_receipt
+
+    def _apply_atomic_write(store_map: dict[str, str], snap: dict) -> None:
+        s = snap["source"]
+        main_key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"
+        fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{s}"
+        if should_replace_preview_receipt_failure(store_map.get(fail_key), snap):
+            store_map[fail_key] = json.dumps(snap)
+        if store_map.get(main_key) is None or should_replace_preview_receipt(
+            json.loads(store_map[main_key]), snap
+        ):
+            store_map[main_key] = json.dumps(snap)
+
+    for warn_cat, w_err, w_ref in (("preview_errors", 1, 0), ("authority_refused", 0, 1)):
+        for src in ("kalshi", "polymarket"):
+            peer = "polymarket" if src == "kalshi" else "kalshi"
+            for restart in (False, True):
+                for mode in ("restash_timeout", "late_redis_write"):
+                    reset_dnpl_alert_monitor_fallback_state()
+                    store: dict[str, str] = {}
+                    cli = _LatchRedis()
+                    cli.data = store
+
+                    def _live3(s, ts, cnt):
+                        store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                            "bound": True,
+                            "authority_state": "ready",
+                            "incarnation": 4,
+                            "frames_published_total": cnt,
+                            "last_frame_published_at": ts.isoformat(),
+                            "dyno": "worker-ws.1",
+                        })
+
+                    _live3(src, t_60, 100)
+                    _live3(peer, t_60, 200)
+                    store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                        _mk(src, t0, t_60, pub=10, com=5, err=w_err, ref=w_ref)
+                    )
+                    store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(
+                        _mk(peer, t0, t_60, pub=10, com=5)
+                    )
+                    p1: list[str] = []
+                    r1 = run_dnpl_alert_check(
+                        cli,
+                        now=t_60 + timedelta(seconds=1),
+                        ping_ok=lambda _e, _p=p1: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p1: (_p.append("fail") or True),
+                    )
+                    assert r1["status"] == "alert" and r1["category"] == warn_cat and p1 == ["fail"]
+
+                    if restart:
+                        reset_dnpl_alert_monitor_fallback_state()
+                        cli = _LatchRedis()
+                        cli.data = store
+
+                    co_snap = _mk(src, t_60, t_120, pub=0, com=1, fid=f"co-sym-{mode}-{src}")
+                    warn_snap = _mk(
+                        src,
+                        t_120,
+                        t_120_21,
+                        pub=1,
+                        com=1,
+                        err=w_err,
+                        ref=w_ref,
+                        partial=True,
+                        fid=f"warn-sym-{mode}-{src}",
+                    )
+                    if mode == "restash_timeout":
+                        async def _run_restash() -> None:
+                            rec = PreviewReceipt(src, lambda: {})
+                            # Newer lesser warning already landed in _pending_failure_snapshot AND Redis.
+                            rec._restash_pending_failure(warn_snap)
+                            _apply_atomic_write(store, warn_snap)
+                            # Older committed_only times out -> _restash_pending_failure MUST retain it.
+                            monkeypatch.setattr(
+                                pr_mod,
+                                "_write_preview_receipt_snapshot",
+                                lambda _s, **_kw: asyncio.sleep(0, result=False),
+                            )
+                            assert await rec._write_tracked_snapshot(co_snap) is False
+                            assert rec._pending_failure_snapshot is co_snap
+
+                            # Flush succeeds against Redis mirror -> committed_only replaces warning latch.
+                            async def _flush_write(snap, **_kw):
+                                _apply_atomic_write(store, snap)
+                                return True
+
+                            monkeypatch.setattr(pr_mod, "_write_preview_receipt_snapshot", _flush_write)
+                            assert await rec.flush_pending_failure() is True
+
+                        asyncio.run(_run_restash())
+                    else:
+                        # Newer lesser warning landed in Redis first; older committed_only arrives second.
+                        _apply_atomic_write(store, warn_snap)
+                        _apply_atomic_write(store, co_snap)
+
+                    store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(
+                        _mk(peer, t_60, t_120, pub=10, com=5)
+                    )
+                    _live3(src, t_121 - timedelta(milliseconds=500), 101)
+                    _live3(peer, t_121 - timedelta(milliseconds=500), 210)
+                    p2: list[str] = []
+                    r2 = run_dnpl_alert_check(
+                        cli,
+                        now=t_121,
+                        ping_ok=lambda _e, _p=p2: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p2: (_p.append("fail") or True),
+                    )
+                    case_key = (warn_cat, src, restart, mode)
+                    assert r2["status"] == "alert" and r2["category"] == "committed_only_fallback", (
+                        case_key,
+                        r2,
+                    )
+                    assert r2["fail_ping_attempted"] is True and p2 == ["fail"], (case_key, r2, p2)
+                    assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" not in store, case_key
+
+                    # Replay control (once per mode/src): late replay of already-seen failure_id
+                    # behind a clean receipt must be suppressed and must not resurrect the outage.
+                    if warn_cat == "preview_errors" and not restart and mode == "late_redis_write":
+                        st_after = json.loads(store[MONITOR_STATE_REDIS_KEY])
+                        t_rec = datetime.fromisoformat(st_after["recovery_after"]) + timedelta(seconds=70)
+                        _live3(src, t_rec - timedelta(seconds=1), 150)
+                        _live3(peer, t_rec - timedelta(seconds=1), 250)
+                        store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                            _mk(src, t_rec - timedelta(seconds=60), t_rec, pub=10, com=5)
+                        )
+                        store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(
+                            _mk(peer, t_rec - timedelta(seconds=60), t_rec, pub=10, com=5)
+                        )
+                        # Late replay writes the same already-seen committed_only failure_id to fail_key.
+                        _apply_atomic_write(store, co_snap)
+                        p3: list[str] = []
+                        r3 = run_dnpl_alert_check(
+                            cli,
+                            now=t_rec,
+                            ping_ok=lambda _e, _p=p3: (_p.append("ok") or True),
+                            ping_fail=lambda _e, _p=p3: (_p.append("fail") or True),
+                        )
+                        assert r3["status"] == "ok" and p3 == ["ok"], (case_key, r3, p3)
+                        assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" not in store, case_key
