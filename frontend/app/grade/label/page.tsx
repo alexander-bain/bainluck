@@ -1779,6 +1779,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           (!isAccountLabeler ? grader.trim() : null)
         : null;
       const earlyTitleSha = isIdeasBatchEarly ? itemCardTitleSha256(item) : null;
+      const matchesIdeasReceiptAttribution = (payload: UnifiedLabelAnswerResponse | null) => {
+        const payloadGrader =
+          typeof payload?.grader === "string" ? payload.grader.trim() : "";
+        return Boolean(
+          isIdeasBatchEarly &&
+            earlyIdeasGrader &&
+            payload?.status === "ok" &&
+            payload.batch_id === batchDetail.batch_id &&
+            payload.surface === batchDetail.surface &&
+            payloadGrader &&
+            payloadGrader === earlyIdeasGrader &&
+            payload.item_key === item.item_key &&
+            payload.position === item.position &&
+            payload.answer === answer,
+        );
+      };
       const recordLateIdeasNoteNotSaved = (payload: UnifiedLabelAnswerResponse | null) => {
         if (
           !isIdeasBatchEarly ||
@@ -1787,12 +1803,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           !earlyIdeasGrader ||
           (isAccountLabeler && listingGraderRef.current !== earlyIdeasGrader) ||
           !earlyTitleSha ||
-          payload?.status !== "ok" ||
-          payload.batch_id !== batchDetail.batch_id ||
-          payload.item_key !== item.item_key ||
-          payload.position !== item.position ||
-          payload.answer !== answer ||
-          payload.note_not_saved !== true
+          !matchesIdeasReceiptAttribution(payload) ||
+          payload?.note_not_saved !== true
         ) {
           return;
         }
@@ -2060,7 +2072,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           }
           const reconcileOpts = {
             fromFreshSave: answerPayload?.already_saved !== true,
-            noteNotSaved: answerPayload?.note_not_saved === true,
+            noteNotSaved:
+              matchesIdeasReceiptAttribution(answerPayload) &&
+              answerPayload?.note_not_saved === true,
           };
           pendingIdeasReconcileOptsRef.current = {
             batchId: batchDetail.batch_id,

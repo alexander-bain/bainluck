@@ -5829,3 +5829,182 @@ test("held note_not_saved save reply is dropped when renewal changes account", a
   await dismissGuideIfShown();
   expect(host.textContent).not.toContain("Your new note was not saved.");
 });
+
+test.each([
+  { role: "owner" as const, pos: 8, timing: "late_before_reopen" as const, attr: "wrong_grader" as const },
+  { role: "owner" as const, pos: 8, timing: "late_after_reopen" as const, attr: "omitted_grader" as const },
+  { role: "owner" as const, pos: 8, timing: "late_after_reopen" as const, attr: "wrong_surface" as const },
+  { role: "labeler" as const, pos: 40, timing: "late_before_reopen" as const, attr: "wrong_grader" as const },
+  { role: "labeler" as const, pos: 40, timing: "late_after_reopen" as const, attr: "omitted_grader" as const },
+  { role: "labeler" as const, pos: 40, timing: "late_before_reopen" as const, attr: "wrong_surface" as const },
+  { role: "owner" as const, pos: 8, timing: "immediate" as const, attr: "wrong_grader" as const },
+  { role: "labeler" as const, pos: 40, timing: "immediate" as const, attr: "omitted_grader" as const },
+  { role: "owner" as const, pos: 40, timing: "immediate" as const, attr: "wrong_surface" as const },
+  { role: "labeler" as const, pos: 8, timing: "late_after_reopen" as const, attr: "matching_valid" as const },
+])(
+  "receipt attribution check gates note_not_saved ($role, pos $pos/40, $timing, $attr)",
+  async ({ role, pos, timing, attr }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const total = 40;
+      const BATCHA = `label-guess-ideas-v1-attr-${role}-${pos}-${timing}-${attr}`;
+      const graderName = "Helper";
+      const makeItem = (p: number) => ({
+        item_key: `fun:kalshi:attr-${p}`,
+        position: p,
+        kind: "keep_fix_drop",
+        prompt: "Would you want to guess the chance?",
+        card: {
+          title: `Will it snow at Paperport ATTR ${p}?`,
+          category: "weather",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: "From the archive.",
+        },
+      });
+      let serverDone = pos - 1;
+      const heldHolder: { resolve: ((val: unknown) => void) | null } = { resolve: null };
+      let firstBody: { item_key: string; position: number; answer: string } | null = null;
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCHA}`);
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: graderName,
+            batches: [{ ...EXTRA_META, batch_id: BATCHA, total_items: total, completed_count: serverDone }],
+          };
+        }
+        if (path === batchDetailPath(BATCHA)) {
+          const items =
+            serverDone >= total
+              ? []
+              : [makeItem(serverDone + 1), ...(serverDone + 2 <= total ? [makeItem(serverDone + 2)] : [])];
+          const counted: Record<string, string> = {};
+          const digests: Record<string, string> = {};
+          if (serverDone >= pos) {
+            counted[`fun:kalshi:attr-${pos}`] = "fix";
+            digests[`fun:kalshi:attr-${pos}`] = sha256Hex(`Will it snow at Paperport ATTR ${pos}?`);
+          }
+          return {
+            ...EXTRA_META,
+            batch_id: BATCHA,
+            grader: graderName,
+            total_items: total,
+            completed_count: serverDone,
+            already_completed: serverDone,
+            examples: [],
+            instructions: ["Great and Keep stay separate."],
+            choices: CHOICES,
+            items,
+            counted_answers: counted,
+            counted_title_sha256: digests,
+          };
+        }
+        if (path === batchSummaryPath(BATCHA)) {
+          const baseSummary = buildIdeasSummaryPayload(
+            { ...EXTRA_META, batch_id: BATCHA, total_items: total, completed_count: total },
+            graderName,
+            0,
+            total,
+            BATCHA,
+          );
+          return {
+            ...baseSummary,
+            keep_count: total - 1,
+            answer_counts: { great: 0, keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            labelers: baseSummary.labelers.map((row) => ({
+              ...row,
+              keep_count: total - 1,
+              answer_counts: { great: 0, keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            })),
+            ideas_summary: {
+              ...baseSummary.ideas_summary,
+              counts: { great: 0, plain_keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            },
+          };
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+
+      const makeReceiptPayload = (body: { item_key: string; position: number; answer: string }) => {
+        const base: Record<string, unknown> = {
+          status: "ok",
+          batch_id: BATCHA,
+          surface: attr === "wrong_surface" ? "other_surface" : SURFACE,
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+          already_saved: true,
+          note_not_saved: true,
+        };
+        if (attr === "wrong_grader") {
+          base.grader = "OtherHelper";
+        } else if (attr !== "omitted_grader") {
+          base.grader = graderName;
+        }
+        return base;
+      };
+
+      write.mockImplementationOnce(async (_url, _secret, req) => {
+        firstBody = JSON.parse(String(req.body));
+        serverDone = pos;
+        if (timing === "immediate") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => makeReceiptPayload(firstBody!),
+          };
+        }
+        return new Promise((resolve) => {
+          heldHolder.resolve = resolve;
+        });
+      });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Fix");
+      await clickButton("Name unclear");
+
+      if (timing !== "immediate") {
+        mockSecret = "owner-secret-2";
+        await renderPage();
+        const settle = async () => {
+          const resolve = heldHolder.resolve!;
+          await act(async () => {
+            resolve({
+              ok: true,
+              status: 200,
+              json: async () => makeReceiptPayload(firstBody!),
+            });
+          });
+        };
+        if (timing === "late_before_reopen") {
+          await settle();
+          await clickButton(pos === total ? "View summary" : "Continue");
+        } else {
+          await clickButton(pos === total ? "View summary" : "Continue");
+          await settle();
+        }
+      }
+
+      expect(write).toHaveBeenCalledTimes(1);
+      if (attr === "matching_valid") {
+        expect(host.textContent).toContain("Already saved as Fix. Your new note was not saved.");
+      } else {
+        expect(host.textContent).not.toContain("Your new note was not saved.");
+      }
+      if (pos === total) {
+        expect(host.textContent).toContain(`${total} of ${total} cards finished`);
+      } else {
+        expect(host.textContent).toContain(`Paperport ATTR ${pos + 1}`);
+      }
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
