@@ -736,13 +736,21 @@ describe("#16278 private draft receipt verification", () => {
     }
   });
 
-  it("fails closed on private draft advance, completion, 429 retry, and reopen when inbox listing loses grader identity (Checker 7895951986)", async () => {
+  it("blocks writes before sending and retrying, preserves note/choice, offers Reload inbox, and fails closed on reopen when grader identity is missing or conflicting (Checker 7895951986, 7896387087; Coordinator 7896332234)", async () => {
     const badListingGraders: unknown[] = [null, undefined, "", "   ", 123];
+    const IDENTITY_ERR = "Could not verify your account for this set. Reload the inbox before saving.";
+
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
 
     const renderSession = async (
       mode: 1 | 50 | "done",
       listingGrader: unknown,
       summaryGrader: unknown,
+      detailGrader?: string,
     ) => {
       await act(async () => {
         root?.unmount();
@@ -781,7 +789,11 @@ describe("#16278 private draft receipt verification", () => {
           return summaryBody;
         }
         if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
-          return makeDetail(mode);
+          const detail = makeDetail(mode) as Record<string, unknown>;
+          if (detailGrader !== undefined) {
+            detail.grader = detailGrader;
+          }
+          return detail;
         }
         const listRes: Record<string, unknown> = {
           batches: [
@@ -840,52 +852,239 @@ describe("#16278 private draft receipt verification", () => {
           });
           await flush(6);
         }
-        if (!Array.from(container.querySelectorAll("button")).some((b) => b.textContent?.trim().startsWith("Keep"))) {
-          throw new Error(`Keep not found (mode=${mode}, grader=${String(listingGrader)}): ${container.textContent?.slice(0, 300)}`);
-        }
       }
     };
 
-    // 1) Position 1 & 50 with missing/blank/numeric listing identity must never advance or finish
-    for (const bad of badListingGraders) {
-      await renderSession(1, bad, "user:C");
-      write.mockResolvedValueOnce(jsonRes(validReceipt(1, "keep", { grader: "user:B" })));
+    const typeNote = async (text: string) => {
+      const addLink = container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement | null;
+      if (addLink) {
+        await act(async () => {
+          addLink.click();
+        });
+        await flush(4);
+      }
+      const input = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement | null;
+      if (!input) {
+        throw new Error(`Note input missing. Screen: ${container.textContent?.slice(0, 260)}`);
+      }
       await act(async () => {
-        clickButton(container, "Keep");
+        setInputValue(input!, text);
       });
-      await flush(10);
-      expect(container.textContent).toContain("Could not verify this answer. Try again or reload the inbox.");
-      expect(container.textContent).not.toContain("Will Harbor Club 2 announce");
+      await flush(2);
+      return input!;
+    };
 
-      for (const badSummaryGrader of ["user:C", "__OMIT__"]) {
-        await renderSession(50, bad, badSummaryGrader);
-        write.mockResolvedValueOnce(jsonRes(validReceipt(50, "keep", { grader: "user:B" })));
+    // 1) All 5 bad listing identities + contradictory detail/listing at positions 1 and 50:
+    //    ZERO writes sent, note & choice preserved, Reload inbox recovers and saves with note.
+    const cases: Array<{ label: string; listing: unknown; detail?: string; recoverTo: string }> = [
+      ...badListingGraders.map((g) => ({ label: `listing=${String(g)}`, listing: g, recoverTo: "user:101" })),
+      { label: "contradictory detail vs listing", listing: "user:B", detail: "user:A", recoverTo: "user:A" },
+    ];
+    for (const mode of [1, 50] as const) {
+      for (const c of cases) {
+        await renderSession(mode, c.listing, c.recoverTo, c.detail);
+        const noteInput = await typeNote("Keep this wording note");
+        write.mockResolvedValue(jsonRes(validReceipt(mode, "keep", { grader: c.recoverTo })));
+
+        await act(async () => {
+          clickButton(container, "Keep");
+        });
+        await flush(6);
+        expect(write).toHaveBeenCalledTimes(0);
+        expect(container.textContent).toContain(IDENTITY_ERR);
+        expect(noteInput.value).toBe("Keep this wording note");
+        const reloadBtn = container.querySelector('[data-testid="private-draft-reload-inbox"]') as HTMLButtonElement | null;
+        expect(reloadBtn).not.toBeNull();
+        expect(reloadBtn?.getAttribute("data-blocked-choice")).toBe("keep");
+
+        // Changing choice while identity is still unusable still sends ZERO writes
+        await act(async () => {
+          clickButton(container, "Great");
+        });
+        await flush(6);
+        expect(write).toHaveBeenCalledTimes(0);
+        expect(reloadBtn?.getAttribute("data-blocked-choice")).toBe("great");
+        expect(noteInput.value).toBe("Keep this wording note");
+
+        // Recover listing identity via Reload inbox -> note preserved, next Keep sends 1 write with note
+        const prevRead = read.getMockImplementation()!;
+        read.mockImplementation(async (url: string) => {
+          if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
+            return prevRead(url);
+          }
+          if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+            return prevRead(url);
+          }
+          const orig = (await prevRead(url)) as Record<string, unknown>;
+          return { ...orig, grader: c.recoverTo };
+        });
+        await act(async () => {
+          reloadBtn!.click();
+        });
+        await flush(6);
+        expect(container.textContent).not.toContain(IDENTITY_ERR);
+        expect(noteInput.value).toBe("Keep this wording note");
+
         await act(async () => {
           clickButton(container, "Keep");
         });
         await flush(10);
-        expect(container.textContent).not.toContain("50 of 50 cards finished");
-        expect(container.textContent).toContain("Could not verify this answer. Try again or reload the inbox.");
+        expect(write).toHaveBeenCalledTimes(1);
+        const sentBody = JSON.parse(String((write.mock.calls[0][2] as RequestInit).body));
+        expect(sentBody.note).toBe("Keep this wording note");
+        if (mode === 1) {
+          expect(container.textContent).toContain("Will Harbor Club 2 announce");
+        } else {
+          expect(container.textContent).toContain("50 of 50 cards finished");
+        }
       }
     }
 
-    // 2) 429 retry before successful reply with null or blank listing identity still fails closed
-    for (const bad of [null, ""]) {
-      await renderSession(50, bad, "user:C");
-      write
-        .mockResolvedValueOnce(rateLimit429())
-        .mockResolvedValueOnce(jsonRes(validReceipt(50, "keep", { grader: "user:B" })));
+    // 2) 429 retry when an in-flight listing refresh loses identity during the retry wait: ZERO retries sent!
+    await act(async () => {
+      root?.unmount();
+    });
+    root = createRoot(container);
+    jest.clearAllMocks();
+    let deferNextListing = false;
+    let deferNextDetail = false;
+    let resolveInFlightBadListing: ((value: unknown) => void) | null = null;
+    let resolveDeferredDetail: ((value: unknown) => void) | null = null;
+    read.mockImplementation(async (url: string) => {
+      if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
+        return {
+          batch_id: BATCH_ID,
+          surface: SURFACE,
+          total_items: 50,
+          completed_count: 50,
+          done_count: 50,
+          grader: "user:101",
+          grader_expert: true,
+          used_for: "Private test.",
+          labelers: [],
+          other_labeler_count: 0,
+          peer_overlap_items: 0,
+          peer_matched_items: 0,
+          peer_agreement_rate: null,
+          answer_counts: { great: 0, keep: 50, fix: 0, dull: 0, drop: 0 },
+          check_performance: {
+            planted_seen: 0,
+            planted_caught: 0,
+            known_clean_seen: 0,
+            known_clean_kept: 0,
+            passed: null,
+          },
+        };
+      }
+      if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+        if (deferNextDetail) {
+          deferNextDetail = false;
+          return new Promise((resolve) => {
+            resolveDeferredDetail = resolve;
+          });
+        }
+        return makeDetail(50);
+      }
+      if (deferNextListing) {
+        deferNextListing = false;
+        return new Promise((resolve) => {
+          resolveInFlightBadListing = resolve;
+        });
+      }
+      return {
+        grader: "user:101",
+        batches: [
+          {
+            batch_id: BATCH_ID,
+            surface: SURFACE,
+            question_kind: "keep_fix_drop",
+            title: "Daily drafts · test-50",
+            short_label: "Daily drafts",
+            total_items: 50,
+            completed_count: 49,
+            example_count: 0,
+            used_for: "Private test.",
+            start_here: true,
+          },
+        ],
+      };
+    });
+    window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+    await act(async () => {
+      root!.render(React.createElement(LabelPage));
+    });
+    await flush(10);
+    // Click Continue (detail deferred), start a listing refresh on intro via visibilitychange, then open the card
+    deferNextDetail = true;
+    const openBtn429 = Array.from(container.querySelectorAll("button")).find((b) =>
+      (b.textContent?.trim() ?? "").startsWith("Continue"),
+    );
+    await act(async () => {
+      openBtn429?.click();
+    });
+    deferNextListing = true;
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => {
+      resolveDeferredDetail?.(makeDetail(50));
+    });
+    await flush(10);
+    for (let i = 0; i < 4; i++) {
+      const startBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+      );
+      if (!startBtn) break;
       await act(async () => {
-        clickButton(container, "Keep");
+        startBtn.click();
       });
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 80));
-      });
-      await flush(10);
-      expect(write).toHaveBeenCalledTimes(2);
-      expect(container.textContent).not.toContain("50 of 50 cards finished");
-      expect(container.textContent).toContain("Could not verify this answer. Try again or reload the inbox.");
+      await flush(6);
     }
+    await typeNote("Retry note stays");
+    let firstPostStartedResolve: (() => void) | null = null;
+    const firstPostStarted = new Promise<void>((r) => {
+      firstPostStartedResolve = r;
+    });
+    write.mockImplementationOnce(async () => {
+      firstPostStartedResolve?.();
+      return {
+        ok: false,
+        status: 429,
+        headers: { get: (k: string) => (k.toLowerCase() === "retry-after" ? "0.15" : null) },
+        text: async () => JSON.stringify({ detail: "busy", retry_after: 0.15 }),
+        json: async () => ({ detail: "busy", retry_after: 0.15 }),
+      } as unknown as Response;
+    });
+    await act(async () => {
+      clickButton(container, "Keep");
+    });
+    await firstPostStarted;
+    await act(async () => {
+      resolveInFlightBadListing?.({
+        grader: null,
+        batches: [
+          {
+            batch_id: BATCH_ID,
+            surface: SURFACE,
+            question_kind: "keep_fix_drop",
+            title: "Daily drafts · test-50",
+            short_label: "Daily drafts",
+            total_items: 50,
+            completed_count: 49,
+            example_count: 0,
+            used_for: "Private test.",
+            start_here: true,
+          },
+        ],
+      });
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 250));
+    });
+    await flush(10);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain("50 of 50 cards finished");
 
     // 3) Reopen of completed listing (0 remaining) with missing/blank/numeric listing identity fails closed
     for (const bad of badListingGraders) {
