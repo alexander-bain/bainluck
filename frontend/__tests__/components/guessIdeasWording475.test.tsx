@@ -1628,3 +1628,121 @@ test.each([
     expect(host.textContent).toContain(expected);
   },
 );
+
+test.each([
+  { name: "failed automatic reconcile GET", holdGet: false },
+  { name: "held automatic reconcile GET", holdGet: true },
+])(
+  "Fix controls cannot resubmit while save status is unknown ($name)",
+  async ({ holdGet }) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    let detailCalls = 0;
+    let resolveHeldDetail!: (v: unknown) => void;
+    const heldDetailPromise = new Promise<unknown>((resolve) => {
+      resolveHeldDetail = resolve;
+    });
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [EXTRA_META] };
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        detailCalls += 1;
+        if (detailCalls === 1) return makeExtraDetail(0);
+        if (holdGet) return heldDetailPromise;
+        throw new Error("Temporary read failure");
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async () => {
+      throw new Error("Connection reset after commit");
+    });
+
+    await renderPage();
+    await clickButton("Start cards");
+    await dismissGuideIfShown();
+    await clickButton("Fix");
+
+    const fixInput = host.querySelector(
+      'input[aria-label="What should change? A few words is enough."]',
+    ) as HTMLInputElement;
+    expect(fixInput).not.toBeNull();
+    await setInputValue(fixInput, "original-fix-marker-7881503640");
+    await clickButton("Save Fix");
+
+    expect(write).toHaveBeenCalledTimes(1);
+    if (!holdGet) {
+      expect(host.textContent).toContain("Check saved status");
+    }
+    expect(fixInput.readOnly).toBe(true);
+
+    // Attempt reason click, Save Fix click, and Enter key — none may send a second POST.
+    const reasonBtn = host.querySelector(
+      '[data-testid^="label-fix-reason-"]',
+    ) as HTMLButtonElement | null;
+    expect(reasonBtn?.disabled).toBe(true);
+    await act(async () => {
+      reasonBtn?.click();
+    });
+    await clickButton("Save Fix");
+    await act(async () => {
+      fixInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(write).toHaveBeenCalledTimes(1);
+
+    if (holdGet) {
+      await act(async () => {
+        resolveHeldDetail(makeExtraDetail(0));
+        await heldDetailPromise;
+      });
+    }
+  },
+);
+
+test("Fix panel stays editable after reconcile confirms nothing was saved", async () => {
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [EXTRA_META] };
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) return makeExtraDetail(0);
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write
+    .mockImplementationOnce(async () => {
+      throw new Error("Connection reset before commit");
+    })
+    .mockImplementationOnce(async (_url, _secret, req) => {
+      const body = JSON.parse(String(req.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "ok",
+          batch_id: EXTRA_BATCH_ID,
+          surface: SURFACE,
+          grader: "Helper",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        }),
+      };
+    });
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  await clickButton("Fix");
+
+  const fixInput = host.querySelector(
+    'input[aria-label="What should change? A few words is enough."]',
+  ) as HTMLInputElement;
+  await setInputValue(fixInput, "unsent-fix-draft-1");
+  await clickButton("Save Fix");
+
+  expect(host.textContent).toContain("Nothing was saved for this card.");
+  expect(fixInput.readOnly).toBe(false);
+  expect(fixInput.value).toBe("unsent-fix-draft-1");
+
+  await setInputValue(fixInput, "unsent-fix-draft-2");
+  await clickButton("Save Fix");
+  expect(write).toHaveBeenCalledTimes(2);
+  const secondBody = JSON.parse(String(write.mock.calls[1][2].body));
+  expect(secondBody.note).toContain("unsent-fix-draft-2");
+});

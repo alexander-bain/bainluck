@@ -198,7 +198,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const staleWordingReloadRef = useRef(staleWordingReload);
   staleWordingReloadRef.current = staleWordingReload;
   const [uncertainIdeasItemKey, setUncertainIdeasItemKey] = useState<string | null>(null);
+  const uncertainIdeasItemKeyRef = useRef(uncertainIdeasItemKey);
+  uncertainIdeasItemKeyRef.current = uncertainIdeasItemKey;
   const [reconcilingIdeasSave, setReconcilingIdeasSave] = useState(false);
+  const reconcilingIdeasSaveRef = useRef(reconcilingIdeasSave);
+  reconcilingIdeasSaveRef.current = reconcilingIdeasSave;
   const [reconcileNotice, setReconcileNotice] = useState<string | null>(null);
   const listingGraderRef = useRef<string | null>(null);
   const ideasBatchGraderRef = useRef<{ batchId: string; grader: string } | null>(null);
@@ -930,7 +934,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         fixTag?: string;
       } = {},
     ) => {
-      if (!batchDetail || !grader || saving || staleWordingReloadRef.current) return;
+      if (
+        !batchDetail ||
+        !grader ||
+        saving ||
+        staleWordingReloadRef.current ||
+        reconcilingIdeasSaveRef.current ||
+        Boolean(uncertainIdeasItemKeyRef.current)
+      ) return;
       const item = batchDetail.items[itemIdx];
       if (!item || !hasCardWords(item) || itemLacksCardWords(item)) return;
       const choices = inInbox ? item.choices ?? [] : item.choices ?? batchDetail.choices;
@@ -1902,6 +1913,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       nonSkipCount % 2 === 1
         ? (skipIndex >= 0 ? skipIndex - 1 : activeChoices.length - 1)
         : -1;
+    const ideasSaveBlocked =
+      saving || reconcilingIdeasSave || Boolean(uncertainIdeasItemKey) || staleWordingReload;
     const priorAnswer = item.prior_answer ?? item.saved_answer ?? item.owner_answer ?? null;
 
     return (
@@ -2032,8 +2045,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                         key={reason.id}
                         type="button"
                         data-testid={`label-fix-reason-${reason.id}`}
-                        disabled={saving}
-                        onClick={() => void submitAnswer("fix", { fixTag: reason.tag })}
+                        disabled={ideasSaveBlocked}
+                        onClick={() => {
+                          if (!ideasSaveBlocked) void submitAnswer("fix", { fixTag: reason.tag });
+                        }}
                         className="min-h-[44px] flex-auto rounded-xl border border-surface-border bg-surface-elevated px-3 py-2 text-center text-xs font-semibold leading-snug text-text-primary transition hover:border-accent-brand disabled:opacity-50"
                       >
                         {reason.label}
@@ -2046,16 +2061,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     placeholder='e.g., name the team instead of "both sides"'
                     className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary read-only:opacity-60"
                     value={fixNote}
-                    readOnly={saving}
+                    readOnly={ideasSaveBlocked}
                     maxLength={MAX_FIX_NOTE_INPUT_LENGTH}
                     onChange={(e) => {
-                      if (!saving) setFixNote(e.target.value);
+                      if (!ideasSaveBlocked) setFixNote(e.target.value);
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !saving) {
+                      if (e.key === "Enter" && !ideasSaveBlocked) {
                         e.preventDefault();
                         void submitAnswer("fix");
-                      } else if (e.key === "Escape" && !saving) {
+                      } else if (e.key === "Escape" && !ideasSaveBlocked) {
                         e.preventDefault();
                         setPendingFix(false);
                       }
@@ -2073,7 +2088,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   <div className="mt-2.5 grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      disabled={saving}
+                      disabled={ideasSaveBlocked}
                       onClick={() => void submitAnswer("fix")}
                       className="min-h-[44px] rounded-xl bg-accent-brand px-4 py-2.5 text-sm font-semibold text-text-inverse disabled:opacity-50"
                     >
@@ -2081,7 +2096,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     </button>
                     <button
                       type="button"
-                      disabled={saving}
+                      disabled={ideasSaveBlocked}
                       onClick={() => setPendingFix(false)}
                       className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-semibold text-text-primary disabled:opacity-50"
                     >
