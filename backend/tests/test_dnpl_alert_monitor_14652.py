@@ -11615,3 +11615,280 @@ def test_dnpl_monitor_inert_when_heartbeat_env_vars_unset(monkeypatch):
     assert alert["status"] == "alert"
     assert alert["ok_ping_sent"] is False
     assert alert["fail_ping_delivered"] is False
+
+
+def test_overlapping_polls_already_acked_retains_seen_failure_ids_through_recovery(monkeypatch):
+    """Checker 7882395971: Lua return-3 merge and fallback SET must retain seen_failure_ids."""
+    import threading
+    import uuid
+
+    # 1. Contract check on the actual Lua script text shipped to Redis.
+    assert "local function merge_seen_ids(first, second)" in _MONITOR_STATE_ATOMIC_SET_LUA
+    assert "merge_seen_ids(donor.seen_failure_ids, target.seen_failure_ids)" in _MONITOR_STATE_ATOMIC_SET_LUA
+    assert "merged.seen_failure_ids = seen" in _MONITOR_STATE_ATOMIC_SET_LUA
+    assert "if type(cur.seen_failure_ids) == 'table' and #cur.seen_failure_ids > 0 then" in _MONITOR_STATE_ATOMIC_SET_LUA
+
+    def _merge_seen_ids_py(first, second):
+        merged: list[str] = []
+        for seq in (first, second):
+            if not isinstance(seq, list):
+                continue
+            for item in seq:
+                if isinstance(item, str) and item:
+                    if item in merged:
+                        merged.remove(item)
+                    merged.append(item)
+        return merged[-32:] if merged else None
+
+    def _seed_live(store: dict[str, str], ts: datetime, count: int) -> None:
+        for idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=1)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _mk_rcpt(
+        source: str,
+        w_start: datetime,
+        w_end: datetime,
+        *,
+        emit_offset_ms: int = 10,
+        published: int = 20,
+        committed: int = 10,
+        preview_errors: int = 0,
+        authority_refused: int = 0,
+    ) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": published,
+            "committed": committed,
+            "preview_errors": preview_errors,
+            "authority_refused": authority_refused,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": (w_end + timedelta(milliseconds=emit_offset_ms)).isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)) + emit_offset_ms,
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    class _OverlapLuaRedis(_FakeRedis):
+        def __init__(self, shared: dict[str, str], *, before_eval=None):
+            super().__init__()
+            self.data = shared
+            self._before_eval = before_eval
+
+        def write_latch(self, snap: dict, fid: str) -> None:
+            fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{snap['source']}"
+            if should_replace_preview_receipt_failure(self.data.get(fail_key), snap):
+                self.data[fail_key] = json.dumps({**snap, "failure_id": fid})
+            key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{snap['source']}"
+            if should_replace_preview_receipt(self.data.get(key), snap):
+                self.data[key] = json.dumps(snap)
+
+        def eval(self, script, numkeys, key, *args):
+            if script == _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA:
+                assert numkeys == 1
+                expected_id = str(args[0] or "")
+                cur_raw = self.data.get(key)
+                if cur_raw is None or not expected_id:
+                    return 0
+                cur = json.loads(cur_raw)
+                if str(cur.get("failure_id") or "") != expected_id:
+                    return 0
+                self.data.pop(key, None)
+                return 1
+            assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+            if self._before_eval is not None:
+                fn = self._before_eval
+                self._before_eval = None
+                fn()
+            payload, _ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked = args[:7]
+            new_outage_id = args[7] if len(args) > 7 else ""
+            new_fp = args[8] if len(args) > 8 else ""
+            cur_raw = self.data.get(key)
+            if cur_raw is not None:
+                cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
+                old_epoch = int(cur.get("fail_retry_epoch") or 0)
+                if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                    return 0
+                old_ms = int(cur.get("state_updated_at_ms") or 0)
+                old_acked = 1 if cur.get("fail_acknowledged") is True else 0
+                old_outage_id = str(cur.get("outage_id") or "")
+                old_fp = str(cur.get("outage_fingerprint") or "")
+                old_tok = str(cur.get("state_token") or "")
+                if old_active == 1 and int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
+                    return 0
+                if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
+                    return 0
+                if int(new_ms) < old_ms:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                    return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
+                if (
+                    int(new_active) == 1
+                    and old_active == 1
+                    and old_acked == 1
+                    and (same_outage_late_ack or diff_outage_same_fp)
+                ):
+                    merged = dict(cur)
+                    nxt = json.loads(payload)
+                    merged["active_outage"] = True
+                    merged["fail_acknowledged"] = True
+                    merged["state_updated_at"] = nxt.get("state_updated_at", cur.get("state_updated_at"))
+                    merged["state_updated_at_ms"] = nxt.get("state_updated_at_ms", cur.get("state_updated_at_ms"))
+                    merged["state_token"] = nxt.get("state_token", cur.get("state_token"))
+                    seen = _merge_seen_ids_py(cur.get("seen_failure_ids"), nxt.get("seen_failure_ids"))
+                    if seen is not None:
+                        merged["seen_failure_ids"] = seen
+                    self.data[key] = json.dumps(_merge_acked_outage_state(merged, nxt))
+                    return 3
+                if int(new_active) == 1 and int(new_acked) == 1:
+                    if old_active == 0 or (old_acked == 0 and old_tok != str(expected_tok)) or (old_outage_id and str(new_outage_id) != old_outage_id):
+                        return 2
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
+                if cur.get("seen_failure_ids"):
+                    nxt = json.loads(payload)
+                    seen = _merge_seen_ids_py(cur.get("seen_failure_ids"), nxt.get("seen_failure_ids"))
+                    if seen is not None:
+                        nxt["seen_failure_ids"] = seen
+                    self.data[key] = json.dumps(nxt)
+                    return 1
+            self.data[key] = payload
+            return 1
+
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    t0 = T0.replace(microsecond=0)
+    t_60 = t0 + timedelta(seconds=60)
+    t_120 = t0 + timedelta(seconds=120)
+    t_180 = t0 + timedelta(seconds=180)
+    t_240 = t0 + timedelta(seconds=240)
+    t_300 = t0 + timedelta(seconds=300)
+
+    for first_src in ("kalshi", "polymarket"):
+        for second_src in ("kalshi", "polymarket"):
+            peer_second = "polymarket" if second_src == "kalshi" else "kalshi"
+            peer_first = "polymarket" if first_src == "kalshi" else "kalshi"
+            for fail_kind, f_kw in (
+                ("preview_errors", {"published": 20, "committed": 10, "preview_errors": 1}),
+                ("authority_refused", {"published": 20, "committed": 10, "authority_refused": 1}),
+                ("committed_only", {"published": 0, "committed": 10}),
+            ):
+                reset_dnpl_alert_monitor_fallback_state()
+                shared: dict[str, str] = {}
+                pings: list[str] = []
+
+                def _ok(_e: str, _p: list[str] = pings) -> bool:
+                    _p.append("ok")
+                    return True
+
+                def _fail(_e: str, _p: list[str] = pings) -> bool:
+                    _p.append("fail")
+                    return True
+
+                base_cli = _OverlapLuaRedis(shared)
+                # Warm both feeds through T0.
+                for idx, off in enumerate((-120, -60, 0)):
+                    ts = t0 + timedelta(seconds=off)
+                    _seed_live(shared, ts, 100 + idx * 20)
+                    for s in ("kalshi", "polymarket"):
+                        base_cli.write_latch(_mk_rcpt(s, ts - timedelta(seconds=60), ts), f"warm-{idx}-{s}")
+                    run_dnpl_alert_check(base_cli, now=ts, ping_ok=_ok, ping_fail=_fail)
+                pings.clear()
+
+                # Ack first error at +60.100.
+                _seed_live(shared, t_60 + timedelta(milliseconds=100), 180)
+                base_cli.write_latch(_mk_rcpt(first_src, t0, t_60, preview_errors=1), f"fid1-{first_src}")
+                base_cli.write_latch(_mk_rcpt(peer_first, t0, t_60), "")
+                r1 = run_dnpl_alert_check(base_cli, now=t_60 + timedelta(milliseconds=100), ping_ok=_ok, ping_fail=_fail)
+                assert r1["status"] == "alert" and pings == ["fail"]
+
+                # Pause overlapping monitor X at +120.004 just before persisting.
+                x_entered = threading.Event()
+                x_release = threading.Event()
+                x_cli = _OverlapLuaRedis(shared, before_eval=lambda _e=x_entered, _r=x_release: (_e.set(), _r.wait(timeout=5.0)))
+                x_res: dict = {}
+                t_x = threading.Thread(
+                    target=lambda: x_res.update(
+                        run_dnpl_alert_check(x_cli, now=t_120 + timedelta(milliseconds=4), ping_ok=_ok, ping_fail=_fail)
+                    )
+                )
+                t_x.start()
+                assert x_entered.wait(timeout=5.0)
+
+                # Roll producer A's second failed minute at +120.005 (applied, reply lost).
+                second_fid = uuid.uuid4().hex
+                fail_snap = _mk_rcpt(second_src, t_60, t_120, emit_offset_ms=5, **f_kw)
+                base_cli.write_latch(fail_snap, second_fid)
+
+                # Start monitor Y at +120.006, pause right before eval so X persists first -> Y gets return 3.
+                y_entered = threading.Event()
+                y_release = threading.Event()
+                y_cli = _OverlapLuaRedis(shared, before_eval=lambda _e=y_entered, _r=y_release: (_e.set(), _r.wait(timeout=5.0)))
+                y_res: dict = {}
+                t_y = threading.Thread(
+                    target=lambda: y_res.update(
+                        run_dnpl_alert_check(y_cli, now=t_120 + timedelta(milliseconds=6), ping_ok=_ok, ping_fail=_fail)
+                    )
+                )
+                t_y.start()
+                assert y_entered.wait(timeout=5.0)
+
+                x_release.set()
+                t_x.join(timeout=5.0)
+                y_release.set()
+                t_y.join(timeout=5.0)
+                assert not t_x.is_alive() and not t_y.is_alive()
+
+                # Second failure ID must survive in Redis seen_failure_ids even after latch is cleared.
+                assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{second_src}" not in shared
+                saved_mid = json.loads(shared[MONITOR_STATE_REDIS_KEY])
+                assert second_fid in saved_mid.get("seen_failure_ids", []), (first_src, second_src, fail_kind, saved_mid)
+
+                # Clean receipts at +180 and +240 recover cleanly at +240.100.
+                for w_s, w_e, poll_at, cnt in (
+                    (t_120, t_180, t_180 + timedelta(milliseconds=100), 260),
+                    (t_180, t_240, t_240 + timedelta(milliseconds=100), 300),
+                ):
+                    _seed_live(shared, poll_at, cnt)
+                    base_cli.write_latch(_mk_rcpt(second_src, w_s, w_e), "")
+                    base_cli.write_latch(_mk_rcpt(peer_second, w_s, w_e), "")
+                    rec = run_dnpl_alert_check(base_cli, now=poll_at, ping_ok=_ok, ping_fail=_fail)
+                    if poll_at > t_240:
+                        assert rec["status"] == "ok" and rec["ok_ping_sent"] is True
+
+                # Delayed producer retry at +240.200 re-applies the SAME second_fid; +300.100 must NOT replay FAIL.
+                base_cli.write_latch(fail_snap, second_fid)
+                _seed_live(shared, t_300 + timedelta(milliseconds=100), 340)
+                base_cli.write_latch(_mk_rcpt(second_src, t_240, t_300), "")
+                base_cli.write_latch(_mk_rcpt(peer_second, t_240, t_300), "")
+                r_after = run_dnpl_alert_check(base_cli, now=t_300 + timedelta(milliseconds=100), ping_ok=_ok, ping_fail=_fail)
+                assert r_after["status"] == "ok", (first_src, second_src, fail_kind, r_after)
+                assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{second_src}" not in shared
+                assert pings == ["fail", "ok", "ok"], (first_src, second_src, fail_kind, pings)

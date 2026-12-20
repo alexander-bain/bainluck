@@ -173,7 +173,40 @@ local function max_iso(a, b)
   return nil
 end
 
+local function merge_seen_ids(first, second)
+  local merged = {}
+  local function append_list(seq)
+    if type(seq) ~= 'table' then
+      return
+    end
+    for i = 1, #seq do
+      local item = seq[i]
+      if type(item) == 'string' and item ~= '' then
+        for j = #merged, 1, -1 do
+          if merged[j] == item then
+            table.remove(merged, j)
+          end
+        end
+        merged[#merged + 1] = item
+      end
+    end
+  end
+  append_list(first)
+  append_list(second)
+  while #merged > 32 do
+    table.remove(merged, 1)
+  end
+  if #merged == 0 then
+    return nil
+  end
+  return merged
+end
+
 local function ratchet_evidence(target, donor)
+  local seen = merge_seen_ids(donor.seen_failure_ids, target.seen_failure_ids)
+  if seen ~= nil then
+    target.seen_failure_ids = seen
+  end
   local rec = max_iso(target.recovery_after, donor.recovery_after)
   if rec ~= nil then
     target.recovery_after = rec
@@ -329,6 +362,10 @@ if new_ms < old_ms then
       if best_ts ~= nil then
         nxt.state_updated_at = best_ts
       end
+      local seen = merge_seen_ids(cur.seen_failure_ids, nxt.seen_failure_ids)
+      if seen ~= nil then
+        nxt.seen_failure_ids = seen
+      end
       redis.call('SET', KEYS[1], cjson.encode(nxt), 'EX', ttl_s)
       return 1
     end
@@ -401,6 +438,10 @@ if new_active == 1 and old_active == 1 and old_acked == 1
     if rec ~= nil then
       merged.recovery_after = rec
     end
+    local seen = merge_seen_ids(cur.seen_failure_ids, nxt.seen_failure_ids)
+    if seen ~= nil then
+      merged.seen_failure_ids = seen
+    end
     local merged_sources = (type(cur.sources) == 'table') and cur.sources or {}
     if type(nxt.sources) == 'table' then
       for src, inc_src in pairs(nxt.sources) do
@@ -454,6 +495,18 @@ if old_active == 1 and new_active == 1 then
   local ok_n, nxt = pcall(cjson.decode, payload)
   if ok_n and type(nxt) == 'table' then
     ratchet_evidence(nxt, cur)
+    redis.call('SET', KEYS[1], cjson.encode(nxt), 'EX', ttl_s)
+    return 1
+  end
+end
+
+if type(cur.seen_failure_ids) == 'table' and #cur.seen_failure_ids > 0 then
+  local ok_n, nxt = pcall(cjson.decode, payload)
+  if ok_n and type(nxt) == 'table' then
+    local seen = merge_seen_ids(cur.seen_failure_ids, nxt.seen_failure_ids)
+    if seen ~= nil then
+      nxt.seen_failure_ids = seen
+    end
     redis.call('SET', KEYS[1], cjson.encode(nxt), 'EX', ttl_s)
     return 1
   end
