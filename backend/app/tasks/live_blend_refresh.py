@@ -699,11 +699,20 @@ def _pool_is_saturated(pool) -> bool:
 
 
 async def _wait_for_pool_slot(pool) -> None:
-    """Wait until ``pool`` has a free slot without holding a connection or lock."""
+    """Wait until ``pool`` has a free slot without holding a connection or lock.
+
+    Stock redis-py ``BlockingConnectionPool.release()`` calls ``cond.notify()``
+    for a single waiter. Forward ``notify()`` on exit (including cancellation)
+    whenever a slot is free, because this waiter does not borrow a slot.
+    """
     cond = getattr(pool, "_condition", None)
     if cond is not None and hasattr(cond, "wait_for"):
         async with cond:
-            await cond.wait_for(lambda: not _pool_is_saturated(pool))
+            try:
+                await cond.wait_for(lambda: not _pool_is_saturated(pool))
+            finally:
+                if not _pool_is_saturated(pool):
+                    cond.notify()
         return
     while _pool_is_saturated(pool):
         await asyncio.sleep(0.005)
@@ -11584,9 +11593,12 @@ class LiveBlendRefresher:
                         self._note_preview_authority_stopped("publication", preview)
                         return
                     pool = self._client().connection_pool
-                    if _pool_is_saturated(pool):
+                    if refused is None and _pool_is_saturated(pool):
                         # Release claim_lock immediately and wait with no socket
                         # held so neither the other feed nor committed sends starve.
+                        # Urgent receipt previews keep master's checkout-under-lock
+                        # behavior so they do not lose a slot to ordinary waiters
+                        # between committed waves (#16285#issuecomment-7889945713).
                         await lock_stack.aclose()
                         pool_saturated = True
                     else:
