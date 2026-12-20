@@ -3609,3 +3609,205 @@ test.each([
     expect(write).toHaveBeenCalledTimes(1);
   },
 );
+
+test.each([
+  { role: "owner" as const, phase: "single" as const },
+  { role: "labeler" as const, phase: "single" as const },
+  { role: "owner" as const, phase: "whole" as const },
+  { role: "labeler" as const, phase: "whole" as const },
+])(
+  "after saving in-session card then 409 Already saved on next card ($role, $phase), stale detail at prior count is rejected",
+  async ({ role, phase }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const singles = makeSingles(10);
+      const pairs = makePairs(5);
+      const isWhole = phase === "whole";
+      const startCompleted = isWhole ? 10 : 8;
+      const items = isWhole ? pairs.slice(0, 2) : singles.slice(8, 10);
+      const staleItem = isWhole ? { ...pairs[0], position: 11 } : { ...singles[0], position: 1 };
+      const meta15 = { ...META, total_items: 15, completed_count: startCompleted, withdrawn_triples: 0 };
+      let detailCalls = 0;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return { grader: "user:acct-a", batches: [meta15] };
+        }
+        if (path === batchDetailPath(BATCH_ID)) {
+          detailCalls += 1;
+          if (detailCalls === 1) {
+            return { ...makeDetail(startCompleted, items), total_items: 15, withdrawn_triples: 0 };
+          }
+          // Stale reply at startCompleted + 1 instead of startCompleted + 2
+          return {
+            ...makeDetail(startCompleted + 1, [staleItem] as ReturnType<typeof makeSingles> | ReturnType<typeof makePairs>),
+            total_items: 15,
+            withdrawn_triples: 0,
+          };
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write
+        .mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req))
+        .mockImplementationOnce(async () => ({
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+        }));
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Keep");
+      await clickButton("Great");
+
+      expect(detailCalls).toBe(2);
+      expect(host.textContent).toContain("Load next cards");
+      expect(host.textContent).not.toContain("Invented single 1");
+      expect(write).toHaveBeenCalledTimes(2);
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
+
+test.each([
+  { role: "owner" as const, nextCompleted: 7, shouldAccept: false },
+  { role: "labeler" as const, nextCompleted: 7, shouldAccept: false },
+  { role: "owner" as const, nextCompleted: 8, shouldAccept: true },
+  { role: "labeler" as const, nextCompleted: 8, shouldAccept: true },
+])(
+  "with all 5 wholes pending at 10/15, 422 then 0->1 withdrawal ($role -> $nextCompleted/15)",
+  async ({ role, nextCompleted, shouldAccept }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const singles = makeSingles(10);
+      const pairs = makePairs(5);
+      const meta15 = { ...META, total_items: 15, completed_count: 10, withdrawn_triples: 0 };
+      let detailCalls = 0;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return { grader: "user:acct-a", batches: [meta15] };
+        }
+        if (path === batchDetailPath(BATCH_ID)) {
+          detailCalls += 1;
+          if (detailCalls === 1) {
+            return { ...makeDetail(10, pairs), total_items: 15, withdrawn_triples: 0 };
+          }
+          return {
+            ...makeDetail(nextCompleted, [
+              { ...singles[0], position: 1, card: { ...singles[0].card, title: "Old single 1" } },
+            ]),
+            total_items: 15,
+            withdrawn_triples: 1,
+          };
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write.mockImplementationOnce(async () => ({
+        ok: false,
+        status: 422,
+        text: async () => "This card changed.",
+      }));
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Keep");
+      await clickButton("Load next cards");
+
+      expect(detailCalls).toBe(2);
+      if (shouldAccept) {
+        expect(host.textContent).toContain("Old single 1");
+      } else {
+        expect(host.textContent).not.toContain("Old single 1");
+        expect(host.textContent).toContain(
+          "Your last answer was not saved, and fresh cards could not load. Return to the inbox and reopen this set.",
+        );
+      }
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
+
+test.each([
+  { role: "owner" as const, noteKind: "optional" as const, mismatch: "grader" as const },
+  { role: "labeler" as const, noteKind: "optional" as const, mismatch: "sha" as const },
+  { role: "owner" as const, noteKind: "fix" as const, mismatch: "sha" as const },
+  { role: "labeler" as const, noteKind: "fix" as const, mismatch: "grader" as const },
+])(
+  "409 with $noteKind note followed by $mismatch mismatch then Load next cards clears note ($role)",
+  async ({ role, noteKind, mismatch }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const singles = makeSingles(10);
+      const pairs = makePairs(5);
+      const meta15 = { ...META, total_items: 15, completed_count: 9, withdrawn_triples: 0 };
+      let detailCalls = 0;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return { grader: "user:acct-a", batches: [meta15] };
+        }
+        if (path === batchDetailPath(BATCH_ID)) {
+          detailCalls += 1;
+          if (detailCalls === 1) {
+            return { ...makeDetail(9, [singles[9]]), total_items: 15, withdrawn_triples: 0 };
+          }
+          if (detailCalls === 2) {
+            const bad =
+              mismatch === "grader"
+                ? { grader: "user:acct-other" }
+                : { assignment_sha256: "b".repeat(64) };
+            return { ...makeDetail(10, pairs), total_items: 15, withdrawn_triples: 0, ...bad };
+          }
+          return { ...makeDetail(10, pairs), total_items: 15, withdrawn_triples: 0 };
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write
+        .mockImplementationOnce(async () => ({
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+        }))
+        .mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      if (noteKind === "optional") {
+        await clickButton("Add a note");
+        const input = host.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+        await setInputValue(input, "stale-optional-note");
+        await clickButton("Great");
+      } else {
+        await clickButton("Fix");
+        const input = host.querySelector(
+          'input[aria-label="What should change? A few words is enough."]',
+        ) as HTMLInputElement;
+        await setInputValue(input, "stale-fix-note");
+        await clickButton("Save Fix");
+      }
+
+      expect(detailCalls).toBe(2);
+      expect(host.textContent).toContain("Load next cards");
+
+      await clickButton("Load next cards");
+      expect(detailCalls).toBe(3);
+      expect(host.textContent).toContain("Pair left 1");
+      await clickButton("Keep");
+      expect(write).toHaveBeenCalledTimes(2);
+      const secondPayload = JSON.parse(String(write.mock.calls[1][2].body));
+      expect(secondPayload.note).toBeNull();
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);

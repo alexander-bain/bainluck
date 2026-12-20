@@ -139,10 +139,21 @@ function maxRetroWithdrawalDrop(
   totalItems: number,
   currentWithdrawn: number,
   refreshedWithdrawn: number,
+  pendingPairKeys: ReadonlySet<string> | null,
+  sessionAnswers: ReadonlyMap<string, { role: "single" | "pair"; bucket: string }>,
 ): number {
   const totalTriples = Math.floor(totalItems / 3);
   const activeTriplesBefore = Math.max(0, totalTriples - currentWithdrawn);
   const maxNewlyWithdrawn = Math.min(Math.max(0, refreshedWithdrawn), activeTriplesBefore);
+  if (maxNewlyWithdrawn <= 0) return 0;
+  if (pendingPairKeys && pendingPairKeys.size > 0) {
+    let remainingPairsBefore = 0;
+    pendingPairKeys.forEach((key) => {
+      if (!sessionAnswers.has(key)) remainingPairsBefore += 1;
+    });
+    const answeredPairsBefore = Math.max(0, activeTriplesBefore - remainingPairsBefore);
+    return maxNewlyWithdrawn * 2 + Math.min(maxNewlyWithdrawn, answeredPairsBefore);
+  }
   return maxNewlyWithdrawn * 3;
 }
 
@@ -653,6 +664,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     return it.position === entry.position && refreshedWithdrawn <= entry.withdrawn;
   };
   const maxRetroCompletedRef = useRef<number>(0);
+  const pendingRetroPairsRef = useRef<{ batchId: string; keys: Set<string> } | null>(null);
   const lastAnswerWasRejectedRef = useRef<boolean>(false);
   const [retroConflictNotice, setRetroConflictNotice] = useState<string | null>(null);
   const sessionTally = `${sessionSaved} saved${sessionSkipped ? ` · ${sessionSkipped} skipped` : ""}`;
@@ -1163,6 +1175,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       sessionRetroAnswersRef.current.clear();
       blockedRetroKeysRef.current.clear();
       maxRetroCompletedRef.current = 0;
+      pendingRetroPairsRef.current = null;
       lastAnswerWasRejectedRef.current = false;
       setRetroConflictNotice(null);
       setComparisonOmit(null);
@@ -1193,6 +1206,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setBatchDetail(detail);
         if (detail.batch_id.startsWith(PAIR_RETRO_PREFIX)) {
           maxRetroCompletedRef.current = detail.already_completed;
+          const pairItems = detail.items.filter((it) => it.kind === "compare_pair");
+          pendingRetroPairsRef.current =
+            pairItems.length > 0
+              ? { batchId: detail.batch_id, keys: new Set(pairItems.map((it) => it.item_key)) }
+              : null;
         }
         if (detail.flagged_changes) setChanges(detail.flagged_changes);
         setCheckScore(detail.check_score ?? null);
@@ -1333,6 +1351,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             refreshed.total_items,
             currentWithdrawn,
             refreshedWithdrawn,
+            pendingRetroPairsRef.current?.batchId === currentDetail.batch_id
+              ? pendingRetroPairsRef.current.keys
+              : null,
+            sessionRetroAnswersRef.current,
           );
           const progressDroppedTooFar =
             refreshed.already_completed < baselineCompleted - maxAllowedDrop;
@@ -1380,6 +1402,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             maxAllowedDrop > 0 && refreshed.already_completed < baselineCompleted
               ? refreshed.already_completed
               : Math.max(maxRetroCompletedRef.current, refreshed.already_completed);
+          if (refreshed.items.length > 0) {
+            const pairItems = refreshed.items.filter((it) => it.kind === "compare_pair");
+            pendingRetroPairsRef.current =
+              pairItems.length > 0
+                ? {
+                    batchId: refreshed.batch_id,
+                    keys: new Set(pairItems.map((it) => it.item_key)),
+                  }
+                : null;
+          }
         }
         setBatchDetail(refreshed);
         setBatches((prev) =>
@@ -1396,6 +1428,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (refreshed.items.length > 0) {
           lastAnswerWasRejectedRef.current = false;
           setError(null);
+          setNote("");
+          setFixNote("");
+          setNoteOpen(false);
+          setPendingFix(false);
           setItemIdx(0);
           setStage("batch");
         } else if (
@@ -1534,9 +1570,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 permanent: true,
               });
               lastAnswerWasRejectedRef.current = false;
+              const knownBeforeConflict = Math.max(
+                batchDetail.already_completed + itemIdx,
+                maxRetroCompletedRef.current,
+              );
               const trustedCompleted = Math.min(
                 batchDetail.total_items,
-                Math.max(batchDetail.already_completed + 1, maxRetroCompletedRef.current),
+                sessionRetroAnswersRef.current.has(item.item_key)
+                  ? knownBeforeConflict
+                  : knownBeforeConflict + 1,
               );
               maxRetroCompletedRef.current = trustedCompleted;
               const savedMatch = /already saved as\s+([a-z_]+)/i.exec(detailMessage);
@@ -1574,6 +1616,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       already_completed: trustedCompleted,
                     });
                     setItemIdx(0);
+                    setNote("");
+                    setFixNote("");
+                    setNoteOpen(false);
+                    setPendingFix(false);
                     setRetroConflictNotice(detailMessage);
                     setNextCardsError("Could not verify this set. Reopen the inbox and try again.");
                     setError("Could not verify this set. Reopen the inbox and try again.");
@@ -1592,6 +1638,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       already_completed: trustedCompleted,
                     });
                     setItemIdx(0);
+                    setNote("");
+                    setFixNote("");
+                    setNoteOpen(false);
+                    setPendingFix(false);
                     setRetroConflictNotice(detailMessage);
                     setNextCardsError("This set changed. Reload the inbox before answering.");
                     setError("This set changed. Reload the inbox before answering.");
@@ -1603,6 +1653,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     refreshed.total_items,
                     currentWithdrawn,
                     refreshedWithdrawn,
+                    pendingRetroPairsRef.current?.batchId === batchDetail.batch_id
+                      ? pendingRetroPairsRef.current.keys
+                      : null,
+                    sessionRetroAnswersRef.current,
                   );
                   if (
                     refreshed.already_completed < trustedCompleted - maxAllowedDrop409 ||
@@ -1633,6 +1687,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     maxAllowedDrop409 > 0 && refreshed.already_completed < trustedCompleted
                       ? refreshed.already_completed
                       : Math.max(maxRetroCompletedRef.current, refreshed.already_completed);
+                  if (refreshed.items.length > 0) {
+                    const pairItems = refreshed.items.filter((it) => it.kind === "compare_pair");
+                    pendingRetroPairsRef.current =
+                      pairItems.length > 0
+                        ? {
+                            batchId: refreshed.batch_id,
+                            keys: new Set(pairItems.map((it) => it.item_key)),
+                          }
+                        : null;
+                  }
                   lastAnswerWasRejectedRef.current = false;
                   setBatchDetail(refreshed);
                   setItemIdx(0);
