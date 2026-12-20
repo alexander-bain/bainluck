@@ -607,6 +607,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const sessionRetroAnswersRef = useRef<Map<string, { role: "single" | "pair"; bucket: string }>>(new Map());
   const blockedRetroKeysRef = useRef<Set<string>>(new Set());
   const maxRetroCompletedRef = useRef<number>(0);
+  const lastAnswerWasRejectedRef = useRef<boolean>(false);
   const [retroConflictNotice, setRetroConflictNotice] = useState<string | null>(null);
   const sessionTally = `${sessionSaved} saved${sessionSkipped ? ` · ${sessionSkipped} skipped` : ""}`;
   const [dailyStatusMessage, setDailyStatusMessage] = useState<string | null>(null);
@@ -1080,6 +1081,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       sessionRetroAnswersRef.current.clear();
       blockedRetroKeysRef.current.clear();
       maxRetroCompletedRef.current = 0;
+      lastAnswerWasRejectedRef.current = false;
       setRetroConflictNotice(null);
       setComparisonOmit(null);
       summaryRequest.current += 1;
@@ -1264,6 +1266,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             ? refreshed.already_completed
             : Math.max(maxRetroCompletedRef.current, refreshed.already_completed);
         }
+        lastAnswerWasRejectedRef.current = false;
         setBatchDetail(refreshed);
         setBatches((prev) =>
           prev.map((b) =>
@@ -1284,7 +1287,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           !(refreshed.withdrawn_triples && refreshed.withdrawn_triples > 0)
         ) {
           setNextCardsError(
-            "Your last answer was saved, but the next cards could not load. Try again.",
+            lastAnswerWasRejectedRef.current
+              ? "Your last answer was not saved, and fresh cards could not load. Return to the inbox and reopen this set."
+              : "Your last answer was saved, but the next cards could not load. Try again.",
           );
         } else {
           setStage("summary");
@@ -1297,7 +1302,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         setNextCardsError(
-          "Your last answer was saved, but the next cards could not load. Try again.",
+          lastAnswerWasRejectedRef.current
+            ? "Your last answer was not saved, and fresh cards could not load. Return to the inbox and reopen this set."
+            : "Your last answer was saved, but the next cards could not load. Try again.",
         );
       } finally {
         if (request === detailRequest.current) {
@@ -1400,6 +1407,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 if (retroText.trim()) detailMessage = retroText.trim();
               }
               blockedRetroKeysRef.current.add(item.item_key);
+              lastAnswerWasRejectedRef.current = false;
               const trustedCompleted = Math.max(
                 batchDetail.already_completed,
                 maxRetroCompletedRef.current,
@@ -1476,6 +1484,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     maxRetroCompletedRef.current,
                     refreshed.already_completed,
                   );
+                  lastAnswerWasRejectedRef.current = false;
                   setBatchDetail(refreshed);
                   setItemIdx(0);
                   setNote("");
@@ -1516,6 +1525,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             const retro422Text = await res.text().catch(() => "");
             if (thisSave !== saveRequest.current) return;
             blockedRetroKeysRef.current.add(item.item_key);
+            lastAnswerWasRejectedRef.current = true;
             setBatchDetail({ ...batchDetail, items: [] });
             setItemIdx(0);
             setNote("");
@@ -1599,6 +1609,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               role: item.kind === "compare_pair" ? "pair" : "single",
               bucket: answer === "keep" ? "plain_keep" : answer,
             });
+            lastAnswerWasRejectedRef.current = false;
             maxRetroCompletedRef.current = Math.max(
               maxRetroCompletedRef.current,
               batchDetail.already_completed + itemIdx + 1,

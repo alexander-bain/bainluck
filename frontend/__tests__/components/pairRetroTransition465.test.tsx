@@ -2927,6 +2927,40 @@ test("422 on PAIR_RETRO card locks it behind recovery panel without repeating PO
   expect(write).toHaveBeenCalledTimes(1);
 });
 
+test("after 422 rejection, failed Load next cards retry says answer was not saved", async () => {
+  const pairs = makePairs(5);
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 10 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) return makeDetail(10, pairs);
+      throw new Error("Reload GET failed");
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 422,
+    text: async () => "This card is no longer available.",
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+  expect(host.textContent).toContain("Load next cards");
+
+  await clickButton("Load next cards");
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Your last answer was not saved, and fresh cards could not load.");
+  expect(host.textContent).not.toContain("Your last answer was saved");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
 test("loadNextStageCards accepts lower already_completed when withdrawn_triples increased", async () => {
   const singles = makeSingles(10);
   const pairs = makePairs(4);
