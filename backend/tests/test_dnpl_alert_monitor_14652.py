@@ -19773,3 +19773,248 @@ def test_coordinator_7894590263_silent_stop_after_acked_warning_escalates(monkey
         if off >= 0:
             assert r["status"] == "alert" and r["category"] == "preview_errors", (off, r)
     assert sent_cont == [0], sent_cont
+
+
+def test_coordinator_7895353022_overlapping_warning_and_frozen_counter_escalates(monkeypatch):
+    """Coordinator 7895353022: continuing preview_errors/authority_refused never masks frozen_counter."""
+    from app.utils.dnpl_alert_monitor import (
+        _ESCALATION_OVER_PREVIEW_ERRORS,
+        _NON_STOP_WARNING_CATEGORIES,
+        _max_iso_str,
+        _ratchet_active_outage_evidence,
+    )
+
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+
+    class _LuaParityRedis(_FakeRedis):
+        def eval(self, _script, _numkeys, key, payload, ex, new_ms, new_active, expected_tok, new_epoch, *_rest):
+            raw_cur = self.data.get(key)
+            nxt = json.loads(payload)
+            if raw_cur is None:
+                self.data[key] = payload
+                return 1
+            cur = json.loads(raw_cur)
+            old_active = 1 if cur.get("active_outage") is True else 0
+            old_ms = int(cur.get("state_updated_at_ms") or 0)
+            old_tok = str(cur.get("state_token") or "")
+            old_epoch = int(cur.get("fail_retry_epoch") or 0)
+            new_active_i = int(new_active)
+            new_ms_i = int(new_ms)
+            new_epoch_i = int(new_epoch)
+            new_acked = nxt.get("fail_acknowledged") is True
+            cur_cat = cur.get("outage_category")
+            nxt_cat = nxt.get("outage_category")
+            is_esc = cur_cat in _NON_STOP_WARNING_CATEGORIES and nxt_cat in _ESCALATION_OVER_PREVIEW_ERRORS
+            if new_epoch_i < old_epoch:
+                return 0
+            if new_epoch_i == old_epoch and new_ms_i < old_ms:
+                if not (old_active == 1 and new_active_i == 1 and not new_acked and is_esc):
+                    return 0
+            if (
+                old_active == 1
+                and new_active_i == 1
+                and str(expected_tok) != "__UNOBSERVED__"
+                and old_tok != str(expected_tok)
+                and cur_cat in _ESCALATION_OVER_PREVIEW_ERRORS
+                and nxt_cat in _NON_STOP_WARNING_CATEGORIES
+            ):
+                return 0
+            if new_ms_i == old_ms and new_epoch_i == old_epoch:
+                same_ms_esc = old_active == 1 and new_active_i == 1 and not new_acked and is_esc
+                if not (old_active == 0 and new_active_i == 1 and not new_acked) and not same_ms_esc:
+                    if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        return 0
+            if old_active == 1 and new_active_i == 1:
+                rat = _ratchet_active_outage_evidence(nxt, cur, cur_is_donor=True)
+                rat["state_updated_at_ms"] = max(old_ms, new_ms_i)
+                best_ts = _max_iso_str(cur.get("state_updated_at"), rat.get("state_updated_at"))
+                if best_ts is not None:
+                    rat["state_updated_at"] = best_ts
+                self.data[key] = json.dumps(rat)
+                return 1
+            self.data[key] = payload
+            return 1
+
+    def _mk_cli(mode: str):
+        return _LuaParityRedis() if mode == "lua" else _FakeRedis()
+
+    def _mk_rcpt(src: str, ws: datetime, we: datetime, *, err: int = 0, ref: int = 0, fid: str = ""):
+        d = {
+            "source": src,
+            "window_start": ws.isoformat(),
+            "window_end": we.isoformat(),
+            "window_end_ms": int(round(we.timestamp() * 1000)),
+            "window_s": round((we - ws).total_seconds(), 3),
+            "published": 10,
+            "committed": 5,
+            "preview_errors": err,
+            "authority_refused": ref,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": we.isoformat(),
+            "emitted_at_ms": int(round(we.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+        if fid:
+            d["failure_id"] = fid
+        return d
+
+    def _set_live(cli, src: str, ts: datetime, count: int) -> None:
+        cli.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": 4,
+            "frames_published_total": count,
+            "last_frame_published_at": ts.isoformat(),
+            "dyno": "worker-ws.1",
+        })
+
+    t0 = T0.replace(microsecond=0)
+
+    # 1. Overlapping continuing warning + frozen counter across both paths, feeds, and warning kinds.
+    for mode in ("python", "lua"):
+        for warn_src in ("kalshi", "polymarket"):
+            peer = "polymarket" if warn_src == "kalshi" else "kalshi"
+            for warn_kind in ("preview_errors", "authority_refused"):
+                reset_dnpl_alert_monitor_fallback_state()
+                cli = _mk_cli(mode)
+                sent: list[int] = []
+                counts = {"kalshi": 100, "polymarket": 200}
+                for off in (-120, -60):
+                    ts = t0 + timedelta(seconds=off)
+                    for s in ("kalshi", "polymarket"):
+                        counts[s] += 10
+                        _set_live(cli, s, ts, counts[s])
+                        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                            _mk_rcpt(s, ts - timedelta(seconds=60), ts)
+                        )
+                    r = run_dnpl_alert_check(
+                        cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e, _o=off, _s=sent: (_s.append(_o) or True)
+                    )
+                    assert r["status"] == ("baseline_pending" if off == -120 else "ok")
+
+                frozen_count = counts[warn_src] + 10
+                for off in (0, 60, 120, 180, 240, 300, 360, 420):
+                    ts = t0 + timedelta(seconds=off)
+                    counts[peer] += 10
+                    _set_live(cli, warn_src, ts, frozen_count)
+                    _set_live(cli, peer, ts, counts[peer])
+                    kw = {"err": 1} if warn_kind == "preview_errors" else {"ref": 1}
+                    cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{warn_src}"] = json.dumps(
+                        _mk_rcpt(warn_src, ts - timedelta(seconds=60), ts, fid=f"ov-{off}", **kw)
+                    )
+                    cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(
+                        _mk_rcpt(peer, ts - timedelta(seconds=60), ts)
+                    )
+                    res = run_dnpl_alert_check(
+                        cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e, _o=off, _s=sent: (_s.append(_o) or True)
+                    )
+                    ctx = (mode, warn_src, warn_kind, off, res, sent)
+                    if off == 0:
+                        assert res["status"] == "alert" and res["category"] == warn_kind, ctx
+                        assert res["confirmed_delivery"] is True and sent == [0], ctx
+                    elif off < 240:
+                        assert res["status"] == "alert" and res["category"] == warn_kind, ctx
+                        assert res["deduplicated"] is True and sent == [0], ctx
+                    elif off == 240:
+                        assert res["status"] == "alert" and res["category"] == "frozen_counter", ctx
+                        assert res["immediate_page"] is True and res["deduplicated"] is False, ctx
+                        assert res["confirmed_delivery"] is True and sent == [0, 240], ctx
+                        src_ev = res["sources"][warn_src]
+                        assert src_ev[warn_kind] == 1 and src_ev["receipt_failure_at"] is not None, ctx
+                    else:
+                        assert res["status"] == "alert" and res["category"] == "frozen_counter", ctx
+                        assert res["deduplicated"] is True and res["confirmed_delivery"] is True, ctx
+                        assert sent == [0, 240], ctx
+                        src_ev = res["sources"][warn_src]
+                        assert src_ev[warn_kind] == 1 and src_ev["receipt_failure_at"] is not None, ctx
+
+    # 2. Retry until confirmed on overlapping warning + frozen counter (both paths & warning kinds).
+    for mode in ("python", "lua"):
+        for warn_kind in ("preview_errors", "authority_refused"):
+            reset_dnpl_alert_monitor_fallback_state()
+            cli = _mk_cli(mode)
+            counts = {"kalshi": 100, "polymarket": 200}
+            for off in (-120, -60):
+                ts = t0 + timedelta(seconds=off)
+                for s in ("kalshi", "polymarket"):
+                    counts[s] += 10
+                    _set_live(cli, s, ts, counts[s])
+                    cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                        _mk_rcpt(s, ts - timedelta(seconds=60), ts)
+                    )
+                run_dnpl_alert_check(cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+            frozen_count = counts["kalshi"] + 10
+            kw = {"err": 1} if warn_kind == "preview_errors" else {"ref": 1}
+            fail_attempts: list[int] = []
+            for off, allow_ok in (
+                (0, True),
+                (60, True),
+                (120, True),
+                (180, True),
+                (240, False),
+                (300, True),
+                (360, True),
+                (420, True),
+            ):
+                ts = t0 + timedelta(seconds=off)
+                counts["polymarket"] += 10
+                _set_live(cli, "kalshi", ts, frozen_count)
+                _set_live(cli, "polymarket", ts, counts["polymarket"])
+                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}kalshi"] = json.dumps(
+                    _mk_rcpt("kalshi", ts - timedelta(seconds=60), ts, fid=f"rt-{off}", **kw)
+                )
+                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(
+                    _mk_rcpt("polymarket", ts - timedelta(seconds=60), ts)
+                )
+                res = run_dnpl_alert_check(
+                    cli,
+                    now=ts,
+                    ping_ok=lambda _e: True,
+                    ping_fail=lambda _e, _o=off, _ok=allow_ok, _fa=fail_attempts: (_fa.append(_o) or _ok),
+                )
+                if off == 240:
+                    assert res["category"] == "frozen_counter" and res["confirmed_delivery"] is False
+                    assert res["deduplicated"] is False
+                elif off == 300:
+                    assert res["category"] == "frozen_counter" and res["confirmed_delivery"] is True
+                    assert res["deduplicated"] is False
+                elif off in (360, 420):
+                    assert res["category"] == "frozen_counter" and res["confirmed_delivery"] is True
+                    assert res["deduplicated"] is True
+            assert fail_attempts == [0, 240, 300], (mode, warn_kind, fail_attempts)
+
+    # 3. Advancing-counter control with continuing warnings through +420 never repeats after t=0.
+    for warn_src in ("kalshi", "polymarket"):
+        for warn_kind in ("preview_errors", "authority_refused"):
+            reset_dnpl_alert_monitor_fallback_state()
+            cli = _FakeRedis()
+            counts = {"kalshi": 100, "polymarket": 200}
+            sent_adv: list[int] = []
+            kw = {"err": 1} if warn_kind == "preview_errors" else {"ref": 1}
+            for off in (-120, -60, 0, 60, 120, 180, 240, 300, 360, 420):
+                ts = t0 + timedelta(seconds=off)
+                for s in ("kalshi", "polymarket"):
+                    counts[s] += 10
+                    _set_live(cli, s, ts, counts[s])
+                    is_warn = s == warn_src and off >= 0
+                    cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                        _mk_rcpt(
+                            s,
+                            ts - timedelta(seconds=60),
+                            ts,
+                            fid=f"adv-{off}" if is_warn else "",
+                            **(kw if is_warn else {}),
+                        )
+                    )
+                res = run_dnpl_alert_check(
+                    cli,
+                    now=ts,
+                    ping_ok=lambda _e: True,
+                    ping_fail=lambda _e, _o=off, _sa=sent_adv: (_sa.append(_o) or True),
+                )
+                if off >= 0:
+                    assert res["status"] == "alert" and res["category"] == warn_kind, (warn_src, warn_kind, off, res)
+            assert sent_adv == [0], (warn_src, warn_kind, sent_adv)

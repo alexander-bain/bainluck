@@ -2388,6 +2388,9 @@ def _evaluate_source(
     if unseen_failure_at is not None and unseen_failure_cat == "committed_only_fallback":
         return ({**base_info, "ok": False, "category": "committed_only_fallback", "reason": "unseen_receipt_failure"}, next_src)
 
+    if frozen_counter:
+        return ({**base_info, "ok": False, "category": "frozen_counter", "reason": "counter_or_marker_stale"}, next_src)
+
     if has_authority_refused:
         return ({**base_info, "ok": False, "category": "authority_refused", "reason": "fresh_receipt_authority_refused"}, next_src)
 
@@ -2396,9 +2399,6 @@ def _evaluate_source(
 
     if unseen_failure_at is not None and unseen_failure_cat is not None:
         return ({**base_info, "ok": False, "category": unseen_failure_cat, "reason": "unseen_receipt_failure"}, next_src)
-
-    if frozen_counter:
-        return ({**base_info, "ok": False, "category": "frozen_counter", "reason": "counter_or_marker_stale"}, next_src)
 
     if receipt_missing:
         if not live_fresh:
@@ -2640,14 +2640,14 @@ def evaluate_dnpl_alert(
         overall = "failed_reconnect"
     elif "explicit_stop" in fail_cats:
         overall = "explicit_stop" if len(failing) == 1 else "both_sources_stopped"
-    elif "authority_refused" in fail_cats:
-        overall = "authority_refused"
     elif "frozen_counter" in fail_cats:
         overall = "frozen_counter"
     elif len(failing) == len(PREVIEW_AUTHORITY_HEALTH_SOURCES) and all(c == "silent_source" for c in fail_cats):
         overall = "silent_worker"
     elif "silent_source" in fail_cats:
         overall = "single_source_stopped"
+    elif "authority_refused" in fail_cats:
+        overall = "authority_refused"
     elif "unconfirmed_recovery" in fail_cats:
         overall = "unconfirmed_recovery"
     elif "stale_recovery_marker" in fail_cats:
