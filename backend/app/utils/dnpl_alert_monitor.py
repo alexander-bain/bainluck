@@ -792,6 +792,16 @@ if new_active == 1 and new_acked == 1 then
     return 2
   end
 end
+if old_active == 1 and new_active == 1
+   and expected_tok ~= '__UNOBSERVED__' and old_tok ~= expected_tok then
+  local ok_d, nxt_d = pcall(cjson.decode, payload)
+  if ok_d and type(nxt_d) == 'table'
+     and is_confirmed_stop_category(cur.outage_category)
+     and is_non_stop_warning_category(nxt_d.outage_category) then
+    preserve_on_superseded()
+    return 0
+  end
+end
 if new_ms == old_ms then
   local same_ms_escalation = false
   if old_active == 1 and new_active == 1 and new_acked == 0 then
@@ -882,6 +892,15 @@ def _is_state_superseded(
     if old_active and not new_active and (expected_token == "__UNOBSERVED__" or old_tok != expected_token):
         return True
     if new_ms < old_ms:
+        return True
+    if (
+        old_active
+        and new_active
+        and expected_token != "__UNOBSERVED__"
+        and old_tok != expected_token
+        and existing.get("outage_category") in _ESCALATION_OVER_PREVIEW_ERRORS
+        and new_category in _NON_STOP_WARNING_CATEGORIES
+    ):
         return True
     if new_ms == old_ms:
         old_cat = existing.get("outage_category")
@@ -2961,23 +2980,25 @@ def _select_newer_monitor_state(
     f_ts = _parse_iso_dt(fallback.get("state_updated_at"))
     r_active = redis_state.get("active_outage") is True
     f_active = fallback.get("active_outage") is True
-    if r_active and f_active:
-        r_cat = redis_state.get("outage_category")
-        f_cat = fallback.get("outage_category")
-        if r_cat in _ESCALATION_OVER_PREVIEW_ERRORS and f_cat in _NON_STOP_WARNING_CATEGORIES:
-            f_opened = _parse_iso_dt(fallback.get("outage_opened_at"))
-            if f_opened is None or r_ts is None or f_opened <= r_ts:
-                return redis_state
-        if f_cat in _ESCALATION_OVER_PREVIEW_ERRORS and r_cat in _NON_STOP_WARNING_CATEGORIES:
-            r_opened = _parse_iso_dt(redis_state.get("outage_opened_at"))
-            if r_opened is None or f_ts is None or r_opened <= f_ts:
-                return fallback
+    r_cat = redis_state.get("outage_category")
+    f_cat = fallback.get("outage_category")
+    r_opened = _parse_iso_dt(redis_state.get("outage_opened_at"))
+    f_opened = _parse_iso_dt(fallback.get("outage_opened_at"))
 
     if f_ts is not None and r_ts is not None:
-        if f_ts > r_ts:
-            return fallback
         if r_ts > f_ts:
             return redis_state
+        if f_ts > r_ts:
+            if (
+                r_active
+                and f_active
+                and r_cat in _ESCALATION_OVER_PREVIEW_ERRORS
+                and f_cat in _NON_STOP_WARNING_CATEGORIES
+                and r_opened is not None
+                and r_opened == f_opened
+            ):
+                return redis_state
+            return fallback
     elif f_ts is not None:
         return fallback
     elif r_ts is not None:
@@ -2997,6 +3018,10 @@ def _select_newer_monitor_state(
         return redis_state
 
     if r_active and f_active:
+        if r_cat in _ESCALATION_OVER_PREVIEW_ERRORS and f_cat in _NON_STOP_WARNING_CATEGORIES:
+            return redis_state
+        if f_cat in _ESCALATION_OVER_PREVIEW_ERRORS and r_cat in _NON_STOP_WARNING_CATEGORIES:
+            return fallback
         if redis_state.get("fail_acknowledged") is not True:
             return redis_state
         if fallback.get("fail_acknowledged") is not True:
