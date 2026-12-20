@@ -4894,8 +4894,16 @@ async def post_unified_label_answer(
             for r in rows:
                 if skip_id is not None and r.id == skip_id:
                     continue
-                prior_sha = (r.served_card_json or {}).get("retro_assignment_sha256")
-                if prior_sha and expected_sha and prior_sha != expected_sha:
+                prior_sha = (
+                    r.served_card_json.get("retro_assignment_sha256")
+                    if isinstance(r.served_card_json, Mapping)
+                    else None
+                )
+                if (
+                    not isinstance(prior_sha, str)
+                    or not prior_sha
+                    or (expected_sha and prior_sha != expected_sha)
+                ):
                     return True
             return False
 

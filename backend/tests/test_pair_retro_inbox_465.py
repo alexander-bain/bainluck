@@ -644,7 +644,7 @@ async def test_wording_bound_to_version_across_all_combinations(
                         item_key=it["item_key"],
                         position=idx,
                         grade=encode_label_grade(SURFACE_LABEL_TRIAGE, "keep"),
-                        served_card=it,
+                        served_card={**it, "retro_assignment_sha256": v1_spec["assigned_membership_sha256"]},
                         graded_at=datetime(2025, 3, 10, 12, idx, tzinfo=timezone.utc),
                     )
                 )
@@ -3840,6 +3840,103 @@ async def test_retro_existing_answer_marks_already_saved_only_on_retry(tmp_path:
             saved_rows = db.execute(select(RankingGrade)).scalars().all()
             assert len(saved_rows) == 1
             assert (saved_rows[0].note or "") == ""
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_retro_missing_saved_assignment_fingerprint_withholds_set(
+    tmp_path: Path, monkeypatch
+):
+    """Checker 7887133547: an existing retro row lacking retro_assignment_sha256 fails closed."""
+    pairs = _pick_unreserved_pairs(2)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    left1, right1 = pairs[0]
+    left2, right2 = pairs[1]
+    _add_market(db, 921, left1[0], left1[1], "Pin Left 1", status="closed", topic="weather")
+    _add_market(db, 922, right1[0], right1[1], "Pin Right 1", status="closed", topic="weather")
+    _add_market(db, 923, left2[0], left2[1], "Pin Left 2", status="closed", topic="weather")
+    _add_market(db, 924, right2[0], right2[1], "Pin Right 2", status="closed", topic="weather")
+    db.commit()
+    manifest = _write_manifest(
+        tmp_path,
+        "v1",
+        [
+            _case_dict(921, left1, "Pin Left 1", 922, right1, "Pin Right 1"),
+            _case_dict(923, left2, "Pin Left 2", 924, right2, "Pin Right 2"),
+        ],
+    )
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    monkeypatch.setattr(guess_ideas, "assigned", AsyncMock(return_value=True))
+    monkeypatch.setattr(guess_ideas, "specs", AsyncMock(return_value=[]))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_list = await client.get(
+                "/api/admin/ranking/label/batches?cu_inbox=1&retro_assignment_digest=1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_list.status_code == 200
+            r_det = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_det.status_code == 200
+            det = r_det.json()
+            item0 = det["items"][0]
+            # Seed a legacy/unpinned saved row without retro_assignment_sha256.
+            unpinned_card = {
+                k: v
+                for k, v in item0["card"].items()
+                if k != "retro_assignment_sha256"
+            }
+            unpinned_grade = RankingGrade(
+                slate_id="label-pair-retro-v1",
+                surface=SURFACE_LABEL_TRIAGE,
+                grader=f"user:{owner.id}",
+                expert=True,
+                position=item0["position"],
+                item_key=item0["item_key"],
+                grade=encode_label_grade(SURFACE_LABEL_TRIAGE, "keep"),
+                note="",
+                served_card_json=unpinned_card,
+                graded_at=datetime.now(timezone.utc),
+            )
+            db.add(unpinned_grade)
+            db.commit()
+
+            # List must omit the set and detail must return 404.
+            r_list_after = await client.get(
+                "/api/admin/ranking/label/batches?cu_inbox=1&retro_assignment_digest=1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_list_after.status_code == 200
+            assert not any(
+                b["batch_id"].startswith(pair_retro_inbox.RETRO_PREFIX)
+                for b in r_list_after.json()["batches"]
+            )
+            r_det_after = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_det_after.status_code == 404
+            # Direct POST with the new fingerprint must also be refused.
+            r_post = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "position": item0["position"],
+                    "item_key": item0["item_key"],
+                    "answer": "keep",
+                    "assignment_sha256": det["assignment_sha256"],
+                },
+            )
+            assert r_post.status_code in (404, 409)
     finally:
         app.dependency_overrides.clear()
         db.close()

@@ -166,7 +166,9 @@ async def _load_issued_wording_digests(
         issued.setdefault(slot, set()).add(
             (digest16, _saved_wording_digest(served_card_json))
         )
-        if isinstance(served_card_json, Mapping) and "retro_assignment_sha256" in served_card_json:
+        if not isinstance(served_card_json, Mapping):
+            has_malformed = True
+        else:
             pin = served_card_json.get("retro_assignment_sha256")
             if not isinstance(pin, str) or _SHA256_RE.fullmatch(pin) is None:
                 has_malformed = True
