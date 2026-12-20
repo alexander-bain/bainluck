@@ -1777,6 +1777,11 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertNil(ordinaryReq.displayedTitleSha256)
         let ordinaryJSON = try JSONSerialization.jsonObject(with: encoder.encode(ordinaryReq)) as? [String: Any]
         XCTAssertNil(ordinaryJSON?["displayed_title_sha256"])
+
+        let listQuery = APIClient.unifiedLabelBatchesQuery14562()
+        XCTAssertEqual(listQuery["cu_inbox"], "1")
+        XCTAssertEqual(listQuery["ideas_wording_digest"], "1")
+        XCTAssertNil(listQuery["retro_assignment_digest"])
     }
 
 

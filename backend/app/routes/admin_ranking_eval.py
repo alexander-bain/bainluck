@@ -4350,6 +4350,15 @@ def _add_finished_check_scores(
             )
 
 
+def _client_digest_capabilities(
+    *,
+    ideas_wording_digest: bool,
+    retro_assignment_digest: bool,
+) -> tuple[bool, bool]:
+    """Return explicit opt-in capabilities for digest-requiring label sets (Call 502)."""
+    return bool(ideas_wording_digest), bool(retro_assignment_digest)
+
+
 @router.get("/label/batches")
 async def list_unified_label_batches(
     request: Request,
@@ -4361,6 +4370,8 @@ async def list_unified_label_batches(
     waiting_links: str = Query("", max_length=256),
     finished_links: str = Query("", max_length=256),
     fun_compare: bool = Query(False),
+    ideas_wording_digest: bool = Query(False),
+    retro_assignment_digest: bool = Query(False),
 ) -> dict[str, Any]:
     """List the daily Discover card set (when captured) plus static 506: A sets (#11996, #14562)."""
     _check_admin_secret(secret, request=request, min_level="labeler")
@@ -4481,7 +4492,11 @@ async def list_unified_label_batches(
 
     extra_specs: list[dict[str, Any]] = []
     daily_status = [STALE_SLATE_REFUSAL_MESSAGE] if refused_stale else []
-    if cu_inbox is True and await guess_ideas.assigned(db, request):
+    can_ideas_digest, _ = _client_digest_capabilities(
+        ideas_wording_digest=ideas_wording_digest,
+        retro_assignment_digest=retro_assignment_digest,
+    )
+    if cu_inbox is True and can_ideas_digest and await guess_ideas.assigned(db, request):
         try:
             trial = await fun_night.blind_spec(db, today_day, allowed_categories)
         except fresh_picks.Incomplete:

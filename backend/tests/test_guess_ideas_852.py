@@ -116,7 +116,7 @@ async def test_personal_assignment_and_refill(store, monkeypatch):
     ) as c:
 
         async def waiting(token):
-            res = await c.get(ROOT + "/batches?cu_inbox=1", headers=auth(token))
+            res = await c.get(ROOT + "/batches?cu_inbox=1&ideas_wording_digest=1", headers=auth(token))
             assert res.status_code == 200
             return [
                 r["batch_id"]
@@ -719,7 +719,7 @@ async def test_prior_legacy_answers_preserved_and_two_accounts_report_great_apar
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as c:
-        r_list = await c.get(ROOT + "/batches?cu_inbox=1", headers=auth("o"))
+        r_list = await c.get(ROOT + "/batches?cu_inbox=1&ideas_wording_digest=1", headers=auth("o"))
         assert r_list.status_code == 200
         set_row = next(b for b in r_list.json()["batches"] if b["batch_id"] == SET)
         assert set_row["completed_count"] == 1
@@ -1410,3 +1410,55 @@ async def test_first_row_missing_snapshot_never_borrows_later_rows_wording_diges
         )
         assert r_retry.status_code == 409
         assert "changed" in r_retry.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_listing_requires_ideas_wording_digest_opt_in_and_post_stays_strict(store):
+    """Call 502: withhold ideas/nightly sets unless ideas_wording_digest=1; keep POST 409 strict."""
+    db, first, books = store
+    books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+        # 1. Old client (no capability flag) does not see ideas sets.
+        r_old = await c.get(ROOT + "/batches?cu_inbox=1", headers=auth("f"))
+        assert r_old.status_code == 200
+        assert all(
+            not b["batch_id"].startswith(fun.IDEAS_PREFIX)
+            for b in r_old.json()["batches"]
+        )
+        # 2. Partial client (retro flag only) still does not see ideas sets.
+        r_partial = await c.get(
+            ROOT + "/batches?cu_inbox=1&retro_assignment_digest=1", headers=auth("f")
+        )
+        assert r_partial.status_code == 200
+        assert all(
+            not b["batch_id"].startswith(fun.IDEAS_PREFIX)
+            for b in r_partial.json()["batches"]
+        )
+        # 3. Capable client (ideas_wording_digest=1) sees ideas sets and can resume.
+        r_new = await c.get(
+            ROOT + "/batches?cu_inbox=1&ideas_wording_digest=1", headers=auth("f")
+        )
+        assert r_new.status_code == 200
+        ideas_ids = [
+            b["batch_id"]
+            for b in r_new.json()["batches"]
+            if b["batch_id"].startswith(fun.IDEAS_PREFIX)
+        ]
+        assert ideas_ids
+        # 4. Cached/direct POST without displayed_title_sha256 is still rejected 409 (0 writes).
+        detail = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
+        item0 = detail["items"][0]
+        r_stale = await c.post(
+            ROOT + "/answers",
+            headers=auth("f"),
+            json={
+                "batch_id": SET,
+                "position": item0["position"],
+                "item_key": item0["item_key"],
+                "answer": "keep",
+            },
+        )
+        assert r_stale.status_code == 409
+        assert len(db.query(RankingGrade).all()) == 0

@@ -84,7 +84,8 @@ async def test_freeze_before_display_then_score_once_and_never_serve_rankings(
 
     monkeypatch.setattr(night.fun_rank, "fit", no_model)
     async with client() as c:
-        assert batch in (await c.get(WEB)).text
+        assert batch not in (await c.get(WEB)).text
+        assert batch in (await c.get(WEB + "&ideas_wording_digest=1")).text
         url = ROOT + "/batch/" + batch
         resp = await c.get(url)
         assert resp.status_code == 200

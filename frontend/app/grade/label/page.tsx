@@ -279,6 +279,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const waiting = links.filter(row => row.remaining !== 0).map(row => row.id);
   const finished = links.filter(row => row.remaining === 0).map(row => row.id);
   if (canCompare) query.set("fun_compare", "1");
+  query.set("ideas_wording_digest", "1");
   if (waiting.length) query.set("waiting_links", waiting.join(","));
   if (finished.length) query.set("finished_links", finished.join(","));
   const listPath = batchesPath(isAccountLabeler) + (isAccountLabeler && query.size ? `&${query}` : "");
@@ -871,6 +872,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setReconcileNotice(`Already saved as ${label}.`);
           setBatchDetail(refreshed);
           setItemIdx(0);
+          setNote("");
+          setFixNote("");
+          setNoteOpen(false);
+          setPendingFix(false);
           if (refreshed.items.length === 0) {
             setBatches((prev) =>
               prev.map((b) =>
@@ -1880,8 +1885,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       );
     }
     const typing = choices.some((c) => c.value === "typed");
-    const total = batchDetail.items.length;
-    const progressPct = Math.round(((itemIdx + 1) / Math.max(1, total)) * 100);
+    const useSetWideCounter =
+      batchDetail.batch_id.startsWith("label-pair-retro-") ||
+      batchDetail.batch_id.startsWith("label-guess-ideas-v1-");
+    const total = useSetWideCounter ? batchDetail.total_items : batchDetail.items.length;
+    const currentCardNum = useSetWideCounter
+      ? Math.min(total, batchDetail.already_completed + itemIdx + 1)
+      : itemIdx + 1;
+    const progressPct = Math.round((currentCardNum / Math.max(1, total)) * 100);
     const activeChoices = choices;
     const activeItemNoWords = itemLacksCardWords(item);
     const useTwoByTwo = activeChoices.length >= 4;
@@ -1897,7 +1908,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       <Shell balance={balance}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-text-secondary-strong">
           <span>
-            {played ? "Played card" : searchTask ? "Search" : inInbox ? "Search & Discover" : grader} · Card {itemIdx + 1} of {total}
+            {played ? "Played card" : searchTask ? "Search" : inInbox ? "Search & Discover" : grader} · Card {currentCardNum} of {total}
           </span>
           <span className="text-right">
             {inInbox && sessionTally}

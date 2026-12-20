@@ -1471,3 +1471,160 @@ test("Reload set rejects refreshed detail with mismatched grader and keeps Reloa
   await clickButton("Keep");
   expect(write).toHaveBeenCalledTimes(1);
 });
+
+async function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLInputElement.prototype,
+    "value",
+  )?.set;
+  await act(async () => {
+    setter?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+test.each([
+  { name: "lost reply", mode: "network_error" as const },
+  { name: "unreadable JSON", mode: "unreadable_json" as const },
+  { name: "409 Already saved", mode: "conflict_409" as const },
+])(
+  "reconciled advance ($name) clears Add a note and Fix panel before the next card",
+  async ({ mode }) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    let committed = false;
+    const requestedPaths: string[] = [];
+
+    read.mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [EXTRA_META] };
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        if (!committed) return makeExtraDetail(0);
+        return {
+          ...makeExtraDetail(1),
+          counted_answers: { "fun:kalshi:extra-1": "keep" },
+          counted_title_sha256: { "fun:kalshi:extra-1": sha256Hex("Will it snow at Paperport Extra 1?") },
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write
+      .mockImplementationOnce(async () => {
+        committed = true;
+        if (mode === "network_error") throw new Error("Connection reset after commit");
+        if (mode === "conflict_409") {
+          return {
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new SyntaxError("Unexpected end of JSON input");
+          },
+        };
+      })
+      .mockImplementationOnce(async (_url, _secret, req) => {
+        const body = JSON.parse(String(req.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: "ok",
+            batch_id: EXTRA_BATCH_ID,
+            surface: SURFACE,
+            grader: "Helper",
+            item_key: body.item_key,
+            position: body.position,
+            answer: body.answer,
+          }),
+        };
+      });
+
+    await renderPage();
+    expect(requestedPaths.some((p) => p.includes("ideas_wording_digest=1"))).toBe(true);
+    await clickButton("Start cards");
+    await dismissGuideIfShown();
+
+    // Open Add a note + set marker, then open Fix panel + set marker.
+    await clickButton("Add a note");
+    const noteInput = host.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+    await setInputValue(noteInput, "invented-note-475");
+    await clickButton("Fix");
+    const fixInput = host.querySelector(
+      'input[aria-label="What should change? A few words is enough."]',
+    ) as HTMLInputElement;
+    await setInputValue(fixInput, "invented-fix-475");
+
+    await clickButton("Save Fix");
+    expect(host.textContent).toContain("Already saved as Keep.");
+    expect(host.textContent).toContain("Will it snow at Paperport Extra 2?");
+    expect(host.querySelector('[data-testid="label-fix-note-panel"]')).toBeNull();
+    expect(host.querySelector('input[aria-label="Optional note"]')).toBeNull();
+
+    await clickButton("Keep");
+    expect(write).toHaveBeenCalledTimes(2);
+    const secondBody = JSON.parse(String(write.mock.calls[1][2].body));
+    expect(secondBody.note).toBeNull();
+  },
+);
+
+test("reconcile finding nothing saved preserves the unsent note draft", async () => {
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [EXTRA_META] };
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) return makeExtraDetail(0);
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => {
+    throw new Error("Connection reset before commit");
+  });
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  await clickButton("Add a note");
+  const noteInput = host.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+  await setInputValue(noteInput, "unsent-draft-marker-475");
+
+  await clickButton("Keep");
+  expect(host.textContent).toContain("Nothing was saved for this card.");
+  const stillInput = host.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+  expect(stillInput).not.toBeNull();
+  expect(stillInput.value).toBe("unsent-draft-marker-475");
+});
+
+test.each([
+  { completed: 12, expected: "Card 13 of 40" },
+  { completed: 39, expected: "Card 40 of 40" },
+])(
+  "reopening Extra at $completed/40 displays set-wide counter $expected",
+  async ({ completed, expected }) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    const meta = { ...EXTRA_META, total_items: 40, completed_count: completed };
+    const remaining = Array.from({ length: 40 - completed }, (_, i) => ({
+      ...makeExtraDetail(0).items[0],
+      item_key: `fun:kalshi:extra-${completed + i + 1}`,
+      position: completed + i + 1,
+      card: {
+        ...makeExtraDetail(0).items[0].card,
+        title: `Will it snow at Paperport Extra ${completed + i + 1}?`,
+      },
+    }));
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [meta] };
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        return { ...makeExtraDetail(0), total_items: 40, already_completed: completed, items: remaining };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    await renderPage();
+    await clickButton(`Continue (${40 - completed} left)`);
+    await dismissGuideIfShown();
+    expect(host.textContent).toContain(expected);
+  },
+);

@@ -29,11 +29,14 @@ jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(), useScrollDepth: jest.fn(), useEngagementTime: jest.fn(),
 }));
 jest.mock("@/lib/discoverInteractions", () => ({ setDiscoverLearningGate: () => {} }));
+const mockRead = jest.fn();
 jest.mock("@/lib/adminFetch", () => ({
   AdminApiError: jest.requireActual("@/lib/adminFetch").AdminApiError,
-  adminFetchJSON: jest.fn(), adminFetch: jest.fn(), isAdminAuthError: jest.requireActual("@/lib/adminFetch").isAdminAuthError,
+  adminFetchJSON: (path: string, ...rest: unknown[]) =>
+    mockRead(path.replace(/&(?:ideas_wording_digest|retro_assignment_digest)=1/g, ""), ...rest),
+  adminFetch: jest.fn(), isAdminAuthError: jest.requireActual("@/lib/adminFetch").isAdminAuthError,
 }));
-const read = adminFetchJSON as jest.Mock;
+const read = mockRead;
 const write = adminFetch as jest.Mock;
 
 const review = {
