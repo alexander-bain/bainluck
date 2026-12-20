@@ -321,138 +321,80 @@ async def test_a_reentry_waiter_cancelled_as_granted_passes_the_lock_on():
     assert order == ["ord1"] and not lock.locked()
 
 
-# ── pool-aware parked clean connections (Call 527) ──────────────────────────
+# ── clean-connection lending across boundary yields (Call 527) ──────────────
 
-@pytest.mark.asyncio
-async def test_urgent_is_independent_requires_known_distinct_pools():
+def test_borrow_parked_ignores_distinct_pools_and_returns_same_pool_cleanly():
+    from app.tasks.live_blend_refresh import _ParkedConnection
+
     lock = PriorityLock()
     pool_a, pool_b = object(), object()
-    assert lock.urgent_is_independent(pool_a) is False  # no urgent waiter
+    conn_a = object()
+    parked = _ParkedConnection(pool_a, conn_a)
+    lock.park_connection(parked)
 
-    await lock.acquire()
-    # Distinct pool waiter -> independent
-    u_b = asyncio.create_task(lock.acquire(urgent=True, pool=pool_b))
-    await asyncio.sleep(0)
-    assert lock.urgent_is_independent(pool_a) is True
-    assert lock.urgent_is_independent(pool_b) is False
-    assert lock.urgent_is_independent(None) is False
+    # Distinct pool never borrows pool_a's parked connection.
+    assert lock.borrow_parked(pool_b) is None
+    assert lock.borrow_parked(None) is None
 
-    # Adding an uncertain (pool=None) urgent waiter makes it non-independent
-    u_none = asyncio.create_task(lock.acquire(urgent=True, pool=None))
-    await asyncio.sleep(0)
-    assert lock.urgent_is_independent(pool_a) is False
+    # Same pool borrows it once; a second borrower sees nothing idle.
+    borrowed = lock.borrow_parked(pool_a)
+    assert borrowed is parked and borrowed.connection is conn_a
+    assert lock.borrow_parked(pool_a) is None
+    assert parked.reclaim() is None
 
-    u_none.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await u_none
-    assert lock.urgent_is_independent(pool_a) is True
-
-    # Adding a same-pool urgent waiter makes it non-independent
-    u_a = asyncio.create_task(lock.acquire(urgent=True, pool=pool_a))
-    await asyncio.sleep(0)
-    assert lock.urgent_is_independent(pool_a) is False
-
-    u_a.cancel()
-    u_b.cancel()
-    for t in (u_a, u_b):
-        with pytest.raises(asyncio.CancelledError):
-            await t
-    lock.release()
-    assert not lock.locked()
+    # Returning while owner is still attached keeps it parked cleanly.
+    assert parked.return_from_borrow() is False
+    assert parked.reclaim() is conn_a
+    assert parked.reclaim() is None
+    lock.unpark_connection(parked)
+    lock.unpark_connection(parked)  # idempotent
+    lock.unpark_connection(None)
 
 
-@pytest.mark.asyncio
-async def test_register_parked_rejects_same_pool_or_uncertain_urgent():
+def test_parked_owner_detach_while_borrowed_defers_release_to_borrower():
+    from app.tasks.live_blend_refresh import _ParkedConnection
+
     lock = PriorityLock()
-    pool_a, pool_b = object(), object()
-    await lock.acquire()
-    calls = []
+    pool_a, conn_a = object(), object()
+    parked = _ParkedConnection(pool_a, conn_a)
+    lock.park_connection(parked)
 
-    def cb():
-        calls.append(1)
-        return None
-
-    assert lock.register_parked(pool_a, cb) is None  # no urgent waiter
-    u_a = asyncio.create_task(lock.acquire(urgent=True, pool=pool_a))
-    await asyncio.sleep(0)
-    assert lock.register_parked(pool_a, cb) is None
-    assert lock.register_parked(None, cb) is None
-    assert calls == []  # caller keeps ownership when None returned
-
-    tok = lock.register_parked(pool_b, cb)
-    assert tok is not None
-    lock.unregister_parked(tok)
-    lock.unregister_parked(tok)  # idempotent
-    lock.unregister_parked(None)
-
-    u_a.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await u_a
-    lock.release()
-    assert not lock.locked()
+    assert lock.borrow_parked(pool_a) is parked
+    # Owner cancels/exits while borrowed: returns None (must NOT touch active socket).
+    assert parked.detach() is None
+    lock.unpark_connection(parked)
+    # Borrower finishing now receives True -> must release socket to pool once.
+    assert parked.return_from_borrow() is True
+    # Subsequent detach/reclaim are no-ops.
+    assert parked.detach() is None
+    assert parked.reclaim() is None
 
 
-@pytest.mark.asyncio
-async def test_urgent_arrival_evicts_same_pool_and_none_but_keeps_distinct_pool():
+def test_parked_borrower_invalidate_clears_slot_and_owner_sees_none():
+    from app.tasks.live_blend_refresh import _ParkedConnection
+
     lock = PriorityLock()
-    pool_a, pool_b, pool_c = object(), object(), object()
-    await lock.acquire()
-    u_b = asyncio.create_task(lock.acquire(urgent=True, pool=pool_b))
-    await asyncio.sleep(0)
+    pool_a, conn_a = object(), object()
+    parked = _ParkedConnection(pool_a, conn_a)
+    lock.park_connection(parked)
 
-    released = []
-
-    def make_cb(label):
-        def _cb():
-            async def _rel():
-                await asyncio.sleep(0.01)
-                released.append(label)
-            return asyncio.create_task(_rel())
-        return _cb
-
-    tok_a = lock.register_parked(pool_a, make_cb("a"))
-    tok_c = lock.register_parked(pool_c, make_cb("c"))
-    assert tok_a is not None and tok_c is not None
-
-    # Opposite-pool urgent arrives: neither a nor c is evicted
-    u_b2 = asyncio.create_task(lock.acquire(urgent=True, pool=pool_b))
-    await asyncio.sleep(0.02)
-    assert released == []
-
-    # Same-pool urgent arrives: evicts ONLY a before waiting
-    u_a = asyncio.create_task(lock.acquire(urgent=True, pool=pool_a))
-    await asyncio.sleep(0.03)
-    assert released == ["a"]
-
-    # Uncertain (pool=None) urgent arrives: evicts remaining c before waiting
-    u_none = asyncio.create_task(lock.acquire(urgent=True, pool=None))
-    await asyncio.sleep(0.03)
-    assert released == ["a", "c"]
-
-    for t in (u_b, u_b2, u_a, u_none):
-        t.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await t
-    lock.release()
-    assert not lock.locked()
+    assert lock.borrow_parked(pool_a) is parked
+    parked.invalidate_from_borrow()
+    lock.unpark_connection(parked)
+    assert parked.connection is None
+    assert parked.reclaim() is None
+    assert parked.detach() is None
+    assert lock.borrow_parked(pool_a) is None
 
 
-@pytest.mark.asyncio
-async def test_urgent_arrival_survives_eviction_task_error_and_fast_path():
+def test_parked_owner_detach_while_idle_returns_connection_immediately():
+    from app.tasks.live_blend_refresh import _ParkedConnection
+
     lock = PriorityLock()
-    pool_a = object()
-
-    def failing_cb():
-        async def _rel():
-            await asyncio.sleep(0)
-            raise OSError("release failed")
-        t = asyncio.create_task(_rel())
-        t.add_done_callback(lambda done: done.exception() if not done.cancelled() else None)
-        return t
-
-    # Even on an unlocked lock (fast path), urgent(pool=pool_a) evicts matching parked entry.
-    lock._parked.append((pool_a, failing_cb))
-    async with lock.urgent(pool=pool_a):
-        assert lock.locked()
-        assert lock._parked == []
-    assert not lock.locked()
+    pool_a, conn_a = object(), object()
+    parked = _ParkedConnection(pool_a, conn_a)
+    lock.park_connection(parked)
+    lock.unpark_connection(parked)
+    assert parked.detach() is conn_a
+    assert parked.detach() is None
+    assert parked.try_borrow() is False

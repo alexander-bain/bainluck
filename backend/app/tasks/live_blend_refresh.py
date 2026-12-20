@@ -719,48 +719,63 @@ async def _wait_for_pool_slot(pool) -> None:
 
 
 class _ParkedConnection:
-    """Owns a clean Redis connection across an independent-pool boundary yield.
+    """Owns a clean Redis connection across a boundary yield with safe same-pool lending.
 
-    Guarantees exactly-once ownership: either ``take()`` returns the connection
-    to the resuming batch before any eviction, or ``trigger_release()`` /
-    ``ensure_released()`` returns it to ``pool`` once (invoked dynamically when
-    a same-pool or uncertain urgent waiter arrives, or in outer cleanup).
+    Exactly-once ownership across the owning batch and any same-pool borrower
+    holding ``claim_lock``:
+    - ``try_borrow()`` lends the clean socket while idle.
+    - ``return_from_borrow()`` returns it cleanly (or asks the borrower to
+      release it once if the owner detached while it was borrowed).
+    - ``invalidate_from_borrow()`` marks it broken so the borrower disconnects
+      and releases it once.
+    - ``reclaim()`` returns it to the resuming owner if still idle and clean.
+    - ``detach()`` transfers final release responsibility to an active borrower
+      or returns the idle socket for immediate release by the exiting owner.
     """
 
     def __init__(self, pool, connection) -> None:
         self.pool = pool
         self.connection = connection
-        self._taken = False
-        self._release_task: Optional[asyncio.Task] = None
+        self._borrowed = False
+        self._detached = False
+        self._released = False
 
-    @staticmethod
-    def _consume_exception(task: asyncio.Task) -> None:
-        if task.cancelled():
-            return
-        with contextlib.suppress(Exception):
-            task.exception()
+    def try_borrow(self) -> bool:
+        if self._borrowed or self._detached or self._released or self.connection is None:
+            return False
+        self._borrowed = True
+        return True
 
-    def take(self):
-        if self._taken or self._release_task is not None:
+    def return_from_borrow(self) -> bool:
+        self._borrowed = False
+        if self._detached and not self._released:
+            self._released = True
+            return True
+        return False
+
+    def invalidate_from_borrow(self) -> None:
+        self._borrowed = False
+        self._released = True
+        self.connection = None
+
+    def reclaim(self):
+        if self._borrowed or self._released or self.connection is None:
             return None
-        self._taken = True
-        return self.connection
+        conn = self.connection
+        self.connection = None
+        self._released = True
+        return conn
 
-    def trigger_release(self) -> Optional[asyncio.Task]:
-        if self._taken:
+    def detach(self):
+        if self._released:
             return None
-        if self._release_task is None:
-            task = asyncio.create_task(self.pool.release(self.connection))
-            task.add_done_callback(self._consume_exception)
-            self._release_task = task
-        return self._release_task
-
-    async def ensure_released(self) -> None:
-        if self._taken:
-            return
-        task = self.trigger_release()
-        if task is not None:
-            await asyncio.shield(task)
+        if self._borrowed:
+            self._detached = True
+            return None
+        conn = self.connection
+        self.connection = None
+        self._released = True
+        return conn
 
 
 def _receipt_graph_max_age() -> float:
@@ -11446,8 +11461,9 @@ class LiveBlendRefresher:
             remaining_pool_wait_s = PREVIEW_PUBLISH_EXEC_TIMEOUT_S
             reentering = False
             parked: Optional[_ParkedConnection] = None
-            parked_token = None
-            unregister_parked_fn = getattr(preview.claim_lock, "unregister_parked", None)
+            park_fn = getattr(preview.claim_lock, "park_connection", None)
+            unpark_fn = getattr(preview.claim_lock, "unpark_connection", None)
+            borrow_fn = getattr(preview.claim_lock, "borrow_parked", None)
             outer_error = None
             try:
                 while idx < len(groups):
@@ -11474,19 +11490,15 @@ class LiveBlendRefresher:
                         pool = self._client().connection_pool
                         reused_connection = None
                         if parked is not None:
-                            old_parked = parked
+                            if unpark_fn is not None:
+                                unpark_fn(parked)
+                            parked_pool = parked.pool
+                            candidate_conn = parked.reclaim()
                             parked = None
-                            if parked_token is not None and unregister_parked_fn is not None:
-                                unregister_parked_fn(parked_token)
-                                parked_token = None
-                            candidate_conn = old_parked.take()
-                            if candidate_conn is not None and old_parked.pool is pool:
+                            if candidate_conn is not None and parked_pool is pool:
                                 reused_connection = candidate_conn
                             elif candidate_conn is not None:
-                                await old_parked.pool.release(candidate_conn)
-                            else:
-                                # Evicted by a same-pool or uncertain urgent waiter while yielded.
-                                await old_parked.ensure_released()
+                                await parked_pool.release(candidate_conn)
                         if reused_connection is None and reentering and _pool_is_saturated(pool):
                             # Only a batch resuming without a parked clean socket releases
                             # claim_lock on a saturated pool; first-time calls keep master's
@@ -11502,11 +11514,18 @@ class LiveBlendRefresher:
                             held_from = exec_started
                             hold_items: list = []
                             async with asyncio.timeout(remaining_exec_s):
-                                connection = (
-                                    reused_connection
-                                    if reused_connection is not None
-                                    else await _checkout(pool)
-                                )
+                                borrowed_parked = None
+                                if reused_connection is not None:
+                                    connection = reused_connection
+                                else:
+                                    borrowed_parked = (
+                                        borrow_fn(pool) if borrow_fn is not None else None
+                                    )
+                                    connection = (
+                                        borrowed_parked.connection
+                                        if borrowed_parked is not None
+                                        else await _checkout(pool)
+                                    )
                                 first_error = None
                                 skip_release = False
                                 try:
@@ -11525,17 +11544,17 @@ class LiveBlendRefresher:
                                                 and urgent_waiting is not None and urgent_waiting()):
                                             preview.yielded_claims = getattr(preview, "yielded_claims", 0) + 1
                                             reentering = True
-                                            register_parked_fn = getattr(preview.claim_lock, "register_parked", None)
-                                            if register_parked_fn is not None:
-                                                candidate_parked = _ParkedConnection(pool, connection)
-                                                token = register_parked_fn(pool, candidate_parked.trigger_release)
-                                                if token is not None:
-                                                    parked = candidate_parked
-                                                    parked_token = token
-                                                    skip_release = True
+                                            if borrowed_parked is None and park_fn is not None:
+                                                parked = _ParkedConnection(pool, connection)
+                                                park_fn(parked)
+                                                skip_release = True
                                             break
                                 except (Exception, asyncio.CancelledError) as exc:
                                     first_error = exc
+                                    if borrowed_parked is not None:
+                                        borrowed_parked.invalidate_from_borrow()
+                                        if unpark_fn is not None:
+                                            unpark_fn(borrowed_parked)
                                     self._redis = None
                                     try:
                                         await connection.disconnect()
@@ -11547,7 +11566,14 @@ class LiveBlendRefresher:
                                     raise first_error
                                 finally:
                                     self._note_claim_hold("led_idle" if idle else "led_settle", held_from, hold_items)
-                                    if not skip_release:
+                                    if borrowed_parked is not None:
+                                        should_release = (
+                                            True if first_error is not None
+                                            else borrowed_parked.return_from_borrow()
+                                        )
+                                    else:
+                                        should_release = not skip_release
+                                    if should_release:
                                         try:
                                             await pool.release(connection)
                                         except (Exception, asyncio.CancelledError) as cleanup_error:
@@ -11573,23 +11599,22 @@ class LiveBlendRefresher:
                 outer_error = exc
                 raise
             finally:
-                if parked_token is not None and unregister_parked_fn is not None:
-                    unregister_parked_fn(parked_token)
-                    parked_token = None
                 if parked is not None:
-                    old_parked = parked
-                    parked = None
-                    try:
-                        await old_parked.ensure_released()
-                    except (Exception, asyncio.CancelledError) as cleanup_error:
-                        if isinstance(outer_error, asyncio.CancelledError):
-                            raise outer_error
-                        if (isinstance(cleanup_error, asyncio.CancelledError)
-                                and not isinstance(outer_error, asyncio.CancelledError)):
-                            outer_error = cleanup_error
-                        if outer_error is not None:
-                            raise outer_error
-                        raise
+                    if unpark_fn is not None:
+                        unpark_fn(parked)
+                    conn_to_release = parked.detach()
+                    if conn_to_release is not None:
+                        try:
+                            await parked.pool.release(conn_to_release)
+                        except (Exception, asyncio.CancelledError) as cleanup_error:
+                            if isinstance(outer_error, asyncio.CancelledError):
+                                raise outer_error
+                            if (isinstance(cleanup_error, asyncio.CancelledError)
+                                    and not isinstance(outer_error, asyncio.CancelledError)):
+                                outer_error = cleanup_error
+                            if outer_error is not None:
+                                raise outer_error
+                            raise
         except Exception as exc:
             if _is_preview_authority_stopped(preview, exc):
                 self._note_preview_authority_stopped("settlement", preview)
@@ -11675,8 +11700,9 @@ class LiveBlendRefresher:
             fenced = 0
             owner = ""
             parked: Optional[_ParkedConnection] = None
-            parked_token = None
-            unregister_parked_fn = getattr(preview.claim_lock, "unregister_parked", None)
+            park_fn = getattr(preview.claim_lock, "park_connection", None)
+            unpark_fn = getattr(preview.claim_lock, "unpark_connection", None)
+            borrow_fn = getattr(preview.claim_lock, "borrow_parked", None)
             outer_error = None
             try:
                 while pending_prepare or groups is None or idx < len(groups):
@@ -11686,10 +11712,7 @@ class LiveBlendRefresher:
                     phase = "lock_wait"
                     lock_asked = _mono()
                     if refused is not None and urgent is not None:
-                        # Pass known pool identity without calling _client() before
-                        # acquiring claim_lock; None conservatively evicts any parked
-                        # clean connection (#16285 Call 527).
-                        lock_cm = urgent(pool=getattr(self._redis, "connection_pool", None))
+                        lock_cm = urgent()
                     elif reentering and reentry_fn is not None:
                         lock_cm = reentry_fn()
                     else:
@@ -11706,19 +11729,15 @@ class LiveBlendRefresher:
                         pool = self._client().connection_pool
                         reused_connection = None
                         if parked is not None:
-                            old_parked = parked
+                            if unpark_fn is not None:
+                                unpark_fn(parked)
+                            parked_pool = parked.pool
+                            candidate_conn = parked.reclaim()
                             parked = None
-                            if parked_token is not None and unregister_parked_fn is not None:
-                                unregister_parked_fn(parked_token)
-                                parked_token = None
-                            candidate_conn = old_parked.take()
-                            if candidate_conn is not None and old_parked.pool is pool:
+                            if candidate_conn is not None and parked_pool is pool:
                                 reused_connection = candidate_conn
                             elif candidate_conn is not None:
-                                await old_parked.pool.release(candidate_conn)
-                            else:
-                                # Evicted by a same-pool or uncertain urgent waiter while yielded.
-                                await old_parked.ensure_released()
+                                await parked_pool.release(candidate_conn)
                         if reused_connection is None and refused is None and reentering and _pool_is_saturated(pool):
                             # Only a batch resuming without a parked clean socket releases
                             # claim_lock on a saturated pool; first-time ordinary, settlement,
@@ -11741,11 +11760,18 @@ class LiveBlendRefresher:
                                     lw[2] = max(lw[2], waited)
                                 held_from = _mono()
                                 hold_frames: list = frames
-                                connection = (
-                                    reused_connection
-                                    if reused_connection is not None
-                                    else await _checkout(pool)
-                                )
+                                borrowed_parked = None
+                                if reused_connection is not None:
+                                    connection = reused_connection
+                                else:
+                                    borrowed_parked = (
+                                        borrow_fn(pool) if borrow_fn is not None else None
+                                    )
+                                    connection = (
+                                        borrowed_parked.connection
+                                        if borrowed_parked is not None
+                                        else await _checkout(pool)
+                                    )
                                 first_error = None
                                 skip_release = False
                                 try:
@@ -11790,14 +11816,11 @@ class LiveBlendRefresher:
                                                     and urgent_waiting is not None and urgent_waiting()):
                                                 preview.yielded_claims = getattr(preview, "yielded_claims", 0) + 1
                                                 reentering = True
-                                                register_parked_fn = getattr(preview.claim_lock, "register_parked", None)
-                                                if refused is None and register_parked_fn is not None:
-                                                    candidate_parked = _ParkedConnection(pool, connection)
-                                                    token = register_parked_fn(pool, candidate_parked.trigger_release)
-                                                    if token is not None:
-                                                        parked = candidate_parked
-                                                        parked_token = token
-                                                        skip_release = True
+                                                if (refused is None and borrowed_parked is None
+                                                        and park_fn is not None):
+                                                    parked = _ParkedConnection(pool, connection)
+                                                    park_fn(parked)
+                                                    skip_release = True
                                                 break
                                         if idx >= len(groups):
                                             return
@@ -11829,6 +11852,10 @@ class LiveBlendRefresher:
                                         break
                                 except (Exception, asyncio.CancelledError) as exc:
                                     first_error = exc
+                                    if borrowed_parked is not None:
+                                        borrowed_parked.invalidate_from_borrow()
+                                        if unpark_fn is not None:
+                                            unpark_fn(borrowed_parked)
                                     self._redis = None
                                     try:
                                         await connection.disconnect()
@@ -11840,7 +11867,14 @@ class LiveBlendRefresher:
                                     raise first_error
                                 finally:
                                     self._note_claim_hold(hold_label, held_from, hold_frames)
-                                    if not skip_release:
+                                    if borrowed_parked is not None:
+                                        should_release = (
+                                            True if first_error is not None
+                                            else borrowed_parked.return_from_borrow()
+                                        )
+                                    else:
+                                        should_release = not skip_release
+                                    if should_release:
                                         try:
                                             await pool.release(connection)
                                         except (Exception, asyncio.CancelledError) as cleanup_error:
@@ -11865,23 +11899,22 @@ class LiveBlendRefresher:
                 outer_error = exc
                 raise
             finally:
-                if parked_token is not None and unregister_parked_fn is not None:
-                    unregister_parked_fn(parked_token)
-                    parked_token = None
                 if parked is not None:
-                    old_parked = parked
-                    parked = None
-                    try:
-                        await old_parked.ensure_released()
-                    except (Exception, asyncio.CancelledError) as cleanup_error:
-                        if isinstance(outer_error, asyncio.CancelledError):
-                            raise outer_error
-                        if (isinstance(cleanup_error, asyncio.CancelledError)
-                                and not isinstance(outer_error, asyncio.CancelledError)):
-                            outer_error = cleanup_error
-                        if outer_error is not None:
-                            raise outer_error
-                        raise
+                    if unpark_fn is not None:
+                        unpark_fn(parked)
+                    conn_to_release = parked.detach()
+                    if conn_to_release is not None:
+                        try:
+                            await parked.pool.release(conn_to_release)
+                        except (Exception, asyncio.CancelledError) as cleanup_error:
+                            if isinstance(outer_error, asyncio.CancelledError):
+                                raise outer_error
+                            if (isinstance(cleanup_error, asyncio.CancelledError)
+                                    and not isinstance(outer_error, asyncio.CancelledError)):
+                                outer_error = cleanup_error
+                            if outer_error is not None:
+                                raise outer_error
+                            raise
             revokes = sum(1 for f in frames if f["preview"]["kind"] == "revoke")
             self.preview_stats["revoked"] += revokes
             self.preview_stats["published"] += int(published) - revokes
