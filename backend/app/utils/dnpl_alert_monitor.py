@@ -3118,89 +3118,90 @@ def run_dnpl_alert_check(
                             return True
         return False
 
+    def _select_unseen_failure(
+        cand: dict[str, Any],
+        prev_src_doc: dict[str, Any],
+    ) -> tuple[Optional[dict[str, Any]], str, str]:
+        outer_fid = str(cand.get("failure_id") or "")
+        if not _is_failure_doc_seen(cand, prev_src_doc):
+            return (cand, outer_fid, "")
+        lw = cand.get("later_warning")
+        lw_fid = str(lw.get("failure_id") or "") if isinstance(lw, dict) else ""
+        if (
+            isinstance(lw, dict)
+            and _snapshot_fail_flag(lw) == 1
+            and not _is_failure_doc_seen(lw, prev_src_doc)
+        ):
+            return (lw, outer_fid, lw_fid)
+        return (None, outer_fid, lw_fid)
+
+    def _record_unseen_failure(
+        src_key: str,
+        chosen_doc: dict[str, Any],
+        outer_fid: str,
+        lw_fid: str,
+    ) -> None:
+        chosen_fid = str(chosen_doc.get("failure_id") or "")
+        chosen_start = _parse_iso_dt(chosen_doc.get("window_start"))
+        chosen_end = _parse_iso_dt(chosen_doc.get("window_end"))
+        if chosen_fid:
+            new_observed_failure_ids[src_key] = chosen_fid
+        if outer_fid:
+            clear_failure_targets[src_key] = (outer_fid, lw_fid)
+        if chosen_fid or chosen_end is not None:
+            new_observed_failure_meta[src_key] = (
+                chosen_fid,
+                chosen_start,
+                chosen_end,
+                _is_committed_only_snapshot(chosen_doc),
+            )
+        effective_receipt_failures[src_key] = chosen_doc
+
     for src, doc in receipt_failures.items():
         if isinstance(doc, dict):
-            fid = str(doc.get("failure_id") or "")
-            f_start = _parse_iso_dt(doc.get("window_start"))
-            f_end = _parse_iso_dt(doc.get("window_end"))
             prev_src = prev_sources_map.get(src) if isinstance(prev_sources_map.get(src), dict) else {}
-            if _is_failure_doc_seen(doc, prev_src):
-                lw = doc.get("later_warning")
-                lw_fid = str(lw.get("failure_id") or "") if isinstance(lw, dict) else ""
-                if (
-                    isinstance(lw, dict)
-                    and _snapshot_fail_flag(lw) == 1
-                    and not _is_failure_doc_seen(lw, prev_src)
-                ):
-                    lw_start = _parse_iso_dt(lw.get("window_start"))
-                    lw_end = _parse_iso_dt(lw.get("window_end"))
-                    if lw_fid:
-                        new_observed_failure_ids[src] = lw_fid
-                    if lw_fid or lw_end is not None:
-                        new_observed_failure_meta[src] = (
-                            lw_fid,
-                            lw_start,
-                            lw_end,
-                            _is_committed_only_snapshot(lw),
-                        )
-                    clear_failure_targets[src] = (fid, lw_fid)
-                    effective_receipt_failures[src] = lw
-                    continue
-                effective_receipt_failures[src] = None
-                if redis_client is not None and fid:
-                    clear_res = _clear_preview_receipt_failure(
-                        redis_client,
-                        src,
-                        fid,
-                        expected_later_warning_id=lw_fid,
-                    )
-                    if clear_res in ("promoted", "replaced"):
-                        fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}"
-                        try:
-                            if hasattr(redis_client, "get"):
-                                raw_fresh = redis_client.get(fail_key)
-                            else:
-                                vals_fresh = redis_client.mget([fail_key])
-                                raw_fresh = vals_fresh[0] if vals_fresh else None
-                        except Exception:
-                            logger.debug(
-                                "dnpl_alert_monitor re-read after %s clear failed",
-                                clear_res,
-                                exc_info=True,
-                            )
-                            health = None
-                            continue
-                        fresh_doc = _decode_json_dict(raw_fresh)
-                        if (
-                            isinstance(fresh_doc, dict)
-                            and _snapshot_fail_flag(fresh_doc) == 1
-                            and not _is_failure_doc_seen(fresh_doc, prev_src)
-                        ):
-                            fresh_fid = str(fresh_doc.get("failure_id") or "")
-                            fresh_start = _parse_iso_dt(fresh_doc.get("window_start"))
-                            fresh_end = _parse_iso_dt(fresh_doc.get("window_end"))
-                            if fresh_fid:
-                                new_observed_failure_ids[src] = fresh_fid
-                                clear_failure_targets[src] = (fresh_fid, "")
-                            if fresh_fid or fresh_end is not None:
-                                new_observed_failure_meta[src] = (
-                                    fresh_fid,
-                                    fresh_start,
-                                    fresh_end,
-                                    _is_committed_only_snapshot(fresh_doc),
-                                )
-                            effective_receipt_failures[src] = fresh_doc
+            chosen, fid, lw_fid = _select_unseen_failure(doc, prev_src)
+            if chosen is not None:
+                _record_unseen_failure(src, chosen, fid, lw_fid)
                 continue
-            if fid:
-                new_observed_failure_ids[src] = fid
-                clear_failure_targets[src] = (fid, "")
-            if fid or f_end is not None:
-                new_observed_failure_meta[src] = (
+            effective_receipt_failures[src] = None
+            if redis_client is not None and fid:
+                clear_res = _clear_preview_receipt_failure(
+                    redis_client,
+                    src,
                     fid,
-                    f_start,
-                    f_end,
-                    _is_committed_only_snapshot(doc),
+                    expected_later_warning_id=lw_fid,
                 )
+                if clear_res in ("promoted", "replaced", "error"):
+                    fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}"
+                    try:
+                        if hasattr(redis_client, "get"):
+                            raw_fresh = redis_client.get(fail_key)
+                        else:
+                            vals_fresh = redis_client.mget([fail_key])
+                            raw_fresh = vals_fresh[0] if vals_fresh else None
+                    except Exception:
+                        logger.debug(
+                            "dnpl_alert_monitor re-read after %s clear failed",
+                            clear_res,
+                            exc_info=True,
+                        )
+                        health = None
+                        continue
+                    fresh_doc = _decode_json_dict(raw_fresh)
+                    if isinstance(fresh_doc, dict) and _snapshot_fail_flag(fresh_doc) == 1:
+                        fresh_chosen, fresh_outer_fid, fresh_lw_fid = _select_unseen_failure(
+                            fresh_doc,
+                            prev_src,
+                        )
+                        if fresh_chosen is not None:
+                            _record_unseen_failure(
+                                src,
+                                fresh_chosen,
+                                fresh_outer_fid,
+                                fresh_lw_fid,
+                            )
+            continue
         effective_receipt_failures[src] = doc
 
     result = evaluate_dnpl_alert(

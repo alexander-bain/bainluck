@@ -16532,3 +16532,327 @@ def test_checker_7889852194_concurrent_clear_promotion_and_replacement_never_sen
                             ping_fail=lambda _e, _p=p4: (_p.append("fail") or True),
                         )
                         assert r4["status"] == "ok" and r4["ok_ping_sent"] is True and p4 == ["ok"], (key, r4, p4)
+
+
+def test_checker_7889985008_lost_clear_reply_and_late_duplicate_nested_warning(monkeypatch):
+    """Checker 7889985008 & Coordinator 7889991867: lost clear reply and late duplicate nested warning."""
+    from app.utils.dnpl_alert_monitor import _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA
+    from app.utils.preview_receipt import (
+        PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX,
+        merge_preview_receipt_failure,
+        should_replace_preview_receipt,
+    )
+
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    t0 = T0.replace(microsecond=0)
+    t_59_5 = t0 + timedelta(seconds=59, milliseconds=500)
+    t_60 = t0 + timedelta(seconds=60)
+    t_119_5 = t0 + timedelta(seconds=119, milliseconds=500)
+    t_120 = t0 + timedelta(seconds=120)
+    t_180 = t0 + timedelta(seconds=180)
+    t_180_21 = t0 + timedelta(seconds=180, milliseconds=210)
+    t_180_30 = t0 + timedelta(seconds=180, milliseconds=300)
+    t_240 = t0 + timedelta(seconds=240)
+    t_240_30 = t0 + timedelta(seconds=240, milliseconds=300)
+    t_300 = t0 + timedelta(seconds=300)
+    t_300_30 = t0 + timedelta(seconds=300, milliseconds=300)
+
+    def _mk(src, ws, we, *, pub, com, err=0, ref=0, partial=False, fid=""):
+        d = {
+            "source": src,
+            "window_start": ws.isoformat(),
+            "window_end": we.isoformat(),
+            "window_end_ms": int(round(we.timestamp() * 1000)),
+            "window_s": round((we - ws).total_seconds(), 3),
+            "published": pub,
+            "committed": com,
+            "preview_errors": err,
+            "authority_refused": ref,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": we.isoformat(),
+            "emitted_at_ms": int(round(we.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": partial,
+        }
+        if fid:
+            d["failure_id"] = fid
+        return d
+
+    def _apply_atomic_write(store_map: dict[str, str], snap: dict) -> None:
+        s = snap["source"]
+        main_key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"
+        fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{s}"
+        merged_f = merge_preview_receipt_failure(store_map.get(fail_key), snap)
+        if merged_f is not None:
+            store_map[fail_key] = json.dumps(merged_f)
+        if store_map.get(main_key) is None or should_replace_preview_receipt(
+            json.loads(store_map[main_key]), snap
+        ):
+            store_map[main_key] = json.dumps(snap)
+
+    def _set_live(store_map: dict[str, str], s: str, ts: datetime, cnt: int) -> None:
+        store_map[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": 4,
+            "frames_published_total": cnt,
+            "last_frame_published_at": ts.isoformat(),
+            "dyno": "worker-ws.1",
+        })
+
+    class _EvalLostReplyRedis(_FakeRedis):
+        def __init__(self, store_map: dict[str, str]):
+            super().__init__()
+            self.data = store_map
+            self.fail_clear_once = False
+            self.inject_before_clear = None
+            self.post_exec_raise = False
+            self.after_promote_before_get = None
+
+        def get(self, key):
+            if self.after_promote_before_get is not None and key.startswith(PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX):
+                fn = self.after_promote_before_get
+                self.after_promote_before_get = None
+                fn()
+            return self.data.get(key)
+
+        def delete(self, *keys):
+            removed = 0
+            for k in keys:
+                if self.data.pop(k, None) is not None:
+                    removed += 1
+            return removed
+
+        def eval(self, script, numkeys, key, *args):
+            if script == _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA:
+                assert numkeys == 1
+                if self.inject_before_clear is not None:
+                    fn = self.inject_before_clear
+                    self.inject_before_clear = None
+                    fn()
+                if self.fail_clear_once:
+                    self.fail_clear_once = False
+                    raise OSError("simulated pre-exec clear I/O error")
+                cur_raw = self.data.get(key)
+                expected_id = str(args[0] or "")
+                expected_lw_id = str(args[1] or "") if len(args) > 1 else ""
+                if not cur_raw or not expected_id:
+                    return 0
+                cur = json.loads(cur_raw)
+                if not isinstance(cur, dict):
+                    return 0
+                if str(cur.get("failure_id") or "") != expected_id:
+                    rc = 3
+                else:
+                    lw = cur.get("later_warning")
+                    if isinstance(lw, dict):
+                        lw_id = str(lw.get("failure_id") or "")
+                        if lw_id and lw_id != expected_lw_id:
+                            self.data[key] = json.dumps(lw)
+                            rc = 2
+                        else:
+                            self.data.pop(key, None)
+                            rc = 1
+                    else:
+                        self.data.pop(key, None)
+                        rc = 1
+                if self.post_exec_raise and rc in (2, 3):
+                    self.post_exec_raise = False
+                    raise OSError("simulated lost clear reply after exec")
+                return rc
+            self.data[key] = args[0]
+            return 1
+
+    # 1. Lost clear reply (32 cases: post_exec_error & pre_exec_error x 4 partial kinds x 2 feeds x restart).
+    for err_mode in ("post_exec_error", "pre_exec_error"):
+        for src in ("kalshi", "polymarket"):
+            peer = "polymarket" if src == "kalshi" else "kalshi"
+            for race_kind, r_pub, r_com, r_err, r_ref in (
+                ("promote_err", 5, 2, 1, 0),
+                ("promote_ref", 5, 2, 0, 1),
+                ("replace_co", 0, 1, 0, 0),
+                ("replace_zref", 0, 0, 0, 1),
+            ):
+                for restart in (False, True):
+                    reset_dnpl_alert_monitor_fallback_state()
+                    store: dict[str, str] = {}
+                    cli = _EvalLostReplyRedis(store)
+                    for w_idx, w_off in enumerate((-120, -60, 0)):
+                        w_ts = t0 + timedelta(seconds=w_off)
+                        _set_live(store, src, w_ts, 70 + w_idx * 10)
+                        _set_live(store, peer, w_ts, 170 + w_idx * 10)
+                        _apply_atomic_write(store, _mk(src, w_ts - timedelta(seconds=60), w_ts, pub=10, com=5))
+                        _apply_atomic_write(store, _mk(peer, w_ts - timedelta(seconds=60), w_ts, pub=10, com=5))
+                        run_dnpl_alert_check(cli, now=w_ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                    run_dnpl_alert_check(cli, now=t_59_5, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+
+                    _apply_atomic_write(store, _mk(src, t0, t_60, pub=0, com=1, fid=f"A-{src}"))
+                    _apply_atomic_write(store, _mk(peer, t0, t_60, pub=10, com=5))
+                    _set_live(store, src, t_60, 100)
+                    _set_live(store, peer, t_60, 200)
+                    cli.fail_clear_once = True
+                    r1 = run_dnpl_alert_check(cli, now=t_119_5, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                    key = (err_mode, src, race_kind, restart)
+                    assert r1["status"] == "alert" and r1["category"] == "committed_only_fallback", (key, r1)
+
+                    if restart:
+                        reset_dnpl_alert_monitor_fallback_state()
+                        cli = _EvalLostReplyRedis(store)
+
+                    _apply_atomic_write(store, _mk(src, t_60, t_120, pub=10, com=5))
+                    _apply_atomic_write(store, _mk(peer, t_60, t_120, pub=10, com=5))
+                    _apply_atomic_write(store, _mk(src, t_120, t_180, pub=10, com=5))
+                    _apply_atomic_write(store, _mk(peer, t_120, t_180, pub=10, com=5))
+                    _set_live(store, src, t_180, 120)
+                    _set_live(store, peer, t_180, 220)
+
+                    partial_doc = _mk(
+                        src, t_180, t_180_21, pub=r_pub, com=r_com, err=r_err, ref=r_ref,
+                        partial=True, fid=f"R-{err_mode}-{race_kind}-{src}",
+                    )
+                    cli.inject_before_clear = lambda _s=store, _d=partial_doc: _apply_atomic_write(_s, _d)
+                    if err_mode == "post_exec_error":
+                        cli.post_exec_raise = True
+                    else:
+                        cli.fail_clear_once = True
+
+                    p2: list[str] = []
+                    r2 = run_dnpl_alert_check(
+                        cli,
+                        now=t_180_30,
+                        ping_ok=lambda _e, _p=p2: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p2: (_p.append("fail") or True),
+                    )
+                    assert r2["status"] == "alert" and r2["ok_ping_sent"] is False, (key, r2)
+                    assert "ok" not in p2 and p2 == [], (key, r2, p2)
+                    assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" not in store, key
+
+                    # Minute [+180, +240] started before +180.21; full post-partial clean minute at +300.30 sends OK.
+                    _apply_atomic_write(store, _mk(src, t_180, t_240, pub=10, com=5))
+                    _apply_atomic_write(store, _mk(peer, t_180, t_240, pub=10, com=5))
+                    _set_live(store, src, t_240, 130)
+                    _set_live(store, peer, t_240, 230)
+                    p3: list[str] = []
+                    r3 = run_dnpl_alert_check(
+                        cli,
+                        now=t_240_30,
+                        ping_ok=lambda _e, _p=p3: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p3: (_p.append("fail") or True),
+                    )
+                    assert r3["status"] == "alert" and r3["ok_ping_sent"] is False and "fail" not in p3, (key, r3, p3)
+                    _apply_atomic_write(store, _mk(src, t_240, t_300, pub=10, com=5))
+                    _apply_atomic_write(store, _mk(peer, t_240, t_300, pub=10, com=5))
+                    _set_live(store, src, t_300, 140)
+                    _set_live(store, peer, t_300, 240)
+                    p4: list[str] = []
+                    r4 = run_dnpl_alert_check(
+                        cli,
+                        now=t_300_30,
+                        ping_ok=lambda _e, _p=p4: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p4: (_p.append("fail") or True),
+                    )
+                    assert r4["status"] == "ok" and r4["ok_ping_sent"] is True and p4 == ["ok"], (key, r4, p4)
+
+    # 2. Successful promotion (return 2) + late duplicate of original +60 stop A before fresh GET (16 cases).
+    for src in ("kalshi", "polymarket"):
+        peer = "polymarket" if src == "kalshi" else "kalshi"
+        for init_kind, i_com, i_ref in (("co", 1, 0), ("zref", 0, 1)):
+            for warn_kind, w_err, w_ref in (("preview_errors", 1, 0), ("authority_refused", 0, 1)):
+                for restart in (False, True):
+                    reset_dnpl_alert_monitor_fallback_state()
+                    store = {}
+                    cli = _EvalLostReplyRedis(store)
+                    for w_idx, w_off in enumerate((-120, -60, 0)):
+                        w_ts = t0 + timedelta(seconds=w_off)
+                        _set_live(store, src, w_ts, 70 + w_idx * 10)
+                        _set_live(store, peer, w_ts, 170 + w_idx * 10)
+                        _apply_atomic_write(store, _mk(src, w_ts - timedelta(seconds=60), w_ts, pub=10, com=5))
+                        _apply_atomic_write(store, _mk(peer, w_ts - timedelta(seconds=60), w_ts, pub=10, com=5))
+                        run_dnpl_alert_check(cli, now=w_ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                    run_dnpl_alert_check(cli, now=t_59_5, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+
+                    orig_a = _mk(src, t0, t_60, pub=0, com=i_com, ref=i_ref, fid=f"A-dup-{src}")
+                    _apply_atomic_write(store, orig_a)
+                    _apply_atomic_write(store, _mk(peer, t0, t_60, pub=10, com=5))
+                    _set_live(store, src, t_60, 100)
+                    _set_live(store, peer, t_60, 200)
+                    cli.fail_clear_once = True
+                    r1 = run_dnpl_alert_check(cli, now=t_119_5, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                    key = (src, init_kind, warn_kind, restart)
+                    assert r1["status"] == "alert" and r1["category"] == "committed_only_fallback", (key, r1)
+
+                    if restart:
+                        reset_dnpl_alert_monitor_fallback_state()
+                        cli = _EvalLostReplyRedis(store)
+
+                    _apply_atomic_write(store, _mk(src, t_60, t_120, pub=10, com=5))
+                    _apply_atomic_write(store, _mk(peer, t_60, t_120, pub=10, com=5))
+                    _apply_atomic_write(store, _mk(src, t_120, t_180, pub=10, com=5))
+                    _apply_atomic_write(store, _mk(peer, t_120, t_180, pub=10, com=5))
+                    _set_live(store, src, t_180, 120)
+                    _set_live(store, peer, t_180, 220)
+
+                    new_w = _mk(
+                        src, t_180, t_180_21, pub=5, com=2, err=w_err, ref=w_ref,
+                        partial=True, fid=f"W-nested-{warn_kind}-{src}",
+                    )
+                    cli.inject_before_clear = lambda _s=store, _d=new_w: _apply_atomic_write(_s, _d)
+                    # Between promotion returning 2 and the fresh GET, replay original stop A with same ID.
+                    cli.after_promote_before_get = lambda _s=store, _a=orig_a: _apply_atomic_write(_s, _a)
+
+                    p2 = []
+                    r2 = run_dnpl_alert_check(
+                        cli,
+                        now=t_180_30,
+                        ping_ok=lambda _e, _p=p2: (_p.append("ok") or True),
+                        ping_fail=lambda _e, _p=p2: (_p.append("fail") or True),
+                    )
+                    assert r2["status"] == "alert" and r2["ok_ping_sent"] is False, (key, r2)
+                    assert "ok" not in p2 and p2 == [], (key, r2, p2)
+                    assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" not in store, key
+
+    # 3. Quiet duplicate control: already-acknowledged warning nested inside replayed stop A stays OK.
+    reset_dnpl_alert_monitor_fallback_state()
+    store = {}
+    cli = _EvalLostReplyRedis(store)
+    for w_idx, w_off in enumerate((-120, -60, 0)):
+        w_ts = t0 + timedelta(seconds=w_off)
+        _set_live(store, "kalshi", w_ts, 70 + w_idx * 10)
+        _set_live(store, "polymarket", w_ts, 170 + w_idx * 10)
+        _apply_atomic_write(store, _mk("kalshi", w_ts - timedelta(seconds=60), w_ts, pub=10, com=5))
+        _apply_atomic_write(store, _mk("polymarket", w_ts - timedelta(seconds=60), w_ts, pub=10, com=5))
+        run_dnpl_alert_check(cli, now=w_ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    # Ack warning W0 at +61 so W0 is already in seen_failure_ids.
+    acked_w = _mk("kalshi", t0, t_60, pub=5, com=2, err=1, fid="W0-acked")
+    _apply_atomic_write(store, acked_w)
+    _apply_atomic_write(store, _mk("polymarket", t0, t_60, pub=10, com=5))
+    _set_live(store, "kalshi", t_60, 100)
+    _set_live(store, "polymarket", t_60, 200)
+    run_dnpl_alert_check(cli, now=t0 + timedelta(seconds=61), ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    # Ack stop A0 at +119.5 with failed clear, then clean minutes +120, +180.
+    orig_a0 = _mk("kalshi", t0, t_60, pub=0, com=1, fid="A0-acked")
+    _apply_atomic_write(store, orig_a0)
+    cli.fail_clear_once = True
+    run_dnpl_alert_check(cli, now=t_119_5, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    _apply_atomic_write(store, _mk("kalshi", t_60, t_120, pub=10, com=5))
+    _apply_atomic_write(store, _mk("polymarket", t_60, t_120, pub=10, com=5))
+    _apply_atomic_write(store, _mk("kalshi", t_120, t_180, pub=10, com=5))
+    _apply_atomic_write(store, _mk("polymarket", t_120, t_180, pub=10, com=5))
+    _set_live(store, "kalshi", t_180, 120)
+    _set_live(store, "polymarket", t_180, 220)
+    # Nested already-acked W0 replayed inside already-acked A0 on lost reply -> MUST stay quiet and send OK.
+    nested_acked = {**orig_a0, "later_warning": acked_w}
+    cli.inject_before_clear = lambda _s=store, _d=nested_acked: _s.__setitem__(
+        f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi", json.dumps(_d)
+    )
+    cli.post_exec_raise = True
+    pq: list[str] = []
+    rq = run_dnpl_alert_check(
+        cli,
+        now=t_180_30,
+        ping_ok=lambda _e, _p=pq: (_p.append("ok") or True),
+        ping_fail=lambda _e, _p=pq: (_p.append("fail") or True),
+    )
+    assert rq["status"] == "ok" and rq["ok_ping_sent"] is True and pq == ["ok"], (rq, pq)
