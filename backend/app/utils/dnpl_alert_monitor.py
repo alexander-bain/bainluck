@@ -725,8 +725,25 @@ if new_active == 1 and new_acked == 1 then
     return 2
   end
 end
+local function is_escalation_over_preview_errors(old_cat, new_cat)
+  if old_cat ~= 'preview_errors' then
+    return false
+  end
+  return new_cat == 'conflict_stop_outlasts_live'
+      or new_cat == 'committed_only_fallback'
+      or new_cat == 'failed_reconnect'
+      or new_cat == 'explicit_stop'
+      or new_cat == 'both_sources_stopped'
+end
 if new_ms == old_ms then
-  if not (old_active == 0 and new_active == 1 and new_acked == 0) then
+  local same_ms_escalation = false
+  if old_active == 1 and old_acked == 1 and new_active == 1 and new_acked == 0 then
+    local ok_e, nxt_e = pcall(cjson.decode, payload)
+    if ok_e and type(nxt_e) == 'table' then
+      same_ms_escalation = is_escalation_over_preview_errors(cur.outage_category, nxt_e.outage_category)
+    end
+  end
+  if not (old_active == 0 and new_active == 1 and new_acked == 0) and not same_ms_escalation then
     if new_active == 0 and (expected_tok == '__UNOBSERVED__' or old_tok ~= expected_tok) then
       preserve_on_superseded()
       return 0
@@ -787,6 +804,7 @@ def _is_state_superseded(
     expected_token: str = "__UNOBSERVED__",
     new_epoch: int = 0,
     new_acked: bool = False,
+    new_category: Optional[str] = None,
 ) -> bool:
     """Pure mirror of ``_MONITOR_STATE_ATOMIC_SET_LUA``."""
     old_epoch = _nonneg_int(existing.get("fail_retry_epoch")) or 0
@@ -805,7 +823,15 @@ def _is_state_superseded(
     if new_ms < old_ms:
         return True
     if new_ms == old_ms:
-        if not (not old_active and new_active and not new_acked):
+        same_ms_escalation = (
+            old_active
+            and existing.get("fail_acknowledged") is True
+            and new_active
+            and not new_acked
+            and existing.get("outage_category") == "preview_errors"
+            and new_category in _ESCALATION_OVER_PREVIEW_ERRORS
+        )
+        if not (not old_active and new_active and not new_acked) and not same_ms_escalation:
             if not new_active and (expected_token == "__UNOBSERVED__" or old_tok != expected_token):
                 return True
             if expected_token != "__UNOBSERVED__" and old_tok != expected_token:
@@ -1463,6 +1489,7 @@ def _persist_monitor_state_monotonic(
                 expected_token=expected_token,
                 new_epoch=new_epoch,
                 new_acked=new_acked,
+                new_category=next_state.get("outage_category"),
             ):
                 if old_active and new_active:
                     ratcheted = _ratchet_active_outage_evidence(
@@ -2095,10 +2122,14 @@ def _evaluate_source(
             unseen_failure_at = f_end
             f_errors = _nonneg_int(receipt_failure.get("preview_errors")) or 0
             f_refused = _nonneg_int(receipt_failure.get("authority_refused")) or 0
-            if f_errors > 0:
-                unseen_failure_cat = "preview_errors"
+            f_published = _nonneg_int(receipt_failure.get("published"))
+            f_committed = _nonneg_int(receipt_failure.get("committed"))
+            if f_published == 0 and f_committed is not None and f_committed > 0:
+                unseen_failure_cat = "committed_only_fallback"
             elif f_refused > 0:
                 unseen_failure_cat = "authority_refused"
+            elif f_errors > 0:
+                unseen_failure_cat = "preview_errors"
             else:
                 unseen_failure_cat = "committed_only_fallback"
 
@@ -2219,14 +2250,14 @@ def _evaluate_source(
             cat = "explicit_stop"
         return ({**base_info, "ok": False, "category": cat, "reason": stop_reason or "authority_stopped"}, next_src)
 
-    if has_preview_errors:
-        return ({**base_info, "ok": False, "category": "preview_errors", "reason": "fresh_receipt_preview_errors"}, next_src)
-
     if committed_only_fallback:
         return ({**base_info, "ok": False, "category": "committed_only_fallback", "reason": "committed_without_preview"}, next_src)
 
     if has_authority_refused:
         return ({**base_info, "ok": False, "category": "authority_refused", "reason": "fresh_receipt_authority_refused"}, next_src)
+
+    if has_preview_errors:
+        return ({**base_info, "ok": False, "category": "preview_errors", "reason": "fresh_receipt_preview_errors"}, next_src)
 
     if unseen_failure_at is not None and unseen_failure_cat is not None:
         return ({**base_info, "ok": False, "category": unseen_failure_cat, "reason": "unseen_receipt_failure"}, next_src)
@@ -2468,8 +2499,6 @@ def evaluate_dnpl_alert(
         overall = "conflict_stop_outlasts_live"
     elif "committed_only_fallback" in fail_cats:
         overall = "committed_only_fallback"
-    elif "preview_errors" in fail_cats:
-        overall = "preview_errors"
     elif "authority_refused" in fail_cats:
         overall = "authority_refused"
     elif "failed_reconnect" in fail_cats:
@@ -2488,6 +2517,8 @@ def evaluate_dnpl_alert(
         overall = "missing_receipt"
     elif "stale_receipt" in fail_cats:
         overall = "stale_receipt"
+    elif "preview_errors" in fail_cats:
+        overall = "preview_errors"
     elif len(failing) == len(PREVIEW_AUTHORITY_HEALTH_SOURCES):
         overall = "both_sources_stopped"
     else:
@@ -2498,12 +2529,18 @@ def evaluate_dnpl_alert(
         ns.pop("clean_published_at", None)
 
     fingerprint = f"{overall}:{','.join(sorted(failing))}"
+    prev_cat = prev.get("outage_category")
+    next_cat = (
+        overall
+        if prev_cat == "preview_errors" and overall in _ESCALATION_OVER_PREVIEW_ERRORS
+        else (prev_cat or overall)
+    )
     next_state = {
         "sources": next_sources,
         "active_outage": prev_active,
         "outage_opened_at": prev.get("outage_opened_at"),
         "recovery_after": prev.get("recovery_after"),
-        "outage_category": prev.get("outage_category") or overall,
+        "outage_category": next_cat,
         "outage_fingerprint": fingerprint,
         "clean_recovery_floor": None,
         "clean_published_floor": None,
@@ -2520,6 +2557,15 @@ def evaluate_dnpl_alert(
         "sources": src_results,
         "next_state": next_state,
     }
+
+
+_ESCALATION_OVER_PREVIEW_ERRORS = frozenset({
+    "conflict_stop_outlasts_live",
+    "committed_only_fallback",
+    "failed_reconnect",
+    "explicit_stop",
+    "both_sources_stopped",
+})
 
 
 def _get_local_uncertain_ok(env_var: str) -> str:
@@ -3247,16 +3293,32 @@ def run_dnpl_alert_check(
             next_state["fail_acknowledged"] = False
             next_state["fail_attempts"] = 0
         else:
+            escalated_from_warning = (
+                prev_category == "preview_errors"
+                and result["category"] in _ESCALATION_OVER_PREVIEW_ERRORS
+            )
             next_state["active_outage"] = True
-            next_state["outage_id"] = prev_outage_id or uuid.uuid4().hex
             next_state["outage_opened_at"] = prev_opened_at or now.isoformat()
-            if result["category"] == "unavailable_evidence" or state_continuity_broken:
-                next_state["recovery_after"] = now.isoformat()
+            if escalated_from_warning:
+                prev_rec_dt = _parse_iso_dt(prev_recovery_after or prev_opened_at)
+                next_state["outage_id"] = uuid.uuid4().hex
+                next_state["recovery_after"] = (
+                    prev_rec_dt.isoformat()
+                    if prev_rec_dt is not None and prev_rec_dt > outage_anchor
+                    else outage_anchor.isoformat()
+                )
+                next_state["outage_category"] = result["category"]
+                next_state["fail_acknowledged"] = False
+                next_state["fail_attempts"] = 0
             else:
-                next_state["recovery_after"] = prev_recovery_after or prev_opened_at or now.isoformat()
-            next_state["outage_category"] = prev_category or result["category"]
-            next_state["fail_acknowledged"] = prev_acked
-            next_state["fail_attempts"] = prev_attempts
+                next_state["outage_id"] = prev_outage_id or uuid.uuid4().hex
+                if result["category"] == "unavailable_evidence" or state_continuity_broken:
+                    next_state["recovery_after"] = now.isoformat()
+                else:
+                    next_state["recovery_after"] = prev_recovery_after or prev_opened_at or now.isoformat()
+                next_state["outage_category"] = prev_category or result["category"]
+                next_state["fail_acknowledged"] = prev_acked
+                next_state["fail_attempts"] = prev_attempts
             if uncertain_ok_active:
                 next_state["fail_retry_epoch"] = prev_retry_epoch + 1
 
