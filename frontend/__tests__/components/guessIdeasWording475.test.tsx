@@ -2043,3 +2043,126 @@ test("remembered grader A is cleared when listing refreshes with grader B on the
   await clickButton("Keep");
   expect(write).toHaveBeenCalledTimes(1);
 });
+
+test.each([
+  {
+    name: "omits the active set",
+    nextList: { grader: "Helper", batches: [] as typeof EXTRA_META[] },
+  },
+  {
+    name: "changes the listing grader",
+    nextList: { grader: "HelperB", batches: [EXTRA_META] },
+  },
+  {
+    name: "moves completed_count ahead of detail",
+    nextList: { grader: "Helper", batches: [{ ...EXTRA_META, completed_count: 1 }] },
+  },
+])(
+  "newer visibilitychange list that $name closes active guide without submitting",
+  async ({ nextList }) => {
+    mockSecret = "owner-secret";
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    let resolveDetail: ((value: unknown) => void) | null = null;
+    let resolveSecondList: ((value: unknown) => void) | null = null;
+    let listCalls = 0;
+
+    read.mockImplementation((path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return Promise.resolve({ grader: "Helper", batches: [EXTRA_META] });
+        }
+        return new Promise((resolve) => {
+          resolveSecondList = resolve;
+        });
+      }
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        return new Promise((resolve) => {
+          resolveDetail = resolve;
+        });
+      }
+      return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+    });
+
+    await renderPage();
+    await clickButton("Start cards");
+    await act(async () => {
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(resolveSecondList).not.toBeNull();
+
+    // Resolve detail to the guide first, then deliver the invalidating list.
+    await act(async () => {
+      resolveDetail?.(makeExtraDetail(0));
+    });
+    expect(host.textContent).toContain("How to answer");
+
+    await act(async () => {
+      resolveSecondList?.(nextList);
+    });
+
+    expect(host.textContent).toContain("This set changed. Reopen it from the inbox.");
+    expect(host.textContent).not.toContain("How to answer");
+    expect(host.textContent).not.toContain("Paperport Extra 1");
+    expect(write).not.toHaveBeenCalled();
+  },
+);
+
+test.each([
+  { name: "ahead of detail", listCompleted: 1, detailCompleted: 0 },
+  { name: "complete while detail still has items", listCompleted: 2, detailCompleted: 0 },
+])(
+  "entry rejects detail when listing is already $name",
+  async ({ listCompleted, detailCompleted }) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return {
+          grader: "Helper",
+          batches: [{ ...EXTRA_META, completed_count: listCompleted }],
+        };
+      }
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        return makeExtraDetail(detailCompleted);
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    await renderPage();
+    await clickButton(listCompleted >= 2 ? "View summary" : "Continue");
+
+    expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+    expect(host.textContent).not.toContain("Paperport Extra 1");
+    expect(write).not.toHaveBeenCalled();
+  },
+);
+
+test("404 on ideas submit blocks another choice from posting again", async () => {
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "Helper", batches: [EXTRA_META] };
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      return makeExtraDetail(0);
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 404,
+    text: async () => JSON.stringify({ detail: "Not found" }),
+  }));
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+
+  expect(host.textContent).toContain("This set is no longer available. Reopen the inbox to check your sets.");
+  expect(write).toHaveBeenCalledTimes(1);
+
+  await clickButton("Drop");
+  expect(write).toHaveBeenCalledTimes(1);
+});
