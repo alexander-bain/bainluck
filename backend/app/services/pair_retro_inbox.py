@@ -344,6 +344,32 @@ async def specs(
     if has_malformed:
         return []
 
+    assigned_pairs: set[str] = set()
+    assigned_components: set[MarketKey] = set()
+    assigned_mids: set[int] = set()
+    for case in parsed_cases:
+        if len(assigned_pairs) >= MAX_PAIRS:
+            break
+        left = case["left"]
+        right = case["right"]
+        left_ext = (left["source"], left["external_id"])
+        right_ext = (right["source"], right["external_id"])
+        pair_tok = _pair_id_token(left_ext, right_ext)
+        if (
+            pair_tok in assigned_pairs
+            or left_ext in assigned_components
+            or right_ext in assigned_components
+            or left["market_id"] in assigned_mids
+            or right["market_id"] in assigned_mids
+        ):
+            continue
+        assigned_pairs.add(pair_tok)
+        assigned_components.add(left_ext)
+        assigned_components.add(right_ext)
+        assigned_mids.add(left["market_id"])
+        assigned_mids.add(right["market_id"])
+    assigned_triples = len(assigned_pairs)
+
     admitted: list[dict[str, Any]] = []
     seen_pairs: set[str] = set()
     seen_components: set[MarketKey] = set()
@@ -485,6 +511,8 @@ async def specs(
                 [case["left_key"], case["right_key"], case["pair_key"]]
                 for case in admitted
             ],
+            "assigned_triples": assigned_triples,
+            "withdrawn_triples": max(0, assigned_triples - len(admitted)),
             "examples": [],
             "real_items": [*single_cards[:MAX_SINGLES], *pair_cards[:MAX_PAIRS]],
             "planted_items": [],
@@ -556,12 +584,17 @@ def summarize_retro_grades(
             single_counts[bucket] += 1
 
     triples = list(spec.get("retro_triples") or ())
+    active_triples = len(triples)
+    total_triples = int(spec.get("assigned_triples", active_triples))
+    withdrawn_triples = int(
+        spec.get("withdrawn_triples", max(0, total_triples - active_triples))
+    )
     complete_triples = sum(
         1
         for triple in triples
         if len(triple) == 3 and all(str(k) in answers_by_key for k in triple)
     )
-    incomplete_triples = len(triples) - complete_triples
+    incomplete_triples = max(0, total_triples - complete_triples)
     return {
         "batch_id": batch_id,
         "grader": clean_grader or None,
@@ -569,7 +602,9 @@ def summarize_retro_grades(
         "by_role": {"single": single_counts, "pair": pair_counts},
         "complete_triples": complete_triples,
         "incomplete_triples": incomplete_triples,
-        "total_triples": len(triples),
+        "active_triples": active_triples,
+        "withdrawn_triples": withdrawn_triples,
+        "total_triples": total_triples,
     }
 
 

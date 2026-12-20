@@ -377,3 +377,140 @@ test("separate graders transition independently through singles into pairs", asy
   expect(host.textContent).toContain("Pair left 1");
   expect(summaryByUid["acct-helper"]).toBe(0);
 });
+
+test("fresh 5-triple set shows 15 cards in guide, Card 10 of 15, then Card 11 of 15", async () => {
+  const singles = makeSingles(10);
+  const pairs = makePairs(5);
+  let saved = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) return { batches: [{ ...META, completed_count: saved }] };
+    if (path === batchDetailPath(BATCH_ID)) {
+      if (saved < 10) return makeDetail(saved, singles.slice(saved));
+      return makeDetail(saved, pairs.slice(saved - 10));
+    }
+    if (path === batchSummaryPath(BATCH_ID)) return makeSummary();
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementation(async (_url, _secret, req) => {
+    saved += 1;
+    return makeReceipt(req);
+  });
+
+  await renderPage();
+  await clickButton("Start cards");
+  expect(host.querySelector('[data-testid="label-guide-card-count"]')?.textContent).toContain(
+    "15 cards in this set",
+  );
+  await dismissGuideIfShown();
+
+  for (let i = 1; i <= 9; i++) {
+    expect(host.textContent).toContain(`Card ${i} of 15`);
+    await clickButton("Keep");
+  }
+  expect(host.textContent).toContain("Card 10 of 15");
+  expect(host.textContent).not.toContain("100%");
+  await clickButton("Keep");
+  expect(host.textContent).toContain("Card 11 of 15");
+  expect(host.textContent).not.toContain("Card 1 of 5");
+  expect(host.textContent).toContain("Pair left 1");
+});
+
+test("resumed at 9/15 shows 6 cards left (15 total) in guide", async () => {
+  const singles = makeSingles(10);
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) return { batches: [{ ...META, completed_count: 9 }] };
+    if (path === batchDetailPath(BATCH_ID)) return makeDetail(9, singles.slice(9));
+    throw new Error(`Unexpected GET ${path}`);
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  expect(host.querySelector('[data-testid="label-guide-card-count"]')?.textContent).toContain(
+    "6 cards left (15 total)",
+  );
+});
+
+test("empty refreshed item list at 10/15 shows retryable error and never Finished/Saved", async () => {
+  const singles = makeSingles(10);
+  let saved = 9;
+  let summaryCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) return { batches: [{ ...META, completed_count: saved }] };
+    if (path === batchDetailPath(BATCH_ID)) {
+      if (saved < 10) return makeDetail(saved, singles.slice(saved));
+      return makeDetail(10, []);
+    }
+    if (path === batchSummaryPath(BATCH_ID)) {
+      summaryCalls += 1;
+      return makeSummary();
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementation(async (_url, _secret, req) => {
+    saved = 10;
+    return makeReceipt(req);
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+
+  expect(summaryCalls).toBe(0);
+  expect(host.textContent).toContain("Your last answer was saved, but the next cards could not load.");
+  expect(host.textContent).toContain("Load next cards");
+  expect(host.textContent).not.toContain("Finished");
+  expect(host.textContent).not.toContain("All saved");
+  expect(host.textContent).not.toContain("cards finished");
+});
+
+test.each(["wrong_item_key", "unreadable_json"] as const)(
+  "final pair (%s) HTTP 200 receipt holds card and never renders Finished/Saved",
+  async (mode) => {
+    const pairs = makePairs(5);
+    let summaryCalls = 0;
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) return { batches: [{ ...META, completed_count: 14 }] };
+      if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+      if (path === batchSummaryPath(BATCH_ID)) {
+        summaryCalls += 1;
+        return { ...makeSummary(), done_count: 14 };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async () => ({
+      ok: true,
+      status: 200,
+      json:
+        mode === "unreadable_json"
+          ? async () => {
+              throw new SyntaxError("Unexpected end of JSON input");
+            }
+          : async () => ({
+              status: "ok",
+              batch_id: BATCH_ID,
+              position: pairs[4].position,
+              item_key: "retro:v1:pair:wrong-item",
+              answer: "keep",
+              surface: SURFACE,
+            }),
+    }));
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Keep");
+
+    expect(summaryCalls).toBe(0);
+    expect(host.textContent).toContain(
+      "Could not verify this answer. Try again or reload the inbox.",
+    );
+    expect(host.textContent).toContain("Pair left 5");
+    expect(host.textContent).not.toContain("Finished");
+    expect(host.textContent).not.toContain("All saved");
+    expect(host.textContent).not.toContain("cards finished");
+  },
+);

@@ -1906,3 +1906,138 @@ async def test_same_version_market_id_replacement_invalidates_stale_save_resume_
     finally:
         app.dependency_overrides.clear()
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_catalog_withdrawal_preserves_assigned_denominator_and_reports_withdrawals(
+    tmp_path: Path, monkeypatch
+):
+    """Checker 7877617845 #4: withdrawing 1 title preserves total_triples=3 & reports withdrawn=1."""
+    pairs = _pick_unreserved_pairs(3)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    cases = []
+    for idx, (l_ext, r_ext) in enumerate(pairs, 1):
+        l_mid = 9400 + idx * 2 - 1
+        r_mid = 9400 + idx * 2
+        l_title = f"Denom left {idx}"
+        r_title = f"Denom right {idx}"
+        _add_market(db, l_mid, l_ext[0], l_ext[1], l_title, status="closed", topic="weather")
+        _add_market(db, r_mid, r_ext[0], r_ext[1], r_title, status="closed", topic="weather")
+        cases.append(_case_dict(l_mid, l_ext, l_title, r_mid, r_ext, r_title))
+    db.commit()
+
+    manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    try:
+        spec0 = (
+            await pair_retro_inbox.specs(_AsyncSessionAdapter(db), None, manifest_path=manifest)
+        )[0]
+        full_items = build_batch_payload("label-pair-retro-v1", spec_override=spec0)["items"]
+        singles = [it for it in full_items if it["kind"] != "compare_pair"]
+        pair_items = [it for it in full_items if it["kind"] == "compare_pair"]
+        assert len(singles) == 6 and len(pair_items) == 3
+
+        # Identify which pair belongs to triple 3 so we withdraw its left title
+        t3_left_mid = cases[2]["left"]["market_id"]
+        t3_pair_key = spec0["retro_triples"][2][2]
+        answered_pairs = [it for it in pair_items if it["item_key"] != t3_pair_key]
+        withdrawn_pair = next(it for it in pair_items if it["item_key"] == t3_pair_key)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            for it in [*singles, *answered_pairs]:
+                assert (
+                    await client.post(
+                        "/api/admin/ranking/label/answers",
+                        json={
+                            "batch_id": "label-pair-retro-v1",
+                            "item_key": it["item_key"],
+                            "position": it["position"],
+                            "answer": "great" if it["kind"] == "compare_pair" else "keep",
+                        },
+                        headers={"Authorization": "Bearer owner-tok"},
+                    )
+                ).status_code == 200
+
+            s_before = (
+                await client.get(
+                    "/api/admin/ranking/label/summary",
+                    params={"batch_id": "label-pair-retro-v1"},
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()["retro_summary"]
+            assert s_before["total_triples"] == 3
+            assert s_before["active_triples"] == 3
+            assert s_before["withdrawn_triples"] == 0
+            assert s_before["complete_triples"] == 2
+            assert s_before["incomplete_triples"] == 1
+
+            # Withdraw triple 3 by altering its left catalog title
+            from sqlalchemy import update as sa_update
+
+            db.execute(
+                sa_update(FuturesMarket)
+                .where(FuturesMarket.id == t3_left_mid)
+                .values(name="Withdrawn wording changed")
+            )
+            db.commit()
+
+            r_refused = await client.post(
+                "/api/admin/ranking/label/answers",
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "item_key": withdrawn_pair["item_key"],
+                    "position": withdrawn_pair["position"],
+                    "answer": "keep",
+                },
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_refused.status_code == 422
+
+            s_after = (
+                await client.get(
+                    "/api/admin/ranking/label/summary",
+                    params={"batch_id": "label-pair-retro-v1"},
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()["retro_summary"]
+            assert s_after["total_triples"] == 3
+            assert s_after["active_triples"] == 2
+            assert s_after["withdrawn_triples"] == 1
+            assert s_after["complete_triples"] == 2
+            assert s_after["incomplete_triples"] == 1
+
+            # Restoring the catalog wording restores triple 3 and the pending pair
+            db.execute(
+                sa_update(FuturesMarket)
+                .where(FuturesMarket.id == t3_left_mid)
+                .values(name=cases[2]["left"]["title"])
+            )
+            db.commit()
+            s_restored = (
+                await client.get(
+                    "/api/admin/ranking/label/summary",
+                    params={"batch_id": "label-pair-retro-v1"},
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()["retro_summary"]
+            assert s_restored["total_triples"] == 3
+            assert s_restored["active_triples"] == 3
+            assert s_restored["withdrawn_triples"] == 0
+            assert s_restored["complete_triples"] == 2
+            assert s_restored["incomplete_triples"] == 1
+            r_batch = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_batch.status_code == 200
+            assert [it["item_key"] for it in r_batch.json()["items"]] == [
+                withdrawn_pair["item_key"]
+            ]
+    finally:
+        app.dependency_overrides.clear()
+        db.close()

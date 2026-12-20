@@ -78,6 +78,7 @@ import { resolveWhoIsGrading } from "@/lib/ranking/whoIsGrading";
 type Stage = "intro" | "guide" | "examples" | "batch" | "summary";
 
 const CHOICE_KEY_HINTS = ["1", "2", "3", "4", "5"];
+const PAIR_RETRO_PREFIX = "label-pair-retro-";
 
 export default function UnifiedLabelPage() {
   usePageTracking({ pageType: "admin_grade" });
@@ -652,10 +653,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             b.batch_id === refreshed.batch_id
               ? {
                   ...b,
-                  completed_count:
-                    refreshed.items.length > 0
-                      ? refreshed.already_completed
-                      : refreshed.total_items,
+                  completed_count: refreshed.already_completed,
                   total_items: refreshed.total_items,
                 }
               : b,
@@ -664,6 +662,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (refreshed.items.length > 0) {
           setItemIdx(0);
           setStage("batch");
+        } else if (refreshed.already_completed < refreshed.total_items) {
+          setNextCardsError(
+            "Your last answer was saved, but the next cards could not load. Try again.",
+          );
         } else {
           setStage("summary");
           void loadSummary(refreshed, currentGrader);
@@ -785,6 +787,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (typeof answerPayload?.daily_streak === "number") {
           setDailyStreak(answerPayload.daily_streak);
         }
+        if (
+          batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) &&
+          (answerPayload?.status !== "ok" ||
+            answerPayload.batch_id !== batchDetail.batch_id ||
+            answerPayload.item_key !== item.item_key ||
+            answerPayload.position !== item.position ||
+            answerPayload.answer !== answer)
+        ) {
+          setError("Could not verify this answer. Try again or reload the inbox.");
+          return;
+        }
         setNote("");
         setFixNote("");
         setNoteOpen(false);
@@ -795,7 +808,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         const nextIdx = itemIdx + 1;
         if (nextIdx >= batchDetail.items.length) {
           if (
-            batchDetail.batch_id.startsWith("label-pair-retro-") &&
+            batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) &&
             batchDetail.already_completed + nextIdx < batchDetail.total_items
           ) {
             setItemIdx(nextIdx);
@@ -1362,11 +1375,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const guideChoices = inInbox
       ? (activeGuideItem?.choices ?? []).filter((choice) => choice.value !== "typed")
       : activeGuideItem?.choices ?? batchDetail.choices;
-    const remainingCount =
-      batchDetail.items.length > 0
+    const answeredCount = batchDetail.already_completed + itemIdx;
+    const isPairRetroBatch = batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX);
+    const remainingCount = isPairRetroBatch
+      ? Math.max(0, batchDetail.total_items - answeredCount)
+      : batchDetail.items.length > 0
         ? Math.max(0, batchDetail.items.length - itemIdx)
         : batchDetail.total_items;
-    const answeredCount = batchDetail.already_completed + itemIdx;
 
     return (
       <Shell balance={balance}>
@@ -1572,7 +1587,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   type="button"
                   disabled={nextCardsLoading}
                   onClick={() => void loadNextStageCards(batchDetail, grader)}
-                  className="min-h-11 rounded-lg bg-accent-primary px-4 py-2 text-sm font-semibold text-white"
+                  className="min-h-11 rounded-lg bg-accent-brand px-4 py-2 text-sm font-semibold text-text-inverse"
                 >
                   {nextCardsLoading ? "Loading…" : "Load next cards"}
                 </button>
@@ -1630,8 +1645,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       );
     }
     const typing = choices.some((c) => c.value === "typed");
-    const total = batchDetail.items.length;
-    const progressPct = Math.round(((itemIdx + 1) / Math.max(1, total)) * 100);
+    const isPairRetroBatch = batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX);
+    const total = isPairRetroBatch ? batchDetail.total_items : batchDetail.items.length;
+    const currentCardNum = isPairRetroBatch
+      ? Math.min(total, batchDetail.already_completed + itemIdx + 1)
+      : itemIdx + 1;
+    const progressPct = Math.round((currentCardNum / Math.max(1, total)) * 100);
     const activeChoices = choices;
     const activeItemNoWords = itemLacksCardWords(item);
     const useTwoByTwo = activeChoices.length >= 4;
@@ -1647,7 +1666,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       <Shell balance={balance}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-text-secondary-strong">
           <span>
-            {played ? "Played card" : searchTask ? "Search" : inInbox ? "Search & Discover" : grader} · Card {itemIdx + 1} of {total}
+            {played ? "Played card" : searchTask ? "Search" : inInbox ? "Search & Discover" : grader} · Card {currentCardNum} of {total}
           </span>
           <span className="text-right">
             {inInbox && sessionTally}
