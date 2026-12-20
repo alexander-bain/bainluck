@@ -161,6 +161,7 @@ function isValidPairRetroDetail(
   detail: UnifiedBatchDetailResponse,
   expectedGrader: string | null,
   listed?: { completed_count: number; total_items: number; withdrawn_triples?: number },
+  confirmedKeys?: ReadonlySet<string>,
 ): boolean {
   const hasValidSha =
     typeof detail.assignment_sha256 === "string" &&
@@ -178,6 +179,9 @@ function isValidPairRetroDetail(
       (typeof listed.withdrawn_triples === "number" &&
         listed.withdrawn_triples !== (detail.withdrawn_triples ?? 0)))
   ) {
+    return false;
+  }
+  if (confirmedKeys && detail.items.some((it) => confirmedKeys.has(it.item_key))) {
     return false;
   }
   return hasValidSha && hasMatchingGrader;
@@ -1227,20 +1231,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 detail,
                 sessionGraderRef.current || (!isAccountLabeler ? cleanName : null),
                 listedProgressByBatchRef.current.get(targetBatchId),
+                getConfirmedRetroScope(detail.grader, detail.batch_id, detail.assignment_sha256),
               ))) {
           setError("Could not verify this set. Reopen the inbox and try again.");
           return;
-        }
-        if (targetBatchId.startsWith(PAIR_RETRO_PREFIX)) {
-          const confirmedScope = getConfirmedRetroScope(
-            detail.grader,
-            detail.batch_id,
-            detail.assignment_sha256,
-          );
-          if (confirmedScope && detail.items.some((it) => confirmedScope.has(it.item_key))) {
-            setError("Could not verify this set. Reopen the inbox and try again.");
-            return;
-          }
         }
         setBatchDetail(detail);
         if (detail.batch_id.startsWith(PAIR_RETRO_PREFIX)) {
