@@ -286,3 +286,127 @@ async def test_wbb_orientation_uses_the_schedule_row(pg):
     await _event(pg, 2, home, away, sport=wbb.id, at=tip)
 
     assert await _lookup_existing_wbb_orientation(pg, away, home, tip) == (home, away)
+
+
+# ─── #16284 (Call 508): trailing St. / St reaches Polymarket State ──────────
+#
+# All team names below are invented. Reuses this file's real-Postgres schema,
+# fixed September 2026 timestamps (GAME / LISTED / NOW), and `_find_matching_event`.
+
+WNCAAB_16284 = 24
+
+
+async def _seed_wncaab_16284(pg):
+    await pg.execute(
+        text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_wncaab', 'basketball_wncaab', true)"),
+        {"i": WNCAAB_16284},
+    )
+    await pg.commit()
+
+
+class TestTrailingStAbbreviationLinks16284:
+    async def test_trailing_st_dot_matches_state_with_mascot(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 1, "Cedar Valley", "Alder St.", sport=WNCAAB_16284)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball"))
+        assert picked is not None
+        assert picked["event_id"] == 1
+        assert picked["yes_is_home"] is True
+
+    async def test_trailing_st_without_period_matches_state(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 2, "Cedar Valley", "Alder St", sport=WNCAAB_16284)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball"))
+        assert picked is not None
+        assert picked["event_id"] == 2
+        assert picked["yes_is_home"] is True
+
+    async def test_both_sides_abbreviated_still_links(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 3, "Cedar Valley", "Alder St.", sport=WNCAAB_16284)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder St. Wolves (W)", category="basketball"))
+        assert picked is not None
+        assert picked["event_id"] == 3
+
+    async def test_reversed_sides_link_with_false_yes_is_home(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 4, "Alder St.", "Cedar Valley", sport=WNCAAB_16284)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball"))
+        assert picked is not None
+        assert picked["event_id"] == 4
+        assert picked["yes_is_home"] is False
+
+    async def test_extension_pass_is_what_links_it(self, pg, monkeypatch):
+        import app.tasks.prediction_market_matching as pmm
+
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 5, "Cedar Valley", "Alder St.", sport=WNCAAB_16284)
+
+        async def _nothing(*_a, **_k):
+            return []
+
+        monkeypatch.setattr(pmm, "_venue_name_extension_candidates", _nothing)
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) is None
+
+
+class TestTrailingStAbbreviationSafetyControls16284:
+    async def test_leading_and_internal_st_dot_never_rewrite_to_state(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 10, "St. Jude", "Cedar Valley", sport=WNCAAB_16284)
+        await _event(pg, 11, "Mount St. Clair", "Cedar Valley", sport=WNCAAB_16284)
+        assert await _extension_ids(pg, _market("State Jude Saints vs. Cedar Valley Hawks (W)", category="basketball")) == []
+        assert await _extension_ids(pg, _market("Mount State Clair Owls vs. Cedar Valley Hawks (W)", category="basketball")) == []
+        assert await _find(pg, _market("State Jude Saints vs. Cedar Valley Hawks (W)", category="basketball")) is None
+        assert await _find(pg, _market("Mount State Clair Owls vs. Cedar Valley Hawks (W)", category="basketball")) is None
+
+    async def test_similar_different_teams_stay_unlinked(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 20, "Cedar Valley", "Alder St.", sport=WNCAAB_16284)
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder Wolves (W)", category="basketball")) == []
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder Wolves (W)", category="basketball")) is None
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder College Bears (W)", category="basketball")) == []
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder College Bears (W)", category="basketball")) is None
+
+    async def test_wrong_date_outside_window_stays_unlinked(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 30, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME + timedelta(hours=3, minutes=1))
+        await _event(pg, 31, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME - timedelta(days=1))
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) == []
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) is None
+
+    async def test_ambiguous_multiple_matches_stay_unlinked(self, pg):
+        # Two identical-timestamp equally-scoring rows in Pass 1b must refuse
+        # to guess and must not fall through to Pass 2 (#16284).
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 40, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        await _event(pg, 41, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) == [40, 41]
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) is None
+
+    async def test_unequal_timestamps_pick_closer_row_not_tie(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 42, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME + timedelta(hours=1))
+        await _event(pg, 43, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball"))
+        assert picked is not None
+        assert picked["event_id"] == 43
+
+    async def test_sportsbook_and_idless_twin_prefers_sportsbook_not_tie(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 44, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        await _event(pg, 45, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME, ext=None)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball"))
+        assert picked is not None
+        assert picked["event_id"] == 44
+
+    async def test_wrong_sport_is_refused_by_scoring(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 50, "Cedar Valley", "Alder St.", sport=LIIGA)
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) == [50]
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) is None
+
+    async def test_non_state_extension_with_st_dot_prefix_only_one_side_stays_unlinked(self, pg):
+        await _seed_wncaab_16284(pg)
+        await _event(pg, 60, "Birch", "Alder St.", sport=WNCAAB_16284)
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) == []
+        assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) is None
