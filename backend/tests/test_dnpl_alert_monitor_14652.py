@@ -19232,3 +19232,141 @@ def test_checker_7892984999_heartbeat_fail_redirect_never_acknowledges_failure(m
         server.shutdown()
         server.server_close()
         thread.join(timeout=2.0)
+
+
+def test_checker_7893475206_malformed_ipv6_url_never_raises_or_logs_address(monkeypatch, caplog):
+    """Checker 7893475206: malformed IPv6 / port URLs stay unconfirmed without raising or logging."""
+    import logging
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from urllib.parse import urlsplit
+
+    from app.utils.heartbeat import ping_heartbeat, ping_heartbeat_fail
+
+    bad_urls = (
+        "http://[::1:8080/poll?tok=secret-ipv6#frag",
+        "https://[::1/poll?tok=secret-unclosed",
+        "http://127.0.0.1:99999/poll?tok=secret-port",
+    )
+    caplog.set_level(logging.WARNING)
+    for bad in bad_urls:
+        monkeypatch.setenv("HEARTBEAT_BAD_URL_UNIT", bad)
+        caplog.clear()
+        assert ping_heartbeat("HEARTBEAT_BAD_URL_UNIT") is False
+        assert ping_heartbeat_fail("HEARTBEAT_BAD_URL_UNIT") is False
+        for rec in caplog.records:
+            msg = rec.getMessage()
+            assert "secret-ipv6" not in msg and "secret-unclosed" not in msg and "secret-port" not in msg
+            assert "[::1" not in msg and "99999" not in msg
+
+    hits: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(urlsplit(self.path).path)
+            self.send_response(204 if urlsplit(self.path).path.endswith("/fail") else 200)
+            self.end_headers()
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    class _FailingWriteRedis(_FakeRedis):
+        def __init__(self, initial: dict[str, str]):
+            super().__init__()
+            self.data = dict(initial)
+
+        def eval(self, *args, **kwargs):
+            raise OSError("simulated write failure for error channel")
+
+        def set(self, *args, **kwargs):
+            raise OSError("simulated write failure for error channel")
+
+    def _mk(src, ws, we):
+        return {
+            "source": src,
+            "window_start": ws.isoformat(),
+            "window_end": we.isoformat(),
+            "window_end_ms": int(round(we.timestamp() * 1000)),
+            "window_s": round((we - ws).total_seconds(), 3),
+            "published": 10,
+            "committed": 5,
+            "preview_errors": 0,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": we.isoformat(),
+            "emitted_at_ms": int(round(we.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    t0 = T0.replace(microsecond=0)
+    t_60 = t0 + timedelta(seconds=60)
+    t_61 = t0 + timedelta(seconds=61)
+    t_120 = t0 + timedelta(seconds=120)
+    t_121 = t0 + timedelta(seconds=121)
+    good_url = f"http://127.0.0.1:{port}/poll"
+
+    try:
+        for channel in ("primary", "error"):
+            for bad in bad_urls:
+                monkeypatch.setenv(HEARTBEAT_ENV_VAR, bad)
+                monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, bad)
+                reset_dnpl_alert_monitor_fallback_state()
+                cli = _FakeRedis()
+                for w_idx, w_off in enumerate((-120, -60, 0)):
+                    w_ts = t0 + timedelta(seconds=w_off)
+                    for s_idx, s in enumerate(("kalshi", "polymarket")):
+                        cli.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                            "bound": True,
+                            "authority_state": "ready",
+                            "incarnation": 4,
+                            "frames_published_total": 70 + w_idx * 10 + s_idx * 100,
+                            "last_frame_published_at": w_ts.isoformat(),
+                            "dyno": "worker-ws.1",
+                        })
+                        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                            _mk(s, w_ts - timedelta(seconds=60), w_ts)
+                        )
+                    run_dnpl_alert_check(cli, now=w_ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+
+                cli.data[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}kalshi"] = json.dumps({
+                    "source": "kalshi",
+                    "bound": False,
+                    "authority_state": "stopped",
+                    "reported_at": (t_60 - timedelta(milliseconds=100)).isoformat(),
+                    "reason": "identity_changed",
+                    "dyno": "worker-ws.1",
+                })
+                for s in ("kalshi", "polymarket"):
+                    cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(_mk(s, t0, t_60))
+
+                hits.clear()
+                caplog.clear()
+                target_cli = cli if channel == "primary" else _FailingWriteRedis(cli.data)
+                r1 = run_dnpl_alert_check(target_cli, now=t_61)
+                assert r1["status"] == "alert" and r1["category"] == "failed_reconnect"
+                assert r1["fail_ping_delivered"] is False and r1["confirmed_delivery"] is False
+                assert hits == [], (channel, bad, hits)
+                for rec in caplog.records:
+                    msg = rec.getMessage()
+                    assert "secret-ipv6" not in msg and "secret-unclosed" not in msg and "secret-port" not in msg
+                    assert "[::1" not in msg and "99999" not in msg
+
+                # After correcting the setting, the next poll sends /poll/fail and confirms 204.
+                monkeypatch.setenv(HEARTBEAT_ENV_VAR, good_url)
+                monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, good_url)
+                for s in ("kalshi", "polymarket"):
+                    target_cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(_mk(s, t_60, t_120))
+                r2 = run_dnpl_alert_check(target_cli, now=t_121)
+                assert r2["fail_ping_delivered"] is True and r2["confirmed_delivery"] is True
+                assert hits == ["/poll/fail"], (channel, bad, hits)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)

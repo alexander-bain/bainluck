@@ -50,7 +50,15 @@ def _ping_heartbeat_url(
     if not raw:
         return False
 
-    parsed = urlsplit(raw)
+    try:
+        parsed = urlsplit(raw)
+        _ = parsed.port
+    except ValueError:
+        logger.warning(
+            "heartbeat skipped: %s has invalid URL",
+            active_var,
+        )
+        return False
     if parsed.scheme not in _ALLOWED_SCHEMES or not parsed.netloc:
         logger.warning(
             "heartbeat skipped: %s has invalid URL",
