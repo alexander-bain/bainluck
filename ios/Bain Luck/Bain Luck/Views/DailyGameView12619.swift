@@ -1031,7 +1031,10 @@ struct DailyGameView12619: View {
             .background(DS.greenReadable.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: dynamicTypeSize.isAccessibilitySize ? 12 : 999, style: .continuous))
 
-        return VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 12 : 10) {
+        let isCompactMultiLeader = !dynamicTypeSize.isAccessibilitySize
+            && card.kind == .leader
+            && card.tapOptions.count > 2
+        return VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 12 : (isCompactMultiLeader ? 8 : 10)) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     topicChip
@@ -1105,17 +1108,20 @@ struct DailyGameView12619: View {
     }
 
     private func emojiStage(card: DailyGameCard12619) -> some View {
-        HStack(spacing: 18) {
+        let compactMultiOptionLeader = !dynamicTypeSize.isAccessibilitySize
+            && card.kind == .leader
+            && card.tapOptions.count > 2
+        return HStack(spacing: 18) {
             if card.extras.indices.contains(0) {
-                Text(card.extras[0]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : .title3)
+                Text(card.extras[0]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : (compactMultiOptionLeader ? .body : .title3))
             }
-            Text(card.emoji).font(.system(size: dynamicTypeSize.isAccessibilitySize ? 38 : 30))
+            Text(card.emoji).font(.system(size: dynamicTypeSize.isAccessibilitySize ? 38 : (compactMultiOptionLeader ? 24 : 30)))
             if card.extras.indices.contains(1) {
-                Text(card.extras[1]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : .title3)
+                Text(card.extras[1]).font(dynamicTypeSize.isAccessibilitySize ? .title2 : (compactMultiOptionLeader ? .body : .title3))
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: dynamicTypeSize.isAccessibilitySize ? 76 : 48)
+        .frame(height: dynamicTypeSize.isAccessibilitySize ? 76 : (compactMultiOptionLeader ? 36 : 48))
         .background(DS.trackBg)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityHidden(true)
@@ -1171,10 +1177,38 @@ struct DailyGameView12619: View {
             }
 
         case .leader:
-            VStack(alignment: .leading, spacing: 8) {
-                Text(DailyGameCopy12619.leaderQuestionHint)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DS.textSecondaryReadable)
+            let hasMoreThanTwo = card.tapOptions.count > 2
+            VStack(alignment: .leading, spacing: hasMoreThanTwo && !dynamicTypeSize.isAccessibilitySize ? 6 : 8) {
+                if hasMoreThanTwo {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(DailyGameCopy12619.leaderQuestionHint)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(DailyGameCopy12619.leaderOptionsCountLabel(card.tapOptions.count))
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(DS.blueReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("dailyGame12619.leaderOptionsCount")
+                        }
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(DailyGameCopy12619.leaderQuestionHint)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                            Spacer(minLength: 4)
+                            Text(DailyGameCopy12619.leaderOptionsCountLabel(card.tapOptions.count))
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(DS.blueReadable)
+                                .accessibilityIdentifier("dailyGame12619.leaderOptionsCount")
+                        }
+                    }
+                } else {
+                    Text(DailyGameCopy12619.leaderQuestionHint)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
                 ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { idx, opt in
                     choiceRowButton(
                         title: "\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces),

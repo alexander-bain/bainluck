@@ -96,6 +96,9 @@ enum DailyGameCopy12619 {
     static let versusQuestionHint = "Pick the more likely one"
     static let fourQuestionHint = "Pick the world's chance"
     static let leaderQuestionHint = "Pick the favorite"
+    static func leaderOptionsCountLabel(_ count: Int) -> String {
+        "\(count) options"
+    }
     static let chanceSliderHint = "Slide to the world's chance"
     static let countSliderHint = "Slide to how many"
     static let lockInButton = "Lock in"
