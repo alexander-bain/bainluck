@@ -923,10 +923,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             typeof detail.assignment_sha256 === "string" &&
             detail.assignment_sha256.trim().length > 0;
           const hasMatchingGrader =
+            expectedGrader !== null &&
+            expectedGrader.trim().length > 0 &&
             typeof detail.grader === "string" &&
             detail.grader.trim().length > 0 &&
-            (expectedGrader === null ||
-              matchesTrustedGrader(detail.grader, expectedGrader));
+            matchesTrustedGrader(detail.grader, expectedGrader);
           if (!hasValidSha || !hasMatchingGrader) {
             setError("Could not verify this set. Reopen the inbox and try again.");
             return;
