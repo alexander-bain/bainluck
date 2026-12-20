@@ -168,6 +168,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
+  const [summaryFailed, setSummaryFailed] = useState(false);
   // Returning to the inbox or opening another set invalidates late totals and errors.
   const summaryRequest = useRef(0);
   useEffect(() => () => { summaryRequest.current += 1; }, []);
@@ -463,6 +464,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     async (detail: UnifiedBatchDetailResponse, graderName: string) => {
       const request = ++summaryRequest.current;
       const batchId = detail.batch_id;
+      setSummaryFailed(false);
       try {
         const res = await read<UnifiedLabelSummaryResponse>(
           batchSummaryPath(batchId),
@@ -498,6 +500,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
       } catch (e: unknown) {
         if (request !== summaryRequest.current) return;
+        setSummary(null);
+        setSummaryFailed(true);
         if (batchId === FUN_CHOICE && !isAdminAuthError(e)) {
           setError("Could not load your totals. Reopen this set to try again.");
           return;
@@ -540,6 +544,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setComparisonOmit(null);
       summaryRequest.current += 1;
       setSummary(null);
+      setSummaryFailed(false);
       setLastCheckFeedback(null);
       setNote("");
       try {
@@ -1915,12 +1920,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     : 0;
   const withdrawnTriples =
     summary?.retro_summary?.withdrawn_triples ?? batchDetail?.withdrawn_triples ?? 0;
+  const isUnverifiedSummary = Boolean(!comparing && !inInbox && !summary && summaryFailed);
   const isIncompleteSummary = Boolean(
     !comparing &&
       !inInbox &&
-      summary &&
-      finishTotalItems > 0 &&
-      (summary.done_count < finishTotalItems || withdrawnTriples > 0),
+      (withdrawnTriples > 0 ||
+        (summary && finishTotalItems > 0 && summary.done_count < finishTotalItems)),
   );
   const nextWaitingBatch =
     batches.find(
@@ -1945,7 +1950,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     <Shell balance={balance}>
       <div className="rounded-xl border border-surface-border bg-surface-card p-5 shadow-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-          {isIncompleteSummary ? "Not finished" : "Finished"}
+          {isIncompleteSummary
+            ? "Not finished"
+            : isUnverifiedSummary
+              ? "Could not load summary"
+              : "Finished"}
         </p>
         <h1 className="mt-1 text-xl font-semibold text-text-primary">
           {comparing
@@ -1954,7 +1963,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             ? inInbox && summary.answered_count !== undefined && summary.skipped_count !== undefined
               ? `${summary.answered_count} answered · ${summary.skipped_count} skipped`
               : `${summary.done_count} of ${finishTotalItems} cards finished, ${grader}.`
-            : inInbox ? "Set complete" : `All saved, ${grader}.`}
+            : isUnverifiedSummary || isIncompleteSummary
+              ? "Could not verify completion."
+              : inInbox ? "Set complete" : `All saved, ${grader}.`}
         </h1>
 
         {consistency && <p className="mt-3 text-sm text-text-primary">{consistency}</p>}
@@ -2051,7 +2062,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           data-testid="label-summary-saved"
           className="mt-3 text-xs leading-relaxed text-text-secondary-strong"
         >
-          {wording && summary?.answered_count === 0 ? "Skips saved." : "Saved."}
+          {isUnverifiedSummary
+            ? "Your saved answers are safe. Retry to verify completion."
+            : wording && summary?.answered_count === 0 ? "Skips saved." : "Saved."}
         </p>
 
         {withdrawnTriples > 0 && (
@@ -2067,7 +2080,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         )}
 
         <div className="mt-5 space-y-2.5">
-          {isIncompleteSummary && withdrawnTriples === 0 && (
+          {isUnverifiedSummary && batchDetail && grader && (
+            <button
+              type="button"
+              data-testid="label-summary-retry"
+              onClick={() => void loadSummary(batchDetail, grader)}
+              className="w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse"
+            >
+              Retry summary
+            </button>
+          )}
+          {(isIncompleteSummary || isUnverifiedSummary) && withdrawnTriples === 0 && (
             <button
               type="button"
               data-testid="label-summary-resume"
