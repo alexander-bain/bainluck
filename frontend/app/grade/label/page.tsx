@@ -508,8 +508,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     return () => {
       activeSecret.current = null;
       listRequest.current += 1;
-      detailRequest.current += 1;
-      inFlightDetailBatchIdRef.current = null;
       listedProgressByBatchRef.current.clear();
     };
   }, [secret]);
@@ -552,7 +550,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const sessionGraderRef = useRef<string | null>(null);
   // Returning to the inbox or opening another set invalidates late totals and errors.
   const summaryRequest = useRef(0);
-  useEffect(() => () => { summaryRequest.current += 1; saveRequest.current += 1; }, []);
+  useEffect(() => () => { summaryRequest.current += 1; detailRequest.current += 1; saveRequest.current += 1; inFlightDetailBatchIdRef.current = null; }, []);
   const [nameInput, setNameInput] = useState("");
   const [expert, setExpert] = useState(false);
   const effectiveExpert = isAccountLabeler
@@ -596,7 +594,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             ? activeDetailGraderRaw.trim()
             : null,
         alreadyCompleted: batchDetail.already_completed,
-        knownCompleted: Math.min(batchDetail.total_items, batchDetail.already_completed + sessionSaved),
+        knownCompleted: Math.min(batchDetail.total_items, batchDetail.already_completed + itemIdx),
         totalItems: batchDetail.total_items,
         withdrawnTriples:
           typeof activeDetailWithdrawnRaw === "number" ? activeDetailWithdrawnRaw : undefined,
@@ -605,7 +603,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     : null;
   const [sessionSkipped, setSessionSkipped] = useState(0);
   const sessionRetroAnswersRef = useRef<Map<string, { role: "single" | "pair"; bucket: string }>>(new Map());
-  const blockedRetroKeysRef = useRef<Set<string>>(new Set());
+  const blockedRetroKeysRef = useRef<
+    Map<string, { position: number; withdrawn: number; permanent: boolean }>
+  >(new Map());
+  const isBlockedRetroItem = (
+    it: { item_key: string; position: number },
+    refreshedWithdrawn: number,
+  ): boolean => {
+    const entry = blockedRetroKeysRef.current.get(it.item_key);
+    if (!entry) return false;
+    if (entry.permanent) return true;
+    return it.position === entry.position && refreshedWithdrawn <= entry.withdrawn;
+  };
   const maxRetroCompletedRef = useRef<number>(0);
   const lastAnswerWasRejectedRef = useRef<boolean>(false);
   const [retroConflictNotice, setRetroConflictNotice] = useState<string | null>(null);
@@ -810,7 +819,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const standard = available.find((b) => b.completed_count < b.total_items);
           return assigned?.batch_id ?? standard?.batch_id ?? available[0]?.batch_id ?? "";
         });
-        if (!activeDetailInvalidated) setError(null);
+        if (!activeDetailInvalidated && stageRef.current === "intro") setError(null);
         setBatchesError(false);
         setBatchesErrorStatus(null);
       } catch (e: unknown) {
@@ -1256,17 +1265,25 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 Math.max(currentDetail.already_completed, maxRetroCompletedRef.current)) ||
             refreshed.items.some(
               (it) =>
-                blockedRetroKeysRef.current.has(it.item_key) ||
+                isBlockedRetroItem(it, refreshedWithdrawn) ||
                 sessionRetroAnswersRef.current.has(it.item_key),
             )
           ) {
             throw new Error("Unexpected batch response");
           }
+          blockedRetroKeysRef.current.forEach((entry, key) => {
+            if (entry.permanent) return;
+            if (
+              withdrawalIncreased ||
+              refreshed.items.some((it) => it.item_key === key && it.position !== entry.position)
+            ) {
+              blockedRetroKeysRef.current.delete(key);
+            }
+          });
           maxRetroCompletedRef.current = withdrawalIncreased
             ? refreshed.already_completed
             : Math.max(maxRetroCompletedRef.current, refreshed.already_completed);
         }
-        lastAnswerWasRejectedRef.current = false;
         setBatchDetail(refreshed);
         setBatches((prev) =>
           prev.map((b) =>
@@ -1280,6 +1297,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           ),
         );
         if (refreshed.items.length > 0) {
+          lastAnswerWasRejectedRef.current = false;
           setItemIdx(0);
           setStage("batch");
         } else if (
@@ -1292,6 +1310,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               : "Your last answer was saved, but the next cards could not load. Try again.",
           );
         } else {
+          lastAnswerWasRejectedRef.current = false;
           setStage("summary");
           void loadSummary(refreshed, currentGrader);
         }
@@ -1330,7 +1349,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       if (!item || !hasCardWords(item) || itemLacksCardWords(item)) return;
       if (
         batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) &&
-        blockedRetroKeysRef.current.has(item.item_key)
+        isBlockedRetroItem(
+          item,
+          typeof batchDetail.withdrawn_triples === "number" ? batchDetail.withdrawn_triples : 0,
+        )
       ) {
         return;
       }
@@ -1406,7 +1428,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               } catch {
                 if (retroText.trim()) detailMessage = retroText.trim();
               }
-              blockedRetroKeysRef.current.add(item.item_key);
+              const currentWithdrawn =
+                typeof batchDetail.withdrawn_triples === "number" ? batchDetail.withdrawn_triples : 0;
+              blockedRetroKeysRef.current.set(item.item_key, {
+                position: item.position,
+                withdrawn: currentWithdrawn,
+                permanent: true,
+              });
               lastAnswerWasRejectedRef.current = false;
               const trustedCompleted = Math.max(
                 batchDetail.already_completed,
@@ -1455,12 +1483,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     setError("This set changed. Reload the inbox before answering.");
                     return;
                   }
+                  const refreshedWithdrawn =
+                    typeof refreshed.withdrawn_triples === "number" ? refreshed.withdrawn_triples : 0;
+                  const withdrawalIncreased = refreshedWithdrawn > currentWithdrawn;
                   if (
-                    refreshed.already_completed < maxRetroCompletedRef.current ||
+                    (!withdrawalIncreased &&
+                      refreshed.already_completed < maxRetroCompletedRef.current) ||
                     refreshed.items.some(
                       (it) =>
                         it.item_key === item.item_key ||
-                        blockedRetroKeysRef.current.has(it.item_key) ||
+                        isBlockedRetroItem(it, refreshedWithdrawn) ||
                         sessionRetroAnswersRef.current.has(it.item_key),
                     )
                   ) {
@@ -1480,10 +1512,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     );
                     return;
                   }
-                  maxRetroCompletedRef.current = Math.max(
-                    maxRetroCompletedRef.current,
-                    refreshed.already_completed,
-                  );
+                  maxRetroCompletedRef.current = withdrawalIncreased
+                    ? refreshed.already_completed
+                    : Math.max(maxRetroCompletedRef.current, refreshed.already_completed);
                   lastAnswerWasRejectedRef.current = false;
                   setBatchDetail(refreshed);
                   setItemIdx(0);
@@ -1524,7 +1555,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           if (batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) && res.status === 422) {
             const retro422Text = await res.text().catch(() => "");
             if (thisSave !== saveRequest.current) return;
-            blockedRetroKeysRef.current.add(item.item_key);
+            blockedRetroKeysRef.current.set(item.item_key, {
+              position: item.position,
+              withdrawn:
+                typeof batchDetail.withdrawn_triples === "number" ? batchDetail.withdrawn_triples : 0,
+              permanent: false,
+            });
             lastAnswerWasRejectedRef.current = true;
             setBatchDetail({ ...batchDetail, items: [] });
             setItemIdx(0);

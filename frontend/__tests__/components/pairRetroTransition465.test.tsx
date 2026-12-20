@@ -2961,6 +2961,178 @@ test("after 422 rejection, failed Load next cards retry says answer was not save
   expect(write).toHaveBeenCalledTimes(1);
 });
 
+test("after 422, empty incomplete Load next cards keeps truthful not-saved wording through second failure and recovers on third", async () => {
+  const pairs = makePairs(5);
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 10 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) return makeDetail(10, pairs);
+      if (detailCalls === 2) return makeDetail(10, []);
+      if (detailCalls === 3) throw new Error("Second reload failed");
+      return makeDetail(10, pairs.slice(1));
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 422,
+    text: async () => "This card is no longer available.",
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+
+  // 1st Load next cards: empty incomplete detail
+  await clickButton("Load next cards");
+  expect(host.textContent).toContain("Your last answer was not saved, and fresh cards could not load.");
+  expect(host.textContent).not.toContain("Your last answer was saved");
+
+  // 2nd Load next cards: transport failure
+  await clickButton("Load next cards");
+  expect(host.textContent).toContain("Your last answer was not saved, and fresh cards could not load.");
+  expect(host.textContent).not.toContain("Your last answer was saved");
+
+  // 3rd Load next cards: valid replacement card recovers without repeat POST
+  await clickButton("Load next cards");
+  expect(host.textContent).toContain("Pair left 2");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("after 422 at position 11, valid Load next cards accepts same item_key shifted to position 9 after withdrawal", async () => {
+  const pairs = makePairs(5);
+  const shiftedKey = pairs[0].item_key;
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 10, withdrawn_triples: 0 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) {
+        return { ...makeDetail(10, pairs), withdrawn_triples: 0 };
+      }
+      return {
+        ...makeDetail(8, [{ ...pairs[0], item_key: shiftedKey, position: 9 }]),
+        withdrawn_triples: 1,
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 422,
+    text: async () => "This card changed.",
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+  expect(host.textContent).toContain("Load next cards");
+
+  await clickButton("Load next cards");
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Pair left 1");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("at 9/15, 409 Already saved for last single accepts valid lower post-withdrawal 8/15 pair detail", async () => {
+  const singles = makeSingles(10);
+  const pairs = makePairs(4);
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 9, withdrawn_triples: 0 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) {
+        return { ...makeDetail(9, singles.slice(9)), withdrawn_triples: 0 };
+      }
+      return { ...makeDetail(8, pairs), withdrawn_triples: 1 };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Pair left 1");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("after saving single 10 and loading pair 11, late list showing 11 done closes obsolete pair 11", async () => {
+  mockSecret = "owner-secret";
+  const singles = makeSingles(10);
+  const pairs = makePairs(5);
+  let listCalls = 0;
+  let detailCalls = 0;
+  let resolveFirstDetail: ((value: unknown) => void) | null = null;
+  let resolveSecondList: ((value: unknown) => void) | null = null;
+
+  read.mockImplementation((path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCalls += 1;
+      if (listCalls === 1) {
+        return Promise.resolve({ grader: "user:acct-a", batches: [{ ...META, completed_count: 9 }] });
+      }
+      return new Promise((resolve) => {
+        resolveSecondList = resolve;
+      });
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) {
+        return new Promise((resolve) => {
+          resolveFirstDetail = resolve;
+        });
+      }
+      return Promise.resolve(makeDetail(10, pairs));
+    }
+    return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+
+  await renderPage();
+  await clickButton("Continue");
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await act(async () => {
+    resolveFirstDetail?.(makeDetail(9, singles.slice(9)));
+  });
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  expect(host.textContent).toContain("Pair left 1");
+
+  // Refreshed list reports 11 done (ahead of pair 11's already_completed: 10 + itemIdx: 0 = 10)
+  await act(async () => {
+    resolveSecondList?.({ grader: "user:acct-a", batches: [{ ...META, completed_count: 11 }] });
+  });
+
+  expect(host.textContent).toContain("This set changed. Reopen it from the inbox.");
+  expect(host.textContent).not.toContain("Pair left 1");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
 test("loadNextStageCards accepts lower already_completed when withdrawn_triples increased", async () => {
   const singles = makeSingles(10);
   const pairs = makePairs(4);
