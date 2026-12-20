@@ -360,7 +360,10 @@ function isValidTrackedSummary(
       }
     }
     const minGreat = minByBucket.great ?? 0;
-    if (res.great_count !== undefined && minGreat - res.great_count > maxWithdrawnCards) {
+    const maxLostForBucket = (bucket: string): number =>
+      Math.min(opts.sessionRoleMinCounts!.single[bucket] ?? 0, summaryWithdrawn * 2) +
+      Math.min(opts.sessionRoleMinCounts!.pair[bucket] ?? 0, summaryWithdrawn);
+    if (res.great_count !== undefined && minGreat - res.great_count > maxLostForBucket("great")) {
       return false;
     }
     if (isPlainRecord(res.answer_counts)) {
@@ -375,7 +378,9 @@ function isValidTrackedSummary(
             : bucket === "plain_keep"
               ? topPlainKeep
               : (topMap[bucket] ?? 0);
-        totalShortfall += Math.max(0, minVal - actual);
+        const lost = Math.max(0, minVal - actual);
+        if (lost > maxLostForBucket(bucket)) return false;
+        totalShortfall += lost;
       }
       if (totalShortfall > maxWithdrawnCards) return false;
     }

@@ -1735,3 +1735,74 @@ test.each(["omitted_retro_summary", "omitted_by_role"] as const)(
     expect(host.textContent).not.toContain("Finished");
   },
 );
+
+test.each([
+  { name: "great=0 rejected when 2 whole Great pairs and 1 withdrawal", summaryGreat: 0, expectPass: false },
+  { name: "great=1 accepted when 2 whole Great pairs and 1 withdrawal", summaryGreat: 1, expectPass: true },
+])(
+  "omitted by_role bounds pair Great loss to withdrawn_triples: $name",
+  async ({ summaryGreat, expectPass }) => {
+    const pairs = makePairs(5);
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [{ ...META, completed_count: 13 }] };
+      }
+      if (path === batchDetailPath(BATCH_ID)) return makeDetail(13, pairs.slice(3));
+      if (path === batchSummaryPath(BATCH_ID)) {
+        const plainKeep = 12 - summaryGreat;
+        return {
+          ...makeSummary(),
+          grader: "user:acct-a",
+          done_count: 12,
+          total_items: 15,
+          great_count: summaryGreat,
+          keep_count: 12,
+          answer_counts: { great: summaryGreat, keep: 12, fix: 0, dull: 0, drop: 0 },
+          retro_summary: {
+            batch_id: BATCH_ID,
+            grader: "user:acct-a",
+            total_triples: 5,
+            active_triples: 4,
+            withdrawn_triples: 1,
+            complete_triples: 4,
+            incomplete_triples: 1,
+            counts: { great: summaryGreat, plain_keep: plainKeep, fix: 0, dull: 0, drop: 0 },
+          },
+          labelers: [
+            {
+              grader: "user:acct-a",
+              done_count: 12,
+              total_items: 15,
+              great_count: summaryGreat,
+              keep_count: 12,
+              answer_counts: { great: summaryGreat, keep: 12, fix: 0, dull: 0, drop: 0 },
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementation(async (_url, _secret, req) => {
+      const body = JSON.parse(String(req.body));
+      return {
+        ok: true,
+        json: async () => ({ ...body, surface: SURFACE, status: "ok", grader: "user:acct-a" }),
+      };
+    });
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Great");
+    await clickButton("Great");
+
+    if (expectPass) {
+      expect(host.textContent).toContain("Not finished");
+      expect(host.textContent).toContain("12 of 15 cards finished");
+      expect(host.textContent).toContain("1 pair is currently withdrawn from this set.");
+    } else {
+      expect(host.textContent).toContain("Could not load summary");
+      expect(host.textContent).not.toContain("Finished");
+    }
+  },
+);

@@ -3185,3 +3185,224 @@ async def test_swapping_sides_within_unanswered_pair_is_refused_before_and_after
     finally:
         app.dependency_overrides.clear()
         db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drift_kind", ["side_swap", "case_removed"])
+async def test_overlapping_first_saves_across_manifest_drift_keep_single_digest(
+    tmp_path: Path, monkeypatch, drift_kind: str
+):
+    """Checker 7879724856: two concurrent first saves across a manifest change keep one winning digest."""
+    import asyncio
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+    from app.routes import admin_ranking_eval as routes
+    from app.services.database import get_db, get_db_rw
+
+    pairs = _pick_unreserved_pairs(5)
+    db_path = tmp_path / "retro_race.db"
+    engine = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False, "timeout": 5},
+    )
+
+    @event.listens_for(engine, "connect")
+    def _wal(conn, _rec):
+        cur = conn.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA busy_timeout=5000")
+        cur.close()
+
+    RankingGrade.__table__.create(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+
+    cases: list[dict[str, Any]] = []
+    for idx, (left_ext, right_ext) in enumerate(pairs, 1):
+        lm, rm = idx * 100 + 1, idx * 100 + 2
+        lt, rt = f"Race left {idx}", f"Race right {idx}"
+        cases.append(_case_dict(lm, left_ext, lt, rm, right_ext, rt))
+
+    if drift_kind == "side_swap":
+        drifted_cases = []
+        for idx, c in enumerate(cases):
+            if idx == 1:
+                swapped_c = dict(c)
+                swapped_c["left"], swapped_c["right"] = c["right"], c["left"]
+                drifted_cases.append(swapped_c)
+            else:
+                drifted_cases.append(c)
+    else:
+        drifted_cases = [c for idx, c in enumerate(cases) if idx != 1]
+
+    manifest_a = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest_a)
+
+    # Set up seed DB for spec building (markets exist)
+    mem_db, owner, helper, _ = _setup_db(add_categories_column=True)
+    for idx, (left_ext, right_ext) in enumerate(pairs, 1):
+        lm, rm = idx * 100 + 1, idx * 100 + 2
+        _add_market(mem_db, lm, left_ext[0], left_ext[1], f"Race left {idx}", status="closed", topic="weather")
+        _add_market(mem_db, rm, right_ext[0], right_ext[1], f"Race right {idx}", status="closed", topic="weather")
+    mem_db.commit()
+
+    spec_orig = (await pair_retro_inbox.specs(_AsyncSessionAdapter(mem_db), None, manifest_path=manifest_a))[0]
+    manifest_b = _write_manifest(tmp_path, "v1", drifted_cases)
+    spec_drift = (await pair_retro_inbox.specs(_AsyncSessionAdapter(mem_db), None, manifest_path=manifest_b))[0]
+    assert spec_orig["assigned_membership_sha256"] != spec_drift["assigned_membership_sha256"]
+
+    item_orig = build_batch_payload("label-pair-retro-v1", spec_override=spec_orig)["items"][0]
+    item_drift = build_batch_payload("label-pair-retro-v1", spec_override=spec_drift)["items"][0]
+    assert item_orig["item_key"] == item_drift["item_key"]
+
+    entered_a = asyncio.Event()
+    b_read_zero = asyncio.Event()
+    a_committed = asyncio.Event()
+    empty_reads = 0
+
+    class _RaceSession:
+        def __init__(self, s, tag: str):
+            self._s = s
+            self._tag = tag
+
+        def get_bind(self):
+            return self._s.get_bind()
+
+        async def execute(self, stmt, params=None):
+            nonlocal empty_reads
+            res = self._s.execute(stmt, params or {})
+            sql = str(stmt)
+            if "ranking_grades" in sql and "ORDER BY" in sql:
+                peek = list(res.scalars().all())
+                if not peek and self._tag == "A" and empty_reads == 0:
+                    empty_reads += 1
+                    entered_a.set()
+                    await b_read_zero.wait()
+                elif not peek and self._tag == "B" and empty_reads == 1:
+                    empty_reads += 1
+                    b_read_zero.set()
+                    await a_committed.wait()
+                class _Res:
+                    def scalars(self_inner):
+                        return self_inner
+                    def all(self_inner):
+                        return peek
+                return _Res()
+            return res
+
+        def add(self, obj):
+            self._s.add(obj)
+
+        async def flush(self):
+            self._s.flush()
+
+        async def commit(self):
+            self._s.commit()
+            if self._tag == "A":
+                a_committed.set()
+
+        async def rollback(self):
+            self._s.rollback()
+
+    tags = iter(["A", "B"])
+
+    async def _override_db():
+        tag = next(tags, "other")
+        s = factory()
+        try:
+            yield _RaceSession(s, tag)
+        finally:
+            s.close()
+
+    prev_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+
+    monkeypatch.setattr(routes, "_check_admin_secret", lambda *_a, **_kw: None)
+    monkeypatch.setattr("app.routes.admin_utils.account_access_level", lambda _req: "labeler")
+
+    monkeypatch.setattr(routes, "_resolve_label_grader", lambda req, _g=None: req.headers.get("X-Test-Grader", "user:1"))
+
+    async def _none(*_a, **_kw):
+        return None
+
+    async def _empty_set(*_a, **_kw):
+        return set()
+
+    async def _zero(*_a, **_kw):
+        return 0
+
+    async def _empty_dict(*_a, **_kw):
+        return {}
+
+    async def _spec_for_req(_db, _bid, **kwargs):
+        req = kwargs.get("request")
+        tag = req.headers.get("X-Test-Grader", "user:1") if req else "user:1"
+        chosen = spec_orig if tag == "user:1" else spec_drift
+        return chosen, chosen
+
+    monkeypatch.setattr(routes, "_caller_allowed_categories", _none)
+    monkeypatch.setattr(routes, "_load_owner_kept_triage_cards", _empty_set)
+    monkeypatch.setattr(routes, "_resolve_label_batch_spec", _spec_for_req)
+    monkeypatch.setattr(routes, "_compute_helper_daily_streak", _zero)
+    monkeypatch.setattr(routes.cu_inbox_service, "ordinary_credit", _empty_dict)
+    monkeypatch.setattr(
+        routes,
+        "get_mixed_batch_items",
+        lambda _bid, spec_override=None, **_kw: build_batch_payload(
+            "label-pair-retro-v1", spec_override=spec_override
+        )["items"],
+    )
+
+    body_a = {
+        "batch_id": "label-pair-retro-v1",
+        "assignment_sha256": spec_orig["assigned_membership_sha256"],
+        "item_key": item_orig["item_key"],
+        "position": item_orig["position"],
+        "answer": "keep",
+    }
+    body_b = {
+        "batch_id": "label-pair-retro-v1",
+        "assignment_sha256": spec_drift["assigned_membership_sha256"],
+        "item_key": item_drift["item_key"],
+        "position": item_drift["position"],
+        "answer": "keep",
+    }
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            task_a = asyncio.create_task(
+                client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers={"X-Test-Grader": "user:1"},
+                    json=body_a,
+                )
+            )
+            await asyncio.wait_for(entered_a.wait(), timeout=5)
+            task_b = asyncio.create_task(
+                client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers={"X-Test-Grader": "user:2"},
+                    json=body_b,
+                )
+            )
+            res_a, res_b = await asyncio.wait_for(
+                asyncio.gather(task_a, task_b), timeout=5
+            )
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(prev_overrides)
+        mem_db.close()
+        engine.dispose()
+
+    assert res_a.status_code == 200, res_a.text
+    assert res_b.status_code == 409, res_b.text
+    assert "changed" in res_b.json()["detail"].lower()
+
+    verify_engine = create_engine(f"sqlite:///{db_path}")
+    with sessionmaker(verify_engine)() as vs:
+        rows = list(vs.execute(select(RankingGrade)).scalars().all())
+    verify_engine.dispose()
+    assert len(rows) == 1
+    assert rows[0].served_card_json["retro_assignment_sha256"] == spec_orig["assigned_membership_sha256"]
