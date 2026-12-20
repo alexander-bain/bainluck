@@ -9417,11 +9417,13 @@ async def _find_matching_event(
         polymarket_league_code(market_meta.get(POLYMARKET_EVENT_SLUG_KEY))
         if isinstance(market_meta, dict) else None
     )
-    if ext_slug_code and any(ext_slug_code in codes for codes in POLYMARKET_LEAGUE_CODES.values()):
+    if ext_slug_code:
+        slug_known = any(ext_slug_code in codes for codes in POLYMARKET_LEAGUE_CODES.values())
         extension_candidates = [
             e for e in extension_candidates
             if not (
                 e.sport and e.sport.key
+                and (slug_known or e.sport.key in POLYMARKET_LEAGUE_CODES)
                 and venue_refuses_placement(market_meta, e.sport.key) is not None
             )
         ]
@@ -9710,6 +9712,19 @@ async def _venue_name_extension_candidates(session, matchup, market, past_cutoff
     required_division = _extension_required_division(market)
     if required_division is not None:
         filters.append(Event.sport.has(Sport.key == required_division))
+    else:
+        market_meta = getattr(market, "market_metadata", None)
+        ext_slug_code = (
+            polymarket_league_code(market_meta.get(POLYMARKET_EVENT_SLUG_KEY))
+            if isinstance(market_meta, dict) else None
+        )
+        if ext_slug_code:
+            excluded_keys = [
+                sk for sk, codes in POLYMARKET_LEAGUE_CODES.items()
+                if ext_slug_code not in codes
+            ]
+            if excluded_keys:
+                filters.append(~Event.sport.has(Sport.key.in_(excluded_keys)))
 
     event_result = await session.execute(
         select(Event)

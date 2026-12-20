@@ -696,3 +696,86 @@ class TestDivisionAndTruncationGuards16284:
             },
         )
         assert await _find(pg, mkt) is None
+
+    @pytest.mark.parametrize("abbrev", ["St.", "St"])
+    async def test_nwsl_slug_refuses_mls_only_abbreviated_row(self, pg, abbrev):
+        mls_id = 29
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_usa_mls', 'mls', true)"),
+            {"i": mls_id},
+        )
+        await pg.commit()
+        await _event(pg, 450, f"Maple {abbrev}", "Birch", sport=mls_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084799, source="polymarket", external_id="1069489",
+            name="Maple State Lions vs. Birch Wolves (W)",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069489",
+                "polymarket_event_slug": "nwsl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        assert await _find(pg, mkt) is None
+
+    @pytest.mark.parametrize("insert_order", ["wrong_first", "correct_first"])
+    @pytest.mark.parametrize("swapped", [False, True])
+    @pytest.mark.parametrize("mls_abbrev", ["St.", "St"])
+    @pytest.mark.parametrize("nwsl_form", ["Maple State", "Maple St.", "Maple St"])
+    async def test_nwsl_slug_picks_nwsl_row_over_closer_mls_abbreviated_row(
+        self, pg, insert_order, swapped, mls_abbrev, nwsl_form
+    ):
+        mls_id, nwsl_id = 29, 30
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_usa_mls', 'mls', true)"),
+            {"i": mls_id},
+        )
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_usa_nwsl', 'nwsl', true)"),
+            {"i": nwsl_id},
+        )
+        await pg.commit()
+        mh, ma = (f"Maple {mls_abbrev}", "Birch") if not swapped else ("Birch", f"Maple {mls_abbrev}")
+        nh, na = (nwsl_form, "Birch") if not swapped else ("Birch", nwsl_form)
+        if insert_order == "wrong_first":
+            await _event(pg, 451, mh, ma, sport=mls_id, at=GAME)
+            await _event(pg, 452, nh, na, sport=nwsl_id, at=GAME + timedelta(seconds=400))
+        else:
+            await _event(pg, 452, nh, na, sport=nwsl_id, at=GAME + timedelta(seconds=400))
+            await _event(pg, 451, mh, ma, sport=mls_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084800, source="polymarket", external_id="1069490",
+            name="Maple State Lions vs. Birch Wolves (W)",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069490",
+                "polymarket_event_slug": "nwsl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 452
+
+    @pytest.mark.parametrize("nwsl_form", ["Maple State", "Maple St.", "Maple St"])
+    async def test_nwsl_slug_still_matches_valid_nwsl_alone(self, pg, nwsl_form):
+        nwsl_id = 30
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'soccer_usa_nwsl', 'nwsl', true)"),
+            {"i": nwsl_id},
+        )
+        await pg.commit()
+        await _event(pg, 453, nwsl_form, "Birch", sport=nwsl_id, at=GAME)
+        mkt = SimpleNamespace(
+            id=62084801, source="polymarket", external_id="1069491",
+            name="Maple State Lions vs. Birch Wolves (W)",
+            commence_time=LISTED, llm_sport_category="soccer",
+            market_metadata={
+                "polymarket_event_id": "1069491",
+                "polymarket_event_slug": "nwsl-map-bir-2026-09-24",
+                "venue_game_start": GAME.isoformat(),
+            },
+        )
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 453
