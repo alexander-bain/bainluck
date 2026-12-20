@@ -210,6 +210,48 @@ local function healthy_proves_post_outage(cur_st, nxt_st)
   return rf >= req and pf > req
 end
 
+local function healthy_clears_active_outage(cur_st, nxt_st)
+  local global_floor = max_iso(cur_st.outage_opened_at, cur_st.recovery_after)
+  local has_floor = (iso_key(global_floor) ~= nil)
+  local src_set = {}
+  if type(cur_st.sources) == 'table' then
+    for src, c_src in pairs(cur_st.sources) do
+      src_set[src] = true
+      if type(c_src) == 'table' and iso_key(c_src.last_failure_at) ~= nil then
+        has_floor = true
+      end
+    end
+  end
+  if not has_floor then
+    return true
+  end
+  if type(nxt_st.sources) == 'table' then
+    for src, _ in pairs(nxt_st.sources) do
+      src_set[src] = true
+    end
+  end
+  for src, _ in pairs(src_set) do
+    local c_src = (type(cur_st.sources) == 'table' and type(cur_st.sources[src]) == 'table') and cur_st.sources[src] or nil
+    local src_floor = global_floor
+    if c_src ~= nil then
+      src_floor = max_iso(src_floor, c_src.last_failure_at)
+    end
+    local fk = iso_key(src_floor)
+    if fk ~= nil then
+      local n_src = (type(nxt_st.sources) == 'table' and type(nxt_st.sources[src]) == 'table') and nxt_st.sources[src] or nil
+      if n_src == nil then
+        return false
+      end
+      local ws = iso_key(n_src.clean_window_start)
+      local pa = iso_key(n_src.clean_published_at)
+      if ws == nil or pa == nil or ws < fk or pa <= fk then
+        return false
+      end
+    end
+  end
+  return true
+end
+
 local old_ms = tonumber(cur.state_updated_at_ms) or 0
 local old_acked = (cur.fail_acknowledged == true) and 1 or 0
 local old_outage_id = tostring(cur.outage_id or '')
@@ -219,6 +261,12 @@ local old_tok = tostring(cur.state_token or '')
 if old_active == 1 and new_active == 0
    and (expected_tok == '__UNOBSERVED__' or old_tok ~= expected_tok) then
   return 0
+end
+if old_active == 1 and new_active == 0 then
+  local ok_n, nxt = pcall(cjson.decode, payload)
+  if not ok_n or type(nxt) ~= 'table' or not healthy_clears_active_outage(cur, nxt) then
+    return 0
+  end
 end
 
 if new_ms < old_ms then
@@ -405,6 +453,33 @@ def _is_state_superseded(
             if expected_token != "__UNOBSERVED__" and old_tok != expected_token:
                 return True
     return False
+
+
+def _healthy_clears_active_outage(existing: dict[str, Any], incoming: dict[str, Any]) -> bool:
+    """True iff healthy ``incoming`` clears every per-source failure/recovery floor in ``existing``."""
+    global_floor = _max_iso_str(existing.get("outage_opened_at"), existing.get("recovery_after"))
+    has_floor = _parse_iso_dt(global_floor) is not None
+    old_sources = existing.get("sources") if isinstance(existing.get("sources"), dict) else {}
+    inc_sources = incoming.get("sources") if isinstance(incoming.get("sources"), dict) else {}
+    for c_src in old_sources.values():
+        if isinstance(c_src, dict) and _parse_iso_dt(c_src.get("last_failure_at")) is not None:
+            has_floor = True
+    if not has_floor:
+        return True
+    for src in set(old_sources.keys()) | set(inc_sources.keys()):
+        c_src = old_sources.get(src) if isinstance(old_sources.get(src), dict) else None
+        src_floor_raw = _max_iso_str(global_floor, c_src.get("last_failure_at") if c_src is not None else None)
+        src_floor = _parse_iso_dt(src_floor_raw)
+        if src_floor is None:
+            continue
+        n_src = inc_sources.get(src) if isinstance(inc_sources.get(src), dict) else None
+        if n_src is None:
+            return False
+        ws = _parse_iso_dt(n_src.get("clean_window_start"))
+        pa = _parse_iso_dt(n_src.get("clean_published_at"))
+        if ws is None or pa is None or ws < src_floor or pa <= src_floor:
+            return False
+    return True
 
 
 def _healthy_proves_post_outage(existing: dict[str, Any], incoming: dict[str, Any]) -> bool:
@@ -621,6 +696,13 @@ def _persist_monitor_state_monotonic(
             old_outage_id = str(existing.get("outage_id") or "")
             old_fp = str(existing.get("outage_fingerprint") or "")
             old_tok = str(existing.get("state_token") or "")
+            if new_epoch >= old_epoch and old_active and not new_active:
+                if (
+                    expected_token == "__UNOBSERVED__"
+                    or old_tok != expected_token
+                    or not _healthy_clears_active_outage(existing, next_state)
+                ):
+                    return ("superseded", "")
             same_outage_late_ack = (
                 bool(old_outage_id)
                 and new_outage_id == old_outage_id
@@ -1462,10 +1544,16 @@ def evaluate_dnpl_alert(
                 and ws < we
             ):
                 w_starts.append(ws)
+                next_sources[src]["clean_window_start"] = ws.isoformat()
+            else:
+                next_sources[src].pop("clean_window_start", None)
             s_health = health["sources"].get(src)
             p_dt = _parse_iso_dt(s_health.get("last_frame_published_at")) if isinstance(s_health, dict) else None
             if p_dt is not None:
                 pub_dts.append(p_dt)
+                next_sources[src]["clean_published_at"] = p_dt.isoformat()
+            else:
+                next_sources[src].pop("clean_published_at", None)
         clean_recovery_floor = (
             min(w_starts).isoformat() if len(w_starts) == len(PREVIEW_AUTHORITY_HEALTH_SOURCES) else None
         )
@@ -1532,6 +1620,10 @@ def evaluate_dnpl_alert(
         overall = "both_sources_stopped"
     else:
         overall = "single_source_stopped"
+
+    for ns in next_sources.values():
+        ns.pop("clean_window_start", None)
+        ns.pop("clean_published_at", None)
 
     fingerprint = f"{overall}:{','.join(sorted(failing))}"
     next_state = {
