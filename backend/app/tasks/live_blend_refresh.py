@@ -11333,12 +11333,12 @@ class LiveBlendRefresher:
                                 # them at once, before their next tick needs them.
                                 self._refetch_all_graphs()
                             return retired
-                        except BaseException as exc:
+                        except (Exception, asyncio.CancelledError) as exc:
                             first_error = exc
                             self._redis = None
                             try:
                                 await connection.disconnect()
-                            except BaseException as cleanup_error:
+                            except (Exception, asyncio.CancelledError) as cleanup_error:
                                 # A shutdown may arrive while cleaning up an ordinary
                                 # transport failure. Preserve the first cancellation.
                                 if (isinstance(cleanup_error, asyncio.CancelledError)
@@ -11349,7 +11349,7 @@ class LiveBlendRefresher:
                             self._note_claim_hold("led_idle", held_from, items)
                             try:
                                 await pool.release(connection)
-                            except BaseException as cleanup_error:
+                            except (Exception, asyncio.CancelledError) as cleanup_error:
                                 if (isinstance(cleanup_error, asyncio.CancelledError)
                                         and not isinstance(first_error, asyncio.CancelledError)):
                                     first_error = cleanup_error
@@ -11361,7 +11361,6 @@ class LiveBlendRefresher:
             idx = 0
             remaining_exec_s = PREVIEW_PUBLISH_EXEC_TIMEOUT_S
             reentering = False
-            last_group_s = 0.0
             while idx < len(groups):
                 if _is_preview_authority_stopped(preview):
                     self._note_preview_authority_stopped("settlement", preview)
@@ -11370,7 +11369,7 @@ class LiveBlendRefresher:
                     return prepared
                 reentry_fn = getattr(preview.claim_lock, "reentry", None)
                 lock_cm = (
-                    reentry_fn(est_hold_s=last_group_s, waiter_budget_s=PREVIEW_PUBLISH_LOCK_WAIT_S)
+                    reentry_fn()
                     if reentering and reentry_fn is not None
                     else preview.claim_lock
                 )
@@ -11399,9 +11398,7 @@ class LiveBlendRefresher:
                             while idx < len(groups):
                                 group = groups[idx]
                                 hold_items.extend(group)
-                                group_started = _mono()
                                 prepared.extend(await preview.prepare(group, call, self.preview_stats))
-                                last_group_s = _mono() - group_started
                                 idx += 1
                                 urgent_waiting = getattr(preview.claim_lock, "urgent_waiting", None)
                                 if (idx < len(groups) and not idle
@@ -11409,12 +11406,12 @@ class LiveBlendRefresher:
                                     preview.yielded_claims = getattr(preview, "yielded_claims", 0) + 1
                                     reentering = True
                                     break
-                        except BaseException as exc:
+                        except (Exception, asyncio.CancelledError) as exc:
                             first_error = exc
                             self._redis = None
                             try:
                                 await connection.disconnect()
-                            except BaseException as cleanup_error:
+                            except (Exception, asyncio.CancelledError) as cleanup_error:
                                 # Preserve an incoming CancelledError over any disconnect OSError.
                                 if (isinstance(cleanup_error, asyncio.CancelledError)
                                         and not isinstance(first_error, asyncio.CancelledError)):
@@ -11424,7 +11421,7 @@ class LiveBlendRefresher:
                             self._note_claim_hold("led_idle" if idle else "led_settle", held_from, hold_items)
                             try:
                                 await pool.release(connection)
-                            except BaseException as cleanup_error:
+                            except (Exception, asyncio.CancelledError) as cleanup_error:
                                 if isinstance(first_error, asyncio.CancelledError):
                                     raise first_error
                                 if (isinstance(cleanup_error, asyncio.CancelledError)
@@ -11513,7 +11510,6 @@ class LiveBlendRefresher:
             remaining_exec_s = PREVIEW_PUBLISH_EXEC_TIMEOUT_S
             pending_prepare = prepare_frames is not None
             reentering = False
-            last_group_s = 0.0
             hold_label = ("pub_receipt" if refused is not None
                           else "pub_prep" if prepare_frames is not None else "pub_frames")
             published = 0
@@ -11528,10 +11524,7 @@ class LiveBlendRefresher:
                 if refused is not None and urgent is not None:
                     lock_cm = urgent()
                 elif reentering and reentry_fn is not None:
-                    lock_cm = reentry_fn(
-                        est_hold_s=last_group_s,
-                        waiter_budget_s=PREVIEW_PUBLISH_LOCK_WAIT_S,
-                    )
+                    lock_cm = reentry_fn()
                 else:
                     lock_cm = preview.claim_lock
                 async with contextlib.AsyncExitStack() as lock_stack:
@@ -11588,12 +11581,10 @@ class LiveBlendRefresher:
                                 while idx < len(groups):
                                     group = groups[idx]
                                     hold_frames.extend(group)
-                                    group_started = _mono()
                                     await preview.execute(
                                         group, self._preview_call(connection), event_channel,
                                         self.preview_stats, **extra,
                                     )
-                                    last_group_s = _mono() - group_started
                                     idx += 1
                                     urgent_waiting = getattr(preview.claim_lock, "urgent_waiting", None)
                                     if (idx < len(groups)
@@ -11629,12 +11620,12 @@ class LiveBlendRefresher:
                                 )
                                 published, fenced, owner = await connection.read_response()
                                 break
-                        except BaseException as exc:
+                        except (Exception, asyncio.CancelledError) as exc:
                             first_error = exc
                             self._redis = None
                             try:
                                 await connection.disconnect()
-                            except BaseException as cleanup_error:
+                            except (Exception, asyncio.CancelledError) as cleanup_error:
                                 # Preserve an incoming CancelledError over any disconnect OSError.
                                 if (isinstance(cleanup_error, asyncio.CancelledError)
                                         and not isinstance(first_error, asyncio.CancelledError)):
@@ -11644,7 +11635,7 @@ class LiveBlendRefresher:
                             self._note_claim_hold(hold_label, held_from, hold_frames)
                             try:
                                 await pool.release(connection)
-                            except BaseException as cleanup_error:
+                            except (Exception, asyncio.CancelledError) as cleanup_error:
                                 if isinstance(first_error, asyncio.CancelledError):
                                     raise first_error
                                 if (isinstance(cleanup_error, asyncio.CancelledError)

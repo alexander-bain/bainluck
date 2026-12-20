@@ -252,3 +252,70 @@ def test_a_long_claim_hold_is_logged_with_what_it_held(caplog, monkeypatch):
     assert len(lines) == 1
     assert "label=led_settle held_ms=580 items=3 events=2" in lines[0]
     assert refresher._claim_holds["led_settle"][2] == pytest.approx(0.5805)
+
+
+# ── reentry() queue (Call 516: _urgent -> _reentry -> _waiters, FIFO each) ──
+
+@pytest.mark.asyncio
+async def test_reentry_runs_after_urgent_and_before_ordinary_waiters_fifo():
+    lock, order = PriorityLock(), []
+
+    async def take(name, mode="ordinary", hold=0.0):
+        if mode == "urgent":
+            ctx = lock.urgent()
+        elif mode == "reentry":
+            ctx = lock.reentry()
+        else:
+            ctx = lock
+        async with ctx:
+            order.append(name)
+            if hold:
+                await asyncio.sleep(hold)
+
+    holder = asyncio.create_task(take("holder", hold=0.02))
+    await asyncio.sleep(0)
+    ord1 = asyncio.create_task(take("ord1"))
+    re1 = asyncio.create_task(take("re1", mode="reentry"))
+    re2 = asyncio.create_task(take("re2", mode="reentry"))
+    urg1 = asyncio.create_task(take("urg1", mode="urgent"))
+    urg2 = asyncio.create_task(take("urg2", mode="urgent"))
+    ord2 = asyncio.create_task(take("ord2"))
+    await asyncio.gather(holder, ord1, re1, re2, urg1, urg2, ord2)
+    assert order == ["holder", "urg1", "urg2", "re1", "re2", "ord1", "ord2"]
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_reentry_waiter_leaves_the_queue_cleanly():
+    lock, order = PriorityLock(), []
+    holder = asyncio.create_task(_holder(lock, order, "holder", 0.02))
+    await asyncio.sleep(0)
+
+    async def re_waiter(name):
+        async with lock.reentry():
+            order.append(name)
+
+    gone = asyncio.create_task(re_waiter("gone"))
+    kept = asyncio.create_task(re_waiter("kept"))
+    ord1 = asyncio.create_task(_holder(lock, order, "ord1"))
+    await asyncio.sleep(0)
+    gone.cancel()
+    await asyncio.gather(holder, kept, ord1)
+    with pytest.raises(asyncio.CancelledError):
+        await gone
+    assert order == ["holder", "kept", "ord1"] and not lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_a_reentry_waiter_cancelled_as_granted_passes_the_lock_on():
+    lock, order = PriorityLock(), []
+    await lock.acquire()
+    re1 = asyncio.create_task(lock.acquire(reentry=True))
+    ord1 = asyncio.create_task(_holder(lock, order, "ord1"))
+    await asyncio.sleep(0)
+    lock.release()  # hands the lock to `re1`...
+    re1.cancel()    # ...which is cancelled before it resumes
+    with pytest.raises(asyncio.CancelledError):
+        await re1
+    await asyncio.wait_for(ord1, 1)
+    assert order == ["ord1"] and not lock.locked()

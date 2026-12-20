@@ -24,13 +24,15 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
-import time
 
 
 class PriorityLock:
-    """`asyncio.Lock` (``async with lock``, ``locked()``) plus ``urgent()`` and ``reentry()``."""
+    """`asyncio.Lock` (``async with lock``, ``locked()``) plus ``urgent()`` and ``reentry()``.
 
-    _REENTRY_SAFETY_MARGIN_S = 0.05
+    Priority order: ``_urgent`` (FIFO) -> ``_reentry`` (FIFO) -> ``_waiters`` (FIFO).
+    ``reentry()`` resumes an interrupted multi-event batch ahead of newly queued
+    ordinary waiters while still yielding to urgent receipt previews.
+    """
 
     def __init__(self) -> None:
         self._locked = False
@@ -41,28 +43,18 @@ class PriorityLock:
     def locked(self) -> bool:
         return self._locked
 
-    async def acquire(
-        self,
-        urgent: bool = False,
-        *,
-        reentry: bool = False,
-        est_hold_s: float = 0.0,
-        waiter_budget_s: float = 1.0,
-    ) -> bool:
+    async def acquire(self, urgent: bool = False, *, reentry: bool = False) -> bool:
         if not self._locked and not self._waiters and not self._reentry and not self._urgent:
             self._locked = True
             return True
-        waiter = asyncio.get_running_loop().create_future()
         if urgent:
             queue = self._urgent
-            entry = waiter
         elif reentry:
             queue = self._reentry
-            entry = (waiter, est_hold_s, waiter_budget_s)
         else:
             queue = self._waiters
-            entry = (waiter, time.monotonic())
-        queue.append(entry)
+        waiter = asyncio.get_running_loop().create_future()
+        queue.append(waiter)
         try:
             await waiter
         except asyncio.CancelledError:
@@ -71,43 +63,19 @@ class PriorityLock:
                 self.release()
             else:
                 with contextlib.suppress(ValueError):
-                    queue.remove(entry)
+                    queue.remove(waiter)
             raise
         return True
-
-    def _prune_front(self, queue: collections.deque, *, tuple_entry: bool) -> None:
-        while queue:
-            front = queue[0]
-            fut = front[0] if tuple_entry else front
-            if fut.done():
-                queue.popleft()
-            else:
-                return
 
     def release(self) -> None:
         if not self._locked:
             raise RuntimeError("Lock is not acquired.")
-        self._prune_front(self._urgent, tuple_entry=False)
-        if self._urgent:
-            self._urgent.popleft().set_result(True)  # ownership moves; still locked
-            return
-        self._prune_front(self._reentry, tuple_entry=True)
-        self._prune_front(self._waiters, tuple_entry=True)
-        if self._reentry and self._waiters:
-            _, est_hold_s, budget_s = self._reentry[0]
-            _, w_enqueued_at = self._waiters[0]
-            w_elapsed = time.monotonic() - w_enqueued_at
-            if w_elapsed + est_hold_s >= budget_s - self._REENTRY_SAFETY_MARGIN_S:
-                self._waiters.popleft()[0].set_result(True)
-            else:
-                self._reentry.popleft()[0].set_result(True)
-            return
-        if self._reentry:
-            self._reentry.popleft()[0].set_result(True)
-            return
-        if self._waiters:
-            self._waiters.popleft()[0].set_result(True)
-            return
+        for queue in (self._urgent, self._reentry, self._waiters):
+            while queue:
+                waiter = queue.popleft()
+                if not waiter.done():
+                    waiter.set_result(True)  # ownership moves; still locked
+                    return
         self._locked = False
 
     def urgent_waiting(self) -> bool:
@@ -119,7 +87,7 @@ class PriorityLock:
         if not self._locked or not self.urgent_waiting():
             return False
         waiter = asyncio.get_running_loop().create_future()
-        self._waiters.appendleft((waiter, 0.0))
+        self._waiters.appendleft(waiter)
         self.release()
         try:
             # Shielded: a cancellation must not cancel the hand-back itself.
@@ -149,8 +117,8 @@ class PriorityLock:
             self.release()
 
     @contextlib.asynccontextmanager
-    async def reentry(self, *, est_hold_s: float = 0.0, waiter_budget_s: float = 1.0):
-        await self.acquire(reentry=True, est_hold_s=est_hold_s, waiter_budget_s=waiter_budget_s)
+    async def reentry(self):
+        await self.acquire(reentry=True)
         try:
             yield
         finally:

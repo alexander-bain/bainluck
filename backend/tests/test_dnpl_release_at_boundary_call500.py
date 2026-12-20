@@ -1,27 +1,27 @@
-"""#14652 (Call 500 / Call 512): release-at-boundary for preview claim lock.
+"""#14652 (Call 500 / Call 512 / Call 516): release-at-boundary with pure _reentry FIFO.
 
 Ordinary multi-event ledger batches release their clean Redis socket and
 ``claim_lock`` at settled whole-event boundaries whenever an urgent receipt
-preview is waiting, pausing (not resetting) their execution budget and
-re-entering at the tail of the ordinary FIFO queue.
+preview is waiting, pause (do not reset) their execution budget, and resume via
+``PriorityLock.reentry()`` (priority: ``_urgent`` -> ``_reentry`` -> ``_waiters``,
+FIFO inside each queue) with no duration prediction heuristic.
 
 Covers:
-1. Two ordinary events + two urgent arrivals + third urgent + ordinary waiter
-   under a 1-socket ``BlockingConnectionPool`` with concurrent committed send.
-2. Checker Case 1 (#14652#issuecomment-7880784332): reversed durations where
-   ordinary ``D`` (30 ms) is shorter than continuation ``A2`` (280 ms).
-3. Checker Case 2 (#14652#issuecomment-7880784332): three 210 ms groups with
-   a new 700 ms urgent and 30 ms ordinary waiter at the start of groups 1 & 2.
-4. Whole-event atomicity: a multi-frame event is never split.
-5. Execution budget pauses while waiting and is NOT reset.
-6. Cancellation during an uncertain Redis reply disconnects the socket, clears
-   ``_redis``, releases ``claim_lock``, leaves zero in-use connections, and
-   never replays.
-7. Authority stop observed after a boundary yield halts remaining groups.
-8. ``_prepare_ledger_previews`` separates lock-wait vs execution budgets,
-   yields at settled event boundaries when urgent is waiting, and keeps
-   ``idle`` capacity retirement batches atomic.
-9. Both ``kalshi`` and ``polymarket`` behave identically.
+1. Two ordinary events + three urgent arrivals + ordinary waiter + committed
+   send on a 1-socket ``BlockingConnectionPool``.
+2. Checker 1-slot Cases 1 & 2 (#14652#issuecomment-7880784332): documents the
+   exact non-clairvoyant tradeoff under pure ``_reentry`` FIFO (interrupted
+   batch resumes ahead of ``D``; ``D`` times out cleanly at ``lock_wait`` with
+   zero disconnects/replays while all urgent previews and batch events finish).
+3. Checker 2-slot regressions (#16285#issuecomment-7888087834 and
+   #16285#issuecomment-7888290403): ``B=710ms``, ``B=780ms``,
+   ``A1=100/A2=25``, and ``A1=190/A2=25``.
+4. Coordinator urgent cross-feed (both feed orders), 50/50 settlement, and
+   reversed 280/50 settlement (#16285#issuecomment-7888272129, both orders).
+5. Whole-event atomicity, paused-not-reset execution budget, authority stop
+   after yield, 9-event cancellation with disconnect ``OSError``,
+   ``_prepare_ledger_previews`` separated budgets + atomic ``idle`` batch, and
+   both ``kalshi`` and ``polymarket``.
 """
 
 from __future__ import annotations
@@ -229,8 +229,12 @@ async def test_release_at_boundary_serves_urgents_ordinary_and_committed_without
 
 
 @pytest.mark.asyncio
-async def test_checker_case_1_reversed_durations_finishes_all_waiters(monkeypatch):
-    """Checker Case 1 (#14652#issuecomment-7880784332): D (30ms) and A2 (280ms) both finish."""
+async def test_checker_1slot_case_1_pure_reentry_keeps_batch_and_exposes_lost_d(monkeypatch):
+    """Call 516 (#14652#issuecomment-7880784332): pure _reentry resumes A2 ahead of D.
+
+    Keep the lost ordinary waiter ``D`` explicit: A1, B, C, A2, F finish with
+    zero disconnects or replays; D hits a clean lock-wait timeout.
+    """
     stats = {"sends": 0, "disconnects": 0, "order": []}
     lock = PriorityLock()
 
@@ -270,16 +274,18 @@ async def test_checker_case_1_reversed_durations_finishes_all_waiters(monkeypatc
     t_f = asyncio.create_task(worker._publish_previews([_frame(401)]))
     await asyncio.gather(t_a, t_b, t_c, t_d, t_f)
 
-    assert worker.preview_stats["published"] == 6
-    assert worker.preview_stats["publish_errors"] == 0
-    assert stats["sends"] == 6
+    assert stats["order"] == ["A1", "B", "C", "A2", "F"]
+    assert worker.preview_stats["published"] == 5
+    assert worker.preview_stats["publish_errors"] == 1  # ordinary D timed out at lock_wait
+    assert stats["sends"] == 5
     assert stats["disconnects"] == 0
-    assert stats["order"] == ["A1", "B", "C", "D", "A2", "F"]
+    assert worker._redis is client
+    assert not lock.locked()
 
 
 @pytest.mark.asyncio
-async def test_checker_case_2_three_groups_with_repeated_700ms_urgents(monkeypatch):
-    """Checker Case 2 (#14652#issuecomment-7880784332): all 7 arrivals finish without errors."""
+async def test_checker_1slot_case_2_pure_reentry_keeps_all_groups_and_urgents(monkeypatch):
+    """Call 516 (#14652#issuecomment-7880784332): A1, U1, A2, U2, A3 finish; D1 & D2 miss cleanly."""
     stats = {"sends": 0, "disconnects": 0, "order": []}
     lock = PriorityLock()
 
@@ -324,11 +330,13 @@ async def test_checker_case_2_three_groups_with_repeated_700ms_urgents(monkeypat
     await asyncio.gather(t_a, t_u1, t_d1)
     await asyncio.gather(*extra_tasks)
 
-    assert worker.preview_stats["published"] == 7
-    assert worker.preview_stats["publish_errors"] == 0
-    assert stats["sends"] == 7
+    assert stats["order"] == ["A1", "U1", "A2", "U2", "A3"]
+    assert worker.preview_stats["published"] == 5
+    assert worker.preview_stats["publish_errors"] == 2  # D1 & D2 timed out cleanly at lock_wait
+    assert stats["sends"] == 5
     assert stats["disconnects"] == 0
-    assert stats["order"] == ["A1", "U1", "D1", "A2", "U2", "D2", "A3"]
+    assert worker._redis is client
+    assert not lock.locked()
 
 
 @pytest.mark.asyncio
@@ -600,8 +608,9 @@ async def test_prepare_ledger_previews_keeps_idle_capacity_batch_atomic(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_checker_2slot_case_1_keeps_both_ordinary_events_waiter_and_committed(monkeypatch):
-    """Checker 2-slot #1 (#16285#issuecomment-7888087834): A1, B, committed, A2, D all finish."""
+@pytest.mark.parametrize("b_ms", [710, 780])
+async def test_checker_2slot_case_1_keeps_both_ordinary_events_waiter_and_committed(monkeypatch, b_ms):
+    """Checker 2-slot #1 (#16285#issuecomment-7888087834 & -7888290403): B=710ms and B=780ms."""
     stats = {"sends": 0, "disconnects": 0, "order": [], "committed_ok": 0}
     lock = PriorityLock()
 
@@ -614,7 +623,7 @@ async def test_checker_2slot_case_1_keeps_both_ordinary_events_waiter_and_commit
 
     pool = _make_pool(handler, stats, max_connections=2)
     client = SimpleNamespace(connection_pool=pool)
-    durations = {101: 0.120, 102: 0.050, 201: 0.710, 301: 0.360}
+    durations = {101: 0.120, 102: 0.050, 201: b_ms / 1000.0, 301: 0.360}
     names = {101: "A1", 102: "A2", 201: "B", 301: "D"}
 
     async def execute_fn(frames, call, channel, pstats, **kwargs):
@@ -661,8 +670,17 @@ async def test_checker_2slot_case_1_keeps_both_ordinary_events_waiter_and_commit
 
 
 @pytest.mark.asyncio
-async def test_checker_2slot_case_2_keeps_a2_and_both_ordinary_waiters(monkeypatch):
-    """Checker 2-slot #2 (#16285#issuecomment-7888087834): combined waiters ahead of A2 do not starve A2."""
+@pytest.mark.parametrize(
+    "a1_ms,a2_ms,urg_ms,d1_ms,d2_ms",
+    [
+        (100, 25, 240, 170, 170),  # #16285#issuecomment-7888087834
+        (190, 25, 220, 145, 260),  # #16285#issuecomment-7888290403
+    ],
+)
+async def test_checker_2slot_case_2_keeps_a2_and_both_ordinary_waiters(
+    monkeypatch, a1_ms, a2_ms, urg_ms, d1_ms, d2_ms
+):
+    """Checker 2-slot #2: combined waiters ahead of A2 do not starve A2."""
     stats = {"sends": 0, "disconnects": 0, "order": [], "committed_ok": 0}
     lock = PriorityLock()
 
@@ -675,7 +693,15 @@ async def test_checker_2slot_case_2_keeps_a2_and_both_ordinary_waiters(monkeypat
 
     pool = _make_pool(handler, stats, max_connections=2)
     client = SimpleNamespace(connection_pool=pool)
-    durations = {101: 0.100, 102: 0.025, 201: 0.240, 202: 0.240, 203: 0.240, 301: 0.170, 302: 0.170}
+    durations = {
+        101: a1_ms / 1000.0,
+        102: a2_ms / 1000.0,
+        201: urg_ms / 1000.0,
+        202: urg_ms / 1000.0,
+        203: urg_ms / 1000.0,
+        301: d1_ms / 1000.0,
+        302: d2_ms / 1000.0,
+    }
     names = {101: "A1", 102: "A2", 201: "B", 202: "C", 203: "E", 301: "D1", 302: "D2"}
 
     async def execute_fn(frames, call, channel, pstats, **kwargs):
@@ -780,8 +806,12 @@ async def test_coordinator_urgent_cross_feed_yield_sends_1_4_2_3(monkeypatch, fi
 
 
 @pytest.mark.asyncio
-async def test_coordinator_settlement_preserves_both_frames_and_ordinary_publish(monkeypatch):
-    """Coordinator finding (#16285#issuecomment-7888137019): settle 2x50ms + 550ms urgent + 650ms ordinary."""
+@pytest.mark.parametrize("first_src,second_src", [("kalshi", "polymarket"), ("polymarket", "kalshi")])
+@pytest.mark.parametrize("a1_ms,a2_ms,urg_ms", [(50, 50, 550), (280, 50, 480)])
+async def test_coordinator_settlement_preserves_both_frames_and_ordinary_publish(
+    monkeypatch, first_src, second_src, a1_ms, a2_ms, urg_ms
+):
+    """Coordinator findings (#16285#issuecomment-7888137019 & -7888272129): 50/50 and reversed 280/50 settlement."""
     stats = {"sends": 0, "disconnects": 0, "order": []}
     lock = PriorityLock()
 
@@ -794,38 +824,43 @@ async def test_coordinator_settlement_preserves_both_frames_and_ordinary_publish
     async def prepare_fn(items, call, pstats):
         ev = items[0]["event_id"]
         stats["order"].append(("settle", ev))
-        await asyncio.sleep(0.050)
+        await asyncio.sleep((a1_ms if ev == 1 else a2_ms) / 1000.0)
         return [_frame(ev)]
 
     async def execute_fn(frames, call, channel, pstats, **kwargs):
         ev = frames[0]["event_id"]
         stats["order"].append(("urgent" if ev == 201 else "ordinary", ev))
-        await asyncio.sleep(0.550 if ev == 201 else 0.650)
+        await asyncio.sleep((urg_ms if ev == 201 else 650) / 1000.0)
         await call("EXEC", ev)
         pstats["published"] = pstats.get("published", 0) + 1
 
     reg = _make_registry(lock, execute_fn, prepare_fn=prepare_fn)
-    worker = LiveBlendRefresher("kalshi")
-    worker._redis = client
+    w_settle = LiveBlendRefresher(first_src)
+    w_other = LiveBlendRefresher(second_src)
+    w_settle._redis = client
+    w_other._redis = client
     monkeypatch.setattr(blend_preview, "registry", lambda: reg)
-    monkeypatch.setattr(worker, "_client", lambda: client)
+    monkeypatch.setattr(w_settle, "_client", lambda: client)
+    monkeypatch.setattr(w_other, "_client", lambda: client)
 
     async def prep_urg():
         return [_frame(201)]
 
-    t_settle = asyncio.create_task(worker._prepare_ledger_previews([
+    t_settle = asyncio.create_task(w_settle._prepare_ledger_previews([
         {"ledger_op": "settle", "event_id": 1},
         {"ledger_op": "settle", "event_id": 2},
     ]))
     await asyncio.sleep(0.002)
-    t_urg = asyncio.create_task(worker._publish_previews([], prepare_frames=prep_urg, refused=lambda *_: None))
+    t_urg = asyncio.create_task(w_other._publish_previews([], prepare_frames=prep_urg, refused=lambda *_: None))
     await asyncio.sleep(0.010)
-    t_ord = asyncio.create_task(worker._publish_previews([_frame(301)]))
+    t_ord = asyncio.create_task(w_other._publish_previews([_frame(301)]))
     settled, _, _ = await asyncio.gather(t_settle, t_urg, t_ord)
 
     assert [f["event_id"] for f in settled] == [1, 2]
-    assert worker.preview_stats["published"] == 2
-    assert worker.preview_stats["publish_errors"] == 0
+    assert stats["order"] == [("settle", 1), ("urgent", 201), ("settle", 2), ("ordinary", 301)]
+    assert w_other.preview_stats["published"] == 2
+    assert w_settle.preview_stats["publish_errors"] == 0
+    assert w_other.preview_stats["publish_errors"] == 0
     assert stats["disconnects"] == 0
     assert not lock.locked()
     assert len(pool._in_use_connections) == 0
