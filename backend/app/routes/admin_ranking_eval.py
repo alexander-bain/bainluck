@@ -4809,18 +4809,21 @@ async def post_unified_label_answer(
     )
 
     if body.batch_id.startswith(guess_ideas.IDEAS_PREFIX):
-        existing_item_rows = (
-            await db.execute(
-                select(RankingGrade).where(
-                    RankingGrade.surface == surface,
-                    RankingGrade.slate_id == body.batch_id,
-                    RankingGrade.grader == grader,
-                    RankingGrade.item_key == body.item_key,
-                )
-            )
-        ).scalars().all()
-        if existing_item_rows:
-            counted_answer = str(first_grades(existing_item_rows)[0]["grade"])
+        try:
+            dialect_name = db.get_bind().dialect.name
+        except Exception:
+            dialect_name = ""
+        if dialect_name == "postgresql":
+            raw_lock = hashlib.sha256(
+                f"ideas:{surface}:{body.batch_id}:{grader}:{body.item_key}".encode()
+            ).digest()
+            lock_id = int.from_bytes(raw_lock[:8], "big", signed=True)
+            await db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_id})
+
+        async def _ideas_existing_response(
+            rows_for_item: list[RankingGrade],
+        ) -> dict[str, Any]:
+            counted_answer = str(first_grades(rows_for_item)[0]["grade"])
             if counted_answer != answer:
                 raise HTTPException(
                     status_code=409,
@@ -4864,6 +4867,127 @@ async def post_unified_label_answer(
                     slate_cache=slate_cache,
                 ),
             }
+
+        existing_item_rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == surface,
+                    RankingGrade.slate_id == body.batch_id,
+                    RankingGrade.grader == grader,
+                    RankingGrade.item_key == body.item_key,
+                ).order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+            )
+        ).scalars().all()
+        if existing_item_rows:
+            return await _ideas_existing_response(list(existing_item_rows))
+
+        grade = build_ranking_grade(
+            slate_id=body.batch_id,
+            surface=surface,
+            grader=grader,
+            expert=is_expert,
+            position=body.position,
+            item_key=body.item_key,
+            grade=encoded_grade,
+            note=(body.note or "").strip() or None,
+            served_card=item,
+        )
+        credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
+        db.add(grade)
+        try:
+            if hasattr(db, "flush"):
+                await db.flush()
+            post_rows = (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.surface == surface,
+                        RankingGrade.slate_id == body.batch_id,
+                        RankingGrade.grader == grader,
+                        RankingGrade.item_key == body.item_key,
+                    ).order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+                )
+            ).scalars().all()
+            if post_rows and post_rows[0].id != grade.id:
+                if hasattr(db, "rollback"):
+                    await db.rollback()
+                winner_rows = (
+                    await db.execute(
+                        select(RankingGrade).where(
+                            RankingGrade.surface == surface,
+                            RankingGrade.slate_id == body.batch_id,
+                            RankingGrade.grader == grader,
+                            RankingGrade.item_key == body.item_key,
+                        ).order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+                    )
+                ).scalars().all()
+                if winner_rows:
+                    return await _ideas_existing_response(list(winner_rows))
+                raise HTTPException(
+                    status_code=409,
+                    detail="Another save finished first. Reload this set before answering.",
+                )
+            await db.commit()
+        except OperationalError:
+            if hasattr(db, "rollback"):
+                await db.rollback()
+            winner_rows = (
+                await db.execute(
+                    select(RankingGrade).where(
+                        RankingGrade.surface == surface,
+                        RankingGrade.slate_id == body.batch_id,
+                        RankingGrade.grader == grader,
+                        RankingGrade.item_key == body.item_key,
+                    ).order_by(RankingGrade.graded_at.asc(), RankingGrade.id.asc())
+                )
+            ).scalars().all()
+            if winner_rows:
+                return await _ideas_existing_response(list(winner_rows))
+            raise HTTPException(
+                status_code=503,
+                detail="Could not save. Refresh and try again.",
+            ) from None
+
+        grader_rows = (
+            await db.execute(
+                select(RankingGrade).where(
+                    RankingGrade.surface == surface,
+                    RankingGrade.slate_id == body.batch_id,
+                    RankingGrade.grader == grader,
+                )
+            )
+        ).scalars().all()
+        first_rows = first_grades(grader_rows)
+        first_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_rows}
+        first_answer = first_map.get(body.item_key, answer)
+        answered_keys = set(first_map)
+        answered_check_specs = {
+            chk["item_key"]: chk
+            for chk in mixed
+            if chk.get("check_kind") in ("planted", "known_clean")
+            and chk["item_key"] in answered_keys
+        }
+        return {
+            "status": "ok",
+            "batch_id": body.batch_id,
+            "surface": surface,
+            "item_key": body.item_key,
+            "position": body.position,
+            "answer": first_answer,
+            "grader": grader,
+            "expert": is_expert,
+            "check_feedback": evaluate_single_check_answer(item, first_answer),
+            **credit,
+            "check_score": compute_check_score(
+                score_labeler_checks(first_map, answered_check_specs)
+            ),
+            "daily_streak": await _compute_helper_daily_streak(
+                db,
+                grader,
+                allowed_categories=allowed_categories,
+                owner_kept_cards=owner_kept_cards,
+                slate_cache=slate_cache,
+            ),
+        }
 
     grade = build_ranking_grade(
         slate_id=body.batch_id,

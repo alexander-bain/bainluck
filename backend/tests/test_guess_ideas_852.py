@@ -977,7 +977,7 @@ async def test_seeded_two_row_history_preserves_rows_and_uses_first_valid_everyw
     ) as c:
         detail = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
         item0 = detail["items"][0]
-        t0 = datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone.utc)
+        t0 = datetime(2025, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
         t1 = t0 if tied_timestamps else t0 + timedelta(seconds=1)
         g1 = routes.build_ranking_grade(
             slate_id=SET,
@@ -1065,3 +1065,199 @@ async def test_pre_save_409_wording_refusal_inserts_zero_rows_and_allows_retry(s
             await c.post(ROOT + "/answers", headers=auth("f"), json=ok_vote)
         ).status_code == 200
         assert db.query(RankingGrade).filter_by(slate_id=SET).count() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first_ans,second_ans",
+    [("great", "great"), ("keep", "keep"), ("great", "keep"), ("keep", "great")],
+)
+async def test_overlapping_ideas_post_retains_single_winner_on_file_sqlite(
+    tmp_path, monkeypatch, first_ans, second_ans
+):
+    """Two concurrent POSTs after empty reads must leave exactly one stored row."""
+    import asyncio
+    from sqlalchemy import create_engine, event, select
+    from sqlalchemy.orm import sessionmaker
+    from app.services.database import get_db, get_db_rw
+
+    db_path = tmp_path / "ideas_race.db"
+    engine = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False, "timeout": 5},
+    )
+
+    @event.listens_for(engine, "connect")
+    def _wal(conn, _rec):
+        cur = conn.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA busy_timeout=5000")
+        cur.close()
+
+    RankingGrade.__table__.create(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+
+    entered_a = asyncio.Event()
+    b_read_zero = asyncio.Event()
+    a_committed = asyncio.Event()
+    empty_reads = 0
+
+    class _RaceSessionAdapter:
+        def __init__(self, s, req_tag: str):
+            self._s = s
+            self._req_tag = req_tag
+
+        def get_bind(self):
+            return self._s.get_bind()
+
+        async def execute(self, stmt, params=None):
+            nonlocal empty_reads
+            res = self._s.execute(stmt, params or {})
+            text_sql = str(stmt)
+            if "ranking_grades" in text_sql and "item_key" in text_sql and "ORDER BY" in text_sql:
+                # Pause A right after its initial empty read; let B also read 0
+                peek = list(res.scalars().all())
+                if not peek and self._req_tag == "A" and empty_reads == 0:
+                    empty_reads += 1
+                    entered_a.set()
+                    await b_read_zero.wait()
+                elif not peek and self._req_tag == "B" and empty_reads == 1:
+                    empty_reads += 1
+                    b_read_zero.set()
+                    await a_committed.wait()
+                class _Res:
+                    def scalars(self_inner):
+                        return self_inner
+                    def all(self_inner):
+                        return peek
+                return _Res()
+            return res
+
+        def add(self, obj):
+            self._s.add(obj)
+
+        async def flush(self):
+            self._s.flush()
+
+        async def commit(self):
+            self._s.commit()
+            if self._req_tag == "A":
+                a_committed.set()
+
+        async def rollback(self):
+            self._s.rollback()
+
+    tags = iter(["A", "B"])
+
+    async def _override_db():
+        tag = next(tags, "other")
+        s = factory()
+        try:
+            yield _RaceSessionAdapter(s, tag)
+        finally:
+            s.close()
+
+    prev_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+
+    monkeypatch.setattr(routes, "_resolve_label_grader", lambda _req, _g=None: "user:901")
+    monkeypatch.setattr(routes, "_check_admin_secret", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "app.routes.admin_utils.account_access_level",
+        lambda _req: "labeler",
+    )
+
+    async def _none(*_a, **_kw):
+        return None
+
+    async def _empty_set(*_a, **_kw):
+        return set()
+
+    async def _zero(*_a, **_kw):
+        return 0
+
+    async def _empty_dict(*_a, **_kw):
+        return {}
+
+    async def _spec_pair(*_a, **_kw):
+        return spec, None
+
+    monkeypatch.setattr(routes, "_caller_allowed_categories", _none)
+    monkeypatch.setattr(routes, "_load_owner_kept_triage_cards", _empty_set)
+    monkeypatch.setattr(routes, "_resolve_label_batch_spec", _spec_pair)
+    monkeypatch.setattr(routes, "_compute_helper_daily_streak", _zero)
+    monkeypatch.setattr(routes.cu_inbox_service, "ordinary_credit", _empty_dict)
+
+    item_title = "Will the Harbor ferry arrive on time?"
+    spec = {
+        "batch_id": SET,
+        "surface": ideas.SURFACE_LABEL_TRIAGE,
+        "question_kind": "keep_fix_drop",
+        "title": "Race ideas set",
+        "short_label": "Race ideas",
+        "intro": "",
+        "instructions": [],
+        "total_items": 1,
+        "items": [
+            {
+                "item_key": "fun:kalshi:race-1",
+                "position": 1,
+                "kind": "keep_fix_drop",
+                "prompt": "Would you want to guess the chance?",
+                "card": {
+                    "title": item_title,
+                    "category": "weather",
+                    "date_line": "",
+                    "layout": "bare",
+                    "preview_rows": [],
+                    "what_to_check": [],
+                    "footer_note": "",
+                },
+            }
+        ],
+    }
+    monkeypatch.setattr(routes, "get_mixed_batch_items", lambda *_a, **_kw: list(spec["items"]))
+
+    body_a = {
+        "batch_id": SET,
+        "item_key": "fun:kalshi:race-1",
+        "position": 1,
+        "answer": first_ans,
+        "displayed_title_sha256": ideas.title_sha256(item_title),
+    }
+    body_b = {**body_a, "answer": second_ans}
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as c:
+            task_a = asyncio.create_task(c.post(ROOT + "/answers", json=body_a))
+            await asyncio.wait_for(entered_a.wait(), timeout=5)
+            task_b = asyncio.create_task(c.post(ROOT + "/answers", json=body_b))
+            res_a, res_b = await asyncio.wait_for(
+                asyncio.gather(task_a, task_b), timeout=5
+            )
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(prev_overrides)
+        engine.dispose()
+
+    statuses = sorted([res_a.status_code, res_b.status_code])
+    if first_ans == second_ans:
+        assert statuses == [200, 200], (res_a.status_code, res_a.text, res_b.status_code, res_b.text)
+        assert res_a.json()["answer"] == first_ans
+        assert res_b.json()["answer"] == first_ans
+    else:
+        assert statuses == [200, 409], (res_a.status_code, res_a.text, res_b.status_code, res_b.text)
+        winner_res = res_a if res_a.status_code == 200 else res_b
+        loser_res = res_b if res_a.status_code == 200 else res_a
+        assert "Already saved as" in loser_res.json()["detail"]
+        assert winner_res.json()["answer"] == first_ans
+
+    verify_engine = create_engine(f"sqlite:///{db_path}")
+    with sessionmaker(verify_engine)() as vs:
+        rows = list(vs.execute(select(RankingGrade)).scalars().all())
+    verify_engine.dispose()
+    assert len(rows) == 1
+    assert rows[0].grade == routes.encode_label_grade(ideas.SURFACE_LABEL_TRIAGE, first_ans)
