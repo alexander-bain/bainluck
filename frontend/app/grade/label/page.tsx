@@ -195,6 +195,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const comparing = batchDetail?.batch_id === FUN_CHOICE;
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
   const [staleWordingReload, setStaleWordingReload] = useState(false);
+  const staleWordingReloadRef = useRef(staleWordingReload);
+  staleWordingReloadRef.current = staleWordingReload;
   const [uncertainIdeasItemKey, setUncertainIdeasItemKey] = useState<string | null>(null);
   const [reconcilingIdeasSave, setReconcilingIdeasSave] = useState(false);
   const [reconcileNotice, setReconcileNotice] = useState<string | null>(null);
@@ -923,7 +925,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         fixTag?: string;
       } = {},
     ) => {
-      if (!batchDetail || !grader || saving || staleWordingReload) return;
+      if (!batchDetail || !grader || saving || staleWordingReloadRef.current) return;
       const item = batchDetail.items[itemIdx];
       if (!item || !hasCardWords(item) || itemLacksCardWords(item)) return;
       const choices = inInbox ? item.choices ?? [] : item.choices ?? batchDetail.choices;
@@ -1082,7 +1084,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, staleWordingReload, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
   );
 
   const handleChoiceTrigger = useCallback(
