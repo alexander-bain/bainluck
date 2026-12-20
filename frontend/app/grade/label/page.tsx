@@ -148,8 +148,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     return () => {
       activeSecret.current = null;
       listRequest.current += 1;
-      detailRequest.current += 1;
-      inFlightDetailBatchIdRef.current = null;
       listedProgressByBatchRef.current.clear();
     };
   }, [secret]);
@@ -189,7 +187,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
   // Returning to the inbox or opening another set invalidates late totals and errors.
   const summaryRequest = useRef(0);
-  useEffect(() => () => { summaryRequest.current += 1; saveRequest.current += 1; }, []);
+  useEffect(() => () => { summaryRequest.current += 1; detailRequest.current += 1; saveRequest.current += 1; inFlightDetailBatchIdRef.current = null; }, []);
   const [nameInput, setNameInput] = useState("");
   const [expert, setExpert] = useState(false);
   const effectiveExpert = isAccountLabeler
@@ -249,7 +247,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             ? activeDetailGraderRaw.trim()
             : null,
         alreadyCompleted: batchDetail.already_completed,
-        knownCompleted: Math.min(batchDetail.total_items, batchDetail.already_completed + sessionSaved),
+        knownCompleted: Math.min(batchDetail.total_items, batchDetail.already_completed + itemIdx),
         totalItems: batchDetail.total_items,
         withdrawnTriples:
           typeof activeDetailWithdrawnRaw === "number" ? activeDetailWithdrawnRaw : undefined,
@@ -471,7 +469,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const standard = available.find((b) => b.completed_count < b.total_items);
           return assigned?.batch_id ?? standard?.batch_id ?? available[0]?.batch_id ?? "";
         });
-        if (!activeDetailInvalidated) setError(null);
+        if (!activeDetailInvalidated && stageRef.current === "intro") setError(null);
         setBatchesError(false);
         setBatchesErrorStatus(null);
       } catch (e: unknown) {
@@ -1315,6 +1313,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       }
     }
   }, [batchDetail]);
+
+  useEffect(() => {
+    if (stage === "intro") {
+      setReconcilingIdeasSave(false);
+      setUncertainIdeasItemKey(null);
+    }
+  }, [stage]);
 
   useEffect(() => {
     if (stage !== "batch" || !batchDetail || searchTask || played) return;

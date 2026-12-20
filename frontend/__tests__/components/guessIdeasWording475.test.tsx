@@ -2612,3 +2612,153 @@ test("429 retry is cancelled when visibilitychange list closes ideas set during 
     jest.useRealTimers();
   }
 });
+
+test("auth renewal during in-flight reconcileIdeasSave clears busy state and yields next card", async () => {
+  mockSecret = "owner-secret-1";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let detailCalls = 0;
+  let resolveReconcile: ((value: unknown) => void) | null = null;
+
+  read.mockImplementation((path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return Promise.resolve({ grader: "Helper", batches: [EXTRA_META] });
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) return Promise.resolve(makeExtraDetail(0));
+      return new Promise((resolve) => {
+        resolveReconcile = resolve;
+      });
+    }
+    return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => {
+      throw new Error("Truncated body");
+    },
+  }));
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  expect(resolveReconcile).not.toBeNull();
+
+  // Renew session secret while reconcileIdeasSave GET is still in flight
+  mockSecret = "owner-secret-2";
+  await act(async () => {
+    root.render(<LabelPage />);
+  });
+
+  await act(async () => {
+    resolveReconcile?.(makeExtraDetail(0));
+  });
+
+  expect(host.textContent).toContain("Nothing was saved for this card.");
+  const keepBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+    b.textContent?.startsWith("Keep"),
+  ) as HTMLButtonElement | undefined;
+  expect(keepBtn?.disabled).toBe(false);
+});
+
+test("auth renewal after 404 or stale-wording 409 preserves recovery banner", async () => {
+  mockSecret = "owner-secret-1";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "Helper", batches: [EXTRA_META] };
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      return makeExtraDetail(0);
+    }
+    return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => "This card changed. Reload this set before answering.",
+  }));
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  expect(host.textContent).toContain("Reload set");
+
+  mockSecret = "owner-secret-2";
+  await act(async () => {
+    root.render(<LabelPage />);
+  });
+
+  expect(host.textContent).toContain("Reload set");
+  expect(host.textContent).toContain("This card changed. Reload this set before answering.");
+});
+
+test("after normal save and reconcile, renewing with completed list closes obsolete card", async () => {
+  mockSecret = "owner-secret-1";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let completed = 0;
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "Helper", batches: [{ ...EXTRA_META, completed_count: completed }] };
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) return makeExtraDetail(0);
+      return makeExtraDetail(1);
+    }
+    return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+  });
+  write
+    .mockImplementationOnce(async (_url, _secret, req) => {
+      completed = 1;
+      const body = JSON.parse(String(req.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "ok",
+          batch_id: EXTRA_BATCH_ID,
+          surface: SURFACE,
+          grader: "Helper",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        }),
+      };
+    })
+    .mockImplementationOnce(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new Error("Truncated body");
+      },
+    }));
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  expect(host.textContent).toContain("Paperport Extra 2");
+
+  // Second save hits truncated 200 -> reconcile returns still-pending card 2
+  await clickButton("Keep");
+  expect(host.textContent).toContain("Paperport Extra 2");
+
+  // Now renew with completed list (2/2) -> must close obsolete card 2
+  completed = 2;
+  mockSecret = "owner-secret-2";
+  await act(async () => {
+    root.render(<LabelPage />);
+  });
+
+  expect(host.textContent).toContain("Past sets (1)");
+  expect(host.textContent).toContain("Finished");
+  expect(host.textContent).not.toContain("Paperport Extra 2");
+  expect(write).toHaveBeenCalledTimes(2);
+});
