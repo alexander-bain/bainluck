@@ -397,6 +397,7 @@ class PreviewReceipt:
         self._wall = wall
         self._on_emit = on_emit
         self._snapshot_task: Optional[Any] = None
+        self._pending_snapshot: Optional[dict[str, Any]] = None
         self._start: Optional[float] = None
         self._from = 0.0
         self._base: dict = {}
@@ -614,14 +615,24 @@ class PreviewReceipt:
             return
         self._schedule_preview_receipt_snapshot(snapshot)
 
+    async def _drain_preview_receipt_snapshots(self) -> None:
+        while self._pending_snapshot is not None:
+            snap = self._pending_snapshot
+            self._pending_snapshot = None
+            await _write_preview_receipt_snapshot(snap)
+
     def _schedule_preview_receipt_snapshot(self, snapshot: dict[str, Any]) -> None:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
+        if self._pending_snapshot is None or should_replace_preview_receipt(
+            self._pending_snapshot, snapshot
+        ):
+            self._pending_snapshot = snapshot
         if self._snapshot_task is not None and not self._snapshot_task.done():
             return
         self._snapshot_task = loop.create_task(
-            _write_preview_receipt_snapshot(snapshot),
+            self._drain_preview_receipt_snapshots(),
             name=f"preview-receipt-snapshot-{self.source}",
         )

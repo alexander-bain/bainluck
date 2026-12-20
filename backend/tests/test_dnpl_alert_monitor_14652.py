@@ -9379,3 +9379,419 @@ def test_shutdown_partial_receipt_does_not_erase_preceding_failed_minute():
             )
             assert rec["status"] == "ok", (impl, src, rec)
             assert rec["ok_ping_sent"] is True
+
+
+@pytest.mark.asyncio
+async def test_failing_shutdown_slice_survives_busy_snapshot_writer(monkeypatch):
+    """Checker FAIL (PR #16280 comment 7881233384): failing close() must survive a pending clean snapshot write."""
+    import asyncio
+    from types import SimpleNamespace
+
+    def _seed_live(store: dict[str, str], ts: datetime, count: int) -> None:
+        for idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=2)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _clean_receipt_dict(source: str, w_end: datetime) -> dict:
+        w_start = w_end - timedelta(seconds=60)
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": 60.0,
+            "published": 20,
+            "committed": 10,
+            "preview_errors": 0,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)) + 100,
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    t0 = T0.replace(microsecond=0)
+    t0_wall = t0.timestamp()
+
+    for src in ("kalshi", "polymarket"):
+        other = "polymarket" if src == "kalshi" else "kalshi"
+        for fail_kind, expected_cat in (
+            ("preview_errors", "preview_errors"),
+            ("authority_refused", "authority_refused"),
+            ("committed_only", "committed_only_fallback"),
+        ):
+            for mode in ("no_yield", "held_first_write", "inverse_fail_roll_clean_close"):
+                reset_dnpl_alert_monitor_fallback_state()
+                lock = threading.Lock()
+                entered_first = threading.Event()
+                release_first = threading.Event()
+                eval_calls = {"n": 0}
+                cli = _FakeRedis()
+
+                class _EvalRedis:
+                    def eval(
+                        self,
+                        script,
+                        numkeys,
+                        key,
+                        payload,
+                        ttl_s,
+                        new_end,
+                        new_emit,
+                        new_fail,
+                        new_partial=0,
+                        _lock=lock,
+                        _cli=cli,
+                        _entered=entered_first,
+                        _release=release_first,
+                        _calls=eval_calls,
+                        _mode=mode,
+                    ):
+                        assert script == _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+                        assert numkeys == 1
+                        with _lock:
+                            _calls["n"] += 1
+                            is_first = _calls["n"] == 1
+                        if is_first and _mode == "held_first_write":
+                            _entered.set()
+                            _release.wait(timeout=0.3)
+                        candidate = json.loads(payload)
+                        with _lock:
+                            if should_replace_preview_receipt(_cli.data.get(key), candidate):
+                                _cli.data[key] = payload
+                                return 1
+                            return 0
+
+                monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda _r=_EvalRedis(): _r)
+
+                # Warm both feeds on clean completed minutes (-180, -120, -60).
+                for idx, offset_s in enumerate((-180, -120, -60)):
+                    ts = t0 + timedelta(seconds=offset_s)
+                    _seed_live(cli.data, ts, 100 + idx * 20)
+                    for s in ("kalshi", "polymarket"):
+                        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(_clean_receipt_dict(s, ts))
+                    w = run_dnpl_alert_check(cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                    if offset_s == -60:
+                        assert w["status"] == "ok"
+
+                # Start real PreviewReceipt with NO on_emit so real _schedule_preview_receipt_snapshot runs.
+                clock = {"wall": t0_wall - 60.0}
+                counters = {"published": 0, "publish_errors": 0, "authority_refused": 0}
+                rcpt = PreviewReceipt(
+                    source=src,
+                    counters=lambda _c=counters: dict(_c),
+                    wall=lambda _clk=clock: _clk["wall"],
+                    mono=lambda _clk=clock: _clk["wall"],
+                )
+                rcpt.roll()
+                clock["wall"] = t0_wall - 5.0
+                counters["published"] = 1
+
+                if mode == "inverse_fail_roll_clean_close":
+                    if fail_kind == "preview_errors":
+                        counters["publish_errors"] = 1
+                    elif fail_kind == "authority_refused":
+                        counters["authority_refused"] = 1
+                    else:
+                        counters["published"] = 0
+                        rcpt.committed({1: SimpleNamespace(recv_mono=clock["wall"])})
+                    clock["wall"] = t0_wall + 0.100
+                    rcpt.roll()
+                    clock["wall"] = t0_wall + 0.102
+                    rcpt.close()
+                else:
+                    clock["wall"] = t0_wall + 0.100
+                    rcpt.roll()
+                    if mode == "held_first_write":
+                        assert await asyncio.to_thread(entered_first.wait, 2.0) is True
+                    clock["wall"] = t0_wall + 0.101
+                    if fail_kind == "preview_errors":
+                        counters["published"] = 20
+                        counters["publish_errors"] = 1
+                    elif fail_kind == "authority_refused":
+                        counters["published"] = 20
+                        counters["authority_refused"] = 1
+                    else:
+                        rcpt.committed({1: SimpleNamespace(recv_mono=clock["wall"])})
+                    clock["wall"] = t0_wall + 0.102
+                    t_close = time.monotonic()
+                    rcpt.close()
+                    # close() must stay non-blocking while the prior write is pending.
+                    assert time.monotonic() - t_close < 0.1
+                    if mode == "held_first_write":
+                        release_first.set()
+
+                assert rcpt._snapshot_task is not None
+                await rcpt._snapshot_task
+
+                # First poll at +5 with clean other feed and fresh bound markers must FAIL.
+                t_poll = t0 + timedelta(seconds=5)
+                _seed_live(cli.data, t_poll, 200)
+                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(_clean_receipt_dict(other, t0))
+                pings: list[str] = []
+                res = run_dnpl_alert_check(
+                    cli,
+                    now=t_poll,
+                    ping_ok=lambda _e, _p=pings: (_p.append("ok") or True),
+                    ping_fail=lambda _e, _p=pings: (_p.append("fail") or True),
+                )
+                assert res["status"] == "alert", (src, fail_kind, mode, res)
+                assert res["category"] == expected_cat, (src, fail_kind, mode, res)
+                assert res["fail_ping_delivered"] is True
+                assert pings == ["fail"]
+
+
+def test_partial_shutdown_receipt_cannot_clear_stop_or_outage():
+    """Checker FAIL (PR #16280 comment 7881253946): partial=True close() slice cannot clear stop, outage, or baseline."""
+    from types import SimpleNamespace
+
+    def _seed_live(store: dict[str, str], ts: datetime, count: int, *, pub_at: datetime | None = None) -> None:
+        for idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (pub_at if pub_at is not None else ts - timedelta(seconds=2)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _set_src_live(store: dict[str, str], src: str, count: int, pub_at: datetime) -> None:
+        store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": 4,
+            "frames_published_total": count,
+            "last_frame_published_at": pub_at.isoformat(),
+            "dyno": "worker-ws.1",
+        })
+
+    def _receipt_dict(
+        source: str,
+        w_start: datetime,
+        w_end: datetime,
+        *,
+        published: int = 20,
+        committed: int = 10,
+        preview_errors: int = 0,
+        authority_refused: int = 0,
+        partial: bool = False,
+    ) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round(max(0.0, (w_end - w_start).total_seconds()), 3),
+            "published": published,
+            "committed": committed,
+            "preview_errors": preview_errors,
+            "authority_refused": authority_refused,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)) + 100,
+            "dyno": "worker-ws.1",
+            "partial": partial,
+        }
+
+    def _make_partial_close(src: str, start_wall: float, pub_wall: float, close_wall: float) -> dict:
+        clock = {"wall": start_wall}
+        counters = {"published": 0, "publish_errors": 0, "authority_refused": 0}
+        emitted: list[dict] = []
+        rcpt = PreviewReceipt(
+            source=src,
+            counters=lambda _c=counters: dict(_c),
+            wall=lambda _clk=clock: _clk["wall"],
+            mono=lambda _clk=clock: _clk["wall"],
+            on_emit=lambda snap, _e=emitted: _e.append(snap),
+        )
+        rcpt.roll()
+        clock["wall"] = pub_wall
+        counters["published"] = 1
+        clock["wall"] = close_wall
+        rcpt.close()
+        assert len(emitted) == 1 and emitted[0]["partial"] is True
+        return emitted[0]
+
+    def _warm_monitor(cli: _FakeRedis, t0: datetime) -> None:
+        for idx, offset_s in enumerate((-240, -180, -120)):
+            ts = t0 + timedelta(seconds=offset_s)
+            _seed_live(cli.data, ts, 100 + idx * 20)
+            for s in ("kalshi", "polymarket"):
+                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                    _receipt_dict(s, ts - timedelta(seconds=60), ts)
+                )
+            w = run_dnpl_alert_check(cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+            if offset_s == -120:
+                assert w["status"] == "ok"
+
+    t0 = T0.replace(microsecond=0)
+    t0_wall = t0.timestamp()
+
+    for src in ("kalshi", "polymarket"):
+        other = "polymarket" if src == "kalshi" else "kalshi"
+
+        # 1. Stop supersession: 0.1s partial shutdown slice must not clear stop; completed [6,60] roll does.
+        reset_dnpl_alert_monitor_fallback_state()
+        cli = _FakeRedis()
+        _warm_monitor(cli, t0)
+        stop_at = t0 - timedelta(seconds=60, milliseconds=250)
+        cli.data[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{src}"] = json.dumps({
+            "source": src,
+            "bound": False,
+            "authority_state": "stopped",
+            "reported_at": stop_at.isoformat(),
+            "reason": "identity_changed",
+            "dyno": "worker-ws.1",
+        })
+        t_fail = t0 - timedelta(seconds=55)
+        _set_src_live(cli.data, src, 150, t0 - timedelta(seconds=61))
+        _set_src_live(cli.data, other, 250, t_fail - timedelta(seconds=1))
+        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+            _receipt_dict(src, t0 - timedelta(seconds=120), t0 - timedelta(seconds=60), published=10, committed=10)
+        )
+        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(
+            _receipt_dict(other, t0 - timedelta(seconds=120), t0 - timedelta(seconds=60))
+        )
+        r_fail = run_dnpl_alert_check(cli, now=t_fail, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        assert r_fail["status"] == "alert" and r_fail["fail_ping_delivered"] is True
+
+        # Quiet completed minute ending 0 keeps outage active at +5.
+        t_5 = t0 + timedelta(seconds=5)
+        _set_src_live(cli.data, src, 150, t0 - timedelta(seconds=61))
+        _set_src_live(cli.data, other, 270, t_5 - timedelta(seconds=1))
+        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+            _receipt_dict(src, t0 - timedelta(seconds=60), t0, published=0, committed=0)
+        )
+        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(
+            _receipt_dict(other, t0 - timedelta(seconds=60), t0)
+        )
+        assert run_dnpl_alert_check(cli, now=t_5, ping_ok=lambda _e: True, ping_fail=lambda _e: True)["status"] == "alert"
+
+        # 0.1s partial shutdown slice [+6, +6.10] with 1 publication and bound marker must withhold OK at +65.
+        partial_snap = _make_partial_close(src, t0_wall + 6.0, t0_wall + 6.05, t0_wall + 6.10)
+        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(partial_snap)
+        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(
+            _receipt_dict(other, t0, t0 + timedelta(seconds=60))
+        )
+        t_65 = t0 + timedelta(seconds=65)
+        _set_src_live(cli.data, src, 151, t0 + timedelta(seconds=6, milliseconds=50))
+        _set_src_live(cli.data, other, 290, t_65 - timedelta(seconds=1))
+        r_partial = run_dnpl_alert_check(cli, now=t_65, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        assert r_partial["status"] == "alert", (src, r_partial)
+        assert r_partial["ok_ping_sent"] is False
+
+        # Completed minute roll [6, 60] (partial=False, published >= 1) clears normally.
+        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+            _receipt_dict(src, t0 + timedelta(seconds=6), t0 + timedelta(seconds=60), published=5, committed=5, partial=False)
+        )
+        r_done = run_dnpl_alert_check(cli, now=t_65, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        assert r_done["status"] == "ok", (src, r_done)
+        assert r_done["ok_ping_sent"] is True
+
+        # 2. Active-outage clearance (all 3 failure classes x 0.1s and 6.1s partial slices).
+        for fail_kind in ("preview_errors", "authority_refused", "committed_only"):
+            for start_offset in (6.0, 0.0):
+                reset_dnpl_alert_monitor_fallback_state()
+                cli = _FakeRedis()
+                _warm_monitor(cli, t0)
+
+                t_fail = t0 - timedelta(seconds=55)
+                _seed_live(cli.data, t_fail, 180)
+                f_kwargs = (
+                    {"published": 20, "committed": 10, "preview_errors": 1}
+                    if fail_kind == "preview_errors"
+                    else {"published": 20, "committed": 10, "authority_refused": 1}
+                    if fail_kind == "authority_refused"
+                    else {"published": 0, "committed": 10}
+                )
+                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                    _receipt_dict(src, t0 - timedelta(seconds=120), t0 - timedelta(seconds=60), **f_kwargs)
+                )
+                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(
+                    _receipt_dict(other, t0 - timedelta(seconds=120), t0 - timedelta(seconds=60))
+                )
+                assert run_dnpl_alert_check(cli, now=t_fail, ping_ok=lambda _e: True, ping_fail=lambda _e: True)["status"] == "alert"
+
+                # Quiet completed minute ending 0.
+                t_5 = t0 + timedelta(seconds=5)
+                _set_src_live(cli.data, src, 180, t0 - timedelta(seconds=61))
+                _set_src_live(cli.data, other, 290, t_5 - timedelta(seconds=1))
+                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                    _receipt_dict(src, t0 - timedelta(seconds=60), t0, published=0, committed=0)
+                )
+                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(
+                    _receipt_dict(other, t0 - timedelta(seconds=60), t0)
+                )
+                assert run_dnpl_alert_check(cli, now=t_5, ping_ok=lambda _e: True, ping_fail=lambda _e: True)["status"] == "alert"
+
+                # Partial shutdown slice with 1 publication and bound marker must NOT clear active outage.
+                p_snap = _make_partial_close(src, t0_wall + start_offset, t0_wall + 6.05, t0_wall + 6.10)
+                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(p_snap)
+                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(
+                    _receipt_dict(other, t0, t0 + timedelta(seconds=60))
+                )
+                t_65 = t0 + timedelta(seconds=65)
+                _set_src_live(cli.data, src, 181, t0 + timedelta(seconds=6, milliseconds=50))
+                _set_src_live(cli.data, other, 310, t_65 - timedelta(seconds=1))
+                r_part = run_dnpl_alert_check(cli, now=t_65, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                assert r_part["status"] == "alert", (src, fail_kind, start_offset, r_part)
+                assert r_part["ok_ping_sent"] is False
+
+                # Completed clean minute (partial=False) clears outage and sends OK.
+                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                    _receipt_dict(src, t0 + timedelta(seconds=6), t0 + timedelta(seconds=60), published=5, committed=5, partial=False)
+                )
+                r_ok = run_dnpl_alert_check(cli, now=t_65, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                assert r_ok["status"] == "ok", (src, fail_kind, start_offset, r_ok)
+                assert r_ok["ok_ping_sent"] is True
+
+        # 3. Baseline-pending clearance: partial=True post-baseline slice keeps baseline_pending and withholds OK.
+        reset_dnpl_alert_monitor_fallback_state()
+        cli = _FakeRedis()
+        t_base = t0
+        _seed_live(cli.data, t_base, 100)
+        for s in ("kalshi", "polymarket"):
+            cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                _receipt_dict(s, t_base - timedelta(seconds=60), t_base)
+            )
+        r_base = run_dnpl_alert_check(cli, now=t_base, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        assert r_base["status"] == "baseline_pending" and r_base["ok_ping_sent"] is False
+
+        t_check = t_base + timedelta(seconds=30)
+        _set_src_live(cli.data, src, 101, t_base + timedelta(seconds=6, milliseconds=50))
+        _set_src_live(cli.data, other, 210, t_check - timedelta(seconds=1))
+        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+            _make_partial_close(src, t0_wall + 6.0, t0_wall + 6.05, t0_wall + 6.10)
+        )
+        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(
+            _receipt_dict(other, t_base + timedelta(seconds=1), t_check, partial=False)
+        )
+        r_bp = run_dnpl_alert_check(cli, now=t_check, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        assert r_bp["status"] == "baseline_pending", (src, r_bp)
+        assert r_bp["ok_ping_sent"] is False
+
+        # Completed minute clears baseline_pending and sends OK.
+        t_done = t_base + timedelta(seconds=65)
+        _set_src_live(cli.data, src, 120, t_done - timedelta(seconds=1))
+        _set_src_live(cli.data, other, 230, t_done - timedelta(seconds=1))
+        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+            _receipt_dict(src, t_base + timedelta(seconds=1), t_base + timedelta(seconds=60), published=5, committed=5, partial=False)
+        )
+        cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other}"] = json.dumps(
+            _receipt_dict(other, t_base + timedelta(seconds=1), t_base + timedelta(seconds=60), published=5, committed=5, partial=False)
+        )
+        r_cleared = run_dnpl_alert_check(cli, now=t_done, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        assert r_cleared["status"] == "ok", (src, r_cleared)
+        assert r_cleared["ok_ping_sent"] is True
+        # Ensure SimpleNamespace unused warning never occurs if ref removed.
+        assert SimpleNamespace is not None

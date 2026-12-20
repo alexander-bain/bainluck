@@ -1247,6 +1247,7 @@ def _evaluate_source(
     receipt_ts: Optional[datetime] = None
     receipt_age_s: Optional[float] = None
     receipt_fresh = False
+    receipt_partial = False
     r_published: Optional[int] = None
     r_committed: Optional[int] = None
     r_errors: Optional[int] = None
@@ -1254,6 +1255,7 @@ def _evaluate_source(
     receipt_valid = False
     if receipt_present:
         r_source = receipt.get("source")
+        receipt_partial = receipt.get("partial") is True
         receipt_window_start = _parse_iso_dt(receipt.get("window_start"))
         receipt_window_end = _parse_iso_dt(receipt.get("window_end"))
         receipt_emitted_at = _parse_iso_dt(receipt.get("emitted_at"))
@@ -1296,6 +1298,7 @@ def _evaluate_source(
             and not has_authority_refused
             and r_published is not None
             and r_published > 0
+            and not receipt_partial
             and _receipt_window_after(receipt_window_start, receipt_window_end, reported_at)
         )
         if (
@@ -1311,6 +1314,7 @@ def _evaluate_source(
 
     quiet_period_ok = (
         receipt_fresh
+        and not receipt_partial
         and r_committed == 0
         and r_published == 0
         and r_errors == 0
@@ -1450,7 +1454,9 @@ def _evaluate_source(
     floor_candidates = [dt for dt in (outage_opened_at, prev_last_failure_at, source_stop_at) if dt is not None]
     required_after = max(floor_candidates) if floor_candidates else None
     if required_after is not None:
-        receipt_is_post_outage = _receipt_window_after(receipt_window_start, receipt_window_end, required_after)
+        receipt_is_post_outage = (not receipt_partial) and _receipt_window_after(
+            receipt_window_start, receipt_window_end, required_after
+        )
         live_is_post_outage = published_at is not None and published_at > required_after
         if not live_fresh or r_published is None or r_published <= 0:
             return (
@@ -1562,6 +1568,7 @@ def evaluate_dnpl_alert(
                 s_res.get("bound") is True
                 and s_res.get("category") != "quiet_period_ok"
                 and (s_res.get("published") or 0) > 0
+                and not (isinstance(rcpt, dict) and rcpt.get("partial") is True)
                 and ws is not None
                 and we is not None
                 and ws < we
@@ -2042,7 +2049,7 @@ def run_dnpl_alert_check(
             all_post_baseline = True
             for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
                 rcpt = receipts.get(src)
-                if not isinstance(rcpt, dict):
+                if not isinstance(rcpt, dict) or rcpt.get("partial") is True:
                     all_post_baseline = False
                     break
                 w_start = _parse_iso_dt(rcpt.get("window_start"))
