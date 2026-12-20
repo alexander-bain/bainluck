@@ -18,6 +18,17 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT_S = 5.0
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
+_DEFAULT_URLOPEN = urllib.request.urlopen
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse to follow HTTP redirects on failure heartbeats."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ARG002
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 
 
 def _ping_heartbeat_url(
@@ -61,8 +72,21 @@ def _ping_heartbeat_url(
             method="GET",
             headers={"User-Agent": "bainluck-heartbeat/1.0"},
         )
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # nosec B310 — scheme validated above
+        open_fn = (
+            _NO_REDIRECT_OPENER.open
+            if suffix and urllib.request.urlopen is _DEFAULT_URLOPEN
+            else urllib.request.urlopen
+        )
+        with open_fn(req, timeout=timeout_s) as resp:  # nosec B310 — scheme validated above
             status = getattr(resp, "status", 200)
+            if suffix and hasattr(resp, "geturl"):
+                final_url = resp.geturl()
+                if isinstance(final_url, str) and not urlsplit(final_url).path.rstrip("/").endswith(suffix):
+                    logger.warning(
+                        "heartbeat failed: %s redirected off failure path",
+                        active_var,
+                    )
+                    return False
             if 200 <= int(status) < 300:
                 return True
             logger.warning(
