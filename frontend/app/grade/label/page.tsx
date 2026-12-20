@@ -1140,6 +1140,39 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         clearNotice();
         if (!res.ok) {
           if (batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) && res.status === 409) {
+            const retroText = await res.text().catch(() => "");
+            if (/already saved/i.test(retroText)) {
+              let detailMessage = "This card was already saved.";
+              try {
+                const parsed = JSON.parse(retroText) as { detail?: unknown };
+                if (typeof parsed?.detail === "string" && parsed.detail.trim()) {
+                  detailMessage = parsed.detail.trim();
+                }
+              } catch {
+                if (retroText.trim()) detailMessage = retroText.trim();
+              }
+              try {
+                const refreshed = await read<UnifiedBatchDetailResponse>(
+                  batchDetailPath(batchDetail.batch_id),
+                  secret,
+                  labelRequestInit(isAccountLabeler ? null : grader),
+                );
+                if (refreshed?.batch_id === batchDetail.batch_id) {
+                  setBatchDetail(refreshed);
+                  setItemIdx(0);
+                  setError(detailMessage);
+                  if (refreshed.items.length === 0) {
+                    setStage("summary");
+                    void loadSummary(refreshed, grader);
+                  }
+                  return;
+                }
+              } catch {
+                // Fall through to surfacing the real saved-answer message without claiming set drift.
+              }
+              setError(detailMessage);
+              return;
+            }
             setError("This set changed. Reload the inbox before answering.");
             return;
           }

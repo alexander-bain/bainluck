@@ -1806,3 +1806,32 @@ test.each([
     }
   },
 );
+
+test("PAIR_RETRO 409 Already saved distinguishes saved answer from assignment drift", async () => {
+  const singles = makeSingles(2);
+  let detailCalls = 0;
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 13 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      return detailCalls === 1 ? makeDetail(13, singles) : makeDetail(14, singles.slice(1));
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+
+  expect(host.textContent).toContain("Already saved as keep.");
+  expect(host.textContent).not.toContain("This set changed.");
+  expect(detailCalls).toBe(2);
+});

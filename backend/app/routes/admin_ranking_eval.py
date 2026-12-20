@@ -5168,6 +5168,15 @@ async def get_unified_label_summary(
         allowed_categories=allowed_categories,
     )
     if batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
+        decoded = first_grades(rows, item_kinds_by_key=item_kinds)
+        out = summarize_batch_rows(
+            batch_id,
+            decoded,
+            grader=clean_grader or None,
+            include_all_labelers=include_all_labelers,
+            spec_override=spec_override,
+            allowed_categories=allowed_categories,
+        )
         out["retro_summary"] = pair_retro_inbox.summarize_retro_grades(
             batch_id,
             spec,

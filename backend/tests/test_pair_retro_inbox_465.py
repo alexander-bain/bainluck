@@ -3560,3 +3560,126 @@ async def test_unchanged_set_repeats_are_idempotent_same_and_409_conflict_both_r
     finally:
         app.dependency_overrides.clear()
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_summary_route_uses_first_valid_over_seeded_conflicting_history(
+    tmp_path: Path, monkeypatch
+):
+    """Coordinator 7880178860 #1 / Checker 7880136524: GET /summary matches first-valid counted keys."""
+    from datetime import datetime, timedelta
+
+    pairs = _pick_unreserved_pairs(2)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    cases: list[dict[str, Any]] = []
+    for idx, (left_ext, right_ext) in enumerate(pairs, 1):
+        lm, rm = idx * 100 + 1, idx * 100 + 2
+        lt, rt = f"Hist left {idx}", f"Hist right {idx}"
+        _add_market(db, lm, left_ext[0], left_ext[1], lt, status="closed", topic="weather")
+        _add_market(db, rm, right_ext[0], right_ext[1], rt, status="closed", topic="weather")
+        cases.append(_case_dict(lm, left_ext, lt, rm, right_ext, rt))
+    db.commit()
+
+    manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    monkeypatch.setattr(guess_ideas, "assigned", AsyncMock(return_value=True))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    try:
+        spec = (await pair_retro_inbox.specs(_AsyncSessionAdapter(db), None, manifest_path=manifest))[0]
+        items = build_batch_payload("label-pair-retro-v1", spec_override=spec)["items"]
+        singles = [it for it in items if it["kind"] != "compare_pair"]
+        wholes = [it for it in items if it["kind"] == "compare_pair"]
+        t0 = datetime(2025, 1, 15, 12, 0, 0)
+
+        # First-valid: A=keep, B=keep, C=great, D=keep, AB=great, CD=keep
+        for idx, (it, ans) in enumerate(
+            [
+                (singles[0], "keep"),
+                (singles[1], "keep"),
+                (singles[2], "great"),
+                (singles[3], "keep"),
+                (wholes[0], "great"),
+                (wholes[1], "keep"),
+            ]
+        ):
+            g = RankingGrade(
+                slate_id="label-pair-retro-v1",
+                surface=guess_ideas.SURFACE_LABEL_TRIAGE,
+                grader=f"user:{owner.id}",
+                expert=True,
+                position=it["position"],
+                item_key=it["item_key"],
+                grade=encode_label_grade(guess_ideas.SURFACE_LABEL_TRIAGE, ans),
+                graded_at=t0 + timedelta(seconds=idx),
+                served_card_json={**it, "retro_assignment_sha256": spec["assigned_membership_sha256"]},
+            )
+            db.add(g)
+        # Later conflicting rows from preceding route: A->great, C->keep
+        for offset, (it, ans) in enumerate([(singles[0], "great"), (singles[2], "keep")], 10):
+            db.add(
+                RankingGrade(
+                    slate_id="label-pair-retro-v1",
+                    surface=guess_ideas.SURFACE_LABEL_TRIAGE,
+                    grader=f"user:{owner.id}",
+                    expert=True,
+                    position=it["position"],
+                    item_key=it["item_key"],
+                    grade=encode_label_grade(guess_ideas.SURFACE_LABEL_TRIAGE, ans),
+                    graded_at=t0 + timedelta(seconds=offset),
+                    served_card_json={**it, "retro_assignment_sha256": spec["assigned_membership_sha256"]},
+                )
+            )
+        db.commit()
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_sum = await client.get(
+                "/api/admin/ranking/label/summary",
+                params={"batch_id": "label-pair-retro-v1"},
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_sum.status_code == 200, r_sum.text
+            summ = r_sum.json()
+            assert summ["done_count"] == 6
+            # First-valid summary counts: 1 great single, 3 plain_keep singles, 1 great pair, 1 plain_keep pair
+            assert summ["retro_summary"]["by_role"]["single"]["great"] == 1
+            assert summ["retro_summary"]["by_role"]["single"]["plain_keep"] == 3
+            assert summ["retro_summary"]["by_role"]["pair"]["great"] == 1
+            assert summ["retro_summary"]["by_role"]["pair"]["plain_keep"] == 1
+            # Top-level summary also matches first-valid (2 great, 6 keep inclusive)
+            assert summ["great_count"] == 2
+            assert summ["keep_count"] == 6
+            # Retry still agrees on A=keep and C=great
+            r_a = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": spec["assigned_membership_sha256"],
+                    "item_key": singles[0]["item_key"],
+                    "position": singles[0]["position"],
+                    "answer": "keep",
+                },
+            )
+            assert r_a.status_code == 200
+            r_a_bad = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": spec["assigned_membership_sha256"],
+                    "item_key": singles[0]["item_key"],
+                    "position": singles[0]["position"],
+                    "answer": "great",
+                },
+            )
+            assert r_a_bad.status_code == 409
+            assert "Already saved as keep." in r_a_bad.json()["detail"]
+            # Export preserves all 8 rows
+            assert len(db.execute(select(RankingGrade)).scalars().all()) == 8
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
