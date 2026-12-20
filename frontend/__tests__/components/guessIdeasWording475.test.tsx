@@ -2166,3 +2166,200 @@ test("404 on ideas submit blocks another choice from posting again", async () =>
   await clickButton("Drop");
   expect(write).toHaveBeenCalledTimes(1);
 });
+
+test("delayed save receipt after list refresh and reopen does not skip the next card", async () => {
+  mockSecret = "owner-secret";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let listCalls = 0;
+  let detailCalls = 0;
+  let saveCalls = 0;
+  let resolveSecondList: ((value: unknown) => void) | null = null;
+  let resolveFirstDetail: ((value: unknown) => void) | null = null;
+  let resolveFirstSave: ((value: unknown) => void) | null = null;
+
+  read.mockImplementation((path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCalls += 1;
+      if (listCalls === 1) {
+        return Promise.resolve({ grader: "Helper", batches: [EXTRA_META] });
+      }
+      if (listCalls === 2) {
+        return new Promise((resolve) => {
+          resolveSecondList = resolve;
+        });
+      }
+      return Promise.resolve({ grader: "Helper", batches: [{ ...EXTRA_META, completed_count: 1 }] });
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) {
+        return new Promise((resolve) => {
+          resolveFirstDetail = resolve;
+        });
+      }
+      return Promise.resolve(makeExtraDetail(1));
+    }
+    return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+  });
+  write.mockImplementation((_url, _secret, req) => {
+    saveCalls += 1;
+    const body = JSON.parse(String(req.body));
+    if (saveCalls === 1) {
+      return new Promise((resolve) => {
+        resolveFirstSave = resolve;
+      });
+    }
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "ok",
+        batch_id: EXTRA_BATCH_ID,
+        surface: SURFACE,
+        grader: "Helper",
+        item_key: body.item_key,
+        position: body.position,
+        answer: body.answer,
+      }),
+    });
+  });
+
+  await renderPage();
+  await clickButton("Start cards");
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await act(async () => {
+    resolveFirstDetail?.(makeExtraDetail(0));
+  });
+  await dismissGuideIfShown();
+  expect(host.textContent).toContain("Paperport Extra 1");
+
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    resolveSecondList?.({ grader: "Helper", batches: [{ ...EXTRA_META, completed_count: 1 }] });
+  });
+  expect(host.textContent).toContain("This set changed. Reopen it from the inbox.");
+
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  expect(host.textContent).toContain("Paperport Extra 2");
+
+  const firstBody = JSON.parse(String(write.mock.calls[0][2].body));
+  await act(async () => {
+    resolveFirstSave?.({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "ok",
+        batch_id: EXTRA_BATCH_ID,
+        surface: SURFACE,
+        grader: "Helper",
+        item_key: firstBody.item_key,
+        position: firstBody.position,
+        answer: firstBody.answer,
+      }),
+    });
+  });
+
+  expect(host.textContent).toContain("Paperport Extra 2");
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(2);
+  const secondBody = JSON.parse(String(write.mock.calls[1][2].body));
+  expect(secondBody.item_key).toBe("fun:kalshi:extra-2");
+});
+
+test("delayed 404 from previous account does not lock reopened new account first card", async () => {
+  mockSecret = "owner-secret";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let listCalls = 0;
+  let detailCalls = 0;
+  let saveCalls = 0;
+  let resolveSecondList: ((value: unknown) => void) | null = null;
+  let resolveFirstDetail: ((value: unknown) => void) | null = null;
+  let resolveFirstSave: ((value: unknown) => void) | null = null;
+
+  read.mockImplementation((path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCalls += 1;
+      if (listCalls === 1) {
+        return Promise.resolve({ grader: "HelperA", batches: [EXTRA_META] });
+      }
+      if (listCalls === 2) {
+        return new Promise((resolve) => {
+          resolveSecondList = resolve;
+        });
+      }
+      return Promise.resolve({ grader: "HelperB", batches: [EXTRA_META] });
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) {
+        return new Promise((resolve) => {
+          resolveFirstDetail = resolve;
+        });
+      }
+      return Promise.resolve({ ...makeExtraDetail(0), grader: "HelperB" });
+    }
+    return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+  });
+  write.mockImplementation((_url, _secret, req) => {
+    saveCalls += 1;
+    const body = JSON.parse(String(req.body));
+    if (saveCalls === 1) {
+      return new Promise((resolve) => {
+        resolveFirstSave = resolve;
+      });
+    }
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "ok",
+        batch_id: EXTRA_BATCH_ID,
+        surface: SURFACE,
+        grader: "HelperB",
+        item_key: body.item_key,
+        position: body.position,
+        answer: body.answer,
+      }),
+    });
+  });
+
+  await renderPage();
+  await clickButton("Start cards");
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await act(async () => {
+    resolveFirstDetail?.({ ...makeExtraDetail(0), grader: "HelperA" });
+  });
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    resolveSecondList?.({ grader: "HelperB", batches: [EXTRA_META] });
+  });
+  expect(host.textContent).toContain("This set changed. Reopen it from the inbox.");
+
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  expect(host.textContent).toContain("Paperport Extra 1");
+
+  await act(async () => {
+    resolveFirstSave?.({
+      ok: false,
+      status: 404,
+      text: async () => JSON.stringify({ detail: "Not found" }),
+    });
+  });
+
+  expect(host.textContent).not.toContain("This set is no longer available.");
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(2);
+});

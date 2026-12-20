@@ -128,15 +128,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const activeSecret = useRef<string | null>(secret);
   const listRequest = useRef(0);
   const detailRequest = useRef(0);
+  const saveRequest = useRef(0);
   const inFlightDetailBatchIdRef = useRef<string | null>(null);
   const listedProgressByBatchRef = useRef<
-    Map<string, { completed_count: number; total_items: number }>
+    Map<string, { completed_count: number; total_items: number; withdrawn_triples?: number }>
   >(new Map());
   const activeDetailRef = useRef<{
     batchId: string;
     grader: string | null;
     alreadyCompleted: number;
     totalItems: number;
+    withdrawnTriples?: number;
   } | null>(null);
   const stageRef = useRef<Stage>("intro");
   useLayoutEffect(() => {
@@ -145,6 +147,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       activeSecret.current = null;
       listRequest.current += 1;
       detailRequest.current += 1;
+      saveRequest.current += 1;
       inFlightDetailBatchIdRef.current = null;
       listedProgressByBatchRef.current.clear();
     };
@@ -183,6 +186,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
   const activeDetailGraderRaw = (batchDetail as { grader?: unknown } | null)?.grader;
+  const activeDetailWithdrawnRaw = (batchDetail as { withdrawn_triples?: unknown } | null)?.withdrawn_triples;
   activeDetailRef.current = batchDetail
     ? {
         batchId: batchDetail.batch_id,
@@ -192,6 +196,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             : null,
         alreadyCompleted: batchDetail.already_completed,
         totalItems: batchDetail.total_items,
+        withdrawnTriples:
+          typeof activeDetailWithdrawnRaw === "number" ? activeDetailWithdrawnRaw : undefined,
       }
     : null;
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
@@ -357,11 +363,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           detailRequest.current += 1;
           inFlightDetailBatchIdRef.current = null;
         }
-        const nextListedProgress = new Map<string, { completed_count: number; total_items: number }>();
+        const nextListedProgress = new Map<
+          string,
+          { completed_count: number; total_items: number; withdrawn_triples?: number }
+        >();
         for (const b of available) {
+          const withdrawnRaw = (b as { withdrawn_triples?: unknown }).withdrawn_triples;
           nextListedProgress.set(b.batch_id, {
             completed_count: b.completed_count,
             total_items: b.total_items,
+            withdrawn_triples: typeof withdrawnRaw === "number" ? withdrawnRaw : undefined,
           });
         }
         listedProgressByBatchRef.current = nextListedProgress;
@@ -369,7 +380,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         const activeDetail = activeDetailRef.current;
         if (
           activeDetail &&
-          (stageRef.current === "guide" || stageRef.current === "examples" || stageRef.current === "batch") &&
+          (stageRef.current === "guide" ||
+            stageRef.current === "examples" ||
+            stageRef.current === "batch" ||
+            stageRef.current === "summary") &&
           (activeDetail.batchId.startsWith("label-pair-retro-") ||
             activeDetail.batchId.startsWith("label-guess-ideas-v1-"))
         ) {
@@ -382,16 +396,27 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             isAccountLabeler &&
             (!refreshedGrader ||
               (activeDetail.grader !== null && refreshedGrader !== activeDetail.grader));
+          const withdrawnChanged =
+            refreshedEntry !== undefined &&
+            typeof refreshedEntry.withdrawn_triples === "number" &&
+            refreshedEntry.withdrawn_triples !== (activeDetail.withdrawnTriples ?? 0);
           const progressAhead =
+            stageRef.current !== "summary" &&
             refreshedEntry !== undefined &&
             (refreshedEntry.completed_count > activeDetail.alreadyCompleted ||
               (refreshedEntry.completed_count >= refreshedEntry.total_items &&
                 activeDetail.alreadyCompleted < activeDetail.totalItems));
-          if (!refreshedEntry || graderChanged || progressAhead) {
+          const summaryRegressed =
+            stageRef.current === "summary" &&
+            refreshedEntry !== undefined &&
+            refreshedEntry.completed_count < activeDetail.alreadyCompleted;
+          if (!refreshedEntry || graderChanged || withdrawnChanged || progressAhead || summaryRegressed) {
             activeDetailInvalidated = true;
             detailRequest.current += 1;
             summaryRequest.current += 1;
+            saveRequest.current += 1;
             inFlightDetailBatchIdRef.current = null;
+            setSaving(false);
             setBatchDetail(null);
             setStage("intro");
             setError("This set changed. Reopen it from the inbox.");
@@ -751,6 +776,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       }
       const request = ++detailRequest.current;
       inFlightDetailBatchIdRef.current = targetBatchId;
+      saveRequest.current += 1;
+      setSaving(false);
       if (!isAccountLabeler) {
         try {
           localStorage.setItem(GRADER_NAME_STORAGE_KEY, cleanName);
@@ -900,6 +927,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   const reconcileIdeasSave = useCallback(
     async (detailSnapshot: UnifiedBatchDetailResponse, itemKey: string, graderName: string) => {
+      const request = ++detailRequest.current;
       setReconcilingIdeasSave(true);
       try {
         const refreshed = await read<
@@ -913,6 +941,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           labelRequestInit(isAccountLabeler ? null : graderName),
         );
+        if (request !== detailRequest.current) return;
         const snapGraderRaw = (detailSnapshot as { grader?: unknown }).grader;
         const expectedGrader =
           (typeof snapGraderRaw === "string" && snapGraderRaw.trim()) ||
@@ -1028,10 +1057,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setUncertainIdeasItemKey(itemKey);
         setError("Could not confirm whether your answer saved. Check saved status before trying again.");
       } catch {
+        if (request !== detailRequest.current) return;
         setUncertainIdeasItemKey(itemKey);
         setError("Could not confirm whether your answer saved. Check saved status before trying again.");
       } finally {
-        setReconcilingIdeasSave(false);
+        if (request === detailRequest.current) {
+          setReconcilingIdeasSave(false);
+        }
       }
     },
     [read, secret, isAccountLabeler, loadSummary],
@@ -1084,6 +1116,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       }
 
       setSaving(true);
+      const thisSave = ++saveRequest.current;
       detailRequest.current += 1;
       inFlightDetailBatchIdRef.current = null;
       setError(null);
@@ -1129,8 +1162,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           );
         }
         clearNotice();
+        if (thisSave !== saveRequest.current) return;
         if (!res.ok) {
           const text = inInbox || comparing ? "" : await res.text().catch(() => "");
+          if (thisSave !== saveRequest.current) return;
           if (!local && (res.status === 401 || res.status === 403)) {
             clearSecret({ rejected: true });
             return;
@@ -1158,6 +1193,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
+        if (thisSave !== saveRequest.current) return;
         if ((inInbox || comparing) && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
             (comparing && (answerPayload.surface !== FUN_SURFACE || (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
             answerPayload.item_key !== item.item_key || answerPayload.position !== item.position ||
@@ -1224,6 +1260,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setItemIdx(nextIdx);
         }
       } catch (e: unknown) {
+        if (thisSave !== saveRequest.current) return;
         clearNotice();
         if (batchDetail.batch_id.startsWith("label-guess-ideas-v1-")) {
           await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader);
@@ -1231,7 +1268,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         setError(!inInbox && !comparing && e instanceof Error ? e.message : "Could not save answer");
       } finally {
-        setSaving(false);
+        if (thisSave === saveRequest.current) setSaving(false);
       }
     },
     [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
@@ -1884,7 +1921,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   type="button"
                   onClick={() => {
                     detailRequest.current += 1;
+                    saveRequest.current += 1;
                     inFlightDetailBatchIdRef.current = null;
+                    setSaving(false);
                     setStage("intro");
                   }}
                   className="w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-semibold text-text-secondary-strong"
@@ -2015,7 +2054,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             close={() => {
               summaryRequest.current += 1;
               detailRequest.current += 1;
+              saveRequest.current += 1;
               inFlightDetailBatchIdRef.current = null;
+              setSaving(false);
               setBatchDetail(null);
               setComparisonOmit(null);
               setStage("intro");
@@ -2526,7 +2567,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             onClick={() => {
               summaryRequest.current += 1;
               detailRequest.current += 1;
+              saveRequest.current += 1;
               inFlightDetailBatchIdRef.current = null;
+              setSaving(false);
               // A deliberate choice still opens its summary from Past sets.
               // Leaving that summary ends the choice, so the next action
               // follows the new order even when the old row still exists.
