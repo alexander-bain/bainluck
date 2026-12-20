@@ -613,13 +613,14 @@ test.each(["network_error", "unreadable_json"] as const)(
     const lastMeta = { ...EXTRA_META, total_items: 40, completed_count: 39 };
     const pendingDetail = {
       ...makeExtraDetail(39),
+      total_items: 40,
       items: [{ ...makeExtraDetail(0).items[0], position: 40 }],
     };
     const itemKey = pendingDetail.items[0].item_key;
     let committed = false;
 
     read.mockImplementation(async (path: string) => {
-      if (path.startsWith(batchesPath(true))) return { grader: "user:acct-a", batches: [lastMeta] };
+      if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [lastMeta] };
       if (path === batchDetailPath(EXTRA_BATCH_ID)) {
         if (!committed) return pendingDetail;
         return {
@@ -632,12 +633,22 @@ test.each(["network_error", "unreadable_json"] as const)(
       if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
         return {
           ...lastMeta,
-          grader: "user:acct-a",
+          surface: SURFACE,
+          grader: "Helper",
           done_count: 40,
           total_items: 40,
           great_count: 1,
           keep_count: 40,
-          labelers: [],
+          labelers: [
+            {
+              grader: "Helper",
+              done_count: 40,
+              total_items: 40,
+              great_count: 1,
+              keep_count: 40,
+              answer_counts: { great: 1, keep: 40, fix: 0, dull: 0, drop: 0 },
+            },
+          ],
           other_labeler_count: 0,
           peer_overlap_items: 0,
           peer_matched_items: 0,
@@ -645,7 +656,7 @@ test.each(["network_error", "unreadable_json"] as const)(
           answer_counts: { great: 1, keep: 40, fix: 0, dull: 0, drop: 0 },
           ideas_summary: {
             batch_id: EXTRA_BATCH_ID,
-            grader: "user:acct-a",
+            grader: "Helper",
             answered_items: 40,
             total_items: 40,
             counts: { great: 1, plain_keep: 39, fix: 0, dull: 0, drop: 0 },
@@ -693,13 +704,14 @@ test("failed reconcile GET locks card behind Check saved status with zero second
   const lastMeta = { ...EXTRA_META, total_items: 40, completed_count: 39 };
   const pendingDetail = {
     ...makeExtraDetail(39),
+    total_items: 40,
     items: [{ ...makeExtraDetail(0).items[0], position: 40 }],
   };
   const itemKey = pendingDetail.items[0].item_key;
   let detailCalls = 0;
 
   read.mockImplementation(async (path: string) => {
-    if (path.startsWith(batchesPath(true))) return { grader: "user:acct-a", batches: [lastMeta] };
+    if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [lastMeta] };
     if (path === batchDetailPath(EXTRA_BATCH_ID)) {
       detailCalls += 1;
       if (detailCalls === 1) return pendingDetail;
@@ -714,13 +726,30 @@ test("failed reconcile GET locks card behind Check saved status with zero second
     if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
       return {
         ...lastMeta,
-        grader: "user:acct-a",
+        surface: SURFACE,
+        grader: "Helper",
         done_count: 40,
         total_items: 40,
+        great_count: 1,
+        keep_count: 40,
+        labelers: [
+          {
+            grader: "Helper",
+            done_count: 40,
+            total_items: 40,
+            great_count: 1,
+            keep_count: 40,
+            answer_counts: { great: 1, keep: 40, fix: 0, dull: 0, drop: 0 },
+          },
+        ],
+        other_labeler_count: 0,
+        peer_overlap_items: 0,
+        peer_matched_items: 0,
+        peer_agreement_rate: null,
         answer_counts: { great: 1, keep: 40, fix: 0, dull: 0, drop: 0 },
         ideas_summary: {
           batch_id: EXTRA_BATCH_ID,
-          grader: "user:acct-a",
+          grader: "Helper",
           answered_items: 40,
           total_items: 40,
           counts: { great: 1, plain_keep: 39, fix: 0, dull: 0, drop: 0 },
@@ -767,7 +796,7 @@ const INVALID_IDEAS_SUMMARY_CASES: Array<{ name: string; patch: (base: Record<st
   },
   {
     name: "mismatched grader",
-    patch: (b) => { (b.ideas_summary as Record<string, unknown>).grader = "user:acct-b"; },
+    patch: (b) => { (b.ideas_summary as Record<string, unknown>).grader = "Other"; },
   },
   {
     name: "mismatched answered_items",
@@ -798,22 +827,40 @@ test.each(INVALID_IDEAS_SUMMARY_CASES)(
     const lastMeta = { ...EXTRA_META, total_items: 40, completed_count: 39 };
     const pendingDetail = {
       ...makeExtraDetail(39),
+      total_items: 40,
       items: [{ ...makeExtraDetail(0).items[0], position: 40 }],
     };
 
     read.mockImplementation(async (path: string) => {
-      if (path.startsWith(batchesPath(true))) return { grader: "user:acct-a", batches: [lastMeta] };
+      if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [lastMeta] };
       if (path === batchDetailPath(EXTRA_BATCH_ID)) return pendingDetail;
       if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
         const base: Record<string, unknown> = {
           ...lastMeta,
-          grader: "user:acct-a",
+          surface: SURFACE,
+          grader: "Helper",
           done_count: 40,
           total_items: 40,
+          great_count: 1,
+          keep_count: 40,
+          labelers: [
+            {
+              grader: "Helper",
+              done_count: 40,
+              total_items: 40,
+              great_count: 1,
+              keep_count: 40,
+              answer_counts: { great: 1, keep: 40, fix: 0, dull: 0, drop: 0 },
+            },
+          ],
+          other_labeler_count: 0,
+          peer_overlap_items: 0,
+          peer_matched_items: 0,
+          peer_agreement_rate: null,
           answer_counts: { great: 1, keep: 40, fix: 0, dull: 0, drop: 0 },
           ideas_summary: {
             batch_id: EXTRA_BATCH_ID,
-            grader: "user:acct-a",
+            grader: "Helper",
             answered_items: 40,
             total_items: 40,
             counts: { great: 1, plain_keep: 39, fix: 0, dull: 0, drop: 0 },
@@ -840,6 +887,7 @@ test.each(INVALID_IDEAS_SUMMARY_CASES)(
           status: "ok",
           batch_id: EXTRA_BATCH_ID,
           surface: SURFACE,
+          grader: body.grader ?? "Helper",
           item_key: body.item_key,
           position: body.position,
           answer: body.answer,
@@ -854,5 +902,221 @@ test.each(INVALID_IDEAS_SUMMARY_CASES)(
 
     expect(host.textContent).toContain("Could not verify these totals");
     expect(host.textContent).not.toContain("40 of 40 cards finished");
+    expect(host.textContent).not.toContain("Finished");
+  },
+);
+
+function buildCountedAnswers(count: number, lastKey: string, lastAnswer: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (let i = 1; i <= count; i += 1) {
+    out[`fun:kalshi:extra-${i}`] = "keep";
+  }
+  out[lastKey] = lastAnswer;
+  return out;
+}
+
+function buildIdeasSummaryPayload(
+  lastMeta: typeof EXTRA_META,
+  graderName: string,
+  greatCount: number,
+  totalItems = 40,
+  batchId = EXTRA_BATCH_ID,
+) {
+  const plainKeep = totalItems - greatCount;
+  return {
+    ...lastMeta,
+    batch_id: batchId,
+    surface: SURFACE,
+    grader: graderName,
+    done_count: totalItems,
+    total_items: totalItems,
+    great_count: greatCount,
+    keep_count: totalItems,
+    labelers: [
+      {
+        grader: graderName,
+        done_count: totalItems,
+        total_items: totalItems,
+        great_count: greatCount,
+        keep_count: totalItems,
+        answer_counts: { great: greatCount, keep: totalItems, fix: 0, dull: 0, drop: 0 },
+      },
+    ],
+    other_labeler_count: 0,
+    peer_overlap_items: 0,
+    peer_matched_items: 0,
+    peer_agreement_rate: null,
+    answer_counts: { great: greatCount, keep: totalItems, fix: 0, dull: 0, drop: 0 },
+    ideas_summary: {
+      batch_id: batchId,
+      grader: graderName,
+      answered_items: totalItems,
+      total_items: totalItems,
+      counts: { great: greatCount, plain_keep: plainKeep, fix: 0, dull: 0, drop: 0 },
+    },
+    check_performance: {
+      planted_seen: 0,
+      planted_caught: 0,
+      known_clean_seen: 0,
+      known_clean_kept: 0,
+      passed: null,
+    },
+  };
+}
+
+test.each([
+  { clicked: "Great", swappedRefreshed: "keep", summaryGreat: 1 },
+  { clicked: "Keep", swappedRefreshed: "great", summaryGreat: 0 },
+])(
+  "reconcile rejects swapped counted_answers ($swappedRefreshed vs summary great=$summaryGreat) without showing Finished",
+  async ({ clicked, swappedRefreshed, summaryGreat }) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    const lastMeta = { ...EXTRA_META, total_items: 40, completed_count: 39 };
+    const pendingDetail = {
+      ...makeExtraDetail(39),
+      total_items: 40,
+      items: [{ ...makeExtraDetail(0).items[0], position: 40 }],
+    };
+    const itemKey = pendingDetail.items[0].item_key;
+    let committed = false;
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [lastMeta] };
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        if (!committed) return pendingDetail;
+        return {
+          ...pendingDetail,
+          already_completed: 40,
+          items: [],
+          counted_answers: buildCountedAnswers(40, itemKey, swappedRefreshed),
+        };
+      }
+      if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
+        return buildIdeasSummaryPayload(lastMeta, "Helper", summaryGreat);
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async () => {
+      committed = true;
+      throw new Error("Connection reset after commit");
+    });
+
+    await renderPage();
+    await clickButton("Continue (1 left)");
+    await dismissGuideIfShown();
+    await clickButton(clicked);
+
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("Could not load summary");
+    expect(host.textContent).not.toContain("Already saved as");
+    expect(host.textContent).not.toContain("Finished");
+  },
+);
+
+test.each([
+  {
+    name: "crossed summary counts from opposite run",
+    buildSummary: (m: typeof EXTRA_META) => buildIdeasSummaryPayload(m, "Helper", 1),
+  },
+  {
+    name: "substituted consistent different grader throughout summary",
+    buildSummary: (m: typeof EXTRA_META) => buildIdeasSummaryPayload(m, "OtherHelper", 0),
+  },
+  {
+    name: "inflated summary totals to 110",
+    buildSummary: (m: typeof EXTRA_META) => buildIdeasSummaryPayload(m, "Helper", 0, 110),
+  },
+  {
+    name: "different summary batch_id",
+    buildSummary: (m: typeof EXTRA_META) =>
+      buildIdeasSummaryPayload(m, "Helper", 0, 40, "label-guess-ideas-v1-other"),
+  },
+])(
+  "reconcile rejects $name and never shows Finished",
+  async ({ buildSummary }) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    const lastMeta = { ...EXTRA_META, total_items: 40, completed_count: 39 };
+    const pendingDetail = {
+      ...makeExtraDetail(39),
+      total_items: 40,
+      items: [{ ...makeExtraDetail(0).items[0], position: 40 }],
+    };
+    const itemKey = pendingDetail.items[0].item_key;
+    let committed = false;
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [lastMeta] };
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        if (!committed) return pendingDetail;
+        return {
+          ...pendingDetail,
+          already_completed: 40,
+          items: [],
+          counted_answers: buildCountedAnswers(40, itemKey, "keep"),
+        };
+      }
+      if (path === batchSummaryPath(EXTRA_BATCH_ID)) return buildSummary(lastMeta);
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async () => {
+      committed = true;
+      throw new Error("Connection reset after commit");
+    });
+
+    await renderPage();
+    await clickButton("Continue (1 left)");
+    await dismissGuideIfShown();
+    await clickButton("Keep");
+
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("Could not load summary");
+    expect(host.textContent).toContain("Could not verify these totals");
+    expect(host.textContent).not.toContain("Finished");
+  },
+);
+
+test.each([
+  { name: "omitted refreshed key", mapFor: (_k: string) => ({}) },
+  { name: "unknown answer string", mapFor: (k: string) => ({ [k]: "mystery" }) },
+])(
+  "reconcile keeps card uncertain on $name without advancing or showing Finished",
+  async ({ mapFor }) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    const lastMeta = { ...EXTRA_META, total_items: 40, completed_count: 39 };
+    const pendingDetail = {
+      ...makeExtraDetail(39),
+      total_items: 40,
+      items: [{ ...makeExtraDetail(0).items[0], position: 40 }],
+    };
+    const itemKey = pendingDetail.items[0].item_key;
+    let committed = false;
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [lastMeta] };
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        if (!committed) return pendingDetail;
+        return {
+          ...pendingDetail,
+          already_completed: 40,
+          items: [],
+          counted_answers: mapFor(itemKey),
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async () => {
+      committed = true;
+      throw new Error("Connection reset after commit");
+    });
+
+    await renderPage();
+    await clickButton("Continue (1 left)");
+    await dismissGuideIfShown();
+    await clickButton("Great");
+
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("Check saved status");
+    expect(host.textContent).not.toContain("Finished");
+    expect(host.textContent).not.toContain("Already saved as");
   },
 );
