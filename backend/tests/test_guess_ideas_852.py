@@ -1488,4 +1488,18 @@ async def test_ideas_existing_answer_marks_already_saved_only_on_retry(store):
         r_retry = await c.post(ROOT + "/answers", headers=auth("f"), json=payload)
         assert r_retry.status_code == 200
         assert r_retry.json().get("already_saved") is True
+        assert r_retry.json().get("note_not_saved") is not True
         assert db.query(RankingGrade).filter_by(slate_id=SET).count() == 1
+
+        # Revised note on an already-saved card preserves the original row and flags note_not_saved.
+        r_new_note = await c.post(
+            ROOT + "/answers",
+            headers=auth("f"),
+            json={**payload, "note": "Revised reason"},
+        )
+        assert r_new_note.status_code == 200
+        assert r_new_note.json().get("already_saved") is True
+        assert r_new_note.json().get("note_not_saved") is True
+        saved_rows = db.query(RankingGrade).filter_by(slate_id=SET).all()
+        assert len(saved_rows) == 1
+        assert (saved_rows[0].note or "") == ""

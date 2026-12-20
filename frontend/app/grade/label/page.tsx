@@ -1340,7 +1340,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   );
 
   const reconcileIdeasSave = useCallback(
-    async (detailSnapshot: UnifiedBatchDetailResponse, itemKey: string, graderName: string) => {
+    async (
+      detailSnapshot: UnifiedBatchDetailResponse,
+      itemKey: string,
+      graderName: string,
+      opts?: { fromFreshSave?: boolean; noteNotSaved?: boolean },
+    ) => {
       const request = ++detailRequest.current;
       setReconcilingIdeasSave(true);
       try {
@@ -1515,7 +1520,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setUncertainIdeasItemKey(null);
           setError(null);
           const label = detailSnapshot.choices.find((c) => c.value === countedRaw)?.label ?? countedRaw;
-          setReconcileNotice(`Already saved as ${label}.`);
+          if (opts?.noteNotSaved) {
+            setReconcileNotice(`Already saved as ${label}. Your new note was not saved.`);
+          } else if (opts?.fromFreshSave) {
+            setReconcileNotice(null);
+          } else {
+            setReconcileNotice(`Already saved as ${label}.`);
+          }
           const nextFloor =
             refreshed.items.length === 0 ? refreshed.total_items : refreshed.already_completed;
           recordVerifiedIdeasProgress(
@@ -1793,12 +1804,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setNoteOpen(false);
         setPendingFix(false);
         if (comparing) setComparisonOmit(null);
-        if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
-        else setSessionSaved((s) => s + 1);
-        const hadIdeasSavedAnswer200 =
-          isIdeasBatch &&
-          ideasSavedAnswersRef.current.batchId === batchDetail.batch_id &&
-          ideasSavedAnswersRef.current.byKey.has(item.item_key);
+        if (answerPayload?.already_saved !== true) {
+          if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
+          else setSessionSaved((s) => s + 1);
+        }
         if (isIdeasBatch && answerPayload?.answer) {
           if (ideasSavedAnswersRef.current.batchId !== batchDetail.batch_id) {
             ideasSavedAnswersRef.current = { batchId: batchDetail.batch_id, byKey: new Map() };
@@ -1818,29 +1827,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const prevPersistedIdeasBeforeSave = effectiveIdeasGrader
             ? readPersistedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)
             : null;
-          const prevIdeasScopeHashBeforeSave = effectiveIdeasGrader
-            ? ideasScopeHash(effectiveIdeasGrader, batchDetail.batch_id)
-            : null;
-          const currentItemTitleSha = itemCardTitleSha256(item);
-          const currentItemAlreadySaved = Boolean(
-            hadIdeasSavedAnswer200 ||
-              getConfirmedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)?.has(
-                item.item_key,
-              ) ||
-              (prevPersistedIdeasBeforeSave &&
-                prevIdeasScopeHashBeforeSave &&
-                (prevPersistedIdeasBeforeSave.keyHashes.has(
-                  ideasKeyHash(prevIdeasScopeHashBeforeSave, item.item_key),
-                ) ||
-                  (currentItemTitleSha !== null &&
-                    prevPersistedIdeasBeforeSave.keyHashes.has(
-                      ideasKeyHash(
-                        prevIdeasScopeHashBeforeSave,
-                        item.item_key,
-                        currentItemTitleSha,
-                      ),
-                    )))),
-          );
           const prevFloorBeforeSave = Math.max(
             effectiveIdeasGrader
               ? verifiedIdeasProgressRef.current.get(
@@ -1863,58 +1849,27 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             nextFloor,
             batchDetail.total_items,
           );
-          const guardWriteSucceeded = answerPayload?.answer
-            ? recordConfirmedIdeasKey(
-                effectiveIdeasGrader,
-                batchDetail.batch_id,
-                item.item_key,
-                answerPayload.answer,
-                itemCardTitleSha256(item),
-                nextFloor,
-                batchDetail.total_items,
-              )
-            : writePersistedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id, {
-                floor: nextFloor,
-                total: batchDetail.total_items,
-              });
-          const nextItemAfterSave = batchDetail.items[nextIdx];
-          const nextScopeHash = effectiveIdeasGrader
-            ? ideasScopeHash(effectiveIdeasGrader, batchDetail.batch_id)
-            : null;
-          const nextPersistedScope = effectiveIdeasGrader
-            ? readPersistedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)
-            : null;
-          const nextConfirmedScope = effectiveIdeasGrader
-            ? getConfirmedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)
-            : undefined;
-          const nextItemAlreadySaved = Boolean(
-            nextItemAfterSave &&
-              (nextConfirmedScope?.has(nextItemAfterSave.item_key) ||
-                (nextPersistedScope &&
-                  nextScopeHash &&
-                  (() => {
-                    const curSha = itemCardTitleSha256(nextItemAfterSave);
-                    return (
-                      nextPersistedScope.keyHashes.has(
-                        ideasKeyHash(nextScopeHash, nextItemAfterSave.item_key),
-                      ) ||
-                      (curSha !== null &&
-                        nextPersistedScope.keyHashes.has(
-                          ideasKeyHash(nextScopeHash, nextItemAfterSave.item_key, curSha),
-                        ))
-                    );
-                  })())),
-          );
-          if (
-            answerPayload?.already_saved === true ||
-            currentItemAlreadySaved ||
-            prevFloorBeforeSave > localFloorAfterSave ||
-            nextItemAlreadySaved ||
-            !guardWriteSucceeded
-          ) {
-            await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader);
-            return;
+          if (answerPayload?.answer) {
+            recordConfirmedIdeasKey(
+              effectiveIdeasGrader,
+              batchDetail.batch_id,
+              item.item_key,
+              answerPayload.answer,
+              itemCardTitleSha256(item),
+              nextFloor,
+              batchDetail.total_items,
+            );
+          } else {
+            writePersistedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id, {
+              floor: nextFloor,
+              total: batchDetail.total_items,
+            });
           }
+          await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader, {
+            fromFreshSave: answerPayload?.already_saved !== true,
+            noteNotSaved: answerPayload?.note_not_saved === true,
+          });
+          return;
         }
         if (nextIdx >= batchDetail.items.length) {
           setBatches((prev) =>

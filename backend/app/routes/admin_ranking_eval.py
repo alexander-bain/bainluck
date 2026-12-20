@@ -4871,12 +4871,16 @@ async def post_unified_label_answer(
                     status_code=409,
                     detail="This card changed since your earlier answer was saved. Reload this set before answering.",
                 )
-            counted_answer = str(first_grades(rows_for_item)[0]["grade"])
+            first_saved_row = first_grades(rows_for_item)[0]
+            counted_answer = str(first_saved_row["grade"])
             if counted_answer != answer:
                 raise HTTPException(
                     status_code=409,
                     detail=f"Already saved as {counted_answer}.",
                 )
+            saved_note = str(first_saved_row.get("note") or "").strip()
+            submitted_note = (body.note or "").strip()
+            note_not_saved = bool(submitted_note and submitted_note != saved_note)
             existing_all = (
                 await db.execute(
                     select(RankingGrade).where(
@@ -4894,7 +4898,7 @@ async def post_unified_label_answer(
                 if chk.get("check_kind") in ("planted", "known_clean")
                 and chk["item_key"] in first_map_ex
             }
-            return {
+            payload: dict[str, Any] = {
                 "status": "ok",
                 "already_saved": True,
                 "batch_id": body.batch_id,
@@ -4916,6 +4920,9 @@ async def post_unified_label_answer(
                     slate_cache=slate_cache,
                 ),
             }
+            if note_not_saved:
+                payload["note_not_saved"] = True
+            return payload
 
         existing_item_rows = (
             await db.execute(

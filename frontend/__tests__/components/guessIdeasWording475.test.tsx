@@ -307,6 +307,15 @@ test("extra-01 present in inbox opens, saves card 1, pauses, and resumes on card
       };
     }
     if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      if (doneCount === 1) {
+        return {
+          ...makeExtraDetail(1),
+          counted_answers: { "fun:kalshi:extra-1": "keep" },
+          counted_title_sha256: {
+            "fun:kalshi:extra-1": sha256Hex("Will it snow at Paperport Extra 1?"),
+          },
+        };
+      }
       return makeExtraDetail(doneCount);
     }
     throw new Error(`Unexpected GET ${path}`);
@@ -840,10 +849,23 @@ test.each(INVALID_IDEAS_SUMMARY_CASES)(
       total_items: 40,
       items: [{ ...makeExtraDetail(0).items[0], position: 40 }],
     };
+    const itemKey = pendingDetail.items[0].item_key;
 
     read.mockImplementation(async (path: string) => {
       if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [lastMeta] };
-      if (path === batchDetailPath(EXTRA_BATCH_ID)) return pendingDetail;
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        if (write.mock.calls.length > 0) {
+          return {
+            ...pendingDetail,
+            grader: "Helper",
+            already_completed: 40,
+            items: [],
+            counted_answers: { [itemKey]: "great" },
+            counted_title_sha256: { [itemKey]: sha256Hex("Will it snow at Paperport Extra 1?") },
+          };
+        }
+        return pendingDetail;
+      }
       if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
         const base: Record<string, unknown> = {
           ...lastMeta,
@@ -1830,9 +1852,17 @@ test("refused stale-wording reload preserves draft and progress when detail grad
     }
     if (path === batchDetailPath(EXTRA_BATCH_ID)) {
       detailCalls += 1;
-      return detailCalls === 1
-        ? makeExtraDetail(0)
-        : { ...makeExtraDetail(1), grader: "OtherHelper" };
+      if (detailCalls === 1) return makeExtraDetail(0);
+      if (detailCalls === 2) {
+        return {
+          ...makeExtraDetail(1),
+          counted_answers: { "fun:kalshi:extra-1": "keep" },
+          counted_title_sha256: {
+            "fun:kalshi:extra-1": sha256Hex("Will it snow at Paperport Extra 1?"),
+          },
+        };
+      }
+      return { ...makeExtraDetail(1), grader: "OtherHelper" };
     }
     throw new Error(`Unexpected GET ${path}`);
   });
@@ -1878,7 +1908,7 @@ test("refused stale-wording reload preserves draft and progress when detail grad
   expect(host.textContent).toContain("Reload set");
 
   await clickButton("Reload set");
-  expect(detailCalls).toBe(2);
+  expect(detailCalls).toBe(3);
   expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
   expect(host.textContent).toContain("Paperport Extra 2");
   expect(host.textContent).toContain("Card 2 of 2");
@@ -2369,12 +2399,22 @@ test("auth renewal with unchanged list count does not strand in-flight save as p
   mockSecret = "owner-secret-1";
   window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
   let resolveSave: ((value: unknown) => void) | null = null;
+  let saved = false;
 
   read.mockImplementation(async (path: string) => {
     if (path.startsWith(batchesPath(true))) {
       return { grader: "Helper", batches: [EXTRA_META] };
     }
     if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      if (saved) {
+        return {
+          ...makeExtraDetail(1),
+          counted_answers: { "fun:kalshi:extra-1": "keep" },
+          counted_title_sha256: {
+            "fun:kalshi:extra-1": sha256Hex("Will it snow at Paperport Extra 1?"),
+          },
+        };
+      }
       return makeExtraDetail(0);
     }
     return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
@@ -2382,6 +2422,7 @@ test("auth renewal with unchanged list count does not strand in-flight save as p
   write.mockImplementation(
     () =>
       new Promise((resolve) => {
+        saved = true;
         resolveSave = resolve;
       }),
   );
@@ -2432,6 +2473,15 @@ test("Fix draft after acknowledged save survives visibilitychange refresh matchi
       return { grader: "Helper", batches: [{ ...EXTRA_META, completed_count: completed }] };
     }
     if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      if (completed >= 1) {
+        return {
+          ...makeExtraDetail(1),
+          counted_answers: { "fun:kalshi:extra-1": "keep" },
+          counted_title_sha256: {
+            "fun:kalshi:extra-1": sha256Hex("Will it snow at Paperport Extra 1?"),
+          },
+        };
+      }
       return makeExtraDetail(0);
     }
     return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
@@ -2711,6 +2761,15 @@ test("after normal save and reconcile, renewing with completed list closes obsol
     if (path === batchDetailPath(EXTRA_BATCH_ID)) {
       detailCalls += 1;
       if (detailCalls === 1) return makeExtraDetail(0);
+      if (detailCalls === 2) {
+        return {
+          ...makeExtraDetail(1),
+          counted_answers: { "fun:kalshi:extra-1": "keep" },
+          counted_title_sha256: {
+            "fun:kalshi:extra-1": sha256Hex("Will it snow at Paperport Extra 1?"),
+          },
+        };
+      }
       return makeExtraDetail(1);
     }
     return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
@@ -2842,7 +2901,7 @@ test.each([
       if (path === batchDetailPath(EXTRA_BATCH_ID)) {
         detailCalls += 1;
         if (detailCalls === 1) return makeExtraDetail(1);
-        if (finished && detailCalls === 2 && mode !== "receipt") {
+        if (finished && detailCalls === 2) {
           return {
             ...makeExtraDetail(2),
             counted_answers: { "fun:kalshi:extra-2": "keep" },
@@ -2926,6 +2985,15 @@ test("temporary list omission after verified 2/2 keeps stale 1/2 detail blocked 
     }
     if (path === batchDetailPath(EXTRA_BATCH_ID)) {
       detailCalls += 1;
+      if (detailCalls === 2) {
+        return {
+          ...makeExtraDetail(2),
+          counted_answers: { "fun:kalshi:extra-2": "keep" },
+          counted_title_sha256: {
+            "fun:kalshi:extra-2": sha256Hex("Will it snow at Paperport Extra 2?"),
+          },
+        };
+      }
       return makeExtraDetail(1);
     }
     if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
@@ -2970,7 +3038,7 @@ test("temporary list omission after verified 2/2 keeps stale 1/2 detail blocked 
   expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
   expect(host.textContent).not.toContain("Paperport Extra 2");
   expect(write).toHaveBeenCalledTimes(1);
-  expect(detailCalls).toBe(2);
+  expect(detailCalls).toBe(3);
 });
 
 test("different account switching in after Helper finished 2/2 can open and answer 1/2", async () => {
@@ -2990,6 +3058,16 @@ test("different account switching in after Helper finished 2/2 can open and answ
       detailCalls += 1;
       if (activeGrader === "Helper") {
         return { ...makeExtraDetail(2), grader: "Helper" };
+      }
+      if (write.mock.calls.length > 0) {
+        return {
+          ...makeExtraDetail(2),
+          grader: "Helper B",
+          counted_answers: { "fun:kalshi:extra-2": "keep" },
+          counted_title_sha256: {
+            "fun:kalshi:extra-2": sha256Hex("Will it snow at Paperport Extra 2?"),
+          },
+        };
       }
       return { ...makeExtraDetail(1), grader: "Helper B" };
     }
@@ -3035,7 +3113,7 @@ test("different account switching in after Helper finished 2/2 can open and answ
   expect(host.textContent).toContain("Paperport Extra 2");
   await clickButton("Keep");
   expect(write).toHaveBeenCalledTimes(1);
-  expect(detailCalls).toBe(2);
+  expect(detailCalls).toBe(3);
 });
 
 test.each([
@@ -3090,7 +3168,18 @@ test.each([
           };
         }
         if (path === batchDetailPath(BATCH4)) {
-          if (statusMode === "opening" || statusMode === "stale") return openingDetail;
+          if (statusMode === "opening" || statusMode === "stale") {
+            if (write.mock.calls.length === 1 && statusMode === "opening") {
+              return {
+                ...make4Detail(2),
+                counted_answers: { "fun:kalshi:stale4-2": "keep" },
+                counted_title_sha256: {
+                  "fun:kalshi:stale4-2": sha256Hex("Will it snow at Paperport Stale 2?"),
+                },
+              };
+            }
+            return openingDetail;
+          }
           if (statusMode === "fresh_unsaved") return make4Detail(2);
           return {
             ...make4Detail(3),
@@ -3235,7 +3324,18 @@ test.each([
           };
         }
         if (path === batchDetailPath(BATCH4)) {
-          if (phase === "open") return make4Detail(1);
+          if (phase === "open") {
+            if (write.mock.calls.length === 1) {
+              return {
+                ...make4Detail(2),
+                counted_answers: { "fun:kalshi:conflict4-2": "keep" },
+                counted_title_sha256: {
+                  "fun:kalshi:conflict4-2": sha256Hex("Will it snow at Paperport Conflict 2?"),
+                },
+              };
+            }
+            return make4Detail(1);
+          }
           if (phase === "after_conflict") {
             if (scenario === "omit_then_relist") throw new Error("Network disconnected");
             return make4Detail(2);
@@ -3600,7 +3700,18 @@ test.each([{ role: "owner" as const }, { role: "labeler" as const }])(
           };
         }
         if (path === batchDetailPath(BATCH4)) {
-          if (phase === "open") return make4Detail(1);
+          if (phase === "open") {
+            if (write.mock.calls.length === 1) {
+              return {
+                ...make4Detail(2),
+                counted_answers: { "fun:kalshi:subst4-2": "keep" },
+                counted_title_sha256: {
+                  "fun:kalshi:subst4-2": sha256Hex("Will it snow at Paperport Subst 2?"),
+                },
+              };
+            }
+            return make4Detail(1);
+          }
           // Substitutes card 3 for acknowledged card 2 and puts card 2 back in pending
           const openItems = make4Detail(1).items;
           return {
@@ -3913,6 +4024,19 @@ test.each([
         }
         if (path === batchDetailPath(BATCHW)) {
           if (statusMode === "open") return make4Detail(1);
+          if (write.mock.calls.length >= 2) {
+            return {
+              ...make4Detail(3),
+              counted_answers: {
+                "fun:kalshi:wretry-2": "great",
+                "fun:kalshi:wretry-3": "keep",
+              },
+              counted_title_sha256: {
+                "fun:kalshi:wretry-2": sha256Hex("Will it snow at Paperport WRetry 2?"),
+                "fun:kalshi:wretry-3": sha256Hex("Will it snow at Paperport WRetry 3?"),
+              },
+            };
+          }
           return {
             ...make4Detail(2),
             counted_answers: { "fun:kalshi:wretry-2": "great" },
@@ -4570,3 +4694,213 @@ test.each([
     }
   },
 );
+
+test.each([
+  { role: "owner" as const, total: 4, startDone: 1, bSavedDone: 3, expectedNextPos: 4, finish: false },
+  { role: "labeler" as const, total: 40, startDone: 7, bSavedDone: 9, expectedNextPos: 10, finish: false },
+  { role: "owner" as const, total: 40, startDone: 38, bSavedDone: 40, expectedNextPos: 40, finish: true },
+])(
+  "delayed fresh save 200 reconciles against current server progress ($role, $startDone/$total->$bSavedDone, finish=$finish)",
+  async ({ role, total, startDone, bSavedDone, expectedNextPos, finish }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const BATCHDF = `label-guess-ideas-v1-df-${role}-${startDone}-${total}`;
+      const graderName = "Helper";
+      const makeItem = (pos: number) => ({
+        item_key: `fun:kalshi:df-${pos}`,
+        position: pos,
+        kind: "keep_fix_drop",
+        prompt: "Would you want to guess the chance?",
+        card: {
+          title: `Will it snow at Paperport DF ${pos}?`,
+          category: "weather",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: "From the archive.",
+        },
+      });
+      const makeDfDetail = (done: number) => ({
+        ...EXTRA_META,
+        batch_id: BATCHDF,
+        grader: graderName,
+        total_items: total,
+        completed_count: done,
+        already_completed: done,
+        examples: [],
+        instructions: ["Great and Keep stay separate."],
+        choices: CHOICES,
+        items: Array.from({ length: total - done }, (_, i) => makeItem(done + 1 + i)),
+        ...(done > 0
+          ? {
+              counted_answers: Object.fromEntries(
+                Array.from({ length: done }, (_, i) => [`fun:kalshi:df-${i + 1}`, "great"]),
+              ),
+              counted_title_sha256: Object.fromEntries(
+                Array.from({ length: done }, (_, i) => [
+                  `fun:kalshi:df-${i + 1}`,
+                  sha256Hex(`Will it snow at Paperport DF ${i + 1}?`),
+                ]),
+              ),
+            }
+          : {}),
+      });
+
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCHDF}`);
+      let serverDone = startDone;
+      let detailCalls = 0;
+      let resolveFirstSave: (() => void) | null = null;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: graderName,
+            batches: [{ ...EXTRA_META, batch_id: BATCHDF, total_items: total, completed_count: serverDone }],
+          };
+        }
+        if (path === batchDetailPath(BATCHDF)) {
+          detailCalls += 1;
+          return makeDfDetail(serverDone);
+        }
+        if (path === batchSummaryPath(BATCHDF)) {
+          return buildIdeasSummaryPayload(
+            { ...EXTRA_META, batch_id: BATCHDF, total_items: total, completed_count: total },
+            graderName,
+            total,
+            total,
+            BATCHDF,
+          );
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+      write.mockImplementationOnce(
+        (_url, _secret, req) =>
+          new Promise((resolve) => {
+            serverDone = bSavedDone;
+            const body = JSON.parse(String(req.body));
+            resolveFirstSave = () =>
+              resolve({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                  status: "ok",
+                  batch_id: BATCHDF,
+                  surface: SURFACE,
+                  grader: graderName,
+                  item_key: body.item_key,
+                  position: body.position,
+                  answer: body.answer,
+                }),
+              });
+          }),
+      );
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      const callsBeforeSave = detailCalls;
+
+      await clickButton("Great");
+      expect(write).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveFirstSave?.();
+      });
+
+      expect(detailCalls).toBe(callsBeforeSave + 1);
+      if (finish) {
+        expect(host.textContent).not.toContain(`Paperport DF ${total}?`);
+        expect(host.textContent).toContain(`${total} of ${total} cards finished`);
+      } else {
+        expect(host.textContent).not.toContain(`Paperport DF ${bSavedDone}?`);
+        expect(host.textContent).toContain(`Paperport DF ${expectedNextPos}`);
+      }
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
+
+test("note_not_saved retry warns grader and does not increment saved count on IDEAS batch", async () => {
+  const BATCHN = "label-guess-ideas-v1-nns";
+  const graderName = "Helper";
+  const makeItem = (pos: number) => ({
+    item_key: `fun:kalshi:nns-${pos}`,
+    position: pos,
+    kind: "keep_fix_drop",
+    prompt: "Would you want to guess the chance?",
+    card: {
+      title: `Will it snow at Paperport NNS ${pos}?`,
+      category: "weather",
+      date_line: "",
+      layout: "bare",
+      preview_rows: [],
+      what_to_check: [],
+      footer_note: "From the archive.",
+    },
+  });
+  let serverDone = 7;
+  mockSecret = "owner-secret-1";
+  window.history.replaceState({}, "", `/grade/label?batch=${BATCHN}`);
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return {
+        grader: graderName,
+        batches: [{ ...EXTRA_META, batch_id: BATCHN, total_items: 40, completed_count: serverDone }],
+      };
+    }
+    if (path === batchDetailPath(BATCHN)) {
+      return {
+        ...EXTRA_META,
+        batch_id: BATCHN,
+        grader: graderName,
+        total_items: 40,
+        completed_count: serverDone,
+        already_completed: serverDone,
+        examples: [],
+        instructions: ["Great and Keep stay separate."],
+        choices: CHOICES,
+        items: [makeItem(serverDone + 1), makeItem(serverDone + 2)],
+        counted_answers: serverDone >= 8 ? { "fun:kalshi:nns-8": "fix" } : {},
+        counted_title_sha256:
+          serverDone >= 8
+            ? { "fun:kalshi:nns-8": sha256Hex("Will it snow at Paperport NNS 8?") }
+            : {},
+      };
+    }
+    return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    serverDone = 8;
+    const body = JSON.parse(String(req.body));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "ok",
+        batch_id: BATCHN,
+        surface: SURFACE,
+        grader: graderName,
+        item_key: body.item_key,
+        position: body.position,
+        answer: body.answer,
+        already_saved: true,
+        note_not_saved: true,
+      }),
+    };
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Fix");
+  await clickButton("Name unclear");
+
+  expect(host.textContent).toContain("Already saved as Fix. Your new note was not saved.");
+  expect(host.textContent).toContain("0 saved");
+  expect(host.textContent).toContain("Paperport NNS 9");
+});

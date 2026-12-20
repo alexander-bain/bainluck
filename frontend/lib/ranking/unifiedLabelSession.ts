@@ -211,6 +211,7 @@ export interface UnifiedLabelAnswerResponse {
   check_score?: CheckScoreSummary;
   daily_streak?: number;
   already_saved?: boolean;
+  note_not_saved?: boolean;
 }
 
 export interface FlaggedChange {
