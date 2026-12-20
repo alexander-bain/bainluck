@@ -205,12 +205,27 @@ function isValidTrackedSummary(
       if (singleSum === null || pairSum === null || singleSum + pairSum !== res.done_count) {
         return false;
       }
+      if (singleSum > activeTriples * 2 || pairSum > activeTriples) {
+        return false;
+      }
       if (isPlainRecord(retro.counts)) {
         const sMap = retro.by_role.single as Record<string, number>;
         const pMap = retro.by_role.pair as Record<string, number>;
         for (const [k, v] of Object.entries(retro.counts)) {
           if ((sMap[k] ?? 0) + (pMap[k] ?? 0) !== v) return false;
         }
+      }
+    }
+    if (isPlainRecord(res.answer_counts) && isPlainRecord(retro.counts)) {
+      const topMap = res.answer_counts as Record<string, number>;
+      const retroNorm: Record<string, number> = {};
+      for (const [k, v] of Object.entries(retro.counts as Record<string, number>)) {
+        const canon = k === "plain_keep" ? "keep" : k;
+        retroNorm[canon] = (retroNorm[canon] ?? 0) + v;
+      }
+      const allKeys = new Set([...Object.keys(topMap), ...Object.keys(retroNorm)]);
+      for (const k of allKeys) {
+        if ((topMap[k] ?? 0) !== (retroNorm[k] ?? 0)) return false;
       }
     }
   }
@@ -997,7 +1012,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const expectedReceiptGrader =
             (typeof batchDetail.grader === "string" && batchDetail.grader.trim()) ||
             sessionGraderRef.current ||
-            (!isAccountLabeler && grader ? grader.trim() : null);
+            (!isAccountLabeler ? grader.trim() : null);
           if (
             answerPayload?.status !== "ok" ||
             answerPayload.batch_id !== batchDetail.batch_id ||

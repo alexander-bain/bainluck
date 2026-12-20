@@ -380,6 +380,18 @@ async def specs(
     if has_malformed:
         return []
 
+    assigned_slots: set[tuple[str, str]] = set()
+    for case in assigned_cases:
+        left = case["left"]
+        right = case["right"]
+        left_ext = (left["source"], left["external_id"])
+        right_ext = (right["source"], right["external_id"])
+        assigned_slots.add(("single", _single_id_token(*left_ext)))
+        assigned_slots.add(("single", _single_id_token(*right_ext)))
+        assigned_slots.add(("pair", _pair_id_token(left_ext, right_ext)))
+    if any(slot not in assigned_slots for slot in issued_by_slot):
+        return []
+
     admitted: list[dict[str, Any]] = []
     for case in assigned_cases:
         if not case["eligible_ok"]:

@@ -1029,6 +1029,94 @@ const PAIR_NESTED_MUTATIONS: Array<{
       answer_counts: { great: 4, keep: 10, fix: 0, dull: 0, drop: 0 },
     }),
   },
+  {
+    name: "role split 11+4 exceeds 2*active singles",
+    build: () => ({
+      ...makeSummary(),
+      grader: "user:acct-a",
+      answer_counts: { great: 0, keep: 15, fix: 0, dull: 0, drop: 0 },
+      retro_summary: {
+        batch_id: BATCH_ID,
+        grader: "user:acct-a",
+        total_triples: 5,
+        active_triples: 5,
+        withdrawn_triples: 0,
+        complete_triples: 5,
+        incomplete_triples: 0,
+        counts: { great: 0, plain_keep: 15, fix: 0, dull: 0, drop: 0 },
+        by_role: {
+          single: { great: 0, plain_keep: 11, fix: 0, dull: 0, drop: 0 },
+          pair: { great: 0, plain_keep: 4, fix: 0, dull: 0, drop: 0 },
+        },
+      },
+    }),
+  },
+  {
+    name: "role split 9+6 exceeds active pairs",
+    build: () => ({
+      ...makeSummary(),
+      grader: "user:acct-a",
+      answer_counts: { great: 0, keep: 15, fix: 0, dull: 0, drop: 0 },
+      retro_summary: {
+        batch_id: BATCH_ID,
+        grader: "user:acct-a",
+        total_triples: 5,
+        active_triples: 5,
+        withdrawn_triples: 0,
+        complete_triples: 5,
+        incomplete_triples: 0,
+        counts: { great: 0, plain_keep: 15, fix: 0, dull: 0, drop: 0 },
+        by_role: {
+          single: { great: 0, plain_keep: 9, fix: 0, dull: 0, drop: 0 },
+          pair: { great: 0, plain_keep: 6, fix: 0, dull: 0, drop: 0 },
+        },
+      },
+    }),
+  },
+  {
+    name: "role split 12+3 exceeds 2*active singles",
+    build: () => ({
+      ...makeSummary(),
+      grader: "user:acct-a",
+      answer_counts: { great: 0, keep: 15, fix: 0, dull: 0, drop: 0 },
+      retro_summary: {
+        batch_id: BATCH_ID,
+        grader: "user:acct-a",
+        total_triples: 5,
+        active_triples: 5,
+        withdrawn_triples: 0,
+        complete_triples: 5,
+        incomplete_triples: 0,
+        counts: { great: 0, plain_keep: 15, fix: 0, dull: 0, drop: 0 },
+        by_role: {
+          single: { great: 0, plain_keep: 12, fix: 0, dull: 0, drop: 0 },
+          pair: { great: 0, plain_keep: 3, fix: 0, dull: 0, drop: 0 },
+        },
+      },
+    }),
+  },
+  {
+    name: "top answer_counts 0 great/15 keep vs retro_summary 5 great/10 plain_keep",
+    build: () => ({
+      ...makeSummary(),
+      grader: "user:acct-a",
+      answer_counts: { great: 0, keep: 15, fix: 0, dull: 0, drop: 0 },
+      retro_summary: {
+        batch_id: BATCH_ID,
+        grader: "user:acct-a",
+        total_triples: 5,
+        active_triples: 5,
+        withdrawn_triples: 0,
+        complete_triples: 5,
+        incomplete_triples: 0,
+        counts: { great: 5, plain_keep: 10, fix: 0, dull: 0, drop: 0 },
+        by_role: {
+          single: { great: 3, plain_keep: 7, fix: 0, dull: 0, drop: 0 },
+          pair: { great: 2, plain_keep: 3, fix: 0, dull: 0, drop: 0 },
+        },
+      },
+    }),
+  },
 ];
 
 test.each(PAIR_NESTED_MUTATIONS)(
