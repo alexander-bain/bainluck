@@ -917,16 +917,18 @@ async def test_cancellation_with_disconnect_oserror_stops_9_event_batch(monkeypa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first_src,second_src", [("kalshi", "polymarket"), ("polymarket", "kalshi")])
 @pytest.mark.parametrize(
-    "slots,extra_committed",
+    "slots,m_delay_s,extra_committed",
     [
-        (1, None),            # Checker #7889352079: 1 slot/feed, M=580ms @ +770ms
-        (2, (0.795, 0.610)),  # Checker #7889352079: 2 slots/feed, M=580ms @ +770ms + N=610ms @ +795ms
+        (1, 0.580, None),            # Checker #7889352079: 1 slot/feed, M=580ms @ +770ms
+        (2, 0.580, (0.795, 0.610)),  # Checker #7889352079: 2 slots/feed, M=580ms @ +770ms + N=610ms @ +795ms
+        (1, 0.900, None),            # Checker #7889778332: 1 slot/feed, M=900ms @ +770ms
+        (2, 0.900, (0.795, 0.900)),  # Checker #7889778332: 2 slots/feed, M=900ms + N=900ms
     ],
 )
 async def test_checker_separate_pool_committed_contention_completes_all_sends(
-    monkeypatch, first_src, second_src, slots, extra_committed
+    monkeypatch, first_src, second_src, slots, m_delay_s, extra_committed
 ):
-    """Checker (#16285#issuecomment-7889352079): committed send holding feed-1 socket must not starve feed-2 D or expire A2."""
+    """Checker (#16285#issuecomment-7889352079 & -7889778332): committed send holding feed-1 socket must not starve feed-2 D or expire A2."""
     stats1 = {"sends": 0, "disconnects": 0, "committed": []}
     stats2 = {"sends": 0, "disconnects": 0}
     order: list[str] = []
@@ -986,7 +988,7 @@ async def test_checker_separate_pool_committed_contention_completes_all_sends(
     t_b = asyncio.create_task(w2._publish_previews([], prepare_frames=prep_b, refused=lambda *_: None))
     await asyncio.sleep(0.130)
     t_d = asyncio.create_task(w2._publish_previews([_frame(301)]))
-    t_m = asyncio.create_task(run_committed("M", 0.635, 0.580))  # ~+770ms from start
+    t_m = asyncio.create_task(run_committed("M", 0.635, m_delay_s))  # ~+770ms from start
     tasks = [t_a, t_b, t_d, t_m]
     if extra_committed is not None:
         n_start, n_delay = extra_committed
@@ -1004,6 +1006,219 @@ async def test_checker_separate_pool_committed_contention_completes_all_sends(
     # Committed M started before A2 completed (early handoff preserved).
     assert order.index("M_start") < order.index("A2")
     assert stats1["disconnects"] == 0 and stats2["disconnects"] == 0
+    assert not lock.locked()
+    assert len(pool1._in_use_connections) == 0
+    assert len(pool2._in_use_connections) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_src,second_src", [("kalshi", "polymarket"), ("polymarket", "kalshi")])
+@pytest.mark.parametrize(
+    "slots,checkout_timeout_s,extra_b_committed",
+    [
+        (1, 1.0, []),  # Checker #7889778332: 1 slot/feed, non-overlapping M=230 + N=60
+        (4, 2.0, [(0.110, 2.500), (0.120, 2.500), (0.130, 2.500), (0.240, 1.150)]),  # default 4 slots / 2s
+    ],
+)
+async def test_checker_non_overlapping_committed_n_always_succeeds(
+    monkeypatch, first_src, second_src, slots, checkout_timeout_s, extra_b_committed
+):
+    """Checker (#16285#issuecomment-7889778332): waiting B must never hold a socket that starves committed N."""
+    stats1 = {"sends": 0, "disconnects": 0}
+    stats2 = {"sends": 0, "disconnects": 0, "committed": []}
+    order: list[str] = []
+    lock = PriorityLock()
+
+    async def h2(args):
+        if args and args[0] == "COMMITTED":
+            label, delay_s = args[1], args[2]
+            await asyncio.sleep(delay_s)
+            stats2["committed"].append(label)
+            order.append(label)
+            return 1
+        return [1, 0, ""]
+
+    pool1 = aioredis.BlockingConnectionPool(max_connections=slots, timeout=checkout_timeout_s)
+    pool1.make_connection = lambda: _FakePoolConn(lambda _a: asyncio.sleep(0, result=[1, 0, ""]), stats1)
+    pool2 = aioredis.BlockingConnectionPool(max_connections=slots, timeout=checkout_timeout_s)
+    pool2.make_connection = lambda: _FakePoolConn(h2, stats2)
+    c1, c2 = SimpleNamespace(connection_pool=pool1), SimpleNamespace(connection_pool=pool2)
+
+    durations = {101: 0.200, 201: 0.590, 301: 0.700}
+    names = {101: "A", 201: "B", 301: "D"}
+
+    async def execute_fn(frames, call, channel, pstats, **kwargs):
+        ev = frames[0]["event_id"]
+        await asyncio.sleep(durations[ev])
+        await call("EXEC", ev)
+        order.append(names[ev])
+        pstats["published"] = pstats.get("published", 0) + 1
+
+    reg = _make_registry(lock, execute_fn)
+    w1, w2 = LiveBlendRefresher(first_src), LiveBlendRefresher(second_src)
+    w1._redis, w2._redis = c1, c2
+    monkeypatch.setattr(blend_preview, "registry", lambda: reg)
+    monkeypatch.setattr(w1, "_client", lambda: c1)
+    monkeypatch.setattr(w2, "_client", lambda: c2)
+
+    async def prep_b():
+        return [_frame(201)]
+
+    async def run_c(label: str, start_s: float, delay_s: float):
+        await asyncio.sleep(start_s)
+        conn = await pool2.get_connection()
+        try:
+            await conn.send_command("COMMITTED", label, delay_s)
+            await conn.read_response()
+        finally:
+            await pool2.release(conn)
+
+    t0 = asyncio.get_running_loop().time()
+    tasks = [
+        asyncio.create_task(w1._publish_previews([_frame(101)])),
+        asyncio.create_task(w2._publish_previews([], prepare_frames=prep_b, refused=lambda *_: None)),
+        asyncio.create_task(w1._publish_previews([_frame(301)])),
+    ]
+    # Exact start offsets from t0
+    await asyncio.sleep(0.080 - (asyncio.get_running_loop().time() - t0)) if (asyncio.get_running_loop().time() - t0) < 0.080 else None
+    tasks.append(asyncio.create_task(run_c("M", 0.020, 0.230)))
+    tasks.append(asyncio.create_task(run_c("N", 0.320, 0.060)))
+    for i, (at_s, delay_s) in enumerate(extra_b_committed):
+        tasks.append(asyncio.create_task(run_c(f"X{i}", max(0.0, at_s - 0.080), delay_s)))
+    await asyncio.gather(*tasks)
+
+    assert w1.preview_stats["published"] == 2
+    assert w2.preview_stats["published"] == 1
+    assert w1.preview_stats["publish_errors"] == 0
+    assert w2.preview_stats["publish_errors"] == 0
+    assert "M" in stats2["committed"] and "N" in stats2["committed"]
+    assert len(stats2["committed"]) == 2 + len(extra_b_committed)
+    assert not lock.locked()
+    assert len(pool1._in_use_connections) == 0
+    assert len(pool2._in_use_connections) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_src,second_src", [("kalshi", "polymarket"), ("polymarket", "kalshi")])
+async def test_checker_default_4slot_urgent_b_behind_4_committed_succeeds(
+    monkeypatch, first_src, second_src
+):
+    """Checker (#16285#issuecomment-7889778332): urgent B must not expire waiting on 4x700ms committed calls."""
+    stats1 = {"sends": 0, "disconnects": 0}
+    stats2 = {"sends": 0, "disconnects": 0, "committed": []}
+    lock = PriorityLock()
+
+    async def h2(args):
+        if args and args[0] == "COMMITTED":
+            label, delay_s = args[1], args[2]
+            await asyncio.sleep(delay_s)
+            stats2["committed"].append(label)
+            return 1
+        return [1, 0, ""]
+
+    pool1 = aioredis.BlockingConnectionPool(max_connections=4, timeout=2.0)
+    pool1.make_connection = lambda: _FakePoolConn(lambda _a: asyncio.sleep(0, result=[1, 0, ""]), stats1)
+    pool2 = aioredis.BlockingConnectionPool(max_connections=4, timeout=2.0)
+    pool2.make_connection = lambda: _FakePoolConn(h2, stats2)
+    c1, c2 = SimpleNamespace(connection_pool=pool1), SimpleNamespace(connection_pool=pool2)
+
+    async def execute_fn(frames, call, channel, pstats, **kwargs):
+        ev = frames[0]["event_id"]
+        await asyncio.sleep(0.600 if ev == 101 else 0.100)
+        await call("EXEC", ev)
+        pstats["published"] = pstats.get("published", 0) + 1
+
+    reg = _make_registry(lock, execute_fn)
+    w1, w2 = LiveBlendRefresher(first_src), LiveBlendRefresher(second_src)
+    w1._redis, w2._redis = c1, c2
+    monkeypatch.setattr(blend_preview, "registry", lambda: reg)
+    monkeypatch.setattr(w1, "_client", lambda: c1)
+    monkeypatch.setattr(w2, "_client", lambda: c2)
+
+    async def prep_b():
+        return [_frame(201)]
+
+    async def run_c(label: str, start_s: float):
+        await asyncio.sleep(start_s)
+        conn = await pool2.get_connection()
+        try:
+            await conn.send_command("COMMITTED", label, 0.700)
+            await conn.read_response()
+        finally:
+            await pool2.release(conn)
+
+    ta = asyncio.create_task(w1._publish_previews([_frame(101)]))
+    await asyncio.sleep(0.005)
+    tb = asyncio.create_task(w2._publish_previews([], prepare_frames=prep_b, refused=lambda *_: None))
+    tc = [asyncio.create_task(run_c(f"C{i}", at_s - 0.005)) for i, at_s in enumerate((0.500, 0.520, 0.540, 0.560))]
+    await asyncio.gather(ta, tb, *tc)
+
+    assert w1.preview_stats["published"] == 1
+    assert w2.preview_stats["published"] == 1
+    assert w1.preview_stats["publish_errors"] == 0
+    assert w2.preview_stats["publish_errors"] == 0
+    assert len(stats2["committed"]) == 4
+    assert not lock.locked()
+    assert len(pool1._in_use_connections) == 0
+    assert len(pool2._in_use_connections) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slots", [1, 2])
+async def test_cancellation_during_saturated_wait_never_sends_a9(monkeypatch, slots):
+    """Checker (#16285#issuecomment-7889778332): cancelling 9-event A while waiting on saturated pool never sends A9."""
+    stats1 = {"sends": 0, "disconnects": 0, "events": []}
+    stats2 = {"sends": 0, "disconnects": 0}
+    lock = PriorityLock()
+
+    pool1 = _make_pool(lambda _a: asyncio.sleep(0, result=[1, 0, ""]), stats1, max_connections=slots)
+    pool2 = _make_pool(lambda _a: asyncio.sleep(0, result=[1, 0, ""]), stats2, max_connections=slots)
+    c1, c2 = SimpleNamespace(connection_pool=pool1), SimpleNamespace(connection_pool=pool2)
+
+    async def execute_fn(frames, call, channel, pstats, **kwargs):
+        ev = frames[0]["event_id"]
+        if ev < 100:
+            stats1["events"].append(ev)
+            await asyncio.sleep(0.590 if ev == 1 else 0.005)
+        elif ev == 201:
+            await asyncio.sleep(0.240)
+        elif ev == 301:
+            await asyncio.sleep(0.850)
+        await call("EXEC", ev)
+        pstats["published"] = pstats.get("published", 0) + 1
+
+    reg = _make_registry(lock, execute_fn)
+    w1, w2 = LiveBlendRefresher("kalshi"), LiveBlendRefresher("polymarket")
+    w1._redis, w2._redis = c1, c2
+    monkeypatch.setattr(blend_preview, "registry", lambda: reg)
+    monkeypatch.setattr(w1, "_client", lambda: c1)
+    monkeypatch.setattr(w2, "_client", lambda: c2)
+
+    async def prep_b():
+        return [_frame(201)]
+
+    async def hold_pool1():
+        conns = [await pool1.get_connection() for _ in range(slots)]
+        try:
+            await asyncio.sleep(0.580)
+        finally:
+            for c in conns:
+                await pool1.release(c)
+
+    ta = asyncio.create_task(w1._publish_previews([_frame(i) for i in range(1, 10)]))
+    await asyncio.sleep(0.005)
+    tb = asyncio.create_task(w2._publish_previews([], prepare_frames=prep_b, refused=lambda *_: None))
+    await asyncio.sleep(0.130)
+    td = asyncio.create_task(w2._publish_previews([_frame(301)]))
+    await asyncio.sleep(0.635)
+    tm = asyncio.create_task(hold_pool1())
+    await asyncio.sleep(0.100)
+    ta.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await ta
+    await asyncio.gather(tb, td, tm)
+
+    assert 9 not in stats1["events"]
     assert not lock.locked()
     assert len(pool1._in_use_connections) == 0
     assert len(pool2._in_use_connections) == 0
