@@ -1137,6 +1137,7 @@ const EXTRA_INVALID_CASES: Array<{ name: string; build: () => Record<string, unk
 test.each(EXTRA_INVALID_CASES)(
   "Extra retry rejects inconsistent summary ($name) without throwing",
   async ({ build }) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
     let summaryAttempts = 0;
     const item = { ...makeSingles(1)[0], item_key: "idea:extra:40", position: 40 };
     read.mockImplementation(async (path: string) => {
@@ -1177,6 +1178,7 @@ test.each(EXTRA_INVALID_CASES)(
 );
 
 test("Extra retry accepts matching 40/40 summary without a second save", async () => {
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
   let summaryAttempts = 0;
   const item = { ...makeSingles(1)[0], item_key: "idea:extra:40", position: 40 };
   read.mockImplementation(async (path: string) => {
