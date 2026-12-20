@@ -7154,3 +7154,187 @@ def test_older_acked_alert_after_intervening_ok_reasserts_fresh_fail(monkeypatch
         server.shutdown()
         server.server_close()
         thread.join(timeout=2.0)
+
+
+def test_post_ok_missing_or_malformed_state_routes_to_error_channel(monkeypatch):
+    """Coordinator CHANGES (PR #16280 comment 7880262182): missing/malformed post-OK state fails closed."""
+    from http.server import ThreadingHTTPServer
+
+    hits: list[str] = []
+    ok_hook = {"fn": None}
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path == "/poll" and ok_hook["fn"] is not None:
+                fn = ok_hook["fn"]
+                ok_hook["fn"] = None
+                fn()
+            hits.append(f"{self.path}:200")
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
+
+    def _rcpt(source: str, w_start: datetime, w_end: datetime, *, errors: int = 0) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 25,
+            "committed": 20,
+            "preview_errors": errors,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    def _seed(
+        store: dict[str, str],
+        w_start: datetime,
+        w_end: datetime,
+        pub_at: datetime,
+        count: int,
+        *,
+        err_src: str | None = None,
+        stop_src: str | None = None,
+        stop_at: datetime | None = None,
+    ) -> None:
+        for idx, src in enumerate(("kalshi", "polymarket")):
+            stopped = src == stop_src and stop_at is not None
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+                "bound": not stopped,
+                "authority_state": "stopped" if stopped else "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": pub_at.isoformat(),
+                "dyno": "worker-ws.1",
+            })
+            store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                _rcpt(src, w_start, w_end, errors=1 if src == err_src else 0)
+            )
+            hkey = f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{src}"
+            if stopped:
+                store[hkey] = json.dumps({
+                    "source": src,
+                    "bound": False,
+                    "authority_state": "stopped",
+                    "reported_at": stop_at.isoformat(),
+                    "reason": "identity_changed",
+                    "dyno": "worker-ws.1",
+                })
+            else:
+                store.pop(hkey, None)
+
+    class _FaultingGetRedis(_FakeRedis):
+        def __init__(self, shared_data: dict[str, str], *, fault: str | None = None):
+            super().__init__()
+            self.data = shared_data
+            self._fault = fault
+            self._fault_armed = False
+
+        def arm_fault(self):
+            self._fault_armed = True
+
+        def get(self, key):
+            if self._fault_armed and key == MONITOR_STATE_REDIS_KEY:
+                self._fault_armed = False
+                if self._fault == "missing":
+                    return None
+                if self._fault == "malformed":
+                    return "{not-json"
+                if self._fault == "exception":
+                    raise RuntimeError("injected post-ok read error")
+            return self.data.get(key)
+
+    try:
+        t0 = T0.replace(microsecond=0)
+        for src in ("kalshi", "polymarket"):
+            for case in ("missing", "malformed", "exception", "normal_recheck", "key_loss", "healthy_overlap"):
+                hits.clear()
+                reset_dnpl_alert_monitor_fallback_state()
+                shared: dict[str, str] = {}
+                warm = _FaultingGetRedis(shared)
+                for idx, offset_s in enumerate((-180, -120, -60)):
+                    ts = t0 + timedelta(seconds=offset_s)
+                    _seed(shared, ts - timedelta(seconds=60), ts, ts - timedelta(seconds=10), 100 + idx * 20)
+                    run_dnpl_alert_check(warm, now=ts)
+
+                hits.clear()
+                # Open & ack outage at T.
+                _seed(shared, t0 - timedelta(seconds=60), t0, t0 - timedelta(seconds=10), 160, err_src=src)
+                a_res = run_dnpl_alert_check(_FaultingGetRedis(shared), now=t0)
+                assert a_res["fail_ping_delivered"] is True
+
+                # Clean window [T, T+60] ready at T+60.010; delay OK delivery.
+                t_ok = t0 + timedelta(seconds=60, milliseconds=10)
+                t_stop = t0 + timedelta(seconds=60, milliseconds=15)
+                _seed(shared, t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=59), 180)
+                ok_cli = _FaultingGetRedis(shared, fault=case if case in ("missing", "malformed", "exception") else None)
+
+                def _during_ok(_case=case, _src=src, _shared=shared, _t0=t0, _t_stop=t_stop, _ok_cli=ok_cli):
+                    if _case == "healthy_overlap":
+                        cur = json.loads(_shared[MONITOR_STATE_REDIS_KEY])
+                        cur["active_outage"] = False
+                        cur["state_token"] = "sibling-healthy-tok"
+                        cur["state_updated_at"] = _t_stop.isoformat()
+                        cur["state_updated_at_ms"] = int(round(_t_stop.timestamp() * 1000))
+                        _shared[MONITOR_STATE_REDIS_KEY] = json.dumps(cur)
+                        return
+                    if _case == "key_loss":
+                        _shared.pop(MONITOR_STATE_REDIS_KEY, None)
+                        return
+                    _seed(_shared, _t0, _t0 + timedelta(seconds=60), _t0 + timedelta(seconds=59), 180, stop_src=_src, stop_at=_t_stop)
+                    stop_res = run_dnpl_alert_check(_FaultingGetRedis(_shared), now=_t_stop)
+                    assert stop_res["fail_ping_delivered"] is True
+                    if _case in ("missing", "malformed", "exception"):
+                        _ok_cli.arm_fault()
+
+                ok_hook["fn"] = _during_ok
+                ok_res = run_dnpl_alert_check(ok_cli, now=t_ok)
+                assert ok_res["ok_ping_sent"] is True
+
+                if case in ("missing", "malformed", "exception", "key_loss"):
+                    assert ok_res["alert_channel"] == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, (src, case)
+                    assert ok_res["fail_ping_attempted"] is True
+                    assert ok_res["fail_ping_delivered"] is True
+                    assert ok_res["confirmed_delivery"] is False
+                    if case == "key_loss":
+                        assert hits == ["/poll/fail:200", "/poll:200", "/monitor-error/fail:200"]
+                        # Next stopped poll sees missing state and sends FAIL on main channel.
+                        _seed(shared, t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=59), 180, stop_src=src, stop_at=t_stop)
+                        next_res = run_dnpl_alert_check(_FaultingGetRedis(shared), now=t0 + timedelta(seconds=120))
+                        assert next_res["alert_channel"] == HEARTBEAT_ENV_VAR
+                        assert next_res["fail_ping_delivered"] is True
+                    else:
+                        assert hits == ["/poll/fail:200", "/poll/fail:200", "/poll:200", "/monitor-error/fail:200"]
+                elif case == "normal_recheck":
+                    assert ok_res["late_ok_reasserted_fail"] is True
+                    assert ok_res["alert_channel"] == HEARTBEAT_ENV_VAR
+                    assert ok_res["fail_ping_delivered"] is True
+                    assert ok_res["confirmed_delivery"] is True
+                    assert hits == ["/poll/fail:200", "/poll/fail:200", "/poll:200", "/poll/fail:200"]
+                else:
+                    assert ok_res["late_ok_reasserted_fail"] is False
+                    assert ok_res["fail_ping_attempted"] is False
+                    assert ok_res["alert_channel"] == HEARTBEAT_ENV_VAR
+                    assert ok_res["confirmed_delivery"] is True
+                    assert hits == ["/poll/fail:200", "/poll:200"]
+    finally:
+        ok_hook["fn"] = None
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)

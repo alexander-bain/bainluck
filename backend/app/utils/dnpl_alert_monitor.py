@@ -1945,9 +1945,10 @@ def run_dnpl_alert_check(
                     try:
                         latest_raw = _read_monitor_state_raw(redis_client)
                         latest = _decode_json_dict(latest_raw)
+                        if latest is None:
+                            raise ValueError("post-ok monitor state missing or malformed")
                         if (
-                            latest is not None
-                            and latest.get("active_outage") is True
+                            latest.get("active_outage") is True
                             and str(latest.get("state_token") or "") != written_token
                         ):
                             late_ok_reasserted_fail = True
