@@ -1202,10 +1202,11 @@ function ownerQueue(ids: string[]) {
   read.mockImplementation(async (path: string) => {
     if (path === "/api/admin/ranking/search-eval") return { total: 2, graded: 1, items: [] };
     if (path.includes("/batches")) return {
+      grader: "owner-1",
       batches,
       inbox_order: ids.map((id, i) => ({ id, place: i + 1, start_here: i === 0, record_only: false })),
     };
-    if (path.includes("/batch/")) return { ...batch, batch_id: path.split("/").pop() };
+    if (path.includes("/batch/")) return { ...batch, grader: "owner-1", batch_id: path.split("/").pop() };
     return path.endsWith("/progress") ? progress : {};
   });
   return { optional, past };

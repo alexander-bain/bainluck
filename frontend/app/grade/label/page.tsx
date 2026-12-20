@@ -738,6 +738,101 @@ const LOCAL_HELPER = {
   secret: "", mode: "account", accessLevel: "labeler", email: null, clearSecret: () => {},
 } as const;
 
+const IDEAS_GUARD_STORAGE_KEY = "bainluck_ideas_guard_v1";
+const IDEAS_GUARD_TTL_MS = 24 * 60 * 60 * 1000;
+const IDEAS_GUARD_MAX_ENTRIES = 20;
+type StoredIdeasGuard = {
+  exp: number;
+  floor: number;
+  total: number;
+  keyHashes: string[];
+  digestHashes?: Record<string, string>;
+};
+const ideasGuardMemoryFallback = new Map<string, StoredIdeasGuard>();
+
+function pruneIdeasGuardMap(entries: Record<string, StoredIdeasGuard>, now: number): Record<string, StoredIdeasGuard> {
+  const valid = Object.entries(entries).filter(
+    ([, v]) =>
+      v &&
+      typeof v === "object" &&
+      typeof v.exp === "number" &&
+      v.exp > now &&
+      typeof v.floor === "number" &&
+      Number.isSafeInteger(v.floor) &&
+      v.floor >= 0 &&
+      typeof v.total === "number" &&
+      Number.isSafeInteger(v.total) &&
+      v.total >= 0 &&
+      Array.isArray(v.keyHashes),
+  );
+  valid.sort((a, b) => b[1].exp - a[1].exp);
+  return Object.fromEntries(valid.slice(0, IDEAS_GUARD_MAX_ENTRIES));
+}
+
+function pruneIdeasFallback(now: number): void {
+  ideasGuardMemoryFallback.forEach((v, k) => {
+    if (!v || v.exp <= now) ideasGuardMemoryFallback.delete(k);
+  });
+  if (ideasGuardMemoryFallback.size > IDEAS_GUARD_MAX_ENTRIES) {
+    const ordered = Array.from(ideasGuardMemoryFallback.entries()).sort(
+      (a, b) => b[1].exp - a[1].exp,
+    );
+    ideasGuardMemoryFallback.clear();
+    for (const [k, v] of ordered.slice(0, IDEAS_GUARD_MAX_ENTRIES)) {
+      ideasGuardMemoryFallback.set(k, v);
+    }
+  }
+}
+
+function ideasScopeHash(graderKey: string | null | undefined, batchId: string): string | null {
+  const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
+  if (!cleanGrader || !batchId.startsWith("label-guess-ideas-v1-")) return null;
+  return sha256Hex(`${cleanGrader}\0${batchId}`);
+}
+
+function ideasKeyHash(scopeHash: string, itemKey: string, titleSha?: string | null): string {
+  return titleSha
+    ? sha256Hex(`${scopeHash}\0${itemKey}\0${titleSha}`)
+    : sha256Hex(`${scopeHash}\0${itemKey}`);
+}
+
+function resolvePrivateDraftExpectedGrader(
+  detail: UnifiedBatchDetailResponse,
+  listingGrader: string | null,
+  isAccountLabeler: boolean,
+  graderName: string,
+): string | null {
+  const detailGraderRaw = (detail as { grader?: unknown }).grader;
+  return (
+    (typeof detailGraderRaw === "string" && detailGraderRaw.trim()) ||
+    listingGrader ||
+    (!isAccountLabeler && graderName.trim() ? graderName.trim() : null)
+  );
+}
+
+function isValidPrivateDraftSummary(
+  res: UnifiedLabelSummaryResponse | null | undefined,
+  detail: UnifiedBatchDetailResponse,
+  expectedGrader: string | null,
+): res is UnifiedLabelSummaryResponse {
+  if (!res) return false;
+  if (res.batch_id !== detail.batch_id) return false;
+  if (res.surface !== "label_triage") return false;
+  if (res.grader_expert !== true) return false;
+  if (res.total_items !== detail.total_items) return false;
+  if (
+    typeof res.done_count !== "number" ||
+    !Number.isSafeInteger(res.done_count) ||
+    res.done_count !== detail.total_items
+  ) {
+    return false;
+  }
+  const summaryGrader =
+    typeof res.grader === "string" && res.grader.trim() ? res.grader.trim() : null;
+  if (expectedGrader !== null && summaryGrader !== expectedGrader) return false;
+  return true;
+}
+
 function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdminAuth>; local?: LocalInbox }) {
   const { secret, mode, email, displayName, accessLevel, clearSecret: clearAccess } = auth;
   // An earlier request may be rejected after the account has renewed access.
@@ -789,6 +884,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const stageRef = useRef<Stage>("intro");
   useLayoutEffect(() => {
     activeSecret.current = secret;
+    if (!secret) {
+      pendingIdeasReconcileOptsRef.current = null;
+      lastVerifiedIdeasDetailRef.current = null;
+      ideasUserSaveSeqRef.current += 1;
+    }
     return () => {
       activeSecret.current = null;
       listRequest.current += 1;
@@ -858,6 +958,202 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const fixNoteInputRef = useRef<HTMLInputElement | null>(null);
   const comparing = batchDetail?.batch_id === FUN_CHOICE;
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
+  const isPrivateDraft = batchDetail?.batch_id.startsWith("label-drafts-");
+  const [staleWordingReload, setStaleWordingReload] = useState(false);
+  const staleWordingReloadRef = useRef(staleWordingReload);
+  staleWordingReloadRef.current = staleWordingReload;
+  const [uncertainIdeasItemKey, setUncertainIdeasItemKey] = useState<string | null>(null);
+  const uncertainIdeasItemKeyRef = useRef(uncertainIdeasItemKey);
+  uncertainIdeasItemKeyRef.current = uncertainIdeasItemKey;
+  const [reconcilingIdeasSave, setReconcilingIdeasSave] = useState(false);
+  const reconcilingIdeasSaveRef = useRef(reconcilingIdeasSave);
+  reconcilingIdeasSaveRef.current = reconcilingIdeasSave;
+  const [reconcileNotice, setReconcileNotice] = useState<string | null>(null);
+  const pendingIdeasReconcileOptsRef = useRef<{
+    batchId: string;
+    grader: string | null;
+    itemKey: string;
+    answer: string | null;
+    titleSha: string | null;
+    fromFreshSave: boolean;
+    noteNotSaved: boolean;
+  } | null>(null);
+  const ideasUserSaveSeqRef = useRef(0);
+  const lastVerifiedIdeasDetailRef = useRef<{
+    batchId: string;
+    grader: string;
+    pendingKeys: Set<string>;
+    countedMap: Record<string, unknown> | undefined;
+    digestMap: Record<string, unknown> | undefined;
+    choices: UnifiedBatchDetailResponse["choices"];
+  } | null>(null);
+  const listingGraderRef = useRef<string | null>(null);
+  const ideasBatchGraderRef = useRef<{ batchId: string; grader: string } | null>(null);
+  const ideasSavedAnswersRef = useRef<{ batchId: string; byKey: Map<string, string> }>({
+    batchId: "",
+    byKey: new Map(),
+  });
+  const confirmedIdeasByScopeRef = useRef<
+    Map<string, Map<string, { answer: string | null; title_sha256: string | null }>>
+  >(new Map());
+  const VALID_IDEAS_ANSWERS = new Set(["great", "keep", "fix", "dull", "drop"]);
+  const normalizeIdeasAnswer = (value: string): string =>
+    value === "plain_keep" ? "keep" : value;
+  const itemCardTitleSha256 = (item: { card?: unknown } | undefined): string | null => {
+    const card = item?.card as { title?: unknown } | null | undefined;
+    const title = card && typeof card.title === "string" ? card.title.trim() : "";
+    return title ? sha256Hex(title) : null;
+  };
+  const readPersistedIdeasScope = (
+    graderKey: string | null | undefined,
+    batchId: string,
+  ): {
+    floor: number;
+    total: number;
+    keyHashes: Set<string>;
+    digestHashes: Record<string, string>;
+  } | null => {
+    const scopeHash = ideasScopeHash(graderKey, batchId);
+    if (!scopeHash) return null;
+    const now = Date.now();
+    let stored: StoredIdeasGuard | undefined;
+    try {
+      const raw = localStorage.getItem(IDEAS_GUARD_STORAGE_KEY);
+      if (raw) {
+        const parsed = pruneIdeasGuardMap(JSON.parse(raw) as Record<string, StoredIdeasGuard>, now);
+        stored = parsed[scopeHash];
+      }
+    } catch {
+      stored = undefined;
+    }
+    pruneIdeasFallback(now);
+    const mem = ideasGuardMemoryFallback.get(scopeHash);
+    if (!stored && !mem) return null;
+    const keyHashes = new Set<string>([
+      ...(stored?.keyHashes ?? []),
+      ...(mem?.keyHashes ?? []),
+    ]);
+    const digestHashes: Record<string, string> = {};
+    if (stored?.digestHashes && typeof stored.digestHashes === "object" && !Array.isArray(stored.digestHashes)) {
+      for (const [k, v] of Object.entries(stored.digestHashes)) {
+        if (typeof v === "string" && v) digestHashes[k] = v;
+      }
+    }
+    if (mem?.digestHashes && typeof mem.digestHashes === "object" && !Array.isArray(mem.digestHashes)) {
+      for (const [k, v] of Object.entries(mem.digestHashes)) {
+        if (typeof v === "string" && v) digestHashes[k] = v;
+      }
+    }
+    return {
+      floor: Math.max(stored?.floor ?? 0, mem?.floor ?? 0),
+      total: Math.max(stored?.total ?? 0, mem?.total ?? 0),
+      keyHashes,
+      digestHashes,
+    };
+  };
+  const writePersistedIdeasScope = (
+    graderKey: string | null | undefined,
+    batchId: string,
+    update: {
+      floor?: number;
+      total?: number;
+      itemKey?: string;
+      titleSha?: string | null;
+    },
+  ): boolean => {
+    const scopeHash = ideasScopeHash(graderKey, batchId);
+    if (!scopeHash) return true;
+    const now = Date.now();
+    const prev = readPersistedIdeasScope(graderKey, batchId) ?? {
+      floor: 0,
+      total: 0,
+      keyHashes: new Set<string>(),
+      digestHashes: {},
+    };
+    const nextHashes = new Set(prev.keyHashes);
+    const nextDigestEntries = Object.entries(prev.digestHashes);
+    const nextDigestMap: Record<string, string> = Object.fromEntries(nextDigestEntries);
+    if (update.itemKey) {
+      nextHashes.add(ideasKeyHash(scopeHash, update.itemKey, update.titleSha));
+      if (update.titleSha) {
+        nextDigestMap[ideasKeyHash(scopeHash, update.itemKey)] = ideasKeyHash(
+          scopeHash,
+          update.itemKey,
+          update.titleSha,
+        );
+      } else {
+        nextHashes.add(ideasKeyHash(scopeHash, update.itemKey));
+      }
+    }
+    const boundedDigestHashes = Object.fromEntries(
+      Object.entries(nextDigestMap).slice(-200),
+    );
+    const nextTotal = Math.max(prev.total, update.total ?? 0);
+    const rawNextFloor = Math.max(prev.floor, update.floor ?? 0);
+    const nextEntry: StoredIdeasGuard = {
+      exp: now + IDEAS_GUARD_TTL_MS,
+      floor: nextTotal > 0 ? Math.min(nextTotal, rawNextFloor) : rawNextFloor,
+      total: nextTotal,
+      keyHashes: Array.from(nextHashes).slice(-200),
+      digestHashes: boundedDigestHashes,
+    };
+    try {
+      const raw = localStorage.getItem(IDEAS_GUARD_STORAGE_KEY);
+      const parsed = raw
+        ? pruneIdeasGuardMap(JSON.parse(raw) as Record<string, StoredIdeasGuard>, now)
+        : {};
+      parsed[scopeHash] = nextEntry;
+      localStorage.setItem(
+        IDEAS_GUARD_STORAGE_KEY,
+        JSON.stringify(pruneIdeasGuardMap(parsed, now)),
+      );
+      return true;
+    } catch {
+      // Storage unavailable or quota exceeded: retain bounded hashed guard in memory
+      // so remounts in the same session still enforce reconciliation.
+      ideasGuardMemoryFallback.set(scopeHash, nextEntry);
+      pruneIdeasFallback(now);
+      return false;
+    }
+  };
+  const recordConfirmedIdeasKey = (
+    graderKey: string | null | undefined,
+    batchId: string,
+    itemKey: string,
+    answer: string | null = null,
+    titleSha: string | null = null,
+    floor?: number,
+    total?: number,
+  ): boolean => {
+    const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
+    if (!cleanGrader || !batchId.startsWith("label-guess-ideas-v1-")) return true;
+    const scopeKey = `${cleanGrader}\0${batchId}`;
+    let map = confirmedIdeasByScopeRef.current.get(scopeKey);
+    if (!map) {
+      map = new Map();
+      confirmedIdeasByScopeRef.current.set(scopeKey, map);
+    }
+    const prev = map.get(itemKey);
+    const normAnswer = answer !== null ? normalizeIdeasAnswer(answer) : null;
+    map.set(itemKey, {
+      answer: normAnswer ?? prev?.answer ?? null,
+      title_sha256: titleSha ?? prev?.title_sha256 ?? null,
+    });
+    return writePersistedIdeasScope(cleanGrader, batchId, {
+      floor,
+      total,
+      itemKey,
+      titleSha,
+    });
+  };
+  const getConfirmedIdeasScope = (
+    graderKey: string | null | undefined,
+    batchId: string,
+  ): Map<string, { answer: string | null; title_sha256: string | null }> | undefined => {
+    const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
+    if (!cleanGrader || !batchId.startsWith("label-guess-ideas-v1-")) return undefined;
+    return confirmedIdeasByScopeRef.current.get(`${cleanGrader}\0${batchId}`);
+  };
   const visibleItem = stage === "batch" ? batchDetail?.items[itemIdx] : undefined;
   const balance = showEarnings
     ? <EarningsStrip view={earnings} cardKey={visibleItem ? JSON.stringify([batchDetail?.batch_id, visibleItem.item_key]) : undefined} />
@@ -997,6 +1293,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const waiting = links.filter(row => row.remaining !== 0).map(row => row.id);
   const finished = links.filter(row => row.remaining === 0).map(row => row.id);
   if (canCompare) query.set("fun_compare", "1");
+  query.set("ideas_wording_digest", "1");
   if (waiting.length) query.set("waiting_links", waiting.join(","));
   if (finished.length) query.set("finished_links", finished.join(","));
   query.set("retro_assignment_digest", "1");
@@ -1149,6 +1446,44 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         setChanges(res.flagged_changes ?? []);
         setDailyStatusMessage(res.daily_status_message ?? null);
+        const nextListingGrader =
+          typeof res.grader === "string" && res.grader.trim().length > 0
+            ? res.grader.trim()
+            : null;
+        if (
+          !nextListingGrader ||
+          (ideasBatchGraderRef.current &&
+            ideasBatchGraderRef.current.grader !== nextListingGrader)
+        ) {
+          ideasBatchGraderRef.current = null;
+        }
+        const pendingRef = pendingIdeasReconcileOptsRef.current;
+        if (pendingRef) {
+          const pendingEntry = nextListedProgress.get(pendingRef.batchId);
+          const pendingWithdrawnChanged =
+            activeDetailRef.current?.batchId === pendingRef.batchId &&
+            typeof pendingEntry?.withdrawn_triples === "number" &&
+            pendingEntry.withdrawn_triples !== (activeDetailRef.current.withdrawnTriples ?? 0);
+          if (
+            !nextListingGrader ||
+            pendingRef.grader !== nextListingGrader ||
+            !pendingEntry ||
+            pendingWithdrawnChanged
+          ) {
+            pendingIdeasReconcileOptsRef.current = null;
+            lastVerifiedIdeasDetailRef.current = null;
+            ideasUserSaveSeqRef.current += 1;
+          }
+        }
+        if (
+          lastVerifiedIdeasDetailRef.current &&
+          (!nextListingGrader ||
+            lastVerifiedIdeasDetailRef.current.grader !== nextListingGrader ||
+            !nextListedProgress.has(lastVerifiedIdeasDetailRef.current.batchId))
+        ) {
+          lastVerifiedIdeasDetailRef.current = null;
+        }
+        listingGraderRef.current = nextListingGrader;
         if (typeof res.daily_streak === "number") {
           setDailyStreak(res.daily_streak);
         }
@@ -1156,6 +1491,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
         }
         setSelectedBatchId((selected) => {
+          if (
+            explicitSelection.current &&
+            available.some((b) => b.batch_id === explicitSelection.current)
+          ) {
+            return explicitSelection.current;
+          }
+          if (selected && selected === explicitSelection.current) return selected;
           if (available.some((b) => b.batch_id === selected) &&
               (!res.inbox_order || selected === explicitSelection.current)) return selected;
           if (res.inbox_order) {
@@ -1301,8 +1643,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     };
   }, [accessLevel, secret, mode, displayName, email, probeAttempt]);
 
+  const seedIdeasEvidence = useCallback((detail: UnifiedBatchDetailResponse) => {
+    if (!detail.batch_id.startsWith("label-guess-ideas-v1-")) return;
+    if (ideasSavedAnswersRef.current.batchId !== detail.batch_id) {
+      ideasSavedAnswersRef.current = { batchId: detail.batch_id, byKey: new Map() };
+    }
+    const seeded = (detail as { counted_answers?: unknown }).counted_answers;
+    if (!seeded || typeof seeded !== "object" || Array.isArray(seeded)) return;
+    const allowedValues = new Set(detail.choices.map((c) => c.value));
+    for (const [key, value] of Object.entries(seeded as Record<string, unknown>)) {
+      if (typeof value === "string" && allowedValues.has(value)) {
+        ideasSavedAnswersRef.current.byKey.set(key, value);
+      }
+    }
+  }, []);
+
   const loadSummary = useCallback(
     async (detail: UnifiedBatchDetailResponse, graderName: string) => {
+      seedIdeasEvidence(detail);
       const request = ++summaryRequest.current;
       const batchId = detail.batch_id;
       setSummaryLoading(true);
@@ -1315,20 +1673,110 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           batchId === FUN_CHOICE ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : graderName),
         );
         if (request !== summaryRequest.current) return;
+        if (batchId.startsWith("label-guess-ideas-v1-")) {
+          const raw = res as unknown as Record<string, unknown> | null;
+          const ideas = raw && typeof raw === "object" ? (raw.ideas_summary as Record<string, unknown> | null | undefined) : null;
+          const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === "object" && !Array.isArray(v));
+          const isInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+          const detailGraderRaw = (detail as { grader?: unknown }).grader;
+          const expectedGrader =
+            (typeof detailGraderRaw === "string" && detailGraderRaw.trim()) ||
+            listingGraderRef.current ||
+            (!isAccountLabeler ? graderName.trim() : null);
+          let ok = false;
+          if (isObj(raw) && isObj(ideas)) {
+            const counts = ideas.counts;
+            const topCounts = raw.answer_counts;
+            const rawGrader = typeof raw.grader === "string" ? raw.grader.trim() : null;
+            ok =
+              raw.batch_id === batchId &&
+              ideas.batch_id === batchId &&
+              (expectedGrader !== null
+                ? rawGrader === expectedGrader && ideas.grader === expectedGrader
+                : ideas.grader === null || ideas.grader === undefined) &&
+              isInt(raw.done_count) &&
+              isInt(raw.total_items) &&
+              raw.total_items > 0 &&
+              raw.total_items === detail.total_items &&
+              raw.done_count === detail.total_items &&
+              isInt(ideas.answered_items) &&
+              isInt(ideas.total_items) &&
+              ideas.answered_items === detail.total_items &&
+              ideas.total_items === detail.total_items &&
+              isObj(counts) &&
+              Object.values(counts).every(isInt) &&
+              Object.values(counts).reduce((a: number, b) => a + (b as number), 0) === raw.done_count;
+            if (ok && isObj(topCounts)) {
+              const iGreat = isInt((counts as Record<string, unknown>).great) ? ((counts as Record<string, unknown>).great as number) : 0;
+              const iPlainKeep = isInt((counts as Record<string, unknown>).plain_keep) ? ((counts as Record<string, unknown>).plain_keep as number) : 0;
+              const tGreat = isInt(topCounts.great) ? topCounts.great : 0;
+              const tKeep = isInt(topCounts.keep) ? topCounts.keep : 0;
+              ok = iGreat === tGreat && iPlainKeep + iGreat === tKeep;
+            }
+            if (
+              ok &&
+              isObj(counts) &&
+              ideasSavedAnswersRef.current.batchId === batchId &&
+              ideasSavedAnswersRef.current.byKey.size > 0
+            ) {
+              const evidence: Record<string, number> = {
+                great: 0,
+                plain_keep: 0,
+                fix: 0,
+                dull: 0,
+                drop: 0,
+              };
+              ideasSavedAnswersRef.current.byKey.forEach((value) => {
+                const bucket = value === "keep" ? "plain_keep" : value;
+                evidence[bucket] = (evidence[bucket] ?? 0) + 1;
+              });
+              const buckets = ["great", "plain_keep", "fix", "dull", "drop"];
+              const fullEvidence = ideasSavedAnswersRef.current.byKey.size === detail.total_items;
+              ok = buckets.every((bucket) => {
+                const got = isInt((counts as Record<string, unknown>)[bucket])
+                  ? ((counts as Record<string, unknown>)[bucket] as number)
+                  : 0;
+                const need = evidence[bucket] ?? 0;
+                return fullEvidence ? got === need : got >= need;
+              });
+            }
+          }
+          if (!ok) {
+            throw new Error("Could not verify these totals. Reopen this set to check your progress.");
+          }
+          recordVerifiedIdeasProgress(
+            expectedGrader,
+            batchId,
+            Number((raw as Record<string, unknown>).done_count),
+            detail.total_items,
+          );
+        }
         if (batchId === FUN_CHOICE) {
           if (res?.batch_id !== batchId || res.surface !== FUN_SURFACE ||
               res.total_items !== detail.total_items || res.done_count !== detail.total_items) {
             setError("Could not verify these totals. Reopen this set to check your progress.");
-            return;
+            return false;
           }
           setSummary(res);
-          return;
+          return true;
+        }
+        if (batchId.startsWith("label-drafts-")) {
+          const expectedGrader = resolvePrivateDraftExpectedGrader(
+            detail,
+            listingGraderRef.current,
+            isAccountLabeler,
+            graderName,
+          );
+          if (!isValidPrivateDraftSummary(res, detail, expectedGrader)) {
+            setError("Could not verify completion. Try again or reload the inbox.");
+            return false;
+          }
         }
         if (batchId.startsWith("label-cu-") && (res?.batch_id !== batchId ||
             res.total_items !== detail.total_items || res.done_count !== detail.total_items ||
             !assignedBreakdown(res, res.done_count, res.total_items))) {
           setError("Could not verify the totals. Reopen this set to check your progress.");
-          return;
+          return false;
         }
         if (
           batchId.startsWith(PAIR_RETRO_PREFIX) ||
@@ -1386,29 +1834,40 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (res.flagged_resolved_message !== undefined) {
           setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
         }
+        return true;
       } catch (e: unknown) {
-        if (request !== summaryRequest.current) return;
+        if (request !== summaryRequest.current) return false;
         setSummary(null);
         setSummaryFailed(true);
         if (batchId === FUN_CHOICE && !isAdminAuthError(e)) {
           setError("Could not load your totals. Reopen this set to try again.");
-          return;
+          return false;
+        }
+        if (batchId.startsWith("label-drafts-") && !isAdminAuthError(e)) {
+          setError("Could not verify completion. Try again or reload the inbox.");
+          return false;
         }
         handleGradeDeckReadError(e, "Could not load batch summary", {
           clearSecret,
           setError,
         });
+        return false;
       } finally {
         if (request === summaryRequest.current) {
           setSummaryLoading(false);
         }
       }
     },
-    [secret, clearSecret, isAccountLabeler, read],
+    [secret, clearSecret, isAccountLabeler, read, seedIdeasEvidence],
   );
 
   const startBatch = useCallback(
-    async (targetStage: "examples" | "batch", overrideBatchId?: string) => {
+    async (
+      targetStage: "examples" | "batch",
+      overrideBatchId?: string,
+      options?: { fromStaleWordingReload?: boolean },
+    ) => {
+      const fromStaleWordingReload = Boolean(options?.fromStaleWordingReload);
       const cleanName = isAccountLabeler
         ? accountDisplayName
         : normalizeLabelerName(nameInput);
@@ -1416,6 +1875,27 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const targetBatchId = overrideBatchId ?? selectedBatchId;
       const isComparison = targetBatchId === FUN_CHOICE;
       if (isComparison && !canCompare) return;
+      if (
+        isAccountLabeler &&
+        targetBatchId.startsWith("label-guess-ideas-v1-")
+      ) {
+        const rememberedIdeasGrader =
+          ideasBatchGraderRef.current?.batchId === targetBatchId
+            ? ideasBatchGraderRef.current.grader
+            : null;
+        const expectedIdeasEntryGrader = fromStaleWordingReload
+          ? listingGraderRef.current &&
+            rememberedIdeasGrader &&
+            rememberedIdeasGrader !== listingGraderRef.current
+            ? null
+            : listingGraderRef.current || rememberedIdeasGrader
+          : listingGraderRef.current;
+        if (!expectedIdeasEntryGrader) {
+          if (fromStaleWordingReload) setStaleWordingReload(true);
+          setError("Could not verify this set. Reopen the inbox and try again.");
+          return;
+        }
+      }
       if (overrideBatchId) {
         setSelectedBatchId(overrideBatchId);
       }
@@ -1451,7 +1931,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setSummaryFailed(false);
       setSummaryLoading(false);
       setLastCheckFeedback(null);
-      setNote("");
+      if (!fromStaleWordingReload) {
+        setStaleWordingReload(false);
+        setNote("");
+      }
+      lastVerifiedIdeasDetailRef.current = null;
       try {
         const detail = await read<UnifiedBatchDetailResponse>(
           batchDetailPath(targetBatchId),
@@ -1469,8 +1953,215 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 getConfirmedRetroScope(detail.grader, detail.batch_id, detail.assignment_sha256),
               ))) {
           setError("Could not verify this set. Reopen the inbox and try again.");
+          if (fromStaleWordingReload) setStaleWordingReload(true);
           return;
         }
+        const isIdeasTarget = targetBatchId.startsWith("label-guess-ideas-v1-");
+        const detailGraderRaw = (detail as { grader?: unknown }).grader;
+        const detailGrader =
+          typeof detailGraderRaw === "string" && detailGraderRaw.trim().length > 0
+            ? detailGraderRaw.trim()
+            : null;
+        let preservedNoteNotSavedNotice: string | null = null;
+        if (isIdeasTarget) {
+          const rememberedIdeasGrader =
+            ideasBatchGraderRef.current?.batchId === targetBatchId
+              ? ideasBatchGraderRef.current.grader
+              : null;
+          const expectedGrader = isAccountLabeler
+            ? fromStaleWordingReload
+              ? listingGraderRef.current &&
+                rememberedIdeasGrader &&
+                rememberedIdeasGrader !== listingGraderRef.current
+                ? null
+                : listingGraderRef.current || rememberedIdeasGrader
+              : listingGraderRef.current
+            : cleanName;
+          const listed = listedProgressByBatchRef.current.get(targetBatchId);
+          const verified = expectedGrader
+            ? verifiedIdeasProgressRef.current.get(`${expectedGrader}\0${targetBatchId}`)
+            : undefined;
+          const persistedScope = expectedGrader
+            ? readPersistedIdeasScope(expectedGrader, targetBatchId)
+            : null;
+          const knownFloor = Math.max(
+            listed?.completed_count ?? 0,
+            verified?.completed_count ?? 0,
+            persistedScope?.floor ?? 0,
+          );
+          const knownTotal =
+            verified?.total_items ??
+            (persistedScope && persistedScope.total > 0 ? persistedScope.total : undefined) ??
+            listed?.total_items ??
+            detail.total_items;
+          const confirmedIdeasScope = expectedGrader
+            ? getConfirmedIdeasScope(expectedGrader, targetBatchId)
+            : undefined;
+          const detailCountedRaw = (detail as { counted_answers?: unknown }).counted_answers;
+          const detailCountedMap =
+            detailCountedRaw && typeof detailCountedRaw === "object" && !Array.isArray(detailCountedRaw)
+              ? (detailCountedRaw as Record<string, unknown>)
+              : undefined;
+          const detailDigestRaw = (detail as { counted_title_sha256?: unknown }).counted_title_sha256;
+          const detailDigestMap =
+            detailDigestRaw && typeof detailDigestRaw === "object" && !Array.isArray(detailDigestRaw)
+              ? (detailDigestRaw as Record<string, unknown>)
+              : undefined;
+          const hasDigestField = Object.prototype.hasOwnProperty.call(detail, "counted_title_sha256");
+          const enforceDigestCheck = Boolean(
+            detailDigestMap !== undefined ||
+              hasDigestField ||
+              fromStaleWordingReload ||
+              staleWordingReloadRef.current,
+          );
+          const confirmedKeyConflict = Boolean(
+            confirmedIdeasScope &&
+              Array.from(confirmedIdeasScope.entries()).some(([k, entry]) => {
+                const pendingMatch = detail.items.find((it) => it.item_key === k);
+                if (pendingMatch) {
+                  const curSha = itemCardTitleSha256(pendingMatch);
+                  if (entry.title_sha256 === null || curSha === entry.title_sha256) return true;
+                }
+                if (detailCountedMap !== undefined) {
+                  const got = detailCountedMap[k];
+                  if (typeof got !== "string") return true;
+                  if (
+                    entry.answer !== null &&
+                    normalizeIdeasAnswer(got) !== normalizeIdeasAnswer(entry.answer)
+                  ) {
+                    return true;
+                  }
+                  if (entry.title_sha256 !== null && enforceDigestCheck) {
+                    const gotSha = detailDigestMap?.[k];
+                    if (typeof gotSha !== "string" || !gotSha || gotSha !== entry.title_sha256) {
+                      return true;
+                    }
+                  }
+                } else if (
+                  entry.title_sha256 !== null &&
+                  detailDigestMap !== undefined &&
+                  k in detailDigestMap
+                ) {
+                  const gotSha = detailDigestMap[k];
+                  if (typeof gotSha !== "string" || !gotSha || gotSha !== entry.title_sha256) {
+                    return true;
+                  }
+                }
+                return false;
+              }),
+          );
+          const persistedScopeHash = expectedGrader
+            ? ideasScopeHash(expectedGrader, targetBatchId)
+            : null;
+          const persistedDigestKeys =
+            persistedScope && persistedScopeHash
+              ? Array.from(
+                  new Set([
+                    ...(detailCountedMap && enforceDigestCheck ? Object.keys(detailCountedMap) : []),
+                    ...(detailDigestMap ? Object.keys(detailDigestMap) : []),
+                  ]),
+                )
+              : [];
+          const persistedKeyConflict = Boolean(
+            persistedScope &&
+              persistedScopeHash &&
+              (detail.items.some((it) => {
+                const curSha = itemCardTitleSha256(it);
+                return (
+                  persistedScope.keyHashes.has(ideasKeyHash(persistedScopeHash, it.item_key)) ||
+                  (curSha !== null &&
+                    persistedScope.keyHashes.has(
+                      ideasKeyHash(persistedScopeHash, it.item_key, curSha),
+                    ))
+                );
+              }) ||
+                persistedDigestKeys.some((k) => {
+                  const expectedDigestHash =
+                    persistedScope.digestHashes[ideasKeyHash(persistedScopeHash, k)];
+                  if (!expectedDigestHash) return false;
+                  const gotSha = detailDigestMap?.[k];
+                  const gotDigestHash =
+                    typeof gotSha === "string" && gotSha
+                      ? ideasKeyHash(persistedScopeHash, k, gotSha)
+                      : null;
+                  return gotDigestHash !== expectedDigestHash;
+                })),
+          );
+          const staleVsListing = Boolean(
+            ((listed || verified || persistedScope) &&
+              (detail.already_completed < knownFloor ||
+                (knownFloor >= knownTotal && detail.items.length > 0))) ||
+              confirmedKeyConflict ||
+              persistedKeyConflict,
+          );
+          if (expectedGrader === null || detailGrader !== expectedGrader || staleVsListing) {
+            if (expectedGrader === null || detailGrader !== expectedGrader) {
+              pendingIdeasReconcileOptsRef.current = null;
+              lastVerifiedIdeasDetailRef.current = null;
+              ideasUserSaveSeqRef.current += 1;
+            }
+            if (fromStaleWordingReload) setStaleWordingReload(true);
+            setError("Could not verify this set. Reopen the inbox and try again.");
+            return;
+          }
+          if (detailGrader) {
+            ideasBatchGraderRef.current = { batchId: targetBatchId, grader: detailGrader };
+            recordVerifiedIdeasProgress(
+              detailGrader,
+              targetBatchId,
+              detail.already_completed,
+              detail.total_items,
+            );
+            writePersistedIdeasScope(detailGrader, targetBatchId, {
+              floor: detail.already_completed,
+              total: detail.total_items,
+            });
+          }
+          const pendingOpts = pendingIdeasReconcileOptsRef.current;
+          pendingIdeasReconcileOptsRef.current = null;
+          lastVerifiedIdeasDetailRef.current = detailGrader
+            ? {
+                batchId: targetBatchId,
+                grader: detailGrader,
+                pendingKeys: new Set(detail.items.map((it) => it.item_key)),
+                countedMap: detailCountedMap,
+                digestMap: detailDigestMap,
+                choices: detail.choices,
+              }
+            : null;
+          if (
+            pendingOpts?.noteNotSaved &&
+            pendingOpts.batchId === targetBatchId &&
+            pendingOpts.grader !== null &&
+            pendingOpts.grader === detailGrader
+          ) {
+            const stillPending = detail.items.some((it) => it.item_key === pendingOpts.itemKey);
+            const countedRaw = detailCountedMap?.[pendingOpts.itemKey];
+            const savedSha = detailDigestMap?.[pendingOpts.itemKey];
+            const answerMatches =
+              typeof countedRaw === "string" &&
+              VALID_IDEAS_ANSWERS.has(normalizeIdeasAnswer(countedRaw)) &&
+              (pendingOpts.answer === null ||
+                normalizeIdeasAnswer(countedRaw) === normalizeIdeasAnswer(pendingOpts.answer));
+            const digestMatches =
+              pendingOpts.titleSha !== null &&
+              detailDigestMap !== undefined &&
+              typeof savedSha === "string" &&
+              savedSha === pendingOpts.titleSha;
+            if (!stillPending && answerMatches && digestMatches) {
+              const label =
+                detail.choices.find((c) => c.value === countedRaw)?.label ?? countedRaw;
+              preservedNoteNotSavedNotice = `Already saved as ${label}. Your new note was not saved.`;
+            }
+          }
+        } else {
+          pendingIdeasReconcileOptsRef.current = null;
+          lastVerifiedIdeasDetailRef.current = null;
+        }
+        setStaleWordingReload(false);
+        setUncertainIdeasItemKey(null);
+        setReconcilingIdeasSave(false);
+        setReconcileNotice(preservedNoteNotSavedNotice);
         setBatchDetail(detail);
         if (detail.batch_id.startsWith(PAIR_RETRO_PREFIX)) {
           maxRetroCompletedRef.current = detail.already_completed;
@@ -1538,6 +2229,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               "Your saved answers are safe, but the next cards could not load. Try again.",
             );
             setStage("batch");
+          } else if (detail.batch_id.startsWith("label-drafts-")) {
+            const ok = await loadSummary(detail, cleanName);
+            if (!ok) {
+              setStage("intro");
+              return;
+            }
+            setStage("summary");
           } else {
             setStage("summary");
             await loadSummary(detail, cleanName);
@@ -1552,6 +2250,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 "Your saved answers are safe, but the next cards could not load. Try again.",
               );
               setStage("batch");
+            } else if (detail.batch_id.startsWith("label-drafts-")) {
+              const ok = await loadSummary(detail, cleanName);
+              if (!ok) {
+                setStage("intro");
+                return;
+              }
+              setStage("summary");
             } else {
               setStage("summary");
               await loadSummary(detail, cleanName);
@@ -1581,6 +2286,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setError("Could not load these comparisons. Reopen this set to try again.");
           return;
         }
+        if (fromStaleWordingReload) {
+          setStaleWordingReload(true);
+        }
         handleGradeDeckReadError(e, "Could not load this batch", {
           clearSecret,
           setError,
@@ -1595,6 +2303,284 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     },
     [isAccountLabeler, accountDisplayName, nameInput, selectedBatchId, secret, clearSecret, guideSeenMap, loadSummary, read, local, canCompare],
   );
+
+  const reconcileIdeasSave = useCallback(
+    async (
+      detailSnapshot: UnifiedBatchDetailResponse,
+      itemKey: string,
+      graderName: string,
+      opts?: { fromFreshSave?: boolean; noteNotSaved?: boolean },
+    ) => {
+      const request = ++detailRequest.current;
+      setReconcilingIdeasSave(true);
+      try {
+        const refreshed = await read<
+          UnifiedBatchDetailResponse & {
+            counted_answers?: Record<string, string>;
+            counted_title_sha256?: Record<string, string>;
+            grader?: string | null;
+          }
+        >(
+          batchDetailPath(detailSnapshot.batch_id),
+          secret,
+          labelRequestInit(isAccountLabeler ? null : graderName),
+        );
+        if (request !== detailRequest.current) return;
+        const snapGraderRaw = (detailSnapshot as { grader?: unknown }).grader;
+        const expectedGrader =
+          (typeof snapGraderRaw === "string" && snapGraderRaw.trim()) ||
+          listingGraderRef.current ||
+          (!isAccountLabeler ? graderName.trim() : null);
+        const refreshedGrader =
+          typeof refreshed?.grader === "string" && refreshed.grader.trim()
+            ? refreshed.grader.trim()
+            : null;
+        if (
+          refreshed?.batch_id !== detailSnapshot.batch_id ||
+          refreshed.total_items !== detailSnapshot.total_items ||
+          expectedGrader === null ||
+          refreshedGrader !== expectedGrader
+        ) {
+          setUncertainIdeasItemKey(itemKey);
+          setError("Could not confirm whether your answer saved. Check saved status before trying again.");
+          return;
+        }
+        const allowedValues = new Set(detailSnapshot.choices.map((c) => c.value));
+        const countedMap = refreshed.counted_answers && typeof refreshed.counted_answers === "object" && !Array.isArray(refreshed.counted_answers)
+          ? refreshed.counted_answers
+          : undefined;
+        const verifiedEntry = verifiedIdeasProgressRef.current.get(
+          `${expectedGrader}\0${detailSnapshot.batch_id}`,
+        );
+        const persistedScope = readPersistedIdeasScope(expectedGrader, detailSnapshot.batch_id);
+        const mergedConfirmed = getConfirmedIdeasScope(expectedGrader, detailSnapshot.batch_id);
+        const knownCompletedFloor = Math.max(
+          detailSnapshot.already_completed,
+          verifiedEntry?.completed_count ?? 0,
+          persistedScope?.floor ?? 0,
+        );
+        const refreshedCompleted = refreshed.already_completed;
+        const regressedProgress =
+          typeof refreshedCompleted !== "number" ||
+          !Number.isSafeInteger(refreshedCompleted) ||
+          refreshedCompleted < knownCompletedFloor;
+        const priorSavedKeys =
+          ideasSavedAnswersRef.current.batchId === detailSnapshot.batch_id
+            ? ideasSavedAnswersRef.current.byKey
+            : null;
+        const reconcileScopeHashForLost = ideasScopeHash(expectedGrader, detailSnapshot.batch_id);
+        const lostConfirmedAnswer = Boolean(
+          (priorSavedKeys &&
+            Array.from(priorSavedKeys.keys()).some(
+              (k) =>
+                refreshed.items.some((it) => it.item_key === k) ||
+                (countedMap !== undefined &&
+                  (countedMap[k] === undefined ||
+                    normalizeIdeasAnswer(countedMap[k]) !==
+                      normalizeIdeasAnswer(priorSavedKeys.get(k) ?? ""))),
+            )) ||
+            (mergedConfirmed &&
+              Array.from(mergedConfirmed.entries()).some(([k, entry]) => {
+                const pendingMatch = refreshed.items.find((it) => it.item_key === k);
+                if (pendingMatch) {
+                  const curSha = itemCardTitleSha256(pendingMatch);
+                  if (entry.title_sha256 === null || curSha === entry.title_sha256) return true;
+                }
+                return false;
+              })) ||
+            (persistedScope &&
+              reconcileScopeHashForLost &&
+              refreshed.items.some((it) => {
+                const curSha = itemCardTitleSha256(it);
+                return (
+                  persistedScope.keyHashes.has(
+                    ideasKeyHash(reconcileScopeHashForLost, it.item_key),
+                  ) ||
+                  (curSha !== null &&
+                    persistedScope.keyHashes.has(
+                      ideasKeyHash(reconcileScopeHashForLost, it.item_key, curSha),
+                    ))
+                );
+              })),
+        );
+        if (regressedProgress || lostConfirmedAnswer) {
+          setUncertainIdeasItemKey(itemKey);
+          setError("Could not confirm whether your answer saved. Check saved status before trying again.");
+          return;
+        }
+        const countedRaw = countedMap?.[itemKey];
+        const stillPending = refreshed.items.some((it) => it.item_key === itemKey);
+        if (countedRaw !== undefined && (typeof countedRaw !== "string" || !allowedValues.has(countedRaw))) {
+          setUncertainIdeasItemKey(itemKey);
+          setError("Could not confirm whether your answer saved. Check saved status before trying again.");
+          return;
+        }
+        if (!stillPending && !(typeof countedRaw === "string" && allowedValues.has(countedRaw))) {
+          setUncertainIdeasItemKey(itemKey);
+          setError("Could not confirm whether your answer saved. Check saved status before trying again.");
+          return;
+        }
+        if (typeof countedRaw === "string" && allowedValues.has(countedRaw) && !stillPending) {
+          const displayedCard = detailSnapshot.items.find((it) => it.item_key === itemKey)?.card;
+          const displayedTitle =
+            displayedCard && "title" in displayedCard && typeof displayedCard.title === "string"
+              ? displayedCard.title.trim()
+              : "";
+          const displayedSha = displayedTitle ? sha256Hex(displayedTitle) : "";
+          const digestMap =
+            refreshed.counted_title_sha256 &&
+            typeof refreshed.counted_title_sha256 === "object" &&
+            !Array.isArray(refreshed.counted_title_sha256)
+              ? refreshed.counted_title_sha256
+              : undefined;
+          const savedSha = digestMap?.[itemKey];
+          if (
+            digestMap === undefined ||
+            !savedSha ||
+            typeof savedSha !== "string" ||
+            !displayedSha ||
+            savedSha !== displayedSha
+          ) {
+            setStaleWordingReload(true);
+            setUncertainIdeasItemKey(itemKey);
+            setError("This card changed since your earlier answer was saved. Reload this set before answering.");
+            return;
+          }
+          const expectedConfirmedAnswer = mergedConfirmed?.get(itemKey)?.answer ?? null;
+          if (
+            expectedConfirmedAnswer !== null &&
+            normalizeIdeasAnswer(countedRaw) !== normalizeIdeasAnswer(expectedConfirmedAnswer)
+          ) {
+            setUncertainIdeasItemKey(itemKey);
+            setError("Could not confirm whether your answer saved. Check saved status before trying again.");
+            return;
+          }
+          if (ideasSavedAnswersRef.current.batchId !== detailSnapshot.batch_id) {
+            ideasSavedAnswersRef.current = { batchId: detailSnapshot.batch_id, byKey: new Map() };
+          }
+          const byKey = ideasSavedAnswersRef.current.byKey;
+          if (countedMap) {
+            for (const [key, value] of Object.entries(countedMap)) {
+              if (typeof value !== "string" || !allowedValues.has(value)) {
+                setUncertainIdeasItemKey(itemKey);
+                setError("Could not confirm whether your answer saved. Check saved status before trying again.");
+                return;
+              }
+              const existing = byKey.get(key);
+              if (
+                existing !== undefined &&
+                normalizeIdeasAnswer(existing) !== normalizeIdeasAnswer(value)
+              ) {
+                setUncertainIdeasItemKey(itemKey);
+                setError("Could not confirm whether your answer saved. Check saved status before trying again.");
+                return;
+              }
+            }
+            for (const [key, value] of Object.entries(countedMap)) {
+              byKey.set(key, value);
+            }
+          }
+          byKey.set(itemKey, countedRaw);
+          setStaleWordingReload(false);
+          setUncertainIdeasItemKey(null);
+          setError(null);
+          const label = detailSnapshot.choices.find((c) => c.value === countedRaw)?.label ?? countedRaw;
+          const pendingCandidate = pendingIdeasReconcileOptsRef.current;
+          const pendingOpts =
+            pendingCandidate &&
+            pendingCandidate.batchId === detailSnapshot.batch_id &&
+            pendingCandidate.itemKey === itemKey &&
+            pendingCandidate.grader !== null &&
+            pendingCandidate.grader === refreshedGrader &&
+            (pendingCandidate.answer === null ||
+              normalizeIdeasAnswer(pendingCandidate.answer) ===
+                normalizeIdeasAnswer(countedRaw)) &&
+            pendingCandidate.titleSha !== null &&
+            pendingCandidate.titleSha === displayedSha
+              ? pendingCandidate
+              : null;
+          pendingIdeasReconcileOptsRef.current = null;
+          const effectiveNoteNotSaved = Boolean(opts?.noteNotSaved ?? pendingOpts?.noteNotSaved);
+          const effectiveFromFreshSave = Boolean(opts?.fromFreshSave ?? pendingOpts?.fromFreshSave);
+          if (effectiveNoteNotSaved) {
+            setReconcileNotice(`Already saved as ${label}. Your new note was not saved.`);
+          } else if (effectiveFromFreshSave) {
+            setReconcileNotice(null);
+          } else {
+            setReconcileNotice(`Already saved as ${label}.`);
+          }
+          const nextFloor =
+            refreshed.items.length === 0 ? refreshed.total_items : refreshed.already_completed;
+          recordVerifiedIdeasProgress(
+            refreshedGrader,
+            detailSnapshot.batch_id,
+            nextFloor,
+            refreshed.total_items,
+          );
+          recordConfirmedIdeasKey(
+            refreshedGrader,
+            detailSnapshot.batch_id,
+            itemKey,
+            countedRaw,
+            displayedSha || null,
+            nextFloor,
+            refreshed.total_items,
+          );
+          setBatchDetail(refreshed);
+          setItemIdx(0);
+          setNote("");
+          setFixNote("");
+          setNoteOpen(false);
+          setPendingFix(false);
+          if (refreshed.items.length === 0) {
+            setBatches((prev) =>
+              prev.map((b) =>
+                b.batch_id === detailSnapshot.batch_id
+                  ? { ...b, completed_count: b.total_items }
+                  : b,
+              ),
+            );
+            setStage("summary");
+            void loadSummary(refreshed, graderName);
+          }
+          return;
+        }
+        const reconcileScopeHash = ideasScopeHash(expectedGrader, detailSnapshot.batch_id);
+        const reconcileItemSha = itemCardTitleSha256(
+          detailSnapshot.items.find((it) => it.item_key === itemKey),
+        );
+        const isConfirmedConflictKey = Boolean(
+          getConfirmedIdeasScope(expectedGrader, detailSnapshot.batch_id)?.has(itemKey) ||
+            (persistedScope &&
+              reconcileScopeHash &&
+              (persistedScope.keyHashes.has(ideasKeyHash(reconcileScopeHash, itemKey)) ||
+                (reconcileItemSha !== null &&
+                  persistedScope.keyHashes.has(
+                    ideasKeyHash(reconcileScopeHash, itemKey, reconcileItemSha),
+                  )))),
+        );
+        if (stillPending && countedRaw === undefined && !isConfirmedConflictKey) {
+          pendingIdeasReconcileOptsRef.current = null;
+          setUncertainIdeasItemKey(null);
+          setError("Nothing was saved for this card. You can try again.");
+          return;
+        }
+        setUncertainIdeasItemKey(itemKey);
+        setError("Could not confirm whether your answer saved. Check saved status before trying again.");
+      } catch {
+        if (request !== detailRequest.current) return;
+        setUncertainIdeasItemKey(itemKey);
+        setError("Could not confirm whether your answer saved. Check saved status before trying again.");
+      } finally {
+        if (request === detailRequest.current) {
+          setReconcilingIdeasSave(false);
+        }
+      }
+    },
+    [read, secret, isAccountLabeler, loadSummary],
+  );
+  const reconcileIdeasSaveRef = useRef(reconcileIdeasSave);
+  reconcileIdeasSaveRef.current = reconcileIdeasSave;
 
   const finishExamples = () => {
     if (!batchDetail || !grader) return;
@@ -1818,7 +2804,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         fixTag?: string;
       } = {},
     ) => {
-      if (!batchDetail || !grader || saving) return;
+      if (
+        !batchDetail ||
+        !grader ||
+        saving ||
+        staleWordingReloadRef.current ||
+        reconcilingIdeasSaveRef.current ||
+        Boolean(uncertainIdeasItemKeyRef.current)
+      ) return;
       const item = batchDetail.items[itemIdx];
       if (!item || !hasCardWords(item) || itemLacksCardWords(item)) return;
       if (
@@ -1847,6 +2840,91 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       detailRequest.current += 1;
       inFlightDetailBatchIdRef.current = null;
       setError(null);
+      setStaleWordingReload(false);
+      setUncertainIdeasItemKey(null);
+      setReconcilingIdeasSave(false);
+      setReconcileNotice(null);
+      pendingIdeasReconcileOptsRef.current = null;
+      const thisUserSaveSeq = ++ideasUserSaveSeqRef.current;
+      lastVerifiedIdeasDetailRef.current = null;
+      const isIdeasBatchEarly = batchDetail.batch_id.startsWith("label-guess-ideas-v1-");
+      const earlyDetailGraderRaw = (batchDetail as { grader?: unknown }).grader;
+      const earlyIdeasGrader = isIdeasBatchEarly
+        ? (typeof earlyDetailGraderRaw === "string" && earlyDetailGraderRaw.trim()) ||
+          (ideasBatchGraderRef.current?.batchId === batchDetail.batch_id
+            ? ideasBatchGraderRef.current.grader
+            : null) ||
+          listingGraderRef.current ||
+          (!isAccountLabeler ? grader.trim() : null)
+        : null;
+      const earlyTitleSha = isIdeasBatchEarly ? itemCardTitleSha256(item) : null;
+      const matchesIdeasReceiptAttribution = (payload: UnifiedLabelAnswerResponse | null) => {
+        const payloadGrader =
+          typeof payload?.grader === "string" ? payload.grader.trim() : "";
+        return Boolean(
+          isIdeasBatchEarly &&
+            earlyIdeasGrader &&
+            payload?.status === "ok" &&
+            payload.batch_id === batchDetail.batch_id &&
+            payload.surface === batchDetail.surface &&
+            payloadGrader &&
+            payloadGrader === earlyIdeasGrader &&
+            payload.item_key === item.item_key &&
+            payload.position === item.position &&
+            payload.answer === answer,
+        );
+      };
+      const recordLateIdeasNoteNotSaved = (payload: UnifiedLabelAnswerResponse | null) => {
+        if (
+          !isIdeasBatchEarly ||
+          thisUserSaveSeq !== ideasUserSaveSeqRef.current ||
+          !activeSecret.current ||
+          !earlyIdeasGrader ||
+          (isAccountLabeler && listingGraderRef.current !== earlyIdeasGrader) ||
+          !earlyTitleSha ||
+          !matchesIdeasReceiptAttribution(payload) ||
+          payload?.note_not_saved !== true
+        ) {
+          return;
+        }
+        const verified = lastVerifiedIdeasDetailRef.current;
+        if (
+          verified &&
+          verified.batchId === batchDetail.batch_id &&
+          verified.grader === earlyIdeasGrader &&
+          !verified.pendingKeys.has(item.item_key)
+        ) {
+          const countedRaw = verified.countedMap?.[item.item_key];
+          const savedSha = verified.digestMap?.[item.item_key];
+          if (
+            typeof countedRaw === "string" &&
+            normalizeIdeasAnswer(countedRaw) === normalizeIdeasAnswer(payload.answer) &&
+            typeof savedSha === "string" &&
+            savedSha === earlyTitleSha
+          ) {
+            const label =
+              verified.choices.find((c) => c.value === countedRaw)?.label ?? countedRaw;
+            setReconcileNotice(`Already saved as ${label}. Your new note was not saved.`);
+            return;
+          }
+        }
+        if (
+          activeDetailRef.current?.batchId &&
+          activeDetailRef.current.batchId !== batchDetail.batch_id &&
+          (stageRef.current === "batch" || stageRef.current === "summary")
+        ) {
+          return;
+        }
+        pendingIdeasReconcileOptsRef.current = {
+          batchId: batchDetail.batch_id,
+          grader: earlyIdeasGrader,
+          itemKey: item.item_key,
+          answer: payload.answer,
+          titleSha: earlyTitleSha,
+          fromFreshSave: false,
+          noteNotSaved: true,
+        };
+      };
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
         const outgoingNote = answer === "fix" ? formatFixReasonNote(fixTag, fixNote, note) : note.trim();
@@ -1862,6 +2940,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
           ...(inInbox || showEarnings ? { elapsed_ms: elapsed() } : {}),
         };
+        const isIdeasBatch = batchDetail.batch_id.startsWith("label-guess-ideas-v1-");
+        if (isIdeasBatch && item.card && "title" in item.card && typeof item.card.title === "string" && item.card.title.trim()) {
+          payloadBody.displayed_title_sha256 = sha256Hex(item.card.title.trim());
+        }
         if (!isAccountLabeler) {
           payloadBody.grader = grader;
         }
@@ -1887,7 +2969,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           );
         }
         clearNotice();
-        if (thisSave !== saveRequest.current) return;
+        if (thisSave !== saveRequest.current) {
+          if (isIdeasBatch && res.ok) {
+            const latePayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
+            recordLateIdeasNoteNotSaved(latePayload);
+          }
+          return;
+        }
         if (!res.ok) {
           if (batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) && res.status === 409) {
             const retroText = await res.text().catch(() => "");
@@ -2173,16 +3261,118 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             setError("This pair changed. Return to your inbox and reopen the set.");
             return;
           }
+          if (isIdeasBatch && res.status === 404) {
+            pendingIdeasReconcileOptsRef.current = null;
+            setStaleWordingReload(true);
+            setError("This set is no longer available. Reopen the inbox to check your sets.");
+            return;
+          }
+          if (isIdeasBatch && res.status === 409) {
+            pendingIdeasReconcileOptsRef.current = null;
+            if (/already saved/i.test(text)) {
+              const detailGraderRaw = (batchDetail as { grader?: unknown }).grader;
+              const effectiveIdeasGrader =
+                (typeof detailGraderRaw === "string" && detailGraderRaw.trim()) ||
+                (ideasBatchGraderRef.current?.batchId === batchDetail.batch_id
+                  ? ideasBatchGraderRef.current.grader
+                  : null) ||
+                listingGraderRef.current ||
+                (!isAccountLabeler ? grader.trim() : null);
+              const savedMatch = /already saved as\s+([a-z_]+)/i.exec(text);
+              const rawStated = savedMatch ? normalizeIdeasAnswer(savedMatch[1].toLowerCase()) : null;
+              const statedAnswer = rawStated && VALID_IDEAS_ANSWERS.has(rawStated) ? rawStated : null;
+              const prevFloor = Math.max(
+                effectiveIdeasGrader
+                  ? verifiedIdeasProgressRef.current.get(
+                      `${effectiveIdeasGrader}\0${batchDetail.batch_id}`,
+                    )?.completed_count ?? 0
+                  : 0,
+                readPersistedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)?.floor ?? 0,
+              );
+              const nextConflictFloor = Math.min(
+                batchDetail.total_items,
+                Math.max(batchDetail.already_completed + itemIdx + 1, prevFloor),
+              );
+              recordConfirmedIdeasKey(
+                effectiveIdeasGrader,
+                batchDetail.batch_id,
+                item.item_key,
+                statedAnswer,
+                itemCardTitleSha256(item),
+                nextConflictFloor,
+                batchDetail.total_items,
+              );
+              recordVerifiedIdeasProgress(
+                effectiveIdeasGrader,
+                batchDetail.batch_id,
+                nextConflictFloor,
+                batchDetail.total_items,
+              );
+              await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader);
+              return;
+            }
+            setStaleWordingReload(true);
+            setError("This card changed. Reload this set before answering.");
+            return;
+          }
           setError(text || `Could not save (${res.status})`);
           return;
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
-        if (thisSave !== saveRequest.current) return;
-        if ((inInbox || comparing) && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
+        if (thisSave !== saveRequest.current) {
+          recordLateIdeasNoteNotSaved(answerPayload);
+          return;
+        }
+        const privateDraftExpectedGrader = resolvePrivateDraftExpectedGrader(
+          batchDetail,
+          listingGraderRef.current,
+          isAccountLabeler,
+          grader,
+        );
+        if ((inInbox || comparing || isPrivateDraft) && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
             (comparing && (answerPayload.surface !== FUN_SURFACE || (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
+            (isPrivateDraft && (
+              answerPayload.surface !== "label_triage" ||
+              answerPayload.expert !== true ||
+              typeof answerPayload.grader !== "string" ||
+              !answerPayload.grader.trim() ||
+              (privateDraftExpectedGrader !== null && answerPayload.grader.trim() !== privateDraftExpectedGrader)
+            )) ||
             answerPayload.item_key !== item.item_key || answerPayload.position !== item.position ||
             answerPayload.answer !== answer)) {
           setError("Could not verify this answer. Try again or reload the inbox.");
+          return;
+        }
+        const nextIdx = itemIdx + 1;
+        let verifiedPrivateDraftSummary: UnifiedLabelSummaryResponse | null = null;
+        if (isPrivateDraft && nextIdx >= batchDetail.items.length) {
+          try {
+            const summaryRes = await read<UnifiedLabelSummaryResponse>(
+              batchSummaryPath(batchDetail.batch_id),
+              secret,
+              labelRequestInit(isAccountLabeler ? null : grader),
+            );
+            if (thisSave !== saveRequest.current) return;
+            if (!isValidPrivateDraftSummary(summaryRes, batchDetail, privateDraftExpectedGrader)) {
+              setError("Could not verify completion. Try again or reload the inbox.");
+              return;
+            }
+            verifiedPrivateDraftSummary = summaryRes;
+          } catch {
+            if (thisSave !== saveRequest.current) return;
+            setError("Could not verify completion. Try again or reload the inbox.");
+            return;
+          }
+        }
+        if (
+          isIdeasBatch &&
+          (answerPayload?.status !== "ok" ||
+            answerPayload.batch_id !== batchDetail.batch_id ||
+            answerPayload.item_key !== item.item_key ||
+            answerPayload.position !== item.position ||
+            answerPayload.answer !== answer)
+        ) {
+          await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader);
           return;
         }
         if (showEarnings && answerPayload?.earning_detail != null) {
@@ -2327,9 +3517,83 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setNoteOpen(false);
         setPendingFix(false);
         if (comparing) setComparisonOmit(null);
-        if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
-        else setSessionSaved((s) => s + 1);
-        const nextIdx = itemIdx + 1;
+        if (answerPayload?.already_saved !== true) {
+          if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
+          else setSessionSaved((s) => s + 1);
+        }
+        if (isIdeasBatch && answerPayload?.answer) {
+          if (ideasSavedAnswersRef.current.batchId !== batchDetail.batch_id) {
+            ideasSavedAnswersRef.current = { batchId: batchDetail.batch_id, byKey: new Map() };
+          }
+          ideasSavedAnswersRef.current.byKey.set(item.item_key, answerPayload.answer);
+        }
+        if (isIdeasBatch) {
+          const detailGraderRaw = (batchDetail as { grader?: unknown }).grader;
+          const effectiveIdeasGrader =
+            (typeof detailGraderRaw === "string" && detailGraderRaw.trim()) ||
+            (ideasBatchGraderRef.current?.batchId === batchDetail.batch_id
+              ? ideasBatchGraderRef.current.grader
+              : null) ||
+            listingGraderRef.current ||
+            (!isAccountLabeler ? grader.trim() : null);
+          const prevPersistedIdeasBeforeSave = effectiveIdeasGrader
+            ? readPersistedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)
+            : null;
+          const prevFloorBeforeSave = Math.max(
+            effectiveIdeasGrader
+              ? verifiedIdeasProgressRef.current.get(
+                  `${effectiveIdeasGrader}\0${batchDetail.batch_id}`,
+                )?.completed_count ?? 0
+              : 0,
+            prevPersistedIdeasBeforeSave?.floor ?? 0,
+          );
+          const localFloorAfterSave = Math.min(
+            batchDetail.total_items,
+            batchDetail.already_completed + nextIdx,
+          );
+          const nextFloor = Math.min(
+            batchDetail.total_items,
+            Math.max(localFloorAfterSave, prevFloorBeforeSave),
+          );
+          recordVerifiedIdeasProgress(
+            effectiveIdeasGrader,
+            batchDetail.batch_id,
+            nextFloor,
+            batchDetail.total_items,
+          );
+          if (answerPayload?.answer) {
+            recordConfirmedIdeasKey(
+              effectiveIdeasGrader,
+              batchDetail.batch_id,
+              item.item_key,
+              answerPayload.answer,
+              itemCardTitleSha256(item),
+              nextFloor,
+              batchDetail.total_items,
+            );
+          } else {
+            writePersistedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id, {
+              floor: nextFloor,
+              total: batchDetail.total_items,
+            });
+          }
+          const reconcileOpts = {
+            fromFreshSave: answerPayload?.already_saved !== true,
+            noteNotSaved:
+              matchesIdeasReceiptAttribution(answerPayload) &&
+              answerPayload?.note_not_saved === true,
+          };
+          pendingIdeasReconcileOptsRef.current = {
+            batchId: batchDetail.batch_id,
+            grader: effectiveIdeasGrader,
+            itemKey: item.item_key,
+            answer: answerPayload?.answer ?? answer,
+            titleSha: itemCardTitleSha256(item),
+            ...reconcileOpts,
+          };
+          await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader, reconcileOpts);
+          return;
+        }
         if (nextIdx >= batchDetail.items.length) {
           if (
             batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) &&
@@ -2358,8 +3622,25 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   : b,
               ),
             );
-            setStage("summary");
-            void loadSummary(batchDetail, grader);
+            if (isPrivateDraft && verifiedPrivateDraftSummary) {
+              setSummary(verifiedPrivateDraftSummary);
+              if (verifiedPrivateDraftSummary.flagged_changes) {
+                setChanges(verifiedPrivateDraftSummary.flagged_changes);
+              }
+              if (verifiedPrivateDraftSummary.check_score) {
+                setCheckScore(verifiedPrivateDraftSummary.check_score);
+              }
+              if (typeof verifiedPrivateDraftSummary.daily_streak === "number") {
+                setDailyStreak(verifiedPrivateDraftSummary.daily_streak);
+              }
+              if (verifiedPrivateDraftSummary.flagged_resolved_message !== undefined) {
+                setFlaggedResolvedMessage(verifiedPrivateDraftSummary.flagged_resolved_message ?? null);
+              }
+              setStage("summary");
+            } else {
+              setStage("summary");
+              void loadSummary(batchDetail, grader);
+            }
           }
         } else {
           setItemIdx(nextIdx);
@@ -2367,31 +3648,57 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       } catch (e: unknown) {
         if (thisSave !== saveRequest.current) return;
         clearNotice();
-        setError(!inInbox && !comparing && e instanceof Error ? e.message : "Could not save answer");
+        if (batchDetail.batch_id.startsWith("label-guess-ideas-v1-")) {
+          await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader);
+          return;
+        }
+        setError(!inInbox && !comparing && !isPrivateDraft && e instanceof Error ? e.message : "Could not save answer");
       } finally {
         if (thisSave === saveRequest.current) setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, loadNextStageCards, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, loadNextStageCards, inInbox, comparing, isPrivateDraft, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
   );
 
   const handleChoiceTrigger = useCallback(
     (choiceValue: string) => {
       // Assigned tasks reject free text. Only ordinary sets can collect a Fix note.
-      if (saving) return;
+      if (saving || reconcilingIdeasSave || uncertainIdeasItemKey || staleWordingReload) return;
       if (!inInbox && choiceValue === "fix") {
         setPendingFix(true);
         return;
       }
       void submitAnswer(choiceValue);
     },
-    [inInbox, saving, submitAnswer],
+    [inInbox, saving, reconcilingIdeasSave, uncertainIdeasItemKey, staleWordingReload, submitAnswer],
   );
 
   useEffect(() => {
     if (!pendingFix) return;
     fixNoteInputRef.current?.focus();
   }, [pendingFix]);
+
+  useEffect(() => {
+    if (!batchDetail || !batchDetail.batch_id.startsWith("label-guess-ideas-v1-")) return;
+    if (ideasSavedAnswersRef.current.batchId !== batchDetail.batch_id) {
+      ideasSavedAnswersRef.current = { batchId: batchDetail.batch_id, byKey: new Map() };
+    }
+    const seeded = (batchDetail as { counted_answers?: unknown }).counted_answers;
+    if (!seeded || typeof seeded !== "object" || Array.isArray(seeded)) return;
+    const allowedValues = new Set(batchDetail.choices.map((c) => c.value));
+    for (const [key, value] of Object.entries(seeded as Record<string, unknown>)) {
+      if (typeof value === "string" && allowedValues.has(value)) {
+        ideasSavedAnswersRef.current.byKey.set(key, value);
+      }
+    }
+  }, [batchDetail]);
+
+  useEffect(() => {
+    if (stage === "intro") {
+      setReconcilingIdeasSave(false);
+      setUncertainIdeasItemKey(null);
+    }
+  }, [stage]);
 
   useEffect(() => {
     if (stage !== "batch" || !batchDetail || searchTask || played) return;
@@ -2504,20 +3811,28 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     // The server may have marked a row now folded into Optional grading.
     // Use the first remaining row in its order for both the mark and the action.
     const startId = (canCompare && inboxOrder) || first?.start_here ? first?.id : undefined;
-    const selectedBatchMeta = byId.get(pickedBatch) ?? (startId ? byId.get(startId) : currentBatch);
+    const missingPickedBatch = Boolean(
+      pickedBatch && initialBatchesLoaded && !byId.has(pickedBatch),
+    );
+    const selectedBatchMeta = missingPickedBatch
+      ? undefined
+      : (byId.get(pickedBatch) ?? (startId ? byId.get(startId) : currentBatch));
     const directStart = selectedBatchMeta != null &&
       selectedBatchMeta.batch_id.startsWith("label-cu-") && selectedBatchMeta.example_count === 0;
     const alreadyDidExamples = Boolean(selectedBatchMeta && examplesDoneMap[selectedBatchMeta.batch_id]);
     const batchHasPractice = Boolean(selectedBatchMeta && selectedBatchMeta.example_count > 0);
     const optionalSelection = selectedBatchMeta && secondary(selectedBatchMeta.batch_id)
       && pickedBatch !== selectedBatchMeta.batch_id;
-    const linkedStart = startId && !byId.has(startId) && !byId.has(pickedBatch) ? startId : undefined;
+    const linkedStart = missingPickedBatch
+      ? undefined
+      : (startId && !byId.has(startId) && !byId.has(pickedBatch) ? startId : undefined);
     const startMark = (
       <span className="mb-1 block text-xs font-bold text-accent-brand">Start here</span>
     );
 
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
-      const active = !linkedStart && !optionalSelection && b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
+      const active = !missingPickedBatch && !linkedStart && !optionalSelection
+        && b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
       const remaining = Math.max(0, b.total_items - b.completed_count);
       const breakdown = inboxBreakdown(b);
       const progressBadge =
@@ -2798,6 +4113,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 : otherById.get(linkedStart);
               if (linked) return <Link data-testid="label-linked-start" className={style}
                 href={linked.href}>Start {linked.title}</Link>;
+            }
+            if (missingPickedBatch) {
+              return (
+                <p
+                  role="alert"
+                  data-testid="missing-picked-batch"
+                  className="mt-5 rounded-lg border border-status-loss/40 bg-surface-elevated p-3 text-sm text-text-primary"
+                >
+                  This requested set is not in your inbox right now.
+                </p>
+              );
             }
             if (optionalSelection) return null;
             if (!selectedBatchMeta) return local ? <p role="status">No local assignments.</p> : null;
@@ -3197,6 +4523,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       nonSkipCount % 2 === 1
         ? (skipIndex >= 0 ? skipIndex - 1 : activeChoices.length - 1)
         : -1;
+    const ideasSaveBlocked =
+      saving || reconcilingIdeasSave || Boolean(uncertainIdeasItemKey) || staleWordingReload;
     const priorAnswer = item.prior_answer ?? item.saved_answer ?? item.owner_answer ?? null;
 
     return (
@@ -3295,7 +4623,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     autoComplete="off"
                     maxLength={typing ? 150 : MAX_OPTIONAL_NOTE_INPUT_LENGTH}
                     onChange={(e) => {
-                      if (saving) return;
+                      if (saving || reconcilingIdeasSave || uncertainIdeasItemKey || staleWordingReload) return;
                       setNote(e.target.value);
                       setError(null);
                     }}
@@ -3333,8 +4661,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                         key={reason.id}
                         type="button"
                         data-testid={`label-fix-reason-${reason.id}`}
-                        disabled={saving}
-                        onClick={() => void submitAnswer("fix", { fixTag: reason.tag })}
+                        disabled={ideasSaveBlocked}
+                        onClick={() => {
+                          if (!ideasSaveBlocked) void submitAnswer("fix", { fixTag: reason.tag });
+                        }}
                         className="min-h-[44px] flex-auto rounded-xl border border-surface-border bg-surface-elevated px-3 py-2 text-center text-xs font-semibold leading-snug text-text-primary transition hover:border-accent-brand disabled:opacity-50"
                       >
                         {reason.label}
@@ -3347,16 +4677,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     placeholder='e.g., name the team instead of "both sides"'
                     className="mt-2 w-full rounded-lg border border-surface-border bg-surface-base px-3 py-2 text-sm text-text-primary read-only:opacity-60"
                     value={fixNote}
-                    readOnly={saving}
+                    readOnly={ideasSaveBlocked}
                     maxLength={MAX_FIX_NOTE_INPUT_LENGTH}
                     onChange={(e) => {
-                      if (!saving) setFixNote(e.target.value);
+                      if (!ideasSaveBlocked) setFixNote(e.target.value);
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !saving) {
+                      if (e.key === "Enter" && !ideasSaveBlocked) {
                         e.preventDefault();
                         void submitAnswer("fix");
-                      } else if (e.key === "Escape" && !saving) {
+                      } else if (e.key === "Escape" && !ideasSaveBlocked) {
                         e.preventDefault();
                         setPendingFix(false);
                       }
@@ -3374,7 +4704,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   <div className="mt-2.5 grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      disabled={saving}
+                      disabled={ideasSaveBlocked}
                       onClick={() => void submitAnswer("fix")}
                       className="min-h-[44px] rounded-xl bg-accent-brand px-4 py-2.5 text-sm font-semibold text-text-inverse disabled:opacity-50"
                     >
@@ -3382,7 +4712,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     </button>
                     <button
                       type="button"
-                      disabled={saving}
+                      disabled={ideasSaveBlocked}
                       onClick={() => setPendingFix(false)}
                       className="min-h-[44px] rounded-xl border border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-semibold text-text-primary disabled:opacity-50"
                     >
@@ -3404,7 +4734,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       shortcut={CHOICE_KEY_HINTS[idx]}
                       compact={useTwoByTwo}
                       fullWidth={useTwoByTwo && ((inInbox && c.value === "skip") || idx === oddAnswerFullWidthIdx)}
-                      disabled={saving || activeItemNoWords || (c.value === "typed" && !note.trim())}
+                      disabled={saving || reconcilingIdeasSave || Boolean(uncertainIdeasItemKey) || staleWordingReload || activeItemNoWords || (c.value === "typed" && !note.trim())}
                       onClick={() => handleChoiceTrigger(c.value)}
                     />
                   ))}
@@ -3414,12 +4744,43 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </>
         )}
 
+        {reconcileNotice && (
+          <p className="mt-2.5 text-sm text-text-secondary-strong" role="status">
+            {reconcileNotice}
+          </p>
+        )}
         {notice && (
           <p className="mt-2.5 text-sm text-text-secondary-strong" role="status">
             {notice}
           </p>
         )}
-        {error && <p className="mt-2.5 text-sm text-accent-danger">{error}</p>}
+        {error && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <p className="text-sm text-accent-danger">{error}</p>
+            {staleWordingReload && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => {
+                  void startBatch("batch", batchDetail.batch_id, { fromStaleWordingReload: true });
+                }}
+                className="min-h-11 rounded-lg border border-surface-border bg-surface-elevated px-3 py-1.5 text-sm font-semibold text-text-primary disabled:opacity-50"
+              >
+                Reload set
+              </button>
+            )}
+            {uncertainIdeasItemKey && batchDetail && grader && (
+              <button
+                type="button"
+                disabled={reconcilingIdeasSave}
+                onClick={() => void reconcileIdeasSave(batchDetail, uncertainIdeasItemKey, grader)}
+                className="min-h-11 rounded-lg border border-surface-border bg-surface-elevated px-3 py-1.5 text-sm font-semibold text-text-primary"
+              >
+                {reconcilingIdeasSave ? "Checking…" : "Check saved status"}
+              </button>
+            )}
+          </div>
+        )}
       </Shell>
     );
   }
@@ -3453,8 +4814,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         b.total_items > b.completed_count,
     ) ?? null;
   const wording = inInbox && (batchDetail?.title ?? currentBatch?.title) === "Search wording";
+  const cleanPurpose = (value: unknown) => (typeof value === "string" ? value.trim() : "");
   const purpose =
-    (summary?.used_for || batchDetail?.used_for || currentBatch?.used_for || "").trim() ||
+    cleanPurpose(summary?.used_for) ||
+    cleanPurpose(batchDetail?.used_for) ||
+    cleanPurpose(currentBatch?.used_for) ||
     purposeFor(batchDetail?.question_kind ?? currentBatch?.question_kind, currentBatch?.short_label) +
       " What this set is used for is not listed yet.";
   const usedForText = wording && !summary?.answered_count
@@ -3464,6 +4828,48 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const consistency = comparing && summary ? choiceConsistency(summary) : null;
   const showPeerResults = summary && !inInbox && !comparing;
   const searchesNext = !nextWaitingBatch && secret ? searchRemaining ?? 0 : 0;
+
+  if (batchDetail?.batch_id.startsWith("label-guess-ideas-v1-") && !summary && error) {
+    return (
+      <Shell balance={balance}>
+        <div className="rounded-xl border border-surface-border bg-surface-card p-5 shadow-sm">
+          <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+            Could not load summary
+          </p>
+          <h1 className="mt-1 text-xl font-semibold text-text-primary">
+            Could not verify completion.
+          </h1>
+          <p className="mt-2 text-sm text-text-secondary-strong" role="alert">
+            {error}
+          </p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="label-summary-retry"
+              onClick={() => {
+                setError(null);
+                void loadSummary(batchDetail, grader ?? "");
+              }}
+              className="min-h-11 rounded-lg bg-accent-primary px-4 py-2 text-sm font-semibold text-white"
+            >
+              Retry summary
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStage("intro");
+                setError(null);
+                void loadBatches(isAccountLabeler ? null : grader);
+              }}
+              className="min-h-11 rounded-lg border border-surface-border bg-surface-elevated px-4 py-2 text-sm font-semibold text-text-primary"
+            >
+              Back to Labeling
+            </button>
+          </div>
+        </div>
+      </Shell>
+    );
+  }
 
   return (
     <Shell balance={balance}>
@@ -3491,6 +4897,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 : inInbox ? "Set complete" : `All saved, ${grader}.`}
         </h1>
 
+        {reconcileNotice && (
+          <p className="mt-2 text-sm text-text-secondary-strong" role="status">
+            {reconcileNotice}
+          </p>
+        )}
         {consistency && <p className="mt-3 text-sm text-text-primary">{consistency}</p>}
         {showPeerResults && ((checkScore && checkScore.checks_total > 0) || dailyStreak > 0) ? (
           <div className="mt-4 rounded-lg border border-surface-border bg-surface-deep p-3">

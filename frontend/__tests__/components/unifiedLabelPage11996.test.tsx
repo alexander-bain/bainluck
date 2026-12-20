@@ -275,7 +275,7 @@ describe("#11996 (506: A) unified phone-first labeling page", () => {
         expert_labeler_count: 0,
         helper_labeler_count: 1,
       }),
-    ).toContain("first person to label");
+    ).toBe("No shared peer answers to compare against yet.");
 
     expect(
       formatPeerMatchLine({
