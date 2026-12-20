@@ -71,6 +71,7 @@ MONITOR_STATE_REDIS_KEY = "bainluck:dnpl_alert_monitor:state"
 MONITOR_UNCERTAIN_OK_REDIS_KEY = "bainluck:dnpl_alert_monitor:uncertain_ok"
 MONITOR_STATE_REDIS_TTL_S = 86400
 _SEEN_FAILURE_IDS_MAX = 32
+_OBSERVED_FAILURE_WINDOWS_MAX = 16
 _FALLBACK_STATE_MAX_ENTRIES = 64
 _FALLBACK_LOCK = threading.Lock()
 _LOCAL_STATE_CAS_LOCK = threading.Lock()
@@ -215,6 +216,57 @@ local function merge_cur_and_nxt_seen(cur_list, nxt_list)
   return merge_seen_ids(cur_list, nxt_list)
 end
 
+local function merge_observed_windows(a, b)
+  local intervals = {}
+  local function append_list(seq)
+    if type(seq) ~= 'table' then
+      return
+    end
+    for i = 1, #seq do
+      local iv = seq[i]
+      if type(iv) == 'table' and type(iv[1]) == 'string' and type(iv[2]) == 'string' then
+        local sk = iso_key(iv[1])
+        local ek = iso_key(iv[2])
+        if sk ~= nil and ek ~= nil and sk <= ek then
+          intervals[#intervals + 1] = { s = iv[1], e = iv[2], sk = sk, ek = ek }
+        end
+      end
+    end
+  end
+  append_list(a)
+  append_list(b)
+  if #intervals == 0 then
+    return nil
+  end
+  table.sort(intervals, function(x, y)
+    if x.sk ~= y.sk then
+      return x.sk < y.sk
+    end
+    return x.ek < y.ek
+  end)
+  local coalesced = { intervals[1] }
+  for i = 2, #intervals do
+    local cur = intervals[i]
+    local last = coalesced[#coalesced]
+    if cur.sk <= last.ek then
+      if cur.ek > last.ek then
+        last.ek = cur.ek
+        last.e = cur.e
+      end
+    else
+      coalesced[#coalesced + 1] = cur
+    end
+  end
+  while #coalesced > 16 do
+    table.remove(coalesced, 1)
+  end
+  local out = {}
+  for i = 1, #coalesced do
+    out[i] = { coalesced[i].s, coalesced[i].e }
+  end
+  return out
+end
+
 local function merge_observed_watermarks(target, donor)
   if type(donor.sources) ~= 'table' then
     return
@@ -225,9 +277,11 @@ local function merge_observed_watermarks(target, donor)
     if type(d_src) == 'table' then
       local d_end = d_src.last_observed_failure_end
       local d_id = d_src.last_observed_failure_id
+      local d_wins = d_src.observed_failure_windows
       local has_d_end = (type(d_end) == 'string' and d_end ~= '')
       local has_d_id = (type(d_id) == 'string' and d_id ~= '')
-      if has_d_end or has_d_id then
+      local has_d_wins = (type(d_wins) == 'table' and #d_wins > 0)
+      if has_d_end or has_d_id or has_d_wins then
         local t_src = (type(t_sources[src]) == 'table') and t_sources[src] or {}
         local t_end = t_src.last_observed_failure_end
         local t_id = t_src.last_observed_failure_id
@@ -242,6 +296,10 @@ local function merge_observed_watermarks(target, donor)
           t_src.last_observed_failure_id = d_id
         elseif dk == nil and tk == nil and (type(t_id) ~= 'string' or t_id == '') and has_d_id then
           t_src.last_observed_failure_id = d_id
+        end
+        local merged_wins = merge_observed_windows(t_src.observed_failure_windows, d_wins)
+        if merged_wins ~= nil then
+          t_src.observed_failure_windows = merged_wins
         end
         t_sources[src] = t_src
         changed = true
@@ -508,12 +566,17 @@ if new_active == 1 and old_active == 1 and old_acked == 1
           local old_rw = cur_src.last_receipt_window_end
           local old_oe = cur_src.last_observed_failure_end
           local old_oi = cur_src.last_observed_failure_id
+          local old_ow = cur_src.observed_failure_windows
           for k, v in pairs(inc_src) do
             cur_src[k] = v
           end
           cur_src.last_failure_at = max_iso(old_lf, inc_src.last_failure_at)
           cur_src.receipt_recovery_after = max_iso(old_rr, inc_src.receipt_recovery_after)
           cur_src.last_receipt_window_end = max_iso(old_rw, inc_src.last_receipt_window_end)
+          local merged_ow = merge_observed_windows(old_ow, inc_src.observed_failure_windows)
+          if merged_ow ~= nil then
+            cur_src.observed_failure_windows = merged_ow
+          end
           local ok_old = iso_key(old_oe)
           local ok_inc = iso_key(inc_src.last_observed_failure_end)
           if ok_old ~= nil and (ok_inc == nil or ok_old > ok_inc) then
@@ -742,8 +805,41 @@ def _merge_cur_and_nxt_seen(
     return _merge_seen_failure_ids(cur_seen, nxt_seen)
 
 
+def _merge_observed_failure_windows(*window_lists: Any) -> list[list[str]]:
+    """Coalesce valid ``[start_iso, end_iso]`` intervals, capped at ``_OBSERVED_FAILURE_WINDOWS_MAX``."""
+    parsed: list[tuple[datetime, datetime, str, str]] = []
+    for seq in window_lists:
+        if not isinstance(seq, (list, tuple)):
+            continue
+        for iv in seq:
+            if not isinstance(iv, (list, tuple)) or len(iv) != 2:
+                continue
+            s_raw, e_raw = iv[0], iv[1]
+            if not isinstance(s_raw, str) or not isinstance(e_raw, str):
+                continue
+            s_dt = _parse_iso_dt(s_raw)
+            e_dt = _parse_iso_dt(e_raw)
+            if s_dt is None or e_dt is None or s_dt > e_dt:
+                continue
+            parsed.append((s_dt, e_dt, s_raw, e_raw))
+    if not parsed:
+        return []
+    parsed.sort(key=lambda item: (item[0], item[1]))
+    coalesced: list[tuple[datetime, datetime, str, str]] = [parsed[0]]
+    for s_dt, e_dt, s_raw, e_raw in parsed[1:]:
+        last_s_dt, last_e_dt, last_s_raw, last_e_raw = coalesced[-1]
+        if s_dt <= last_e_dt:
+            if e_dt > last_e_dt:
+                coalesced[-1] = (last_s_dt, e_dt, last_s_raw, e_raw)
+        else:
+            coalesced.append((s_dt, e_dt, s_raw, e_raw))
+    if len(coalesced) > _OBSERVED_FAILURE_WINDOWS_MAX:
+        coalesced = coalesced[-_OBSERVED_FAILURE_WINDOWS_MAX:]
+    return [[s_raw, e_raw] for _, _, s_raw, e_raw in coalesced]
+
+
 def _merge_observed_watermarks(target: dict[str, Any], donor: dict[str, Any]) -> dict[str, Any]:
-    """Monotonically merge per-source ``last_observed_failure_end`` and paired ``last_observed_failure_id``."""
+    """Monotonically merge per-source observed failure watermark, ID, and coalesced intervals."""
     donor_sources = donor.get("sources")
     if not isinstance(donor_sources, dict):
         return target
@@ -759,9 +855,11 @@ def _merge_observed_watermarks(target: dict[str, Any], donor: dict[str, Any]) ->
             continue
         d_end = d_src.get("last_observed_failure_end")
         d_id = d_src.get("last_observed_failure_id")
+        d_wins = d_src.get("observed_failure_windows")
         has_d_end = isinstance(d_end, str) and bool(d_end)
         has_d_id = isinstance(d_id, str) and bool(d_id)
-        if not (has_d_end or has_d_id):
+        has_d_wins = isinstance(d_wins, list) and bool(d_wins)
+        if not (has_d_end or has_d_id or has_d_wins):
             continue
         t_src = dict(t_sources.get(src)) if isinstance(t_sources.get(src), dict) else {}
         t_end_dt = _parse_iso_dt(t_src.get("last_observed_failure_end"))
@@ -775,6 +873,9 @@ def _merge_observed_watermarks(target: dict[str, Any], donor: dict[str, Any]) ->
             t_src["last_observed_failure_id"] = d_id
         elif d_end_dt is None and t_end_dt is None and not t_id and has_d_id:
             t_src["last_observed_failure_id"] = d_id
+        merged_wins = _merge_observed_failure_windows(t_src.get("observed_failure_windows"), d_wins)
+        if merged_wins:
+            t_src["observed_failure_windows"] = merged_wins
         t_sources[src] = t_src
         changed = True
     if changed or isinstance(raw_t_sources, dict):
@@ -895,6 +996,7 @@ def _merge_acked_outage_state(
         old_rw = cur_src.get("last_receipt_window_end")
         old_oe = cur_src.get("last_observed_failure_end")
         old_oi = str(cur_src.get("last_observed_failure_id") or "")
+        old_ow = cur_src.get("observed_failure_windows")
         cur_src.update(inc_src)
         best_lf = _max_iso_str(old_lf, inc_src.get("last_failure_at"))
         if best_lf is not None:
@@ -911,6 +1013,9 @@ def _merge_acked_outage_state(
             cur_src["last_receipt_window_end"] = best_rw
         else:
             cur_src.pop("last_receipt_window_end", None)
+        merged_ow = _merge_observed_failure_windows(old_ow, inc_src.get("observed_failure_windows"))
+        if merged_ow:
+            cur_src["observed_failure_windows"] = merged_ow
         ok_old = _parse_iso_dt(old_oe)
         ok_inc = _parse_iso_dt(inc_src.get("last_observed_failure_end"))
         inc_oi = str(inc_src.get("last_observed_failure_id") or "")
@@ -2471,18 +2576,30 @@ def run_dnpl_alert_check(
     prev_sources_map = previous_state.get("sources") if isinstance(previous_state.get("sources"), dict) else {}
     effective_receipt_failures: dict[str, Optional[dict[str, Any]]] = {}
     new_observed_failure_ids: dict[str, str] = {}
-    new_observed_failure_meta: dict[str, tuple[str, Optional[datetime]]] = {}
+    new_observed_failure_meta: dict[str, tuple[str, Optional[datetime], Optional[datetime]]] = {}
     for src, doc in receipt_failures.items():
         if isinstance(doc, dict):
             fid = str(doc.get("failure_id") or "")
+            f_start = _parse_iso_dt(doc.get("window_start"))
             f_end = _parse_iso_dt(doc.get("window_end"))
             prev_src = prev_sources_map.get(src) if isinstance(prev_sources_map.get(src), dict) else {}
-            prev_obs_end = _parse_iso_dt(prev_src.get("last_observed_failure_end"))
             prev_obs_id = str(prev_src.get("last_observed_failure_id") or "")
+            covered_by_observed_window = False
+            if f_start is not None and f_end is not None:
+                obs_wins = prev_src.get("observed_failure_windows")
+                if isinstance(obs_wins, list):
+                    for iv in obs_wins:
+                        if not isinstance(iv, (list, tuple)) or len(iv) != 2:
+                            continue
+                        iv_s = _parse_iso_dt(iv[0])
+                        iv_e = _parse_iso_dt(iv[1])
+                        if iv_s is not None and iv_e is not None and iv_s <= f_start and f_end < iv_e:
+                            covered_by_observed_window = True
+                            break
             already_seen = (
                 bool(fid and fid in seen_failure_set)
                 or bool(fid and prev_obs_id and fid == prev_obs_id)
-                or (f_end is not None and prev_obs_end is not None and f_end < prev_obs_end)
+                or covered_by_observed_window
             )
             if already_seen:
                 effective_receipt_failures[src] = None
@@ -2492,7 +2609,7 @@ def run_dnpl_alert_check(
             if fid:
                 new_observed_failure_ids[src] = fid
             if fid or f_end is not None:
-                new_observed_failure_meta[src] = (fid, f_end)
+                new_observed_failure_meta[src] = (fid, f_start, f_end)
         effective_receipt_failures[src] = doc
 
     result = evaluate_dnpl_alert(
@@ -2793,7 +2910,7 @@ def run_dnpl_alert_check(
                 if isinstance(next_state.get("sources"), dict)
                 else {}
             )
-            for f_src, (f_id, f_end) in new_observed_failure_meta.items():
+            for f_src, (f_id, f_start, f_end) in new_observed_failure_meta.items():
                 if f_end is None:
                     continue
                 cur_ns = dict(ns_sources.get(f_src)) if isinstance(ns_sources.get(f_src), dict) else {}
@@ -2802,7 +2919,12 @@ def run_dnpl_alert_check(
                     cur_ns["last_observed_failure_end"] = f_end.isoformat()
                     if f_id:
                         cur_ns["last_observed_failure_id"] = f_id
-                    ns_sources[f_src] = cur_ns
+                if f_start is not None and f_start <= f_end:
+                    cur_ns["observed_failure_windows"] = _merge_observed_failure_windows(
+                        cur_ns.get("observed_failure_windows"),
+                        [[f_start.isoformat(), f_end.isoformat()]],
+                    )
+                ns_sources[f_src] = cur_ns
             next_state["sources"] = ns_sources
         next_state["monitor_instance_id"] = instance_id
         persist_status = "error"

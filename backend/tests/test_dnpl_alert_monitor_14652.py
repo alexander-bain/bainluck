@@ -12481,3 +12481,209 @@ def test_late_retry_after_32_intervening_failures_suppressed_without_losing_unse
     cli3.write_latch(_mk_rcpt("polymarket", t0 + timedelta(seconds=60), t0 + timedelta(seconds=120)), "")
     r3 = run_dnpl_alert_check(cli3, now=t0 + timedelta(seconds=120), ping_ok=lambda _e: True, ping_fail=lambda _e: True)
     assert r3["status"] == "alert"
+
+
+def test_separate_earlier_unseen_incident_alerts_while_covered_interval_stays_quiet(monkeypatch):
+    """Checker 7883345629: distinguish a distinct earlier unseen incident from an already-covered interval."""
+    from app.utils.dnpl_alert_monitor import _SEEN_FAILURE_IDS_MAX, _merge_observed_watermarks
+
+    assert _SEEN_FAILURE_IDS_MAX == 32
+    assert "local function merge_observed_windows(a, b)" in _MONITOR_STATE_ATOMIC_SET_LUA
+    assert "observed_failure_windows" in _MONITOR_STATE_ATOMIC_SET_LUA
+
+    def _seed_live(store: dict[str, str], ts: datetime, count: int) -> None:
+        for idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=1)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _mk_rcpt(
+        source: str,
+        w_start: datetime,
+        w_end: datetime,
+        *,
+        published: int = 20,
+        committed: int = 10,
+        preview_errors: int = 0,
+        authority_refused: int = 0,
+    ) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": published,
+            "committed": committed,
+            "preview_errors": preview_errors,
+            "authority_refused": authority_refused,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": (w_end + timedelta(milliseconds=10)).isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)) + 10,
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    class _WindowRedis(_FakeRedis):
+        def __init__(self, shared: dict[str, str], *, backend: str):
+            super().__init__()
+            self.data = shared
+            self._backend = backend
+
+        def __getattribute__(self, name: str):
+            if name == "eval" and object.__getattribute__(self, "_backend") == "python":
+                raise AttributeError("eval disabled for python backend")
+            return object.__getattribute__(self, name)
+
+        def get(self, key):
+            return self.data.get(key)
+
+        def delete(self, key):
+            self.data.pop(key, None)
+
+        def write_latch(self, snap: dict, fid: str) -> None:
+            fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{snap['source']}"
+            if fid and should_replace_preview_receipt_failure(self.data.get(fail_key), snap):
+                self.data[fail_key] = json.dumps({**snap, "failure_id": fid})
+            key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{snap['source']}"
+            if should_replace_preview_receipt(self.data.get(key), snap):
+                self.data[key] = json.dumps(snap)
+
+        def eval(self, script, numkeys, key, *args):
+            if script == _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA:
+                expected_id = str(args[0] or "")
+                cur_raw = self.data.get(key)
+                if cur_raw is None or not expected_id:
+                    return 0
+                cur = json.loads(cur_raw)
+                if str(cur.get("failure_id") or "") != expected_id:
+                    return 0
+                self.data.pop(key, None)
+                return 1
+            assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+            payload, _ttl_s, _new_ms, new_active, _expected_tok, _new_epoch, _new_acked = args[:7]
+            new_seen_raw = args[9] if len(args) > 9 else ""
+            explicit_new_seen = json.loads(new_seen_raw) if new_seen_raw else None
+            cur_raw = self.data.get(key)
+            if cur_raw is not None:
+                cur = json.loads(cur_raw)
+                nxt = json.loads(payload)
+                old_active = 1 if cur.get("active_outage") is True else 0
+                merged_doc = (
+                    _ratchet_active_outage_evidence(
+                        nxt,
+                        cur,
+                        incoming_seen_ids=explicit_new_seen,
+                        cur_is_donor=True,
+                    )
+                    if old_active == 1 and int(new_active) == 1
+                    else _merge_observed_watermarks(nxt, cur)
+                )
+                self.data[key] = json.dumps(merged_doc)
+                return 1
+            self.data[key] = payload
+            return 1
+
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    t0 = T0.replace(microsecond=0)
+
+    for backend in ("python", "lua"):
+        for src in ("kalshi", "polymarket"):
+            peer = "polymarket" if src == "kalshi" else "kalshi"
+            for fail_kind, f_kw in (
+                ("preview_errors", {"published": 20, "committed": 10, "preview_errors": 1}),
+                ("authority_refused", {"published": 20, "committed": 10, "authority_refused": 1}),
+                ("committed_only", {"published": 0, "committed": 10}),
+            ):
+                reset_dnpl_alert_monitor_fallback_state()
+                shared: dict[str, str] = {}
+                pings: list[str] = []
+
+                def _ok(_e: str, _p: list[str] = pings) -> bool:
+                    _p.append("ok")
+                    return True
+
+                def _fail(_e: str, _p: list[str] = pings) -> bool:
+                    _p.append("fail")
+                    return True
+
+                cli = _WindowRedis(shared, backend=backend)
+                for idx, off in enumerate((-120, -60, 0)):
+                    ts = t0 + timedelta(seconds=off)
+                    _seed_live(shared, ts, 100 + idx * 20)
+                    for s in ("kalshi", "polymarket"):
+                        cli.write_latch(_mk_rcpt(s, ts - timedelta(seconds=60), ts), "")
+                    run_dnpl_alert_check(cli, now=ts, ping_ok=_ok, ping_fail=_fail)
+
+                # Hold unseen [0, +60] failure; supply clean +60, +120, +180 receipts.
+                for m in (1, 2, 3):
+                    w_s = t0 + timedelta(seconds=(m - 1) * 60)
+                    w_e = t0 + timedelta(seconds=m * 60)
+                    poll_at = w_e + timedelta(milliseconds=100)
+                    _seed_live(shared, poll_at, 180 + m * 20)
+                    cli.write_latch(_mk_rcpt(src, w_s, w_e), "")
+                    cli.write_latch(_mk_rcpt(peer, w_s, w_e), "")
+                    r_clean = run_dnpl_alert_check(cli, now=poll_at, ping_ok=_ok, ping_fail=_fail)
+                    assert r_clean["status"] == "ok"
+
+                # Fail same feed at [+180, +240] and ack alert.
+                t_180 = t0 + timedelta(seconds=180)
+                t_240 = t0 + timedelta(seconds=240)
+                cli.write_latch(_mk_rcpt(src, t_180, t_240, **f_kw), f"inc240-{src}")
+                cli.write_latch(_mk_rcpt(peer, t_180, t_240), "")
+                _seed_live(shared, t_240 + timedelta(milliseconds=100), 300)
+                pings.clear()
+                r_240 = run_dnpl_alert_check(cli, now=t_240 + timedelta(milliseconds=100), ping_ok=_ok, ping_fail=_fail)
+                assert r_240["status"] == "alert" and pings == ["fail"]
+
+                # Clean +300 and +360 recover OK.
+                for m in (5, 6):
+                    w_s = t0 + timedelta(seconds=(m - 1) * 60)
+                    w_e = t0 + timedelta(seconds=m * 60)
+                    poll_at = w_e + timedelta(milliseconds=100)
+                    _seed_live(shared, poll_at, 300 + m * 20)
+                    cli.write_latch(_mk_rcpt(src, w_s, w_e), "")
+                    cli.write_latch(_mk_rcpt(peer, w_s, w_e), "")
+                    rec = run_dnpl_alert_check(cli, now=poll_at, ping_ok=_ok, ping_fail=_fail)
+                    if m == 6:
+                        assert rec["status"] == "ok" and rec["ok_ping_sent"] is True
+
+                # Now deliver the SEPARATE unseen [0, +60] incident to the empty latch -> MUST ALERT!
+                t_60 = t0 + timedelta(seconds=60)
+                t_360 = t0 + timedelta(seconds=360)
+                t_420 = t0 + timedelta(seconds=420)
+                cli.write_latch(_mk_rcpt(src, t0, t_60, **f_kw), f"unseen60-{src}")
+                cli.write_latch(_mk_rcpt(src, t_360, t_420), "")
+                cli.write_latch(_mk_rcpt(peer, t_360, t_420), "")
+                _seed_live(shared, t_420 + timedelta(milliseconds=100), 500)
+                r_420 = run_dnpl_alert_check(cli, now=t_420 + timedelta(milliseconds=100), ping_ok=_ok, ping_fail=_fail)
+                assert r_420["status"] == "alert", (backend, src, fail_kind, r_420)
+                assert r_420["fail_ping_delivered"] is True
+                assert pings == ["fail", "ok", "fail"], (backend, src, fail_kind, pings)
+
+                # Covered partial [+180, +239.8] inside already-observed [+180, +240] stays quiet after recovery.
+                for m in (8, 9):
+                    w_s = t0 + timedelta(seconds=(m - 1) * 60)
+                    w_e = t0 + timedelta(seconds=m * 60)
+                    poll_at = w_e + timedelta(milliseconds=100)
+                    _seed_live(shared, poll_at, 500 + m * 20)
+                    cli.write_latch(_mk_rcpt(src, w_s, w_e), "")
+                    cli.write_latch(_mk_rcpt(peer, w_s, w_e), "")
+                    run_dnpl_alert_check(cli, now=poll_at, ping_ok=_ok, ping_fail=_fail)
+                t_540 = t0 + timedelta(seconds=540)
+                t_600 = t0 + timedelta(seconds=600)
+                partial_covered = _mk_rcpt(src, t_180, t_240 - timedelta(milliseconds=200), **f_kw)
+                cli.write_latch(partial_covered, f"partial-covered-{src}")
+                cli.write_latch(_mk_rcpt(src, t_540, t_600), "")
+                cli.write_latch(_mk_rcpt(peer, t_540, t_600), "")
+                _seed_live(shared, t_600 + timedelta(milliseconds=100), 750)
+                r_cov = run_dnpl_alert_check(cli, now=t_600 + timedelta(milliseconds=100), ping_ok=_ok, ping_fail=_fail)
+                assert r_cov["status"] == "ok", (backend, src, fail_kind, r_cov)
+                assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" not in shared
