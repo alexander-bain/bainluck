@@ -2986,14 +2986,23 @@ def test_overlapping_polls_never_clear_newer_outage_or_regress_state(monkeypatch
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
                     return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
                 if (
                     int(new_active) == 1
                     and old_active == 1
                     and old_acked == 1
-                    and old_outage_id
-                    and str(new_outage_id) != old_outage_id
-                    and old_fp
-                    and str(new_fp) == old_fp
+                    and (same_outage_late_ack or diff_outage_same_fp)
                 ):
                     return 3
                 if int(new_active) == 1 and int(new_acked) == 1:
@@ -3308,14 +3317,23 @@ def test_ack_races_delayed_b_reply_and_delayed_c_read():
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
                     return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
                 if (
                     int(new_active) == 1
                     and old_active == 1
                     and old_acked == 1
-                    and old_outage_id
-                    and str(new_outage_id) != old_outage_id
-                    and old_fp
-                    and str(new_fp) == old_fp
+                    and (same_outage_late_ack or diff_outage_same_fp)
                 ):
                     return 3
                 if int(new_active) == 1 and int(new_acked) == 1:
@@ -3584,14 +3602,23 @@ def test_second_outage_after_other_worker_recovery_never_reuses_stale_local_ack(
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
                     return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
                 if (
                     int(new_active) == 1
                     and old_active == 1
                     and old_acked == 1
-                    and old_outage_id
-                    and str(new_outage_id) != old_outage_id
-                    and old_fp
-                    and str(new_fp) == old_fp
+                    and (same_outage_late_ack or diff_outage_same_fp)
                 ):
                     return 3
                 if int(new_active) == 1 and int(new_acked) == 1:
@@ -3853,14 +3880,23 @@ def test_same_millisecond_new_error_beats_healthy_write(monkeypatch):
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
                     return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
                 if (
                     int(new_active) == 1
                     and old_active == 1
                     and old_acked == 1
-                    and old_outage_id
-                    and str(new_outage_id) != old_outage_id
-                    and old_fp
-                    and str(new_fp) == old_fp
+                    and (same_outage_late_ack or diff_outage_same_fp)
                 ):
                     return 3
                 if int(new_active) == 1 and int(new_acked) == 1:
@@ -4100,14 +4136,23 @@ def test_recovery_overlapping_new_problem_never_reuses_pre_ok_ack(monkeypatch):
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
                     return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
                 if (
                     int(new_active) == 1
                     and old_active == 1
                     and old_acked == 1
-                    and old_outage_id
-                    and str(new_outage_id) != old_outage_id
-                    and old_fp
-                    and str(new_fp) == old_fp
+                    and (same_outage_late_ack or diff_outage_same_fp)
                 ):
                     return 3
                 if int(new_active) == 1 and int(new_acked) == 1:
@@ -4337,14 +4382,23 @@ def test_three_poll_overlap_after_503_never_accepts_stale_ack(monkeypatch):
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
                     return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
                 if (
                     int(new_active) == 1
                     and old_active == 1
                     and old_acked == 1
-                    and old_outage_id
-                    and str(new_outage_id) != old_outage_id
-                    and old_fp
-                    and str(new_fp) == old_fp
+                    and (same_outage_late_ack or diff_outage_same_fp)
                 ):
                     return 3
                 if int(new_active) == 1 and int(new_acked) == 1:
@@ -4595,14 +4649,23 @@ def test_overlapping_polls_deduplicate_same_fault_after_200_ack(monkeypatch):
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
                     return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
                 if (
                     int(new_active) == 1
                     and old_active == 1
                     and old_acked == 1
-                    and old_outage_id
-                    and str(new_outage_id) != old_outage_id
-                    and old_fp
-                    and str(new_fp) == old_fp
+                    and (same_outage_late_ack or diff_outage_same_fp)
                 ):
                     return 3
                 if int(new_active) == 1 and int(new_acked) == 1:
@@ -4731,6 +4794,241 @@ def test_overlapping_polls_deduplicate_same_fault_after_200_ack(monkeypatch):
                     assert p2_res["fail_ping_attempted"] is False
                     assert hits == ["/poll/fail:200"]
     finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_second_poll_reading_during_first_send_deduplicates(monkeypatch):
+    """Checker FAIL (PR #16280 comment 7879323773): B reads during A's in-flight FAIL send."""
+    hits: list[str] = []
+    first_send_hook = {"event_in": None, "event_release": None, "count": 0}
+    fail_codes: list[int] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path.endswith("/fail"):
+                idx = first_send_hook["count"]
+                first_send_hook["count"] += 1
+                code = fail_codes[idx] if idx < len(fail_codes) else 200
+                hits.append(f"{self.path}:{code}")
+                if idx == 0 and first_send_hook["event_in"] is not None:
+                    first_send_hook["event_in"].set()
+                    assert first_send_hook["event_release"].wait(timeout=5.0)
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(b"ok" if code == 200 else b"err")
+                return
+            hits.append(f"{self.path}:200")
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
+
+    def _rcpt(source: str, w_start: datetime, w_end: datetime, *, errors: int = 0) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 25,
+            "committed": 20,
+            "preview_errors": errors,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    def _seed(store: dict[str, str], ts: datetime, count: int, *, err_src: str | None = None) -> None:
+        for idx, src in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=10)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+            store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                _rcpt(src, ts - timedelta(seconds=60), ts, errors=1 if src == err_src else 0)
+            )
+
+    class _PySharedRedis(_FakeRedis):
+        def __init__(self, shared_data: dict[str, str], *, pause_on_second_mget=None):
+            super().__init__()
+            self.data = shared_data
+            self._mget_calls = 0
+            self._pause_on_second_mget = pause_on_second_mget
+
+        def mget(self, keys):
+            self._mget_calls += 1
+            vals = super().mget(keys)
+            if self._pause_on_second_mget is not None and self._mget_calls == 2:
+                self._pause_on_second_mget()
+            return vals
+
+        def get(self, key):
+            if self.fail_mget:
+                raise RuntimeError("redis get down")
+            return self.data.get(key)
+
+    class _LuaSharedRedis(_PySharedRedis):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp=""):
+            assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+            assert numkeys == 1
+            cur_raw = self.data.get(key)
+            if cur_raw is not None:
+                cur = json.loads(cur_raw)
+                old_epoch = int(cur.get("fail_retry_epoch") or 0)
+                if int(new_epoch) < old_epoch:
+                    return 0
+                old_ms = int(cur.get("state_updated_at_ms") or 0)
+                old_active = 1 if cur.get("active_outage") is True else 0
+                old_acked = 1 if cur.get("fail_acknowledged") is True else 0
+                old_outage_id = str(cur.get("outage_id") or "")
+                old_fp = str(cur.get("outage_fingerprint") or "")
+                old_tok = str(cur.get("state_token") or "")
+                if int(new_ms) < old_ms:
+                    return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
+                if (
+                    int(new_active) == 1
+                    and old_active == 1
+                    and old_acked == 1
+                    and (same_outage_late_ack or diff_outage_same_fp)
+                ):
+                    return 3
+                if int(new_active) == 1 and int(new_acked) == 1:
+                    if old_active == 0:
+                        return 2
+                    if old_acked == 0 and old_tok != str(expected_tok):
+                        return 2
+                    if old_outage_id and str(new_outage_id) != old_outage_id:
+                        return 2
+                if int(new_ms) == old_ms and not (old_active == 0 and int(new_active) == 1 and int(new_acked) == 0):
+                    if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
+                        return 0
+                    if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        return 0
+            self.data[key] = payload
+            return 1
+
+    try:
+        for backend in ("python", "lua"):
+            redis_cls = _PySharedRedis if backend == "python" else _LuaSharedRedis
+            for err_src in ("kalshi", "polymarket"):
+                for delta_ms, mode in (
+                    (1, "healthy_200_200"),
+                    (1000, "healthy_200_200"),
+                    (1, "dup_503_guarded"),
+                    (1, "first_503_retry"),
+                ):
+                    hits.clear()
+                    reset_dnpl_alert_monitor_fallback_state()
+                    shared: dict[str, str] = {}
+                    warm = redis_cls(shared)
+                    for idx, offset_s in enumerate((-180, -120, -60)):
+                        ts = T0 + timedelta(seconds=offset_s)
+                        _seed(shared, ts, 100 + idx * 25)
+                        w_res = run_dnpl_alert_check(warm, now=ts)
+                        if offset_s == -60:
+                            assert w_res["status"] == "ok"
+
+                    hits.clear()
+                    _seed(shared, T0, 200, err_src=err_src)
+                    a_in_fail = threading.Event()
+                    rel_a = threading.Event()
+                    b_paused = threading.Event()
+                    rel_b = threading.Event()
+                    a_res: dict = {}
+                    b_res: dict = {}
+                    first_send_hook["event_in"] = a_in_fail
+                    first_send_hook["event_release"] = rel_a
+                    first_send_hook["count"] = 0
+                    if mode == "dup_503_guarded":
+                        fail_codes[:] = [200, 503]
+                    elif mode == "first_503_retry":
+                        fail_codes[:] = [503, 200]
+                    else:
+                        fail_codes[:] = [200, 200]
+
+                    t_a = threading.Thread(target=lambda: a_res.update(run_dnpl_alert_check(redis_cls(shared), now=T0)))
+                    t_a.start()
+                    assert a_in_fail.wait(timeout=5.0)
+                    # While A is in flight, Redis holds active=True, acked=False.
+                    assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is False
+
+                    b_cli = redis_cls(
+                        shared,
+                        pause_on_second_mget=lambda _p=b_paused, _r=rel_b: (_p.set(), _r.wait(timeout=5.0)),
+                    )
+                    t_b = threading.Thread(
+                        target=lambda: b_res.update(
+                            run_dnpl_alert_check(b_cli, now=T0 + timedelta(milliseconds=delta_ms))
+                        )
+                    )
+                    t_b.start()
+                    assert b_paused.wait(timeout=5.0)
+
+                    # Complete A first.
+                    rel_a.set()
+                    t_a.join(timeout=5.0)
+                    if mode == "first_503_retry":
+                        assert a_res["fail_ping_delivered"] is False
+                        assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is False
+                    else:
+                        assert a_res["fail_ping_delivered"] is True
+                        assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is True
+
+                    # Release B.
+                    rel_b.set()
+                    t_b.join(timeout=5.0)
+                    assert not t_a.is_alive() and not t_b.is_alive()
+
+                    if mode == "first_503_retry":
+                        assert b_res["fail_ping_attempted"] is True
+                        assert b_res["fail_ping_delivered"] is True
+                        assert hits == ["/poll/fail:503", "/poll/fail:200"]
+                        assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is True
+                    else:
+                        assert b_res["deduplicated"] is True
+                        assert b_res["confirmed_delivery"] is True
+                        assert b_res["fail_ping_attempted"] is False
+                        assert hits == ["/poll/fail:200"]
+                        assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is True
+                        # Next minute with fresh client deduplicates cleanly.
+                        ts1 = T0 + timedelta(seconds=60)
+                        _seed(shared, ts1, 240, err_src=err_src)
+                        n_res = run_dnpl_alert_check(redis_cls(shared), now=ts1)
+                        assert n_res["deduplicated"] is True
+                        assert n_res["fail_ping_attempted"] is False
+    finally:
+        first_send_hook["event_in"] = None
+        first_send_hook["event_release"] = None
         server.shutdown()
         server.server_close()
         thread.join(timeout=2.0)

@@ -112,9 +112,12 @@ local old_tok = tostring(cur.state_token or '')
 if new_ms < old_ms then
   return 0
 end
+local same_outage_late_ack = (old_outage_id ~= '' and new_outage_id == old_outage_id
+                              and expected_tok ~= '__UNOBSERVED__' and old_tok ~= expected_tok)
+local diff_outage_same_fp = (old_outage_id ~= '' and new_outage_id ~= old_outage_id
+                             and old_fp ~= '' and new_fp == old_fp)
 if new_active == 1 and old_active == 1 and old_acked == 1
-   and old_outage_id ~= '' and new_outage_id ~= old_outage_id
-   and old_fp ~= '' and new_fp == old_fp then
+   and (same_outage_late_ack or diff_outage_same_fp) then
   return 3
 end
 if new_active == 1 and new_acked == 1 then
@@ -271,16 +274,25 @@ def _persist_monitor_state_monotonic(
             old_outage_id = str(existing.get("outage_id") or "")
             old_fp = str(existing.get("outage_fingerprint") or "")
             old_tok = str(existing.get("state_token") or "")
+            same_outage_late_ack = (
+                bool(old_outage_id)
+                and new_outage_id == old_outage_id
+                and expected_token != "__UNOBSERVED__"
+                and old_tok != expected_token
+            )
+            diff_outage_same_fp = (
+                bool(old_outage_id)
+                and new_outage_id != old_outage_id
+                and bool(old_fp)
+                and new_fp == old_fp
+            )
             if (
                 new_epoch >= old_epoch
                 and new_ms >= old_ms
                 and new_active
                 and old_active
                 and old_acked
-                and old_outage_id
-                and new_outage_id != old_outage_id
-                and old_fp
-                and new_fp == old_fp
+                and (same_outage_late_ack or diff_outage_same_fp)
             ):
                 return ("already_acked", "")
             if new_epoch >= old_epoch and new_ms >= old_ms and new_active and new_acked:
@@ -1437,7 +1449,6 @@ def run_dnpl_alert_check(
                                     try:
                                         cur_latest = _decode_json_dict(_read_monitor_state_raw(redis_client))
                                     except Exception:
-                                        cur_latest = None
                                         alert_channel = error_env_var
                                         try:
                                             send_fail(error_env_var)
