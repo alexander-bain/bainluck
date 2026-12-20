@@ -611,6 +611,12 @@ def forget_preview_outcomes(refresher, outcome_ids) -> None:
 
 #: A preview batch larger than this is published in chunks (see `_publish_previews`).
 PREVIEW_PUBLISH_CHUNK = 8
+#: #14652 Call 534: ledger calls execute independent Redis round trips per
+#: event, so multi-event chunking holds `claim_lock` and pins a pool socket
+#: across `yield_to_urgent` without saving RTTs. Chunk per event on the ledger
+#: path while keeping `PREVIEW_PUBLISH_CHUNK` for non-ledger batches and
+#: keeping `idle` retirement batches atomic.
+LEDGER_PREVIEW_PUBLISH_CHUNK = 1
 #: Distinct budgets (#14652 / #14929): cross-source `claim_lock` contention must
 #: not consume the Redis execution budget and falsely force a reconnect.
 PREVIEW_PUBLISH_LOCK_WAIT_S = 1.0
@@ -655,6 +661,20 @@ def _accepts_refused(preview) -> bool:
 def _frame_event(frame) -> Any:
     """A preview frame's (or ledger operation's) event id, None if it has none."""
     return frame.get("event_id") if isinstance(frame, dict) else None
+
+
+def _chunk_preview_items(items: list, limit: int) -> list[list]:
+    """Split ``items`` at event boundaries so consecutive items for one event stay together."""
+    chunks: list[list] = []
+    chunk: list = []
+    for item in items:
+        if chunk and len(chunk) >= limit and _frame_event(item) != _frame_event(chunk[-1]):
+            chunks.append(chunk)
+            chunk = []
+        chunk.append(item)
+    if chunk:
+        chunks.append(chunk)
+    return chunks
 
 
 def _receipt_graph_max_age() -> float:
@@ -11254,24 +11274,21 @@ class LiveBlendRefresher:
         if self._skip_unbound_preview(preview):
             return []
         idle = [item for item in items if item.get("ledger_op") in ("retire_idle", "retire_policy")]
-        if not idle and len(items) > PREVIEW_PUBLISH_CHUNK:
-            # #10090: as `_publish_previews`: a big settlement batch takes the
-            # claim lock per chunk (one event's items stay together), so a
-            # receipt preview waits for one chunk, not the batch (2026-11-01
-            # 01:24Z: a 593 ms claim-lock wait made a 1.4 s receipt wait). Each
-            # item is its own atomic ledger call either way; a failure still
-            # costs only its own chunk's preview frames.
-            prepared: list = []
-            chunk: list = []
-            for item in items:
-                if (len(chunk) >= PREVIEW_PUBLISH_CHUNK
-                        and _frame_event(item) != _frame_event(chunk[-1])):
+        chunk_limit = (
+            LEDGER_PREVIEW_PUBLISH_CHUNK
+            if getattr(preview, "ledger", False)
+            else PREVIEW_PUBLISH_CHUNK
+        )
+        if not idle and len(items) > chunk_limit:
+            # #10090 / #14652 Call 534: take the claim lock per chunk (per
+            # event on the ledger path), keeping one event's consecutive items
+            # together. Single-event batches stay in one lock hold.
+            chunks = _chunk_preview_items(items, chunk_limit)
+            if len(chunks) > 1:
+                prepared: list = []
+                for chunk in chunks:
                     prepared.extend(await self._prepare_ledger_previews(chunk))
-                    chunk = []
-                chunk.append(item)
-            if chunk:
-                prepared.extend(await self._prepare_ledger_previews(chunk))
-            return prepared
+                return prepared
         send_before = min((item["send_before"] for item in idle), default=None)
         from app.utils.market_quote_push import _checkout
 
@@ -11371,23 +11388,20 @@ class LiveBlendRefresher:
         preview = registry()
         if self._skip_unbound_preview(preview):
             return
-        if prepare_frames is None and len(frames) > PREVIEW_PUBLISH_CHUNK:
-            # #10090: a big batch (a capacity pass, a settlement sweep) takes the
-            # claim lock per chunk, so a receipt preview waits for one chunk,
-            # not the whole batch (2026-10-31: ~1 s receipt waits behind batches
-            # of hundreds of serial ledger round trips). One event's consecutive
-            # frames stay in one chunk; each item is still prepared and sent
-            # under the lock, so per-item ordering is unchanged.
-            chunk: list = []
-            for frame in frames:
-                if (len(chunk) >= PREVIEW_PUBLISH_CHUNK
-                        and _frame_event(frame) != _frame_event(chunk[-1])):
+        chunk_limit = (
+            LEDGER_PREVIEW_PUBLISH_CHUNK
+            if getattr(preview, "ledger", False)
+            else PREVIEW_PUBLISH_CHUNK
+        )
+        if prepare_frames is None and len(frames) > chunk_limit:
+            # #10090 / #14652 Call 534: take the claim lock per chunk (per
+            # event on the ledger path), keeping one event's consecutive frames
+            # together. Single-event batches stay in one lock hold.
+            chunks = _chunk_preview_items(frames, chunk_limit)
+            if len(chunks) > 1:
+                for chunk in chunks:
                     await self._publish_previews(chunk)
-                    chunk = []
-                chunk.append(frame)
-            if chunk:
-                await self._publish_previews(chunk)
-            return
+                return
         import json
 
         from app.utils.blend_preview import FENCE_PUBLISH_SCRIPT, fence_owner_key
