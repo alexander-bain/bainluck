@@ -469,6 +469,9 @@ local function is_confirmed_stop_category(cat)
       or cat == 'failed_reconnect'
       or cat == 'explicit_stop'
       or cat == 'both_sources_stopped'
+      or cat == 'silent_worker'
+      or cat == 'single_source_stopped'
+      or cat == 'frozen_counter'
 end
 local function is_non_stop_warning_category(cat)
   return cat == 'preview_errors'
@@ -2403,6 +2406,8 @@ def _evaluate_source(
         return ({**base_info, "ok": False, "category": "missing_receipt", "reason": "minute_receipt_missing_or_invalid"}, next_src)
 
     if receipt_stale:
+        if not live_fresh:
+            return ({**base_info, "ok": False, "category": "silent_source", "reason": "no_fresh_live_marker_or_receipt"}, next_src)
         return ({**base_info, "ok": False, "category": "stale_receipt", "reason": "minute_receipt_stale"}, next_src)
 
     # An active outage may only be cleared by fresh, bound, positive post-outage
@@ -2639,12 +2644,14 @@ def evaluate_dnpl_alert(
         overall = "authority_refused"
     elif "frozen_counter" in fail_cats:
         overall = "frozen_counter"
+    elif len(failing) == len(PREVIEW_AUTHORITY_HEALTH_SOURCES) and all(c == "silent_source" for c in fail_cats):
+        overall = "silent_worker"
+    elif "silent_source" in fail_cats:
+        overall = "single_source_stopped"
     elif "unconfirmed_recovery" in fail_cats:
         overall = "unconfirmed_recovery"
     elif "stale_recovery_marker" in fail_cats:
         overall = "stale_recovery_marker"
-    elif len(failing) == len(PREVIEW_AUTHORITY_HEALTH_SOURCES) and all(c == "silent_source" for c in fail_cats):
-        overall = "silent_worker"
     elif "missing_receipt" in fail_cats:
         overall = "missing_receipt"
     elif "stale_receipt" in fail_cats:
@@ -2705,6 +2712,9 @@ _ESCALATION_OVER_PREVIEW_ERRORS_ORDER = (
     "failed_reconnect",
     "explicit_stop",
     "both_sources_stopped",
+    "silent_worker",
+    "single_source_stopped",
+    "frozen_counter",
 )
 _ESCALATION_OVER_PREVIEW_ERRORS = frozenset(_ESCALATION_OVER_PREVIEW_ERRORS_ORDER)
 
@@ -2720,6 +2730,8 @@ def _escalation_category_over_warning(
     for cat in _ESCALATION_OVER_PREVIEW_ERRORS_ORDER:
         if cat in candidates:
             return cat
+    if "silent_source" in candidates:
+        return "single_source_stopped"
     return None
 
 
