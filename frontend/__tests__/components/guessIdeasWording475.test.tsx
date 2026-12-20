@@ -423,3 +423,80 @@ test.each([0, 1, 2])(
     expect(host.textContent).toContain("Will it snow at Paperport Extra 1?");
   },
 );
+
+test.each(["wrong_item_key", "unreadable_json"] as const)(
+  "final card (%s) HTTP 200 receipt holds card and never renders Finished/Saved",
+  async (mode) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+    const lastMeta = { ...META, total_items: 40, completed_count: 39 };
+    const lastDetail = {
+      ...makeDetail(ORIG_TITLE),
+      total_items: 40,
+      completed_count: 39,
+      already_completed: 39,
+      items: [
+        {
+          ...makeDetail(ORIG_TITLE).items[0],
+          position: 40,
+        },
+      ],
+    };
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) return { batches: [lastMeta] };
+      if (path === batchDetailPath(BATCH_ID)) return lastDetail;
+      if (path === batchSummaryPath(BATCH_ID)) {
+        return {
+          ...lastMeta,
+          done_count: 39,
+          labelers: [],
+          other_labeler_count: 0,
+          peer_overlap_items: 0,
+          peer_matched_items: 0,
+          peer_agreement_rate: null,
+          answer_counts: { great: 0, keep: 39, fix: 0, dull: 0, drop: 0 },
+          check_performance: {
+            planted_seen: 0,
+            planted_caught: 0,
+            known_clean_seen: 0,
+            known_clean_kept: 0,
+            passed: null,
+          },
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    write.mockImplementationOnce(async () => ({
+      ok: true,
+      status: 200,
+      json:
+        mode === "unreadable_json"
+          ? async () => {
+              throw new SyntaxError("Unexpected end of JSON input");
+            }
+          : async () => ({
+              status: "ok",
+              batch_id: BATCH_ID,
+              position: 40,
+              item_key: "fun:kalshi:wrong-item",
+              answer: "keep",
+              surface: SURFACE,
+            }),
+    }));
+
+    await renderPage();
+    await clickButton("Continue (1 left)");
+    await dismissGuideIfShown();
+    expect(host.textContent).toContain(ORIG_TITLE);
+
+    await clickButton("Keep");
+    expect(host.textContent).toContain(
+      "Could not verify this answer. Try again or reload the inbox.",
+    );
+    expect(host.textContent).toContain(ORIG_TITLE);
+    expect(host.textContent).not.toContain("Finished");
+    expect(host.textContent).not.toContain("All saved");
+    expect(host.textContent).not.toContain("cards finished");
+  },
+);

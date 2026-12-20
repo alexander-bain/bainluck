@@ -731,6 +731,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setError("Could not verify this answer. Try again or reload the inbox.");
           return;
         }
+        if (
+          isIdeasBatch &&
+          (answerPayload?.status !== "ok" ||
+            answerPayload.batch_id !== batchDetail.batch_id ||
+            answerPayload.item_key !== item.item_key ||
+            answerPayload.position !== item.position ||
+            answerPayload.answer !== answer)
+        ) {
+          setError("Could not verify this answer. Try again or reload the inbox.");
+          return;
+        }
         if (showEarnings && answerPayload?.earning_detail != null) {
           const detail = answerPayload.earning_detail;
           const matches = answerPayload.status === "ok" && answerPayload.batch_id === batchDetail.batch_id &&
