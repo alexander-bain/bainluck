@@ -3159,6 +3159,21 @@ def run_dnpl_alert_check(
         receipt_failures=effective_receipt_failures,
         future_live_markers=future_live_markers,
     )
+    evaluated_sources = result.get("sources") if isinstance(result.get("sources"), dict) else {}
+    if result.get("category") == "unavailable_evidence" or not evaluated_sources:
+        new_observed_failure_ids.clear()
+        new_observed_failure_meta.clear()
+        clear_failure_targets.clear()
+    else:
+        for src in list(new_observed_failure_ids):
+            if src not in evaluated_sources:
+                new_observed_failure_ids.pop(src, None)
+        for src in list(new_observed_failure_meta):
+            if src not in evaluated_sources:
+                new_observed_failure_meta.pop(src, None)
+        for src in list(clear_failure_targets):
+            if src not in evaluated_sources:
+                clear_failure_targets.pop(src, None)
     detection_ms = round((time.monotonic() - t_start) * 1000.0, 3)
 
     prev_active = previous_state.get("active_outage") is True
