@@ -4670,6 +4670,7 @@ async def get_unified_label_batch(
         completed_order = _ordered_unique_item_keys(rows)
         answered_map = {str(entry["item_key"]): str(entry["grade"]) for entry in first_decoded}
         if batch_id.startswith(guess_ideas.IDEAS_PREFIX):
+            seen_first_keys: set[str] = set()
             for r in sorted(
                 rows,
                 key=lambda row: (
@@ -4678,10 +4679,12 @@ async def get_unified_label_batch(
                 ),
             ):
                 ikey = str(r.item_key)
-                if ikey not in answered_title_sha256:
-                    dig = saved_title_sha256(r)
-                    if dig:
-                        answered_title_sha256[ikey] = dig
+                if ikey in seen_first_keys:
+                    continue
+                seen_first_keys.add(ikey)
+                dig = saved_title_sha256(r)
+                if dig:
+                    answered_title_sha256[ikey] = dig
 
     payload = build_batch_payload(
         batch_id,

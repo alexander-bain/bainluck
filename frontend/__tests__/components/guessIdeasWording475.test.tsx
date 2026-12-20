@@ -628,6 +628,7 @@ test.each(["network_error", "unreadable_json"] as const)(
           already_completed: 40,
           items: [],
           counted_answers: { [itemKey]: "great" },
+          counted_title_sha256: { [itemKey]: sha256Hex("Will it snow at Paperport Extra 1?") },
         };
       }
       if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
@@ -721,6 +722,7 @@ test("failed reconcile GET locks card behind Check saved status with zero second
         already_completed: 40,
         items: [],
         counted_answers: { [itemKey]: "great" },
+        counted_title_sha256: { [itemKey]: sha256Hex("Will it snow at Paperport Extra 1?") },
       };
     }
     if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
@@ -989,6 +991,7 @@ test.each([
           already_completed: 40,
           items: [],
           counted_answers: buildCountedAnswers(40, itemKey, swappedRefreshed),
+          counted_title_sha256: { [itemKey]: sha256Hex("Will it snow at Paperport Extra 1?") },
         };
       }
       if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
@@ -1053,6 +1056,7 @@ test.each([
           already_completed: 40,
           items: [],
           counted_answers: buildCountedAnswers(40, itemKey, "keep"),
+          counted_title_sha256: { [itemKey]: sha256Hex("Will it snow at Paperport Extra 1?") },
         };
       }
       if (path === batchSummaryPath(EXTRA_BATCH_ID)) return buildSummary(lastMeta);
@@ -1156,15 +1160,27 @@ test("immediate first summary read rejects zero Great when counted_answers has f
 test.each([
   {
     name: "mismatched saved title digest",
-    digests: (k: string) => ({ [k]: sha256Hex("Different older title?") }),
+    digestField: (k: string) => ({ counted_title_sha256: { [k]: sha256Hex("Different older title?") } }),
   },
   {
     name: "absent saved title digest",
-    digests: () => ({}),
+    digestField: () => ({ counted_title_sha256: {} }),
+  },
+  {
+    name: "omitted digest map",
+    digestField: () => ({}),
+  },
+  {
+    name: "null digest map",
+    digestField: () => ({ counted_title_sha256: null }),
+  },
+  {
+    name: "array digest map",
+    digestField: () => ({ counted_title_sha256: [] }),
   },
 ])(
   "reconcile refuses $name without showing Finished",
-  async ({ digests }) => {
+  async ({ digestField }) => {
     window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
     const lastMeta = { ...EXTRA_META, total_items: 40, completed_count: 39 };
     const pendingDetail = {
@@ -1184,7 +1200,7 @@ test.each([
           already_completed: 40,
           items: [],
           counted_answers: buildCountedAnswers(40, itemKey, "great"),
-          counted_title_sha256: digests(itemKey),
+          ...digestField(itemKey),
         };
       }
       throw new Error(`Unexpected GET ${path}`);

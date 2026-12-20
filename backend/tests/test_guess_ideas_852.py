@@ -1342,3 +1342,70 @@ async def test_interrupted_save_after_title_rename_refuses_retry(
             assert det_after["counted_title_sha256"][item0["item_key"]] == ideas.title_sha256(old_title)
         else:
             assert item0["item_key"] not in det_after["counted_title_sha256"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tied_ts", [False, True])
+async def test_first_row_missing_snapshot_never_borrows_later_rows_wording_digest(
+    store, tied_ts
+):
+    """Builder B 7880388327: counted_title_sha256 must come from the exact first row only."""
+    from datetime import datetime, timedelta
+
+    db, first, books = store
+    books[first.id] = ({**inbox.inbox.new_book(), "guess_ideas": True}, 1)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as c:
+        detail = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
+        item0 = detail["items"][0]
+        title = item0["card"]["title"]
+        t0 = datetime(2025, 1, 15, 12, 0, 0)
+        t1 = t0 if tied_ts else t0 + timedelta(seconds=1)
+
+        # First row has missing card snapshot; later row has valid snapshot.
+        r1 = routes.build_ranking_grade(
+            slate_id=SET,
+            surface=ideas.SURFACE_LABEL_TRIAGE,
+            grader=f"user:{first.id}",
+            expert=False,
+            position=item0["position"],
+            item_key=item0["item_key"],
+            grade=routes.encode_label_grade(ideas.SURFACE_LABEL_TRIAGE, "great"),
+            note=None,
+            served_card={**item0, "card": {}},
+        )
+        r1.graded_at = t0
+        r2 = routes.build_ranking_grade(
+            slate_id=SET,
+            surface=ideas.SURFACE_LABEL_TRIAGE,
+            grader=f"user:{first.id}",
+            expert=False,
+            position=item0["position"],
+            item_key=item0["item_key"],
+            grade=routes.encode_label_grade(ideas.SURFACE_LABEL_TRIAGE, "keep"),
+            note=None,
+            served_card=item0,
+        )
+        r2.graded_at = t1
+        db.add_all([r1, r2])
+        db.commit()
+
+        det_after = (await c.get(ROOT + "/batch/" + SET, headers=auth("f"))).json()
+        assert det_after["counted_answers"][item0["item_key"]] == "great"
+        assert item0["item_key"] not in det_after["counted_title_sha256"]
+
+        # Retry with valid title must still return 409 mentioning "changed".
+        r_retry = await c.post(
+            ROOT + "/answers",
+            headers=auth("f"),
+            json={
+                "batch_id": SET,
+                "position": item0["position"],
+                "item_key": item0["item_key"],
+                "displayed_title_sha256": ideas.title_sha256(title),
+                "answer": "great",
+            },
+        )
+        assert r_retry.status_code == 409
+        assert "changed" in r_retry.json()["detail"].lower()

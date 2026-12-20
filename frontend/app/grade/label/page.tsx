@@ -789,14 +789,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             !Array.isArray(refreshed.counted_title_sha256)
               ? refreshed.counted_title_sha256
               : undefined;
-          if (digestMap !== undefined) {
-            const savedSha = digestMap[itemKey];
-            if (!savedSha || typeof savedSha !== "string" || !displayedSha || savedSha !== displayedSha) {
-              setStaleWordingReload(true);
-              setUncertainIdeasItemKey(itemKey);
-              setError("This card changed since your earlier answer was saved. Reload this set before answering.");
-              return;
-            }
+          const savedSha = digestMap?.[itemKey];
+          if (
+            digestMap === undefined ||
+            !savedSha ||
+            typeof savedSha !== "string" ||
+            !displayedSha ||
+            savedSha !== displayedSha
+          ) {
+            setStaleWordingReload(true);
+            setUncertainIdeasItemKey(itemKey);
+            setError("This card changed since your earlier answer was saved. Reload this set before answering.");
+            return;
           }
           if (ideasSavedAnswersRef.current.batchId !== detailSnapshot.batch_id) {
             ideasSavedAnswersRef.current = { batchId: detailSnapshot.batch_id, byKey: new Map() };
