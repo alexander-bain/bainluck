@@ -53,6 +53,7 @@ from app.utils.dnpl_alert_monitor import (
     STATE_CONTINUITY_GAP_S,
     UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR,
     _MONITOR_STATE_ATOMIC_SET_LUA,
+    _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA,
     _UNCERTAIN_OK_ATOMIC_CLEAR_LUA,
     _healthy_clears_active_outage,
     _healthy_proves_post_outage,
@@ -81,7 +82,6 @@ from app.utils.preview_receipt import (
     PREVIEW_RECEIPT_REDIS_TTL_S,
     PreviewReceipt,
     _PREVIEW_RECEIPT_ATOMIC_SET_LUA,
-    _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA,
     _snapshot_fail_flag,
     _write_preview_receipt_snapshot,
     should_replace_preview_receipt,
@@ -5785,12 +5785,24 @@ def test_second_poll_newer_failure_evidence_prevents_early_recovery(monkeypatch)
                             _seed(shared, w_start, w_end, T0 + timedelta(seconds=61), 260)
                             c_res = run_dnpl_alert_check(redis_cls(shared), now=t_plus62)
 
-                            if rec_window == "overlap_0_60":
+                            if rec_window == "overlap_0_60" or b_kind == "receipt":
                                 assert c_res["status"] == "alert", (backend, a_src, b_src, b_kind, mode)
                                 assert c_res["ok_ping_sent"] is False
                                 assert c_res["fail_ping_attempted"] is False
                                 assert c_res["deduplicated"] is True
                                 assert hits == ["/poll/fail:200"]
+                                if rec_window != "overlap_0_60":
+                                    _seed(
+                                        shared,
+                                        t_plus1 + timedelta(milliseconds=1),
+                                        T0 + timedelta(seconds=61),
+                                        T0 + timedelta(seconds=61),
+                                        260,
+                                    )
+                                    c2_res = run_dnpl_alert_check(redis_cls(shared), now=t_plus62)
+                                    assert c2_res["status"] == "ok", (backend, a_src, b_src, b_kind, mode)
+                                    assert c2_res["ok_ping_sent"] is True
+                                    assert hits == ["/poll/fail:200", "/poll:200"]
                             else:
                                 assert c_res["status"] == "ok", (backend, a_src, b_src, b_kind, mode)
                                 assert c_res["ok_ping_sent"] is True
@@ -6735,8 +6747,8 @@ def test_delayed_failure_ratchet_blocks_in_flight_recovery_with_matching_token(m
                     assert c_res["status"] == "alert"
                     tok_c = json.loads(shared[MONITOR_STATE_REDIS_KEY])["state_token"]
 
-                    # 3. Make Y clean [+1, +61] available. D at +61.6 reads it + earlier X clean + tok_c, paused AFTER MGET.
-                    _set_src(shared, src_y, t0 + timedelta(seconds=1), t0 + timedelta(seconds=61), t0 + timedelta(seconds=61), 340)
+                    # 3. Make Y clean [+1.001, +61.001] available. D at +61.6 reads it + earlier X clean + tok_c, paused AFTER MGET.
+                    _set_src(shared, src_y, t0 + timedelta(seconds=1, milliseconds=1), t0 + timedelta(seconds=61, milliseconds=1), t0 + timedelta(seconds=61), 340)
                     d_paused = threading.Event()
                     rel_d = threading.Event()
                     d_res: dict = {}
@@ -6770,8 +6782,8 @@ def test_delayed_failure_ratchet_blocks_in_flight_recovery_with_matching_token(m
                         assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["active_outage"] is True
                         assert hits == ["/poll/fail:200"]
 
-                        # Both clean by +182 recovers cleanly.
-                        _set_src(shared, src_x, t_x_602, t0 + timedelta(seconds=120, milliseconds=200), t0 + timedelta(seconds=120, milliseconds=200), 280)
+                        # Both clean strictly after src_x failure end recovers cleanly.
+                        _set_src(shared, src_x, t_x_602 + timedelta(milliseconds=1), t0 + timedelta(seconds=120, milliseconds=201), t0 + timedelta(seconds=120, milliseconds=201), 280)
                         _set_src(shared, src_y, t0 + timedelta(seconds=61), t0 + timedelta(seconds=121), t0 + timedelta(seconds=121), 380)
                         m_res = run_dnpl_alert_check(redis_cls(shared), now=t0 + timedelta(seconds=122))
                         assert m_res["status"] == "ok"
@@ -7027,8 +7039,8 @@ def test_older_acked_alert_after_intervening_ok_reasserts_fresh_fail(monkeypatch
                 t_b.start()
                 assert b_before.wait(timeout=5.0)
 
-                # D at +61.6 reads acked outage, X clean (+0.2), Y clean [+1, +61].
-                _set_src(shared, src_y, t0 + timedelta(seconds=1), t0 + timedelta(seconds=61), t0 + timedelta(seconds=61), 340)
+                # D at +61.6 reads acked outage, X clean (+0.2), Y clean [+1.001, +61.001].
+                _set_src(shared, src_y, t0 + timedelta(seconds=1, milliseconds=1), t0 + timedelta(seconds=61, milliseconds=1), t0 + timedelta(seconds=61), 340)
                 d_after = threading.Event()
                 rel_d = threading.Event()
                 d_res: dict = {}
@@ -10870,3 +10882,447 @@ async def test_lost_failing_write_retries_without_replay_and_flushes_on_shutdown
     _seed_live(shared, t0 + timedelta(seconds=5), 200)
     r_shut = run_dnpl_alert_check(cli, now=t0 + timedelta(seconds=5), ping_ok=lambda _e: True, ping_fail=lambda _e: True)
     assert r_shut["status"] == "alert" and r_shut["category"] == "preview_errors"
+
+
+def test_second_failure_during_open_outage_enforces_strict_boundary(monkeypatch):
+    """Checker 7881888383: a second receipt failure during an open outage cannot clear on [+120, +180].
+
+    Covers both feeds x same/peer feed x error/refused/committed_only across:
+    - Case A: roll at +120.099, polls at +120.100, +180.100 (held), +240.100 (clears).
+    - Case B: roll at +120.101, polls at +120.100, +180.100 (unseen observed),
+      repeat poll at +185 with same [+120, +180] receipt (held), +240.100 (clears).
+    """
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+
+    def _seed_live(store: dict[str, str], ts: datetime, count: int) -> None:
+        for idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=1)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _mk_rcpt(
+        source: str,
+        w_start: datetime,
+        w_end: datetime,
+        *,
+        emit_at: datetime,
+        published: int = 20,
+        committed: int = 10,
+        preview_errors: int = 0,
+        authority_refused: int = 0,
+    ) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round(max(0.0, (w_end - w_start).total_seconds()), 3),
+            "published": published,
+            "committed": committed,
+            "preview_errors": preview_errors,
+            "authority_refused": authority_refused,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": emit_at.isoformat(),
+            "emitted_at_ms": int(round(emit_at.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    class _SimRedis(_FakeRedis):
+        def write_receipt(self, snap: dict) -> str:
+            fid = uuid.uuid4().hex if _snapshot_fail_flag(snap) == 1 else ""
+            fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{snap['source']}"
+            if fid and should_replace_preview_receipt_failure(self.data.get(fail_key), snap):
+                self.data[fail_key] = json.dumps({**snap, "failure_id": fid})
+            key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{snap['source']}"
+            if should_replace_preview_receipt(self.data.get(key), snap):
+                self.data[key] = json.dumps(snap)
+            return fid
+
+        def eval(self, script, numkeys, key, *args):
+            if script == _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA:
+                assert numkeys == 1
+                expected_id = str(args[0] or "")
+                cur_raw = self.data.get(key)
+                if cur_raw is None or not expected_id:
+                    return 0
+                cur = json.loads(cur_raw)
+                if str(cur.get("failure_id") or "") != expected_id:
+                    return 0
+                self.data.pop(key, None)
+                return 1
+            assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+            assert numkeys == 1
+            payload, _ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked = args[:7]
+            new_outage_id = args[7] if len(args) > 7 else ""
+            new_fp = args[8] if len(args) > 8 else ""
+            cur_raw = self.data.get(key)
+            if cur_raw is not None:
+                cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
+                old_epoch = int(cur.get("fail_retry_epoch") or 0)
+                if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                    return 0
+                old_ms = int(cur.get("state_updated_at_ms") or 0)
+                old_acked = 1 if cur.get("fail_acknowledged") is True else 0
+                old_outage_id = str(cur.get("outage_id") or "")
+                old_fp = str(cur.get("outage_fingerprint") or "")
+                old_tok = str(cur.get("state_token") or "")
+                if old_active == 1 and int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
+                    return 0
+                if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
+                    return 0
+                if int(new_ms) < old_ms:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                    return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
+                if (
+                    int(new_active) == 1
+                    and old_active == 1
+                    and old_acked == 1
+                    and (same_outage_late_ack or diff_outage_same_fp)
+                ):
+                    self.data[key] = json.dumps(_merge_acked_outage_state(cur, json.loads(payload)))
+                    return 3
+                if int(new_active) == 1 and int(new_acked) == 1:
+                    if old_active == 0 or (old_acked == 0 and old_tok != str(expected_tok)) or (old_outage_id and str(new_outage_id) != old_outage_id):
+                        return 2
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
+            self.data[key] = payload
+            return 1
+
+    import uuid
+
+    t0 = T0.replace(microsecond=0)
+    t_60 = t0 + timedelta(seconds=60)
+    t_60_100 = t_60 + timedelta(milliseconds=100)
+    t_120 = t0 + timedelta(seconds=120)
+    t_120_099 = t_120 + timedelta(milliseconds=99)
+    t_120_100 = t_120 + timedelta(milliseconds=100)
+    t_120_101 = t_120 + timedelta(milliseconds=101)
+    t_180 = t0 + timedelta(seconds=180)
+    t_180_100 = t_180 + timedelta(milliseconds=100)
+    t_185 = t0 + timedelta(seconds=185)
+    t_240 = t0 + timedelta(seconds=240)
+    t_240_100 = t_240 + timedelta(milliseconds=100)
+
+    for first_src in ("kalshi", "polymarket"):
+        for second_src in ("kalshi", "polymarket"):
+            peer_src = "polymarket" if second_src == "kalshi" else "kalshi"
+            for fail_kind, f_kw in (
+                ("preview_errors", {"published": 20, "committed": 10, "preview_errors": 1}),
+                ("authority_refused", {"published": 20, "committed": 10, "authority_refused": 1}),
+                ("committed_only", {"published": 0, "committed": 10}),
+            ):
+                for case_name, roll_at, repeat_185 in (
+                    ("roll_120_099", t_120_099, False),
+                    ("roll_120_101", t_120_101, True),
+                ):
+                    reset_dnpl_alert_monitor_fallback_state()
+                    cli = _SimRedis()
+                    pings: list[str] = []
+
+                    def _ok(_e: str, _p: list[str] = pings) -> bool:
+                        _p.append("ok")
+                        return True
+
+                    def _fail(_e: str, _p: list[str] = pings) -> bool:
+                        _p.append("fail")
+                        return True
+
+                    # Warm through T0.
+                    for idx, off in enumerate((-120, -60, 0)):
+                        ts = t0 + timedelta(seconds=off)
+                        _seed_live(cli.data, ts, 100 + idx * 20)
+                        for s in ("kalshi", "polymarket"):
+                            cli.write_receipt(_mk_rcpt(s, ts - timedelta(seconds=60), ts, emit_at=ts + timedelta(milliseconds=10)))
+                        w = run_dnpl_alert_check(cli, now=ts, ping_ok=_ok, ping_fail=_fail)
+                        if idx == 2:
+                            assert w["status"] == "ok", (first_src, second_src, fail_kind, case_name, w)
+                    pings.clear()
+
+                    # Open & acknowledge first error at +60.100.
+                    other_first = "polymarket" if first_src == "kalshi" else "kalshi"
+                    _seed_live(cli.data, t_60_100, 180)
+                    cli.write_receipt(_mk_rcpt(first_src, t0, t_60, emit_at=t_60 + timedelta(milliseconds=10), preview_errors=1))
+                    cli.write_receipt(_mk_rcpt(other_first, t0, t_60, emit_at=t_60 + timedelta(milliseconds=10)))
+                    r1 = run_dnpl_alert_check(cli, now=t_60_100, ping_ok=_ok, ping_fail=_fail)
+                    assert r1["status"] == "alert" and r1["fail_ping_delivered"] is True
+
+                    # Second failure ending +120 rolled at +120.099 (Case A) or +120.101 (Case B).
+                    if roll_at < t_120_100:
+                        cli.write_receipt(_mk_rcpt(second_src, t_60, t_120, emit_at=roll_at, **f_kw))
+                        cli.write_receipt(_mk_rcpt(peer_src, t_60, t_120, emit_at=roll_at))
+                    _seed_live(cli.data, t_120_100, 220)
+                    r2 = run_dnpl_alert_check(cli, now=t_120_100, ping_ok=_ok, ping_fail=_fail)
+                    assert r2["status"] == "alert"
+                    if roll_at > t_120_100:
+                        cli.write_receipt(_mk_rcpt(second_src, t_60, t_120, emit_at=roll_at, **f_kw))
+                        cli.write_receipt(_mk_rcpt(peer_src, t_60, t_120, emit_at=roll_at))
+
+                    # Clean [+120, +180] arrives before +180.100 poll -> MUST hold OK.
+                    cli.write_receipt(_mk_rcpt(second_src, t_120, t_180, emit_at=t_180 + timedelta(milliseconds=10)))
+                    cli.write_receipt(_mk_rcpt(peer_src, t_120, t_180, emit_at=t_180 + timedelta(milliseconds=10)))
+                    _seed_live(cli.data, t_180_100, 260)
+                    r3 = run_dnpl_alert_check(cli, now=t_180_100, ping_ok=_ok, ping_fail=_fail)
+                    assert r3["status"] == "alert", (first_src, second_src, fail_kind, case_name, r3)
+                    assert r3["ok_ping_sent"] is False, (first_src, second_src, fail_kind, case_name, r3)
+                    assert "ok" not in pings, (first_src, second_src, fail_kind, case_name, pings)
+
+                    if repeat_185:
+                        _seed_live(cli.data, t_185, 280)
+                        r3b = run_dnpl_alert_check(cli, now=t_185, ping_ok=_ok, ping_fail=_fail)
+                        assert r3b["status"] == "alert", (first_src, second_src, fail_kind, case_name, r3b)
+                        assert r3b["ok_ping_sent"] is False, (first_src, second_src, fail_kind, case_name, r3b)
+                        assert "ok" not in pings, (first_src, second_src, fail_kind, case_name, pings)
+
+                    # Clean [+180, +240] clears cleanly at +240.100.
+                    cli.write_receipt(_mk_rcpt(second_src, t_180, t_240, emit_at=t_240 + timedelta(milliseconds=10)))
+                    cli.write_receipt(_mk_rcpt(peer_src, t_180, t_240, emit_at=t_240 + timedelta(milliseconds=10)))
+                    _seed_live(cli.data, t_240_100, 320)
+                    r4 = run_dnpl_alert_check(cli, now=t_240_100, ping_ok=_ok, ping_fail=_fail)
+                    assert r4["status"] == "ok", (first_src, second_src, fail_kind, case_name, r4)
+                    assert r4["ok_ping_sent"] is True, (first_src, second_src, fail_kind, case_name, r4)
+                    assert pings == ["fail", "ok"], (first_src, second_src, fail_kind, case_name, pings)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_flush_covers_inflight_failing_write(monkeypatch):
+    """Checker 7881960848: flush_pending_failure waits for and retries in-flight failing writes."""
+    import asyncio
+    import threading
+    import time
+
+    def _seed_live(store: dict[str, str], ts: datetime, count: int) -> None:
+        for idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=1)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _clean_rcpt(source: str, w_start: datetime, w_end: datetime) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 20,
+            "committed": 10,
+            "preview_errors": 0,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": (w_end + timedelta(milliseconds=10)).isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)) + 10,
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    def _make_store_cls(shared: dict[str, str], state: dict):
+        class _Store(_FakeRedis):
+            def __init__(self) -> None:
+                super().__init__()
+                self.data = shared
+
+            def eval(self, script, numkeys, key, *args):
+                if script == _PREVIEW_RECEIPT_ATOMIC_SET_LUA:
+                    assert numkeys == 2
+                    fail_key = args[0]
+                    payload, ttl_s, new_end_ms, new_emit_ms, new_fail_flag, new_partial = args[1:7]
+                    fail_id = args[7] if len(args) > 7 else ""
+                    if int(new_fail_flag) == 1:
+                        mode = state.get("mode")
+                        if mode == "fail_first_after_200ms" and not state.get("failed_once"):
+                            state["failed_once"] = True
+                            state["entered"].set()
+                            state["release"].wait(timeout=1.0)
+                            raise TimeoutError("simulated in-flight timeout")
+                        if mode == "hang_forever":
+                            state["entered"].set()
+                            state["release"].wait(timeout=2.0)
+                            return 0
+                        snap = json.loads(payload)
+                        state.setdefault("written_fids", []).append(fail_id)
+                        if should_replace_preview_receipt_failure(self.data.get(fail_key), snap):
+                            self.data[fail_key] = json.dumps({**snap, "failure_id": fail_id})
+                    snap = json.loads(payload)
+                    if should_replace_preview_receipt(self.data.get(key), snap):
+                        self.data[key] = json.dumps(snap)
+                    return 1
+                if script == _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA:
+                    expected_id = str(args[0] or "")
+                    cur_raw = self.data.get(key)
+                    if cur_raw is None or not expected_id:
+                        return 0
+                    cur = json.loads(cur_raw)
+                    if str(cur.get("failure_id") or "") != expected_id:
+                        return 0
+                    self.data.pop(key, None)
+                    return 1
+                return 1
+
+        return _Store
+
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    t0 = T0.replace(microsecond=0)
+    t0_wall = t0.timestamp()
+    t_60 = t0 + timedelta(seconds=60)
+
+    # Variant A: in-flight failing write held 200ms then raises TimeoutError before applying.
+    reset_dnpl_alert_monitor_fallback_state()
+    shared_a: dict[str, str] = {}
+    entered_a = threading.Event()
+    release_a = threading.Event()
+    state_a = {"mode": "fail_first_after_200ms", "entered": entered_a, "release": release_a}
+    cls_a = _make_store_cls(shared_a, state_a)
+    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda _c=cls_a: _c())
+    clock = {"wall": t0_wall + 0.010}
+    counters = {"published": 0, "publish_errors": 0, "authority_refused": 0, "revoked": 0}
+    rcpt_a = PreviewReceipt(
+        "kalshi",
+        counters=lambda _c=counters: dict(_c),
+        wall=lambda _clk=clock: _clk["wall"],
+        mono=lambda _clk=clock: _clk["wall"],
+    )
+    rcpt_a.roll()
+    clock["wall"] = t0_wall + 30.0
+    counters["publish_errors"] = 1
+    clock["wall"] = t0_wall + 60.010
+    rcpt_a.roll()
+    assert await asyncio.to_thread(entered_a.wait, 2.0) is True
+    # Release after 200ms so first failing write fails with TimeoutError while flush is waiting.
+    timer_a = threading.Timer(0.20, release_a.set)
+    timer_a.daemon = True
+    timer_a.start()
+    try:
+        clock["wall"] = t0_wall + 60.020
+        counters["published"] = 5
+        clock["wall"] = t0_wall + 60.030
+        rcpt_a.close()
+        flushed_a = await rcpt_a.flush_pending_failure(timeout_s=0.5)
+        assert flushed_a is True
+    finally:
+        timer_a.cancel()
+        release_a.set()
+        if rcpt_a._snapshot_task is not None:
+            await rcpt_a._snapshot_task
+    assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi" in shared_a
+    saved_fail_a = json.loads(shared_a[f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi"])
+    assert saved_fail_a["preview_errors"] == 1
+    assert saved_fail_a["failure_id"] in state_a["written_fids"]
+    shared_a[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(_clean_rcpt("polymarket", t0, t_60))
+    _seed_live(shared_a, t_60 + timedelta(seconds=5), 200)
+    res_a = run_dnpl_alert_check(cls_a(), now=t_60 + timedelta(seconds=5), ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    assert res_a["status"] == "alert" and res_a["category"] == "preview_errors"
+
+    # Variant B: default executor saturated for 200ms while failing write is already queued.
+    shared_b: dict[str, str] = {}
+    state_b: dict = {"mode": "normal"}
+    cls_b = _make_store_cls(shared_b, state_b)
+    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda _c=cls_b: _c())
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, lambda: None)
+    executor = getattr(loop, "_default_executor", None)
+    max_workers = getattr(executor, "_max_workers", 9) if executor is not None else 9
+    release_exec = threading.Event()
+    started_exec = [threading.Event() for _ in range(max_workers)]
+
+    def _block(idx: int) -> None:
+        started_exec[idx].set()
+        release_exec.wait(timeout=2.0)
+
+    blocker_futs = [loop.run_in_executor(None, _block, i) for i in range(max_workers)]
+    for evt in started_exec:
+        assert evt.wait(timeout=2.0) is True
+    timer_b = threading.Timer(0.20, release_exec.set)
+    timer_b.daemon = True
+    timer_b.start()
+    clock_b = {"wall": t0_wall + 0.010}
+    counters_b = {"published": 0, "publish_errors": 0, "authority_refused": 0, "revoked": 0}
+    rcpt_b = PreviewReceipt(
+        "kalshi",
+        counters=lambda _c=counters_b: dict(_c),
+        wall=lambda _clk=clock_b: _clk["wall"],
+        mono=lambda _clk=clock_b: _clk["wall"],
+    )
+    try:
+        rcpt_b.roll()
+        clock_b["wall"] = t0_wall + 30.0
+        counters_b["publish_errors"] = 1
+        clock_b["wall"] = t0_wall + 60.010
+        rcpt_b.roll()
+        await asyncio.sleep(0.01)
+        clock_b["wall"] = t0_wall + 60.020
+        counters_b["published"] = 5
+        clock_b["wall"] = t0_wall + 60.030
+        rcpt_b.close()
+        flushed_b = await rcpt_b.flush_pending_failure(timeout_s=0.5)
+        assert flushed_b is True
+    finally:
+        timer_b.cancel()
+        release_exec.set()
+        await asyncio.gather(*blocker_futs, return_exceptions=True)
+        if rcpt_b._snapshot_task is not None:
+            await rcpt_b._snapshot_task
+    assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi" in shared_b
+
+    # Variant C: in-flight failing write hung past timeout_s returns False.
+    shared_c: dict[str, str] = {}
+    entered_c = threading.Event()
+    release_c = threading.Event()
+    state_c = {"mode": "hang_forever", "entered": entered_c, "release": release_c}
+    cls_c = _make_store_cls(shared_c, state_c)
+    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda _c=cls_c: _c())
+    clock_c = {"wall": t0_wall + 0.010}
+    counters_c = {"published": 0, "publish_errors": 0, "authority_refused": 0, "revoked": 0}
+    rcpt_c = PreviewReceipt(
+        "kalshi",
+        counters=lambda _c=counters_c: dict(_c),
+        wall=lambda _clk=clock_c: _clk["wall"],
+        mono=lambda _clk=clock_c: _clk["wall"],
+    )
+    try:
+        rcpt_c.roll()
+        clock_c["wall"] = t0_wall + 30.0
+        counters_c["publish_errors"] = 1
+        clock_c["wall"] = t0_wall + 60.010
+        rcpt_c.roll()
+        assert await asyncio.to_thread(entered_c.wait, 2.0) is True
+        t_start = time.monotonic()
+        flushed_c = await rcpt_c.flush_pending_failure(timeout_s=0.08)
+        elapsed_c = time.monotonic() - t_start
+        assert flushed_c is False
+        assert elapsed_c < 0.35
+    finally:
+        release_c.set()
+        if rcpt_c._snapshot_task is not None:
+            await rcpt_c._snapshot_task

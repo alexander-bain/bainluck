@@ -212,25 +212,6 @@ redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
 return 1
 """
 
-# Atomic CAS-clear for the per-source unseen-failure latch: only deletes KEYS[1]
-# when its stored failure_id matches the one durably recorded by the monitor.
-_PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA = """
-local cur_raw = redis.call('GET', KEYS[1])
-local expected_id = ARGV[1] or ''
-if not cur_raw or expected_id == '' then
-  return 0
-end
-local ok, cur = pcall(cjson.decode, cur_raw)
-if not ok or type(cur) ~= 'table' then
-  return 0
-end
-if tostring(cur.failure_id or '') ~= expected_id then
-  return 0
-end
-redis.call('DEL', KEYS[1])
-return 1
-"""
-
 
 def _safe_dyno(value: Any) -> Optional[str]:
     if isinstance(value, str) and _PREVIEW_RECEIPT_DYNO_RE.fullmatch(value):
@@ -501,6 +482,7 @@ class PreviewReceipt:
         self._snapshot_task: Optional[Any] = None
         self._pending_snapshot: Optional[dict[str, Any]] = None
         self._pending_failure_snapshot: Optional[dict[str, Any]] = None
+        self._inflight_failure_done: Optional[asyncio.Event] = None
         self._start: Optional[float] = None
         self._from = 0.0
         self._base: dict = {}
@@ -730,21 +712,53 @@ class PreviewReceipt:
         ):
             self._pending_failure_snapshot = snapshot
 
+    async def _write_tracked_snapshot(self, snapshot: dict[str, Any]) -> bool:
+        if _snapshot_fail_flag(snapshot) != 1:
+            return await _write_preview_receipt_snapshot(snapshot)
+        done_evt = asyncio.Event()
+        self._inflight_failure_done = done_evt
+        ok = False
+        try:
+            ok = await _write_preview_receipt_snapshot(snapshot)
+        finally:
+            if self._inflight_failure_done is done_evt:
+                self._inflight_failure_done = None
+            if not ok:
+                self._restash_pending_failure(snapshot)
+            done_evt.set()
+        return ok
+
     async def flush_pending_failure(
         self,
         timeout_s: float = PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
     ) -> bool:
-        """Write any pending failing snapshot directly with a bounded timeout."""
-        snap = self._pending_failure_snapshot
-        if snap is None:
-            return True
-        self._pending_failure_snapshot = None
-        if self._pending_snapshot is snap:
-            self._pending_snapshot = None
-        ok = await _write_preview_receipt_snapshot(snap, timeout_s=timeout_s)
-        if not ok:
-            self._restash_pending_failure(snap)
-        return ok
+        """Wait for any in-flight failing write and flush pending failures within ``timeout_s``."""
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+        while True:
+            if self._inflight_failure_done is not None:
+                done_evt = self._inflight_failure_done
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                try:
+                    await asyncio.wait_for(done_evt.wait(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    return False
+                continue
+            snap = self._pending_failure_snapshot
+            if snap is None:
+                return True
+            self._pending_failure_snapshot = None
+            if self._pending_snapshot is snap:
+                self._pending_snapshot = None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._restash_pending_failure(snap)
+                return False
+            ok = await _write_preview_receipt_snapshot(snap, timeout_s=remaining)
+            if not ok:
+                self._restash_pending_failure(snap)
+                return False
 
     async def _drain_preview_receipt_snapshots(self) -> None:
         while self._pending_failure_snapshot is not None or self._pending_snapshot is not None:
@@ -752,16 +766,14 @@ class PreviewReceipt:
             self._pending_failure_snapshot = None
             latest_snap = self._pending_snapshot
             if fail_snap is not None and fail_snap is not latest_snap:
-                ok = await _write_preview_receipt_snapshot(fail_snap)
+                ok = await self._write_tracked_snapshot(fail_snap)
                 if not ok:
-                    self._restash_pending_failure(fail_snap)
                     break
             if self._pending_snapshot is not None:
                 snap = self._pending_snapshot
                 self._pending_snapshot = None
-                ok = await _write_preview_receipt_snapshot(snap)
+                ok = await self._write_tracked_snapshot(snap)
                 if not ok and _snapshot_fail_flag(snap) == 1:
-                    self._restash_pending_failure(snap)
                     break
 
     def _schedule_preview_receipt_snapshot(self, snapshot: dict[str, Any]) -> None:

@@ -59,7 +59,6 @@ from app.utils.heartbeat import ping_heartbeat, ping_heartbeat_fail
 from app.utils.preview_receipt import (
     PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX,
     PREVIEW_RECEIPT_REDIS_KEY_PREFIX,
-    _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA,
     _snapshot_fail_flag,
 )
 
@@ -89,6 +88,25 @@ if not ok or type(cur) ~= 'table' then
   return 0
 end
 if tostring(cur.marker_id or '') ~= tostring(ARGV[1] or '') then
+  return 0
+end
+redis.call('DEL', KEYS[1])
+return 1
+"""
+
+# Atomic CAS-clear for the per-source unseen-failure latch: only deletes KEYS[1]
+# when its stored failure_id matches the one durably recorded by the monitor.
+_PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA = """
+local cur_raw = redis.call('GET', KEYS[1])
+local expected_id = ARGV[1] or ''
+if not cur_raw or expected_id == '' then
+  return 0
+end
+local ok, cur = pcall(cjson.decode, cur_raw)
+if not ok or type(cur) ~= 'table' then
+  return 0
+end
+if tostring(cur.failure_id or '') ~= expected_id then
   return 0
 end
 redis.call('DEL', KEYS[1])
@@ -166,12 +184,17 @@ local function ratchet_evidence(target, donor)
     for src, d_src in pairs(donor.sources) do
       if type(d_src) == 'table' then
         local has_lf = type(d_src.last_failure_at) == 'string' and d_src.last_failure_at ~= ''
+        local has_rr = type(d_src.receipt_recovery_after) == 'string' and d_src.receipt_recovery_after ~= ''
         local has_rw = type(d_src.last_receipt_window_end) == 'string' and d_src.last_receipt_window_end ~= ''
-        if has_lf or has_rw then
+        if has_lf or has_rr or has_rw then
           local t_src = (type(t_sources[src]) == 'table') and t_sources[src] or {}
           local best_lf = max_iso(t_src.last_failure_at, d_src.last_failure_at)
           if best_lf ~= nil then
             t_src.last_failure_at = best_lf
+          end
+          local best_rr = max_iso(t_src.receipt_recovery_after, d_src.receipt_recovery_after)
+          if best_rr ~= nil then
+            t_src.receipt_recovery_after = best_rr
           end
           local best_rw = max_iso(t_src.last_receipt_window_end, d_src.last_receipt_window_end)
           if best_rw ~= nil then
@@ -241,7 +264,7 @@ local function healthy_clears_active_outage(cur_st, nxt_st)
   if type(cur_st.sources) == 'table' then
     for src, c_src in pairs(cur_st.sources) do
       src_set[src] = true
-      if type(c_src) == 'table' and iso_key(c_src.last_failure_at) ~= nil then
+      if type(c_src) == 'table' and (iso_key(c_src.last_failure_at) ~= nil or iso_key(c_src.receipt_recovery_after) ~= nil) then
         has_floor = true
       end
     end
@@ -259,6 +282,7 @@ local function healthy_clears_active_outage(cur_st, nxt_st)
     local src_floor = global_floor
     if c_src ~= nil then
       src_floor = max_iso(src_floor, c_src.last_failure_at)
+      src_floor = max_iso(src_floor, c_src.receipt_recovery_after)
     end
     local fk = iso_key(src_floor)
     if fk ~= nil then
@@ -383,11 +407,13 @@ if new_active == 1 and old_active == 1 and old_acked == 1
         if type(inc_src) == 'table' then
           local cur_src = (type(merged_sources[src]) == 'table') and merged_sources[src] or {}
           local old_lf = cur_src.last_failure_at
+          local old_rr = cur_src.receipt_recovery_after
           local old_rw = cur_src.last_receipt_window_end
           for k, v in pairs(inc_src) do
             cur_src[k] = v
           end
           cur_src.last_failure_at = max_iso(old_lf, inc_src.last_failure_at)
+          cur_src.receipt_recovery_after = max_iso(old_rr, inc_src.receipt_recovery_after)
           cur_src.last_receipt_window_end = max_iso(old_rw, inc_src.last_receipt_window_end)
           merged_sources[src] = cur_src
         end
@@ -489,13 +515,19 @@ def _healthy_clears_active_outage(existing: dict[str, Any], incoming: dict[str, 
     old_sources = existing.get("sources") if isinstance(existing.get("sources"), dict) else {}
     inc_sources = incoming.get("sources") if isinstance(incoming.get("sources"), dict) else {}
     for c_src in old_sources.values():
-        if isinstance(c_src, dict) and _parse_iso_dt(c_src.get("last_failure_at")) is not None:
+        if isinstance(c_src, dict) and (
+            _parse_iso_dt(c_src.get("last_failure_at")) is not None
+            or _parse_iso_dt(c_src.get("receipt_recovery_after")) is not None
+        ):
             has_floor = True
     if not has_floor:
         return True
     for src in set(old_sources.keys()) | set(inc_sources.keys()):
         c_src = old_sources.get(src) if isinstance(old_sources.get(src), dict) else None
-        src_floor_raw = _max_iso_str(global_floor, c_src.get("last_failure_at") if c_src is not None else None)
+        src_floor_raw = _max_iso_str(
+            _max_iso_str(global_floor, c_src.get("last_failure_at") if c_src is not None else None),
+            c_src.get("receipt_recovery_after") if c_src is not None else None,
+        )
         src_floor = _parse_iso_dt(src_floor_raw)
         if src_floor is None:
             continue
@@ -591,12 +623,16 @@ def _ratchet_active_outage_evidence(target: dict[str, Any], donor: dict[str, Any
             if not isinstance(d_src, dict):
                 continue
             d_lf = d_src.get("last_failure_at")
+            d_rr = d_src.get("receipt_recovery_after")
             d_rw = d_src.get("last_receipt_window_end")
-            if (isinstance(d_lf, str) and d_lf) or (isinstance(d_rw, str) and d_rw):
+            if (isinstance(d_lf, str) and d_lf) or (isinstance(d_rr, str) and d_rr) or (isinstance(d_rw, str) and d_rw):
                 t_src = dict(t_sources.get(src)) if isinstance(t_sources.get(src), dict) else {}
                 best_lf = _max_iso_str(t_src.get("last_failure_at"), d_lf)
                 if best_lf is not None:
                     t_src["last_failure_at"] = best_lf
+                best_rr = _max_iso_str(t_src.get("receipt_recovery_after"), d_rr)
+                if best_rr is not None:
+                    t_src["receipt_recovery_after"] = best_rr
                 best_rw = _max_iso_str(t_src.get("last_receipt_window_end"), d_rw)
                 if best_rw is not None:
                     t_src["last_receipt_window_end"] = best_rw
@@ -645,6 +681,7 @@ def _merge_acked_outage_state(existing: dict[str, Any], incoming: dict[str, Any]
             continue
         cur_src = dict(merged_sources.get(src)) if isinstance(merged_sources.get(src), dict) else {}
         old_lf = cur_src.get("last_failure_at")
+        old_rr = cur_src.get("receipt_recovery_after")
         old_rw = cur_src.get("last_receipt_window_end")
         cur_src.update(inc_src)
         best_lf = _max_iso_str(old_lf, inc_src.get("last_failure_at"))
@@ -652,6 +689,11 @@ def _merge_acked_outage_state(existing: dict[str, Any], incoming: dict[str, Any]
             cur_src["last_failure_at"] = best_lf
         else:
             cur_src.pop("last_failure_at", None)
+        best_rr = _max_iso_str(old_rr, inc_src.get("receipt_recovery_after"))
+        if best_rr is not None:
+            cur_src["receipt_recovery_after"] = best_rr
+        else:
+            cur_src.pop("receipt_recovery_after", None)
         best_rw = _max_iso_str(old_rw, inc_src.get("last_receipt_window_end"))
         if best_rw is not None:
             cur_src["last_receipt_window_end"] = best_rw
@@ -1360,6 +1402,11 @@ def _evaluate_source(
         if outage_opened_at is not None
         else None
     )
+    prev_receipt_recovery_after = (
+        _parse_iso_dt(prev_src.get("receipt_recovery_after"))
+        if outage_opened_at is not None
+        else None
+    )
     committed_only_fallback = (
         receipt_fresh
         and r_published == 0
@@ -1368,11 +1415,16 @@ def _evaluate_source(
             or (r_refused is not None and r_refused > 0)
         )
     )
+    receipt_failure_ts: Optional[datetime] = (
+        receipt_window_end
+        if (has_preview_errors or has_authority_refused or committed_only_fallback) and receipt_window_end is not None
+        else None
+    )
     new_failure_ts: Optional[datetime] = None
     if source_stop_at is not None and stop_active:
         new_failure_ts = source_stop_at
-    elif (has_preview_errors or has_authority_refused or committed_only_fallback) and receipt_window_end is not None:
-        new_failure_ts = receipt_window_end
+    elif receipt_failure_ts is not None:
+        new_failure_ts = receipt_failure_ts
 
     unseen_failure_at: Optional[datetime] = None
     unseen_failure_cat: Optional[str] = None
@@ -1393,6 +1445,9 @@ def _evaluate_source(
             else:
                 unseen_failure_cat = "committed_only_fallback"
 
+    receipt_failure_candidates = [dt for dt in (receipt_failure_ts, unseen_failure_at) if dt is not None]
+    latest_receipt_failure_at = max(receipt_failure_candidates) if receipt_failure_candidates else None
+
     failure_candidates = [
         dt for dt in (prev_last_failure_at, new_failure_ts, unseen_failure_at) if dt is not None
     ]
@@ -1410,6 +1465,21 @@ def _evaluate_source(
         next_src["last_failure_at"] = latest_source_failure_at.isoformat()
     else:
         next_src.pop("last_failure_at", None)
+    if outage_opened_at is not None:
+        new_receipt_recovery_after = (
+            latest_receipt_failure_at + timedelta(milliseconds=1)
+            if latest_receipt_failure_at is not None
+            else None
+        )
+        rec_floor_candidates = [
+            dt for dt in (prev_receipt_recovery_after, new_receipt_recovery_after) if dt is not None
+        ]
+        if rec_floor_candidates:
+            next_src["receipt_recovery_after"] = max(rec_floor_candidates).isoformat()
+        else:
+            next_src.pop("receipt_recovery_after", None)
+    else:
+        next_src.pop("receipt_recovery_after", None)
     counter_reset = False
     counter_advanced = False
     frozen_counter = False
@@ -1472,6 +1542,7 @@ def _evaluate_source(
         "published": r_published if receipt_fresh else None,
         "committed": r_committed if receipt_fresh else None,
         "unseen_failure_at": unseen_failure_at.isoformat() if unseen_failure_at is not None else None,
+        "receipt_failure_at": latest_receipt_failure_at.isoformat() if latest_receipt_failure_at is not None else None,
     }
 
     if stop_active:
@@ -1509,7 +1580,11 @@ def _evaluate_source(
     # An active outage may only be cleared by fresh, bound, positive post-outage
     # publishing evidence with zero preview errors and zero authority refusals,
     # strictly after both the outage start AND this source's own latest failure.
-    floor_candidates = [dt for dt in (outage_opened_at, prev_last_failure_at, source_stop_at) if dt is not None]
+    floor_candidates = [
+        dt
+        for dt in (outage_opened_at, prev_last_failure_at, prev_receipt_recovery_after, source_stop_at)
+        if dt is not None
+    ]
     required_after = max(floor_candidates) if floor_candidates else None
     if required_after is not None:
         receipt_is_post_outage = (not receipt_partial) and _receipt_window_after(
@@ -1619,6 +1694,7 @@ def evaluate_dnpl_alert(
     if not failing:
         for ns in next_sources.values():
             ns.pop("last_failure_at", None)
+            ns.pop("receipt_recovery_after", None)
         w_starts: list[datetime] = []
         pub_dts: list[datetime] = []
         for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
@@ -2393,15 +2469,14 @@ def run_dnpl_alert_check(
             and all(dt is not None and dt <= now for dt in unseen_failure_dts)
         ):
             unseen_only_floor = max(dt for dt in unseen_failure_dts if dt is not None)
-        # Advance by 1 ms so a clean minute already underway at the failure's exact
-        # end boundary (window_start == f_end) cannot clear the unseen failure,
-        # while the next completed minute (e.g. [+120, +180]) clears normally.
+        # Advance by 1 ms so a clean minute already underway at an unseen failure's
+        # exact end boundary (window_start == f_end) cannot clear it, while subsequent
+        # receipt failures during an active outage enforce the strict boundary per source.
         outage_anchor = (
             unseen_only_floor + timedelta(milliseconds=1)
             if unseen_only_floor is not None
             else now
         )
-
         if not prev_active:
             next_state["active_outage"] = True
             next_state["outage_id"] = uuid.uuid4().hex
