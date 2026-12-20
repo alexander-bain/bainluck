@@ -931,6 +931,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   };
   const lastAnswerWasRejectedRef = useRef<boolean>(false);
   const [retroConflictNotice, setRetroConflictNotice] = useState<string | null>(null);
+  const [retroRetryNotice, setRetroRetryNotice] = useState<string | null>(null);
   const sessionTally = `${sessionSaved} saved${sessionSkipped ? ` · ${sessionSkipped} skipped` : ""}`;
   const [dailyStatusMessage, setDailyStatusMessage] = useState<string | null>(null);
   const [dailyStreak, setDailyStreak] = useState<number>(0);
@@ -1443,6 +1444,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       pendingRetroSinglesRef.current = null;
       lastAnswerWasRejectedRef.current = false;
       setRetroConflictNotice(null);
+      setRetroRetryNotice(null);
       setComparisonOmit(null);
       summaryRequest.current += 1;
       setSummary(null);
@@ -2225,7 +2227,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             return;
           }
           if (batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX)) {
-            const hadSessionRetroAnswer200 = sessionRetroAnswersRef.current.has(item.item_key);
             sessionRetroAnswersRef.current.set(item.item_key, {
               role: item.kind === "compare_pair" ? "pair" : "single",
               bucket: answer === "keep" ? "plain_keep" : answer,
@@ -2242,19 +2243,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               confirmedGrader,
               batchDetail.batch_id,
               batchDetail.assignment_sha256,
-            );
-            const confirmedScopeBeforeSave200 = getConfirmedRetroScope(
-              confirmedGrader,
-              batchDetail.batch_id,
-              batchDetail.assignment_sha256,
-            );
-            const currentItemAlreadySaved200 = Boolean(
-              hadSessionRetroAnswer200 ||
-                confirmedScopeBeforeSave200?.has(item.item_key) ||
-                (prevRetroGuardBeforeSave &&
-                  prevRetroGuardBeforeSave.keyHashes.has(
-                    retroKeyHash(prevRetroGuardBeforeSave.scopeHash, item.item_key),
-                  )),
             );
             const prevRetroFloorBeforeSave =
               prevRetroGuardBeforeSave &&
@@ -2287,7 +2275,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               });
               return count;
             };
-            const retroGuardWriteOk = writeRetroGuard(
+            writeRetroGuard(
               confirmedGrader,
               batchDetail.batch_id,
               batchDetail.assignment_sha256,
@@ -2302,53 +2290,36 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             );
             const nextIdx200 = itemIdx + 1;
             const localFloorAfterSave200 = batchDetail.already_completed + nextIdx200;
-            const nextItem200 =
-              nextIdx200 < batchDetail.items.length ? batchDetail.items[nextIdx200] : undefined;
-            const nextItemAlreadySaved200 = Boolean(
-              nextItem200 &&
-                (sessionRetroAnswersRef.current.has(nextItem200.item_key) ||
-                  confirmedScope200?.has(nextItem200.item_key) ||
-                  (prevRetroGuardBeforeSave &&
-                    prevRetroGuardBeforeSave.keyHashes.has(
-                      retroKeyHash(prevRetroGuardBeforeSave.scopeHash, nextItem200.item_key),
-                    ))),
-            );
-            const withdrawnChanged200 = Boolean(
-              prevRetroGuardBeforeSave &&
-                prevRetroGuardBeforeSave.withdrawn !== currentWithdrawn200,
-            );
-            if (
-              nextItem200 &&
-              (answerPayload?.already_saved === true ||
-                currentItemAlreadySaved200 ||
-                withdrawnChanged200 ||
-                prevRetroFloorBeforeSave > localFloorAfterSave200 ||
-                nextItemAlreadySaved200 ||
-                !retroGuardWriteOk)
-            ) {
-              setNote("");
-              setFixNote("");
-              setNoteOpen(false);
-              setPendingFix(false);
+            setNote("");
+            setFixNote("");
+            setNoteOpen(false);
+            setPendingFix(false);
+            if (comparing) setComparisonOmit(null);
+            if (answerPayload?.already_saved !== true) {
               if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
               else setSessionSaved((s) => s + 1);
-              setItemIdx(batchDetail.items.length);
-              setBatches((prev) =>
-                prev.map((b) =>
-                  b.batch_id === batchDetail.batch_id
-                    ? {
-                        ...b,
-                        completed_count: Math.min(
-                          batchDetail.total_items,
-                          Math.max(localFloorAfterSave200, prevRetroFloorBeforeSave),
-                        ),
-                      }
-                    : b,
-                ),
-              );
-              void loadNextStageCards(batchDetail, grader);
-              return;
             }
+            if (answerPayload?.note_not_saved === true) {
+              setRetroRetryNotice("Already saved. Your new note was not saved.");
+            } else {
+              setRetroRetryNotice(null);
+            }
+            setItemIdx(batchDetail.items.length);
+            setBatches((prev) =>
+              prev.map((b) =>
+                b.batch_id === batchDetail.batch_id
+                  ? {
+                      ...b,
+                      completed_count: Math.min(
+                        batchDetail.total_items,
+                        Math.max(localFloorAfterSave200, prevRetroFloorBeforeSave),
+                      ),
+                    }
+                  : b,
+              ),
+            );
+            void loadNextStageCards(batchDetail, grader);
+            return;
           }
         }
         setNote("");
@@ -3443,6 +3414,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           </p>
         )}
         {error && <p className="mt-2.5 text-sm text-accent-danger">{error}</p>}
+        {retroRetryNotice && batchDetail?.batch_id.startsWith(PAIR_RETRO_PREFIX) && (
+          <p className="mt-2.5 text-sm text-text-secondary-strong" role="status">
+            {retroRetryNotice}
+          </p>
+        )}
       </Shell>
     );
   }
@@ -3554,6 +3530,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         {retroConflictNotice && batchDetail?.batch_id.startsWith(PAIR_RETRO_PREFIX) && (
           <p role="status" className="mt-2 text-sm text-text-secondary-strong">
             {retroConflictNotice}
+          </p>
+        )}
+        {retroRetryNotice && batchDetail?.batch_id.startsWith(PAIR_RETRO_PREFIX) && (
+          <p role="status" className="mt-2 text-sm text-text-secondary-strong">
+            {retroRetryNotice}
           </p>
         )}
 

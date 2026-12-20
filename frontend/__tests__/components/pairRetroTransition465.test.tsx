@@ -234,7 +234,7 @@ test("fresh 5-case run fetches and continues into all 5 pairs after the 10th sin
 
   // Must NOT enter summary after 10 singles; must fetch and display Pair 1
   expect(summaryCalls).toBe(0);
-  expect(detailCalls).toBe(2);
+  expect(detailCalls).toBe(11);
   expect(host.textContent).toContain("Pair left 1");
   expect(host.textContent).toContain("Pair right 1");
   expect(host.textContent).not.toContain("15 of 15");
@@ -558,9 +558,10 @@ test("initial Continue at 10/15 with empty items stays on retryable error and ne
 
 test("inconsistent final receipt with incomplete summary (14/15) renders Not finished and Resume set", async () => {
   const pairs = makePairs(5);
+  let detailDone = 14;
   read.mockImplementation(async (path: string) => {
-    if (path.startsWith(batchesPath(true))) return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
-    if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+    if (path.startsWith(batchesPath(true))) return { grader: "user:acct-a", batches: [{ ...META, completed_count: detailDone }] };
+    if (path === batchDetailPath(BATCH_ID)) return makeDetail(detailDone, detailDone >= 15 ? [] : pairs.slice(4));
     if (path === batchSummaryPath(BATCH_ID)) {
       return {
         ...makeSummary(),
@@ -574,16 +575,20 @@ test("inconsistent final receipt with incomplete summary (14/15) renders Not fin
     }
     throw new Error(`Unexpected GET ${path}`);
   });
-  write.mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    detailDone = 15;
+    return makeReceipt(req);
+  });
 
   await renderPage();
   await clickButton("Continue");
   await dismissGuideIfShown();
   await clickButton("Keep");
 
-  expect(host.textContent).toContain("Not finished");
-  expect(host.textContent).toContain("14 of 15 cards finished");
+  expect(host.textContent).toContain("Could not verify completion.");
+  expect(host.textContent).toContain("Could not verify these totals.");
   expect(host.querySelector('[data-testid="label-summary-resume"]')).not.toBeNull();
+  expect(host.textContent).not.toContain("Finished");
 });
 
 test("withdrawal summary (6/9, withdrawn_triples=1) renders Not finished and withdrawal notice", async () => {
@@ -676,13 +681,17 @@ test("reopen at 12/15 with withdrawn triple and rejected summary GET never shows
 
 test("final card HTTP 200 followed by rejected summary GET shows Retry summary and Resume set", async () => {
   const pairs = makePairs(5);
+  let detailDone = 14;
   read.mockImplementation(async (path: string) => {
-    if (path.startsWith(batchesPath(true))) return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
-    if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+    if (path.startsWith(batchesPath(true))) return { grader: "user:acct-a", batches: [{ ...META, completed_count: detailDone }] };
+    if (path === batchDetailPath(BATCH_ID)) return makeDetail(detailDone, detailDone >= 15 ? [] : pairs.slice(4));
     if (path === batchSummaryPath(BATCH_ID)) throw new Error("Summary fetch failed");
     throw new Error(`Unexpected GET ${path}`);
   });
-  write.mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    detailDone = 15;
+    return makeReceipt(req);
+  });
 
   await renderPage();
   await clickButton("Continue");
@@ -705,9 +714,10 @@ test("delayed pending retry stays unverified until resolved with 12/15 withdrawa
     resolveRetry = resolve;
   });
 
+  let detailDone = 14;
   read.mockImplementation(async (path: string) => {
-    if (path.startsWith(batchesPath(true))) return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
-    if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+    if (path.startsWith(batchesPath(true))) return { grader: "user:acct-a", batches: [{ ...META, completed_count: detailDone }] };
+    if (path === batchDetailPath(BATCH_ID)) return makeDetail(detailDone, detailDone >= 15 ? [] : pairs.slice(4));
     if (path === batchSummaryPath(BATCH_ID)) {
       summaryAttempts += 1;
       if (summaryAttempts === 1) throw new Error("Summary temporarily unavailable");
@@ -715,7 +725,10 @@ test("delayed pending retry stays unverified until resolved with 12/15 withdrawa
     }
     throw new Error(`Unexpected GET ${path}`);
   });
-  write.mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    detailDone = 15;
+    return makeReceipt(req);
+  });
 
   await renderPage();
   await clickButton("Continue");
@@ -847,17 +860,18 @@ test.each(INCONSISTENT_RETRY_CASES)(
   "retry returning inconsistent summary ($name) stays unverified and retryable without throwing",
   async ({ batchesGrader, detailGrader, build }) => {
     const pairs = makePairs(5);
+    let detailDone = 14;
     let summaryAttempts = 0;
     read.mockImplementation(async (path: string) => {
       if (path.startsWith(batchesPath(true))) {
         return {
           grader: batchesGrader ?? detailGrader ?? "user:acct-a",
-          batches: [{ ...META, completed_count: 14 }],
+          batches: [{ ...META, completed_count: detailDone }],
         };
       }
       if (path === batchDetailPath(BATCH_ID)) {
         return {
-          ...makeDetail(14, pairs.slice(4)),
+          ...makeDetail(detailDone, detailDone >= 15 ? [] : pairs.slice(4)),
           grader: batchesGrader ?? detailGrader ?? "user:acct-a",
         };
       }
@@ -869,6 +883,7 @@ test.each(INCONSISTENT_RETRY_CASES)(
       throw new Error(`Unexpected GET ${path}`);
     });
     write.mockImplementationOnce(async (_url, _secret, req) => {
+      detailDone = 15;
       const expected = batchesGrader ?? detailGrader ?? "user:acct-a";
       const body = JSON.parse(String(req.body));
       return {
@@ -901,12 +916,13 @@ test.each(INCONSISTENT_RETRY_CASES)(
 
 test("retry returning matching 15/15 summary renders Finished without a second save", async () => {
   const pairs = makePairs(5);
+  let detailDone = 14;
   let summaryAttempts = 0;
   read.mockImplementation(async (path: string) => {
     if (path.startsWith(batchesPath(true))) {
-      return { grader: "user:acct-owner", batches: [{ ...META, completed_count: 14 }] };
+      return { grader: "user:acct-owner", batches: [{ ...META, completed_count: detailDone }] };
     }
-    if (path === batchDetailPath(BATCH_ID)) return { ...makeDetail(14, pairs.slice(4)), grader: "user:acct-owner" };
+    if (path === batchDetailPath(BATCH_ID)) return { ...makeDetail(detailDone, detailDone >= 15 ? [] : pairs.slice(4)), grader: "user:acct-owner" };
     if (path === batchSummaryPath(BATCH_ID)) {
       summaryAttempts += 1;
       if (summaryAttempts === 1) throw new Error("Summary fetch failed");
@@ -915,6 +931,7 @@ test("retry returning matching 15/15 summary renders Finished without a second s
     throw new Error(`Unexpected GET ${path}`);
   });
   write.mockImplementationOnce(async (_url, _secret, req) => {
+    detailDone = 15;
     const body = JSON.parse(String(req.body));
     return {
       ok: true,
@@ -1154,12 +1171,13 @@ test.each(PAIR_NESTED_MUTATIONS)(
   "pairs retry rejects inconsistent nested payload ($name)",
   async ({ build }) => {
     const pairs = makePairs(5);
+    let detailDone = 14;
     let summaryAttempts = 0;
     read.mockImplementation(async (path: string) => {
       if (path.startsWith(batchesPath(true))) {
-        return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
+        return { grader: "user:acct-a", batches: [{ ...META, completed_count: detailDone }] };
       }
-      if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+      if (path === batchDetailPath(BATCH_ID)) return makeDetail(detailDone, detailDone >= 15 ? [] : pairs.slice(4));
       if (path === batchSummaryPath(BATCH_ID)) {
         summaryAttempts += 1;
         if (summaryAttempts === 1) throw new Error("Summary fetch failed");
@@ -1168,6 +1186,7 @@ test.each(PAIR_NESTED_MUTATIONS)(
       throw new Error(`Unexpected GET ${path}`);
     });
     write.mockImplementationOnce(async (_url, _secret, req) => {
+      detailDone = 15;
       const body = JSON.parse(String(req.body));
       return {
         ok: true,
@@ -1414,11 +1433,12 @@ test("Extra retry accepts matching 40/40 summary without a second save", async (
 
 test("valid Great inclusive-keep summary finishes cleanly on both Pairs (5 great + 10 plain_keep) and Extra (1 great + 39 plain_keep)", async () => {
   const pairs = makePairs(5);
+  let detailDone = 14;
   read.mockImplementation(async (path: string) => {
     if (path.startsWith(batchesPath(true))) {
-      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: detailDone }] };
     }
-    if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+    if (path === batchDetailPath(BATCH_ID)) return makeDetail(detailDone, detailDone >= 15 ? [] : pairs.slice(4));
     if (path === batchSummaryPath(BATCH_ID)) {
       return {
         ...makeSummary(),
@@ -1455,6 +1475,7 @@ test("valid Great inclusive-keep summary finishes cleanly on both Pairs (5 great
     throw new Error(`Unexpected GET ${path}`);
   });
   write.mockImplementationOnce(async (_url, _secret, req) => {
+    detailDone = 15;
     const body = JSON.parse(String(req.body));
     return {
       ok: true,
@@ -1556,11 +1577,13 @@ test("summary moving an acknowledged session pair Great into singles is rejected
   const pairs = makePairs(5);
   read.mockImplementation(async (path: string) => {
     if (path.startsWith(batchesPath(true))) {
-      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 9 }] };
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 9 + write.mock.calls.length }] };
     }
     if (path === batchDetailPath(BATCH_ID)) {
-      if (write.mock.calls.length === 0) return makeDetail(9, singles.slice(9));
-      return makeDetail(10, pairs);
+      const done = 9 + write.mock.calls.length;
+      if (done < 10) return makeDetail(done, singles.slice(done));
+      if (done < 15) return makeDetail(done, pairs.slice(done - 10));
+      return makeDetail(15, []);
     }
     if (path === batchSummaryPath(BATCH_ID)) {
       // Only the final pair was rated Great in this session; move it to singles in summary.
@@ -1625,10 +1648,11 @@ test("summary moving an acknowledged session pair Great into singles is rejected
 test("withdrawal after acknowledging five pairs accepts valid 12/15 summary with 4 pairs and 1 withdrawn", async () => {
   const pairs = makePairs(5);
   read.mockImplementation(async (path: string) => {
+    const done = 10 + write.mock.calls.length;
     if (path.startsWith(batchesPath(true))) {
-      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 10 }] };
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: done }] };
     }
-    if (path === batchDetailPath(BATCH_ID)) return makeDetail(10, pairs);
+    if (path === batchDetailPath(BATCH_ID)) return makeDetail(done, done >= 15 ? [] : pairs.slice(done - 10));
     if (path === batchSummaryPath(BATCH_ID)) {
       return {
         ...makeSummary(),
@@ -1693,11 +1717,12 @@ test.each(["omitted_retro_summary", "omitted_by_role"] as const)(
   "summary dropping acknowledged final Great is rejected (%s)",
   async (mode) => {
     const pairs = makePairs(5);
+    let detailDone = 14;
     read.mockImplementation(async (path: string) => {
       if (path.startsWith(batchesPath(true))) {
-        return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
+        return { grader: "user:acct-a", batches: [{ ...META, completed_count: detailDone }] };
       }
-      if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+      if (path === batchDetailPath(BATCH_ID)) return makeDetail(detailDone, detailDone >= 15 ? [] : pairs.slice(4));
       if (path === batchSummaryPath(BATCH_ID)) {
         const base: Record<string, unknown> = {
           ...makeSummary(),
@@ -1733,6 +1758,7 @@ test.each(["omitted_retro_summary", "omitted_by_role"] as const)(
       throw new Error(`Unexpected GET ${path}`);
     });
     write.mockImplementationOnce(async (_url, _secret, req) => {
+      detailDone = 15;
       const body = JSON.parse(String(req.body));
       return {
         ok: true,
@@ -1760,10 +1786,11 @@ test.each([
   async ({ summaryGreat, expectPass }) => {
     const pairs = makePairs(5);
     read.mockImplementation(async (path: string) => {
+      const done = 13 + write.mock.calls.length;
       if (path.startsWith(batchesPath(true))) {
-        return { grader: "user:acct-a", batches: [{ ...META, completed_count: 13 }] };
+        return { grader: "user:acct-a", batches: [{ ...META, completed_count: done }] };
       }
-      if (path === batchDetailPath(BATCH_ID)) return makeDetail(13, pairs.slice(3));
+      if (path === batchDetailPath(BATCH_ID)) return makeDetail(done, done >= 15 ? [] : pairs.slice(done - 10));
       if (path === batchSummaryPath(BATCH_ID)) {
         const plainKeep = 12 - summaryGreat;
         return {
@@ -3319,8 +3346,10 @@ test("after 422 on card 21 at 20/33 with withdrawn_triples 1 unchanged, swap to 
           withdrawn_triples: 1,
         };
       }
+      const savedAfterSwap = Math.max(0, write.mock.calls.length - 1);
+      const afterItems = [restored19, restored20, whole21].slice(savedAfterSwap);
       return {
-        ...makeDetail(18, [restored19, restored20, whole21]),
+        ...makeDetail(18 + savedAfterSwap, afterItems),
         total_items: 33,
         withdrawn_triples: 1,
       };
@@ -3649,6 +3678,9 @@ test.each([
           if (detailCalls === 1) {
             return { ...makeDetail(startCompleted, items), total_items: 15, withdrawn_triples: 0 };
           }
+          if (detailCalls === 2) {
+            return { ...makeDetail(startCompleted + 1, items.slice(1)), total_items: 15, withdrawn_triples: 0 };
+          }
           // Stale reply at startCompleted + 1 instead of startCompleted + 2
           return {
             ...makeDetail(startCompleted + 1, [staleItem] as ReturnType<typeof makeSingles> | ReturnType<typeof makePairs>),
@@ -3672,7 +3704,7 @@ test.each([
       await clickButton("Keep");
       await clickButton("Great");
 
-      expect(detailCalls).toBe(2);
+      expect(detailCalls).toBe(3);
       expect(host.textContent).toContain("Load next cards");
       expect(host.textContent).not.toContain("Invented single 1");
       expect(write).toHaveBeenCalledTimes(2);
@@ -4629,3 +4661,143 @@ test.each([
     }
   },
 );
+
+test.each([
+  { role: "owner" as const, startDone: 7, bSavedDone: 9, stage: "singles" as const, finish: false },
+  { role: "labeler" as const, startDone: 10, bSavedDone: 12, stage: "wholes" as const, finish: false },
+  { role: "owner" as const, startDone: 13, bSavedDone: 15, stage: "wholes" as const, finish: true },
+])(
+  "delayed fresh save 200 reconciles against current server progress ($role, $startDone->$bSavedDone, finish=$finish)",
+  async ({ role, startDone, bSavedDone, stage, finish }) => {
+    const prevAccess = mockAccess;
+    const prevUid = mockUid;
+    mockAccess = role;
+    mockUid = `acct-df-${role}-${startDone}`;
+    const graderName = `user:${mockUid}`;
+    const singles = makeSingles(10);
+    const pairs = makePairs(5);
+    const batchId = `label-pair-retro-v1-df-${role}-${startDone}`;
+    const sha = "e".repeat(64);
+    const makeDfDetail = (done: number) => ({
+      ...makeDetail(done, done < 10 ? singles.slice(done) : pairs.slice(done - 10)),
+      batch_id: batchId,
+      grader: graderName,
+      assignment_sha256: sha,
+    });
+
+    try {
+      window.history.replaceState({}, "", `/grade/label?batch=${batchId}`);
+      let serverDone = startDone;
+      let detailCalls = 0;
+      let resolveFirstSave: ((val: unknown) => void) | null = null;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return { grader: graderName, batches: [{ ...META, batch_id: batchId, completed_count: serverDone }] };
+        }
+        if (path === batchDetailPath(batchId)) {
+          detailCalls += 1;
+          return makeDfDetail(serverDone);
+        }
+        if (path === batchSummaryPath(batchId)) {
+          return { ...makeSummary(), grader: graderName, batch_id: batchId, done_count: 15, total_items: 15 };
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write.mockImplementationOnce(
+        (_url, _secret, req) =>
+          new Promise((resolve) => {
+            serverDone = bSavedDone;
+            const body = JSON.parse(String(req.body));
+            resolveFirstSave = () =>
+              resolve({
+                ok: true,
+                status: 200,
+                json: async () => ({ ...body, surface: SURFACE, status: "ok", grader: graderName }),
+              });
+          }),
+      );
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      const callsBeforeSave = detailCalls;
+
+      // Start fresh save (delayed); meanwhile another browser advances to bSavedDone without writing A's storage.
+      await clickButton("Keep");
+      expect(write).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveFirstSave?.(undefined);
+      });
+
+      expect(detailCalls).toBe(callsBeforeSave + 1);
+      if (finish) {
+        expect(host.textContent).not.toContain("Pair left 5");
+        expect(host.textContent).toContain("Finished");
+      } else {
+        const secondSaved = stage === "singles" ? `Invented single ${bSavedDone}` : `Pair left ${bSavedDone - 10}`;
+        const nextUnsaved = stage === "singles" ? `Invented single ${bSavedDone + 1}` : `Pair left ${bSavedDone - 9}`;
+        expect(host.textContent).not.toContain(secondSaved);
+        expect(host.textContent).toContain(nextUnsaved);
+      }
+    } finally {
+      mockAccess = prevAccess;
+      mockUid = prevUid;
+    }
+  },
+);
+
+test("note_not_saved retry warns grader and does not increment saved count on PAIR_RETRO", async () => {
+  const prevUid = mockUid;
+  mockUid = "acct-nns-retro";
+  const graderName = `user:${mockUid}`;
+  const singles = makeSingles(10);
+  const batchId = "label-pair-retro-v1-nns";
+  const sha = "a".repeat(64);
+  try {
+    window.history.replaceState({}, "", `/grade/label?batch=${batchId}`);
+    let serverDone = 7;
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: graderName, batches: [{ ...META, batch_id: batchId, completed_count: serverDone }] };
+      }
+      if (path === batchDetailPath(batchId)) {
+        return {
+          ...makeDetail(serverDone, singles.slice(serverDone)),
+          batch_id: batchId,
+          grader: graderName,
+          assignment_sha256: sha,
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async (_url, _secret, req) => {
+      serverDone = 8;
+      const body = JSON.parse(String(req.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ...body,
+          surface: SURFACE,
+          status: "ok",
+          grader: graderName,
+          already_saved: true,
+          note_not_saved: true,
+        }),
+      };
+    });
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Keep");
+
+    expect(host.textContent).toContain("Already saved. Your new note was not saved.");
+    expect(host.textContent).toContain("0 saved");
+    expect(host.textContent).toContain("Invented single 9");
+  } finally {
+    mockUid = prevUid;
+  }
+});

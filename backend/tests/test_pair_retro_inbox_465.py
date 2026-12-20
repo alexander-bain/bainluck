@@ -3825,7 +3825,21 @@ async def test_retro_existing_answer_marks_already_saved_only_on_retry(tmp_path:
             )
             assert r_retry.status_code == 200
             assert r_retry.json().get("already_saved") is True
+            assert r_retry.json().get("note_not_saved") is not True
             assert len(db.execute(select(RankingGrade)).scalars().all()) == 1
+
+            # Revised note on an already-saved card preserves the original row and flags note_not_saved.
+            r_new_note = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json={**payload, "note": "Revised reason"},
+            )
+            assert r_new_note.status_code == 200
+            assert r_new_note.json().get("already_saved") is True
+            assert r_new_note.json().get("note_not_saved") is True
+            saved_rows = db.execute(select(RankingGrade)).scalars().all()
+            assert len(saved_rows) == 1
+            assert (saved_rows[0].note or "") == ""
     finally:
         app.dependency_overrides.clear()
         db.close()
