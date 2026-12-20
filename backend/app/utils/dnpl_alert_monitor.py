@@ -682,6 +682,9 @@ def evaluate_dnpl_alert(
     prev_sources = prev.get("sources") if isinstance(prev.get("sources"), dict) else {}
     prev_active = prev.get("active_outage") is True
     outage_opened_at = _parse_iso_dt(prev.get("outage_opened_at")) if prev_active else None
+    recovery_after = _parse_iso_dt(prev.get("recovery_after")) if prev_active else None
+    outage_floor_candidates = [dt for dt in (outage_opened_at, recovery_after) if dt is not None]
+    effective_outage_floor = max(outage_floor_candidates) if outage_floor_candidates else None
     receipts_map = receipts if isinstance(receipts, dict) else {}
 
     base = {
@@ -696,6 +699,7 @@ def evaluate_dnpl_alert(
             "sources": prev_sources,
             "active_outage": prev_active,
             "outage_opened_at": prev.get("outage_opened_at"),
+            "recovery_after": prev.get("recovery_after"),
             "outage_category": prev.get("outage_category"),
             "outage_fingerprint": "unavailable_evidence",
             "fail_acknowledged": prev.get("fail_acknowledged") is True,
@@ -720,7 +724,7 @@ def evaluate_dnpl_alert(
             _decode_json_dict(receipts_map.get(src)),
             prev_sources.get(src) if isinstance(prev_sources.get(src), dict) else {},
             now,
-            outage_opened_at=outage_opened_at,
+            outage_opened_at=effective_outage_floor,
         )
         src_results[src] = res
         next_sources[src] = ns
@@ -740,6 +744,7 @@ def evaluate_dnpl_alert(
             "sources": next_sources,
             "active_outage": False,
             "outage_opened_at": None,
+            "recovery_after": None,
             "outage_category": None,
             "outage_fingerprint": None,
             "fail_acknowledged": False,
@@ -792,6 +797,7 @@ def evaluate_dnpl_alert(
         "sources": next_sources,
         "active_outage": prev_active,
         "outage_opened_at": prev.get("outage_opened_at"),
+        "recovery_after": prev.get("recovery_after"),
         "outage_category": prev.get("outage_category") or overall,
         "outage_fingerprint": fingerprint,
         "fail_acknowledged": prev.get("fail_acknowledged") is True,
@@ -875,14 +881,17 @@ def run_dnpl_alert_check(
         state_record_missing = True
 
     state_continuity_broken = False
-    if (
-        not state_record_missing
-        and previous_state.get("active_outage") is not True
-        and previous_state.get("baseline_pending") is not True
-    ):
+    if not state_record_missing:
         prev_updated_at = _parse_iso_dt(previous_state.get("state_updated_at"))
         if prev_updated_at is None or (now - prev_updated_at).total_seconds() > STATE_CONTINUITY_GAP_S:
             state_continuity_broken = True
+
+    if state_continuity_broken:
+        previous_state = dict(previous_state)
+        if previous_state.get("active_outage") is True:
+            previous_state["recovery_after"] = now.isoformat()
+        elif previous_state.get("baseline_pending") is True:
+            previous_state["baseline_observed_at"] = now.isoformat()
 
     result = evaluate_dnpl_alert(health, receipts, previous_state, now=now)
     detection_ms = round((time.monotonic() - t_start) * 1000.0, 3)
@@ -890,6 +899,7 @@ def run_dnpl_alert_check(
     prev_active = previous_state.get("active_outage") is True
     prev_acked = previous_state.get("fail_acknowledged") is True
     prev_opened_at = previous_state.get("outage_opened_at")
+    prev_recovery_after = previous_state.get("recovery_after")
     prev_category = previous_state.get("outage_category")
     prev_attempts = _nonneg_int(previous_state.get("fail_attempts")) or 0
     prev_baseline_pending = previous_state.get("baseline_pending") is True
@@ -903,13 +913,13 @@ def run_dnpl_alert_check(
     baseline_hold = False
     baseline_category = "missing_monitor_state"
     if result["status"] == "ok":
-        if state_record_missing or state_continuity_broken:
+        if state_record_missing or (state_continuity_broken and not prev_baseline_pending):
             baseline_hold = True
             baseline_category = "missing_monitor_state" if state_record_missing else "stale_monitor_state"
             next_state["baseline_pending"] = True
             next_state["baseline_observed_at"] = now.isoformat()
         elif prev_baseline_pending and prev_baseline_at is not None:
-            baseline_category = "missing_monitor_state"
+            baseline_category = "stale_monitor_state" if state_continuity_broken else "missing_monitor_state"
             all_post_baseline = True
             for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
                 rcpt = receipts.get(src)
@@ -977,6 +987,7 @@ def run_dnpl_alert_check(
             )
         next_state["active_outage"] = False
         next_state["outage_opened_at"] = None
+        next_state["recovery_after"] = None
         next_state["outage_category"] = None
         next_state["outage_fingerprint"] = None
         next_state["fail_acknowledged"] = False
@@ -993,12 +1004,17 @@ def run_dnpl_alert_check(
         if not prev_active:
             next_state["active_outage"] = True
             next_state["outage_opened_at"] = now.isoformat()
+            next_state["recovery_after"] = now.isoformat()
             next_state["outage_category"] = result["category"]
             next_state["fail_acknowledged"] = False
             next_state["fail_attempts"] = 0
         else:
             next_state["active_outage"] = True
             next_state["outage_opened_at"] = prev_opened_at or now.isoformat()
+            if result["category"] == "unavailable_evidence" or state_continuity_broken:
+                next_state["recovery_after"] = now.isoformat()
+            else:
+                next_state["recovery_after"] = prev_recovery_after or prev_opened_at or now.isoformat()
             next_state["outage_category"] = prev_category or result["category"]
             next_state["fail_acknowledged"] = prev_acked
             next_state["fail_attempts"] = prev_attempts
