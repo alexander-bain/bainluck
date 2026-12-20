@@ -69,28 +69,63 @@ final class DailyGameLeaderOptions351Tests: XCTestCase {
             "Option 3 label ('North Strings') must be visibly readable above the footer divider on 390x844; OCR=\(defaultOCR)"
         )
 
-        // Save default 390x844 PNG
-        let outDir = URL(fileURLWithPath: "/tmp/renders-16289")
-        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-        try XCTUnwrap(defaultRender.image.pngData()).write(to: outDir.appendingPathComponent("report351-default-390x844.png"))
-
-        // Verify scrolling to bottom exposes option 4 ('Pine Percussion') at 390x844
-        if let sv = Self.findScrollView(in: defaultRender.host.view), sv.contentSize.height > sv.bounds.height + 1 {
-            let maxOffset = max(0, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
-            sv.setContentOffset(CGPoint(x: 0, y: maxOffset), animated: false)
-            defaultRender.host.view.setNeedsLayout()
-            defaultRender.host.view.layoutIfNeeded()
-            let scrolledFmt = UIGraphicsImageRendererFormat()
-            scrolledFmt.scale = 2
-            let scrolledImg = UIGraphicsImageRenderer(size: CGSize(width: 390, height: 844), format: scrolledFmt).image { ctx in
-                UIColor.white.setFill()
-                ctx.fill(CGRect(origin: .zero, size: CGSize(width: 390, height: 844)))
-                _ = defaultRender.host.view.drawHierarchy(in: defaultRender.host.view.bounds, afterScreenUpdates: true)
-            }
-            let scrolledOCR = try Self.recognizeText(in: scrolledImg)
-            print("[Report351 scrolled 390x844] maxOffset=\(maxOffset) hasOpt4=\(scrolledOCR.contains("Pine Percussion"))")
-            XCTAssertTrue(scrolledOCR.contains("Pine Percussion"), "Option 4 ('Pine Percussion') must be reachable by scrolling at 390x844; OCR=\(scrolledOCR)")
+        // Optional PNG capture only when explicitly requested via env var.
+        let captureDir = ProcessInfo.processInfo.environment["CAPTURE_351_DIR"].map { URL(fileURLWithPath: $0) }
+        if let captureDir {
+            try FileManager.default.createDirectory(at: captureDir, withIntermediateDirectories: true)
+            try XCTUnwrap(defaultRender.image.pngData()).write(to: captureDir.appendingPathComponent("report351-default-390x844.png"))
         }
+
+        // Unconditionally verify a scrollable container exists, overflows the visible area above the sticky footer
+        // (accounting for top/bottom adjustedContentInset), and scrolling to the true bottom brings option 4
+        // ('Pine Percussion') fully above the sticky footer divider with readable OCR.
+        let sv = try XCTUnwrap(
+            Self.findScrollView(in: defaultRender.host.view),
+            "Expected scrollable container on 4-option leader card at 390x844"
+        )
+        let minOffset = -sv.adjustedContentInset.top
+        let rawMaxOffset = sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom
+        let visibleHeight = sv.bounds.height - sv.adjustedContentInset.top - sv.adjustedContentInset.bottom
+        print("[Report351 scroll metrics] content=\(sv.contentSize.height) bounds=\(sv.bounds.height) insetTop=\(sv.adjustedContentInset.top) insetBottom=\(sv.adjustedContentInset.bottom) visible=\(visibleHeight) minOffset=\(minOffset) rawMaxOffset=\(rawMaxOffset)")
+        XCTAssertGreaterThan(
+            rawMaxOffset,
+            minOffset,
+            "Expected scrollable overflow on 4-option leader card at 390x844 (content=\(sv.contentSize.height), visible=\(visibleHeight), minOffset=\(minOffset), maxOffset=\(rawMaxOffset))"
+        )
+        let targetOffset = max(minOffset, rawMaxOffset)
+        sv.setContentOffset(CGPoint(x: 0, y: targetOffset), animated: false)
+        defaultRender.host.view.setNeedsLayout()
+        defaultRender.host.view.layoutIfNeeded()
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        defaultRender.host.view.layoutIfNeeded()
+
+        let opt4Frame = try XCTUnwrap(
+            Self.frame(matchingText: "Pine Percussion", in: defaultRender.host, window: defaultRender.window),
+            "Option 4 ('Pine Percussion') must be reachable after scrolling to bottom at 390x844"
+        )
+        XCTAssertGreaterThan(opt4Frame.height, 0, "Option 4 frame must have positive height")
+        XCTAssertLessThanOrEqual(
+            opt4Frame.maxY,
+            actualFooterTop + 1,
+            "Option 4 must sit cleanly above the actual footer top after scrolling (opt4.maxY=\(opt4Frame.maxY), footerTop=\(actualFooterTop))"
+        )
+
+        let scrolledFmt = UIGraphicsImageRendererFormat()
+        scrolledFmt.scale = 2
+        scrolledFmt.opaque = true
+        let scrolledImg = UIGraphicsImageRenderer(size: CGSize(width: 390, height: 844), format: scrolledFmt).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: CGSize(width: 390, height: 844)))
+            if !defaultRender.host.view.drawHierarchy(in: defaultRender.host.view.bounds, afterScreenUpdates: true) {
+                defaultRender.host.view.layer.render(in: ctx.cgContext)
+            }
+        }
+        let scrolledOCR = try Self.recognizeText(in: scrolledImg)
+        print("[Report351 scrolled 390x844] targetOffset=\(targetOffset) opt4.maxY=\(opt4Frame.maxY) footerTop=\(actualFooterTop) hasOpt4=\(scrolledOCR.contains("Pine Percussion"))")
+        XCTAssertTrue(
+            scrolledOCR.contains("Pine Percussion"),
+            "Option 4 ('Pine Percussion') must be readable in OCR after scrolling at 390x844; OCR=\(scrolledOCR)"
+        )
         defaultRender.window.isHidden = true
         defaultRender.window.rootViewController = nil
 
@@ -102,7 +137,9 @@ final class DailyGameLeaderOptions351Tests: XCTestCase {
             "AX5 390x844 4-option leader card must show '4 options' cue; OCR=\(axOCR)"
         )
         XCTAssertFalse(axOCR.contains("…"), "AX5 390x844 OCR must not truncate: \(axOCR)")
-        try XCTUnwrap(axRender.image.pngData()).write(to: outDir.appendingPathComponent("report351-ax5-390x2800.png"))
+        if let captureDir {
+            try XCTUnwrap(axRender.image.pngData()).write(to: captureDir.appendingPathComponent("report351-ax5-390x2800.png"))
+        }
         axRender.window.isHidden = true
         axRender.window.rootViewController = nil
 
