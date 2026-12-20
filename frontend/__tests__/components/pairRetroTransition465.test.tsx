@@ -1885,3 +1885,88 @@ test("PAIR_RETRO 409 Already saved on last whole keeps saved message visible on 
   expect(host.textContent).toContain("Already saved as keep.");
   expect(host.textContent).not.toContain("This set changed.");
 });
+
+test("PAIR_RETRO 409 Already saved as great records bucket so contradictory summary is rejected", async () => {
+  const pairs = makePairs(5);
+  let detailCalls = 0;
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      return detailCalls === 1
+        ? makeDetail(14, pairs.slice(4))
+        : { ...makeDetail(15, []), already_completed: 15, items: [] };
+    }
+    if (path === batchSummaryPath(BATCH_ID)) {
+      return {
+        ...makeSummary(),
+        grader: "user:acct-a",
+        great_count: 0,
+        keep_count: 15,
+        answer_counts: { great: 0, keep: 15, fix: 0, dull: 0, drop: 0 },
+        labelers: [
+          {
+            grader: "user:acct-a",
+            done_count: 15,
+            total_items: 15,
+            great_count: 0,
+            keep_count: 15,
+            answer_counts: { great: 0, keep: 15, fix: 0, dull: 0, drop: 0 },
+          },
+        ],
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ detail: "Already saved as great." }),
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+
+  expect(host.textContent).toContain("Could not load summary");
+  expect(host.textContent).not.toContain("Finished");
+});
+
+test.each([
+  { name: "omitted assignment_sha256", shaField: { assignment_sha256: undefined } },
+  { name: "changed assignment_sha256", shaField: { assignment_sha256: "f".repeat(64) } },
+])(
+  "PAIR_RETRO 409 Already saved refuses refreshed detail with $name",
+  async ({ shaField }) => {
+    const pairs = makePairs(5);
+    let detailCalls = 0;
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
+      }
+      if (path === batchDetailPath(BATCH_ID)) {
+        detailCalls += 1;
+        return detailCalls === 1
+          ? makeDetail(14, pairs.slice(4))
+          : { ...makeDetail(15, []), already_completed: 15, items: [], ...shaField };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async () => ({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+    }));
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Great");
+
+    expect(host.textContent).toContain("This set changed. Reload the inbox before answering.");
+    expect(host.textContent).not.toContain("Finished");
+  },
+);

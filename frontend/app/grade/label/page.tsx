@@ -1160,6 +1160,27 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   labelRequestInit(isAccountLabeler ? null : grader),
                 );
                 if (refreshed?.batch_id === batchDetail.batch_id) {
+                  const expectedSha = batchDetail.assignment_sha256;
+                  if (
+                    typeof refreshed.assignment_sha256 !== "string" ||
+                    !refreshed.assignment_sha256.trim() ||
+                    !expectedSha ||
+                    refreshed.assignment_sha256 !== expectedSha
+                  ) {
+                    setError("This set changed. Reload the inbox before answering.");
+                    return;
+                  }
+                  const savedMatch = /already saved as\s+([a-z_]+)/i.exec(detailMessage);
+                  if (savedMatch) {
+                    const rawSaved = savedMatch[1].toLowerCase();
+                    const bucket = rawSaved === "keep" ? "plain_keep" : rawSaved;
+                    if (["great", "plain_keep", "fix", "dull", "drop"].includes(bucket)) {
+                      sessionRetroAnswersRef.current.set(item.item_key, {
+                        role: item.kind === "compare_pair" ? "pair" : "single",
+                        bucket,
+                      });
+                    }
+                  }
                   setBatchDetail(refreshed);
                   setItemIdx(0);
                   setRetroConflictNotice(detailMessage);
