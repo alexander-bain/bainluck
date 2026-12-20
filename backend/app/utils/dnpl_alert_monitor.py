@@ -60,6 +60,7 @@ from app.utils.dnpl_authority_registry import (
 from app.utils.heartbeat import ping_heartbeat, ping_heartbeat_fail
 from app.utils.preview_receipt import (
     PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX,
+    PREVIEW_RECEIPT_FAILURE_REDIS_TTL_S,
     PREVIEW_RECEIPT_REDIS_KEY_PREFIX,
     _is_committed_only_snapshot,
     _snapshot_fail_flag,
@@ -104,6 +105,7 @@ return 1
 _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA = """
 local cur_raw = redis.call('GET', KEYS[1])
 local expected_id = ARGV[1] or ''
+local expected_lw_id = ARGV[2] or ''
 if not cur_raw or expected_id == '' then
   return 0
 end
@@ -113,6 +115,17 @@ if not ok or type(cur) ~= 'table' then
 end
 if tostring(cur.failure_id or '') ~= expected_id then
   return 0
+end
+if type(cur.later_warning) == 'table' then
+  local lw_id = tostring(cur.later_warning.failure_id or '')
+  if lw_id ~= '' and lw_id ~= expected_lw_id then
+    local rem_ttl = redis.call('TTL', KEYS[1])
+    if rem_ttl == nil or rem_ttl <= 0 then
+      rem_ttl = 900
+    end
+    redis.call('SET', KEYS[1], cjson.encode(cur.later_warning), 'EX', rem_ttl)
+    return 2
+  end
 end
 redis.call('DEL', KEYS[1])
 return 1
@@ -353,10 +366,12 @@ local function merge_observed_watermarks(target, donor, cur_is_donor)
       local d_end = d_src.last_observed_failure_end
       local d_id = d_src.last_observed_failure_id
       local d_wins = d_src.observed_failure_windows
+      local d_swins = d_src.observed_severe_windows
       local has_d_end = (type(d_end) == 'string' and d_end ~= '')
       local has_d_id = (type(d_id) == 'string' and d_id ~= '')
       local has_d_wins = (type(d_wins) == 'table' and #d_wins > 0)
-      if has_d_end or has_d_id or has_d_wins then
+      local has_d_swins = (type(d_swins) == 'table' and #d_swins > 0)
+      if has_d_end or has_d_id or has_d_wins or has_d_swins then
         local t_src = (type(t_sources[src]) == 'table') and t_sources[src] or {}
         local t_end = t_src.last_observed_failure_end
         local t_id = t_src.last_observed_failure_id
@@ -373,13 +388,19 @@ local function merge_observed_watermarks(target, donor, cur_is_donor)
           t_src.last_observed_failure_id = d_id
         end
         local merged_wins = nil
+        local merged_swins = nil
         if cur_is_donor then
           merged_wins = merge_cur_and_nxt_windows(src, d_wins, t_src.observed_failure_windows)
+          merged_swins = merge_observed_windows(d_swins, t_src.observed_severe_windows)
         else
           merged_wins = merge_cur_and_nxt_windows(src, t_src.observed_failure_windows, d_wins)
+          merged_swins = merge_observed_windows(t_src.observed_severe_windows, d_swins)
         end
         if merged_wins ~= nil then
           t_src.observed_failure_windows = merged_wins
+        end
+        if merged_swins ~= nil then
+          t_src.observed_severe_windows = merged_swins
         end
         t_sources[src] = t_src
         changed = true
@@ -674,6 +695,7 @@ if new_active == 1 and old_active == 1 and old_acked == 1
           local old_oe = cur_src.last_observed_failure_end
           local old_oi = cur_src.last_observed_failure_id
           local old_ow = cur_src.observed_failure_windows
+          local old_sw = cur_src.observed_severe_windows
           for k, v in pairs(inc_src) do
             cur_src[k] = v
           end
@@ -685,6 +707,10 @@ if new_active == 1 and old_active == 1 and old_acked == 1
           local merged_ow = merge_cur_and_nxt_windows(src, old_ow, inc_src.observed_failure_windows)
           if merged_ow ~= nil then
             cur_src.observed_failure_windows = merged_ow
+          end
+          local merged_sw = merge_observed_windows(old_sw, inc_src.observed_severe_windows)
+          if merged_sw ~= nil then
+            cur_src.observed_severe_windows = merged_sw
           end
           local ok_old = iso_key(old_oe)
           local ok_inc = iso_key(inc_src.last_observed_failure_end)
@@ -1061,10 +1087,12 @@ def _merge_observed_watermarks(
         d_end = d_src.get("last_observed_failure_end")
         d_id = d_src.get("last_observed_failure_id")
         d_wins = d_src.get("observed_failure_windows")
+        d_swins = d_src.get("observed_severe_windows")
         has_d_end = isinstance(d_end, str) and bool(d_end)
         has_d_id = isinstance(d_id, str) and bool(d_id)
         has_d_wins = isinstance(d_wins, list) and bool(d_wins)
-        if not (has_d_end or has_d_id or has_d_wins):
+        has_d_swins = isinstance(d_swins, list) and bool(d_swins)
+        if not (has_d_end or has_d_id or has_d_wins or has_d_swins):
             continue
         t_src = dict(t_sources.get(src)) if isinstance(t_sources.get(src), dict) else {}
         t_end_dt = _parse_iso_dt(t_src.get("last_observed_failure_end"))
@@ -1085,6 +1113,7 @@ def _merge_observed_watermarks(
                 t_src.get("observed_failure_windows"),
                 incoming_windows,
             )
+            merged_swins = _merge_observed_failure_windows(d_swins, t_src.get("observed_severe_windows"))
         else:
             merged_wins = _merge_cur_and_nxt_windows(
                 src,
@@ -1092,8 +1121,11 @@ def _merge_observed_watermarks(
                 d_wins,
                 incoming_windows,
             )
+            merged_swins = _merge_observed_failure_windows(t_src.get("observed_severe_windows"), d_swins)
         if merged_wins:
             t_src["observed_failure_windows"] = merged_wins
+        if merged_swins:
+            t_src["observed_severe_windows"] = merged_swins
         t_sources[src] = t_src
         changed = True
     if changed or isinstance(raw_t_sources, dict):
@@ -1272,6 +1304,12 @@ def _merge_acked_outage_state(
         )
         if merged_ow:
             cur_src["observed_failure_windows"] = merged_ow
+        merged_sw = _merge_observed_failure_windows(
+            cur_src.get("observed_severe_windows"),
+            inc_src.get("observed_severe_windows"),
+        )
+        if merged_sw:
+            cur_src["observed_severe_windows"] = merged_sw
         ok_old = _parse_iso_dt(old_oe)
         ok_inc = _parse_iso_dt(inc_src.get("last_observed_failure_end"))
         inc_oi = str(inc_src.get("last_observed_failure_id") or "")
@@ -2687,8 +2725,9 @@ def _clear_preview_receipt_failure(
     redis_client: Any,
     source_name: str,
     expected_failure_id: str,
+    expected_later_warning_id: str = "",
 ) -> None:
-    """Clear a source's unseen-failure latch only if ``failure_id`` still matches."""
+    """Clear a source's unseen-failure latch if ``failure_id`` matches, promoting any unseen ``later_warning``."""
     if not source_name or not expected_failure_id:
         return
     key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{source_name}"
@@ -2699,6 +2738,7 @@ def _clear_preview_receipt_failure(
                 1,
                 key,
                 expected_failure_id,
+                expected_later_warning_id,
             )
         except Exception:
             logger.debug("dnpl_alert_monitor atomic preview_receipt_failure clear failed", exc_info=True)
@@ -2712,6 +2752,19 @@ def _clear_preview_receipt_failure(
                 raw = vals[0] if vals else None
             doc = _decode_json_dict(raw)
             if not isinstance(doc, dict) or str(doc.get("failure_id") or "") != expected_failure_id:
+                return
+            lw = doc.get("later_warning")
+            lw_id = str(lw.get("failure_id") or "") if isinstance(lw, dict) else ""
+            if isinstance(lw, dict) and lw_id and lw_id != expected_later_warning_id:
+                rem_ttl = PREVIEW_RECEIPT_FAILURE_REDIS_TTL_S
+                if hasattr(redis_client, "ttl"):
+                    try:
+                        raw_ttl = redis_client.ttl(key)
+                        if isinstance(raw_ttl, int) and raw_ttl > 0:
+                            rem_ttl = raw_ttl
+                    except Exception:
+                        pass
+                redis_client.set(key, json.dumps(lw), ex=rem_ttl)
                 return
             if hasattr(redis_client, "delete"):
                 redis_client.delete(key)
@@ -3011,52 +3064,91 @@ def run_dnpl_alert_check(
     prev_sources_map = previous_state.get("sources") if isinstance(previous_state.get("sources"), dict) else {}
     effective_receipt_failures: dict[str, Optional[dict[str, Any]]] = {}
     new_observed_failure_ids: dict[str, str] = {}
-    new_observed_failure_meta: dict[str, tuple[str, Optional[datetime], Optional[datetime]]] = {}
+    new_observed_failure_meta: dict[str, tuple[str, Optional[datetime], Optional[datetime], bool]] = {}
+    clear_failure_targets: dict[str, tuple[str, str]] = {}
+
+    def _is_failure_doc_seen(
+        cand: dict[str, Any],
+        prev_src_doc: dict[str, Any],
+    ) -> bool:
+        c_fid = str(cand.get("failure_id") or "")
+        c_start = _parse_iso_dt(cand.get("window_start"))
+        c_end = _parse_iso_dt(cand.get("window_end"))
+        prev_obs_id = str(prev_src_doc.get("last_observed_failure_id") or "")
+        if c_fid and c_fid in seen_failure_set:
+            return True
+        if c_fid and prev_obs_id and c_fid == prev_obs_id:
+            return True
+        if c_start is not None and c_end is not None:
+            win_field = (
+                "observed_severe_windows"
+                if _is_committed_only_snapshot(cand)
+                else "observed_failure_windows"
+            )
+            obs_wins = prev_src_doc.get(win_field)
+            if isinstance(obs_wins, list):
+                for iv in obs_wins:
+                    if not isinstance(iv, (list, tuple)) or len(iv) < 2:
+                        continue
+                    iv_s = _parse_iso_dt(iv[0])
+                    iv_e = _parse_iso_dt(iv[1])
+                    if iv_s is None or iv_e is None:
+                        continue
+                    if iv_s <= c_start and c_end < iv_e:
+                        return True
+                    if iv_s <= c_start and c_end == iv_e and c_fid and len(iv) >= 3:
+                        raw_end_ids = iv[2]
+                        if isinstance(raw_end_ids, (list, tuple)) and c_fid in raw_end_ids:
+                            return True
+        return False
+
     for src, doc in receipt_failures.items():
         if isinstance(doc, dict):
             fid = str(doc.get("failure_id") or "")
             f_start = _parse_iso_dt(doc.get("window_start"))
             f_end = _parse_iso_dt(doc.get("window_end"))
             prev_src = prev_sources_map.get(src) if isinstance(prev_sources_map.get(src), dict) else {}
-            prev_obs_id = str(prev_src.get("last_observed_failure_id") or "")
-            covered_by_observed_window = False
-            escalating_over_warning = (
-                previous_state.get("active_outage") is True
-                and previous_state.get("outage_category") in _NON_STOP_WARNING_CATEGORIES
-                and _is_committed_only_snapshot(doc)
-            )
-            if f_start is not None and f_end is not None:
-                obs_wins = prev_src.get("observed_failure_windows")
-                if isinstance(obs_wins, list):
-                    for iv in obs_wins:
-                        if not isinstance(iv, (list, tuple)) or len(iv) < 2:
-                            continue
-                        iv_s = _parse_iso_dt(iv[0])
-                        iv_e = _parse_iso_dt(iv[1])
-                        if iv_s is None or iv_e is None:
-                            continue
-                        if iv_s <= f_start and f_end < iv_e and not escalating_over_warning:
-                            covered_by_observed_window = True
-                            break
-                        if iv_s <= f_start and f_end == iv_e and fid and len(iv) >= 3:
-                            raw_end_ids = iv[2]
-                            if isinstance(raw_end_ids, (list, tuple)) and fid in raw_end_ids:
-                                covered_by_observed_window = True
-                                break
-            already_seen = (
-                bool(fid and fid in seen_failure_set)
-                or bool(fid and prev_obs_id and fid == prev_obs_id)
-                or covered_by_observed_window
-            )
-            if already_seen:
+            if _is_failure_doc_seen(doc, prev_src):
+                lw = doc.get("later_warning")
+                lw_fid = str(lw.get("failure_id") or "") if isinstance(lw, dict) else ""
+                if (
+                    isinstance(lw, dict)
+                    and _snapshot_fail_flag(lw) == 1
+                    and not _is_failure_doc_seen(lw, prev_src)
+                ):
+                    lw_start = _parse_iso_dt(lw.get("window_start"))
+                    lw_end = _parse_iso_dt(lw.get("window_end"))
+                    if lw_fid:
+                        new_observed_failure_ids[src] = lw_fid
+                    if lw_fid or lw_end is not None:
+                        new_observed_failure_meta[src] = (
+                            lw_fid,
+                            lw_start,
+                            lw_end,
+                            _is_committed_only_snapshot(lw),
+                        )
+                    clear_failure_targets[src] = (fid, lw_fid)
+                    effective_receipt_failures[src] = lw
+                    continue
                 effective_receipt_failures[src] = None
                 if redis_client is not None and fid:
-                    _clear_preview_receipt_failure(redis_client, src, fid)
+                    _clear_preview_receipt_failure(
+                        redis_client,
+                        src,
+                        fid,
+                        expected_later_warning_id=lw_fid,
+                    )
                 continue
             if fid:
                 new_observed_failure_ids[src] = fid
+                clear_failure_targets[src] = (fid, "")
             if fid or f_end is not None:
-                new_observed_failure_meta[src] = (fid, f_start, f_end)
+                new_observed_failure_meta[src] = (
+                    fid,
+                    f_start,
+                    f_end,
+                    _is_committed_only_snapshot(doc),
+                )
         effective_receipt_failures[src] = doc
 
     result = evaluate_dnpl_alert(
@@ -3381,7 +3473,7 @@ def run_dnpl_alert_check(
                 if isinstance(next_state.get("sources"), dict)
                 else {}
             )
-            for f_src, (f_id, f_start, f_end) in new_observed_failure_meta.items():
+            for f_src, (f_id, f_start, f_end, f_is_severe) in new_observed_failure_meta.items():
                 if f_end is None:
                     continue
                 cur_ns = dict(ns_sources.get(f_src)) if isinstance(ns_sources.get(f_src), dict) else {}
@@ -3399,6 +3491,11 @@ def run_dnpl_alert_check(
                         cur_ns.get("observed_failure_windows"),
                         [win_entry],
                     )
+                    if f_is_severe:
+                        cur_ns["observed_severe_windows"] = _merge_observed_failure_windows(
+                            cur_ns.get("observed_severe_windows"),
+                            [win_entry],
+                        )
                 ns_sources[f_src] = cur_ns
             next_state["sources"] = ns_sources
         next_state["monitor_instance_id"] = instance_id
@@ -3436,9 +3533,14 @@ def run_dnpl_alert_check(
                     new_failure_ids=list(new_observed_failure_ids.values()),
                     new_observed_windows=new_observed_windows,
                 )
-            if persist_status in ("written", "already_acked") and new_observed_failure_ids:
-                for f_src, f_id in new_observed_failure_ids.items():
-                    _clear_preview_receipt_failure(redis_client, f_src, f_id)
+            if persist_status in ("written", "already_acked") and clear_failure_targets:
+                for f_src, (f_id, lw_id) in clear_failure_targets.items():
+                    _clear_preview_receipt_failure(
+                        redis_client,
+                        f_src,
+                        f_id,
+                        expected_later_warning_id=lw_id,
+                    )
             if persist_status == "written":
                 redis_write_ok = True
             elif persist_status == "already_acked":

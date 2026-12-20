@@ -161,6 +161,22 @@ local function ratchet_failure()
   end
   local old_f_end = tonumber(ef.window_end_ms) or 0
   local old_f_emit = tonumber(ef.emitted_at_ms) or 0
+  local function is_newer_or_eq(cand, cur)
+    local ce = tonumber(cand.window_end_ms) or 0
+    local cm = tonumber(cand.emitted_at_ms) or 0
+    local oe = tonumber(cur.window_end_ms) or 0
+    local om = tonumber(cur.emitted_at_ms) or 0
+    return ce > oe or (ce == oe and cm >= om)
+  end
+  local function strip_later_warning(tbl)
+    local out = {}
+    for k, v in pairs(tbl) do
+      if k ~= 'later_warning' then
+        out[k] = v
+      end
+    end
+    return out
+  end
   local ef_pub = tonumber(ef.published)
   local ef_com = tonumber(ef.committed) or 0
   local ef_ref = tonumber(ef.authority_refused) or 0
@@ -170,17 +186,32 @@ local function ratchet_failure()
   local new_ref = tonumber(fdoc.authority_refused) or 0
   local new_committed_only = (new_pub == 0 and (new_com > 0 or new_ref > 0))
   -- Never let a lesser warning (preview_errors / authority_refused while publishing)
-  -- overwrite an unseen committed_only_fallback failure latch.
+  -- overwrite an unseen committed_only_fallback failure latch; instead preserve the
+  -- newest warning in ef.later_warning so a failed clear cannot hide it.
   if ef_committed_only and not new_committed_only then
+    local cand_lw = strip_later_warning(fdoc)
+    if type(ef.later_warning) ~= 'table' or is_newer_or_eq(cand_lw, ef.later_warning) then
+      ef.later_warning = cand_lw
+      redis.call('SET', fail_key, cjson.encode(ef), 'EX', fail_ttl_s)
+    end
     return
   end
   -- Symmetric priority: let a committed_only_fallback failure replace a lesser warning
-  -- even when the committed_only snapshot is older (e.g. delayed write / shutdown timeout).
+  -- even when the committed_only snapshot is older (e.g. delayed write / shutdown timeout),
+  -- preserving the newest warning in fdoc.later_warning.
   if new_committed_only and not ef_committed_only then
+    local best_lw = strip_later_warning(ef)
+    if type(ef.later_warning) == 'table' and is_newer_or_eq(ef.later_warning, best_lw) then
+      best_lw = strip_later_warning(ef.later_warning)
+    end
+    fdoc.later_warning = best_lw
     redis.call('SET', fail_key, cjson.encode(fdoc), 'EX', fail_ttl_s)
     return
   end
   if new_end > old_f_end or (new_end == old_f_end and new_emit >= old_f_emit) then
+    if ef_committed_only and type(ef.later_warning) == 'table' and is_newer_or_eq(ef.later_warning, fdoc) then
+      fdoc.later_warning = strip_later_warning(ef.later_warning)
+    end
     redis.call('SET', fail_key, cjson.encode(fdoc), 'EX', fail_ttl_s)
   end
 end
@@ -337,6 +368,62 @@ def should_replace_preview_receipt_failure(
     old_end = int(cur.get("window_end_ms") or 0)
     old_emit = int(cur.get("emitted_at_ms") or 0)
     return new_end > old_end or (new_end == old_end and new_emit >= old_emit)
+
+
+def merge_preview_receipt_failure(
+    existing_raw: Any,
+    candidate: dict[str, Any],
+) -> Optional[dict[str, Any]]:
+    """Pure mirror of ``ratchet_failure()`` including ``later_warning`` preservation."""
+    if _snapshot_fail_flag(candidate) != 1:
+        return None
+    fdoc = {k: v for k, v in candidate.items() if k != "later_warning"}
+    if existing_raw is None:
+        return fdoc
+    if isinstance(existing_raw, dict):
+        cur = existing_raw
+    elif isinstance(existing_raw, (str, bytes)):
+        try:
+            cur = json.loads(existing_raw)
+        except (ValueError, TypeError):
+            return fdoc
+    else:
+        return fdoc
+    if not isinstance(cur, dict):
+        return fdoc
+
+    def _is_newer_or_eq(cand: dict[str, Any], other: dict[str, Any]) -> bool:
+        ce = int(cand.get("window_end_ms") or 0)
+        cm = int(cand.get("emitted_at_ms") or 0)
+        oe = int(other.get("window_end_ms") or 0)
+        om = int(other.get("emitted_at_ms") or 0)
+        return ce > oe or (ce == oe and cm >= om)
+
+    def _strip_lw(doc: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in doc.items() if k != "later_warning"}
+
+    ef_co = _is_committed_only_snapshot(cur)
+    new_co = _is_committed_only_snapshot(fdoc)
+    if ef_co and not new_co:
+        updated = dict(cur)
+        existing_lw = cur.get("later_warning")
+        if not isinstance(existing_lw, dict) or _is_newer_or_eq(fdoc, existing_lw):
+            updated["later_warning"] = fdoc
+            return updated
+        return None
+    if new_co and not ef_co:
+        best_lw = _strip_lw(cur)
+        existing_lw = cur.get("later_warning")
+        if isinstance(existing_lw, dict) and _is_newer_or_eq(existing_lw, best_lw):
+            best_lw = _strip_lw(existing_lw)
+        fdoc["later_warning"] = best_lw
+        return fdoc
+    if _is_newer_or_eq(fdoc, cur):
+        existing_lw = cur.get("later_warning")
+        if ef_co and isinstance(existing_lw, dict) and _is_newer_or_eq(existing_lw, fdoc):
+            fdoc["later_warning"] = _strip_lw(existing_lw)
+        return fdoc
+    return None
 
 
 def _write_preview_receipt_snapshot_sync(
