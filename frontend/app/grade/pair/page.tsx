@@ -7,7 +7,7 @@
  * answers left, right or no difference, saved per slate and pair.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
@@ -64,7 +64,12 @@ function Column({ side, label }: { side: PairSide[]; label: string }) {
 }
 
 function PairSession() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, clearSecret } = useAdminAuth();
+  const isAccountMode = mode === "account";
+  const secretRef = useRef(secret);
+  secretRef.current = secret;
+  const sessionKey = isAccountMode ? `account:${email ?? ""}` : `secret:${secret}`;
+  const sessionGenRef = useRef(0);
   const [ref, setRef] = useState<{ slate: string | null; pair: string | null } | null | undefined>(undefined);
   const [deck, setDeck] = useState<PairDeck | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -80,17 +85,46 @@ function PairSession() {
 
   useEffect(() => {
     setRef(pairTargetFromSearch(window.location.search));
+  }, []);
+
+  useEffect(() => {
+    if (isAccountMode) {
+      setGrader("");
+      return;
+    }
     try {
       setGrader(localStorage.getItem(GRADER_KEY) || "");
     } catch {
       // storage unavailable: the grader types a name
     }
-  }, []);
+  }, [isAccountMode]);
 
   useEffect(() => {
     if (!ref) return;
     let cancelled = false;
-    adminFetchJSON<PairDeck>(pairPath(ref.slate, ref.pair), secret)
+    sessionGenRef.current += 1;
+    setDeck(null);
+    setError(null);
+    setSaved(null);
+    setAlreadyPicked(false);
+    setOpened(null);
+    setTab("left");
+    setSeenRight(false);
+
+    let legacyHeaderName = "";
+    if (!isAccountMode) {
+      try {
+        legacyHeaderName = normalizeGraderName(localStorage.getItem(GRADER_KEY) || "");
+      } catch {
+        legacyHeaderName = "";
+      }
+    }
+    const readInit =
+      !isAccountMode && legacyHeaderName
+        ? { headers: { "X-Grader-Name": encodeURIComponent(legacyHeaderName) } }
+        : undefined;
+
+    adminFetchJSON<PairDeck>(pairPath(ref.slate, ref.pair), secretRef.current, readInit)
       .then((d) => {
         if (cancelled) return;
         // Defense in depth: the bare morning link never shows yesterday's slate.
@@ -99,6 +133,7 @@ function PairSession() {
           return;
         }
         setDeck(d);
+        setAlreadyPicked(d.already_picked === true);
       })
       .catch((e: unknown) => {
         if (cancelled) return;
@@ -110,44 +145,64 @@ function PairSession() {
     return () => {
       cancelled = true;
     };
-  }, [ref, secret, clearSecret]);
+  }, [ref, sessionKey, isAccountMode, clearSecret]);
 
   const pick = async (choice: PairChoice) => {
-    const name = normalizeGraderName(grader);
-    if (!deck || !name || saving || opened === null || saved || alreadyPicked) return;
+    const legacyName = isAccountMode ? "" : normalizeGraderName(grader);
+    if (!deck || (!isAccountMode && !legacyName) || saving || opened === null || saved || alreadyPicked) return;
+    const myGen = sessionGenRef.current;
     setSaving(true);
     setError(null);
     try {
-      try {
-        localStorage.setItem(GRADER_KEY, name);
-      } catch {
-        // not remembered; nothing else changes
+      if (!isAccountMode) {
+        try {
+          localStorage.setItem(GRADER_KEY, legacyName);
+        } catch {
+          // not remembered; nothing else changes
+        }
       }
       const body = JSON.stringify({
         slate_id: deck.slate_id,
         pair: deck.pair,
-        grader: name,
+        grader: legacyName,
         choice,
         opened_discover_today: opened === true,
       });
       const res = await saveWithOneRetry(
-        () => adminFetch("/api/admin/ranking/pair-picks", secret, { method: "POST", headers: { "Content-Type": "application/json" }, body }),
+        () => adminFetch("/api/admin/ranking/pair-picks", secretRef.current, { method: "POST", headers: { "Content-Type": "application/json" }, body }),
         (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       );
+      if (myGen !== sessionGenRef.current) return;
       if (res.status === 409) {
-        // The refused choice is not what was saved; say only that the first stands.
-        setAlreadyPicked(true);
+        const rawText = await res.text().catch(() => "");
+        if (myGen !== sessionGenRef.current) return;
+        let detail = "";
+        try {
+          const parsed = JSON.parse(rawText) as { detail?: unknown };
+          if (typeof parsed?.detail === "string") detail = parsed.detail;
+        } catch {
+          detail = "";
+        }
+        if (detail === "already picked") {
+          // Only a verified earlier choice can show completion; other 409s stay errors.
+          setAlreadyPicked(true);
+          return;
+        }
+        setError(`Not saved (409): ${(detail || rawText).slice(0, 200)}`);
         return;
       }
       if (!res.ok) {
-        setError(`Not saved (${res.status}): ${(await res.text()).slice(0, 200)}`);
+        const errText = (await res.text()).slice(0, 200);
+        if (myGen !== sessionGenRef.current) return;
+        setError(`Not saved (${res.status}): ${errText}`);
         return;
       }
       setSaved(choice);
     } catch {
+      if (myGen !== sessionGenRef.current) return;
       setError("Not saved: the network dropped. Try again.");
     } finally {
-      setSaving(false);
+      if (myGen === sessionGenRef.current) setSaving(false);
     }
   };
 
@@ -157,7 +212,7 @@ function PairSession() {
   if (error && !deck) return <Shell><p className="text-sm text-text-secondary">{error}</p></Shell>;
   if (!deck) return <Shell><p className="text-sm text-text-muted animate-pulse">Loading the two card lists…</p></Shell>;
 
-  const canPick = !!normalizeGraderName(grader) && opened !== null && !saved && !alreadyPicked && !saving;
+  const canPick = (isAccountMode || !!normalizeGraderName(grader)) && opened !== null && !saved && !alreadyPicked && !saving;
   const captureDay = formatCaptureDayPt(deck.captured_at);
   const count = deck.left.length;
   const countWord = count === 10 ? "ten" : String(count);
@@ -182,7 +237,7 @@ function PairSession() {
           ? "Pick first, then grade Step 2 (the deck) and Step 3 (extra set, if any)."
           : "Pick first, then grade this slate's deck."}
       </p>
-      {!normalizeGraderName(grader) && (
+      {!isAccountMode && !normalizeGraderName(grader) && (
         <input
           className="mt-3 w-full max-w-sm rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
           placeholder="Your name"

@@ -1778,19 +1778,31 @@ async def get_pair(
         raise HTTPException(status_code=404, detail=f"no pair {pair!r} for this slate")
     served, candidate = _pair_sides(row, list(keys))
     left, right = (candidate, served) if candidate_on_left(row["slate_id"], pair) else (served, candidate)
-    return {
+    payload: dict[str, Any] = {
         "slate_id": row["slate_id"],
         "pair": pair,
         "captured_at": row.get("captured_at"),
         "left": left,
         "right": right,
     }
+    resolved_grader = _resolve_label_grader(request, None)
+    if resolved_grader:
+        earlier = (await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == SURFACE_PAIR,
+                RankingGrade.slate_id == row["slate_id"],
+                RankingGrade.item_key == f"pair:{pair}",
+                RankingGrade.grader == resolved_grader,
+            )
+        )).scalars().all()
+        payload["already_picked"] = bool(earlier)
+    return payload
 
 
 class PairPickIn(BaseModel):
     slate_id: str = Field(..., min_length=1, max_length=64)
     pair: str = Field(..., min_length=1, max_length=64)
-    grader: str = Field(..., min_length=1, max_length=40)
+    grader: str = Field("", max_length=40)
     choice: str
     # Amendment 2 of the pass rule: whether he had already opened Discover that
     # morning, stored with the pick in a fixed form the read-back parses.
@@ -1810,14 +1822,21 @@ async def post_pair_pick(
 ) -> dict:
     """Saves the pick as what it means (candidate, served or none), per slate,
     pair and grader. The response says only "ok", never which side won."""
+    from app.routes.admin_utils import account_access_level
+
     _check_admin_secret(secret, request=request)
     if not ranking_snapshots_enabled():
         raise HTTPException(status_code=409, detail="RANKING_SNAPSHOTS is off")
     if body.choice not in PAIR_CHOICES:
         raise HTTPException(status_code=422, detail=f"choice must be one of {PAIR_CHOICES}")
-    grader = " ".join(body.grader.split())
-    if not grader:
-        raise HTTPException(status_code=422, detail="grader needs a name")
+    if account_access_level(request) is not None:
+        grader = _resolve_label_grader(request, None)
+        if not grader:
+            raise HTTPException(status_code=403, detail="authenticated grader required")
+    else:
+        grader = " ".join(body.grader.split())
+        if not grader:
+            raise HTTPException(status_code=422, detail="grader needs a name")
     explicit_pair = load_pairs().get(body.slate_id, {}).get(body.pair)
     pair_card: dict[str, Any]
     missing_reason = "card_unavailable"
@@ -1919,7 +1938,13 @@ async def get_pair_picks(
             "opened_discover_today": {"yes": True, "no": False}.get(opened),
             "graded_at": r.graded_at.isoformat() if r.graded_at else None,
         })
-    return {"slate_id": slate_id, "surface": SURFACE_PAIR, "picks": picks}
+    resolved_grader = _resolve_label_grader(request, None)
+    return {
+        "slate_id": slate_id,
+        "surface": SURFACE_PAIR,
+        "picks": picks,
+        "current_grader": resolved_grader or None,
+    }
 
 
 # ── #11937: 100 frozen blind size-pairs ("which of these two is bigger?") ──
