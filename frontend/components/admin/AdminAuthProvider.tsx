@@ -241,31 +241,36 @@ export default function AdminAuthProvider({
       const myRefreshGen = ++refreshGenRef.current;
       try {
         const token = await (await import("@/lib/firebase")).getIdToken();
-        if (cancelled || myRefreshGen !== refreshGenRef.current) return;
+        if (cancelled) return;
         if (!token) {
           recheckAccess();
           return;
         }
+        if (myRefreshGen !== refreshGenRef.current) return;
         if (token === authSecretRef.current) return;
         const body = await adminFetchJSON("/api/admin/access-levels/me", token);
-        if (cancelled || myRefreshGen !== refreshGenRef.current) return;
+        if (cancelled) return;
         const refreshed = readAccessWhoami(body, token);
-        if (
+        const isSameAccountAuthorized = Boolean(
           refreshed &&
-          accessLevelMeets(refreshed.accessLevel, minLevel) &&
-          refreshed.userId !== null &&
-          refreshed.userId === resolvedUserIdRef.current
-        ) {
-          setAuth((prev) => adminAuthRefreshToken(prev, token));
-        } else {
+            accessLevelMeets(refreshed.accessLevel, minLevel) &&
+            refreshed.userId !== null &&
+            refreshed.userId === resolvedUserIdRef.current,
+        );
+        if (!isSameAccountAuthorized) {
           // Different account, missing user id, or unauthorized credential:
-          // never swap another grader's token onto this form.
+          // immediately unmount A and re-probe even if a newer refresh is still
+          // pending, so A cannot submit or retry while the second lookup hangs.
           recheckAccess();
+          return;
+        }
+        if (myRefreshGen === refreshGenRef.current) {
+          setAuth((prev) => adminAuthRefreshToken(prev, token));
         }
       } catch {
         // A failed refresh probe is never allowed to swap credentials;
         // re-probe if the active token cannot be verified.
-        if (!cancelled && myRefreshGen === refreshGenRef.current) recheckAccess();
+        if (!cancelled) recheckAccess();
       }
     };
 
