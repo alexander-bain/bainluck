@@ -319,3 +319,140 @@ async def test_a_reentry_waiter_cancelled_as_granted_passes_the_lock_on():
         await re1
     await asyncio.wait_for(ord1, 1)
     assert order == ["ord1"] and not lock.locked()
+
+
+# ── pool-aware parked clean connections (Call 527) ──────────────────────────
+
+@pytest.mark.asyncio
+async def test_urgent_is_independent_requires_known_distinct_pools():
+    lock = PriorityLock()
+    pool_a, pool_b = object(), object()
+    assert lock.urgent_is_independent(pool_a) is False  # no urgent waiter
+
+    await lock.acquire()
+    # Distinct pool waiter -> independent
+    u_b = asyncio.create_task(lock.acquire(urgent=True, pool=pool_b))
+    await asyncio.sleep(0)
+    assert lock.urgent_is_independent(pool_a) is True
+    assert lock.urgent_is_independent(pool_b) is False
+    assert lock.urgent_is_independent(None) is False
+
+    # Adding an uncertain (pool=None) urgent waiter makes it non-independent
+    u_none = asyncio.create_task(lock.acquire(urgent=True, pool=None))
+    await asyncio.sleep(0)
+    assert lock.urgent_is_independent(pool_a) is False
+
+    u_none.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await u_none
+    assert lock.urgent_is_independent(pool_a) is True
+
+    # Adding a same-pool urgent waiter makes it non-independent
+    u_a = asyncio.create_task(lock.acquire(urgent=True, pool=pool_a))
+    await asyncio.sleep(0)
+    assert lock.urgent_is_independent(pool_a) is False
+
+    u_a.cancel()
+    u_b.cancel()
+    for t in (u_a, u_b):
+        with pytest.raises(asyncio.CancelledError):
+            await t
+    lock.release()
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_register_parked_rejects_same_pool_or_uncertain_urgent():
+    lock = PriorityLock()
+    pool_a, pool_b = object(), object()
+    await lock.acquire()
+    calls = []
+
+    def cb():
+        calls.append(1)
+        return None
+
+    assert lock.register_parked(pool_a, cb) is None  # no urgent waiter
+    u_a = asyncio.create_task(lock.acquire(urgent=True, pool=pool_a))
+    await asyncio.sleep(0)
+    assert lock.register_parked(pool_a, cb) is None
+    assert lock.register_parked(None, cb) is None
+    assert calls == []  # caller keeps ownership when None returned
+
+    tok = lock.register_parked(pool_b, cb)
+    assert tok is not None
+    lock.unregister_parked(tok)
+    lock.unregister_parked(tok)  # idempotent
+    lock.unregister_parked(None)
+
+    u_a.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await u_a
+    lock.release()
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_urgent_arrival_evicts_same_pool_and_none_but_keeps_distinct_pool():
+    lock = PriorityLock()
+    pool_a, pool_b, pool_c = object(), object(), object()
+    await lock.acquire()
+    u_b = asyncio.create_task(lock.acquire(urgent=True, pool=pool_b))
+    await asyncio.sleep(0)
+
+    released = []
+
+    def make_cb(label):
+        def _cb():
+            async def _rel():
+                await asyncio.sleep(0.01)
+                released.append(label)
+            return asyncio.create_task(_rel())
+        return _cb
+
+    tok_a = lock.register_parked(pool_a, make_cb("a"))
+    tok_c = lock.register_parked(pool_c, make_cb("c"))
+    assert tok_a is not None and tok_c is not None
+
+    # Opposite-pool urgent arrives: neither a nor c is evicted
+    u_b2 = asyncio.create_task(lock.acquire(urgent=True, pool=pool_b))
+    await asyncio.sleep(0.02)
+    assert released == []
+
+    # Same-pool urgent arrives: evicts ONLY a before waiting
+    u_a = asyncio.create_task(lock.acquire(urgent=True, pool=pool_a))
+    await asyncio.sleep(0.03)
+    assert released == ["a"]
+
+    # Uncertain (pool=None) urgent arrives: evicts remaining c before waiting
+    u_none = asyncio.create_task(lock.acquire(urgent=True, pool=None))
+    await asyncio.sleep(0.03)
+    assert released == ["a", "c"]
+
+    for t in (u_b, u_b2, u_a, u_none):
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+    lock.release()
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_urgent_arrival_survives_eviction_task_error_and_fast_path():
+    lock = PriorityLock()
+    pool_a = object()
+
+    def failing_cb():
+        async def _rel():
+            await asyncio.sleep(0)
+            raise OSError("release failed")
+        t = asyncio.create_task(_rel())
+        t.add_done_callback(lambda done: done.exception() if not done.cancelled() else None)
+        return t
+
+    # Even on an unlocked lock (fast path), urgent(pool=pool_a) evicts matching parked entry.
+    lock._parked.append((pool_a, failing_cb))
+    async with lock.urgent(pool=pool_a):
+        assert lock.locked()
+        assert lock._parked == []
+    assert not lock.locked()

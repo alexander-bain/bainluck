@@ -39,13 +39,76 @@ class PriorityLock:
         self._waiters: collections.deque = collections.deque()
         self._reentry: collections.deque = collections.deque()
         self._urgent: collections.deque = collections.deque()
+        self._parked: list = []
 
     def locked(self) -> bool:
         return self._locked
 
-    async def acquire(self, urgent: bool = False, *, reentry: bool = False) -> bool:
+    def _evict_parked_for(self, pool) -> list:
+        """Pop parked entries matching ``pool`` (or all when ``pool`` is None)."""
+        if not self._parked:
+            return []
+        kept = []
+        tasks = []
+        for token in self._parked:
+            parked_pool, release_cb = token
+            if pool is None or parked_pool is None or parked_pool is pool:
+                task = release_cb()
+                if task is not None:
+                    tasks.append(task)
+            else:
+                kept.append(token)
+        self._parked = kept
+        return tasks
+
+    def urgent_is_independent(self, pool) -> bool:
+        """True iff ``pool`` is known and every live urgent waiter uses a different pool."""
+        if pool is None:
+            return False
+        saw_live = False
+        for waiter, waiter_pool in self._urgent:
+            if waiter.done():
+                continue
+            saw_live = True
+            if waiter_pool is None or waiter_pool is pool:
+                return False
+        return saw_live
+
+    def register_parked(self, pool, release_cb):
+        """Register a parked clean connection while only independent urgents wait.
+
+        Returns an opaque token for ``unregister_parked``, or ``None`` if parking
+        is unsafe (unknown pool or a same-pool/uncertain urgent waiter is already
+        queued). Returning ``None`` leaves ownership with the caller.
+        """
+        if not self.urgent_is_independent(pool):
+            return None
+        token = (pool, release_cb)
+        self._parked.append(token)
+        return token
+
+    def unregister_parked(self, token) -> None:
+        if token is None:
+            return
+        with contextlib.suppress(ValueError):
+            self._parked.remove(token)
+
+    async def acquire(
+        self, urgent: bool = False, *, reentry: bool = False, pool=None
+    ) -> bool:
         if not self._locked and not self._waiters and not self._reentry and not self._urgent:
             self._locked = True
+            if urgent and self._parked:
+                release_tasks = self._evict_parked_for(pool)
+                if release_tasks:
+                    try:
+                        await asyncio.gather(
+                            *(asyncio.shield(t) for t in release_tasks),
+                            return_exceptions=True,
+                        )
+                    except asyncio.CancelledError:
+                        self.release()
+                        raise
             return True
         if urgent:
             queue = self._urgent
@@ -54,8 +117,15 @@ class PriorityLock:
         else:
             queue = self._waiters
         waiter = asyncio.get_running_loop().create_future()
-        queue.append(waiter)
+        entry = (waiter, pool) if urgent else waiter
+        queue.append(entry)
+        release_tasks = self._evict_parked_for(pool) if urgent else []
         try:
+            if release_tasks:
+                await asyncio.gather(
+                    *(asyncio.shield(t) for t in release_tasks),
+                    return_exceptions=True,
+                )
             await waiter
         except asyncio.CancelledError:
             if waiter.done() and not waiter.cancelled():
@@ -63,7 +133,7 @@ class PriorityLock:
                 self.release()
             else:
                 with contextlib.suppress(ValueError):
-                    queue.remove(waiter)
+                    queue.remove(entry)
             raise
         return True
 
@@ -72,14 +142,15 @@ class PriorityLock:
             raise RuntimeError("Lock is not acquired.")
         for queue in (self._urgent, self._reentry, self._waiters):
             while queue:
-                waiter = queue.popleft()
+                item = queue.popleft()
+                waiter = item[0] if isinstance(item, tuple) else item
                 if not waiter.done():
                     waiter.set_result(True)  # ownership moves; still locked
                     return
         self._locked = False
 
     def urgent_waiting(self) -> bool:
-        return any(not waiter.done() for waiter in self._urgent)
+        return any(not waiter.done() for waiter, _pool in self._urgent)
 
     async def yield_to_urgent(self) -> bool:
         """Holder only: when an urgent waiter is queued, hand it the lock and
@@ -109,8 +180,8 @@ class PriorityLock:
         self.release()
 
     @contextlib.asynccontextmanager
-    async def urgent(self):
-        await self.acquire(urgent=True)
+    async def urgent(self, pool=None):
+        await self.acquire(urgent=True, pool=pool)
         try:
             yield
         finally:
