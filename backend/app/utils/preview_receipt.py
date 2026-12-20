@@ -129,6 +129,7 @@ local ttl_s = tonumber(ARGV[2])
 local new_end = tonumber(ARGV[3]) or 0
 local new_emit = tonumber(ARGV[4]) or 0
 local new_fail = tonumber(ARGV[5]) or 0
+local new_partial = tonumber(ARGV[6]) or 0
 
 if not cur_raw then
   redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
@@ -149,8 +150,16 @@ local old_pub = tonumber(cur.published)
 local old_com = tonumber(cur.committed) or 0
 local old_committed_only = (old_pub == 0 and old_com > 0)
 local old_fail = (old_err > 0 or old_ref > 0 or old_committed_only) and 1 or 0
+local old_partial = (cur.partial == true) and 1 or 0
 
 if new_end < old_end then
+  if old_partial == 1 and old_fail == 0 and new_fail == 1 and new_partial == 0 and (old_end - new_end) < 60000 then
+    redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
+    return 1
+  end
+  return 0
+end
+if old_fail == 1 and new_fail == 0 and new_partial == 1 then
   return 0
 end
 if new_end == old_end then
@@ -213,12 +222,22 @@ def should_replace_preview_receipt(
     new_end = int(candidate.get("window_end_ms") or 0)
     new_emit = int(candidate.get("emitted_at_ms") or 0)
     new_fail = _snapshot_fail_flag(candidate)
+    new_partial = 1 if candidate.get("partial") is True else 0
 
     old_end = int(cur.get("window_end_ms") or 0)
     old_emit = int(cur.get("emitted_at_ms") or 0)
     old_fail = _snapshot_fail_flag(cur)
+    old_partial = 1 if cur.get("partial") is True else 0
 
     if new_end < old_end:
+        return (
+            old_partial == 1
+            and old_fail == 0
+            and new_fail == 1
+            and new_partial == 0
+            and (old_end - new_end) < 60000
+        )
+    if old_fail == 1 and new_fail == 0 and new_partial == 1:
         return False
     if new_end == old_end:
         if old_fail == 1 and new_fail == 0:
@@ -234,6 +253,7 @@ def _write_preview_receipt_snapshot_sync(
     window_end_ms: int,
     emitted_at_ms: int,
     fail_flag: int,
+    partial_flag: int = 0,
 ) -> int:
     from app.tasks.redis_state import get_redis_client
 
@@ -248,6 +268,7 @@ def _write_preview_receipt_snapshot_sync(
             window_end_ms,
             emitted_at_ms,
             fail_flag,
+            partial_flag,
         )
     )
 
@@ -265,6 +286,7 @@ async def _write_preview_receipt_snapshot(snapshot: dict[str, Any]) -> None:
                 int(snapshot.get("window_end_ms") or 0),
                 int(snapshot.get("emitted_at_ms") or 0),
                 _snapshot_fail_flag(snapshot),
+                1 if snapshot.get("partial") is True else 0,
             ),
             timeout=PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
         )
@@ -506,18 +528,18 @@ class PreviewReceipt:
             return
         if final and wall >= self._start + size:
             # Close the completed minute first so the trailing slice never exceeds 60 s.
-            self._emit(self._start + size)
+            self._emit(self._start + size, final=False)
             self._start = math.floor(wall / size) * size
             self._from = self._start
         window_end = wall if final else self._start + size
-        self._emit(window_end)
+        self._emit(window_end, final=final)
         if final:
             self._start = None
             return
         self._start = math.floor(wall / size) * size
         self._from = self._start
 
-    def _emit(self, window_end: float) -> None:
+    def _emit(self, window_end: float, *, final: bool = False) -> None:
         now = self._mono()
         unpreviewed = [eid for eid, mark in self._awaiting.items()
                        if now - mark.recv_mono > PREVIEW_RECEIPT_AWAIT_S]
@@ -577,6 +599,7 @@ class PreviewReceipt:
             "emitted_at": _iso(emitted_wall),
             "emitted_at_ms": int(round(emitted_wall * 1000)),
             "dyno": _safe_dyno(os.getenv("DYNO")),
+            "partial": bool(final),
         }
         self._emit_snapshot(snapshot)
         self.lines += 1
