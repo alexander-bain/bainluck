@@ -487,7 +487,7 @@ local function preserve_on_superseded()
   if old_active == 1 and new_active == 1 then
     local ok_n, nxt = pcall(cjson.decode, payload)
     if ok_n and type(nxt) == 'table' then
-      if old_acked == 1 and new_acked == 0 and is_escalation_over_warning(cur.outage_category, nxt.outage_category) then
+      if (old_acked == 1 or cur.outage_category == 'unavailable_evidence') and new_acked == 0 and is_escalation_over_warning(cur.outage_category, nxt.outage_category) then
         return
       end
       ratchet_evidence(cur, nxt, false)
@@ -648,6 +648,24 @@ if new_ms < old_ms then
       return 1
     end
   end
+  if old_active == 1 and new_active == 1 and new_acked == 0
+     and (old_acked == 1 or cur.outage_category == 'unavailable_evidence') then
+    local ok_n, nxt = pcall(cjson.decode, payload)
+    if ok_n and type(nxt) == 'table' and is_escalation_over_warning(cur.outage_category, nxt.outage_category) then
+      nxt.state_updated_at_ms = math.max(old_ms, new_ms)
+      local best_ts = max_iso(cur.state_updated_at, nxt.state_updated_at)
+      if best_ts ~= nil then
+        nxt.state_updated_at = best_ts
+      end
+      ratchet_evidence(nxt, cur, true)
+      local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
+      if seen ~= nil then
+        nxt.seen_failure_ids = seen
+      end
+      redis.call('SET', KEYS[1], cjson.encode(nxt), 'EX', ttl_s)
+      return 1
+    end
+  end
   preserve_on_superseded()
   return 0
 end
@@ -777,7 +795,7 @@ if new_active == 1 and new_acked == 1 then
 end
 if new_ms == old_ms then
   local same_ms_escalation = false
-  if old_active == 1 and old_acked == 1 and new_active == 1 and new_acked == 0 then
+  if old_active == 1 and (old_acked == 1 or cur.outage_category == 'unavailable_evidence') and new_active == 1 and new_acked == 0 then
     local ok_e, nxt_e = pcall(cjson.decode, payload)
     if ok_e and type(nxt_e) == 'table' then
       same_ms_escalation = is_escalation_over_warning(cur.outage_category, nxt_e.outage_category)
@@ -866,7 +884,7 @@ def _is_state_superseded(
         old_cat = existing.get("outage_category")
         same_ms_escalation = (
             old_active
-            and existing.get("fail_acknowledged") is True
+            and (existing.get("fail_acknowledged") is True or old_cat == "unavailable_evidence")
             and new_active
             and not new_acked
             and old_cat in _NON_STOP_WARNING_CATEGORIES
@@ -1535,6 +1553,36 @@ def _persist_monitor_state_monotonic(
                     except Exception:
                         logger.debug("dnpl_alert_monitor bumped ack persist failed", exc_info=True)
                         return ("error", "")
+                if (
+                    new_epoch >= old_epoch
+                    and old_active
+                    and new_active
+                    and not new_acked
+                    and (old_acked or existing.get("outage_category") == "unavailable_evidence")
+                    and existing.get("outage_category") in _NON_STOP_WARNING_CATEGORIES
+                    and next_state.get("outage_category") in _ESCALATION_OVER_PREVIEW_ERRORS
+                ):
+                    accepted = _ratchet_active_outage_evidence(
+                        next_state,
+                        existing,
+                        incoming_seen_ids=new_failure_ids,
+                        incoming_windows=new_observed_windows,
+                        cur_is_donor=True,
+                    )
+                    accepted["state_updated_at_ms"] = max(old_ms, new_ms)
+                    best_ts = _max_iso_str(existing.get("state_updated_at"), accepted.get("state_updated_at"))
+                    if best_ts is not None:
+                        accepted["state_updated_at"] = best_ts
+                    try:
+                        redis_client.set(
+                            MONITOR_STATE_REDIS_KEY,
+                            json.dumps(accepted),
+                            ex=MONITOR_STATE_REDIS_TTL_S,
+                        )
+                        return ("written", written_token)
+                    except Exception:
+                        logger.debug("dnpl_alert_monitor escalation persist failed", exc_info=True)
+                        return ("error", "")
             if _is_state_superseded(
                 existing,
                 new_ms,
@@ -1546,7 +1594,7 @@ def _persist_monitor_state_monotonic(
             ):
                 if old_active and new_active:
                     skip_escalation_burn = (
-                        existing.get("fail_acknowledged") is True
+                        (existing.get("fail_acknowledged") is True or existing.get("outage_category") == "unavailable_evidence")
                         and not new_acked
                         and existing.get("outage_category") in _NON_STOP_WARNING_CATEGORIES
                         and next_state.get("outage_category") in _ESCALATION_OVER_PREVIEW_ERRORS
