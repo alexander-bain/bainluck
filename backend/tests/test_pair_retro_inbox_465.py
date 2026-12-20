@@ -3058,3 +3058,130 @@ async def test_unanswered_case_wording_change_after_first_save_returns_404(
     finally:
         app.dependency_overrides.clear()
         db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case_count", [5, 12])
+async def test_swapping_sides_within_unanswered_pair_is_refused_before_and_after_save(
+    tmp_path: Path, monkeypatch, case_count: int
+):
+    """B 7879442689 / Coordinator 7879451681: within-pair side swap changes assignment digest."""
+    import copy
+
+    pairs = _pick_unreserved_pairs(case_count)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    cases = []
+    for idx, (l_ext, r_ext) in enumerate(pairs, 1):
+        l_mid = 10500 + case_count * 100 + idx * 2 - 1
+        r_mid = 10500 + case_count * 100 + idx * 2
+        l_title = f"Swap side left {case_count} {idx}"
+        r_title = f"Swap side right {case_count} {idx}"
+        _add_market(db, l_mid, l_ext[0], l_ext[1], l_title, status="closed", topic="weather")
+        _add_market(db, r_mid, r_ext[0], r_ext[1], r_title, status="closed", topic="weather")
+        cases.append(_case_dict(l_mid, l_ext, l_title, r_mid, r_ext, r_title))
+    db.commit()
+
+    manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    cap = min(case_count, pair_retro_inbox.MAX_PAIRS)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            d0 = (
+                await client.get(
+                    "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            offered_sha = d0["assignment_sha256"]
+            first_item = d0["items"][0]
+            saved_idx = next(
+                i
+                for i, c in enumerate(cases[:cap])
+                if any(
+                    pair_retro_inbox._single_id_token(
+                        c[side]["source"], c[side]["external_id"]
+                    )
+                    in first_item["item_key"]
+                    for side in ("left", "right")
+                )
+            )
+            swap_idx = (saved_idx + 1) % cap
+
+            # 1) Swap sides BEFORE first save -> original POST returns 409, zero writes.
+            swapped = copy.deepcopy(cases)
+            swapped[swap_idx]["left"], swapped[swap_idx]["right"] = (
+                swapped[swap_idx]["right"],
+                swapped[swap_idx]["left"],
+            )
+            _write_manifest(tmp_path, "v1", swapped)
+            r_pre = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": offered_sha,
+                    "item_key": first_item["item_key"],
+                    "position": first_item["position"],
+                    "answer": "keep",
+                },
+            )
+            assert r_pre.status_code == 409
+            assert db.query(RankingGrade).filter_by(slate_id="label-pair-retro-v1").count() == 0
+
+            # 2) Restore and reverse only the selected list order -> safe (200).
+            reversed_selected = list(reversed(cases[:cap])) + cases[cap:]
+            _write_manifest(tmp_path, "v1", reversed_selected)
+            r_rev = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_rev.status_code == 200
+            assert r_rev.json()["assignment_sha256"] == offered_sha
+
+            # 3) Restore original, save first item (200).
+            _write_manifest(tmp_path, "v1", cases)
+            r_ok = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": offered_sha,
+                    "item_key": first_item["item_key"],
+                    "position": first_item["position"],
+                    "answer": "keep",
+                },
+            )
+            assert r_ok.status_code == 200
+
+            # 4) Swap sides AFTER first save -> detail and summary return 404 (no new keys).
+            _write_manifest(tmp_path, "v1", swapped)
+            r_det_404 = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_det_404.status_code == 404
+            r_sum_404 = await client.get(
+                "/api/admin/ranking/label/summary",
+                params={"batch_id": "label-pair-retro-v1"},
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_sum_404.status_code == 404
+
+            # 5) Restore original -> 200 and exact progress preserved (1 / cap*3).
+            _write_manifest(tmp_path, "v1", cases)
+            r_restored = await client.get(
+                "/api/admin/ranking/label/summary",
+                params={"batch_id": "label-pair-retro-v1"},
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_restored.status_code == 200
+            assert r_restored.json()["total_items"] == cap * 3
+            assert r_restored.json()["done_count"] == 1
+    finally:
+        app.dependency_overrides.clear()
+        db.close()

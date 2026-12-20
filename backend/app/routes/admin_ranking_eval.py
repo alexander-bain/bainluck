@@ -4795,12 +4795,6 @@ async def post_unified_label_answer(
             allowed_categories=allowed_categories,
         )
         item = {it["item_key"]: it for it in fallback_mixed}.get(body.item_key)
-    if item is None or (
-        body.batch_id != BATCH_RODEO_IN_PLAY and item["position"] != body.position
-    ):
-        raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
-
-    item_kind = str(item.get("kind") or "")
     if body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
         expected_assignment = spec.get("assigned_membership_sha256")
         if (
@@ -4812,6 +4806,12 @@ async def post_unified_label_answer(
                 status_code=409,
                 detail="This set changed. Reload the inbox before answering.",
             )
+    if item is None or (
+        body.batch_id != BATCH_RODEO_IN_PLAY and item["position"] != body.position
+    ):
+        raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
+
+    item_kind = str(item.get("kind") or "")
     if (
         body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX)
         and item_kind == "compare_pair"

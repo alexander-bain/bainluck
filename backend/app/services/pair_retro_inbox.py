@@ -80,12 +80,12 @@ def _pair_id_token(left: MarketKey, right: MarketKey) -> str:
 
 
 def _assigned_membership_sha256(assigned_cases: Collection[Mapping[str, Any]]) -> str:
-    """Order-independent digest of the full assigned pair set (identity + wording)."""
+    """List-order-independent digest preserving displayed side order within each pair."""
     entries = []
     for case in assigned_cases:
         left = case["left"]
         right = case["right"]
-        pair_norm = sorted(
+        entries.append(
             [
                 [
                     left["source"],
@@ -101,7 +101,6 @@ def _assigned_membership_sha256(assigned_cases: Collection[Mapping[str, Any]]) -
                 ],
             ]
         )
-        entries.append(pair_norm)
     entries.sort()
     return _sha256_text(json.dumps(entries, separators=(",", ":")))
 

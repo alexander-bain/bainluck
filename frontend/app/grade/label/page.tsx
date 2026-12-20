@@ -312,11 +312,16 @@ function isValidTrackedSummary(
       if (opts.sessionRoleMinCounts) {
         const sMap = retro.by_role.single as Record<string, number>;
         const pMap = retro.by_role.pair as Record<string, number>;
+        let singleShortfall = 0;
         for (const [bucket, minVal] of Object.entries(opts.sessionRoleMinCounts.single)) {
-          if ((sMap[bucket] ?? 0) < minVal) return false;
+          singleShortfall += Math.max(0, minVal - (sMap[bucket] ?? 0));
         }
+        let pairShortfall = 0;
         for (const [bucket, minVal] of Object.entries(opts.sessionRoleMinCounts.pair)) {
-          if ((pMap[bucket] ?? 0) < minVal) return false;
+          pairShortfall += Math.max(0, minVal - (pMap[bucket] ?? 0));
+        }
+        if (singleShortfall > withdrawnTriples * 2 || pairShortfall > withdrawnTriples) {
+          return false;
         }
       }
     }
@@ -338,6 +343,41 @@ function isValidTrackedSummary(
       for (const k of otherKeys) {
         if ((topMap[k] ?? 0) !== (retroMap[k] ?? 0)) return false;
       }
+    }
+  }
+
+  if (opts.isPairRetro && opts.sessionRoleMinCounts) {
+    const summaryWithdrawn =
+      isPlainRecord(res.retro_summary) &&
+      isNonNegSafeInt(res.retro_summary.withdrawn_triples)
+        ? res.retro_summary.withdrawn_triples
+        : 0;
+    const maxWithdrawnCards = summaryWithdrawn * 3;
+    const minByBucket: Record<string, number> = {};
+    for (const map of [opts.sessionRoleMinCounts.single, opts.sessionRoleMinCounts.pair]) {
+      for (const [bucket, minVal] of Object.entries(map)) {
+        minByBucket[bucket] = (minByBucket[bucket] ?? 0) + minVal;
+      }
+    }
+    const minGreat = minByBucket.great ?? 0;
+    if (res.great_count !== undefined && minGreat - res.great_count > maxWithdrawnCards) {
+      return false;
+    }
+    if (isPlainRecord(res.answer_counts)) {
+      const topMap = res.answer_counts as Record<string, number>;
+      const topGreat = topMap.great ?? 0;
+      const topPlainKeep = (topMap.keep ?? 0) - topGreat;
+      let totalShortfall = 0;
+      for (const [bucket, minVal] of Object.entries(minByBucket)) {
+        const actual =
+          bucket === "great"
+            ? topGreat
+            : bucket === "plain_keep"
+              ? topPlainKeep
+              : (topMap[bucket] ?? 0);
+        totalShortfall += Math.max(0, minVal - actual);
+      }
+      if (totalShortfall > maxWithdrawnCards) return false;
     }
   }
 
