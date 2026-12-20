@@ -11422,9 +11422,10 @@ class LiveBlendRefresher:
                             raise PreviewSettlementUncertain("authority stopped")
                         return prepared
                     pool = self._client().connection_pool
-                    if _pool_is_saturated(pool):
-                        # Release claim_lock immediately and wait with no socket
-                        # held so neither the other feed nor committed sends starve.
+                    if reentering and _pool_is_saturated(pool):
+                        # Only a batch resuming after yielding releases claim_lock
+                        # on a saturated pool; first-time calls keep master's
+                        # lock-then-checkout order (#16285#issuecomment-7890240175).
                         await lock_stack.aclose()
                         pool_saturated = True
                     else:
@@ -11593,12 +11594,11 @@ class LiveBlendRefresher:
                         self._note_preview_authority_stopped("publication", preview)
                         return
                     pool = self._client().connection_pool
-                    if refused is None and _pool_is_saturated(pool):
-                        # Release claim_lock immediately and wait with no socket
-                        # held so neither the other feed nor committed sends starve.
-                        # Urgent receipt previews keep master's checkout-under-lock
-                        # behavior so they do not lose a slot to ordinary waiters
-                        # between committed waves (#16285#issuecomment-7889945713).
+                    if refused is None and reentering and _pool_is_saturated(pool):
+                        # Only a batch resuming after yielding releases claim_lock
+                        # on a saturated pool; first-time ordinary, settlement, and
+                        # urgent calls keep master's lock-then-checkout order
+                        # (#16285#issuecomment-7889945713 & -7890240175).
                         await lock_stack.aclose()
                         pool_saturated = True
                     else:

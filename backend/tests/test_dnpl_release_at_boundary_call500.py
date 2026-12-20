@@ -1495,3 +1495,248 @@ async def test_checker_7889945713_two_wave_urgent_b_always_succeeds(monkeypatch,
     assert not lock.locked()
     assert len(pool1._in_use_connections) == 0
     assert len(pool2._in_use_connections) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("b_mode", ["ordinary", "settlement"])
+@pytest.mark.parametrize("slots,checkout_timeout_s,p_delay_s,holders", [
+    (1, 1.0, 0.650, []),
+    (2, 1.0, 0.650, [(0.110, 2.200)]),
+    (4, 2.0, 1.750, [(0.110, 3.500), (0.120, 3.500), (0.130, 3.500)]),
+])
+async def test_checker_7890240175_7890269848_committed_p_q_always_succeeds(
+    monkeypatch, b_mode, slots, checkout_timeout_s, p_delay_s, holders
+):
+    """Checker #7890240175 & #7890269848: first-time ordinary or settlement B keeps committed Q."""
+    stats1 = {"sends": 0, "disconnects": 0}
+    stats2 = {"sends": 0, "disconnects": 0, "committed": []}
+    lock = PriorityLock()
+
+    async def h2(args):
+        if args and args[0] == "COMMITTED":
+            label, delay_s = args[1], args[2]
+            await asyncio.sleep(delay_s)
+            stats2["committed"].append(label)
+            return 1
+        return [1, 0, ""]
+
+    pool1 = aioredis.BlockingConnectionPool(max_connections=slots, timeout=checkout_timeout_s)
+    pool1.make_connection = lambda: _FakePoolConn(lambda _a: asyncio.sleep(0, result=[1, 0, ""]), stats1)
+    pool2 = aioredis.BlockingConnectionPool(max_connections=slots, timeout=checkout_timeout_s)
+    pool2.make_connection = lambda: _FakePoolConn(h2, stats2)
+    c1, c2 = SimpleNamespace(connection_pool=pool1), SimpleNamespace(connection_pool=pool2)
+
+    async def execute_fn(frames, call, channel, pstats, **kwargs):
+        ev = frames[0]["event_id"]
+        await asyncio.sleep({101: 0.200, 201: 0.590, 301: 0.700}[ev])
+        await call("EXEC", ev)
+        pstats["published"] = pstats.get("published", 0) + 1
+
+    async def prepare_fn(items, call, pstats):
+        await asyncio.sleep(0.590)
+        return [_frame(items[0]["event_id"])]
+
+    reg = _make_registry(lock, execute_fn, prepare_fn=prepare_fn)
+    w1, w2 = LiveBlendRefresher("kalshi"), LiveBlendRefresher("polymarket")
+    w1._redis, w2._redis = c1, c2
+    monkeypatch.setattr(blend_preview, "registry", lambda: reg)
+    monkeypatch.setattr(w1, "_client", lambda: c1)
+    monkeypatch.setattr(w2, "_client", lambda: c2)
+
+    async def run_c(label: str, start_s: float, delay_s: float):
+        await asyncio.sleep(start_s)
+        conn = await pool2.get_connection()
+        try:
+            await conn.send_command("COMMITTED", label, delay_s)
+            await conn.read_response()
+        finally:
+            await pool2.release(conn)
+
+    ta = asyncio.create_task(w1._publish_previews([_frame(101)]))
+    await asyncio.sleep(0.005)
+    if b_mode == "ordinary":
+        tb = asyncio.create_task(w2._publish_previews([_frame(201)]))
+    else:
+        tb = asyncio.create_task(w2._prepare_ledger_previews([{"ledger_op": "settle", "event_id": 201}]))
+    await asyncio.sleep(0.075)
+    td = asyncio.create_task(w1._publish_previews([_frame(301)]))
+    tc = [
+        asyncio.create_task(run_c("M", 0.020, 0.230)),
+        asyncio.create_task(run_c("P", 0.870, p_delay_s)),
+        asyncio.create_task(run_c("Q", 0.930, 0.100)),
+    ]
+    for i, (at_s, delay_s) in enumerate(holders):
+        tc.append(asyncio.create_task(run_c(f"H{i}", at_s - 0.080, delay_s)))
+    results = await asyncio.gather(ta, tb, td, *tc)
+
+    assert "M" in stats2["committed"] and "P" in stats2["committed"] and "Q" in stats2["committed"]
+    assert len(stats2["committed"]) == 3 + len(holders)
+    if b_mode == "ordinary":
+        assert w2.preview_stats["published"] == 1
+    else:
+        assert [f["event_id"] for f in results[1]] == [201]
+    assert w1.preview_stats["publish_errors"] == 0
+    assert w2.preview_stats["publish_errors"] == 0
+    assert not lock.locked()
+    assert len(pool1._in_use_connections) == 0
+    assert len(pool2._in_use_connections) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("b_mode", ["ordinary", "settlement"])
+@pytest.mark.parametrize("slots", [1, 2, 4])
+async def test_checker_7890240175_7890269848_two_wave_non_urgent_b_always_succeeds(
+    monkeypatch, b_mode, slots
+):
+    """Checker #7890240175 & #7890269848: first-time ordinary or settlement B beats wave 2."""
+    stats1 = {"sends": 0, "disconnects": 0}
+    stats2 = {"sends": 0, "disconnects": 0, "committed": []}
+    lock = PriorityLock()
+
+    async def h2(args):
+        if args and args[0] == "COMMITTED":
+            label, delay_s = args[1], args[2]
+            await asyncio.sleep(delay_s)
+            stats2["committed"].append(label)
+            return 1
+        return [1, 0, ""]
+
+    pool1 = aioredis.BlockingConnectionPool(max_connections=slots, timeout=2.0)
+    pool1.make_connection = lambda: _FakePoolConn(lambda _a: asyncio.sleep(0, result=[1, 0, ""]), stats1)
+    pool2 = aioredis.BlockingConnectionPool(max_connections=slots, timeout=2.0)
+    pool2.make_connection = lambda: _FakePoolConn(h2, stats2)
+    c1, c2 = SimpleNamespace(connection_pool=pool1), SimpleNamespace(connection_pool=pool2)
+
+    async def execute_fn(frames, call, channel, pstats, **kwargs):
+        ev = frames[0]["event_id"]
+        await asyncio.sleep({101: 0.120, 201: 0.350, 301: 0.580}[ev])
+        await call("EXEC", ev)
+        pstats["published"] = pstats.get("published", 0) + 1
+
+    async def prepare_fn(items, call, pstats):
+        await asyncio.sleep(0.350)
+        return [_frame(items[0]["event_id"])]
+
+    reg = _make_registry(lock, execute_fn, prepare_fn=prepare_fn)
+    w1, w2 = LiveBlendRefresher("kalshi"), LiveBlendRefresher("polymarket")
+    w1._redis, w2._redis = c1, c2
+    monkeypatch.setattr(blend_preview, "registry", lambda: reg)
+    monkeypatch.setattr(w1, "_client", lambda: c1)
+    monkeypatch.setattr(w2, "_client", lambda: c2)
+
+    async def run_c(label: str, start_s: float, delay_s: float):
+        await asyncio.sleep(start_s)
+        conn = await pool2.get_connection()
+        try:
+            await conn.send_command("COMMITTED", label, delay_s)
+            await conn.read_response()
+        finally:
+            await pool2.release(conn)
+
+    ta = asyncio.create_task(w1._publish_previews([_frame(101)]))
+    await asyncio.sleep(0.005)
+    if b_mode == "ordinary":
+        tb = asyncio.create_task(w2._publish_previews([_frame(201)]))
+    else:
+        tb = asyncio.create_task(w2._prepare_ledger_previews([{"ledger_op": "settle", "event_id": 201}]))
+    await asyncio.sleep(0.075)
+    td = asyncio.create_task(w1._publish_previews([_frame(301)]))
+    tc = []
+    for i in range(slots):
+        tc.append(asyncio.create_task(run_c(f"W1_{i}", i * 0.010, 0.450)))
+        tc.append(asyncio.create_task(run_c(f"W2_{i}", 0.490 + i * 0.010, 0.900)))
+    results = await asyncio.gather(ta, tb, td, *tc)
+
+    if b_mode == "ordinary":
+        assert w2.preview_stats["published"] == 1
+    else:
+        assert [f["event_id"] for f in results[1]] == [201]
+    assert w1.preview_stats["publish_errors"] == 0
+    assert w2.preview_stats["publish_errors"] == 0
+    assert len(stats2["committed"]) == slots * 2
+    assert not lock.locked()
+    assert len(pool1._in_use_connections) == 0
+    assert len(pool2._in_use_connections) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("b_mode", ["ordinary", "settlement"])
+@pytest.mark.parametrize("slots", [1, 2, 4])
+async def test_checker_7890269848_later_urgent_u_and_b_both_succeed(
+    monkeypatch, b_mode, slots
+):
+    """Checker #7890269848: first-time B (50ms) and later urgent U (300ms) both succeed ahead of wave 2."""
+    stats1 = {"sends": 0, "disconnects": 0}
+    stats2 = {"sends": 0, "disconnects": 0, "committed": []}
+    lock = PriorityLock()
+
+    async def h2(args):
+        if args and args[0] == "COMMITTED":
+            label, delay_s = args[1], args[2]
+            await asyncio.sleep(delay_s)
+            stats2["committed"].append(label)
+            return 1
+        return [1, 0, ""]
+
+    pool1 = aioredis.BlockingConnectionPool(max_connections=slots, timeout=2.0)
+    pool1.make_connection = lambda: _FakePoolConn(lambda _a: asyncio.sleep(0, result=[1, 0, ""]), stats1)
+    pool2 = aioredis.BlockingConnectionPool(max_connections=slots, timeout=2.0)
+    pool2.make_connection = lambda: _FakePoolConn(h2, stats2)
+    c1, c2 = SimpleNamespace(connection_pool=pool1), SimpleNamespace(connection_pool=pool2)
+
+    async def execute_fn(frames, call, channel, pstats, **kwargs):
+        ev = frames[0]["event_id"]
+        await asyncio.sleep({101: 0.200, 201: 0.050, 202: 0.300, 301: 0.900}[ev])
+        await call("EXEC", ev)
+        pstats["published"] = pstats.get("published", 0) + 1
+
+    async def prepare_fn(items, call, pstats):
+        await asyncio.sleep(0.050)
+        return [_frame(items[0]["event_id"])]
+
+    reg = _make_registry(lock, execute_fn, prepare_fn=prepare_fn)
+    w1, w2 = LiveBlendRefresher("kalshi"), LiveBlendRefresher("polymarket")
+    w1._redis, w2._redis = c1, c2
+    monkeypatch.setattr(blend_preview, "registry", lambda: reg)
+    monkeypatch.setattr(w1, "_client", lambda: c1)
+    monkeypatch.setattr(w2, "_client", lambda: c2)
+
+    async def prep_u():
+        return [_frame(202)]
+
+    async def run_c(label: str, start_s: float, delay_s: float):
+        await asyncio.sleep(start_s)
+        conn = await pool2.get_connection()
+        try:
+            await conn.send_command("COMMITTED", label, delay_s)
+            await conn.read_response()
+        finally:
+            await pool2.release(conn)
+
+    ta = asyncio.create_task(w1._publish_previews([_frame(101)]))
+    await asyncio.sleep(0.005)
+    if b_mode == "ordinary":
+        tb = asyncio.create_task(w2._publish_previews([_frame(201)]))
+    else:
+        tb = asyncio.create_task(w2._prepare_ledger_previews([{"ledger_op": "settle", "event_id": 201}]))
+    await asyncio.sleep(0.075)
+    td = asyncio.create_task(w1._publish_previews([_frame(301)]))
+    tc = []
+    for i in range(slots):
+        tc.append(asyncio.create_task(run_c(f"W1_{i}", 0.020 + i * 0.010, 0.230)))
+        tc.append(asyncio.create_task(run_c(f"W2_{i}", 0.900 + i * 0.010, 1.300)))
+    await asyncio.sleep(0.170)
+    tu = asyncio.create_task(w2._publish_previews([], prepare_frames=prep_u, refused=lambda *_: None))
+    results = await asyncio.gather(ta, tb, td, tu, *tc)
+
+    if b_mode == "ordinary":
+        assert w2.preview_stats["published"] == 2
+    else:
+        assert [f["event_id"] for f in results[1]] == [201]
+        assert w2.preview_stats["published"] == 1
+    assert w1.preview_stats["publish_errors"] == 0
+    assert w2.preview_stats["publish_errors"] == 0
+    assert len(stats2["committed"]) == slots * 2
+    assert not lock.locked()
+    assert len(pool1._in_use_connections) == 0
+    assert len(pool2._in_use_connections) == 0
