@@ -402,7 +402,8 @@ class TestTrailingStAbbreviationSafetyControls16284:
     async def test_wrong_sport_is_refused_by_scoring(self, pg):
         await _seed_wncaab_16284(pg)
         await _event(pg, 50, "Cedar Valley", "Alder St.", sport=LIIGA)
-        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) == [50]
+        # Explicit (W) division filters non-wncaab rows out before scoring (#16284).
+        assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) == []
         assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) is None
 
     async def test_non_state_extension_with_st_dot_prefix_only_one_side_stays_unlinked(self, pg):
@@ -410,3 +411,109 @@ class TestTrailingStAbbreviationSafetyControls16284:
         await _event(pg, 60, "Birch", "Alder St.", sport=WNCAAB_16284)
         assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) == []
         assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)", category="basketball")) is None
+
+
+NCAAB_16284 = 23
+
+
+async def _seed_both_college_hoops_16284(pg):
+    await pg.execute(
+        text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_ncaab', 'basketball_ncaab', true)"),
+        {"i": NCAAB_16284},
+    )
+    await pg.execute(
+        text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_wncaab', 'basketball_wncaab', true)"),
+        {"i": WNCAAB_16284},
+    )
+    await pg.commit()
+
+
+def _college_market(name, *, slug=None, venue_start=GAME):
+    meta = {"polymarket_event_id": "1069485", "venue_game_start": venue_start.isoformat()}
+    if slug is not None:
+        meta["polymarket_event_slug"] = slug
+    return SimpleNamespace(
+        id=62084794, source="polymarket", external_id="1069485", name=name,
+        commence_time=LISTED, llm_sport_category="basketball", market_metadata=meta,
+    )
+
+
+class TestDivisionAndTruncationGuards16284:
+    @pytest.mark.parametrize("name,slug", [
+        ("Cedar Valley Hawks vs. Alder State Wolves (W)", None),
+        ("Cedar Valley Hawks vs. Alder State Wolves", "cwbb-ced-ald-2026-09-24"),
+        ("Cedar Valley Hawks vs. Alder State Wolves (W)", "cwbb-ced-ald-2026-09-24"),
+    ])
+    async def test_womens_market_refuses_mens_row_only(self, pg, name, slug):
+        await _seed_both_college_hoops_16284(pg)
+        await _event(pg, 70, "Cedar Valley", "Alder St.", sport=NCAAB_16284, at=GAME)
+        mkt = _college_market(name, slug=slug)
+        assert await _extension_ids(pg, mkt) == []
+        assert await _find(pg, mkt) is None
+
+    @pytest.mark.parametrize("insert_order", ["wrong_first", "correct_first"])
+    @pytest.mark.parametrize("name,slug", [
+        ("Cedar Valley Hawks vs. Alder State Wolves (W)", None),
+        ("Cedar Valley Hawks vs. Alder State Wolves (W)", "cwbb-ced-ald-2026-09-24"),
+    ])
+    async def test_womens_market_picks_womens_row_400s_later_in_both_orders(self, pg, insert_order, name, slug):
+        await _seed_both_college_hoops_16284(pg)
+        if insert_order == "wrong_first":
+            await _event(pg, 71, "Cedar Valley", "Alder St.", sport=NCAAB_16284, at=GAME)
+            await _event(pg, 72, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME + timedelta(seconds=400))
+        else:
+            await _event(pg, 72, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME + timedelta(seconds=400))
+            await _event(pg, 71, "Cedar Valley", "Alder St.", sport=NCAAB_16284, at=GAME)
+        picked = await _find(pg, _college_market(name, slug=slug))
+        assert picked is not None
+        assert picked["event_id"] == 72
+
+    async def test_mens_cbb_slug_refuses_womens_row_only(self, pg):
+        await _seed_both_college_hoops_16284(pg)
+        await _event(pg, 73, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        mkt = _college_market("Cedar Valley Hawks vs. Alder State Wolves", slug="cbb-ced-ald-2026-09-24")
+        assert await _extension_ids(pg, mkt) == []
+        assert await _find(pg, mkt) is None
+
+    @pytest.mark.parametrize("insert_order", ["wrong_first", "correct_first"])
+    async def test_mens_cbb_slug_picks_mens_row_400s_later_in_both_orders(self, pg, insert_order):
+        await _seed_both_college_hoops_16284(pg)
+        if insert_order == "wrong_first":
+            await _event(pg, 74, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+            await _event(pg, 75, "Cedar Valley", "Alder St.", sport=NCAAB_16284, at=GAME + timedelta(seconds=400))
+        else:
+            await _event(pg, 75, "Cedar Valley", "Alder St.", sport=NCAAB_16284, at=GAME + timedelta(seconds=400))
+            await _event(pg, 74, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        picked = await _find(
+            pg, _college_market("Cedar Valley Hawks vs. Alder State Wolves", slug="cbb-ced-ald-2026-09-24"),
+        )
+        assert picked is not None
+        assert picked["event_id"] == 75
+
+    @pytest.mark.parametrize("earlier_count", [18, 19])
+    async def test_tie_at_game_time_refused_with_18_or_19_earlier_rows(self, pg, earlier_count):
+        await _seed_wncaab_16284(pg)
+        base_earlier = GAME - timedelta(hours=1)
+        for i in range(earlier_count):
+            await _event(
+                pg, 100 + i, "Cedar Valley", "Alder St.", sport=WNCAAB_16284,
+                at=base_earlier + timedelta(seconds=i),
+            )
+        await _event(pg, 200, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        await _event(pg, 201, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        mkt = _college_market("Cedar Valley Hawks vs. Alder State Wolves (W)", slug="cwbb-ced-ald-2026-09-24")
+        assert await _find(pg, mkt) is None
+
+    async def test_19_earlier_rows_plus_single_valid_winner_still_links(self, pg):
+        await _seed_wncaab_16284(pg)
+        base_earlier = GAME - timedelta(hours=1)
+        for i in range(19):
+            await _event(
+                pg, 300 + i, "Cedar Valley", "Alder St.", sport=WNCAAB_16284,
+                at=base_earlier + timedelta(seconds=i),
+            )
+        await _event(pg, 399, "Cedar Valley", "Alder St.", sport=WNCAAB_16284, at=GAME)
+        mkt = _college_market("Cedar Valley Hawks vs. Alder State Wolves (W)", slug="cwbb-ced-ald-2026-09-24")
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 399

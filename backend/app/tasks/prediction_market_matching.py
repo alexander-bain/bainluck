@@ -9405,6 +9405,12 @@ async def _find_matching_event(
     )
     if receipt is not None:
         receipt.detail["venue_name_extension_candidates"] = len(extension_candidates)
+    if len(extension_candidates) > VENUE_NAME_EXTENSION_LIMIT:
+        logger.info(
+            "Venue-name-extension refused truncated candidate set for %s '%s' (>%d candidates)",
+            market.source, market.name, VENUE_NAME_EXTENSION_LIMIT,
+        )
+        return None
     extension_tie: list = []
     result = _score_candidates(
         extension_candidates, matchup, market, now, scoring_ref, receipt=receipt,
@@ -9549,6 +9555,48 @@ def _folded_name_sqlite(element, compiler, **kw):
     return compiler.process(func.lower(column), **kw)
 
 
+class _ExpandedTrailingSt(FunctionElement):
+    """Expand a trailing ``St.`` / ``St`` token to ``state`` on Postgres (#16284).
+
+    SQLite lacks ``regexp_replace`` and ``translate``; mirror :class:`_FoldedName`
+    so SQLite-backed replays compile cleanly while Postgres runs the exact rewrite.
+    """
+
+    type = String()
+    name = "expanded_trailing_st"
+    inherit_cache = True
+
+
+@compiles(_ExpandedTrailingSt)
+def _expanded_trailing_st_default(element, compiler, **kw):
+    (column,) = element.clauses
+    folded = func.translate(func.lower(column), _FOLD_FROM, _FOLD_TO)
+    return compiler.process(func.regexp_replace(folded, r" st\.?$", " state"), **kw)
+
+
+@compiles(_ExpandedTrailingSt, "sqlite")
+def _expanded_trailing_st_sqlite(element, compiler, **kw):
+    (column,) = element.clauses
+    return compiler.process(func.lower(column), **kw)
+
+
+VENUE_NAME_EXTENSION_LIMIT = 20
+
+
+def _extension_required_division(market) -> Optional[str]:
+    """Explicit college basketball division required on Pass 1b (#16284)."""
+    named = venue_named_league(
+        getattr(market, "source", None),
+        getattr(market, "external_id", None),
+        getattr(market, "market_metadata", None),
+    )
+    if named in ("basketball_ncaab", "basketball_wncaab"):
+        return named
+    if _market_is_wbb(market):
+        return "basketball_wncaab"
+    return None
+
+
 def _stored_name_is_word_prefix_of(venue_name: str, column):
     """``column`` is ``venue_name`` or a whole-word prefix of it.
 
@@ -9559,9 +9607,9 @@ def _stored_name_is_word_prefix_of(venue_name: str, column):
     state") also matches when the venue spells out "State" (#16284). Leading
     or internal "St." ("St. Louis", "Mount St. Mary's") is never altered.
     """
-    folded_column = func.translate(func.lower(column), _FOLD_FROM, _FOLD_TO)
+    folded_column = _FoldedName(column)
     venue_param = bindparam(None, fold_team_name(venue_name) + " ", type_=String)
-    expanded_st = func.regexp_replace(folded_column, r" st\.?$", " state")
+    expanded_st = _ExpandedTrailingSt(column)
     return and_(
         func.length(column) >= VENUE_NAME_EXTENSION_MIN_CHARS,
         or_(
@@ -9591,7 +9639,7 @@ async def _venue_name_extension_candidates(session, matchup, market, past_cutoff
     ``_score_candidates`` gate (fuzzy name match on both sides, orientation,
     sport) — this widens what is LOOKED AT, never what is accepted.
     """
-    from app.models.models import Event
+    from app.models.models import Event, Sport
 
     if getattr(market, "source", None) != "polymarket" or not matchup.team_b:
         return []
@@ -9599,32 +9647,36 @@ async def _venue_name_extension_candidates(session, matchup, market, past_cutoff
     if venue_start is None:
         return []
 
-    a, b = matchup.team_a, matchup.team_b
+    filters = [
+        or_(
+            and_(
+                _stored_name_is_word_prefix_of(matchup.team_a, Event.home_team_name),
+                _stored_name_is_word_prefix_of(matchup.team_b, Event.away_team_name),
+            ),
+            and_(
+                _stored_name_is_word_prefix_of(matchup.team_a, Event.away_team_name),
+                _stored_name_is_word_prefix_of(matchup.team_b, Event.home_team_name),
+            ),
+        ),
+        Event.commence_time.between(
+            venue_start - VENUE_NAME_EXTENSION_WINDOW,
+            venue_start + VENUE_NAME_EXTENSION_WINDOW,
+        ),
+        or_(
+            Event.status.in_(["scheduled", "live"]),
+            Event.commence_time >= past_cutoff,
+        ),
+    ]
+    required_division = _extension_required_division(market)
+    if required_division is not None:
+        filters.append(Event.sport.has(Sport.key == required_division))
+
     event_result = await session.execute(
         select(Event)
         .options(joinedload(Event.sport))
-        .where(
-            or_(
-                and_(
-                    _stored_name_is_word_prefix_of(a, Event.home_team_name),
-                    _stored_name_is_word_prefix_of(b, Event.away_team_name),
-                ),
-                and_(
-                    _stored_name_is_word_prefix_of(a, Event.away_team_name),
-                    _stored_name_is_word_prefix_of(b, Event.home_team_name),
-                ),
-            ),
-            Event.commence_time.between(
-                venue_start - VENUE_NAME_EXTENSION_WINDOW,
-                venue_start + VENUE_NAME_EXTENSION_WINDOW,
-            ),
-            or_(
-                Event.status.in_(["scheduled", "live"]),
-                Event.commence_time >= past_cutoff,
-            ),
-        )
+        .where(*filters)
         .order_by(Event.commence_time)
-        .limit(20)
+        .limit(VENUE_NAME_EXTENSION_LIMIT + 1)
     )
     return event_result.scalars().unique().all()
 
