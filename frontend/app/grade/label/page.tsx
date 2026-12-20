@@ -121,6 +121,63 @@ const LOCAL_HELPER = {
   secret: "", mode: "account", accessLevel: "labeler", email: null, clearSecret: () => {},
 } as const;
 
+const IDEAS_GUARD_STORAGE_KEY = "bainluck_ideas_guard_v1";
+const IDEAS_GUARD_TTL_MS = 24 * 60 * 60 * 1000;
+const IDEAS_GUARD_MAX_ENTRIES = 20;
+type StoredIdeasGuard = {
+  exp: number;
+  floor: number;
+  total: number;
+  keyHashes: string[];
+};
+const ideasGuardMemoryFallback = new Map<string, StoredIdeasGuard>();
+
+function pruneIdeasGuardMap(entries: Record<string, StoredIdeasGuard>, now: number): Record<string, StoredIdeasGuard> {
+  const valid = Object.entries(entries).filter(
+    ([, v]) =>
+      v &&
+      typeof v === "object" &&
+      typeof v.exp === "number" &&
+      v.exp > now &&
+      typeof v.floor === "number" &&
+      Number.isSafeInteger(v.floor) &&
+      v.floor >= 0 &&
+      typeof v.total === "number" &&
+      Number.isSafeInteger(v.total) &&
+      v.total >= 0 &&
+      Array.isArray(v.keyHashes),
+  );
+  valid.sort((a, b) => b[1].exp - a[1].exp);
+  return Object.fromEntries(valid.slice(0, IDEAS_GUARD_MAX_ENTRIES));
+}
+
+function pruneIdeasFallback(now: number): void {
+  ideasGuardMemoryFallback.forEach((v, k) => {
+    if (!v || v.exp <= now) ideasGuardMemoryFallback.delete(k);
+  });
+  if (ideasGuardMemoryFallback.size > IDEAS_GUARD_MAX_ENTRIES) {
+    const ordered = Array.from(ideasGuardMemoryFallback.entries()).sort(
+      (a, b) => b[1].exp - a[1].exp,
+    );
+    ideasGuardMemoryFallback.clear();
+    for (const [k, v] of ordered.slice(0, IDEAS_GUARD_MAX_ENTRIES)) {
+      ideasGuardMemoryFallback.set(k, v);
+    }
+  }
+}
+
+function ideasScopeHash(graderKey: string | null | undefined, batchId: string): string | null {
+  const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
+  if (!cleanGrader || !batchId.startsWith("label-guess-ideas-v1-")) return null;
+  return sha256Hex(`${cleanGrader}\0${batchId}`);
+}
+
+function ideasKeyHash(scopeHash: string, itemKey: string, titleSha?: string | null): string {
+  return titleSha
+    ? sha256Hex(`${scopeHash}\0${itemKey}\0${titleSha}`)
+    : sha256Hex(`${scopeHash}\0${itemKey}`);
+}
+
 function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdminAuth>; local?: LocalInbox }) {
   const { secret, mode, email, displayName, accessLevel, clearSecret: clearAccess } = auth;
   // An earlier request may be rejected after the account has renewed access.
@@ -257,7 +314,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const confirmedIdeasByScopeRef = useRef<
     Map<string, Map<string, { answer: string | null; title_sha256: string | null }>>
   >(new Map());
-  const IDEAS_CONFIRMED_STORAGE_KEY = "bainluck_ideas_confirmed_v1";
   const VALID_IDEAS_ANSWERS = new Set(["great", "keep", "fix", "dull", "drop"]);
   const normalizeIdeasAnswer = (value: string): string =>
     value === "plain_keep" ? "keep" : value;
@@ -266,47 +322,35 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const title = card && typeof card.title === "string" ? card.title.trim() : "";
     return title ? sha256Hex(title) : null;
   };
-  type PersistedIdeasScope = {
-    floor: number;
-    total: number;
-    confirmed: Record<string, { answer: string | null; title_sha256: string | null }>;
-  };
   const readPersistedIdeasScope = (
     graderKey: string | null | undefined,
     batchId: string,
-  ): PersistedIdeasScope | null => {
-    const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
-    if (!cleanGrader || !batchId.startsWith("label-guess-ideas-v1-")) return null;
+  ): { floor: number; total: number; keyHashes: Set<string> } | null => {
+    const scopeHash = ideasScopeHash(graderKey, batchId);
+    if (!scopeHash) return null;
+    const now = Date.now();
+    let stored: StoredIdeasGuard | undefined;
     try {
-      const raw = localStorage.getItem(IDEAS_CONFIRMED_STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      const entry = parsed?.[`${cleanGrader}\0${batchId}`] as Partial<PersistedIdeasScope> | undefined;
-      if (!entry || typeof entry !== "object") return null;
-      const floor =
-        typeof entry.floor === "number" && Number.isSafeInteger(entry.floor) && entry.floor >= 0
-          ? entry.floor
-          : 0;
-      const total =
-        typeof entry.total === "number" && Number.isSafeInteger(entry.total) && entry.total >= 0
-          ? entry.total
-          : 0;
-      const confirmed: Record<string, { answer: string | null; title_sha256: string | null }> = {};
-      if (entry.confirmed && typeof entry.confirmed === "object" && !Array.isArray(entry.confirmed)) {
-        for (const [k, v] of Object.entries(entry.confirmed)) {
-          if (v && typeof v === "object" && !Array.isArray(v)) {
-            const rec = v as { answer?: unknown; title_sha256?: unknown };
-            confirmed[k] = {
-              answer: typeof rec.answer === "string" ? normalizeIdeasAnswer(rec.answer) : null,
-              title_sha256: typeof rec.title_sha256 === "string" ? rec.title_sha256 : null,
-            };
-          }
-        }
+      const raw = localStorage.getItem(IDEAS_GUARD_STORAGE_KEY);
+      if (raw) {
+        const parsed = pruneIdeasGuardMap(JSON.parse(raw) as Record<string, StoredIdeasGuard>, now);
+        stored = parsed[scopeHash];
       }
-      return { floor, total, confirmed };
     } catch {
-      return null;
+      stored = undefined;
     }
+    pruneIdeasFallback(now);
+    const mem = ideasGuardMemoryFallback.get(scopeHash);
+    if (!stored && !mem) return null;
+    const keyHashes = new Set<string>([
+      ...(stored?.keyHashes ?? []),
+      ...(mem?.keyHashes ?? []),
+    ]);
+    return {
+      floor: Math.max(stored?.floor ?? 0, mem?.floor ?? 0),
+      total: Math.max(stored?.total ?? 0, mem?.total ?? 0),
+      keyHashes,
+    };
   };
   const writePersistedIdeasScope = (
     graderKey: string | null | undefined,
@@ -315,48 +359,49 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       floor?: number;
       total?: number;
       itemKey?: string;
-      answer?: string | null;
       titleSha?: string | null;
     },
-  ) => {
-    const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
-    if (!cleanGrader || !batchId.startsWith("label-guess-ideas-v1-")) return;
-    const scopeKey = `${cleanGrader}\0${batchId}`;
-    try {
-      const raw = localStorage.getItem(IDEAS_CONFIRMED_STORAGE_KEY);
-      const parsed =
-        raw && typeof raw === "string"
-          ? ((JSON.parse(raw) as Record<string, PersistedIdeasScope>) || {})
-          : {};
-      const prev: PersistedIdeasScope = readPersistedIdeasScope(cleanGrader, batchId) ?? {
-        floor: 0,
-        total: 0,
-        confirmed: {},
-      };
-      const nextConfirmed = { ...prev.confirmed };
-      if (update.itemKey) {
-        const prevItem = nextConfirmed[update.itemKey];
-        nextConfirmed[update.itemKey] = {
-          answer:
-            update.answer !== undefined && update.answer !== null
-              ? normalizeIdeasAnswer(update.answer)
-              : prevItem?.answer ?? null,
-          title_sha256:
-            update.titleSha !== undefined && update.titleSha !== null
-              ? update.titleSha
-              : prevItem?.title_sha256 ?? null,
-        };
+  ): boolean => {
+    const scopeHash = ideasScopeHash(graderKey, batchId);
+    if (!scopeHash) return true;
+    const now = Date.now();
+    const prev = readPersistedIdeasScope(graderKey, batchId) ?? {
+      floor: 0,
+      total: 0,
+      keyHashes: new Set<string>(),
+    };
+    const nextHashes = new Set(prev.keyHashes);
+    if (update.itemKey) {
+      nextHashes.add(ideasKeyHash(scopeHash, update.itemKey, update.titleSha));
+      if (!update.titleSha) {
+        nextHashes.add(ideasKeyHash(scopeHash, update.itemKey));
       }
-      const nextTotal = Math.max(prev.total, update.total ?? 0);
-      const rawNextFloor = Math.max(prev.floor, update.floor ?? 0);
-      parsed[scopeKey] = {
-        floor: nextTotal > 0 ? Math.min(nextTotal, rawNextFloor) : rawNextFloor,
-        total: nextTotal,
-        confirmed: nextConfirmed,
-      };
-      localStorage.setItem(IDEAS_CONFIRMED_STORAGE_KEY, JSON.stringify(parsed));
+    }
+    const nextTotal = Math.max(prev.total, update.total ?? 0);
+    const rawNextFloor = Math.max(prev.floor, update.floor ?? 0);
+    const nextEntry: StoredIdeasGuard = {
+      exp: now + IDEAS_GUARD_TTL_MS,
+      floor: nextTotal > 0 ? Math.min(nextTotal, rawNextFloor) : rawNextFloor,
+      total: nextTotal,
+      keyHashes: Array.from(nextHashes).slice(-200),
+    };
+    try {
+      const raw = localStorage.getItem(IDEAS_GUARD_STORAGE_KEY);
+      const parsed = raw
+        ? pruneIdeasGuardMap(JSON.parse(raw) as Record<string, StoredIdeasGuard>, now)
+        : {};
+      parsed[scopeHash] = nextEntry;
+      localStorage.setItem(
+        IDEAS_GUARD_STORAGE_KEY,
+        JSON.stringify(pruneIdeasGuardMap(parsed, now)),
+      );
+      return true;
     } catch {
-      // storage unavailable
+      // Storage unavailable or quota exceeded: retain bounded hashed guard in memory
+      // so remounts in the same session still enforce reconciliation.
+      ideasGuardMemoryFallback.set(scopeHash, nextEntry);
+      pruneIdeasFallback(now);
+      return false;
     }
   };
   const recordConfirmedIdeasKey = (
@@ -386,7 +431,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       floor,
       total,
       itemKey,
-      answer: normAnswer,
       titleSha,
     });
   };
@@ -396,25 +440,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   ): Map<string, { answer: string | null; title_sha256: string | null }> | undefined => {
     const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
     if (!cleanGrader || !batchId.startsWith("label-guess-ideas-v1-")) return undefined;
-    const mem = confirmedIdeasByScopeRef.current.get(`${cleanGrader}\0${batchId}`);
-    const persisted = readPersistedIdeasScope(cleanGrader, batchId);
-    if (!mem && (!persisted || Object.keys(persisted.confirmed).length === 0)) return undefined;
-    const merged = new Map<string, { answer: string | null; title_sha256: string | null }>();
-    if (persisted) {
-      for (const [k, v] of Object.entries(persisted.confirmed)) {
-        merged.set(k, v);
-      }
-    }
-    if (mem) {
-      mem.forEach((v, k) => {
-        const prev = merged.get(k);
-        merged.set(k, {
-          answer: v.answer ?? prev?.answer ?? null,
-          title_sha256: v.title_sha256 ?? prev?.title_sha256 ?? null,
-        });
-      });
-    }
-    return merged;
+    return confirmedIdeasByScopeRef.current.get(`${cleanGrader}\0${batchId}`);
   };
   const visibleItem = stage === "batch" ? batchDetail?.items[itemIdx] : undefined;
   const balance = showEarnings
@@ -1113,11 +1139,29 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 return false;
               }),
           );
+          const persistedScopeHash = expectedGrader
+            ? ideasScopeHash(expectedGrader, targetBatchId)
+            : null;
+          const persistedKeyConflict = Boolean(
+            persistedScope &&
+              persistedScopeHash &&
+              detail.items.some((it) => {
+                const curSha = itemCardTitleSha256(it);
+                return (
+                  persistedScope.keyHashes.has(ideasKeyHash(persistedScopeHash, it.item_key)) ||
+                  (curSha !== null &&
+                    persistedScope.keyHashes.has(
+                      ideasKeyHash(persistedScopeHash, it.item_key, curSha),
+                    ))
+                );
+              }),
+          );
           const staleVsListing = Boolean(
             ((listed || verified || persistedScope) &&
               (detail.already_completed < knownFloor ||
                 (knownFloor >= knownTotal && detail.items.length > 0))) ||
-              confirmedKeyConflict,
+              confirmedKeyConflict ||
+              persistedKeyConflict,
           );
           if (expectedGrader === null || detailGrader !== expectedGrader || staleVsListing) {
             if (fromStaleWordingReload) setStaleWordingReload(true);
@@ -1361,6 +1405,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             }
           }
           byKey.set(itemKey, countedRaw);
+          setStaleWordingReload(false);
           setUncertainIdeasItemKey(null);
           setError(null);
           const label = detailSnapshot.choices.find((c) => c.value === countedRaw)?.label ?? countedRaw;
@@ -1401,8 +1446,19 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           }
           return;
         }
+        const reconcileScopeHash = ideasScopeHash(expectedGrader, detailSnapshot.batch_id);
+        const reconcileItemSha = itemCardTitleSha256(
+          detailSnapshot.items.find((it) => it.item_key === itemKey),
+        );
         const isConfirmedConflictKey = Boolean(
-          getConfirmedIdeasScope(expectedGrader, detailSnapshot.batch_id)?.has(itemKey),
+          getConfirmedIdeasScope(expectedGrader, detailSnapshot.batch_id)?.has(itemKey) ||
+            (persistedScope &&
+              reconcileScopeHash &&
+              (persistedScope.keyHashes.has(ideasKeyHash(reconcileScopeHash, itemKey)) ||
+                (reconcileItemSha !== null &&
+                  persistedScope.keyHashes.has(
+                    ideasKeyHash(reconcileScopeHash, itemKey, reconcileItemSha),
+                  )))),
         );
         if (stillPending && countedRaw === undefined && !isConfirmedConflictKey) {
           setUncertainIdeasItemKey(null);
