@@ -491,8 +491,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const saveRequest = useRef(0);
   const inFlightDetailBatchIdRef = useRef<string | null>(null);
   const listedProgressByBatchRef = useRef<
-    Map<string, { completed_count: number; total_items: number; withdrawn_triples?: number }>
+    Map<
+      string,
+      {
+        completed_count: number;
+        raw_completed_count: number;
+        total_items: number;
+        withdrawn_triples?: number;
+      }
+    >
   >(new Map());
+  const listedProgressGraderRef = useRef<string | null>(null);
   const activeDetailRef = useRef<{
     batchId: string;
     grader: string | null;
@@ -508,7 +517,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     return () => {
       activeSecret.current = null;
       listRequest.current += 1;
-      listedProgressByBatchRef.current.clear();
     };
   }, [secret]);
   const clearSecret = useCallback<typeof clearAccess>((opts) => {
@@ -550,7 +558,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const sessionGraderRef = useRef<string | null>(null);
   // Returning to the inbox or opening another set invalidates late totals and errors.
   const summaryRequest = useRef(0);
-  useEffect(() => () => { summaryRequest.current += 1; detailRequest.current += 1; saveRequest.current += 1; inFlightDetailBatchIdRef.current = null; }, []);
+  useEffect(() => () => { summaryRequest.current += 1; detailRequest.current += 1; saveRequest.current += 1; inFlightDetailBatchIdRef.current = null; listedProgressByBatchRef.current.clear(); listedProgressGraderRef.current = null; }, []);
   const [nameInput, setNameInput] = useState("");
   const [expert, setExpert] = useState(false);
   const effectiveExpert = isAccountLabeler
@@ -733,19 +741,40 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           detailRequest.current += 1;
           inFlightDetailBatchIdRef.current = null;
         }
+        const refreshedListGrader =
+          typeof res.grader === "string" && res.grader.trim().length > 0
+            ? res.grader.trim()
+            : null;
+        const sameListedGrader =
+          refreshedListGrader !== null &&
+          refreshedListGrader === listedProgressGraderRef.current;
         const nextListedProgress = new Map<
           string,
-          { completed_count: number; total_items: number; withdrawn_triples?: number }
+          {
+            completed_count: number;
+            raw_completed_count: number;
+            total_items: number;
+            withdrawn_triples?: number;
+          }
         >();
         for (const b of available) {
           const withdrawnRaw = (b as { withdrawn_triples?: unknown }).withdrawn_triples;
+          const prevEntry = sameListedGrader
+            ? listedProgressByBatchRef.current.get(b.batch_id)
+            : undefined;
+          const completedCount =
+            b.batch_id.startsWith("label-guess-ideas-v1-") && prevEntry
+              ? Math.max(prevEntry.completed_count, b.completed_count)
+              : b.completed_count;
           nextListedProgress.set(b.batch_id, {
-            completed_count: b.completed_count,
+            completed_count: completedCount,
+            raw_completed_count: b.completed_count,
             total_items: b.total_items,
             withdrawn_triples: typeof withdrawnRaw === "number" ? withdrawnRaw : undefined,
           });
         }
         listedProgressByBatchRef.current = nextListedProgress;
+        listedProgressGraderRef.current = refreshedListGrader;
         let activeDetailInvalidated = false;
         const activeDetail = activeDetailRef.current;
         if (
@@ -784,7 +813,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const summaryRegressed =
             stageRef.current === "summary" &&
             refreshedEntry !== undefined &&
-            refreshedEntry.completed_count < expectedSummaryDone;
+            refreshedEntry.raw_completed_count < expectedSummaryDone;
           if (!refreshedEntry || graderChanged || withdrawnChanged || progressAhead || summaryRegressed) {
             activeDetailInvalidated = true;
             detailRequest.current += 1;
@@ -1252,6 +1281,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const refreshedWithdrawn =
             typeof refreshed.withdrawn_triples === "number" ? refreshed.withdrawn_triples : 0;
           const withdrawalIncreased = refreshedWithdrawn > currentWithdrawn;
+          const singleCapacity = Math.floor((refreshed.total_items * 2) / 3);
+          const maxDropPerTriple = currentDetail.already_completed <= singleCapacity ? 2 : 3;
+          const effectiveWithdrawnDelta =
+            lastAnswerWasRejectedRef.current && refreshedWithdrawn === currentWithdrawn
+              ? refreshedWithdrawn
+              : Math.max(0, refreshedWithdrawn - currentWithdrawn);
+          const maxAllowedDrop = effectiveWithdrawnDelta * maxDropPerTriple;
+          const baselineCompleted = Math.max(
+            currentDetail.already_completed,
+            maxRetroCompletedRef.current,
+          );
+          const progressDroppedTooFar =
+            refreshed.already_completed < baselineCompleted - maxAllowedDrop;
+          const allowBlockedAfterSwap = (it: { item_key: string }) =>
+            (refreshed.items.length > 0 && refreshed.items[0].item_key !== it.item_key) ||
+            (lastAnswerWasRejectedRef.current &&
+              refreshedWithdrawn > 0 &&
+              refreshed.already_completed < currentDetail.already_completed);
           if (
             typeof refreshed.grader !== "string" ||
             !refreshed.grader.trim() ||
@@ -1260,29 +1307,40 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             !refreshed.assignment_sha256.trim() ||
             !expectedSha ||
             refreshed.assignment_sha256 !== expectedSha ||
-            (!withdrawalIncreased &&
-              refreshed.already_completed <
-                Math.max(currentDetail.already_completed, maxRetroCompletedRef.current)) ||
-            refreshed.items.some(
-              (it) =>
-                isBlockedRetroItem(it, refreshedWithdrawn) ||
-                sessionRetroAnswersRef.current.has(it.item_key),
-            )
+            progressDroppedTooFar ||
+            refreshed.items.some((it) => {
+              if (sessionRetroAnswersRef.current.has(it.item_key)) return true;
+              const blockedEntry = blockedRetroKeysRef.current.get(it.item_key);
+              if (blockedEntry?.permanent) return true;
+              if (allowBlockedAfterSwap(it)) return false;
+              return isBlockedRetroItem(it, refreshedWithdrawn);
+            })
           ) {
             throw new Error("Unexpected batch response");
           }
           blockedRetroKeysRef.current.forEach((entry, key) => {
             if (entry.permanent) return;
+            const isPresentBehindFront =
+              refreshed.items.length > 0 &&
+              refreshed.items[0].item_key !== key &&
+              refreshed.items.some((it) => it.item_key === key);
+            const allowedByDrop =
+              lastAnswerWasRejectedRef.current &&
+              refreshedWithdrawn > 0 &&
+              refreshed.already_completed < currentDetail.already_completed;
             if (
               withdrawalIncreased ||
+              allowedByDrop ||
+              isPresentBehindFront ||
               refreshed.items.some((it) => it.item_key === key && it.position !== entry.position)
             ) {
               blockedRetroKeysRef.current.delete(key);
             }
           });
-          maxRetroCompletedRef.current = withdrawalIncreased
-            ? refreshed.already_completed
-            : Math.max(maxRetroCompletedRef.current, refreshed.already_completed);
+          maxRetroCompletedRef.current =
+            effectiveWithdrawnDelta > 0 && refreshed.already_completed < baselineCompleted
+              ? refreshed.already_completed
+              : Math.max(maxRetroCompletedRef.current, refreshed.already_completed);
         }
         setBatchDetail(refreshed);
         setBatches((prev) =>
@@ -1298,6 +1356,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         );
         if (refreshed.items.length > 0) {
           lastAnswerWasRejectedRef.current = false;
+          setError(null);
           setItemIdx(0);
           setStage("batch");
         } else if (

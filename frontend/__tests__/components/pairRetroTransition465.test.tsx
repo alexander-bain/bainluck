@@ -3228,3 +3228,170 @@ test("429 retry is cancelled when visibilitychange list closes PAIR_RETRO set du
     jest.useRealTimers();
   }
 });
+
+test("after 422 at 1/33 with withdrawn_triples 1 unchanged, swap to 0/33 recovers and clears raw 422 text", async () => {
+  const singles = makeSingles(22);
+  const meta33 = { ...META, total_items: 33, completed_count: 1, withdrawn_triples: 1 };
+  const raw422 = "Raw server 422: withdrawn card mismatch.";
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [meta33] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) {
+        return {
+          ...makeDetail(1, [singles[1]]),
+          total_items: 33,
+          withdrawn_triples: 1,
+        };
+      }
+      return {
+        ...makeDetail(0, [{ ...singles[0], card: { ...singles[0].card, title: "Restored single 1" } }]),
+        total_items: 33,
+        withdrawn_triples: 1,
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 422,
+    text: async () => raw422,
+  }));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  expect(host.textContent).toContain("Load next cards");
+
+  await clickButton("Load next cards");
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Restored single 1");
+  expect(host.textContent).not.toContain(raw422);
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("after 422 on card 21 at 20/33 with withdrawn_triples 1 unchanged, swap to 18/33 with card 21 behind two restored singles recovers and clears raw 422 text", async () => {
+  const singles = makeSingles(22);
+  const whole21 = {
+    ...singles[20],
+    position: 21,
+    card: { ...singles[20].card, title: "Whole card 21" },
+  };
+  const restored19 = {
+    ...singles[18],
+    position: 19,
+    card: { ...singles[18].card, title: "Restored single 19" },
+  };
+  const restored20 = {
+    ...singles[19],
+    position: 20,
+    card: { ...singles[19].card, title: "Restored single 20" },
+  };
+  const meta33 = { ...META, total_items: 33, completed_count: 20, withdrawn_triples: 1 };
+  const raw422 = "Raw server 422: queue changed behind withdrawal.";
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [meta33] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) {
+        return {
+          ...makeDetail(20, [whole21]),
+          total_items: 33,
+          withdrawn_triples: 1,
+        };
+      }
+      return {
+        ...makeDetail(18, [restored19, restored20, whole21]),
+        total_items: 33,
+        withdrawn_triples: 1,
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write
+    .mockImplementationOnce(async () => ({
+      ok: false,
+      status: 422,
+      text: async () => raw422,
+    }))
+    .mockImplementation(async (_url, _secret, req) => makeReceipt(req));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  expect(host.textContent).toContain(
+    "This card is no longer available in this set. Load fresh cards or return to the inbox.",
+  );
+
+  await clickButton("Load next cards");
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Restored single 19");
+  expect(host.textContent).not.toContain(raw422);
+
+  await clickButton("Keep");
+  expect(host.textContent).toContain("Restored single 20");
+  await clickButton("Keep");
+  expect(host.textContent).toContain("Whole card 21");
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(4);
+});
+
+test.each([
+  { name: "rejects drop of 3 (10 -> 7)", nextCompleted: 7, shouldAccept: false },
+  { name: "accepts drop of 2 (10 -> 8)", nextCompleted: 8, shouldAccept: true },
+])("0 -> 1 withdrawal after 10 singles $name", async ({ nextCompleted, shouldAccept }) => {
+  const singles = makeSingles(12);
+  const meta33 = { ...META, total_items: 33, completed_count: 9, withdrawn_triples: 0 };
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [meta33] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) {
+        return {
+          ...makeDetail(9, [singles[9]]),
+          total_items: 33,
+          withdrawn_triples: 0,
+        };
+      }
+      return {
+        ...makeDetail(nextCompleted, [
+          { ...singles[0], card: { ...singles[0].card, title: "Replacement after withdrawal" } },
+        ]),
+        total_items: 33,
+        withdrawn_triples: 1,
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+
+  expect(detailCalls).toBe(2);
+  if (shouldAccept) {
+    expect(host.textContent).toContain("Replacement after withdrawal");
+  } else {
+    expect(host.textContent).not.toContain("Replacement after withdrawal");
+    expect(host.textContent).toContain(
+      "Your last answer was saved, but the next cards could not load. Try again.",
+    );
+  }
+  expect(write).toHaveBeenCalledTimes(1);
+});
