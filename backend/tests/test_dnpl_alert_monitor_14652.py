@@ -11326,3 +11326,181 @@ async def test_shutdown_flush_covers_inflight_failing_write(monkeypatch):
         release_c.set()
         if rcpt_c._snapshot_task is not None:
             await rcpt_c._snapshot_task
+
+
+@pytest.mark.asyncio
+async def test_shutdown_direct_flush_retries_transient_failure_within_budget(monkeypatch):
+    """Checker 7882218498: direct shutdown flush retries transient TimeoutError within budget."""
+    import time
+
+    def _seed_live(store: dict[str, str], ts: datetime, count: int) -> None:
+        for idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=1)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _clean_rcpt(source: str, w_start: datetime, w_end: datetime) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 20,
+            "committed": 10,
+            "preview_errors": 0,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": (w_end + timedelta(milliseconds=10)).isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)) + 10,
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    def _make_store_cls(shared: dict[str, str], state: dict):
+        class _Store(_FakeRedis):
+            def __init__(self) -> None:
+                super().__init__()
+                self.data = shared
+
+            def eval(self, script, numkeys, key, *args):
+                if script == _PREVIEW_RECEIPT_ATOMIC_SET_LUA:
+                    assert numkeys == 2
+                    fail_key = args[0]
+                    payload, _ttl_s, _end_ms, _emit_ms, new_fail_flag, _partial = args[1:7]
+                    fail_id = args[7] if len(args) > 7 else ""
+                    snap = json.loads(payload)
+                    if int(new_fail_flag) == 1:
+                        state["attempts"] = state.get("attempts", 0) + 1
+                        state.setdefault("fids", []).append(fail_id)
+                        if state.get("always_fail"):
+                            raise TimeoutError("permanent timeout")
+                        if state["attempts"] == 1:
+                            delay_s = float(state.get("first_delay_s", 0.0))
+                            if delay_s > 0:
+                                time.sleep(delay_s)
+                            raise TimeoutError("transient first timeout")
+                        if should_replace_preview_receipt_failure(self.data.get(fail_key), snap):
+                            self.data[fail_key] = json.dumps({**snap, "failure_id": fail_id})
+                    if should_replace_preview_receipt(self.data.get(key), snap):
+                        self.data[key] = json.dumps(snap)
+                    return 1
+                if script == _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA:
+                    expected_id = str(args[0] or "")
+                    cur_raw = self.data.get(key)
+                    if cur_raw is None or not expected_id:
+                        return 0
+                    cur = json.loads(cur_raw)
+                    if str(cur.get("failure_id") or "") != expected_id:
+                        return 0
+                    self.data.pop(key, None)
+                    return 1
+                return 1
+
+        return _Store
+
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    t0 = T0.replace(microsecond=0)
+    t0_wall = t0.timestamp()
+    t_60 = t0 + timedelta(seconds=60)
+
+    for src in ("kalshi", "polymarket"):
+        peer = "polymarket" if src == "kalshi" else "kalshi"
+        for shape in ("fault_0020_close_0030", "fault_30_close_60030_no_roll"):
+            for delay_s in (0.0, 0.05):
+                for fail_kind, expected_cat in (
+                    ("preview_errors", "preview_errors"),
+                    ("authority_refused", "authority_refused"),
+                    ("committed_only", "committed_only_fallback"),
+                ):
+                    reset_dnpl_alert_monitor_fallback_state()
+                    shared: dict[str, str] = {}
+                    state: dict = {"first_delay_s": delay_s}
+                    cls = _make_store_cls(shared, state)
+                    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda _c=cls: _c())
+                    clock = {"wall": t0_wall + 0.010}
+                    counters = {"published": 0, "publish_errors": 0, "authority_refused": 0, "revoked": 0}
+                    rcpt = PreviewReceipt(
+                        src,
+                        counters=lambda _c=counters: dict(_c),
+                        wall=lambda _clk=clock: _clk["wall"],
+                        mono=lambda _clk=clock: _clk["wall"],
+                    )
+                    rcpt.roll()
+                    if shape == "fault_0020_close_0030":
+                        clock["wall"] = t0_wall + 0.020
+                        close_at = t0_wall + 0.030
+                        peer_end = t0 + timedelta(seconds=1)
+                    else:
+                        clock["wall"] = t0_wall + 30.0
+                        close_at = t0_wall + 60.030
+                        peer_end = t_60
+                    if fail_kind == "preview_errors":
+                        counters["published"] = 20
+                        counters["publish_errors"] = 1
+                    elif fail_kind == "authority_refused":
+                        counters["published"] = 20
+                        counters["authority_refused"] = 1
+                    else:
+                        rcpt._committed = 1
+                    clock["wall"] = close_at
+                    rcpt.close()
+                    flushed = await rcpt.flush_pending_failure(timeout_s=0.5)
+                    if rcpt._snapshot_task is not None:
+                        await rcpt._snapshot_task
+                    assert flushed is True, (src, shape, delay_s, fail_kind, state)
+                    assert state["attempts"] == 2, (src, shape, delay_s, fail_kind, state)
+                    assert state["fids"][0] == state["fids"][1]
+                    fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}"
+                    assert fail_key in shared
+                    assert json.loads(shared[fail_key])["failure_id"] == state["fids"][0]
+
+                    check_ts = datetime.fromtimestamp(close_at, tz=timezone.utc) + timedelta(seconds=2)
+                    shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(
+                        _clean_rcpt(peer, peer_end - timedelta(seconds=60), peer_end)
+                    )
+                    _seed_live(shared, check_ts, 200)
+                    res = run_dnpl_alert_check(
+                        cls(),
+                        now=check_ts,
+                        ping_ok=lambda _e: True,
+                        ping_fail=lambda _e: True,
+                    )
+                    assert res["status"] == "alert", (src, shape, delay_s, fail_kind, res)
+                    assert res["category"] == expected_cat, (src, shape, delay_s, fail_kind, res)
+
+    # Negative control: permanent immediate TimeoutError exhausts max_attempts, re-stashes, returns False.
+    shared_neg: dict[str, str] = {}
+    state_neg: dict = {"always_fail": True}
+    cls_neg = _make_store_cls(shared_neg, state_neg)
+    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda _c=cls_neg: _c())
+    clock_neg = {"wall": t0_wall + 0.010}
+    counters_neg = {"published": 0, "publish_errors": 0, "authority_refused": 0, "revoked": 0}
+    rcpt_neg = PreviewReceipt(
+        "kalshi",
+        counters=lambda _c=counters_neg: dict(_c),
+        wall=lambda _clk=clock_neg: _clk["wall"],
+        mono=lambda _clk=clock_neg: _clk["wall"],
+    )
+    rcpt_neg.roll()
+    clock_neg["wall"] = t0_wall + 0.020
+    counters_neg["publish_errors"] = 1
+    clock_neg["wall"] = t0_wall + 0.030
+    rcpt_neg.close()
+    t_neg_start = time.monotonic()
+    flushed_neg = await rcpt_neg.flush_pending_failure(timeout_s=0.5)
+    elapsed_neg = time.monotonic() - t_neg_start
+    assert flushed_neg is False
+    assert state_neg["attempts"] == 3
+    assert len(set(state_neg["fids"])) == 1
+    assert rcpt_neg._pending_failure_snapshot is not None
+    assert elapsed_neg < 0.35
+    if rcpt_neg._snapshot_task is not None:
+        await rcpt_neg._snapshot_task

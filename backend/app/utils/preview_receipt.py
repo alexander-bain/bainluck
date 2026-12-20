@@ -731,9 +731,12 @@ class PreviewReceipt:
     async def flush_pending_failure(
         self,
         timeout_s: float = PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
+        *,
+        max_attempts: int = 3,
     ) -> bool:
         """Wait for any in-flight failing write and flush pending failures within ``timeout_s``."""
         deadline = time.monotonic() + max(0.0, float(timeout_s))
+        attempts = 0
         while True:
             if self._inflight_failure_done is not None:
                 done_evt = self._inflight_failure_done
@@ -755,10 +758,16 @@ class PreviewReceipt:
             if remaining <= 0:
                 self._restash_pending_failure(snap)
                 return False
+            attempts += 1
             ok = await _write_preview_receipt_snapshot(snap, timeout_s=remaining)
             if not ok:
                 self._restash_pending_failure(snap)
-                return False
+                remaining = deadline - time.monotonic()
+                if attempts >= max_attempts or remaining <= 0:
+                    return False
+                backoff = min(0.025, remaining * 0.25)
+                if backoff > 0:
+                    await asyncio.sleep(backoff)
 
     async def _drain_preview_receipt_snapshots(self) -> None:
         while self._pending_failure_snapshot is not None or self._pending_snapshot is not None:
