@@ -301,6 +301,20 @@ async def test_freeze_before_display_then_score_once_and_never_serve_rankings(
                     batch_id=batch,
                     position=i["position"],
                     item_key=i["item_key"],
+                    displayed_title_sha256=guess_ideas.title_sha256("changed wording"),
+                    answer="great",
+                ),
+            )
+        ).status_code == 409
+        assert db.query(RankingGrade).filter_by(slate_id=batch).count() == 0
+        assert (
+            await c.post(
+                ANSWER,
+                json=dict(
+                    batch_id=batch,
+                    position=i["position"],
+                    item_key=i["item_key"],
+                    displayed_title_sha256=guess_ideas.title_sha256(i["card"]["title"]),
                     answer="great",
                 ),
             )
