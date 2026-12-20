@@ -48,7 +48,7 @@ import time
 import uuid
 import weakref
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from app.utils.dnpl_authority_registry import (
@@ -56,7 +56,12 @@ from app.utils.dnpl_authority_registry import (
     read_preview_authority_health,
 )
 from app.utils.heartbeat import ping_heartbeat, ping_heartbeat_fail
-from app.utils.preview_receipt import PREVIEW_RECEIPT_REDIS_KEY_PREFIX
+from app.utils.preview_receipt import (
+    PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX,
+    PREVIEW_RECEIPT_REDIS_KEY_PREFIX,
+    _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA,
+    _snapshot_fail_flag,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1203,6 +1208,7 @@ def _evaluate_source(
     now: datetime,
     *,
     outage_opened_at: Optional[datetime] = None,
+    receipt_failure: Optional[dict[str, Any]] = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if not isinstance(src_health, dict):
         return (
@@ -1341,7 +1347,29 @@ def _evaluate_source(
         new_failure_ts = source_stop_at
     elif (has_preview_errors or has_authority_refused or committed_only_fallback) and receipt_window_end is not None:
         new_failure_ts = receipt_window_end
-    failure_candidates = [dt for dt in (prev_last_failure_at, new_failure_ts) if dt is not None]
+
+    unseen_failure_at: Optional[datetime] = None
+    unseen_failure_cat: Optional[str] = None
+    if (
+        isinstance(receipt_failure, dict)
+        and receipt_failure.get("source") == source_name
+        and _snapshot_fail_flag(receipt_failure) == 1
+    ):
+        f_end = _parse_iso_dt(receipt_failure.get("window_end"))
+        if f_end is not None:
+            unseen_failure_at = f_end
+            f_errors = _nonneg_int(receipt_failure.get("preview_errors")) or 0
+            f_refused = _nonneg_int(receipt_failure.get("authority_refused")) or 0
+            if f_errors > 0:
+                unseen_failure_cat = "preview_errors"
+            elif f_refused > 0:
+                unseen_failure_cat = "authority_refused"
+            else:
+                unseen_failure_cat = "committed_only_fallback"
+
+    failure_candidates = [
+        dt for dt in (prev_last_failure_at, new_failure_ts, unseen_failure_at) if dt is not None
+    ]
     latest_source_failure_at = max(failure_candidates) if failure_candidates else None
 
     # Track baseline for frozen-counter vs counter-reset detection.
@@ -1417,6 +1445,7 @@ def _evaluate_source(
         "authority_refused": r_refused if receipt_fresh else None,
         "published": r_published if receipt_fresh else None,
         "committed": r_committed if receipt_fresh else None,
+        "unseen_failure_at": unseen_failure_at.isoformat() if unseen_failure_at is not None else None,
     }
 
     if stop_active:
@@ -1436,6 +1465,9 @@ def _evaluate_source(
 
     if has_authority_refused:
         return ({**base_info, "ok": False, "category": "authority_refused", "reason": "fresh_receipt_authority_refused"}, next_src)
+
+    if unseen_failure_at is not None and unseen_failure_cat is not None:
+        return ({**base_info, "ok": False, "category": unseen_failure_cat, "reason": "unseen_receipt_failure"}, next_src)
 
     if frozen_counter:
         return ({**base_info, "ok": False, "category": "frozen_counter", "reason": "counter_or_marker_stale"}, next_src)
@@ -1497,6 +1529,7 @@ def evaluate_dnpl_alert(
     previous_state: Optional[dict[str, Any]],
     *,
     now: Optional[datetime] = None,
+    receipt_failures: Optional[dict[str, Optional[dict[str, Any]]]] = None,
 ) -> dict[str, Any]:
     """Pure evaluation of DNPL preview health + per-source minute receipts."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -1508,6 +1541,7 @@ def evaluate_dnpl_alert(
     outage_floor_candidates = [dt for dt in (outage_opened_at, recovery_after) if dt is not None]
     effective_outage_floor = max(outage_floor_candidates) if outage_floor_candidates else None
     receipts_map = receipts if isinstance(receipts, dict) else {}
+    receipt_failures_map = receipt_failures if isinstance(receipt_failures, dict) else {}
 
     base = {
         "evaluated_at": now.isoformat(),
@@ -1549,6 +1583,7 @@ def evaluate_dnpl_alert(
             prev_sources.get(src) if isinstance(prev_sources.get(src), dict) else {},
             now,
             outage_opened_at=effective_outage_floor,
+            receipt_failure=_decode_json_dict(receipt_failures_map.get(src)),
         )
         src_results[src] = res
         next_sources[src] = ns
@@ -1758,6 +1793,48 @@ def _clear_uncertain_ok(redis_client: Any, expected_marker_id: str) -> None:
             logger.debug("dnpl_alert_monitor uncertain_ok marker clear failed", exc_info=True)
 
 
+def _clear_preview_receipt_failure(
+    redis_client: Any,
+    source_name: str,
+    expected_failure_id: str,
+) -> None:
+    """Clear a source's unseen-failure latch only if ``failure_id`` still matches."""
+    if not source_name or not expected_failure_id:
+        return
+    key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{source_name}"
+    if hasattr(redis_client, "eval"):
+        try:
+            redis_client.eval(
+                _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA,
+                1,
+                key,
+                expected_failure_id,
+            )
+        except Exception:
+            logger.debug("dnpl_alert_monitor atomic preview_receipt_failure clear failed", exc_info=True)
+        return
+    with _LOCAL_STATE_CAS_LOCK:
+        try:
+            if hasattr(redis_client, "get"):
+                raw = redis_client.get(key)
+            else:
+                vals = redis_client.mget([key])
+                raw = vals[0] if vals else None
+            doc = _decode_json_dict(raw)
+            if not isinstance(doc, dict) or str(doc.get("failure_id") or "") != expected_failure_id:
+                return
+            if hasattr(redis_client, "delete"):
+                redis_client.delete(key)
+            else:
+                redis_client.set(
+                    key,
+                    json.dumps({"cleared": True, "failure_id": expected_failure_id}),
+                    ex=1,
+                )
+        except Exception:
+            logger.debug("dnpl_alert_monitor preview_receipt_failure clear failed", exc_info=True)
+
+
 def _is_valid_post_ok_state(state: Optional[dict[str, Any]]) -> bool:
     """True iff post-OK monitor state is structurally complete enough to trust."""
     if not isinstance(state, dict):
@@ -1918,6 +1995,7 @@ def run_dnpl_alert_check(
 
     health = read_preview_authority_health(redis_client, now=now) if redis_client is not None else None
     receipts: dict[str, Optional[dict[str, Any]]] = {}
+    receipt_failures: dict[str, Optional[dict[str, Any]]] = {}
     redis_state: Optional[dict[str, Any]] = None
     expected_token = "__UNOBSERVED__"
     redis_uncertain_marker_id = ""
@@ -1926,6 +2004,7 @@ def run_dnpl_alert_check(
         try:
             extra_keys = [
                 *(f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}" for src in PREVIEW_AUTHORITY_HEALTH_SOURCES),
+                *(f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}" for src in PREVIEW_AUTHORITY_HEALTH_SOURCES),
                 MONITOR_STATE_REDIS_KEY,
                 MONITOR_UNCERTAIN_OK_REDIS_KEY,
             ]
@@ -1933,16 +2012,24 @@ def run_dnpl_alert_check(
             n = len(PREVIEW_AUTHORITY_HEALTH_SOURCES)
             for src, raw in zip(PREVIEW_AUTHORITY_HEALTH_SOURCES, raw_extras[:n], strict=True):
                 receipts[src] = _decode_json_dict(raw)
-            redis_state = _decode_json_dict(raw_extras[n])
+            for src, raw in zip(PREVIEW_AUTHORITY_HEALTH_SOURCES, raw_extras[n : 2 * n], strict=True):
+                receipt_failures[src] = _decode_json_dict(raw)
+            redis_state = _decode_json_dict(raw_extras[2 * n])
             expected_token = str(redis_state.get("state_token") or "") if isinstance(redis_state, dict) else ""
-            uncertain_ok_doc = _decode_json_dict(raw_extras[n + 1]) if len(raw_extras) > n + 1 else None
+            uncertain_ok_doc = _decode_json_dict(raw_extras[2 * n + 1]) if len(raw_extras) > 2 * n + 1 else None
             if isinstance(uncertain_ok_doc, dict) and uncertain_ok_doc.get("active") is True:
                 redis_uncertain_marker_id = str(uncertain_ok_doc.get("marker_id") or "")
         except Exception:
             receipts = {}
+            receipt_failures = {}
             redis_state = None
             expected_token = "__UNOBSERVED__"
             redis_uncertain_marker_id = ""
+    observed_failure_ids = {
+        src: str(doc.get("failure_id") or "")
+        for src, doc in receipt_failures.items()
+        if isinstance(doc, dict) and doc.get("failure_id")
+    }
     uncertain_ok_active = bool(redis_uncertain_marker_id or local_uncertain_marker_id)
 
     fallback = _get_fallback_state(redis_client, env_var) if redis_client is not None else None
@@ -2010,7 +2097,13 @@ def run_dnpl_alert_check(
         elif previous_state.get("baseline_pending") is True:
             previous_state["baseline_observed_at"] = now.isoformat()
 
-    result = evaluate_dnpl_alert(health, receipts, previous_state, now=now)
+    result = evaluate_dnpl_alert(
+        health,
+        receipts,
+        previous_state,
+        now=now,
+        receipt_failures=receipt_failures,
+    )
     detection_ms = round((time.monotonic() - t_start) * 1000.0, 3)
 
     prev_active = previous_state.get("active_outage") is True
@@ -2241,11 +2334,36 @@ def run_dnpl_alert_check(
     else:
         next_state["baseline_pending"] = False
         next_state["baseline_observed_at"] = None
+        failing_entries = [
+            src_info
+            for src_info in result.get("sources", {}).values()
+            if isinstance(src_info, dict) and src_info.get("ok") is False
+        ]
+        unseen_failure_dts = [
+            _parse_iso_dt(src_info.get("unseen_failure_at"))
+            for src_info in failing_entries
+        ]
+        unseen_only_floor: Optional[datetime] = None
+        if (
+            failing_entries
+            and all(src_info.get("reason") == "unseen_receipt_failure" for src_info in failing_entries)
+            and all(dt is not None and dt <= now for dt in unseen_failure_dts)
+        ):
+            unseen_only_floor = max(dt for dt in unseen_failure_dts if dt is not None)
+        # Advance by 1 ms so a clean minute already underway at the failure's exact
+        # end boundary (window_start == f_end) cannot clear the unseen failure,
+        # while the next completed minute (e.g. [+120, +180]) clears normally.
+        outage_anchor = (
+            unseen_only_floor + timedelta(milliseconds=1)
+            if unseen_only_floor is not None
+            else now
+        )
+
         if not prev_active:
             next_state["active_outage"] = True
             next_state["outage_id"] = uuid.uuid4().hex
-            next_state["outage_opened_at"] = now.isoformat()
-            next_state["recovery_after"] = now.isoformat()
+            next_state["outage_opened_at"] = outage_anchor.isoformat()
+            next_state["recovery_after"] = outage_anchor.isoformat()
             next_state["outage_category"] = result["category"]
             next_state["fail_acknowledged"] = False
             next_state["fail_attempts"] = 0
@@ -2281,8 +2399,8 @@ def run_dnpl_alert_check(
                 # a fresh unacked outage so retries are never suppressed.
                 next_state["outage_id"] = uuid.uuid4().hex
                 next_state["fail_acknowledged"] = False
-                next_state["outage_opened_at"] = now.isoformat()
-                next_state["recovery_after"] = now.isoformat()
+                next_state["outage_opened_at"] = outage_anchor.isoformat()
+                next_state["recovery_after"] = outage_anchor.isoformat()
                 next_state["outage_category"] = result["category"]
                 next_state["fail_attempts"] = 0
                 persist_status, written_token = _persist_monitor_state_monotonic(
@@ -2291,6 +2409,9 @@ def run_dnpl_alert_check(
                     now,
                     expected_token=expected_token,
                 )
+            if persist_status in ("written", "already_acked") and observed_failure_ids:
+                for f_src, f_id in observed_failure_ids.items():
+                    _clear_preview_receipt_failure(redis_client, f_src, f_id)
             if persist_status == "written":
                 redis_write_ok = True
             elif persist_status == "already_acked":

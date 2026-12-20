@@ -116,20 +116,57 @@ PREVIEW_RECEIPT_COUNTS = (
 )
 #: Expiring per-source minute receipt snapshot for out-of-band alerting (#14652 / Call 477).
 PREVIEW_RECEIPT_REDIS_KEY_PREFIX = "bainluck:preview_receipt:"
+PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX = "bainluck:preview_receipt_failure:"
 PREVIEW_RECEIPT_REDIS_TTL_S = 300
+PREVIEW_RECEIPT_FAILURE_REDIS_TTL_S = 1800
 PREVIEW_RECEIPT_WRITE_TIMEOUT_S = 0.5
 _PREVIEW_RECEIPT_DYNO_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}\.\d{1,8}$")
 
 # Atomic compare-and-update so a delayed writer returning after wait_for timeout
-# can never overwrite a newer window or erase an equal-time failure.
+# can never overwrite a newer window or erase an equal-time failure. When KEYS[2]
+# is provided, failing snapshots also ratchet a bounded per-source unseen-failure
+# latch so a subsequent clean window or delayed poll can never erase the failure.
 _PREVIEW_RECEIPT_ATOMIC_SET_LUA = """
 local cur_raw = redis.call('GET', KEYS[1])
+local fail_key = KEYS[2]
 local payload = ARGV[1]
 local ttl_s = tonumber(ARGV[2])
 local new_end = tonumber(ARGV[3]) or 0
 local new_emit = tonumber(ARGV[4]) or 0
 local new_fail = tonumber(ARGV[5]) or 0
 local new_partial = tonumber(ARGV[6]) or 0
+local failure_id = ARGV[7] or ''
+local fail_ttl_s = tonumber(ARGV[8]) or 1800
+
+local function ratchet_failure()
+  if not fail_key or fail_key == '' or new_fail ~= 1 then
+    return
+  end
+  local f_ok, fdoc = pcall(cjson.decode, payload)
+  if not f_ok or type(fdoc) ~= 'table' then
+    return
+  end
+  if failure_id ~= '' then
+    fdoc.failure_id = failure_id
+  end
+  local existing_f_raw = redis.call('GET', fail_key)
+  if not existing_f_raw then
+    redis.call('SET', fail_key, cjson.encode(fdoc), 'EX', fail_ttl_s)
+    return
+  end
+  local ef_ok, ef = pcall(cjson.decode, existing_f_raw)
+  if not ef_ok or type(ef) ~= 'table' then
+    redis.call('SET', fail_key, cjson.encode(fdoc), 'EX', fail_ttl_s)
+    return
+  end
+  local old_f_end = tonumber(ef.window_end_ms) or 0
+  local old_f_emit = tonumber(ef.emitted_at_ms) or 0
+  if new_end > old_f_end or (new_end == old_f_end and new_emit >= old_f_emit) then
+    redis.call('SET', fail_key, cjson.encode(fdoc), 'EX', fail_ttl_s)
+  end
+end
+
+ratchet_failure()
 
 if not cur_raw then
   redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
@@ -172,6 +209,25 @@ if new_end == old_end then
 end
 
 redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
+return 1
+"""
+
+# Atomic CAS-clear for the per-source unseen-failure latch: only deletes KEYS[1]
+# when its stored failure_id matches the one durably recorded by the monitor.
+_PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA = """
+local cur_raw = redis.call('GET', KEYS[1])
+local expected_id = ARGV[1] or ''
+if not cur_raw or expected_id == '' then
+  return 0
+end
+local ok, cur = pcall(cjson.decode, cur_raw)
+if not ok or type(cur) ~= 'table' then
+  return 0
+end
+if tostring(cur.failure_id or '') ~= expected_id then
+  return 0
+end
+redis.call('DEL', KEYS[1])
 return 1
 """
 
@@ -246,6 +302,34 @@ def should_replace_preview_receipt(
     return True
 
 
+def should_replace_preview_receipt_failure(
+    existing_raw: Any,
+    candidate: dict[str, Any],
+) -> bool:
+    """Pure mirror of ``ratchet_failure()`` in ``_PREVIEW_RECEIPT_ATOMIC_SET_LUA``."""
+    if _snapshot_fail_flag(candidate) != 1:
+        return False
+    if existing_raw is None:
+        return True
+    if isinstance(existing_raw, dict):
+        cur = existing_raw
+    elif isinstance(existing_raw, (str, bytes)):
+        try:
+            cur = json.loads(existing_raw)
+        except (ValueError, TypeError):
+            return True
+    else:
+        return True
+    if not isinstance(cur, dict):
+        return True
+
+    new_end = int(candidate.get("window_end_ms") or 0)
+    new_emit = int(candidate.get("emitted_at_ms") or 0)
+    old_end = int(cur.get("window_end_ms") or 0)
+    old_emit = int(cur.get("emitted_at_ms") or 0)
+    return new_end > old_end or (new_end == old_end and new_emit >= old_emit)
+
+
 def _write_preview_receipt_snapshot_sync(
     key: str,
     payload: str,
@@ -253,6 +337,9 @@ def _write_preview_receipt_snapshot_sync(
     emitted_at_ms: int,
     fail_flag: int,
     partial_flag: int = 0,
+    failure_key: str = "",
+    failure_id: str = "",
+    failure_ttl_s: int = PREVIEW_RECEIPT_FAILURE_REDIS_TTL_S,
 ) -> int:
     from app.tasks.redis_state import get_redis_client
 
@@ -260,14 +347,17 @@ def _write_preview_receipt_snapshot_sync(
     return int(
         client.eval(
             _PREVIEW_RECEIPT_ATOMIC_SET_LUA,
-            1,
+            2,
             key,
+            failure_key,
             payload,
             PREVIEW_RECEIPT_REDIS_TTL_S,
             window_end_ms,
             emitted_at_ms,
             fail_flag,
             partial_flag,
+            failure_id,
+            failure_ttl_s,
         )
     )
 
@@ -277,6 +367,8 @@ async def _write_preview_receipt_snapshot(snapshot: dict[str, Any]) -> None:
         source = snapshot.get("source")
         if not isinstance(source, str) or not source:
             return
+        fail_flag = _snapshot_fail_flag(snapshot)
+        failure_id = uuid.uuid4().hex if fail_flag == 1 else ""
         await asyncio.wait_for(
             asyncio.to_thread(
                 _write_preview_receipt_snapshot_sync,
@@ -284,8 +376,11 @@ async def _write_preview_receipt_snapshot(snapshot: dict[str, Any]) -> None:
                 json.dumps(snapshot),
                 int(snapshot.get("window_end_ms") or 0),
                 int(snapshot.get("emitted_at_ms") or 0),
-                _snapshot_fail_flag(snapshot),
+                fail_flag,
                 1 if snapshot.get("partial") is True else 0,
+                f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{source}",
+                failure_id,
+                PREVIEW_RECEIPT_FAILURE_REDIS_TTL_S,
             ),
             timeout=PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
         )
@@ -397,6 +492,7 @@ class PreviewReceipt:
         self._on_emit = on_emit
         self._snapshot_task: Optional[Any] = None
         self._pending_snapshot: Optional[dict[str, Any]] = None
+        self._pending_failure_snapshot: Optional[dict[str, Any]] = None
         self._start: Optional[float] = None
         self._from = 0.0
         self._base: dict = {}
@@ -618,16 +714,27 @@ class PreviewReceipt:
         self._schedule_preview_receipt_snapshot(snapshot)
 
     async def _drain_preview_receipt_snapshots(self) -> None:
-        while self._pending_snapshot is not None:
-            snap = self._pending_snapshot
-            self._pending_snapshot = None
-            await _write_preview_receipt_snapshot(snap)
+        while self._pending_failure_snapshot is not None or self._pending_snapshot is not None:
+            fail_snap = self._pending_failure_snapshot
+            self._pending_failure_snapshot = None
+            latest_snap = self._pending_snapshot
+            if fail_snap is not None and fail_snap is not latest_snap:
+                await _write_preview_receipt_snapshot(fail_snap)
+            if self._pending_snapshot is not None:
+                snap = self._pending_snapshot
+                self._pending_snapshot = None
+                await _write_preview_receipt_snapshot(snap)
 
     def _schedule_preview_receipt_snapshot(self, snapshot: dict[str, Any]) -> None:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
+        if _snapshot_fail_flag(snapshot) == 1 and (
+            self._pending_failure_snapshot is None
+            or should_replace_preview_receipt_failure(self._pending_failure_snapshot, snapshot)
+        ):
+            self._pending_failure_snapshot = snapshot
         if self._pending_snapshot is None or should_replace_preview_receipt(
             self._pending_snapshot, snapshot
         ):
