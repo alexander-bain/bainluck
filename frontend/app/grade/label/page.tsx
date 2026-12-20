@@ -3335,8 +3335,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         b.total_items > b.completed_count,
     ) ?? null;
   const wording = inInbox && (batchDetail?.title ?? currentBatch?.title) === "Search wording";
+  const cleanPurpose = (value: unknown) => (typeof value === "string" ? value.trim() : "");
   const purpose =
-    (summary?.used_for || batchDetail?.used_for || currentBatch?.used_for || "").trim() ||
+    cleanPurpose(summary?.used_for) ||
+    cleanPurpose(batchDetail?.used_for) ||
+    cleanPurpose(currentBatch?.used_for) ||
     purposeFor(batchDetail?.question_kind ?? currentBatch?.question_kind, currentBatch?.short_label) +
       " What this set is used for is not listed yet.";
   const usedForText = wording && !summary?.answered_count
