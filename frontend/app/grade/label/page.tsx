@@ -135,6 +135,22 @@ function matchesTrustedGrader(
   return actual === undefined;
 }
 
+function isValidPairRetroDetail(
+  detail: UnifiedBatchDetailResponse,
+  expectedGrader: string | null,
+): boolean {
+  const hasValidSha =
+    typeof detail.assignment_sha256 === "string" &&
+    detail.assignment_sha256.trim().length > 0;
+  const hasMatchingGrader =
+    expectedGrader !== null &&
+    expectedGrader.trim().length > 0 &&
+    typeof detail.grader === "string" &&
+    detail.grader.trim().length > 0 &&
+    matchesTrustedGrader(detail.grader, expectedGrader);
+  return hasValidSha && hasMatchingGrader;
+}
+
 function isValidTrackedSummary(
   res: unknown,
   opts: {
@@ -932,25 +948,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           isComparison ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : cleanName),
         );
         if (request !== detailRequest.current) return;
-        if (detail?.batch_id === targetBatchId && targetBatchId.startsWith(PAIR_RETRO_PREFIX)) {
-          const expectedGrader =
-            sessionGraderRef.current || (!isAccountLabeler ? cleanName : null);
-          const hasValidSha =
-            typeof detail.assignment_sha256 === "string" &&
-            detail.assignment_sha256.trim().length > 0;
-          const hasMatchingGrader =
-            expectedGrader !== null &&
-            expectedGrader.trim().length > 0 &&
-            typeof detail.grader === "string" &&
-            detail.grader.trim().length > 0 &&
-            matchesTrustedGrader(detail.grader, expectedGrader);
-          if (!hasValidSha || !hasMatchingGrader) {
-            setError("Could not verify this set. Reopen the inbox and try again.");
-            return;
-          }
-        }
         if (detail?.batch_id !== targetBatchId || (local && !targetBatchId.startsWith("label-cu-")) ||
-            (isComparison ? !validFunChoiceBatch(detail) : detail.surface === FUN_SURFACE)) {
+            (isComparison ? !validFunChoiceBatch(detail) : detail.surface === FUN_SURFACE) ||
+            (targetBatchId.startsWith(PAIR_RETRO_PREFIX) &&
+              !isValidPairRetroDetail(
+                detail,
+                sessionGraderRef.current || (!isAccountLabeler ? cleanName : null),
+              ))) {
           setError("Could not verify this set. Reopen the inbox and try again.");
           return;
         }
