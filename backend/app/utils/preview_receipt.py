@@ -153,7 +153,7 @@ local old_fail = (old_err > 0 or old_ref > 0 or old_committed_only) and 1 or 0
 local old_partial = (cur.partial == true) and 1 or 0
 
 if new_end < old_end then
-  if old_partial == 1 and old_fail == 0 and new_fail == 1 and new_partial == 0 and (old_end - new_end) < 60000 then
+  if old_partial == 1 and old_fail == 0 and new_fail == 1 and (old_end - new_end) < 60000 then
     redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
     return 1
   end
@@ -234,7 +234,6 @@ def should_replace_preview_receipt(
             old_partial == 1
             and old_fail == 0
             and new_fail == 1
-            and new_partial == 0
             and (old_end - new_end) < 60000
         )
     if old_fail == 1 and new_fail == 0 and new_partial == 1:
@@ -585,6 +584,9 @@ class PreviewReceipt:
             self._live_moved_late, _pairs(error_at),
         )
         emitted_wall = self._wall()
+        is_partial = bool(final) or (
+            self._start is not None and self._from > self._start + 1e-6
+        )
         snapshot = {
             "source": self.source,
             "window_start": _iso(self._from),
@@ -600,7 +602,7 @@ class PreviewReceipt:
             "emitted_at": _iso(emitted_wall),
             "emitted_at_ms": int(round(emitted_wall * 1000)),
             "dyno": _safe_dyno(os.getenv("DYNO")),
-            "partial": bool(final),
+            "partial": is_partial,
         }
         self._emit_snapshot(snapshot)
         self.lines += 1

@@ -9153,7 +9153,6 @@ def test_shutdown_partial_receipt_does_not_erase_preceding_failed_minute():
                 old_partial == 1
                 and old_fail == 0
                 and new_fail == 1
-                and new_partial == 0
                 and (old_end - new_end) < 60000
             )
         if old_fail == 1 and new_fail == 0 and new_partial == 1:
@@ -9795,3 +9794,256 @@ def test_partial_shutdown_receipt_cannot_clear_stop_or_outage():
         assert r_cleared["ok_ping_sent"] is True
         # Ensure SimpleNamespace unused warning never occurs if ref removed.
         assert SimpleNamespace is not None
+
+
+def test_worker_restart_startup_partial_preserves_failures_and_blocks_early_clearance():
+    """Checker FAIL (PR #16280 comment 7881500163): mid-minute startup slice is partial and partial-vs-partial keeps failure."""
+    from types import SimpleNamespace
+
+    assert "and new_partial == 0" not in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+
+    def _lua_mirror_should_replace(existing_raw: str | None, candidate: dict) -> bool:
+        if existing_raw is None:
+            return True
+        cur = json.loads(existing_raw)
+        if not isinstance(cur, dict):
+            return True
+        new_end = int(candidate.get("window_end_ms") or 0)
+        new_emit = int(candidate.get("emitted_at_ms") or 0)
+        new_fail = _snapshot_fail_flag(candidate)
+        new_partial = 1 if candidate.get("partial") is True else 0
+        old_end = int(cur.get("window_end_ms") or 0)
+        old_emit = int(cur.get("emitted_at_ms") or 0)
+        old_err = int(cur.get("preview_errors") or 0) if cur.get("preview_errors") is not None else 0
+        old_ref = int(cur.get("authority_refused") or 0) if cur.get("authority_refused") is not None else 0
+        old_pub = (
+            int(cur["published"])
+            if isinstance(cur.get("published"), (int, float)) and not isinstance(cur.get("published"), bool)
+            else None
+        )
+        old_com = int(cur.get("committed") or 0)
+        old_committed_only = old_pub == 0 and old_com > 0
+        old_fail = 1 if (old_err > 0 or old_ref > 0 or old_committed_only) else 0
+        old_partial = 1 if cur.get("partial") is True else 0
+        if new_end < old_end:
+            return (
+                old_partial == 1
+                and old_fail == 0
+                and new_fail == 1
+                and (old_end - new_end) < 60000
+            )
+        if old_fail == 1 and new_fail == 0 and new_partial == 1:
+            return False
+        if new_end == old_end:
+            if old_fail == 1 and new_fail == 0:
+                return False
+            if new_fail == old_fail and new_emit < old_emit:
+                return False
+        return True
+
+    def _write_snap(store: dict[str, str], impl: str, snap: dict) -> None:
+        key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{snap['source']}"
+        fn = should_replace_preview_receipt if impl == "python" else _lua_mirror_should_replace
+        if fn(store.get(key), snap):
+            store[key] = json.dumps(snap)
+
+    def _seed_live(store: dict[str, str], ts: datetime, count: int) -> None:
+        for idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=2)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _set_src_live(store: dict[str, str], src: str, count: int, pub_at: datetime) -> None:
+        store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": 4,
+            "frames_published_total": count,
+            "last_frame_published_at": pub_at.isoformat(),
+            "dyno": "worker-ws.1",
+        })
+
+    def _clean_dict(source: str, w_start: datetime, w_end: datetime, *, published: int = 20, committed: int = 10, partial: bool = False, **extra: int) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round(max(0.0, (w_end - w_start).total_seconds()), 3),
+            "published": published,
+            "committed": committed,
+            "preview_errors": extra.get("preview_errors", 0),
+            "authority_refused": extra.get("authority_refused", 0),
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)) + 100,
+            "dyno": "worker-ws.1",
+            "partial": partial,
+        }
+
+    def _warm(cli: _FakeRedis, t0: datetime, offsets=(-240, -180, -120)) -> None:
+        for idx, offset_s in enumerate(offsets):
+            ts = t0 + timedelta(seconds=offset_s)
+            _seed_live(cli.data, ts, 100 + idx * 20)
+            for s in ("kalshi", "polymarket"):
+                cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                    _clean_dict(s, ts - timedelta(seconds=60), ts)
+                )
+            w = run_dnpl_alert_check(cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+            if offset_s == offsets[-1]:
+                assert w["status"] == "ok"
+
+    def _emit_worker(src: str, start_w: float, fail_w: float | None, fail_kind: str | None, end_w: float, *, do_close: bool, pub_on_clean: bool = False) -> dict:
+        clock = {"wall": start_w}
+        counters = {"published": 0, "publish_errors": 0, "authority_refused": 0}
+        emitted: list[dict] = []
+        rcpt = PreviewReceipt(
+            source=src,
+            counters=lambda _c=counters: dict(_c),
+            wall=lambda _clk=clock: _clk["wall"],
+            mono=lambda _clk=clock: _clk["wall"],
+            on_emit=lambda snap, _e=emitted: _e.append(snap),
+        )
+        rcpt.roll()
+        if fail_w is not None and fail_kind is not None:
+            clock["wall"] = fail_w
+            if fail_kind == "preview_errors":
+                counters["published"] = 20
+                counters["publish_errors"] = 1
+            elif fail_kind == "authority_refused":
+                counters["published"] = 20
+                counters["authority_refused"] = 1
+            else:
+                rcpt.committed({1: SimpleNamespace(recv_mono=clock["wall"])})
+        elif pub_on_clean:
+            clock["wall"] = (start_w + end_w) / 2.0
+            counters["published"] = 1
+        clock["wall"] = end_w
+        if do_close:
+            rcpt.close()
+        else:
+            rcpt.roll()
+        assert len(emitted) == 1
+        return emitted[0]
+
+    t0 = T0.replace(microsecond=0)
+    t0_wall = t0.timestamp()
+
+    for impl in ("python", "lua"):
+        for src in ("kalshi", "polymarket"):
+            other = "polymarket" if src == "kalshi" else "kalshi"
+
+            # 1. Missed first alert across restart (A fails -20, closes -2; B starts -1/-0.5/-0.1, rolls +0.1).
+            for fail_kind, expected_cat in (
+                ("committed_only", "committed_only_fallback"),
+                ("preview_errors", "preview_errors"),
+                ("authority_refused", "authority_refused"),
+            ):
+                for b_start_off in (-1.0, -0.5, -0.1):
+                    for pub_on_b in (False, True):
+                        for order in ("a_then_b", "b_then_a"):
+                            reset_dnpl_alert_monitor_fallback_state()
+                            cli = _FakeRedis()
+                            _warm(cli, t0, offsets=(-180, -120, -60))
+                            snap_a = _emit_worker(src, t0_wall - 60.0, t0_wall - 20.0, fail_kind, t0_wall - 2.0, do_close=True)
+                            snap_b = _emit_worker(src, t0_wall + b_start_off, None, None, t0_wall + 0.1, do_close=False, pub_on_clean=pub_on_b)
+                            assert snap_a["partial"] is True
+                            assert snap_b["partial"] is True
+                            first, second = (snap_a, snap_b) if order == "a_then_b" else (snap_b, snap_a)
+                            _write_snap(cli.data, impl, first)
+                            _write_snap(cli.data, impl, second)
+
+                            t_poll = t0 + timedelta(seconds=5)
+                            _seed_live(cli.data, t_poll, 200)
+                            _write_snap(cli.data, impl, _clean_dict(other, t0 - timedelta(seconds=60), t0))
+                            res = run_dnpl_alert_check(cli, now=t_poll, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                            assert res["status"] == "alert", (impl, src, fail_kind, b_start_off, pub_on_b, order, res)
+                            assert res["category"] == expected_cat, (impl, src, fail_kind, b_start_off, pub_on_b, order, res)
+
+            # 2. Early clearance on 0.1s startup slice (with and without stop at -58).
+            for with_stop in (False, True):
+                for fail_kind in ("committed_only", "preview_errors", "authority_refused"):
+                    reset_dnpl_alert_monitor_fallback_state()
+                    cli = _FakeRedis()
+                    _warm(cli, t0, offsets=(-240, -180, -120))
+                    if with_stop:
+                        cli.data[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{src}"] = json.dumps({
+                            "source": src,
+                            "bound": False,
+                            "authority_state": "stopped",
+                            "reported_at": (t0 - timedelta(seconds=58)).isoformat(),
+                            "reason": "identity_changed",
+                            "dyno": "worker-ws.1",
+                        })
+                    t_fail = t0 - timedelta(seconds=55)
+                    _seed_live(cli.data, t_fail, 180)
+                    f_kw = (
+                        {"published": 0, "committed": 10}
+                        if fail_kind == "committed_only"
+                        else {"published": 20, "committed": 10, fail_kind: 1}
+                    )
+                    _write_snap(cli.data, impl, _clean_dict(src, t0 - timedelta(seconds=120), t0 - timedelta(seconds=60), **f_kw))
+                    _write_snap(cli.data, impl, _clean_dict(other, t0 - timedelta(seconds=120), t0 - timedelta(seconds=60)))
+                    assert run_dnpl_alert_check(cli, now=t_fail, ping_ok=lambda _e: True, ping_fail=lambda _e: True)["status"] == "alert"
+
+                    # Quiet minute ending 0 holds at +5.
+                    t_5 = t0 + timedelta(seconds=5)
+                    _set_src_live(cli.data, src, 180, t0 - timedelta(seconds=61))
+                    _set_src_live(cli.data, other, 290, t_5 - timedelta(seconds=1))
+                    _write_snap(cli.data, impl, _clean_dict(src, t0 - timedelta(seconds=60), t0, published=0, committed=0))
+                    _write_snap(cli.data, impl, _clean_dict(other, t0 - timedelta(seconds=60), t0))
+                    assert run_dnpl_alert_check(cli, now=t_5, ping_ok=lambda _e: True, ping_fail=lambda _e: True)["status"] == "alert"
+
+                    # Worker B restarts at +59.9, publishes once at +59.95, rolls at +60.1 -> partial=True.
+                    startup_snap = _emit_worker(src, t0_wall + 59.9, None, None, t0_wall + 60.1, do_close=False, pub_on_clean=True)
+                    assert startup_snap["partial"] is True
+                    _write_snap(cli.data, impl, startup_snap)
+                    _write_snap(cli.data, impl, _clean_dict(other, t0, t0 + timedelta(seconds=60)))
+                    t_65 = t0 + timedelta(seconds=65)
+                    _set_src_live(cli.data, src, 1, t0 + timedelta(seconds=59, milliseconds=950))
+                    _set_src_live(cli.data, other, 310, t_65 - timedelta(seconds=1))
+                    r_early = run_dnpl_alert_check(cli, now=t_65, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                    assert r_early["status"] == "alert", (impl, src, with_stop, fail_kind, r_early)
+                    assert r_early["ok_ping_sent"] is False
+
+                    # Genuine full 60s clean minute [60, 120] (partial=False) recovers OK.
+                    full_snap = _emit_worker(src, t0_wall + 60.0, None, None, t0_wall + 120.1, do_close=False, pub_on_clean=True)
+                    assert full_snap["partial"] is False
+                    _write_snap(cli.data, impl, full_snap)
+                    _write_snap(cli.data, impl, _clean_dict(other, t0 + timedelta(seconds=60), t0 + timedelta(seconds=120)))
+                    t_125 = t0 + timedelta(seconds=125)
+                    _set_src_live(cli.data, src, 5, t_125 - timedelta(seconds=1))
+                    _set_src_live(cli.data, other, 330, t_125 - timedelta(seconds=1))
+                    r_rec = run_dnpl_alert_check(cli, now=t_125, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                    assert r_rec["status"] == "ok", (impl, src, with_stop, fail_kind, r_rec)
+                    assert r_rec["ok_ping_sent"] is True
+
+            # 3. Write order of two partial shutdown slices (A fails +0.05/closes +0.10; B starts +0.15/pub +0.25/closes +0.30).
+            for fail_kind, expected_cat in (
+                ("committed_only", "committed_only_fallback"),
+                ("preview_errors", "preview_errors"),
+                ("authority_refused", "authority_refused"),
+            ):
+                for order in ("b_then_a", "a_then_b"):
+                    reset_dnpl_alert_monitor_fallback_state()
+                    cli = _FakeRedis()
+                    _warm(cli, t0, offsets=(-180, -120, -60))
+                    snap_a = _emit_worker(src, t0_wall, t0_wall + 0.05, fail_kind, t0_wall + 0.10, do_close=True)
+                    snap_b = _emit_worker(src, t0_wall + 0.15, None, None, t0_wall + 0.30, do_close=True, pub_on_clean=True)
+                    assert snap_a["partial"] is True and snap_b["partial"] is True
+                    first, second = (snap_b, snap_a) if order == "b_then_a" else (snap_a, snap_b)
+                    _write_snap(cli.data, impl, first)
+                    _write_snap(cli.data, impl, second)
+
+                    t_poll = t0 + timedelta(seconds=5)
+                    _seed_live(cli.data, t_poll, 200)
+                    _write_snap(cli.data, impl, _clean_dict(other, t0 - timedelta(seconds=60), t0))
+                    res = run_dnpl_alert_check(cli, now=t_poll, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                    assert res["status"] == "alert", (impl, src, fail_kind, order, res)
+                    assert res["category"] == expected_cat, (impl, src, fail_kind, order, res)
