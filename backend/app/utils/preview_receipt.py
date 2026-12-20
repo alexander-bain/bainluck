@@ -161,6 +161,17 @@ local function ratchet_failure()
   end
   local old_f_end = tonumber(ef.window_end_ms) or 0
   local old_f_emit = tonumber(ef.emitted_at_ms) or 0
+  local ef_pub = tonumber(ef.published)
+  local ef_com = tonumber(ef.committed) or 0
+  local ef_committed_only = (ef_pub == 0 and ef_com > 0)
+  local new_pub = tonumber(fdoc.published)
+  local new_com = tonumber(fdoc.committed) or 0
+  local new_committed_only = (new_pub == 0 and new_com > 0)
+  -- Never let a lesser warning (preview_errors / authority_refused while publishing)
+  -- overwrite an unseen committed_only_fallback failure latch.
+  if ef_committed_only and not new_committed_only then
+    return
+  end
   if new_end > old_f_end or (new_end == old_f_end and new_emit >= old_f_emit) then
     redis.call('SET', fail_key, cjson.encode(fdoc), 'EX', fail_ttl_s)
   end
@@ -228,13 +239,16 @@ def _snapshot_int(value: Any) -> Optional[int]:
         return None
 
 
+def _is_committed_only_snapshot(snapshot: dict[str, Any]) -> bool:
+    pub = _snapshot_int(snapshot.get("published"))
+    com = _snapshot_int(snapshot.get("committed")) or 0
+    return pub == 0 and com > 0
+
+
 def _snapshot_fail_flag(snapshot: dict[str, Any]) -> int:
     err = _snapshot_int(snapshot.get("preview_errors")) or 0
     ref = _snapshot_int(snapshot.get("authority_refused")) or 0
-    pub = _snapshot_int(snapshot.get("published"))
-    com = _snapshot_int(snapshot.get("committed")) or 0
-    committed_only = pub == 0 and com > 0
-    return 1 if (err > 0 or ref > 0 or committed_only) else 0
+    return 1 if (err > 0 or ref > 0 or _is_committed_only_snapshot(snapshot)) else 0
 
 
 def should_replace_preview_receipt(
@@ -303,6 +317,9 @@ def should_replace_preview_receipt_failure(
         return True
     if not isinstance(cur, dict):
         return True
+
+    if _is_committed_only_snapshot(cur) and not _is_committed_only_snapshot(candidate):
+        return False
 
     new_end = int(candidate.get("window_end_ms") or 0)
     new_emit = int(candidate.get("emitted_at_ms") or 0)

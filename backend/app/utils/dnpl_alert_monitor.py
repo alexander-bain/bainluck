@@ -725,22 +725,28 @@ if new_active == 1 and new_acked == 1 then
     return 2
   end
 end
-local function is_escalation_over_preview_errors(old_cat, new_cat)
-  if old_cat ~= 'preview_errors' then
+local function is_confirmed_stop_category(cat)
+  return cat == 'conflict_stop_outlasts_live'
+      or cat == 'committed_only_fallback'
+      or cat == 'failed_reconnect'
+      or cat == 'explicit_stop'
+      or cat == 'both_sources_stopped'
+end
+local function is_non_stop_warning_category(cat)
+  return cat == 'preview_errors' or cat == 'authority_refused'
+end
+local function is_escalation_over_warning(old_cat, new_cat)
+  if not is_non_stop_warning_category(old_cat) then
     return false
   end
-  return new_cat == 'conflict_stop_outlasts_live'
-      or new_cat == 'committed_only_fallback'
-      or new_cat == 'failed_reconnect'
-      or new_cat == 'explicit_stop'
-      or new_cat == 'both_sources_stopped'
+  return is_confirmed_stop_category(new_cat)
 end
 if new_ms == old_ms then
   local same_ms_escalation = false
   if old_active == 1 and old_acked == 1 and new_active == 1 and new_acked == 0 then
     local ok_e, nxt_e = pcall(cjson.decode, payload)
     if ok_e and type(nxt_e) == 'table' then
-      same_ms_escalation = is_escalation_over_preview_errors(cur.outage_category, nxt_e.outage_category)
+      same_ms_escalation = is_escalation_over_warning(cur.outage_category, nxt_e.outage_category)
     end
   end
   if not (old_active == 0 and new_active == 1 and new_acked == 0) and not same_ms_escalation then
@@ -823,12 +829,13 @@ def _is_state_superseded(
     if new_ms < old_ms:
         return True
     if new_ms == old_ms:
+        old_cat = existing.get("outage_category")
         same_ms_escalation = (
             old_active
             and existing.get("fail_acknowledged") is True
             and new_active
             and not new_acked
-            and existing.get("outage_category") == "preview_errors"
+            and old_cat in _NON_STOP_WARNING_CATEGORIES
             and new_category in _ESCALATION_OVER_PREVIEW_ERRORS
         )
         if not (not old_active and new_active and not new_acked) and not same_ms_escalation:
@@ -2253,6 +2260,9 @@ def _evaluate_source(
     if committed_only_fallback:
         return ({**base_info, "ok": False, "category": "committed_only_fallback", "reason": "committed_without_preview"}, next_src)
 
+    if unseen_failure_at is not None and unseen_failure_cat == "committed_only_fallback":
+        return ({**base_info, "ok": False, "category": "committed_only_fallback", "reason": "unseen_receipt_failure"}, next_src)
+
     if has_authority_refused:
         return ({**base_info, "ok": False, "category": "authority_refused", "reason": "fresh_receipt_authority_refused"}, next_src)
 
@@ -2531,7 +2541,7 @@ def evaluate_dnpl_alert(
     prev_cat = prev.get("outage_category")
     escalation_cat = (
         _escalation_category_over_warning(overall, fail_cats)
-        if prev_cat == "preview_errors"
+        if prev_cat in _NON_STOP_WARNING_CATEGORIES
         else None
     )
     next_cat = escalation_cat or prev_cat or overall
@@ -2560,6 +2570,10 @@ def evaluate_dnpl_alert(
     }
 
 
+_NON_STOP_WARNING_CATEGORIES = frozenset({
+    "preview_errors",
+    "authority_refused",
+})
 _ESCALATION_OVER_PREVIEW_ERRORS_ORDER = (
     "conflict_stop_outlasts_live",
     "committed_only_fallback",
@@ -3314,7 +3328,7 @@ def run_dnpl_alert_check(
                     result.get("category"),
                     [src_info.get("category") for src_info in failing_entries],
                 )
-                if prev_category == "preview_errors"
+                if prev_category in _NON_STOP_WARNING_CATEGORIES
                 else None
             )
             next_state["active_outage"] = True
