@@ -1072,22 +1072,21 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (!isAccountLabeler) {
           payloadBody.grader = grader;
         }
-        if (
-          batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) &&
-          batchDetail.assignment_sha256
-        ) {
-          payloadBody.assignment_sha256 = batchDetail.assignment_sha256;
-        }
         let res: Response;
         if (local) {
           res = await local.post("answers", payloadBody);
         } else {
+          const requestBody =
+            batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) &&
+            batchDetail.assignment_sha256
+              ? { ...payloadBody, assignment_sha256: batchDetail.assignment_sha256 }
+              : payloadBody;
           res = await saveWithOneRetry(
             () =>
               adminFetch("/api/admin/ranking/label/answers", secret, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payloadBody),
+                body: JSON.stringify(requestBody),
               }),
             sleep,
             startWait,
@@ -1095,6 +1094,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         clearNotice();
         if (!res.ok) {
+          if (batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) && res.status === 409) {
+            setError("This set changed. Reload the inbox before answering.");
+            return;
+          }
           const text = inInbox || comparing ? "" : await res.text().catch(() => "");
           if (!local && (res.status === 401 || res.status === 403)) {
             clearSecret({ rejected: true });
@@ -1103,10 +1106,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           if (preview && (res.status === 409 || res.status === 422)) return "expired" as const;
           if (comparing && res.status === 409) {
             setError("This pair changed. Return to your inbox and reopen the set.");
-            return;
-          }
-          if (batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) && res.status === 409) {
-            setError("This set changed. Reload the inbox before answering.");
             return;
           }
           setError(text || `Could not save (${res.status})`);
