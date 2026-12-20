@@ -815,6 +815,10 @@ end
 if old_active == 1 and new_active == 1 then
   local ok_n, nxt = pcall(cjson.decode, payload)
   if ok_n and type(nxt) == 'table' then
+    local best_ts = max_iso(cur.state_updated_at, nxt.state_updated_at)
+    if best_ts ~= nil then
+      nxt.state_updated_at = best_ts
+    end
     ratchet_evidence(nxt, cur, true)
     local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
     if seen ~= nil then
@@ -1614,15 +1618,17 @@ def _persist_monitor_state_monotonic(
                 return ("superseded", "")
         try:
             if existing is not None and old_active and new_active:
-                write_payload = json.dumps(
-                    _ratchet_active_outage_evidence(
-                        next_state,
-                        existing,
-                        incoming_seen_ids=new_failure_ids,
-                        incoming_windows=new_observed_windows,
-                        cur_is_donor=True,
-                    )
+                ratcheted_next = _ratchet_active_outage_evidence(
+                    next_state,
+                    existing,
+                    incoming_seen_ids=new_failure_ids,
+                    incoming_windows=new_observed_windows,
+                    cur_is_donor=True,
                 )
+                best_ts = _max_iso_str(existing.get("state_updated_at"), ratcheted_next.get("state_updated_at"))
+                if best_ts is not None:
+                    ratcheted_next["state_updated_at"] = best_ts
+                write_payload = json.dumps(ratcheted_next)
             elif existing is not None and (existing.get("seen_failure_ids") or isinstance(existing.get("sources"), dict)):
                 merged_doc = _merge_observed_watermarks(
                     next_state,
@@ -2953,6 +2959,20 @@ def _select_newer_monitor_state(
 
     r_ts = _parse_iso_dt(redis_state.get("state_updated_at"))
     f_ts = _parse_iso_dt(fallback.get("state_updated_at"))
+    r_active = redis_state.get("active_outage") is True
+    f_active = fallback.get("active_outage") is True
+    if r_active and f_active:
+        r_cat = redis_state.get("outage_category")
+        f_cat = fallback.get("outage_category")
+        if r_cat in _ESCALATION_OVER_PREVIEW_ERRORS and f_cat in _NON_STOP_WARNING_CATEGORIES:
+            f_opened = _parse_iso_dt(fallback.get("outage_opened_at"))
+            if f_opened is None or r_ts is None or f_opened <= r_ts:
+                return redis_state
+        if f_cat in _ESCALATION_OVER_PREVIEW_ERRORS and r_cat in _NON_STOP_WARNING_CATEGORIES:
+            r_opened = _parse_iso_dt(redis_state.get("outage_opened_at"))
+            if r_opened is None or f_ts is None or r_opened <= f_ts:
+                return fallback
+
     if f_ts is not None and r_ts is not None:
         if f_ts > r_ts:
             return fallback
@@ -2971,8 +2991,6 @@ def _select_newer_monitor_state(
         if r_ms > f_ms:
             return redis_state
 
-    r_active = redis_state.get("active_outage") is True
-    f_active = fallback.get("active_outage") is True
     if f_active and not r_active:
         return fallback
     if r_active and not f_active:
