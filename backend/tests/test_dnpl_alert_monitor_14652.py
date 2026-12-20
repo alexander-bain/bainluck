@@ -2983,6 +2983,8 @@ def test_overlapping_polls_never_clear_newer_outage_or_regress_state(monkeypatch
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
                     return 0
+                if old_active == 0 and int(new_active) == 1 and int(new_acked) == 1:
+                    return 2
                 if int(new_ms) == old_ms and not (old_active == 0 and int(new_active) == 1 and int(new_acked) == 0):
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
@@ -3285,6 +3287,8 @@ def test_ack_races_delayed_b_reply_and_delayed_c_read():
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
                     return 0
+                if old_active == 0 and int(new_active) == 1 and int(new_acked) == 1:
+                    return 2
                 if int(new_ms) == old_ms and not (old_active == 0 and int(new_active) == 1 and int(new_acked) == 0):
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
@@ -3541,6 +3545,8 @@ def test_second_outage_after_other_worker_recovery_never_reuses_stale_local_ack(
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
                     return 0
+                if old_active == 0 and int(new_active) == 1 and int(new_acked) == 1:
+                    return 2
                 if int(new_ms) == old_ms and not (old_active == 0 and int(new_active) == 1 and int(new_acked) == 0):
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
@@ -3790,6 +3796,8 @@ def test_same_millisecond_new_error_beats_healthy_write(monkeypatch):
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
                     return 0
+                if old_active == 0 and int(new_active) == 1 and int(new_acked) == 1:
+                    return 2
                 if int(new_ms) == old_ms and not (old_active == 0 and int(new_active) == 1 and int(new_acked) == 0):
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
@@ -3893,7 +3901,7 @@ def test_same_millisecond_new_error_beats_healthy_write(monkeypatch):
             T0,
             expected_token="tok-stale",
         )
-        assert st_ack == "superseded"
+        assert st_ack == "needs_fresh_fail"
 
         st_epoch, _ = _persist_monitor_state_monotonic(
             ev,
@@ -3920,6 +3928,225 @@ def test_same_millisecond_new_error_beats_healthy_write(monkeypatch):
             expected_token="tok-stale",
         )
         assert st_act == "superseded"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_recovery_overlapping_new_problem_never_reuses_pre_ok_ack(monkeypatch):
+    """Checker FAIL (PR #16280 comment 7878797988): recovery overlapping new fault with shared pre-OK ack."""
+    hits: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
+
+    def _rcpt(source: str, w_start: datetime, w_end: datetime, *, errors: int = 0) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 25,
+            "committed": 20,
+            "preview_errors": errors,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    def _seed(store: dict[str, str], marker_ts: datetime, w_end: datetime, count: int, *, err_src: str | None = None) -> None:
+        for idx, src in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (marker_ts - timedelta(seconds=10)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+            store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                _rcpt(
+                    src,
+                    w_end - timedelta(seconds=60),
+                    w_end,
+                    errors=1 if src == err_src else 0,
+                )
+            )
+
+    class _LuaSharedRedis(_FakeRedis):
+        def __init__(self, shared_data: dict[str, str], *, pause_on_second_mget=None):
+            super().__init__()
+            self.data = shared_data
+            self._mget_calls = 0
+            self._pause_on_second_mget = pause_on_second_mget
+
+        def mget(self, keys):
+            self._mget_calls += 1
+            vals = super().mget(keys)
+            if self._pause_on_second_mget is not None and self._mget_calls == 2:
+                self._pause_on_second_mget()
+            return vals
+
+        def get(self, key):
+            if self.fail_mget:
+                raise RuntimeError("redis get down")
+            return self.data.get(key)
+
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked):
+            assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+            assert numkeys == 1
+            cur_raw = self.data.get(key)
+            if cur_raw is not None:
+                cur = json.loads(cur_raw)
+                old_epoch = int(cur.get("fail_retry_epoch") or 0)
+                if int(new_epoch) < old_epoch:
+                    return 0
+                old_ms = int(cur.get("state_updated_at_ms") or 0)
+                old_active = 1 if cur.get("active_outage") is True else 0
+                old_tok = str(cur.get("state_token") or "")
+                if int(new_ms) < old_ms:
+                    return 0
+                if old_active == 0 and int(new_active) == 1 and int(new_acked) == 1:
+                    return 2
+                if int(new_ms) == old_ms and not (old_active == 0 and int(new_active) == 1 and int(new_acked) == 0):
+                    if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
+                        return 0
+                    if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        return 0
+            self.data[key] = payload
+            return 1
+
+    try:
+        for err_src in ("kalshi", "polymarket"):
+            for offset_us in (0, 300, 1000, 1_000_000):
+                for mode in ("overlap_persistent", "overlap_one_min", "ctrl_b_after_a", "ctrl_b_before_a"):
+                    hits.clear()
+                    reset_dnpl_alert_monitor_fallback_state()
+                    shared: dict[str, str] = {}
+                    warm = _LuaSharedRedis(shared)
+
+                    # Warm up, then open acknowledged outage at -121, then clean window at -61 (still open).
+                    for idx, offset_s in enumerate((-301, -241, -181)):
+                        ts = T0 + timedelta(seconds=offset_s)
+                        _seed(shared, ts, ts - timedelta(seconds=60), 100 + idx * 25)
+                        warm_res = run_dnpl_alert_check(warm, now=ts)
+                        if offset_s == -181:
+                            assert warm_res["status"] == "ok"
+
+                    hits.clear()
+                    t_m121 = T0 - timedelta(seconds=121)
+                    _seed(shared, t_m121, T0 - timedelta(seconds=180), 200, err_src=err_src)
+                    o_init = run_dnpl_alert_check(warm, now=t_m121)
+                    assert o_init["status"] == "alert"
+                    assert o_init["fail_ping_delivered"] is True
+                    assert hits == ["/poll/fail"]
+
+                    t_m61 = T0 - timedelta(seconds=61)
+                    _seed(shared, t_m61, T0 - timedelta(seconds=120), 230)
+                    o_mid = run_dnpl_alert_check(warm, now=t_m61)
+                    assert o_mid["status"] == "alert"
+                    assert o_mid["deduplicated"] is True
+
+                    t_b = T0 + timedelta(microseconds=offset_us)
+                    if mode == "ctrl_b_after_a":
+                        _seed(shared, T0, T0 - timedelta(seconds=60), 260)
+                        a_res = run_dnpl_alert_check(_LuaSharedRedis(shared), now=T0)
+                        assert a_res["status"] == "ok"
+                        _seed(shared, t_b, T0, 290, err_src=err_src)
+                        b_res = run_dnpl_alert_check(_LuaSharedRedis(shared), now=t_b)
+                        assert b_res["deduplicated"] is False
+                        assert b_res["fail_ping_delivered"] is True
+                        assert hits == ["/poll/fail", "/poll", "/poll/fail"]
+                        continue
+
+                    a_paused = threading.Event()
+                    release_a = threading.Event()
+                    b_paused = threading.Event()
+                    release_b = threading.Event()
+                    a_res = {}
+                    b_res = {}
+
+                    _seed(shared, T0, T0 - timedelta(seconds=60), 260)
+                    a_cli = _LuaSharedRedis(
+                        shared,
+                        pause_on_second_mget=lambda _p=a_paused, _r=release_a: (_p.set(), _r.wait(timeout=5.0)),
+                    )
+                    t_a = threading.Thread(target=lambda: a_res.update(run_dnpl_alert_check(a_cli, now=T0)))
+                    t_a.start()
+                    assert a_paused.wait(timeout=5.0)
+
+                    # Roll err_src to [-60, 0] with 1 preview error and pause B with same prior state token.
+                    shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{err_src}"] = json.dumps(
+                        _rcpt(err_src, T0 - timedelta(seconds=60), T0, errors=1)
+                    )
+                    b_cli = _LuaSharedRedis(
+                        shared,
+                        pause_on_second_mget=lambda _p=b_paused, _r=release_b: (_p.set(), _r.wait(timeout=5.0)),
+                    )
+                    t_b_thr = threading.Thread(target=lambda: b_res.update(run_dnpl_alert_check(b_cli, now=t_b)))
+                    t_b_thr.start()
+                    assert b_paused.wait(timeout=5.0)
+
+                    if mode == "ctrl_b_before_a":
+                        release_b.set()
+                        t_b_thr.join(timeout=5.0)
+                        release_a.set()
+                        t_a.join(timeout=5.0)
+                        assert a_res["status"] == "superseded"
+                        assert a_res["ok_ping_sent"] is False
+                        assert hits == ["/poll/fail"]
+                        continue
+
+                    # Finish A (OK + recheck) first, then release B.
+                    release_a.set()
+                    t_a.join(timeout=5.0)
+                    assert a_res["status"] == "ok"
+                    assert hits == ["/poll/fail", "/poll"]
+
+                    release_b.set()
+                    t_b_thr.join(timeout=5.0)
+                    assert not t_a.is_alive() and not t_b_thr.is_alive()
+
+                    # B must drop the pre-OK ack, persist a fresh outage, and send FAIL after OK.
+                    assert b_res["status"] == "alert"
+                    assert b_res["deduplicated"] is False
+                    assert b_res["superseded"] is False
+                    assert b_res["fail_ping_attempted"] is True
+                    assert b_res["fail_ping_delivered"] is True
+                    assert hits == ["/poll/fail", "/poll", "/poll/fail"]
+                    stored_b = json.loads(shared[MONITOR_STATE_REDIS_KEY])
+                    assert stored_b["active_outage"] is True
+                    assert stored_b["fail_acknowledged"] is True
+
+                    if mode == "overlap_persistent":
+                        # Next 5 failing minutes on fresh clients deduplicate cleanly after B's fresh ack.
+                        for step in range(1, 6):
+                            ts = T0 + timedelta(seconds=step * 60)
+                            _seed(shared, ts, ts, 300 + step * 20, err_src=err_src)
+                            f_res = run_dnpl_alert_check(_LuaSharedRedis(shared), now=ts)
+                            assert f_res["status"] == "alert"
+                            assert f_res["deduplicated"] is True
+                            assert f_res["fail_ping_attempted"] is False
+                            assert hits[-1] == "/poll/fail"
     finally:
         server.shutdown()
         server.server_close()

@@ -107,6 +107,9 @@ local old_tok = tostring(cur.state_token or '')
 if new_ms < old_ms then
   return 0
 end
+if old_active == 0 and new_active == 1 and new_acked == 1 then
+  return 2
+end
 if new_ms == old_ms then
   if not (old_active == 0 and new_active == 1 and new_acked == 0) then
     if new_active == 0 and (expected_tok == '__UNOBSERVED__' or old_tok ~= expected_tok) then
@@ -202,7 +205,12 @@ def _persist_monitor_state_monotonic(
                 new_epoch,
                 1 if new_acked else 0,
             )
-            return ("written", written_token) if int(res) == 1 else ("superseded", "")
+            res_code = int(res)
+            if res_code == 1:
+                return ("written", written_token)
+            if res_code == 2:
+                return ("needs_fresh_fail", "")
+            return ("superseded", "")
         except Exception:
             logger.debug("dnpl_alert_monitor atomic state persist failed", exc_info=True)
             return ("error", "")
@@ -226,15 +234,26 @@ def _persist_monitor_state_monotonic(
                 return ("error", "")
 
         existing = _decode_json_dict(raw)
-        if existing is not None and _is_state_superseded(
-            existing,
-            new_ms,
-            new_active,
-            expected_token=expected_token,
-            new_epoch=new_epoch,
-            new_acked=new_acked,
-        ):
-            return ("superseded", "")
+        if existing is not None:
+            old_epoch = _nonneg_int(existing.get("fail_retry_epoch")) or 0
+            raw_old_ms = existing.get("state_updated_at_ms")
+            if isinstance(raw_old_ms, (int, float)) and not isinstance(raw_old_ms, bool):
+                old_ms = int(raw_old_ms)
+            else:
+                parsed = _parse_iso_dt(existing.get("state_updated_at"))
+                old_ms = _state_timestamp_ms(parsed) if parsed is not None else 0
+            old_active = existing.get("active_outage") is True
+            if new_epoch >= old_epoch and new_ms >= old_ms and not old_active and new_active and new_acked:
+                return ("needs_fresh_fail", "")
+            if _is_state_superseded(
+                existing,
+                new_ms,
+                new_active,
+                expected_token=expected_token,
+                new_epoch=new_epoch,
+                new_acked=new_acked,
+            ):
+                return ("superseded", "")
         try:
             redis_client.set(
                 MONITOR_STATE_REDIS_KEY,
@@ -1433,6 +1452,20 @@ def run_dnpl_alert_check(
                 now,
                 expected_token=expected_token,
             )
+            if persist_status == "needs_fresh_fail":
+                # A healthy state replaced the earlier outage before this poll wrote:
+                # drop the pre-OK acknowledgment and persist a fresh unacked outage.
+                next_state["fail_acknowledged"] = False
+                next_state["outage_opened_at"] = now.isoformat()
+                next_state["recovery_after"] = now.isoformat()
+                next_state["outage_category"] = result["category"]
+                next_state["fail_attempts"] = 0
+                persist_status, written_token = _persist_monitor_state_monotonic(
+                    redis_client,
+                    next_state,
+                    now,
+                    expected_token=expected_token,
+                )
             if persist_status == "written":
                 redis_write_ok = True
             elif persist_status == "superseded":
@@ -1463,7 +1496,7 @@ def run_dnpl_alert_check(
                         now,
                         expected_token=written_token,
                     )
-                    if ack_status == "superseded":
+                    if ack_status in ("superseded", "needs_fresh_fail"):
                         superseded = True
                         confirmed_delivery = False
                     else:
