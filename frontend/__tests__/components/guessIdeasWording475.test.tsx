@@ -2363,3 +2363,251 @@ test("delayed 404 from previous account does not lock reopened new account first
   await clickButton("Keep");
   expect(write).toHaveBeenCalledTimes(2);
 });
+
+test("auth renewal with unchanged list count does not strand in-flight save as permanently busy", async () => {
+  mockSecret = "owner-secret-1";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let resolveSave: ((value: unknown) => void) | null = null;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "Helper", batches: [EXTRA_META] };
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      return makeExtraDetail(0);
+    }
+    return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+  });
+  write.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        resolveSave = resolve;
+      }),
+  );
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(1);
+
+  // Renew session secret on same mount with unchanged count
+  mockSecret = "owner-secret-2";
+  await act(async () => {
+    root.render(<LabelPage />);
+  });
+
+  const firstBody = JSON.parse(String(write.mock.calls[0][2].body));
+  await act(async () => {
+    resolveSave?.({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "ok",
+        batch_id: EXTRA_BATCH_ID,
+        surface: SURFACE,
+        grader: "Helper",
+        item_key: firstBody.item_key,
+        position: firstBody.position,
+        answer: firstBody.answer,
+      }),
+    });
+  });
+
+  expect(host.textContent).toContain("Paperport Extra 2");
+  const keepBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+    b.textContent?.startsWith("Keep"),
+  ) as HTMLButtonElement | undefined;
+  expect(keepBtn?.disabled).toBe(false);
+});
+
+test("Fix draft after acknowledged save survives visibilitychange refresh matching session progress", async () => {
+  mockSecret = "owner-secret";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let completed = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "Helper", batches: [{ ...EXTRA_META, completed_count: completed }] };
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      return makeExtraDetail(0);
+    }
+    return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    completed = 1;
+    const body = JSON.parse(String(req.body));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "ok",
+        batch_id: EXTRA_BATCH_ID,
+        surface: SURFACE,
+        grader: "Helper",
+        item_key: body.item_key,
+        position: body.position,
+        answer: body.answer,
+      }),
+    };
+  });
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  expect(host.textContent).toContain("Paperport Extra 2");
+
+  await clickButton("Fix");
+  const fixInput = host.querySelector(
+    'input[aria-label="What should change? A few words is enough."]',
+  ) as HTMLInputElement;
+  await setInputValue(fixInput, "keep-after-refresh");
+
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+
+  expect(host.textContent).toContain("Paperport Extra 2");
+  expect(fixInput.value).toBe("keep-after-refresh");
+});
+
+test("later same-grader list at 1/2 closes finished 2/2 summary", async () => {
+  mockSecret = "owner-secret";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let listCalls = 0;
+  let resolveDetail: ((value: unknown) => void) | null = null;
+  let resolveSecondList: ((value: unknown) => void) | null = null;
+
+  read.mockImplementation((path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCalls += 1;
+      if (listCalls === 1) {
+        return Promise.resolve({
+          grader: "Helper",
+          batches: [{ ...EXTRA_META, completed_count: 2 }],
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecondList = resolve;
+      });
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      return new Promise((resolve) => {
+        resolveDetail = resolve;
+      });
+    }
+    if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
+      return Promise.resolve({
+        batch_id: EXTRA_BATCH_ID,
+        grader: "Helper",
+        done_count: 2,
+        total_items: 2,
+        answer_counts: { great: 0, keep: 2, fix: 0, dull: 0, drop: 0 },
+        ideas_summary: {
+          batch_id: EXTRA_BATCH_ID,
+          grader: "Helper",
+          answered_items: 2,
+          total_items: 2,
+          counts: { great: 0, plain_keep: 2, fix: 0, dull: 0, drop: 0 },
+        },
+        check_performance: {
+          planted_seen: 0,
+          planted_caught: 0,
+          known_clean_seen: 0,
+          known_clean_kept: 0,
+          passed: null,
+        },
+      });
+    }
+    return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+  });
+
+  await renderPage();
+  await clickButton("View summary");
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await act(async () => {
+    resolveDetail?.({ ...makeExtraDetail(2), items: [] });
+  });
+  expect(host.textContent).toContain("Finished");
+
+  await act(async () => {
+    resolveSecondList?.({
+      grader: "Helper",
+      batches: [{ ...EXTRA_META, completed_count: 1 }],
+    });
+  });
+  expect(host.textContent).toContain("This set changed. Reopen it from the inbox.");
+  expect(host.textContent).not.toContain("Finished");
+});
+
+test("429 retry is cancelled when visibilitychange list closes ideas set during wait", async () => {
+  jest.useFakeTimers();
+  try {
+    mockSecret = "owner-secret";
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    let listCalls = 0;
+    let resolveDetail: ((value: unknown) => void) | null = null;
+    let resolveSecondList: ((value: unknown) => void) | null = null;
+
+    read.mockImplementation((path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return Promise.resolve({ grader: "Helper", batches: [EXTRA_META] });
+        }
+        return new Promise((resolve) => {
+          resolveSecondList = resolve;
+        });
+      }
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        return new Promise((resolve) => {
+          resolveDetail = resolve;
+        });
+      }
+      return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+    });
+    write.mockImplementation(async () => ({
+      ok: false,
+      status: 429,
+      headers: { get: (k: string) => (k.toLowerCase() === "retry-after" ? "2" : null) },
+      clone() {
+        return this;
+      },
+      json: async () => ({ retry_after: 2 }),
+      text: async () => "busy",
+    }));
+
+    await renderPage();
+    await clickButton("Start cards");
+    await act(async () => {
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => {
+      resolveDetail?.(makeExtraDetail(0));
+    });
+    await dismissGuideIfShown();
+    await clickButton("Keep");
+    expect(write).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSecondList?.({ grader: "Helper", batches: [] });
+    });
+    expect(host.textContent).toContain("This set changed. Reopen it from the inbox.");
+
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(write).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});
