@@ -1488,6 +1488,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               };
             }
           }
+          writeRetroGuard(detail.grader, detail.batch_id, detail.assignment_sha256, {
+            floor: detail.already_completed,
+            total: detail.total_items,
+            withdrawn:
+              typeof detail.withdrawn_triples === "number" ? detail.withdrawn_triples : 0,
+            pendingPairs:
+              pendingRetroPairsRef.current?.batchId === detail.batch_id
+                ? pendingRetroPairsRef.current.keys.size
+                : null,
+            pendingSingles:
+              pendingRetroSinglesRef.current?.batchId === detail.batch_id
+                ? pendingRetroSinglesRef.current.keys.size
+                : null,
+          });
         }
         if (detail.flagged_changes) setChanges(detail.flagged_changes);
         setCheckScore(detail.check_score ?? null);
@@ -1620,9 +1634,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const refreshedWithdrawn =
             typeof refreshed.withdrawn_triples === "number" ? refreshed.withdrawn_triples : 0;
           const withdrawalIncreased = refreshedWithdrawn > currentWithdrawn;
+          const persistedRetroGuard = readRetroGuard(
+            expectedGrader,
+            currentDetail.batch_id,
+            expectedSha,
+          );
           const baselineCompleted = Math.max(
             currentDetail.already_completed,
             maxRetroCompletedRef.current,
+            persistedRetroGuard && persistedRetroGuard.withdrawn === currentWithdrawn
+              ? persistedRetroGuard.floor
+              : 0,
           );
           const confirmedScope = getConfirmedRetroScope(
             refreshed.grader,
@@ -1659,6 +1681,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             refreshed.items.some((it) => {
               if (sessionRetroAnswersRef.current.has(it.item_key)) return true;
               if (confirmedScope?.has(it.item_key)) return true;
+              if (
+                persistedRetroGuard &&
+                persistedRetroGuard.keyHashes.has(
+                  retroKeyHash(persistedRetroGuard.scopeHash, it.item_key),
+                )
+              ) {
+                return true;
+              }
               const blockedEntry = blockedRetroKeysRef.current.get(it.item_key);
               if (blockedEntry?.permanent) return true;
               if (allowBlockedAfterSwap(it)) return false;
@@ -2203,6 +2233,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               (typeof batchDetail.grader === "string" && batchDetail.grader.trim()) ||
               sessionGraderRef.current ||
               (!isAccountLabeler ? grader.trim() : null);
+            const currentWithdrawn200 =
+              typeof batchDetail.withdrawn_triples === "number"
+                ? batchDetail.withdrawn_triples
+                : 0;
+            const prevRetroGuardBeforeSave = readRetroGuard(
+              confirmedGrader,
+              batchDetail.batch_id,
+              batchDetail.assignment_sha256,
+            );
+            const prevRetroFloorBeforeSave =
+              prevRetroGuardBeforeSave &&
+              prevRetroGuardBeforeSave.withdrawn === currentWithdrawn200
+                ? Math.max(maxRetroCompletedRef.current, prevRetroGuardBeforeSave.floor)
+                : maxRetroCompletedRef.current;
             recordConfirmedRetroKey(
               confirmedGrader,
               batchDetail.batch_id,
@@ -2211,7 +2255,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             );
             lastAnswerWasRejectedRef.current = false;
             maxRetroCompletedRef.current = Math.max(
-              maxRetroCompletedRef.current,
+              prevRetroFloorBeforeSave,
               batchDetail.already_completed + itemIdx + 1,
             );
             const confirmedScope200 = getConfirmedRetroScope(
@@ -2229,17 +2273,66 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               });
               return count;
             };
-            writeRetroGuard(confirmedGrader, batchDetail.batch_id, batchDetail.assignment_sha256, {
-              floor: maxRetroCompletedRef.current,
-              total: batchDetail.total_items,
-              withdrawn:
-                typeof batchDetail.withdrawn_triples === "number"
-                  ? batchDetail.withdrawn_triples
-                  : 0,
-              pendingPairs: countUnanswered200(pendingRetroPairsRef.current),
-              pendingSingles: countUnanswered200(pendingRetroSinglesRef.current),
-              itemKey: item.item_key,
-            });
+            const retroGuardWriteOk = writeRetroGuard(
+              confirmedGrader,
+              batchDetail.batch_id,
+              batchDetail.assignment_sha256,
+              {
+                floor: maxRetroCompletedRef.current,
+                total: batchDetail.total_items,
+                withdrawn: currentWithdrawn200,
+                pendingPairs: countUnanswered200(pendingRetroPairsRef.current),
+                pendingSingles: countUnanswered200(pendingRetroSinglesRef.current),
+                itemKey: item.item_key,
+              },
+            );
+            const nextIdx200 = itemIdx + 1;
+            const localFloorAfterSave200 = batchDetail.already_completed + nextIdx200;
+            const nextItem200 =
+              nextIdx200 < batchDetail.items.length ? batchDetail.items[nextIdx200] : undefined;
+            const nextItemAlreadySaved200 = Boolean(
+              nextItem200 &&
+                (sessionRetroAnswersRef.current.has(nextItem200.item_key) ||
+                  confirmedScope200?.has(nextItem200.item_key) ||
+                  (prevRetroGuardBeforeSave &&
+                    prevRetroGuardBeforeSave.keyHashes.has(
+                      retroKeyHash(prevRetroGuardBeforeSave.scopeHash, nextItem200.item_key),
+                    ))),
+            );
+            const withdrawnChanged200 = Boolean(
+              prevRetroGuardBeforeSave &&
+                prevRetroGuardBeforeSave.withdrawn !== currentWithdrawn200,
+            );
+            if (
+              nextItem200 &&
+              (withdrawnChanged200 ||
+                prevRetroFloorBeforeSave > localFloorAfterSave200 ||
+                nextItemAlreadySaved200 ||
+                !retroGuardWriteOk)
+            ) {
+              setNote("");
+              setFixNote("");
+              setNoteOpen(false);
+              setPendingFix(false);
+              if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
+              else setSessionSaved((s) => s + 1);
+              setItemIdx(batchDetail.items.length);
+              setBatches((prev) =>
+                prev.map((b) =>
+                  b.batch_id === batchDetail.batch_id
+                    ? {
+                        ...b,
+                        completed_count: Math.min(
+                          batchDetail.total_items,
+                          Math.max(localFloorAfterSave200, prevRetroFloorBeforeSave),
+                        ),
+                      }
+                    : b,
+                ),
+              );
+              void loadNextStageCards(batchDetail, grader);
+              return;
+            }
           }
         }
         setNote("");

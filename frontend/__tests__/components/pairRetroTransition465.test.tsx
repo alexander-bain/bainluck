@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import LabelPage from "@/app/grade/label/page";
 import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
 import { batchesPath, batchDetailPath, batchSummaryPath } from "@/lib/ranking/unifiedLabelSession";
+import { sha256Hex } from "@/lib/sha256";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -4376,6 +4377,156 @@ test.each([
     } finally {
       spy?.mockRestore();
       mockAccess = prevAccess;
+    }
+  },
+);
+
+test.each([
+  { role: "owner" as const, startDone: 7, bSavedDone: 9, stage: "singles" as const, quota: false, lostSecond: false },
+  { role: "labeler" as const, startDone: 10, bSavedDone: 12, stage: "wholes" as const, quota: false, lostSecond: false },
+  { role: "owner" as const, startDone: 10, bSavedDone: 12, stage: "wholes" as const, quota: false, lostSecond: true },
+  { role: "labeler" as const, startDone: 10, bSavedDone: 12, stage: "wholes" as const, quota: true, lostSecond: false },
+])(
+  "two-view matching retry 200 reconciles instead of offering already-saved item ($role, $stage, $startDone->$bSavedDone, lostSecond=$lostSecond, quota=$quota)",
+  async ({ role, startDone, bSavedDone, stage, quota, lostSecond }) => {
+    const prevAccess = mockAccess;
+    const prevUid = mockUid;
+    mockAccess = role;
+    mockUid = `acct-tv-${role}-${stage}-${lostSecond ? "ls" : "ok"}-${quota ? "q" : "w"}`;
+    const graderName = `user:${mockUid}`;
+    const singles = makeSingles(10);
+    const pairs = makePairs(5);
+    const batchId = `label-pair-retro-v1-tv-${role}-${stage}-${lostSecond ? "ls" : "ok"}-${quota ? "q" : "w"}`;
+    const sha = "c".repeat(64);
+    const makeTvDetail = (done: number) => ({
+      ...makeDetail(done, done < 10 ? singles.slice(done) : pairs.slice(done - 10)),
+      batch_id: batchId,
+      grader: graderName,
+      assignment_sha256: sha,
+    });
+    const origSetItem = Storage.prototype.setItem;
+    let spy: jest.SpyInstance | null = null;
+    if (quota) {
+      spy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === "bainluck_retro_guard_v1") {
+          const err = new Error("QuotaExceededError");
+          err.name = "QuotaExceededError";
+          throw err;
+        }
+        return origSetItem.call(this, k, v);
+      });
+    }
+
+    try {
+      let serverDone = startDone;
+      let detailCalls = 0;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: graderName,
+            batches: [{ ...META, batch_id: batchId, completed_count: serverDone }],
+          };
+        }
+        if (path === batchDetailPath(batchId)) {
+          detailCalls += 1;
+          return makeTvDetail(serverDone);
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write.mockImplementationOnce(async (_url, _secret, req) => {
+        serverDone = bSavedDone;
+        const body = JSON.parse(String(req.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ...body, surface: SURFACE, status: "ok", grader: graderName }),
+        };
+      });
+
+      // Open View A first while server and storage are at startDone.
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      const firstExpectedLabel = stage === "singles" ? `Invented single ${startDone + 1}` : `Pair left ${startDone - 9}`;
+      const secondAlreadySavedLabel = stage === "singles" ? `Invented single ${bSavedDone}` : `Pair left ${bSavedDone - 10}`;
+      const nextUnsavedLabel = stage === "singles" ? `Invented single ${bSavedDone + 1}` : `Pair left ${bSavedDone - 9}`;
+      expect(host.textContent).toContain(firstExpectedLabel);
+      expect(detailCalls).toBe(1);
+
+      if (!quota) {
+        const scopeHash = sha256Hex(`${graderName}\0${batchId}\0${sha}`);
+        const prevRaw = localStorage.getItem("bainluck_retro_guard_v1");
+        const parsed = prevRaw ? JSON.parse(prevRaw) : {};
+        if (lostSecond) {
+          // Simulate B having saved startDone+1 (delivered) and startDone+2 (receipt lost), then reopening at bSavedDone.
+          const firstKey = stage === "singles" ? singles[startDone].item_key : pairs[startDone - 10].item_key;
+          parsed[scopeHash] = {
+            exp: Date.now() + 24 * 60 * 60 * 1000,
+            floor: startDone + 1,
+            total: 15,
+            withdrawn: 0,
+            pendingPairs: null,
+            pendingSingles: null,
+            keyHashes: [sha256Hex(`${scopeHash}\0${firstKey}`)],
+          };
+          localStorage.setItem("bainluck_retro_guard_v1", JSON.stringify(parsed));
+
+          // Simulate B reopening at bSavedDone via startBatch (writes floor: bSavedDone).
+          const prevServer = serverDone;
+          serverDone = bSavedDone;
+          const bRootEl = document.createElement("div");
+          document.body.appendChild(bRootEl);
+          const bRoot = createRoot(bRootEl);
+          try {
+            await act(async () => {
+              bRoot.render(<LabelPage />);
+            });
+            const bBtn = Array.from(bRootEl.querySelectorAll("button")).find((b) =>
+              b.textContent?.startsWith("Continue"),
+            ) as HTMLButtonElement | undefined;
+            expect(bBtn).toBeDefined();
+            await act(async () => {
+              bBtn?.click();
+            });
+          } finally {
+            await act(async () => {
+              bRoot.unmount();
+            });
+            bRootEl.remove();
+            serverDone = prevServer;
+          }
+          const updatedGuard = JSON.parse(localStorage.getItem("bainluck_retro_guard_v1") || "{}")[scopeHash];
+          expect(updatedGuard.floor).toBe(bSavedDone);
+        } else {
+          // Both receipts delivered into shared guard storage while View A stayed open.
+          const k1 = stage === "singles" ? singles[startDone].item_key : pairs[startDone - 10].item_key;
+          const k2 = stage === "singles" ? singles[startDone + 1].item_key : pairs[startDone - 9].item_key;
+          parsed[scopeHash] = {
+            exp: Date.now() + 24 * 60 * 60 * 1000,
+            floor: bSavedDone,
+            total: 15,
+            withdrawn: 0,
+            pendingPairs: null,
+            pendingSingles: null,
+            keyHashes: [sha256Hex(`${scopeHash}\0${k1}`), sha256Hex(`${scopeHash}\0${k2}`)],
+          };
+          localStorage.setItem("bainluck_retro_guard_v1", JSON.stringify(parsed));
+        }
+      }
+
+      const callsBeforeSave = detailCalls;
+      await clickButton("Keep");
+
+      // Must reconcile via GET instead of advancing locally onto the already-saved second item.
+      expect(detailCalls).toBe(callsBeforeSave + 1);
+      expect(host.textContent).not.toContain(secondAlreadySavedLabel);
+      expect(host.textContent).toContain(nextUnsavedLabel);
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      spy?.mockRestore();
+      mockAccess = prevAccess;
+      mockUid = prevUid;
     }
   },
 );
