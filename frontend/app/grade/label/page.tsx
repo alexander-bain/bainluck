@@ -923,7 +923,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     // Use the first remaining row in its order for both the mark and the action.
     const startId = (canCompare && inboxOrder) || first?.start_here ? first?.id : undefined;
     const missingPickedBatch = Boolean(
-      pickedBatch && initialBatchesLoaded && !batchesError && !byId.has(pickedBatch),
+      pickedBatch && initialBatchesLoaded && !byId.has(pickedBatch),
     );
     const selectedBatchMeta = missingPickedBatch
       ? undefined

@@ -500,3 +500,101 @@ test.each(["wrong_item_key", "unreadable_json"] as const)(
     expect(host.textContent).not.toContain("cards finished");
   },
 );
+
+test.each([0, 1, 2])(
+  "explicit selection stays protected when omission is followed by failed list refresh (%i started)",
+  async (startedCount) => {
+    mockSecret = "tok";
+    window.history.replaceState({}, "", "/grade/label");
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+
+    const initialBatches = [
+      { ...META, total_items: 40, completed_count: startedCount >= 1 ? 1 : 0, start_here: true },
+      { ...EXTRA_META, total_items: 40, completed_count: 0 },
+    ];
+    const initialOrder = [
+      { id: BATCH_ID, record_only: false, start_here: true },
+      { id: EXTRA_BATCH_ID, record_only: false, start_here: false },
+    ];
+    const omittedBatches = [
+      {
+        ...META,
+        total_items: 40,
+        completed_count: startedCount >= 1 ? 1 : 0,
+        start_here: true,
+      },
+      {
+        ...META,
+        batch_id: "label-guess-ideas-v1-02",
+        title: "Would you play? · Set 2",
+        short_label: "Would you play? · Set 2",
+        total_items: 40,
+        completed_count: startedCount >= 2 ? 1 : 0,
+        start_here: false,
+      },
+    ];
+    const omittedOrder = [
+      { id: BATCH_ID, record_only: false, start_here: true },
+      { id: "label-guess-ideas-v1-02", record_only: false, start_here: false },
+    ];
+
+    let phase: "initial" | "omitted" | "failed" | "restored" = "initial";
+    const requestedDetails: string[] = [];
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        if (phase === "failed") {
+          throw new Error("Network temporarily unavailable");
+        }
+        if (phase === "omitted") {
+          return { batches: omittedBatches, inbox_order: omittedOrder };
+        }
+        return { batches: initialBatches, inbox_order: initialOrder };
+      }
+      if (path === batchDetailPath(EXTRA_BATCH_ID) || path === batchDetailPath(BATCH_ID)) {
+        requestedDetails.push(path);
+        return makeExtraDetail(0);
+      }
+      if (path.startsWith("/api/admin/ranking/label/")) {
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0 };
+      }
+      return { counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+    });
+
+    await renderPage();
+    await clickButton("Would you play? · Extra 1");
+    expect(host.textContent).toContain("Start cards");
+
+    // Step 1: successful refresh omits Extra 1
+    phase = "omitted";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(host.querySelector('[data-testid="missing-picked-batch"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("Start cards");
+    expect(host.textContent).not.toContain("Continue (");
+
+    // Step 2: subsequent list refresh fails -> notice stays & no wrong-set button renders
+    phase = "failed";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(host.querySelector('[data-testid="missing-picked-batch"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("Start cards");
+    expect(host.textContent).not.toContain("Continue (");
+    expect(requestedDetails).toEqual([]);
+
+    // Step 3: restoring refresh succeeds -> Extra 1 is restored
+    phase = "restored";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(host.querySelector('[data-testid="missing-picked-batch"]')).toBeNull();
+    await clickButton("Start cards");
+    await dismissGuideIfShown();
+    expect(requestedDetails).toEqual([batchDetailPath(EXTRA_BATCH_ID)]);
+  },
+);
