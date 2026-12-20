@@ -11281,18 +11281,16 @@ class LiveBlendRefresher:
                 raise PreviewSettlementUncertain("authority stopped")
             return []
         try:
-            if preview.claim_lock is None:
-                preview.claim_lock = _new_claim_lock()
-            async with contextlib.AsyncExitStack() as lock_stack:
-                async with asyncio.timeout(PREVIEW_PUBLISH_LOCK_WAIT_S):
-                    await lock_stack.enter_async_context(preview.claim_lock)
-                async with asyncio.timeout(PREVIEW_PUBLISH_EXEC_TIMEOUT_S):
+            async with asyncio.timeout(1):
+                if preview.claim_lock is None:
+                    preview.claim_lock = _new_claim_lock()
+                pool = self._client().connection_pool
+                async with preview.claim_lock:
                     if _is_preview_authority_stopped(preview):
                         self._note_preview_authority_stopped("settlement", preview)
                         if idle:
                             raise PreviewSettlementUncertain("authority stopped")
                         return []
-                    pool = self._client().connection_pool
                     held_from = _mono()
                     connection = await _checkout(pool)
                     first_error = None
