@@ -92,10 +92,13 @@ function makePairs(count = 5) {
   }));
 }
 
+const TEST_ASSIGNMENT_SHA = "a".repeat(64);
+
 function makeDetail(alreadyCompleted: number, items: ReturnType<typeof makeSingles> | ReturnType<typeof makePairs>) {
   return {
     ...META,
     already_completed: alreadyCompleted,
+    assignment_sha256: TEST_ASSIGNMENT_SHA,
     examples: [],
     instructions: ["Great and Keep stay separate."],
     choices: CHOICES,
@@ -601,7 +604,7 @@ test("withdrawal summary (6/9, withdrawn_triples=1) renders Not finished and wit
 
   expect(host.textContent).toContain("Not finished");
   expect(host.querySelector('[data-testid="label-withdrawn-notice"]')?.textContent).toContain(
-    "1 pair is currently withdrawn after a wording change.",
+    "1 pair is currently withdrawn from this set.",
   );
   expect(host.querySelector('[data-testid="label-summary-resume"]')).toBeNull();
 });
@@ -643,7 +646,7 @@ test("reopen at 12/15 with withdrawn triple and rejected summary GET never shows
   expect(host.textContent).toContain("Not finished");
   expect(host.textContent).toContain("Could not verify completion.");
   expect(host.querySelector('[data-testid="label-withdrawn-notice"]')?.textContent).toContain(
-    "1 pair is currently withdrawn after a wording change.",
+    "1 pair is currently withdrawn from this set.",
   );
   expect(host.querySelector('[data-testid="label-summary-retry"]')).not.toBeNull();
   expect(host.textContent).not.toContain("Finished");
@@ -739,7 +742,7 @@ test("delayed pending retry stays unverified until resolved with 12/15 withdrawa
   expect(host.textContent).toContain("Not finished");
   expect(host.textContent).toContain("12 of 15 cards finished");
   expect(host.querySelector('[data-testid="label-withdrawn-notice"]')?.textContent).toContain(
-    "1 pair is currently withdrawn after a wording change.",
+    "1 pair is currently withdrawn from this set.",
   );
   expect(write).toHaveBeenCalledTimes(1);
 });
@@ -1491,4 +1494,100 @@ test("valid Great inclusive-keep summary finishes cleanly on both Pairs (5 great
 
   expect(host.textContent).toContain("Finished");
   expect(host.textContent).toContain("40 of 40 cards finished");
+});
+
+test("POST /answers sends assignment_sha256 and 409 prompts reload without advancing", async () => {
+  const pairs = makePairs(5);
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  let sentBody: Record<string, unknown> | null = null;
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    sentBody = JSON.parse(String(req.body));
+    return { ok: false, status: 409, text: async () => "This set changed. Reload the inbox before answering." };
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+
+  expect(sentBody).toEqual(expect.objectContaining({ assignment_sha256: TEST_ASSIGNMENT_SHA }));
+  expect(host.textContent).toContain("This set changed. Reload the inbox before answering.");
+  expect(host.textContent).not.toContain("Finished");
+});
+
+test("summary moving an acknowledged session pair Great into singles is rejected", async () => {
+  const singles = makeSingles(10);
+  const pairs = makePairs(5);
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 9 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      if (write.mock.calls.length === 0) return makeDetail(9, singles.slice(9));
+      return makeDetail(10, pairs);
+    }
+    if (path === batchSummaryPath(BATCH_ID)) {
+      // Only the final pair was rated Great in this session; move it to singles in summary.
+      return {
+        ...makeSummary(),
+        grader: "user:acct-a",
+        great_count: 1,
+        keep_count: 15,
+        answer_counts: { great: 1, keep: 15, fix: 0, dull: 0, drop: 0 },
+        labelers: [
+          {
+            grader: "user:acct-a",
+            done_count: 15,
+            total_items: 15,
+            great_count: 1,
+            keep_count: 15,
+            answer_counts: { great: 1, keep: 15, fix: 0, dull: 0, drop: 0 },
+          },
+        ],
+        retro_summary: {
+          batch_id: BATCH_ID,
+          grader: "user:acct-a",
+          total_triples: 5,
+          active_triples: 5,
+          withdrawn_triples: 0,
+          complete_triples: 5,
+          incomplete_triples: 0,
+          counts: { great: 1, plain_keep: 14, fix: 0, dull: 0, drop: 0 },
+          by_role: {
+            single: { great: 1, plain_keep: 9, fix: 0, dull: 0, drop: 0 },
+            pair: { great: 0, plain_keep: 5, fix: 0, dull: 0, drop: 0 },
+          },
+        },
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementation(async (_url, _secret, req) => {
+    const body = JSON.parse(String(req.body));
+    return {
+      ok: true,
+      json: async () => ({ ...body, surface: SURFACE, status: "ok", grader: "user:acct-a" }),
+    };
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  await clickButton("Keep");
+  await clickButton("Keep");
+  await clickButton("Keep");
+  await clickButton("Keep");
+  await clickButton("Great");
+
+  expect(host.textContent).toContain("Could not load summary");
+  expect(host.textContent).toContain("Could not verify completion.");
+  expect(host.querySelector('[data-testid="label-summary-retry"]')).not.toBeNull();
+  expect(host.textContent).not.toContain("Finished");
 });

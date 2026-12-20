@@ -246,6 +246,7 @@ export interface UnifiedBatchDetailResponse {
   total_items: number;
   already_completed: number;
   grader?: string | null;
+  assignment_sha256?: string | null;
   check_score?: CheckScoreSummary;
   daily_streak?: number;
   flagged_resolved_count?: number;

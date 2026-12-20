@@ -4248,6 +4248,7 @@ async def record_label_payment(
 
 
 class UnifiedLabelAnswerIn(BaseModel):
+    assignment_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     comparison_omit: int | None = Field(None, ge=1, le=5, strict=True)
     played_reason: str | None = Field(None, max_length=32)
     preview_receipt: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
@@ -4689,6 +4690,8 @@ async def get_unified_label_batch(
         assigned_items = int(spec.get("assigned_triples", 0)) * 3
         payload["total_items"] = max(payload["total_items"], assigned_items)
         payload["withdrawn_triples"] = int(spec.get("withdrawn_triples", 0))
+        if spec.get("assigned_membership_sha256"):
+            payload["assignment_sha256"] = spec["assigned_membership_sha256"]
     if spec.get("used_for"):
         payload["used_for"] = spec["used_for"]
     # Only summarize checks that this helper ALREADY answered (never reveal un-answered checks).
@@ -4798,6 +4801,17 @@ async def post_unified_label_answer(
         raise HTTPException(status_code=422, detail="that item is not at that position in this batch")
 
     item_kind = str(item.get("kind") or "")
+    if body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
+        expected_assignment = spec.get("assigned_membership_sha256")
+        if (
+            not expected_assignment
+            or not body.assignment_sha256
+            or body.assignment_sha256 != expected_assignment
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="This set changed. Reload the inbox before answering.",
+            )
     if (
         body.batch_id.startswith(pair_retro_inbox.RETRO_PREFIX)
         and item_kind == "compare_pair"

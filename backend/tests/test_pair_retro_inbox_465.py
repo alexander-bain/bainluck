@@ -50,6 +50,37 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _current_assignment_sha(manifest_path: Path | None = None) -> str:
+    raw = pair_retro_inbox.load_manifest(manifest_path)
+    assert raw is not None
+    parsed = []
+    seen_pairs: set[str] = set()
+    seen_comps: set[tuple[str, str]] = set()
+    seen_mids: set[int] = set()
+    for c in raw["cases"]:
+        if len(parsed) >= pair_retro_inbox.MAX_PAIRS:
+            break
+        item = pair_retro_inbox._parse_case_identity(c)
+        if item is None:
+            continue
+        le = (item["left"]["source"], item["left"]["external_id"])
+        re_ = (item["right"]["source"], item["right"]["external_id"])
+        pt = pair_retro_inbox._pair_id_token(le, re_)
+        if (
+            pt in seen_pairs
+            or le in seen_comps
+            or re_ in seen_comps
+            or item["left"]["market_id"] in seen_mids
+            or item["right"]["market_id"] in seen_mids
+        ):
+            continue
+        seen_pairs.add(pt)
+        seen_comps.update((le, re_))
+        seen_mids.update((item["left"]["market_id"], item["right"]["market_id"]))
+        parsed.append(item)
+    return pair_retro_inbox._assigned_membership_sha256(parsed)
+
+
 def _pick_unreserved_pairs(count: int) -> list[tuple[tuple[str, str], tuple[str, str]]]:
     """Generate `count` disjoint synthetic pairs where left, right, and pair are all unreserved."""
     unreserved_singles: list[tuple[str, str]] = []
@@ -712,6 +743,7 @@ async def test_route_blocks_save_and_resume_on_drifted_triple_while_keeping_cont
                 "/api/admin/ranking/label/answers",
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": left_a_item["item_key"],
                     "position": left_a_item["position"],
                     "answer": "keep",
@@ -734,30 +766,26 @@ async def test_route_blocks_save_and_resume_on_drifted_triple_while_keeping_cont
             )
             monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", drifted_manifest)
 
-            # Resume hides ALL of Triple A (even the pair and right single) and keeps Triple B intact
+            # Same-version manifest wording rewrite changes assignment_sha256 -> entire v1 refused (404).
             r_resume = await client.get(
                 "/api/admin/ranking/label/batch/label-pair-retro-v1",
                 headers={"Authorization": "Bearer owner-tok"},
             )
-            assert r_resume.status_code == 200
-            resume_body = r_resume.json()
-            assert resume_body["total_items"] == 6
-            assert resume_body["withdrawn_triples"] == 1
-            assert resume_body["already_completed"] == 0
-            assert all("Triple A" not in json.dumps(it) for it in resume_body["items"])
+            assert r_resume.status_code == 404
 
-            # Attempting to save Triple A's pair under drifted v1 is refused (422)
+            # Attempting to save Triple A's pair under drifted v1 is refused (404)
             r_save_blocked = await client.post(
                 "/api/admin/ranking/label/answers",
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": pair_a_item["item_key"],
                     "position": pair_a_item["position"],
                     "answer": "great",
                 },
                 headers={"Authorization": "Bearer owner-tok"},
             )
-            assert r_save_blocked.status_code == 422
+            assert r_save_blocked.status_code == 404
 
             # Single-triple drifted batch refuses save with 404
             only_a_manifest = _write_manifest(
@@ -770,6 +798,7 @@ async def test_route_blocks_save_and_resume_on_drifted_triple_while_keeping_cont
                 "/api/admin/ranking/label/answers",
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": pair_a_item["item_key"],
                     "position": pair_a_item["position"],
                     "answer": "great",
@@ -861,6 +890,7 @@ async def test_zero_prior_saves_stale_first_post_refused(
                     "/api/admin/ranking/label/answers",
                     json={
                         "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                         "item_key": stale_item["item_key"],
                         "position": stale_item["position"],
                         "answer": "keep",
@@ -935,6 +965,7 @@ async def test_opposite_side_partial_save_withholds_entire_triple(tmp_path: Path
                 "/api/admin/ranking/label/answers",
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": left_a["item_key"],
                     "position": left_a["position"],
                     "answer": "great",
@@ -957,31 +988,27 @@ async def test_opposite_side_partial_save_withholds_entire_triple(tmp_path: Path
             )
             monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", drifted_v1)
 
-            # Reload hides ALL of Triple A; only Control B (3 items) remains
+            # Same-version manifest wording rewrite changes assignment_sha256 -> entire v1 refused (404).
             r_reload = await client.get(
                 "/api/admin/ranking/label/batch/label-pair-retro-v1",
                 headers={"Authorization": "Bearer owner-tok"},
             )
-            assert r_reload.status_code == 200
-            body = r_reload.json()
-            assert body["total_items"] == 6
-            assert body["withdrawn_triples"] == 1
-            assert body["already_completed"] == 0
-            assert all("Partial A" not in json.dumps(it) for it in body["items"])
+            assert r_reload.status_code == 404
 
-            # Stale POST for right_a or pair_a is rejected with 422 and writes no new row
+            # Stale POST for right_a or pair_a is rejected with 404 and writes no new row
             for stale_it in (right_a, pair_a):
                 r_block = await client.post(
                     "/api/admin/ranking/label/answers",
                     json={
                         "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                         "item_key": stale_it["item_key"],
                         "position": stale_it["position"],
                         "answer": "keep",
                     },
                     headers={"Authorization": "Bearer owner-tok"},
                 )
-                assert r_block.status_code == 422
+                assert r_block.status_code == 404
             assert len(db.execute(select(RankingGrade)).scalars().all()) == 1
 
             # Fresh v2 with updated wording starts cleanly at 0/3 for Triple A (0/6 total)
@@ -1245,6 +1272,7 @@ async def test_identical_title_single_case_preserves_both_singles_and_pair_on_lo
                 "/api/admin/ranking/label/answers",
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": first["item_key"],
                     "position": first["position"],
                     "answer": "keep",
@@ -1267,6 +1295,7 @@ async def test_identical_title_single_case_preserves_both_singles_and_pair_on_lo
                 "/api/admin/ranking/label/answers",
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": second["item_key"],
                     "position": second["position"],
                     "answer": "keep",
@@ -1351,6 +1380,7 @@ async def test_cross_case_title_collision_five_cases_keeps_singles_first_on_load
                     "/api/admin/ranking/label/answers",
                     json={
                         "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                         "item_key": it["item_key"],
                         "position": it["position"],
                         "answer": "keep",
@@ -1375,6 +1405,7 @@ async def test_cross_case_title_collision_five_cases_keeps_singles_first_on_load
                         "/api/admin/ranking/label/answers",
                         json={
                             "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                             "item_key": it["item_key"],
                             "position": it["position"],
                             "answer": "keep",
@@ -1486,6 +1517,7 @@ async def test_retro_summary_keeps_graders_roles_and_great_vs_plain_keep_distinc
                         "/api/admin/ranking/label/answers",
                         json={
                             "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                             "item_key": item["item_key"],
                             "position": item["position"],
                             "answer": ans,
@@ -1569,6 +1601,7 @@ async def test_client_item_keys_hide_pair_membership_on_initial_and_resumed_http
                 "/api/admin/ranking/label/answers",
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": first_single["item_key"],
                     "position": first_single["position"],
                     "answer": "keep",
@@ -1632,13 +1665,7 @@ async def test_client_item_keys_hide_pair_membership_on_initial_and_resumed_http
                 "/api/admin/ranking/label/batch/label-pair-retro-v1",
                 headers={"Authorization": "Bearer owner-tok"},
             )
-            assert r_after_drift.status_code == 200
-            drift_body = r_after_drift.json()
-            assert drift_body["total_items"] == case_count * 3
-            assert drift_body["withdrawn_triples"] == 1
-            assert drift_body["already_completed"] == 0
-            assert all(saved_title not in json.dumps(it) for it in drift_body["items"])
-            assert all(partner_new_title not in json.dumps(it) for it in drift_body["items"])
+            assert r_after_drift.status_code == 404
     finally:
         app.dependency_overrides.clear()
         db.close()
@@ -1691,6 +1718,7 @@ async def test_pairs_withheld_until_all_singles_completed_and_early_pair_post_re
                 "/api/admin/ranking/label/answers",
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": first_pair["item_key"],
                     "position": first_pair["position"],
                     "answer": "great",
@@ -1706,6 +1734,7 @@ async def test_pairs_withheld_until_all_singles_completed_and_early_pair_post_re
                     "/api/admin/ranking/label/answers",
                     json={
                         "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                         "item_key": singles[0]["item_key"],
                         "position": singles[0]["position"],
                         "answer": "keep",
@@ -1723,6 +1752,7 @@ async def test_pairs_withheld_until_all_singles_completed_and_early_pair_post_re
                 "/api/admin/ranking/label/answers",
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": first_pair["item_key"],
                     "position": first_pair["position"],
                     "answer": "great",
@@ -1739,6 +1769,7 @@ async def test_pairs_withheld_until_all_singles_completed_and_early_pair_post_re
                         "/api/admin/ranking/label/answers",
                         json={
                             "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                             "item_key": it["item_key"],
                             "position": it["position"],
                             "answer": "keep",
@@ -1762,6 +1793,7 @@ async def test_pairs_withheld_until_all_singles_completed_and_early_pair_post_re
                     "/api/admin/ranking/label/answers",
                     json={
                         "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                         "item_key": pair_items[0]["item_key"],
                         "position": pair_items[0]["position"],
                         "answer": "great",
@@ -1783,6 +1815,7 @@ async def test_pairs_withheld_until_all_singles_completed_and_early_pair_post_re
                     "/api/admin/ranking/label/answers",
                     json={
                         "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                         "item_key": pair_items[0]["item_key"],
                         "position": pair_items[0]["position"],
                         "answer": "great",
@@ -1834,6 +1867,7 @@ async def test_same_version_market_id_replacement_invalidates_stale_save_resume_
                         "/api/admin/ranking/label/answers",
                         json={
                             "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                             "item_key": it["item_key"],
                             "position": it["position"],
                             "answer": "great" if it["kind"] == "compare_pair" else "keep",
@@ -1859,6 +1893,7 @@ async def test_same_version_market_id_replacement_invalidates_stale_save_resume_
                     "/api/admin/ranking/label/answers",
                     json={
                         "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                         "item_key": orig_items[0]["item_key"],
                         "position": orig_items[0]["position"],
                         "answer": "keep",
@@ -1958,6 +1993,7 @@ async def test_catalog_withdrawal_preserves_assigned_denominator_and_reports_wit
                         "/api/admin/ranking/label/answers",
                         json={
                             "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                             "item_key": it["item_key"],
                             "position": it["position"],
                             "answer": "great" if it["kind"] == "compare_pair" else "keep",
@@ -1993,6 +2029,7 @@ async def test_catalog_withdrawal_preserves_assigned_denominator_and_reports_wit
                 "/api/admin/ranking/label/answers",
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": withdrawn_pair["item_key"],
                     "position": withdrawn_pair["position"],
                     "answer": "keep",
@@ -2204,6 +2241,7 @@ async def test_same_version_manifest_flags_preserve_five_case_assignment_and_den
                     headers={"Authorization": "Bearer owner-tok"},
                     json={
                         "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                         "item_key": item["item_key"],
                         "position": item["position"],
                         "answer": "keep",
@@ -2225,6 +2263,7 @@ async def test_same_version_manifest_flags_preserve_five_case_assignment_and_den
                     headers={"Authorization": "Bearer owner-tok"},
                     json={
                         "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                         "item_key": item["item_key"],
                         "position": item["position"],
                         "answer": "keep",
@@ -2247,6 +2286,20 @@ async def test_same_version_manifest_flags_preserve_five_case_assignment_and_den
                 mutated = copy.deepcopy(cases)
                 mutate(mutated[target_idx])
                 _write_manifest(tmp_path, "v1", mutated)
+
+                if mut_name == "left_title_sha256":
+                    r_detail_404 = await client.get(
+                        "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                        headers={"Authorization": "Bearer owner-tok"},
+                    )
+                    assert r_detail_404.status_code == 404, mut_name
+                    r_sum_404 = await client.get(
+                        "/api/admin/ranking/label/summary",
+                        params={"batch_id": "label-pair-retro-v1"},
+                        headers={"Authorization": "Bearer owner-tok"},
+                    )
+                    assert r_sum_404.status_code == 404, mut_name
+                    continue
 
                 b_opt = next(
                     b
@@ -2293,6 +2346,7 @@ async def test_same_version_manifest_flags_preserve_five_case_assignment_and_den
                     headers={"Authorization": "Bearer owner-tok"},
                     json={
                         "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                         "item_key": remaining_pair["item_key"],
                         "position": remaining_pair["position"],
                         "answer": "keep",
@@ -2376,6 +2430,7 @@ async def test_same_version_manifest_flags_never_refill_from_spare_in_twelve_cas
                 headers={"Authorization": "Bearer owner-tok"},
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": first_item["item_key"],
                     "position": first_item["position"],
                     "answer": "keep",
@@ -2388,6 +2443,20 @@ async def test_same_version_manifest_flags_never_refill_from_spare_in_twelve_cas
                 mutated = copy.deepcopy(cases)
                 mutate(mutated[target_idx])
                 _write_manifest(tmp_path, "v1", mutated)
+
+                if mut_name == "left_title_sha256":
+                    r_detail_404 = await client.get(
+                        "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                        headers={"Authorization": "Bearer owner-tok"},
+                    )
+                    assert r_detail_404.status_code == 404, mut_name
+                    r_sum_404 = await client.get(
+                        "/api/admin/ranking/label/summary",
+                        params={"batch_id": "label-pair-retro-v1"},
+                        headers={"Authorization": "Bearer owner-tok"},
+                    )
+                    assert r_sum_404.status_code == 404, mut_name
+                    continue
 
                 d_mut = (
                     await client.get(
@@ -2520,6 +2589,7 @@ async def test_corrupted_or_reordered_issued_case_refuses_replacement_and_return
                 headers={"Authorization": "Bearer owner-tok"},
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": first_item["item_key"],
                     "position": first_item["position"],
                     "answer": "keep",
@@ -2647,6 +2717,7 @@ async def test_unanswered_displayed_case_mutation_refuses_replacement_and_restor
                 headers={"Authorization": "Bearer owner-tok"},
                 json={
                     "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": _current_assignment_sha(),
                     "item_key": first_item["item_key"],
                     "position": first_item["position"],
                     "answer": "keep",
@@ -2747,6 +2818,243 @@ async def test_unanswered_displayed_case_mutation_refuses_replacement_and_restor
                 headers={"Authorization": "Bearer helper-tok"},
             )
             assert r_helper.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_pre_first_save_manifest_change_returns_409_and_writes_zero_rows(
+    tmp_path: Path, monkeypatch
+):
+    """B 7879281198 / Checker 7879334637: mutating before first POST returns 409, zero writes."""
+    import copy
+
+    pairs = _pick_unreserved_pairs(12)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    cases = []
+    for idx, (l_ext, r_ext) in enumerate(pairs, 1):
+        l_mid = 10300 + idx * 2 - 1
+        r_mid = 10300 + idx * 2
+        l_title = f"Pre save left {idx}"
+        r_title = f"Pre save right {idx}"
+        _add_market(db, l_mid, l_ext[0], l_ext[1], l_title, status="closed", topic="weather")
+        _add_market(db, r_mid, r_ext[0], r_ext[1], r_title, status="closed", topic="weather")
+        cases.append(_case_dict(l_mid, l_ext, l_title, r_mid, r_ext, r_title))
+    db.commit()
+
+    manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            d0 = (
+                await client.get(
+                    "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            offered_sha = d0["assignment_sha256"]
+            assert isinstance(offered_sha, str) and len(offered_sha) == 64
+            first_item = d0["items"][0]
+            saved_idx = next(
+                i
+                for i, c in enumerate(cases[:11])
+                if any(
+                    pair_retro_inbox._single_id_token(
+                        c[side]["source"], c[side]["external_id"]
+                    )
+                    in first_item["item_key"]
+                    for side in ("left", "right")
+                )
+            )
+            target_idx = (saved_idx + 1) % 11
+
+            # Missing assignment_sha256 on first save is refused with 409.
+            r_missing = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "item_key": first_item["item_key"],
+                    "position": first_item["position"],
+                    "answer": "keep",
+                },
+            )
+            assert r_missing.status_code == 409
+
+            def _drop_left_mid(lst):
+                del lst[target_idx]["left"]["market_id"]
+
+            def _blank_left_ext(lst):
+                lst[target_idx]["left"]["external_id"] = "   "
+
+            def _remove_row(lst):
+                del lst[target_idx]
+
+            def _move_to_end(lst):
+                row = lst.pop(target_idx)
+                lst.append(row)
+
+            for name, mutate_list in (
+                ("missing_left_market_id", _drop_left_mid),
+                ("blank_left_external_id", _blank_left_ext),
+                ("removed_target_row", _remove_row),
+                ("moved_target_to_end", _move_to_end),
+            ):
+                mutated = copy.deepcopy(cases)
+                mutate_list(mutated)
+                _write_manifest(tmp_path, "v1", mutated)
+
+                r_stale = await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers={"Authorization": "Bearer owner-tok"},
+                    json={
+                        "batch_id": "label-pair-retro-v1",
+                        "assignment_sha256": offered_sha,
+                        "item_key": first_item["item_key"],
+                        "position": first_item["position"],
+                        "answer": "keep",
+                    },
+                )
+                assert r_stale.status_code == 409, name
+
+            assert db.query(RankingGrade).filter_by(slate_id="label-pair-retro-v1").count() == 0
+
+            # Restoring v1 lets the original POST succeed (200).
+            _write_manifest(tmp_path, "v1", cases)
+            r_ok = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": offered_sha,
+                    "item_key": first_item["item_key"],
+                    "position": first_item["position"],
+                    "answer": "keep",
+                },
+            )
+            assert r_ok.status_code == 200
+            assert db.query(RankingGrade).filter_by(slate_id="label-pair-retro-v1").count() == 1
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_unanswered_case_wording_change_after_first_save_returns_404(
+    tmp_path: Path, monkeypatch
+):
+    """B 7879281198 / Checker 7879334637: wording edit on unanswered case returns 404."""
+    import copy
+    from sqlalchemy import update as sa_update
+
+    pairs = _pick_unreserved_pairs(5)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    cases = []
+    for idx, (l_ext, r_ext) in enumerate(pairs, 1):
+        l_mid = 10400 + idx * 2 - 1
+        r_mid = 10400 + idx * 2
+        l_title = f"Word bind left {idx}"
+        r_title = f"Word bind right {idx}"
+        _add_market(db, l_mid, l_ext[0], l_ext[1], l_title, status="closed", topic="weather")
+        _add_market(db, r_mid, r_ext[0], r_ext[1], r_title, status="closed", topic="weather")
+        cases.append(_case_dict(l_mid, l_ext, l_title, r_mid, r_ext, r_title))
+    db.commit()
+
+    manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            d0 = (
+                await client.get(
+                    "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            first_item = d0["items"][0]
+            saved_idx = next(
+                i
+                for i, c in enumerate(cases)
+                if any(
+                    pair_retro_inbox._single_id_token(
+                        c[side]["source"], c[side]["external_id"]
+                    )
+                    in first_item["item_key"]
+                    for side in ("left", "right")
+                )
+            )
+            target_idx = (saved_idx + 1) % 5
+            target_mid = cases[target_idx]["left"]["market_id"]
+            orig_title = cases[target_idx]["left"]["title"]
+
+            r_save = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "assignment_sha256": d0["assignment_sha256"],
+                    "item_key": first_item["item_key"],
+                    "position": first_item["position"],
+                    "answer": "keep",
+                },
+            )
+            assert r_save.status_code == 200
+
+            # Change matching title, digest, and DB catalog title on the unanswered case.
+            new_title = f"{orig_title} revised"
+            mutated = copy.deepcopy(cases)
+            mutated[target_idx]["left"]["title"] = new_title
+            mutated[target_idx]["left"]["title_sha256"] = pair_retro_inbox._sha256_text(
+                new_title
+            )
+            _write_manifest(tmp_path, "v1", mutated)
+            db.execute(
+                sa_update(FuturesMarket)
+                .where(FuturesMarket.id == target_mid)
+                .values(name=new_title)
+            )
+            db.commit()
+
+            r_detail = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_detail.status_code == 404
+            r_sum = await client.get(
+                "/api/admin/ranking/label/summary",
+                params={"batch_id": "label-pair-retro-v1"},
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r_sum.status_code == 404
+
+            # Restoring both manifest and catalog returns 200 and 1/15.
+            _write_manifest(tmp_path, "v1", cases)
+            db.execute(
+                sa_update(FuturesMarket)
+                .where(FuturesMarket.id == target_mid)
+                .values(name=orig_title)
+            )
+            db.commit()
+            s_ok = (
+                await client.get(
+                    "/api/admin/ranking/label/summary",
+                    params={"batch_id": "label-pair-retro-v1"},
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            )
+            assert s_ok.status_code == 200
+            assert s_ok.json()["total_items"] == 15
+            assert s_ok.json()["done_count"] == 1
     finally:
         app.dependency_overrides.clear()
         db.close()

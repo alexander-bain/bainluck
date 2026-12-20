@@ -80,15 +80,25 @@ def _pair_id_token(left: MarketKey, right: MarketKey) -> str:
 
 
 def _assigned_membership_sha256(assigned_cases: Collection[Mapping[str, Any]]) -> str:
-    """Order-independent digest of the full assigned pair set (including market_id)."""
+    """Order-independent digest of the full assigned pair set (identity + wording)."""
     entries = []
     for case in assigned_cases:
         left = case["left"]
         right = case["right"]
         pair_norm = sorted(
             [
-                [left["source"], left["external_id"], int(left["market_id"])],
-                [right["source"], right["external_id"], int(right["market_id"])],
+                [
+                    left["source"],
+                    left["external_id"],
+                    int(left["market_id"]),
+                    left["title_sha256"],
+                ],
+                [
+                    right["source"],
+                    right["external_id"],
+                    int(right["market_id"]),
+                    right["title_sha256"],
+                ],
             ]
         )
         entries.append(pair_norm)

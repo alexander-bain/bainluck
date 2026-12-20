@@ -143,6 +143,10 @@ function isValidTrackedSummary(
     expectedGrader: string | null;
     expectedBatchTotal: number;
     isPairRetro: boolean;
+    sessionRoleMinCounts?: {
+      single: Record<string, number>;
+      pair: Record<string, number>;
+    };
   },
 ): res is UnifiedLabelSummaryResponse {
   if (!isPlainRecord(res)) return false;
@@ -201,6 +205,20 @@ function isValidTrackedSummary(
         return false;
       }
       if (row.batch_id !== undefined && row.batch_id !== opts.batchId) return false;
+      if (
+        row.expert !== undefined &&
+        res.grader_expert !== undefined &&
+        row.expert !== res.grader_expert
+      ) {
+        return false;
+      }
+      if (
+        row.pool !== undefined &&
+        res.grader_pool !== undefined &&
+        row.pool !== res.grader_pool
+      ) {
+        return false;
+      }
       if (row.answer_counts !== undefined) {
         const rowTotal = inclusiveAnswerCountTotal(row.answer_counts);
         if (rowTotal === null || rowTotal !== res.done_count) return false;
@@ -289,6 +307,16 @@ function isValidTrackedSummary(
         const pMap = retro.by_role.pair as Record<string, number>;
         for (const [k, v] of Object.entries(retro.counts)) {
           if ((sMap[k] ?? 0) + (pMap[k] ?? 0) !== v) return false;
+        }
+      }
+      if (opts.sessionRoleMinCounts) {
+        const sMap = retro.by_role.single as Record<string, number>;
+        const pMap = retro.by_role.pair as Record<string, number>;
+        for (const [bucket, minVal] of Object.entries(opts.sessionRoleMinCounts.single)) {
+          if ((sMap[bucket] ?? 0) < minVal) return false;
+        }
+        for (const [bucket, minVal] of Object.entries(opts.sessionRoleMinCounts.pair)) {
+          if ((pMap[bucket] ?? 0) < minVal) return false;
         }
       }
     }
@@ -443,6 +471,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const { elapsed, waitForResult } = useVisibleLabelTime(visibleItem ? `${batchDetail?.batch_id}:${visibleItem.item_key}` : null);
   const [sessionSaved, setSessionSaved] = useState(0);
   const [sessionSkipped, setSessionSkipped] = useState(0);
+  const sessionRetroAnswersRef = useRef<Map<string, { role: "single" | "pair"; bucket: string }>>(new Map());
   const sessionTally = `${sessionSaved} saved${sessionSkipped ? ` · ${sessionSkipped} skipped` : ""}`;
   const [dailyStatusMessage, setDailyStatusMessage] = useState<string | null>(null);
   const [dailyStreak, setDailyStreak] = useState<number>(0);
@@ -740,6 +769,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             sessionGraderRef.current ||
             (!isAccountLabeler ? graderName.trim() : null);
           const expectedBatchTotal = Math.max(detail.total_items, 0);
+          const sessionRoleMinCounts = batchId.startsWith(PAIR_RETRO_PREFIX)
+            ? (() => {
+                const single: Record<string, number> = {};
+                const pair: Record<string, number> = {};
+                sessionRetroAnswersRef.current.forEach(({ role, bucket }) => {
+                  const target = role === "pair" ? pair : single;
+                  target[bucket] = (target[bucket] ?? 0) + 1;
+                });
+                return { single, pair };
+              })()
+            : undefined;
           if (
             !isValidTrackedSummary(res, {
               batchId,
@@ -747,6 +787,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               expectedGrader,
               expectedBatchTotal,
               isPairRetro: batchId.startsWith(PAIR_RETRO_PREFIX),
+              sessionRoleMinCounts,
             })
           ) {
             setSummary(null);
@@ -813,6 +854,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setGrader(cleanName);
       setSessionSaved(0);
       setSessionSkipped(0);
+      sessionRetroAnswersRef.current.clear();
       setComparisonOmit(null);
       summaryRequest.current += 1;
       setSummary(null);
@@ -1030,6 +1072,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (!isAccountLabeler) {
           payloadBody.grader = grader;
         }
+        if (
+          batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) &&
+          batchDetail.assignment_sha256
+        ) {
+          payloadBody.assignment_sha256 = batchDetail.assignment_sha256;
+        }
         let res: Response;
         if (local) {
           res = await local.post("answers", payloadBody);
@@ -1055,6 +1103,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           if (preview && (res.status === 409 || res.status === 422)) return "expired" as const;
           if (comparing && res.status === 409) {
             setError("This pair changed. Return to your inbox and reopen the set.");
+            return;
+          }
+          if (batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) && res.status === 409) {
+            setError("This set changed. Reload the inbox before answering.");
             return;
           }
           setError(text || `Could not save (${res.status})`);
@@ -1108,6 +1160,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           ) {
             setError("Could not verify this answer. Try again or reload the inbox.");
             return;
+          }
+          if (batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX)) {
+            sessionRetroAnswersRef.current.set(item.item_key, {
+              role: item.kind === "compare_pair" ? "pair" : "single",
+              bucket: answer === "keep" ? "plain_keep" : answer,
+            });
           }
         }
         setNote("");
@@ -2371,8 +2429,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             className="mt-3 rounded-lg border border-accent-warning bg-accent-warning/10 px-3 py-2 text-xs font-medium text-text-primary"
           >
             {withdrawnTriples === 1
-              ? "1 pair is currently withdrawn after a wording change."
-              : `${withdrawnTriples} pairs are currently withdrawn after a wording change.`}
+              ? "1 pair is currently withdrawn from this set."
+              : `${withdrawnTriples} pairs are currently withdrawn from this set.`}
           </p>
         )}
 
