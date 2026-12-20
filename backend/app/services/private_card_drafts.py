@@ -244,14 +244,31 @@ async def _grades(db: AsyncSession, uid: int, batches: dict) -> dict[str, dict]:
     return out
 
 
-async def listing(db: AsyncSession, uid: int, completed: dict) -> list[dict]:
+def _is_plain_singles_batch(items: list[dict]) -> bool:
+    """Plain singles carry no preview_rows; multi-option group cards stay web-only."""
+    return bool(items) and all(
+        not ((it.get("card") or {}).get("preview_rows"))
+        for it in items
+    )
+
+
+async def listing(
+    db: AsyncSession,
+    uid: int,
+    completed: dict,
+    *,
+    plain_singles_only: bool = False,
+) -> list[dict]:
     if not designated(uid):
         return []
     batches, _ = await _load(db, uid)
     grades = await _grades(db, uid, batches)
     specs = []
     for batch in sorted(batches):
-        spec = _spec(batch, batches[batch])
+        items = batches[batch]
+        if plain_singles_only and not _is_plain_singles_batch(items):
+            continue
+        spec = _spec(batch, items)
         if len(batches) > 1:
             spec["title"] += " · " + batch.removeprefix(PREFIX)
         completed[game.GAME_CARDS_SURFACE, batch] = set(grades[batch])
