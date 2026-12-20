@@ -1653,6 +1653,93 @@ def evaluate_dnpl_alert(
     }
 
 
+def _is_valid_post_ok_state(state: Optional[dict[str, Any]]) -> bool:
+    """True iff post-OK monitor state is structurally complete enough to trust."""
+    if not isinstance(state, dict):
+        return False
+    if not isinstance(state.get("active_outage"), bool):
+        return False
+    tok = state.get("state_token")
+    return isinstance(tok, str) and bool(tok)
+
+
+def _clear_active_outage_ack(
+    redis_client: Any,
+    env_var: str,
+    error_env_var: str,
+    now: datetime,
+    *,
+    initial_latest: Optional[dict[str, Any]] = None,
+    send_fail_fn: Callable[[str], bool] = ping_heartbeat_fail,
+    send_error_on_failure: bool = True,
+) -> tuple[bool, str]:
+    """Bounded 3-attempt CAS clearing ``fail_acknowledged`` on an intact active outage."""
+    alert_channel = env_var
+    cur_latest: Optional[dict[str, Any]] = initial_latest
+    if cur_latest is None:
+        try:
+            cur_latest = _decode_json_dict(_read_monitor_state_raw(redis_client))
+        except Exception:
+            logger.debug("dnpl_alert_monitor ack-clear pre-read failed", exc_info=True)
+            if send_error_on_failure:
+                alert_channel = error_env_var
+                try:
+                    send_fail_fn(error_env_var)
+                except Exception:
+                    logger.debug("dnpl_alert_monitor error channel /fail failed", exc_info=True)
+            return (False, alert_channel)
+        if not isinstance(cur_latest, dict) or cur_latest.get("active_outage") is not True:
+            return (False, alert_channel)
+
+    cleared_written = False
+    for _attempt in range(3):
+        if cur_latest is None or cur_latest.get("active_outage") is not True:
+            cleared_written = True
+            break
+        cleared = dict(cur_latest)
+        cleared["fail_acknowledged"] = False
+        cleared["fail_retry_epoch"] = (_nonneg_int(cur_latest.get("fail_retry_epoch")) or 0) + 1
+        cur_dt = _parse_iso_dt(cur_latest.get("state_updated_at")) or now
+        cur_tok = str(cur_latest.get("state_token") or "")
+        clear_status, _ = _persist_monitor_state_monotonic(
+            redis_client,
+            cleared,
+            cur_dt,
+            expected_token=cur_tok,
+        )
+        if clear_status == "written":
+            cleared_written = True
+            _set_fallback_state(redis_client, env_var, cleared)
+            break
+        if clear_status == "error":
+            if send_error_on_failure:
+                alert_channel = error_env_var
+                try:
+                    send_fail_fn(error_env_var)
+                except Exception:
+                    logger.debug("dnpl_alert_monitor error channel /fail failed", exc_info=True)
+            _set_fallback_state(redis_client, env_var, cleared)
+            break
+        try:
+            cur_latest = _decode_json_dict(_read_monitor_state_raw(redis_client))
+        except Exception:
+            if send_error_on_failure:
+                alert_channel = error_env_var
+                try:
+                    send_fail_fn(error_env_var)
+                except Exception:
+                    logger.debug("dnpl_alert_monitor error channel /fail failed", exc_info=True)
+            _set_fallback_state(redis_client, env_var, cleared)
+            break
+    if not cleared_written and send_error_on_failure and alert_channel == env_var:
+        alert_channel = error_env_var
+        try:
+            send_fail_fn(error_env_var)
+        except Exception:
+            logger.debug("dnpl_alert_monitor error channel /fail failed", exc_info=True)
+    return (cleared_written, alert_channel)
+
+
 def run_dnpl_alert_check(
     redis_client=None,
     *,
@@ -1945,7 +2032,7 @@ def run_dnpl_alert_check(
                     try:
                         latest_raw = _read_monitor_state_raw(redis_client)
                         latest = _decode_json_dict(latest_raw)
-                        if latest is None:
+                        if not _is_valid_post_ok_state(latest):
                             raise ValueError("post-ok monitor state missing or malformed")
                         if (
                             latest.get("active_outage") is True
@@ -1961,56 +2048,15 @@ def run_dnpl_alert_check(
                                 fail_ping_delivered = False
                             confirmed_delivery = fail_ping_delivered
                             if not fail_ping_delivered:
-                                cur_latest: Optional[dict[str, Any]] = latest
-                                cleared_written = False
-                                for _attempt in range(3):
-                                    if (
-                                        cur_latest is None
-                                        or cur_latest.get("active_outage") is not True
-                                    ):
-                                        cleared_written = True
-                                        break
-                                    cleared = dict(cur_latest)
-                                    cleared["fail_acknowledged"] = False
-                                    cleared["fail_retry_epoch"] = (
-                                        _nonneg_int(cur_latest.get("fail_retry_epoch")) or 0
-                                    ) + 1
-                                    cur_dt = _parse_iso_dt(cur_latest.get("state_updated_at")) or now
-                                    cur_tok = str(cur_latest.get("state_token") or "")
-                                    clear_status, _ = _persist_monitor_state_monotonic(
-                                        redis_client,
-                                        cleared,
-                                        cur_dt,
-                                        expected_token=cur_tok,
-                                    )
-                                    if clear_status == "written":
-                                        cleared_written = True
-                                        _set_fallback_state(redis_client, env_var, cleared)
-                                        break
-                                    if clear_status == "error":
-                                        alert_channel = error_env_var
-                                        try:
-                                            send_fail(error_env_var)
-                                        except Exception:
-                                            logger.debug("dnpl_alert_monitor error channel /fail failed", exc_info=True)
-                                        _set_fallback_state(redis_client, env_var, cleared)
-                                        break
-                                    try:
-                                        cur_latest = _decode_json_dict(_read_monitor_state_raw(redis_client))
-                                    except Exception:
-                                        alert_channel = error_env_var
-                                        try:
-                                            send_fail(error_env_var)
-                                        except Exception:
-                                            logger.debug("dnpl_alert_monitor error channel /fail failed", exc_info=True)
-                                        _set_fallback_state(redis_client, env_var, cleared)
-                                        break
-                                if not cleared_written and alert_channel == env_var:
-                                    alert_channel = error_env_var
-                                    try:
-                                        send_fail(error_env_var)
-                                    except Exception:
-                                        logger.debug("dnpl_alert_monitor error channel /fail failed", exc_info=True)
+                                _, alert_channel = _clear_active_outage_ack(
+                                    redis_client,
+                                    env_var,
+                                    error_env_var,
+                                    now,
+                                    initial_latest=latest,
+                                    send_fail_fn=send_fail,
+                                    send_error_on_failure=True,
+                                )
                     except Exception:
                         logger.debug("dnpl_alert_monitor post-ok re-check failed", exc_info=True)
                         alert_channel = error_env_var
@@ -2021,6 +2067,15 @@ def run_dnpl_alert_check(
                             logger.debug("dnpl_alert_monitor error channel /fail failed", exc_info=True)
                             fail_ping_delivered = False
                         confirmed_delivery = False
+                        _clear_active_outage_ack(
+                            redis_client,
+                            env_var,
+                            error_env_var,
+                            now,
+                            initial_latest=None,
+                            send_fail_fn=send_fail,
+                            send_error_on_failure=False,
+                        )
         else:
             t_send = time.monotonic()
             ok_ping_sent = bool(send_ok(env_var))
