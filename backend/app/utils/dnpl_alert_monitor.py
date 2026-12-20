@@ -441,6 +441,7 @@ def _evaluate_source(
     r_refused: Optional[int] = None
     receipt_valid = False
     if receipt_present:
+        r_source = receipt.get("source")
         receipt_window_start = _parse_iso_dt(receipt.get("window_start"))
         receipt_window_end = _parse_iso_dt(receipt.get("window_end"))
         receipt_emitted_at = _parse_iso_dt(receipt.get("emitted_at"))
@@ -450,7 +451,8 @@ def _evaluate_source(
         r_errors = _nonneg_int(receipt.get("preview_errors"))
         r_refused = _nonneg_int(receipt.get("authority_refused"))
         receipt_valid = (
-            receipt_ts is not None
+            r_source == source_name
+            and receipt_ts is not None
             and r_published is not None
             and r_committed is not None
             and r_errors is not None
@@ -532,6 +534,8 @@ def _evaluate_source(
     prev_advanced_at = _parse_iso_dt(prev_src.get("last_advanced_at"))
 
     next_src = dict(prev_src)
+    if receipt_valid and receipt_window_end is not None:
+        next_src["last_receipt_window_end"] = receipt_window_end.isoformat()
     if latest_source_failure_at is not None:
         next_src["last_failure_at"] = latest_source_failure_at.isoformat()
     else:
@@ -883,8 +887,41 @@ def run_dnpl_alert_check(
     state_continuity_broken = False
     if not state_record_missing:
         prev_updated_at = _parse_iso_dt(previous_state.get("state_updated_at"))
-        if prev_updated_at is None or (now - prev_updated_at).total_seconds() > STATE_CONTINUITY_GAP_S:
+        if prev_updated_at is None:
             state_continuity_broken = True
+        else:
+            gap_s = (now - prev_updated_at).total_seconds()
+            if gap_s >= STATE_CONTINUITY_GAP_S:
+                state_continuity_broken = True
+            elif (
+                gap_s > float(MONITOR_INTERVAL_S)
+                and previous_state.get("active_outage") is not True
+                and previous_state.get("baseline_pending") is not True
+            ):
+                # Delayed preceding healthy tick + missed write can fit inside 90s; if
+                # >60s elapsed and no new minute receipt rolled for >75s on a source, treat
+                # continuity as broken rather than re-approving unchanged evidence.
+                prev_sources_map = (
+                    previous_state.get("sources")
+                    if isinstance(previous_state.get("sources"), dict)
+                    else {}
+                )
+                for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
+                    prev_src_entry = prev_sources_map.get(src)
+                    if not isinstance(prev_src_entry, dict):
+                        continue
+                    prev_w_end = _parse_iso_dt(prev_src_entry.get("last_receipt_window_end"))
+                    if prev_w_end is None:
+                        continue
+                    rcpt = receipts.get(src)
+                    cur_w_end = (
+                        _parse_iso_dt(rcpt.get("window_end"))
+                        if isinstance(rcpt, dict) and rcpt.get("source") == src
+                        else None
+                    )
+                    if cur_w_end is not None and cur_w_end <= prev_w_end and (now - cur_w_end).total_seconds() > float(MONITOR_INTERVAL_S) + 15.0:
+                        state_continuity_broken = True
+                        break
 
     if state_continuity_broken:
         previous_state = dict(previous_state)

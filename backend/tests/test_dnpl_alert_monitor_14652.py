@@ -1953,6 +1953,192 @@ def test_stale_pending_and_active_records_and_renewed_evidence_loss(monkeypatch)
         thread.join(timeout=2.0)
 
 
+@pytest.mark.parametrize("copied_from", ["kalshi", "polymarket"])
+def test_copied_receipt_with_wrong_source_identity_never_clears_outage(monkeypatch, copied_from):
+    """Checker FAIL Case 2 (PR #16280 comment 7877970434): wrong receipt['source'] rejected."""
+    other_source = "polymarket" if copied_from == "kalshi" else "kalshi"
+    hits: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+
+    def _rcpt(source: str, w_start: datetime, w_end: datetime) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 25,
+            "committed": 20,
+            "preview_errors": 0,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    try:
+        r = _FakeRedis()
+        assert run_dnpl_alert_check(r, now=T0)["status"] == "alert"
+        assert run_dnpl_alert_check(r, now=T0 + timedelta(seconds=60))["deduplicated"] is True
+        assert hits == ["/poll/fail"]
+
+        t_90 = T0 + timedelta(seconds=90)
+        copied = _rcpt(copied_from, T0 + timedelta(seconds=20), T0 + timedelta(seconds=80))
+        for src in ("kalshi", "polymarket"):
+            r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+                "bound": True, "authority_state": "ready", "incarnation": 4,
+                "frames_published_total": 100,
+                "last_frame_published_at": (T0 + timedelta(seconds=80)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+            r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(copied)
+
+        res_bad = run_dnpl_alert_check(r, now=t_90)
+        assert res_bad["status"] == "alert"
+        assert res_bad["sources"][other_source]["ok"] is False
+        assert res_bad["sources"][other_source]["category"] == "missing_receipt"
+        assert hits == ["/poll/fail"]
+
+        # Proper source identity on other_source recovers cleanly.
+        r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{other_source}"] = json.dumps(
+            _rcpt(other_source, T0 + timedelta(seconds=20), T0 + timedelta(seconds=80))
+        )
+        res_ok = run_dnpl_alert_check(r, now=t_90)
+        assert res_ok["status"] == "ok"
+        assert res_ok["ok_ping_sent"] is True
+        assert hits == ["/poll/fail", "/poll"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+@pytest.mark.parametrize("last_ok_offset_s", [-60, -31, -30, -25])
+def test_delayed_preceding_poll_fresh_process_withholds_ok(monkeypatch, last_ok_offset_s):
+    """Checker FAIL Case 1 (PR #16280 comment 7877970434): delayed poll + missed write + fresh process."""
+    hits: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+
+    def _rcpt(source: str, w_start: datetime, w_end: datetime, *, published: int = 25, committed: int = 20) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": published,
+            "committed": committed,
+            "preview_errors": 0,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    def _seed_at(r: _FakeRedis, ts: datetime, count: int) -> None:
+        for idx, src in enumerate(("kalshi", "polymarket")):
+            r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+                "bound": True, "authority_state": "ready", "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=10)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+            r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                _rcpt(src, ts - timedelta(seconds=65), ts - timedelta(seconds=5))
+            )
+
+    try:
+        r = _FakeRedis()
+        setup_offsets = (last_ok_offset_s - 120, last_ok_offset_s - 60, last_ok_offset_s)
+        for idx, offset_s in enumerate(setup_offsets):
+            ts = T0 + timedelta(seconds=offset_s)
+            _seed_at(r, ts, 100 + idx * 30)
+            out = run_dnpl_alert_check(r, now=ts)
+            if offset_s == last_ok_offset_s:
+                assert out["status"] == "ok"
+                assert out["ok_ping_sent"] is True
+        saved_redis = dict(r.data)
+        ok_count_before = hits.count("/poll")
+
+        # 0s: fail both MGET and SET -> FAIL fires.
+        r.fail_mget = True
+        r.fail_set = True
+        out_fail = run_dnpl_alert_check(r, now=T0)
+        assert out_fail["status"] == "alert"
+        assert out_fail["fail_ping_delivered"] is True
+
+        # +60s: fresh process with surviving Redis data and no source updates since last OK.
+        reset_dnpl_alert_monitor_fallback_state()
+        r_fresh = _FakeRedis(saved_redis)
+        out_fresh = run_dnpl_alert_check(r_fresh, now=T0 + timedelta(seconds=60))
+        assert out_fresh["status"] == "baseline_pending"
+        assert out_fresh["category"] == "stale_monitor_state"
+        assert out_fresh["ok_ping_sent"] is False
+        assert hits.count("/poll") == ok_count_before
+
+        # Verify 11 successive quiet minutes after established health produce zero FAIL and 11 OK pings.
+        if last_ok_offset_s == -60:
+            hits.clear()
+            reset_dnpl_alert_monitor_fallback_state()
+            r_q = _FakeRedis()
+            r_q.data[MONITOR_STATE_REDIS_KEY] = json.dumps({
+                "sources": {},
+                "active_outage": False,
+                "baseline_pending": False,
+                "baseline_observed_at": None,
+                "state_updated_at": T0.isoformat(),
+            })
+            for minute in range(1, 12):
+                ts = T0 + timedelta(seconds=minute * 60)
+                for src in ("kalshi", "polymarket"):
+                    r_q.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                        _rcpt(src, ts - timedelta(seconds=65), ts - timedelta(seconds=5), published=0, committed=0)
+                    )
+                res_q = run_dnpl_alert_check(r_q, now=ts)
+                assert res_q["status"] == "ok"
+                assert res_q["category"] == "quiet_period_ok"
+                assert res_q["ok_ping_sent"] is True
+            assert hits == ["/poll"] * 11
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
 @pytest.mark.parametrize("stopped_source", ["kalshi", "polymarket"])
 def test_second_stop_during_outage_requires_clean_window_after_latest_stop(monkeypatch, stopped_source):
     """Checker FAIL Case 2 (PR #16280 comment 7877690735) via real HTTP sender callbacks."""
