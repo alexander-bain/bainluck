@@ -50,6 +50,7 @@ from app.utils.dnpl_alert_monitor import (
     STARTUP_REBIND_HEARTBEAT_ENV_VAR,
     STARTUP_REBIND_OFF_CODES,
     STATE_CONTINUITY_GAP_S,
+    UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR,
     evaluate_dnpl_alert,
     handle_startup_rebind_log_line,
     install_startup_rebind_alert_handler,
@@ -1353,6 +1354,7 @@ def test_failed_state_write_and_missing_monitor_record_never_clear_on_old_eviden
     thread.start()
     port = server.server_address[1]
     monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
 
     def _rcpt(source: str, w_start: datetime, w_end: datetime, *, published: int = 30, committed: int = 20) -> dict:
         return {
@@ -1396,8 +1398,10 @@ def test_failed_state_write_and_missing_monitor_record_never_clear_on_old_eviden
         assert out0["status"] == "alert"
         assert out0["category"] == "unavailable_evidence"
         assert out0["fail_ping_delivered"] is True
+        assert out0["state_persisted"] is False
+        assert out0["alert_channel"] == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
         assert MONITOR_STATE_REDIS_KEY not in r.data
-        assert hits == ["/poll/fail"]
+        assert hits == ["/monitor-error/fail"]
 
         r.fail_mget = False
         r.fail_set = False
@@ -1405,10 +1409,13 @@ def test_failed_state_write_and_missing_monitor_record_never_clear_on_old_eviden
         out1 = run_dnpl_alert_check(r, now=t_60)
         assert out1["status"] == "alert"
         assert out1["category"] == "stale_recovery_marker"
-        assert out1["deduplicated"] is True
-        assert hits == ["/poll/fail"]
+        assert out1["state_persisted"] is True
+        assert out1["alert_channel"] == HEARTBEAT_ENV_VAR
+        assert out1["fail_ping_delivered"] is True
+        assert hits == ["/monitor-error/fail", "/poll/fail"]
 
-        # Control: a later clean minute and newer live markers recover cleanly.
+        # Control: a later clean minute and newer live markers recover cleanly on /poll;
+        # /monitor-error never receives OK.
         t_120 = T0 + timedelta(seconds=120)
         r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}kalshi"] = json.dumps({
             "bound": True, "authority_state": "ready", "incarnation": 4,
@@ -1429,7 +1436,8 @@ def test_failed_state_write_and_missing_monitor_record_never_clear_on_old_eviden
         out_rec = run_dnpl_alert_check(r, now=t_120)
         assert out_rec["status"] == "ok"
         assert out_rec["ok_ping_sent"] is True
-        assert hits == ["/poll/fail", "/poll"]
+        assert "/monitor-error" not in hits
+        assert hits == ["/monitor-error/fail", "/poll/fail", "/poll"]
 
         # Subcase B: monitor record missing on second read (cross-process / evicted state).
         hits.clear()
@@ -1554,6 +1562,7 @@ def test_older_healthy_record_never_overrides_failed_write_or_stale_gap(monkeypa
     thread.start()
     port = server.server_address[1]
     monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
 
     def _rcpt(source: str, w_start: datetime, w_end: datetime) -> dict:
         return {
@@ -1604,7 +1613,9 @@ def test_older_healthy_record_never_overrides_failed_write_or_stale_gap(monkeypa
         out_fail = run_dnpl_alert_check(r, now=T0)
         assert out_fail["status"] == "alert"
         assert out_fail["fail_ping_delivered"] is True
-        assert hits == ["/poll", "/poll/fail"]
+        assert out_fail["state_persisted"] is False
+        assert out_fail["alert_channel"] == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
+        assert hits == ["/poll", "/monitor-error/fail"]
 
         r.fail_mget = False
         r.fail_set = False
@@ -1613,8 +1624,9 @@ def test_older_healthy_record_never_overrides_failed_write_or_stale_gap(monkeypa
         out_stale = run_dnpl_alert_check(r, now=t_60)
         assert out_stale["status"] == "alert"
         assert out_stale["category"] == "stale_recovery_marker"
-        assert out_stale["deduplicated"] is True
-        assert hits == ["/poll", "/poll/fail"]
+        assert out_stale["state_persisted"] is True
+        assert out_stale["fail_ping_delivered"] is True
+        assert hits == ["/poll", "/monitor-error/fail", "/poll/fail"]
 
         # Updating only one source still stays in alert.
         t_120 = T0 + timedelta(seconds=120)
@@ -1629,14 +1641,16 @@ def test_older_healthy_record_never_overrides_failed_write_or_stale_gap(monkeypa
         )
         out_one = run_dnpl_alert_check(r, now=t_120)
         assert out_one["status"] == "alert"
-        assert hits == ["/poll", "/poll/fail"]
+        assert hits == ["/poll", "/monitor-error/fail", "/poll/fail"]
 
-        # Updating both sources with clean post-T0 windows recovers.
+        # Updating both sources with clean post-T0 windows recovers on /poll;
+        # /monitor-error never receives OK.
         _seed_at(r, t_120, 400)
         out_rec = run_dnpl_alert_check(r, now=t_120)
         assert out_rec["status"] == "ok"
         assert out_rec["ok_ping_sent"] is True
-        assert hits == ["/poll", "/poll/fail", "/poll"]
+        assert "/monitor-error" not in hits
+        assert hits == ["/poll", "/monitor-error/fail", "/poll/fail", "/poll"]
 
         # Part B: fresh process (no local fallback) with older healthy Redis state at T0-60s
         # (gap=120s > 90s) and pre-outage markers (T0-10s) / receipts (ending T0-5s) -> withheld.
@@ -1796,6 +1810,7 @@ def test_stale_pending_and_active_records_and_renewed_evidence_loss(monkeypatch)
     thread.start()
     port = server.server_address[1]
     monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
 
     def _rcpt(source: str, w_start: datetime, w_end: datetime, *, published: int = 25, committed: int = 20) -> dict:
         return {
@@ -1846,7 +1861,9 @@ def test_stale_pending_and_active_records_and_renewed_evidence_loss(monkeypatch)
         c1_fail = run_dnpl_alert_check(r1, now=t_0)
         assert c1_fail["status"] == "alert"
         assert c1_fail["fail_ping_delivered"] is True
-        assert hits == ["/poll/fail"]
+        assert c1_fail["state_persisted"] is False
+        assert c1_fail["alert_channel"] == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
+        assert hits == ["/monitor-error/fail"]
 
         reset_dnpl_alert_monitor_fallback_state()
         r1_rep = _FakeRedis(saved_pending)
@@ -1856,20 +1873,21 @@ def test_stale_pending_and_active_records_and_renewed_evidence_loss(monkeypatch)
         assert c1_stale["status"] == "baseline_pending"
         assert c1_stale["category"] == "stale_monitor_state"
         assert c1_stale["ok_ping_sent"] is False
-        assert hits == ["/poll/fail"]
+        assert hits == ["/monitor-error/fail"]
 
         # One-sided update at +140s still withholds OK.
         _seed_src(r1_rep, "kalshi", t_p60 + timedelta(seconds=10), t_p60 + timedelta(seconds=70), t_p60 + timedelta(seconds=70), 200)
         c1_one = run_dnpl_alert_check(r1_rep, now=t_p140)
         assert c1_one["status"] == "baseline_pending"
-        assert hits == ["/poll/fail"]
+        assert hits == ["/monitor-error/fail"]
 
-        # Both sources updated past +60s cutoff -> OK.
+        # Both sources updated past +60s cutoff -> OK on /poll; /monitor-error never receives OK.
         _seed_src(r1_rep, "polymarket", t_p60 + timedelta(seconds=10), t_p60 + timedelta(seconds=70), t_p60 + timedelta(seconds=70), 200)
         c1_rec = run_dnpl_alert_check(r1_rep, now=t_p140)
         assert c1_rec["status"] == "ok"
         assert c1_rec["ok_ping_sent"] is True
-        assert hits == ["/poll/fail", "/poll"]
+        assert "/monitor-error" not in hits
+        assert hits == ["/monitor-error/fail", "/poll"]
 
         # Case 2A: stale active_outage record on replacement client.
         hits.clear()
@@ -1882,7 +1900,10 @@ def test_stale_pending_and_active_records_and_renewed_evidence_loss(monkeypatch)
 
         r2.fail_mget = True
         r2.fail_set = True
-        assert run_dnpl_alert_check(r2, now=t_0)["deduplicated"] is True
+        c2a_loss = run_dnpl_alert_check(r2, now=t_0)
+        assert c2a_loss["state_persisted"] is False
+        assert c2a_loss["alert_channel"] == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
+        assert c2a_loss["fail_ping_delivered"] is True
 
         reset_dnpl_alert_monitor_fallback_state()
         r2_rep = _FakeRedis(saved_active)
@@ -1894,7 +1915,7 @@ def test_stale_pending_and_active_records_and_renewed_evidence_loss(monkeypatch)
         assert c2a["deduplicated"] is True
         assert c2a["next_state"]["outage_opened_at"] == t_m120.isoformat()
         assert c2a["next_state"]["recovery_after"] == t_p60.isoformat()
-        assert hits == ["/poll/fail"]
+        assert hits == ["/poll/fail", "/monitor-error/fail"]
 
         # One-sided update past +60s stays in alert; both sources past +60s recovers.
         _seed_src(r2_rep, "kalshi", t_p60 + timedelta(seconds=10), t_p60 + timedelta(seconds=70), t_p60 + timedelta(seconds=70), 210)
@@ -1903,7 +1924,8 @@ def test_stale_pending_and_active_records_and_renewed_evidence_loss(monkeypatch)
         c2a_rec = run_dnpl_alert_check(r2_rep, now=t_p140)
         assert c2a_rec["status"] == "ok"
         assert c2a_rec["ok_ping_sent"] is True
-        assert hits == ["/poll/fail", "/poll"]
+        assert "/monitor-error" not in hits
+        assert hits == ["/poll/fail", "/monitor-error/fail", "/poll"]
 
         # Case 2B: renewed evidence loss inside open alarm on SAME client.
         hits.clear()
@@ -1918,7 +1940,9 @@ def test_stale_pending_and_active_records_and_renewed_evidence_loss(monkeypatch)
         r3.fail_set = True
         c2b_loss = run_dnpl_alert_check(r3, now=t_0)
         assert c2b_loss["status"] == "alert"
-        assert c2b_loss["deduplicated"] is True
+        assert c2b_loss["state_persisted"] is False
+        assert c2b_loss["alert_channel"] == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
+        assert c2b_loss["fail_ping_delivered"] is True
         assert c2b_loss["next_state"]["outage_opened_at"] == t_m120.isoformat()
         assert c2b_loss["next_state"]["recovery_after"] == t_0.isoformat()
 
@@ -1933,7 +1957,7 @@ def test_stale_pending_and_active_records_and_renewed_evidence_loss(monkeypatch)
         assert c2b_stale["deduplicated"] is True
         assert c2b_stale["next_state"]["outage_opened_at"] == t_m120.isoformat()
         assert c2b_stale["next_state"]["recovery_after"] == t_0.isoformat()
-        assert hits == ["/poll/fail"]
+        assert hits == ["/poll/fail", "/monitor-error/fail"]
 
         # One-sided update past 0s stays in alert; both sources past 0s recovers.
         t_p80 = T0 + timedelta(seconds=80)
@@ -1943,7 +1967,7 @@ def test_stale_pending_and_active_records_and_renewed_evidence_loss(monkeypatch)
         c2b_rec = run_dnpl_alert_check(r3, now=t_p80)
         assert c2b_rec["status"] == "ok"
         assert c2b_rec["ok_ping_sent"] is True
-        assert hits == ["/poll/fail", "/poll"]
+        assert hits == ["/poll/fail", "/monitor-error/fail", "/poll"]
 
         # Continuous quiet control after recovery sends OK every minute with zero false pages.
         for offset_s in (140, 200):
@@ -1957,7 +1981,168 @@ def test_stale_pending_and_active_records_and_renewed_evidence_loss(monkeypatch)
             assert q["status"] == "ok"
             assert q["category"] == "quiet_period_ok"
             assert q["ok_ping_sent"] is True
-        assert hits == ["/poll/fail", "/poll", "/poll", "/poll"]
+        assert hits == ["/poll/fail", "/monitor-error/fail", "/poll", "/poll", "/poll"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_unpersisted_fail_routed_to_separate_channel_across_all_worker_rotations(monkeypatch):
+    """Checker FAIL (PR #16280 comment 7878247757): persist-before-ping + fail-only channel."""
+    assert UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR != HEARTBEAT_ENV_VAR
+    assert UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR != STARTUP_REBIND_HEARTBEAT_ENV_VAR
+    hits: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    class _SharedFakeRedis(_FakeRedis):
+        def __init__(self, shared_data: dict[str, str]):
+            super().__init__()
+            self.data = shared_data
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
+
+    def _rcpt(source: str, w_start: datetime, w_end: datetime, *, published: int = 25, committed: int = 20) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": published,
+            "committed": committed,
+            "preview_errors": 0,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    def _seed_at(shared: dict[str, str], ts: datetime, count: int) -> None:
+        for idx, src in enumerate(("kalshi", "polymarket")):
+            shared[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+                "bound": True, "authority_state": "ready", "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=10)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+            shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                _rcpt(src, ts - timedelta(seconds=65), ts - timedelta(seconds=5))
+            )
+
+    try:
+        # 1. All 5 rotation patterns (A, AB, ABC, AABB, AAABBB) -> 10 OKs each, 0 /monitor-error hits.
+        for pattern in ("A", "AB", "ABC", "AABB", "AAABBB"):
+            hits.clear()
+            reset_dnpl_alert_monitor_fallback_state()
+            shared: dict[str, str] = {}
+            clients = {name: _SharedFakeRedis(shared) for name in set(pattern)}
+            ok_count = 0
+            for tick in range(12):
+                ts = T0 + timedelta(seconds=tick * 60)
+                _seed_at(shared, ts, 100 + tick * 25)
+                res = run_dnpl_alert_check(clients[pattern[tick % len(pattern)]], now=ts)
+                if res["status"] == "ok":
+                    ok_count += 1
+            assert ok_count == 10, pattern
+            assert hits == ["/poll"] * 10, pattern
+
+        # 2. A -> B -> A at 85s and 89s: unpersisted FAIL goes to /monitor-error/fail (never cleared by A).
+        for last_ok_offset in (-25, -29):
+            hits.clear()
+            reset_dnpl_alert_monitor_fallback_state()
+            shared = {}
+            a = _SharedFakeRedis(shared)
+            b = _SharedFakeRedis(shared)
+            for idx, offset_s in enumerate((last_ok_offset - 120, last_ok_offset - 60, last_ok_offset)):
+                ts = T0 + timedelta(seconds=offset_s)
+                _seed_at(shared, ts, 100 + idx * 30)
+                res = run_dnpl_alert_check(a, now=ts)
+                if offset_s == last_ok_offset:
+                    assert res["status"] == "ok"
+            # B fails MGET + SET at 0s -> routed to /monitor-error/fail (NOT /poll/fail).
+            b.fail_mget = True
+            b.fail_set = True
+            fail_b = run_dnpl_alert_check(b, now=T0)
+            assert fail_b["state_persisted"] is False
+            assert fail_b["alert_channel"] == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
+            assert fail_b["fail_ping_delivered"] is True
+            assert "/monitor-error/fail" in hits
+            assert "/poll/fail" not in hits
+
+            # A polls at +60s with pre-failure [-65, -5] -> /monitor-error NEVER receives OK.
+            _seed_at(shared, T0, 200)
+            run_dnpl_alert_check(a, now=T0 + timedelta(seconds=60))
+            assert "/monitor-error" not in hits
+
+        # 3. A -> B -> C with prior baseline_pending (0/0 minutes) AND prior active_outage (empty store).
+        for prior_mode in ("baseline_pending", "active_outage"):
+            hits.clear()
+            reset_dnpl_alert_monitor_fallback_state()
+            shared = {}
+            a = _SharedFakeRedis(shared)
+            b = _SharedFakeRedis(shared)
+            c = _SharedFakeRedis(shared)
+            for offset_s in (-145, -85, -25):
+                ts = T0 + timedelta(seconds=offset_s)
+                if prior_mode == "baseline_pending":
+                    for src in ("kalshi", "polymarket"):
+                        shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                            _rcpt(src, ts - timedelta(seconds=65), ts - timedelta(seconds=5), published=0, committed=0)
+                        )
+                run_dnpl_alert_check(a, now=ts)
+            b.fail_mget = True
+            b.fail_set = True
+            fail_b = run_dnpl_alert_check(b, now=T0)
+            assert fail_b["state_persisted"] is False
+            assert fail_b["alert_channel"] == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
+            assert "/monitor-error/fail" in hits
+
+            _seed_at(shared, T0, 300)
+            run_dnpl_alert_check(c, now=T0 + timedelta(seconds=60))
+            assert "/monitor-error" not in hits
+
+        # 4. Persisted failure control (fail_mget=True, fail_set=False): SET succeeds -> /poll/fail,
+        #    and C at +60s stays in alert until genuine post-0s recovery clears /poll.
+        hits.clear()
+        reset_dnpl_alert_monitor_fallback_state()
+        shared = {}
+        b = _SharedFakeRedis(shared)
+        c = _SharedFakeRedis(shared)
+        b.fail_mget = True
+        b.fail_set = False
+        fail_p = run_dnpl_alert_check(b, now=T0)
+        assert fail_p["state_persisted"] is True
+        assert fail_p["alert_channel"] == HEARTBEAT_ENV_VAR
+        assert hits == ["/poll/fail"]
+
+        _seed_at(shared, T0, 400)
+        c_hold = run_dnpl_alert_check(c, now=T0 + timedelta(seconds=60))
+        assert c_hold["status"] == "alert"
+        assert c_hold["category"] == "stale_recovery_marker"
+        assert hits == ["/poll/fail"]
+
+        _seed_at(shared, T0 + timedelta(seconds=120), 450)
+        c_rec = run_dnpl_alert_check(c, now=T0 + timedelta(seconds=120))
+        assert c_rec["status"] == "ok"
+        assert c_rec["ok_ping_sent"] is True
+        assert hits == ["/poll/fail", "/poll"]
     finally:
         server.shutdown()
         server.server_close()
@@ -1985,6 +2170,7 @@ def test_copied_receipt_with_wrong_source_identity_never_clears_outage(monkeypat
     thread.start()
     port = server.server_address[1]
     monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
 
     def _rcpt(source: str, w_start: datetime, w_end: datetime) -> dict:
         return {
@@ -2061,6 +2247,7 @@ def test_delayed_preceding_poll_fresh_process_withholds_ok(monkeypatch, last_ok_
     thread.start()
     port = server.server_address[1]
     monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
 
     def _rcpt(source: str, w_start: datetime, w_end: datetime, *, published: int = 25, committed: int = 20) -> dict:
         return {
@@ -2105,11 +2292,13 @@ def test_delayed_preceding_poll_fresh_process_withholds_ok(monkeypatch, last_ok_
         saved_redis = dict(r.data)
         ok_count_before = hits.count("/poll")
 
-        # 0s: fail both MGET and SET -> FAIL fires.
+        # 0s: fail both MGET and SET -> FAIL fires on dedicated fail-only channel.
         r.fail_mget = True
         r.fail_set = True
         out_fail = run_dnpl_alert_check(r, now=T0)
         assert out_fail["status"] == "alert"
+        assert out_fail["state_persisted"] is False
+        assert out_fail["alert_channel"] == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
         assert out_fail["fail_ping_delivered"] is True
 
         # +60s: fresh process with surviving Redis data and no source updates since last OK.
@@ -2172,6 +2361,7 @@ def test_client_or_process_replacement_withholds_ok_even_after_pre_failure_advan
     thread.start()
     port = server.server_address[1]
     monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
 
     def _rcpt(source: str, w_start: datetime, w_end: datetime, *, published: int = 25, committed: int = 20) -> dict:
         return {
@@ -2226,6 +2416,8 @@ def test_client_or_process_replacement_withholds_ok_even_after_pre_failure_advan
         r.fail_set = True
         fail_out = run_dnpl_alert_check(r, now=T0)
         assert fail_out["status"] == "alert"
+        assert fail_out["state_persisted"] is False
+        assert fail_out["alert_channel"] == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
         assert fail_out["fail_ping_delivered"] is True
 
         # New client (same process, no fallback reset) at +60s with surviving record and pre-fail receipts.
@@ -2253,7 +2445,10 @@ def test_client_or_process_replacement_withholds_ok_even_after_pre_failure_advan
 
         r_b.fail_mget = True
         r_b.fail_set = True
-        assert run_dnpl_alert_check(r_b, now=T0)["fail_ping_delivered"] is True
+        b_fail = run_dnpl_alert_check(r_b, now=T0)
+        assert b_fail["state_persisted"] is False
+        assert b_fail["alert_channel"] == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
+        assert b_fail["fail_ping_delivered"] is True
 
         reset_dnpl_alert_monitor_fallback_state()
         r_b_fresh = _FakeRedis(saved_b)
@@ -2336,6 +2531,7 @@ def test_alternating_workers_make_progress_and_catch_missed_failure_write(monkey
     thread.start()
     port = server.server_address[1]
     monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
 
     def _rcpt(source: str, w_start: datetime, w_end: datetime, *, published: int = 25, committed: int = 20) -> dict:
         return {
@@ -2434,6 +2630,8 @@ def test_alternating_workers_make_progress_and_catch_missed_failure_write(monkey
             workers[0].fail_set = True
             fail_res = run_dnpl_alert_check(workers[0], now=t_base)
             assert fail_res["status"] == "alert"
+            assert fail_res["state_persisted"] is False
+            assert fail_res["alert_channel"] == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
             assert fail_res["fail_ping_delivered"] is True
             workers[0].fail_mget = False
             workers[0].fail_set = False
@@ -2481,6 +2679,7 @@ def test_second_stop_during_outage_requires_clean_window_after_latest_stop(monke
     thread.start()
     port = server.server_address[1]
     monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
 
     def _rcpt(source: str, w_start: datetime, w_end: datetime) -> dict:
         return {

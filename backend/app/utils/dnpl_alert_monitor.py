@@ -13,19 +13,26 @@ startup-failure log records emitted by `#14866` (`ws_runner`):
 - `DNPL_STARTUP_REBIND_DISABLED reason=<reason> fallback_mode=<mode>`
   (deliberate disabled mode; never alarms).
 
-Alerts via two independent Better Stack heartbeats:
+Alerts via three independent Better Stack heartbeats:
 - Poll monitor (`HEARTBEAT_URL_DNPL_PREVIEW`):
   - Healthy ticks send GET `<url>`.
-  - Outage ticks track `fail_acknowledged` separately from `active_outage`:
-    every tick retries GET `<url>/fail` until acknowledged (HTTP 2xx), then
-    deduplicates until recovery. If the source recovers before `/fail` is ever
-    acknowledged, the unacknowledged outage is recorded in `last_unacked_outage`,
-    returned as `unacked_fail_delivery`, and logged as a WARNING.
+  - Persisted outage ticks write `active_outage=True` to Redis **before**
+    sending GET `<url>/fail`, tracking `fail_acknowledged` separately from
+    `active_outage` (retrying until HTTP 2xx, then deduplicating until recovery).
+    If the source recovers before `/fail` is acknowledged, the unacknowledged
+    outage is recorded in `last_unacked_outage`, returned as
+    `unacked_fail_delivery`, and logged as a WARNING.
   - Loss of the monitor's own signal is caught by Better Stack's dead-man's
     switch after ``BETTERSTACK_PERIOD_S + BETTERSTACK_GRACE_S`` (240s).
+- Unpersisted monitor-error channel (`HEARTBEAT_URL_DNPL_MONITOR_ERROR`):
+  - Fail-only channel used whenever an alert cannot be persisted to Redis
+    (e.g. Redis unreachable or `SET` raises). Because normal `OK` polls never
+    touch this channel, no sibling worker (`A -> B -> A` or `A -> B -> C`) can
+    ever clear an unpersisted `/fail`. Configure as fail-only / explicit
+    operator acknowledgement (never a short dead-man's switch).
 - Startup-rebind failure handler (`HEARTBEAT_URL_DNPL_STARTUP_REBIND`):
-  - Separate heartbeat so a normal poll can NEVER send OK over a startup
-    rebind alarm, even if Redis loses all prior monitor state.
+  - Separate fail-only heartbeat so a normal poll can NEVER send OK over a
+    startup rebind alarm, even if Redis loses all prior monitor state.
 
 Evidence scope is strictly producer and health markers only. Actual reader SSE
 delivery verification remains separate (`reader_delivery_verified=False`).
@@ -54,6 +61,7 @@ from app.utils.preview_receipt import PREVIEW_RECEIPT_REDIS_KEY_PREFIX
 logger = logging.getLogger(__name__)
 
 HEARTBEAT_ENV_VAR = "HEARTBEAT_URL_DNPL_PREVIEW"
+UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR = "HEARTBEAT_URL_DNPL_MONITOR_ERROR"
 STARTUP_REBIND_HEARTBEAT_ENV_VAR = "HEARTBEAT_URL_DNPL_STARTUP_REBIND"
 MONITOR_STATE_REDIS_KEY = "bainluck:dnpl_alert_monitor:state"
 MONITOR_STATE_REDIS_TTL_S = 86400
@@ -849,6 +857,7 @@ def run_dnpl_alert_check(
     redis_client=None,
     *,
     env_var: str = HEARTBEAT_ENV_VAR,
+    error_env_var: str = UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR,
     now: Optional[datetime] = None,
     ping_ok: Optional[Callable[[str], bool]] = None,
     ping_fail: Optional[Callable[[str], bool]] = None,
@@ -1029,6 +1038,8 @@ def run_dnpl_alert_check(
     send_ms: Optional[float] = None
     confirmed_delivery = False
     unacked_fail_delivery: Optional[dict[str, Any]] = None
+    alert_channel = env_var
+    redis_write_ok = False
 
     if baseline_hold:
         result = {
@@ -1038,6 +1049,19 @@ def run_dnpl_alert_check(
             "immediate_page": False,
             "next_state": next_state,
         }
+        next_state["state_updated_at"] = now.isoformat()
+        next_state["monitor_instance_id"] = instance_id
+        if redis_client is not None:
+            try:
+                redis_client.set(
+                    MONITOR_STATE_REDIS_KEY,
+                    json.dumps(next_state),
+                    ex=MONITOR_STATE_REDIS_TTL_S,
+                )
+                redis_write_ok = True
+            except Exception:
+                logger.debug("dnpl_alert_monitor state persist failed", exc_info=True)
+            _set_fallback_state(redis_client, env_var, next_state)
     elif result["status"] == "ok":
         if prev_active and not prev_acked:
             unacked_fail_delivery = {
@@ -1069,6 +1093,22 @@ def run_dnpl_alert_check(
         ok_ping_sent = bool(send_ok(env_var))
         send_ms = round((time.monotonic() - t_send) * 1000.0, 3)
         confirmed_delivery = ok_ping_sent
+        next_state["state_updated_at"] = now.isoformat()
+        next_state["monitor_instance_id"] = instance_id
+        if redis_client is not None:
+            try:
+                redis_client.set(
+                    MONITOR_STATE_REDIS_KEY,
+                    json.dumps(next_state),
+                    ex=MONITOR_STATE_REDIS_TTL_S,
+                )
+                redis_write_ok = True
+            except Exception:
+                logger.debug("dnpl_alert_monitor state persist failed", exc_info=True)
+            if not redis_write_ok:
+                _set_fallback_state(redis_client, env_var, next_state)
+            else:
+                _clear_fallback_state(redis_client, env_var)
     else:
         next_state["baseline_pending"] = False
         next_state["baseline_observed_at"] = None
@@ -1090,35 +1130,47 @@ def run_dnpl_alert_check(
             next_state["fail_acknowledged"] = prev_acked
             next_state["fail_attempts"] = prev_attempts
 
-        if not next_state["fail_acknowledged"]:
+        # Persist active_outage BEFORE sending /fail so no sibling worker can send OK
+        # against a stale pre-outage record.
+        next_state["state_updated_at"] = now.isoformat()
+        next_state["monitor_instance_id"] = instance_id
+        if redis_client is not None:
+            try:
+                redis_client.set(
+                    MONITOR_STATE_REDIS_KEY,
+                    json.dumps(next_state),
+                    ex=MONITOR_STATE_REDIS_TTL_S,
+                )
+                redis_write_ok = True
+            except Exception:
+                logger.debug("dnpl_alert_monitor state persist failed", exc_info=True)
+
+        # Unpersisted outages route strictly to the fail-only error channel so
+        # normal OK polls on `env_var` can never clear them.
+        alert_channel = env_var if redis_write_ok else error_env_var
+        if not next_state["fail_acknowledged"] or not redis_write_ok:
             fail_ping_attempted = True
             next_state["fail_attempts"] = int(next_state["fail_attempts"]) + 1
             t_send = time.monotonic()
-            fail_ping_delivered = bool(send_fail(env_var))
+            fail_ping_delivered = bool(send_fail(alert_channel))
             send_ms = round((time.monotonic() - t_send) * 1000.0, 3)
-            next_state["fail_acknowledged"] = fail_ping_delivered
+            if redis_write_ok:
+                next_state["fail_acknowledged"] = fail_ping_delivered
+                try:
+                    redis_client.set(
+                        MONITOR_STATE_REDIS_KEY,
+                        json.dumps(next_state),
+                        ex=MONITOR_STATE_REDIS_TTL_S,
+                    )
+                except Exception:
+                    logger.debug("dnpl_alert_monitor ack persist failed", exc_info=True)
             confirmed_delivery = fail_ping_delivered
         else:
             deduplicated = True
             confirmed_delivery = True
 
-    next_state["state_updated_at"] = now.isoformat()
-    next_state["monitor_instance_id"] = instance_id
-    if redis_client is not None:
-        redis_write_ok = False
-        try:
-            redis_client.set(
-                MONITOR_STATE_REDIS_KEY,
-                json.dumps(next_state),
-                ex=MONITOR_STATE_REDIS_TTL_S,
-            )
-            redis_write_ok = True
-        except Exception:
-            logger.debug("dnpl_alert_monitor state persist failed", exc_info=True)
-        if next_state.get("active_outage") or next_state.get("baseline_pending") or not redis_write_ok:
+        if redis_client is not None:
             _set_fallback_state(redis_client, env_var, next_state)
-        else:
-            _clear_fallback_state(redis_client, env_var)
 
     return {
         **result,
@@ -1128,6 +1180,8 @@ def run_dnpl_alert_check(
         "fail_ping_sent": fail_ping_delivered,
         "deduplicated": deduplicated,
         "unacked_fail_delivery": unacked_fail_delivery,
+        "alert_channel": alert_channel,
+        "state_persisted": redis_write_ok,
         "detection_ms": detection_ms,
         "send_ms": send_ms,
         "confirmed_delivery": confirmed_delivery,
