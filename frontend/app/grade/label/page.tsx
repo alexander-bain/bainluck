@@ -232,6 +232,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     activeSecret.current = secret;
     if (!secret) {
       pendingIdeasReconcileOptsRef.current = null;
+      lastVerifiedIdeasDetailRef.current = null;
+      ideasUserSaveSeqRef.current += 1;
     }
     return () => {
       activeSecret.current = null;
@@ -317,6 +319,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     titleSha: string | null;
     fromFreshSave: boolean;
     noteNotSaved: boolean;
+  } | null>(null);
+  const ideasUserSaveSeqRef = useRef(0);
+  const lastVerifiedIdeasDetailRef = useRef<{
+    batchId: string;
+    grader: string;
+    pendingKeys: Set<string>;
+    countedMap: Record<string, unknown> | undefined;
+    digestMap: Record<string, unknown> | undefined;
+    choices: UnifiedBatchDetailResponse["choices"];
   } | null>(null);
   const listingGraderRef = useRef<string | null>(null);
   const ideasBatchGraderRef = useRef<{ batchId: string; grader: string } | null>(null);
@@ -748,7 +759,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             pendingWithdrawnChanged
           ) {
             pendingIdeasReconcileOptsRef.current = null;
+            lastVerifiedIdeasDetailRef.current = null;
+            ideasUserSaveSeqRef.current += 1;
           }
+        }
+        if (
+          lastVerifiedIdeasDetailRef.current &&
+          (!nextListingGrader ||
+            lastVerifiedIdeasDetailRef.current.grader !== nextListingGrader ||
+            !nextListedProgress.has(lastVerifiedIdeasDetailRef.current.batchId))
+        ) {
+          lastVerifiedIdeasDetailRef.current = null;
         }
         listingGraderRef.current = nextListingGrader;
         if (typeof res.daily_streak === "number") {
@@ -1006,7 +1027,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             }
           }
           if (!ok) {
-            setReconcileNotice(null);
             throw new Error("Could not verify these totals. Reopen this set to check your progress.");
           }
           recordVerifiedIdeasProgress(
@@ -1097,6 +1117,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       }
       const request = ++detailRequest.current;
       inFlightDetailBatchIdRef.current = targetBatchId;
+      lastVerifiedIdeasDetailRef.current = null;
       saveRequest.current += 1;
       setSaving(false);
       if (!isAccountLabeler) {
@@ -1273,6 +1294,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           if (expectedGrader === null || detailGrader !== expectedGrader || staleVsListing) {
             if (expectedGrader === null || detailGrader !== expectedGrader) {
               pendingIdeasReconcileOptsRef.current = null;
+              lastVerifiedIdeasDetailRef.current = null;
+              ideasUserSaveSeqRef.current += 1;
             }
             if (fromStaleWordingReload) setStaleWordingReload(true);
             setError("Could not verify this set. Reopen the inbox and try again.");
@@ -1293,6 +1316,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           }
           const pendingOpts = pendingIdeasReconcileOptsRef.current;
           pendingIdeasReconcileOptsRef.current = null;
+          lastVerifiedIdeasDetailRef.current = detailGrader
+            ? {
+                batchId: targetBatchId,
+                grader: detailGrader,
+                pendingKeys: new Set(detail.items.map((it) => it.item_key)),
+                countedMap: detailCountedMap,
+                digestMap: detailDigestMap,
+                choices: detail.choices,
+              }
+            : null;
           if (
             pendingOpts?.noteNotSaved &&
             pendingOpts.batchId === targetBatchId &&
@@ -1320,6 +1353,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           }
         } else {
           pendingIdeasReconcileOptsRef.current = null;
+          lastVerifiedIdeasDetailRef.current = null;
         }
         setStaleWordingReload(false);
         setUncertainIdeasItemKey(null);
@@ -1724,14 +1758,82 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
       setSaving(true);
       const thisSave = ++saveRequest.current;
+      const thisUserSaveSeq = ++ideasUserSaveSeqRef.current;
       detailRequest.current += 1;
       inFlightDetailBatchIdRef.current = null;
+      lastVerifiedIdeasDetailRef.current = null;
       setError(null);
       setStaleWordingReload(false);
       setUncertainIdeasItemKey(null);
       setReconcilingIdeasSave(false);
       setReconcileNotice(null);
       pendingIdeasReconcileOptsRef.current = null;
+      const isIdeasBatchEarly = batchDetail.batch_id.startsWith("label-guess-ideas-v1-");
+      const earlyDetailGraderRaw = (batchDetail as { grader?: unknown }).grader;
+      const earlyIdeasGrader = isIdeasBatchEarly
+        ? (typeof earlyDetailGraderRaw === "string" && earlyDetailGraderRaw.trim()) ||
+          (ideasBatchGraderRef.current?.batchId === batchDetail.batch_id
+            ? ideasBatchGraderRef.current.grader
+            : null) ||
+          listingGraderRef.current ||
+          (!isAccountLabeler ? grader.trim() : null)
+        : null;
+      const earlyTitleSha = isIdeasBatchEarly ? itemCardTitleSha256(item) : null;
+      const recordLateIdeasNoteNotSaved = (payload: UnifiedLabelAnswerResponse | null) => {
+        if (
+          !isIdeasBatchEarly ||
+          thisUserSaveSeq !== ideasUserSaveSeqRef.current ||
+          !activeSecret.current ||
+          !earlyIdeasGrader ||
+          (isAccountLabeler && listingGraderRef.current !== earlyIdeasGrader) ||
+          !earlyTitleSha ||
+          payload?.status !== "ok" ||
+          payload.batch_id !== batchDetail.batch_id ||
+          payload.item_key !== item.item_key ||
+          payload.position !== item.position ||
+          payload.answer !== answer ||
+          payload.note_not_saved !== true
+        ) {
+          return;
+        }
+        const verified = lastVerifiedIdeasDetailRef.current;
+        if (
+          verified &&
+          verified.batchId === batchDetail.batch_id &&
+          verified.grader === earlyIdeasGrader &&
+          !verified.pendingKeys.has(item.item_key)
+        ) {
+          const countedRaw = verified.countedMap?.[item.item_key];
+          const savedSha = verified.digestMap?.[item.item_key];
+          if (
+            typeof countedRaw === "string" &&
+            normalizeIdeasAnswer(countedRaw) === normalizeIdeasAnswer(payload.answer) &&
+            typeof savedSha === "string" &&
+            savedSha === earlyTitleSha
+          ) {
+            const label =
+              verified.choices.find((c) => c.value === countedRaw)?.label ?? countedRaw;
+            setReconcileNotice(`Already saved as ${label}. Your new note was not saved.`);
+            return;
+          }
+        }
+        if (
+          activeDetailRef.current?.batchId &&
+          activeDetailRef.current.batchId !== batchDetail.batch_id &&
+          (stageRef.current === "batch" || stageRef.current === "summary")
+        ) {
+          return;
+        }
+        pendingIdeasReconcileOptsRef.current = {
+          batchId: batchDetail.batch_id,
+          grader: earlyIdeasGrader,
+          itemKey: item.item_key,
+          answer: payload.answer,
+          titleSha: earlyTitleSha,
+          fromFreshSave: false,
+          noteNotSaved: true,
+        };
+      };
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
         const outgoingNote = answer === "fix" ? formatFixReasonNote(fixTag, fixNote, note) : note.trim();
@@ -1771,7 +1873,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           );
         }
         clearNotice();
-        if (thisSave !== saveRequest.current) return;
+        if (thisSave !== saveRequest.current) {
+          if (isIdeasBatch && res.ok) {
+            const latePayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
+            recordLateIdeasNoteNotSaved(latePayload);
+          }
+          return;
+        }
         if (!res.ok) {
           const text = inInbox || comparing ? "" : await res.text().catch(() => "");
           if (thisSave !== saveRequest.current) return;
@@ -1842,7 +1950,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
-        if (thisSave !== saveRequest.current) return;
+        if (thisSave !== saveRequest.current) {
+          recordLateIdeasNoteNotSaved(answerPayload);
+          return;
+        }
         if ((inInbox || comparing) && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
             (comparing && (answerPayload.surface !== FUN_SURFACE || (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
             answerPayload.item_key !== item.item_key || answerPayload.position !== item.position ||

@@ -5409,3 +5409,423 @@ test.each([
     expect(host.textContent).not.toContain("Your new note was not saved.");
   },
 );
+
+test.each([
+  { role: "owner" as const, pos: 8, total: 40, timing: "before_reopen" as const },
+  { role: "owner" as const, pos: 8, total: 40, timing: "after_reopen" as const },
+  { role: "owner" as const, pos: 38, total: 40, timing: "before_reopen" as const },
+  { role: "owner" as const, pos: 38, total: 40, timing: "after_reopen" as const },
+  { role: "owner" as const, pos: 40, total: 40, timing: "before_reopen" as const },
+  { role: "owner" as const, pos: 40, total: 40, timing: "after_reopen" as const },
+  { role: "labeler" as const, pos: 8, total: 40, timing: "before_reopen" as const },
+  { role: "labeler" as const, pos: 8, total: 40, timing: "after_reopen" as const },
+  { role: "labeler" as const, pos: 38, total: 40, timing: "before_reopen" as const },
+  { role: "labeler" as const, pos: 38, total: 40, timing: "after_reopen" as const },
+  { role: "labeler" as const, pos: 40, total: 40, timing: "before_reopen" as const },
+  { role: "labeler" as const, pos: 40, total: 40, timing: "after_reopen" as const },
+])(
+  "held note_not_saved save reply arriving after same-account renewal keeps warning ($role, pos $pos/$total, $timing)",
+  async ({ role, pos, total, timing }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const BATCHH = `label-guess-ideas-v1-nns-held-${role}-${pos}-${timing}`;
+      const graderName = "Helper";
+      const makeItem = (p: number) => ({
+        item_key: `fun:kalshi:nnsh-${p}`,
+        position: p,
+        kind: "keep_fix_drop",
+        prompt: "Would you want to guess the chance?",
+        card: {
+          title: `Will it snow at Paperport NNSH ${p}?`,
+          category: "weather",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: "From the archive.",
+        },
+      });
+      let serverDone = pos - 1;
+      const heldHolder: { resolve: ((val: unknown) => void) | null } = { resolve: null };
+      let firstSubmittedBody: { item_key: string; position: number; answer: string } | null = null;
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCHH}`);
+
+      const buildDetail = (done: number) => {
+        const items =
+          done >= total
+            ? []
+            : [makeItem(done + 1), ...(done + 2 <= total ? [makeItem(done + 2)] : [])];
+        const counted: Record<string, string> = {};
+        const digests: Record<string, string> = {};
+        if (done >= pos) {
+          counted[`fun:kalshi:nnsh-${pos}`] = "fix";
+          digests[`fun:kalshi:nnsh-${pos}`] = sha256Hex(`Will it snow at Paperport NNSH ${pos}?`);
+        }
+        if (done >= pos + 1) {
+          counted[`fun:kalshi:nnsh-${pos + 1}`] = "keep";
+          digests[`fun:kalshi:nnsh-${pos + 1}`] = sha256Hex(`Will it snow at Paperport NNSH ${pos + 1}?`);
+        }
+        return {
+          ...EXTRA_META,
+          batch_id: BATCHH,
+          grader: graderName,
+          total_items: total,
+          completed_count: done,
+          already_completed: done,
+          examples: [],
+          instructions: ["Great and Keep stay separate."],
+          choices: CHOICES,
+          items,
+          counted_answers: counted,
+          counted_title_sha256: digests,
+        };
+      };
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: graderName,
+            batches: [{ ...EXTRA_META, batch_id: BATCHH, total_items: total, completed_count: serverDone }],
+          };
+        }
+        if (path === batchDetailPath(BATCHH)) {
+          return buildDetail(serverDone);
+        }
+        if (path === batchSummaryPath(BATCHH)) {
+          const baseSummary = buildIdeasSummaryPayload(
+            { ...EXTRA_META, batch_id: BATCHH, total_items: total, completed_count: total },
+            graderName,
+            0,
+            total,
+            BATCHH,
+          );
+          return {
+            ...baseSummary,
+            keep_count: total - 1,
+            answer_counts: { great: 0, keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            labelers: baseSummary.labelers.map((row) => ({
+              ...row,
+              keep_count: total - 1,
+              answer_counts: { great: 0, keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            })),
+            ideas_summary: {
+              ...baseSummary.ideas_summary,
+              counts: { great: 0, plain_keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            },
+          };
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+      write
+        .mockImplementationOnce(async (_url, _secret, req) => {
+          firstSubmittedBody = JSON.parse(String(req.body));
+          serverDone = pos;
+          return new Promise((resolve) => {
+            heldHolder.resolve = resolve;
+          });
+        })
+        .mockImplementationOnce(async (_url, _secret, req) => {
+          serverDone = pos + 1;
+          const body = JSON.parse(String(req.body));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: "ok",
+              batch_id: BATCHH,
+              surface: SURFACE,
+              grader: graderName,
+              item_key: body.item_key,
+              position: body.position,
+              answer: body.answer,
+            }),
+          };
+        });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Fix");
+      await clickButton("Name unclear");
+
+      expect(heldHolder.resolve).not.toBeNull();
+      expect(firstSubmittedBody).not.toBeNull();
+
+      // Ordinary 10-minute session renewal arrives while the save POST is still held.
+      mockSecret = "owner-secret-2";
+      await renderPage();
+      expect(host.textContent).toContain(pos === total ? "View summary" : "Continue");
+
+      const deliverHeld200 = async () => {
+        const settle = heldHolder.resolve!;
+        const body = firstSubmittedBody!;
+        await act(async () => {
+          settle({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: "ok",
+              batch_id: BATCHH,
+              surface: SURFACE,
+              grader: graderName,
+              item_key: body.item_key,
+              position: body.position,
+              answer: body.answer,
+              already_saved: true,
+              note_not_saved: true,
+            }),
+          });
+        });
+      };
+
+      if (timing === "before_reopen") {
+        await deliverHeld200();
+        await clickButton(pos === total ? "View summary" : "Continue");
+      } else {
+        await clickButton(pos === total ? "View summary" : "Continue");
+        await deliverHeld200();
+      }
+
+      expect(host.textContent).toContain("Already saved as Fix. Your new note was not saved.");
+      expect(write).toHaveBeenCalledTimes(1);
+      if (pos === total) {
+        expect(host.textContent).toContain(`${total} of ${total} cards finished`);
+      } else {
+        expect(host.textContent).toContain(`Paperport NNSH ${pos + 1}`);
+        await clickButton("Keep");
+        expect(write).toHaveBeenCalledTimes(2);
+        expect(host.textContent).not.toContain("Your new note was not saved.");
+      }
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
+
+test.each([{ role: "owner" as const }, { role: "labeler" as const }])(
+  "stale 39 summary rejection keeps note_not_saved warning for Retry summary ($role)",
+  async ({ role }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const BATCHS = `label-guess-ideas-v1-nns-sumretry-${role}`;
+      const graderName = "Helper";
+      const total = 40;
+      const makeItem = (p: number) => ({
+        item_key: `fun:kalshi:nnss-${p}`,
+        position: p,
+        kind: "keep_fix_drop",
+        prompt: "Would you want to guess the chance?",
+        card: {
+          title: `Will it snow at Paperport NNSS ${p}?`,
+          category: "weather",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: "From the archive.",
+        },
+      });
+      let serverDone = 39;
+      let summaryAttempts = 0;
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCHS}`);
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: graderName,
+            batches: [{ ...EXTRA_META, batch_id: BATCHS, total_items: total, completed_count: serverDone }],
+          };
+        }
+        if (path === batchDetailPath(BATCHS)) {
+          return {
+            ...EXTRA_META,
+            batch_id: BATCHS,
+            grader: graderName,
+            total_items: total,
+            completed_count: serverDone,
+            already_completed: serverDone,
+            examples: [],
+            instructions: ["Great and Keep stay separate."],
+            choices: CHOICES,
+            items: serverDone >= total ? [] : [makeItem(total)],
+            counted_answers: serverDone >= total ? { "fun:kalshi:nnss-40": "fix" } : {},
+            counted_title_sha256:
+              serverDone >= total
+                ? { "fun:kalshi:nnss-40": sha256Hex("Will it snow at Paperport NNSS 40?") }
+                : {},
+          };
+        }
+        if (path === batchSummaryPath(BATCHS)) {
+          summaryAttempts += 1;
+          if (summaryAttempts === 1) {
+            return buildIdeasSummaryPayload(
+              { ...EXTRA_META, batch_id: BATCHS, total_items: total, completed_count: 39 },
+              graderName,
+              0,
+              39,
+              BATCHS,
+            );
+          }
+          const baseSummary = buildIdeasSummaryPayload(
+            { ...EXTRA_META, batch_id: BATCHS, total_items: total, completed_count: total },
+            graderName,
+            0,
+            total,
+            BATCHS,
+          );
+          return {
+            ...baseSummary,
+            keep_count: total - 1,
+            answer_counts: { great: 0, keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            labelers: baseSummary.labelers.map((row) => ({
+              ...row,
+              keep_count: total - 1,
+              answer_counts: { great: 0, keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            })),
+            ideas_summary: {
+              ...baseSummary.ideas_summary,
+              counts: { great: 0, plain_keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            },
+          };
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+      write.mockImplementationOnce(async (_url, _secret, req) => {
+        serverDone = 40;
+        const body = JSON.parse(String(req.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: "ok",
+            batch_id: BATCHS,
+            surface: SURFACE,
+            grader: graderName,
+            item_key: body.item_key,
+            position: body.position,
+            answer: body.answer,
+            already_saved: true,
+            note_not_saved: true,
+          }),
+        };
+      });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Fix");
+      await clickButton("Name unclear");
+
+      expect(host.textContent).toContain("Could not verify completion.");
+      expect(host.textContent).toContain("Retry summary");
+
+      await clickButton("Retry summary");
+      expect(summaryAttempts).toBe(2);
+      expect(host.textContent).toContain("40 of 40 cards finished");
+      expect(host.textContent).toContain("Already saved as Fix. Your new note was not saved.");
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
+
+test("held note_not_saved save reply is dropped when renewal changes account", async () => {
+  const BATCHG = "label-guess-ideas-v1-nns-held-other-grader";
+  let activeGrader = "Helper";
+  let serverDone = 7;
+  const heldHolder: { resolve: ((val: unknown) => void) | null } = { resolve: null };
+  let firstBody: { item_key: string; position: number; answer: string } | null = null;
+  mockSecret = "owner-secret-1";
+  window.history.replaceState({}, "", `/grade/label?batch=${BATCHG}`);
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return {
+        grader: activeGrader,
+        batches: [{ ...EXTRA_META, batch_id: BATCHG, total_items: 40, completed_count: serverDone }],
+      };
+    }
+    if (path === batchDetailPath(BATCHG)) {
+      return {
+        ...EXTRA_META,
+        batch_id: BATCHG,
+        grader: activeGrader,
+        total_items: 40,
+        completed_count: serverDone,
+        already_completed: serverDone,
+        examples: [],
+        instructions: ["Great and Keep stay separate."],
+        choices: CHOICES,
+        items: [
+          {
+            item_key: `fun:kalshi:nnshg-${serverDone + 1}`,
+            position: serverDone + 1,
+            kind: "keep_fix_drop",
+            prompt: "Would you want to guess the chance?",
+            card: {
+              title: `Will it snow at Paperport NNSHG ${serverDone + 1}?`,
+              category: "weather",
+              date_line: "",
+              layout: "bare",
+              preview_rows: [],
+              what_to_check: [],
+              footer_note: "From the archive.",
+            },
+          },
+        ],
+        counted_answers: serverDone >= 8 ? { "fun:kalshi:nnshg-8": "fix" } : {},
+        counted_title_sha256:
+          serverDone >= 8
+            ? { "fun:kalshi:nnshg-8": sha256Hex("Will it snow at Paperport NNSHG 8?") }
+            : {},
+      };
+    }
+    return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    firstBody = JSON.parse(String(req.body));
+    serverDone = 8;
+    return new Promise((resolve) => {
+      heldHolder.resolve = resolve;
+    });
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Fix");
+  await clickButton("Name unclear");
+
+  activeGrader = "OtherHelper";
+  mockSecret = "owner-secret-2";
+  await renderPage();
+
+  const settle = heldHolder.resolve!;
+  const body = firstBody!;
+  await act(async () => {
+    settle({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "ok",
+        batch_id: BATCHG,
+        surface: SURFACE,
+        grader: "Helper",
+        item_key: body.item_key,
+        position: body.position,
+        answer: body.answer,
+        already_saved: true,
+        note_not_saved: true,
+      }),
+    });
+  });
+
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  expect(host.textContent).not.toContain("Your new note was not saved.");
+});
