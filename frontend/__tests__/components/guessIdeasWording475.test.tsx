@@ -3982,3 +3982,288 @@ test.each([
     }
   },
 );
+
+test.each([
+  { startDone: 7, bSavedDone: 9, expectedNextPos: 10, outcome: "conflict" as const },
+  { startDone: 37, bSavedDone: 39, expectedNextPos: 40, outcome: "conflict" as const },
+  { startDone: 7, bSavedDone: 9, expectedNextPos: 10, outcome: "idempotent200" as const },
+  { startDone: 37, bSavedDone: 39, expectedNextPos: 40, outcome: "idempotent200" as const },
+])(
+  "cross-tab save does not inflate floor or offer already-saved card ($startDone -> $bSavedDone, $outcome)",
+  async ({ startDone, bSavedDone, expectedNextPos, outcome }) => {
+    const BATCHC = `label-guess-ideas-v1-crosstab-${startDone}-${outcome}`;
+    const graderName = "Helper";
+    const total = 40;
+    const makeItem = (pos: number) => ({
+      item_key: `fun:kalshi:xtab-${pos}`,
+      position: pos,
+      kind: "keep_fix_drop",
+      prompt: "Would you want to guess the chance?",
+      card: {
+        title: `Will it snow at Paperport XTab ${pos}?`,
+        category: "weather",
+        date_line: "",
+        layout: "bare",
+        preview_rows: [],
+        what_to_check: [],
+        footer_note: "From the archive.",
+      },
+    });
+    const make40Detail = (done: number) => ({
+      ...EXTRA_META,
+      batch_id: BATCHC,
+      grader: graderName,
+      total_items: total,
+      completed_count: done,
+      already_completed: done,
+      examples: [],
+      instructions: ["Great and Keep stay separate."],
+      choices: CHOICES,
+      items: Array.from({ length: total - done }, (_, i) => makeItem(done + 1 + i)),
+      ...(done > 0
+        ? {
+            counted_answers: Object.fromEntries(
+              Array.from({ length: done }, (_, i) => [`fun:kalshi:xtab-${i + 1}`, "great"]),
+            ),
+            counted_title_sha256: Object.fromEntries(
+              Array.from({ length: done }, (_, i) => [
+                `fun:kalshi:xtab-${i + 1}`,
+                sha256Hex(`Will it snow at Paperport XTab ${i + 1}?`),
+              ]),
+            ),
+          }
+        : {}),
+    });
+
+    mockSecret = "owner-secret-1";
+    window.history.replaceState({}, "", `/grade/label?batch=${BATCHC}`);
+    let serverDone = startDone;
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return {
+          grader: graderName,
+          batches: [{ ...EXTRA_META, batch_id: BATCHC, total_items: total, completed_count: serverDone }],
+        };
+      }
+      if (path === batchDetailPath(BATCHC)) {
+        return make40Detail(serverDone);
+      }
+      return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+    });
+
+    write.mockImplementationOnce(async (_url, _secret, req) => {
+      const body = JSON.parse(String(req.body));
+      serverDone = bSavedDone;
+      if (outcome === "conflict") {
+        return {
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({ detail: "Already saved as great." }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "ok",
+          batch_id: BATCHC,
+          surface: SURFACE,
+          grader: graderName,
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        }),
+      };
+    });
+
+    // Open Page A first while server & storage are still at startDone.
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    expect(host.textContent).toContain(`Paperport XTab ${startDone + 1}`);
+
+    // Now simulate Page B having saved startDone+1 (receipt lost), remounted at startDone+1,
+    // and saved startDone+2 into shared guard storage while Page A stayed open.
+    const scopeHash = sha256Hex(`${graderName}\0${BATCHC}`);
+    const bSavedKey = `fun:kalshi:xtab-${bSavedDone}`;
+    const bSavedTitleSha = sha256Hex(`Will it snow at Paperport XTab ${bSavedDone}?`);
+    const existingRaw = localStorage.getItem("bainluck_ideas_guard_v1");
+    const existingMap = existingRaw ? JSON.parse(existingRaw) : {};
+    existingMap[scopeHash] = {
+      exp: Date.now() + 24 * 60 * 60 * 1000,
+      floor: bSavedDone,
+      total,
+      keyHashes: [sha256Hex(`${scopeHash}\0${bSavedKey}\0${bSavedTitleSha}`)],
+      digestHashes: {
+        [sha256Hex(`${scopeHash}\0${bSavedKey}`)]: sha256Hex(
+          `${scopeHash}\0${bSavedKey}\0${bSavedTitleSha}`,
+        ),
+      },
+    };
+    localStorage.setItem("bainluck_ideas_guard_v1", JSON.stringify(existingMap));
+
+    await clickButton(outcome === "conflict" ? "Keep" : "Great");
+
+    // Stored floor must never inflate past the server's true count.
+    const storedAfter = JSON.parse(localStorage.getItem("bainluck_ideas_guard_v1") || "{}")[scopeHash];
+    expect(storedAfter.floor).toBe(bSavedDone);
+    expect(host.textContent).toContain(`Paperport XTab ${expectedNextPos}`);
+    expect(host.textContent).not.toContain(`Paperport XTab ${bSavedDone}?`);
+
+    // Full remount with the accurate server reply must also succeed.
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    expect(host.textContent).toContain(`Paperport XTab ${expectedNextPos}`);
+    expect(host.textContent).not.toContain("Could not verify this set");
+  },
+);
+
+test.each([
+  { pos: 8, total: 40, quotaFail: false },
+  { pos: 40, total: 40, quotaFail: false },
+  { pos: 8, total: 40, quotaFail: true },
+])(
+  "Reload set and full remount reject repeated wrong counted_title_sha256 (pos $pos/$total, quotaFail=$quotaFail)",
+  async ({ pos, total, quotaFail }) => {
+    const BATCHD = `label-guess-ideas-v1-digest-remount-${pos}-${quotaFail ? "q" : "ok"}`;
+    const graderName = "Helper";
+    const startDone = pos - 1;
+    const itemKey = `fun:kalshi:dig-${pos}`;
+    const rightTitle = `Will it snow at Paperport Dig ${pos}?`;
+    const rightSha = sha256Hex(rightTitle);
+    const wrongSha = "f".repeat(64);
+    const makeItem = (p: number) => ({
+      item_key: `fun:kalshi:dig-${p}`,
+      position: p,
+      kind: "keep_fix_drop",
+      prompt: "Would you want to guess the chance?",
+      card: {
+        title: `Will it snow at Paperport Dig ${p}?`,
+        category: "weather",
+        date_line: "",
+        layout: "bare",
+        preview_rows: [],
+        what_to_check: [],
+        footer_note: "From the archive.",
+      },
+    });
+    const makeDetail = (done: number, digestOverride?: string) => ({
+      ...EXTRA_META,
+      batch_id: BATCHD,
+      grader: graderName,
+      total_items: total,
+      completed_count: done,
+      already_completed: done,
+      examples: [],
+      instructions: ["Great and Keep stay separate."],
+      choices: CHOICES,
+      items: Array.from({ length: total - done }, (_, i) => makeItem(done + 1 + i)),
+      ...(done >= pos
+        ? {
+            counted_answers: { [itemKey]: "great" },
+            counted_title_sha256: { [itemKey]: digestOverride ?? rightSha },
+          }
+        : {}),
+    });
+
+    const origSetItem = Storage.prototype.setItem;
+    let setItemSpy: jest.SpyInstance | null = null;
+    if (quotaFail) {
+      setItemSpy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === "bainluck_ideas_guard_v1") {
+          const err = new Error("QuotaExceededError");
+          err.name = "QuotaExceededError";
+          throw err;
+        }
+        return origSetItem.call(this, k, v);
+      });
+    }
+
+    try {
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCHD}`);
+      let statusMode: "open" | "wrong" | "right" = "open";
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: graderName,
+            batches: [{
+              ...EXTRA_META,
+              batch_id: BATCHD,
+              total_items: total,
+              completed_count: statusMode === "open" ? startDone : Math.min(total - 1, pos),
+            }],
+          };
+        }
+        if (path === batchDetailPath(BATCHD)) {
+          if (statusMode === "open") return makeDetail(startDone);
+          return makeDetail(pos, statusMode === "wrong" ? wrongSha : rightSha);
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+      write.mockImplementationOnce(async () => {
+        statusMode = "wrong";
+        return {
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({ detail: "Already saved as great." }),
+        };
+      });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Great");
+      expect(host.textContent).toContain("Reload set");
+
+      // Repeating identical wrong digest on Reload set must remain rejected.
+      await clickButton("Reload set");
+      expect(host.textContent).toContain("Reload set");
+      expect(host.textContent).not.toContain(`Paperport Dig ${pos + 1}`);
+      expect(host.textContent).not.toContain("Finished");
+
+      // Full remount with repeated wrong digest must also reject.
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await renderPage();
+      await clickButton("Continue");
+      expect(host.textContent).toContain("Could not verify this set");
+      expect(host.textContent).not.toContain(`Paperport Dig ${pos + 1}`);
+      expect(host.textContent).not.toContain("Finished");
+
+      // Privacy check: no raw choice, plaintext grader, or card wording in localStorage.
+      const rawGuard = localStorage.getItem("bainluck_ideas_guard_v1") ?? "";
+      expect(rawGuard).not.toContain("great");
+      expect(rawGuard).not.toContain("Helper");
+      expect(rawGuard).not.toContain("Paperport Dig");
+      expect(rawGuard).not.toContain(itemKey);
+
+      // Returning the matching digest allows clean recovery.
+      statusMode = "right";
+      await clickButton("Continue");
+      if (pos === total) {
+        expect(host.textContent).not.toContain("Could not verify this set");
+      } else {
+        expect(host.textContent).toContain(`Paperport Dig ${pos + 1}`);
+      }
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      setItemSpy?.mockRestore();
+    }
+  },
+);

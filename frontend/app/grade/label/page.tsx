@@ -129,6 +129,7 @@ type StoredIdeasGuard = {
   floor: number;
   total: number;
   keyHashes: string[];
+  digestHashes?: Record<string, string>;
 };
 const ideasGuardMemoryFallback = new Map<string, StoredIdeasGuard>();
 
@@ -325,7 +326,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const readPersistedIdeasScope = (
     graderKey: string | null | undefined,
     batchId: string,
-  ): { floor: number; total: number; keyHashes: Set<string> } | null => {
+  ): {
+    floor: number;
+    total: number;
+    keyHashes: Set<string>;
+    digestHashes: Record<string, string>;
+  } | null => {
     const scopeHash = ideasScopeHash(graderKey, batchId);
     if (!scopeHash) return null;
     const now = Date.now();
@@ -346,10 +352,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       ...(stored?.keyHashes ?? []),
       ...(mem?.keyHashes ?? []),
     ]);
+    const digestHashes: Record<string, string> = {};
+    if (stored?.digestHashes && typeof stored.digestHashes === "object" && !Array.isArray(stored.digestHashes)) {
+      for (const [k, v] of Object.entries(stored.digestHashes)) {
+        if (typeof v === "string" && v) digestHashes[k] = v;
+      }
+    }
+    if (mem?.digestHashes && typeof mem.digestHashes === "object" && !Array.isArray(mem.digestHashes)) {
+      for (const [k, v] of Object.entries(mem.digestHashes)) {
+        if (typeof v === "string" && v) digestHashes[k] = v;
+      }
+    }
     return {
       floor: Math.max(stored?.floor ?? 0, mem?.floor ?? 0),
       total: Math.max(stored?.total ?? 0, mem?.total ?? 0),
       keyHashes,
+      digestHashes,
     };
   };
   const writePersistedIdeasScope = (
@@ -369,14 +387,26 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       floor: 0,
       total: 0,
       keyHashes: new Set<string>(),
+      digestHashes: {},
     };
     const nextHashes = new Set(prev.keyHashes);
+    const nextDigestEntries = Object.entries(prev.digestHashes);
+    const nextDigestMap: Record<string, string> = Object.fromEntries(nextDigestEntries);
     if (update.itemKey) {
       nextHashes.add(ideasKeyHash(scopeHash, update.itemKey, update.titleSha));
-      if (!update.titleSha) {
+      if (update.titleSha) {
+        nextDigestMap[ideasKeyHash(scopeHash, update.itemKey)] = ideasKeyHash(
+          scopeHash,
+          update.itemKey,
+          update.titleSha,
+        );
+      } else {
         nextHashes.add(ideasKeyHash(scopeHash, update.itemKey));
       }
     }
+    const boundedDigestHashes = Object.fromEntries(
+      Object.entries(nextDigestMap).slice(-200),
+    );
     const nextTotal = Math.max(prev.total, update.total ?? 0);
     const rawNextFloor = Math.max(prev.floor, update.floor ?? 0);
     const nextEntry: StoredIdeasGuard = {
@@ -384,6 +414,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       floor: nextTotal > 0 ? Math.min(nextTotal, rawNextFloor) : rawNextFloor,
       total: nextTotal,
       keyHashes: Array.from(nextHashes).slice(-200),
+      digestHashes: boundedDigestHashes,
     };
     try {
       const raw = localStorage.getItem(IDEAS_GUARD_STORAGE_KEY);
@@ -1118,6 +1149,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             detailCountedRaw && typeof detailCountedRaw === "object" && !Array.isArray(detailCountedRaw)
               ? (detailCountedRaw as Record<string, unknown>)
               : undefined;
+          const detailDigestRaw = (detail as { counted_title_sha256?: unknown }).counted_title_sha256;
+          const detailDigestMap =
+            detailDigestRaw && typeof detailDigestRaw === "object" && !Array.isArray(detailDigestRaw)
+              ? (detailDigestRaw as Record<string, unknown>)
+              : undefined;
+          const hasDigestField = Object.prototype.hasOwnProperty.call(detail, "counted_title_sha256");
+          const enforceDigestCheck = Boolean(
+            detailDigestMap !== undefined ||
+              hasDigestField ||
+              fromStaleWordingReload ||
+              staleWordingReloadRef.current,
+          );
           const confirmedKeyConflict = Boolean(
             confirmedIdeasScope &&
               Array.from(confirmedIdeasScope.entries()).some(([k, entry]) => {
@@ -1135,6 +1178,21 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   ) {
                     return true;
                   }
+                  if (entry.title_sha256 !== null && enforceDigestCheck) {
+                    const gotSha = detailDigestMap?.[k];
+                    if (typeof gotSha !== "string" || !gotSha || gotSha !== entry.title_sha256) {
+                      return true;
+                    }
+                  }
+                } else if (
+                  entry.title_sha256 !== null &&
+                  detailDigestMap !== undefined &&
+                  k in detailDigestMap
+                ) {
+                  const gotSha = detailDigestMap[k];
+                  if (typeof gotSha !== "string" || !gotSha || gotSha !== entry.title_sha256) {
+                    return true;
+                  }
                 }
                 return false;
               }),
@@ -1142,10 +1200,19 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const persistedScopeHash = expectedGrader
             ? ideasScopeHash(expectedGrader, targetBatchId)
             : null;
+          const persistedDigestKeys =
+            persistedScope && persistedScopeHash
+              ? Array.from(
+                  new Set([
+                    ...(detailCountedMap && enforceDigestCheck ? Object.keys(detailCountedMap) : []),
+                    ...(detailDigestMap ? Object.keys(detailDigestMap) : []),
+                  ]),
+                )
+              : [];
           const persistedKeyConflict = Boolean(
             persistedScope &&
               persistedScopeHash &&
-              detail.items.some((it) => {
+              (detail.items.some((it) => {
                 const curSha = itemCardTitleSha256(it);
                 return (
                   persistedScope.keyHashes.has(ideasKeyHash(persistedScopeHash, it.item_key)) ||
@@ -1154,7 +1221,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       ideasKeyHash(persistedScopeHash, it.item_key, curSha),
                     ))
                 );
-              }),
+              }) ||
+                persistedDigestKeys.some((k) => {
+                  const expectedDigestHash =
+                    persistedScope.digestHashes[ideasKeyHash(persistedScopeHash, k)];
+                  if (!expectedDigestHash) return false;
+                  const gotSha = detailDigestMap?.[k];
+                  const gotDigestHash =
+                    typeof gotSha === "string" && gotSha
+                      ? ideasKeyHash(persistedScopeHash, k, gotSha)
+                      : null;
+                  return gotDigestHash !== expectedDigestHash;
+                })),
           );
           const staleVsListing = Boolean(
             ((listed || verified || persistedScope) &&
@@ -1316,8 +1394,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           ideasSavedAnswersRef.current.batchId === detailSnapshot.batch_id
             ? ideasSavedAnswersRef.current.byKey
             : null;
+        const reconcileScopeHashForLost = ideasScopeHash(expectedGrader, detailSnapshot.batch_id);
         const lostConfirmedAnswer = Boolean(
-          priorSavedKeys &&
+          (priorSavedKeys &&
             Array.from(priorSavedKeys.keys()).some(
               (k) =>
                 refreshed.items.some((it) => it.item_key === k) ||
@@ -1325,7 +1404,30 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   (countedMap[k] === undefined ||
                     normalizeIdeasAnswer(countedMap[k]) !==
                       normalizeIdeasAnswer(priorSavedKeys.get(k) ?? ""))),
-            ),
+            )) ||
+            (mergedConfirmed &&
+              Array.from(mergedConfirmed.entries()).some(([k, entry]) => {
+                const pendingMatch = refreshed.items.find((it) => it.item_key === k);
+                if (pendingMatch) {
+                  const curSha = itemCardTitleSha256(pendingMatch);
+                  if (entry.title_sha256 === null || curSha === entry.title_sha256) return true;
+                }
+                return false;
+              })) ||
+            (persistedScope &&
+              reconcileScopeHashForLost &&
+              refreshed.items.some((it) => {
+                const curSha = itemCardTitleSha256(it);
+                return (
+                  persistedScope.keyHashes.has(
+                    ideasKeyHash(reconcileScopeHashForLost, it.item_key),
+                  ) ||
+                  (curSha !== null &&
+                    persistedScope.keyHashes.has(
+                      ideasKeyHash(reconcileScopeHashForLost, it.item_key, curSha),
+                    ))
+                );
+              })),
         );
         if (regressedProgress || lostConfirmedAnswer) {
           setUncertainIdeasItemKey(itemKey);
@@ -1605,13 +1707,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               const savedMatch = /already saved as\s+([a-z_]+)/i.exec(text);
               const rawStated = savedMatch ? normalizeIdeasAnswer(savedMatch[1].toLowerCase()) : null;
               const statedAnswer = rawStated && VALID_IDEAS_ANSWERS.has(rawStated) ? rawStated : null;
-              const wasAlreadyKnown = Boolean(
-                getConfirmedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)?.has(
-                  item.item_key,
-                ) ||
-                  (ideasSavedAnswersRef.current.batchId === batchDetail.batch_id &&
-                    ideasSavedAnswersRef.current.byKey.has(item.item_key)),
-              );
               const prevFloor = Math.max(
                 effectiveIdeasGrader
                   ? verifiedIdeasProgressRef.current.get(
@@ -1622,8 +1717,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               );
               const nextConflictFloor = Math.min(
                 batchDetail.total_items,
-                Math.max(batchDetail.already_completed + itemIdx, prevFloor) +
-                  (wasAlreadyKnown ? 0 : 1),
+                Math.max(batchDetail.already_completed + itemIdx + 1, prevFloor),
               );
               recordConfirmedIdeasKey(
                 effectiveIdeasGrader,
@@ -1713,7 +1807,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               : null) ||
             listingGraderRef.current ||
             (!isAccountLabeler ? grader.trim() : null);
-          const nextFloor = Math.min(batchDetail.total_items, batchDetail.already_completed + nextIdx);
+          const prevFloorBeforeSave = Math.max(
+            effectiveIdeasGrader
+              ? verifiedIdeasProgressRef.current.get(
+                  `${effectiveIdeasGrader}\0${batchDetail.batch_id}`,
+                )?.completed_count ?? 0
+              : 0,
+            readPersistedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)?.floor ?? 0,
+          );
+          const localFloorAfterSave = Math.min(
+            batchDetail.total_items,
+            batchDetail.already_completed + nextIdx,
+          );
+          const nextFloor = Math.min(
+            batchDetail.total_items,
+            Math.max(localFloorAfterSave, prevFloorBeforeSave),
+          );
           recordVerifiedIdeasProgress(
             effectiveIdeasGrader,
             batchDetail.batch_id,
@@ -1730,6 +1839,38 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               nextFloor,
               batchDetail.total_items,
             );
+          }
+          const nextItemAfterSave = batchDetail.items[nextIdx];
+          const nextScopeHash = effectiveIdeasGrader
+            ? ideasScopeHash(effectiveIdeasGrader, batchDetail.batch_id)
+            : null;
+          const nextPersistedScope = effectiveIdeasGrader
+            ? readPersistedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)
+            : null;
+          const nextConfirmedScope = effectiveIdeasGrader
+            ? getConfirmedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id)
+            : undefined;
+          const nextItemAlreadySaved = Boolean(
+            nextItemAfterSave &&
+              (nextConfirmedScope?.has(nextItemAfterSave.item_key) ||
+                (nextPersistedScope &&
+                  nextScopeHash &&
+                  (() => {
+                    const curSha = itemCardTitleSha256(nextItemAfterSave);
+                    return (
+                      nextPersistedScope.keyHashes.has(
+                        ideasKeyHash(nextScopeHash, nextItemAfterSave.item_key),
+                      ) ||
+                      (curSha !== null &&
+                        nextPersistedScope.keyHashes.has(
+                          ideasKeyHash(nextScopeHash, nextItemAfterSave.item_key, curSha),
+                        ))
+                    );
+                  })())),
+          );
+          if (prevFloorBeforeSave > localFloorAfterSave || nextItemAlreadySaved) {
+            await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader);
+            return;
           }
         }
         if (nextIdx >= batchDetail.items.length) {
