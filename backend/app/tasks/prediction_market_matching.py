@@ -9584,14 +9584,28 @@ VENUE_NAME_EXTENSION_LIMIT = 20
 
 
 def _extension_required_division(market) -> Optional[str]:
-    """Explicit college basketball division required on Pass 1b (#16284)."""
+    """Explicit college basketball division required on Pass 1b (#16284).
+
+    Never overrides an explicit professional league / other venue slug
+    (e.g. ``wnba-*``, ``nwsl-*``) or a non-basketball sport category when a
+    title carries a generic ``(W)`` marker.
+    """
+    meta = getattr(market, "market_metadata", None)
     named = venue_named_league(
         getattr(market, "source", None),
         getattr(market, "external_id", None),
-        getattr(market, "market_metadata", None),
+        meta,
     )
     if named in ("basketball_ncaab", "basketball_wncaab"):
         return named
+    if named is not None:
+        return None
+    slug = meta.get(POLYMARKET_EVENT_SLUG_KEY) if isinstance(meta, dict) else None
+    if polymarket_league_code(slug) is not None:
+        return None
+    category = str(getattr(market, "llm_sport_category", "") or "").strip().lower()
+    if category and category not in ("basketball", "basketball_wncaab"):
+        return None
     if _market_is_wbb(market):
         return "basketball_wncaab"
     return None

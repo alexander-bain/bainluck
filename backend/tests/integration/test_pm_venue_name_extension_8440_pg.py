@@ -517,3 +517,52 @@ class TestDivisionAndTruncationGuards16284:
         picked = await _find(pg, mkt)
         assert picked is not None
         assert picked["event_id"] == 399
+
+    @pytest.mark.parametrize("insert_order", ["pro_first", "college_first"])
+    @pytest.mark.parametrize("swapped", [False, True])
+    async def test_wnba_slug_with_w_marker_prefers_wnba_over_college_row(self, pg, insert_order, swapped):
+        wnba_id, wncaab_id = 26, WNCAAB_16284
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_wnba', 'basketball_wnba', true)"),
+            {"i": wnba_id},
+        )
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, 'basketball_wncaab', 'basketball_wncaab', true)"),
+            {"i": wncaab_id},
+        )
+        await pg.commit()
+        h, a = ("Birch", "Maple") if not swapped else ("Maple", "Birch")
+        if insert_order == "pro_first":
+            await _event(pg, 400, h, a, sport=wnba_id, at=GAME)
+            await _event(pg, 401, h, a, sport=wncaab_id, at=GAME + timedelta(seconds=400))
+        else:
+            await _event(pg, 401, h, a, sport=wncaab_id, at=GAME + timedelta(seconds=400))
+            await _event(pg, 400, h, a, sport=wnba_id, at=GAME)
+        mkt = _college_market("Maple Comets vs. Birch Sparks (W)", slug="wnba-map-bir-2026-09-24")
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 400
+
+    @pytest.mark.parametrize("sport_key,slug,category,title", [
+        ("basketball_wnba", "wnba-map-bir-2026-09-24", "basketball", "Maple Comets vs. Birch Sparks (W)"),
+        ("soccer_usa_nwsl", "nwsl-map-bir-2026-09-24", "soccer", "Maple FC vs. Birch FC (W)"),
+        ("soccer_usa_nwsl", None, "soccer", "Maple FC vs. Birch FC (W)"),
+    ])
+    async def test_pro_womens_leagues_with_w_marker_keep_own_row(self, pg, sport_key, slug, category, title):
+        pro_id = 27
+        await pg.execute(
+            text("INSERT INTO sports (id, key, name, active) VALUES (:i, :k, :k, true)"),
+            {"i": pro_id, "k": sport_key},
+        )
+        await pg.commit()
+        await _event(pg, 410, "Maple", "Birch", sport=pro_id, at=GAME)
+        meta = {"polymarket_event_id": "1069485", "venue_game_start": GAME.isoformat()}
+        if slug is not None:
+            meta["polymarket_event_slug"] = slug
+        mkt = SimpleNamespace(
+            id=62084795, source="polymarket", external_id="1069485", name=title,
+            commence_time=LISTED, llm_sport_category=category, market_metadata=meta,
+        )
+        picked = await _find(pg, mkt)
+        assert picked is not None
+        assert picked["event_id"] == 410
