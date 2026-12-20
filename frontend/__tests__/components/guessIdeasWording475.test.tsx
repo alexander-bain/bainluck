@@ -64,6 +64,7 @@ const META = {
 function makeDetail(title: string) {
   return {
     ...META,
+    grader: "Helper",
     already_completed: 0,
     examples: [],
     instructions: ["Great and Keep stay separate."],
@@ -229,6 +230,7 @@ const EXTRA_META = {
 function makeExtraDetail(alreadyCompleted: number) {
   return {
     ...EXTRA_META,
+    grader: "Helper",
     completed_count: alreadyCompleted,
     already_completed: alreadyCompleted,
     examples: [],
@@ -1285,7 +1287,7 @@ test("Reload set after stale-wording reconcile clears uncertain lock so button a
 });
 
 test.each([
-  { name: "omitted grader", graderField: {} },
+  { name: "omitted grader", graderField: { grader: undefined } },
   { name: "mismatched other account grader", graderField: { grader: "OtherHelper" } },
 ])(
   "reconcile rejects refreshed detail with $name without advancing or showing another account choice",
@@ -1331,3 +1333,140 @@ test.each([
     expect(host.textContent).not.toContain("Finished");
   },
 );
+
+test("interrupted Reload set GET keeps Reload set visible and blocks button and keyboard POSTs until reload succeeds", async () => {
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [EXTRA_META] };
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) return makeExtraDetail(0);
+      if (detailCalls === 2) {
+        return {
+          ...makeExtraDetail(0),
+          grader: "Helper",
+          already_completed: 1,
+          items: [makeExtraDetail(0).items[1]],
+          counted_answers: { "fun:kalshi:extra-1": "great" },
+          counted_title_sha256: { "fun:kalshi:extra-1": sha256Hex("Different older title?") },
+        };
+      }
+      if (detailCalls === 3) {
+        throw new Error("Temporary reload GET failure");
+      }
+      return makeExtraDetail(1);
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write
+    .mockImplementationOnce(async () => {
+      throw new Error("Connection reset after commit");
+    })
+    .mockImplementation(async (_url, _secret, req) => {
+      const body = JSON.parse(String(req.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "ok",
+          batch_id: EXTRA_BATCH_ID,
+          surface: SURFACE,
+          grader: body.grader ?? "Helper",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        }),
+      };
+    });
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+  expect(host.textContent).toContain("Reload set");
+
+  // Fail the Reload set GET.
+  await clickButton("Reload set");
+  expect(detailCalls).toBe(3);
+  expect(host.textContent).toContain("Reload set");
+  expect(host.textContent).toContain("Temporary reload GET failure");
+
+  // Neither clicking a choice nor pressing keyboard shortcut "1" may send a POST.
+  await clickButton("Keep");
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+  });
+  expect(write).toHaveBeenCalledTimes(1);
+
+  // Subsequent successful Reload set restores normal submission.
+  await clickButton("Reload set");
+  expect(detailCalls).toBe(4);
+  expect(host.textContent).toContain("Will it snow at Paperport Extra 2?");
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(2);
+});
+
+test.each([
+  { name: "mismatched grader", detailGrader: { grader: "OtherHelper" } },
+  { name: "omitted grader", detailGrader: { grader: undefined } },
+])(
+  "startBatch rejects first detail with $name relative to listing grader",
+  async ({ detailGrader }) => {
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [EXTRA_META] };
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        return { ...makeExtraDetail(0), ...detailGrader };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    await renderPage();
+    await clickButton("Start cards");
+    await dismissGuideIfShown();
+
+    expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+    expect(host.textContent).not.toContain("Will it snow at Paperport Extra 1?");
+    expect(host.textContent).not.toContain("Finished");
+    expect(write).not.toHaveBeenCalled();
+  },
+);
+
+test("Reload set rejects refreshed detail with mismatched grader and keeps Reload set visible", async () => {
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) return { grader: "Helper", batches: [EXTRA_META] };
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      detailCalls += 1;
+      if (detailCalls === 1) return makeExtraDetail(0);
+      return {
+        ...makeExtraDetail(1),
+        grader: "OtherHelper",
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => "This card changed. Reload this set before answering.",
+  }));
+
+  await renderPage();
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  await clickButton("Great");
+  expect(host.textContent).toContain("Reload set");
+
+  await clickButton("Reload set");
+  expect(detailCalls).toBe(2);
+  expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+  expect(host.textContent).toContain("Reload set");
+
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(1);
+});

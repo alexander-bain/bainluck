@@ -199,6 +199,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [reconcilingIdeasSave, setReconcilingIdeasSave] = useState(false);
   const [reconcileNotice, setReconcileNotice] = useState<string | null>(null);
   const listingGraderRef = useRef<string | null>(null);
+  const ideasBatchGraderRef = useRef<{ batchId: string; grader: string } | null>(null);
   const ideasSavedAnswersRef = useRef<{ batchId: string; byKey: Map<string, string> }>({
     batchId: "",
     byKey: new Map(),
@@ -619,7 +620,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   );
 
   const startBatch = useCallback(
-    async (targetStage: "examples" | "batch", overrideBatchId?: string) => {
+    async (
+      targetStage: "examples" | "batch",
+      overrideBatchId?: string,
+      options?: { fromStaleWordingReload?: boolean },
+    ) => {
+      const fromStaleWordingReload = Boolean(options?.fromStaleWordingReload);
       const cleanName = isAccountLabeler
         ? accountDisplayName
         : normalizeLabelerName(nameInput);
@@ -646,7 +652,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       summaryRequest.current += 1;
       setSummary(null);
       setLastCheckFeedback(null);
-      setStaleWordingReload(false);
+      if (!fromStaleWordingReload) {
+        setStaleWordingReload(false);
+      }
       setNote("");
       try {
         const detail = await read<UnifiedBatchDetailResponse>(
@@ -656,9 +664,36 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         );
         if (detail?.batch_id !== targetBatchId || (local && !targetBatchId.startsWith("label-cu-")) ||
             (isComparison ? !validFunChoiceBatch(detail) : detail.surface === FUN_SURFACE)) {
+          if (fromStaleWordingReload) setStaleWordingReload(true);
           setError("Could not verify this set. Reopen the inbox and try again.");
           return;
         }
+        const isIdeasTarget = targetBatchId.startsWith("label-guess-ideas-v1-");
+        const detailGraderRaw = (detail as { grader?: unknown }).grader;
+        const detailGrader =
+          typeof detailGraderRaw === "string" && detailGraderRaw.trim().length > 0
+            ? detailGraderRaw.trim()
+            : null;
+        if (isIdeasTarget) {
+          const expectedGrader =
+            (ideasBatchGraderRef.current?.batchId === targetBatchId
+              ? ideasBatchGraderRef.current.grader
+              : null) ||
+            listingGraderRef.current ||
+            (!isAccountLabeler ? cleanName : null);
+          if (expectedGrader !== null && detailGrader !== expectedGrader) {
+            if (fromStaleWordingReload) setStaleWordingReload(true);
+            setError("Could not verify this set. Reopen the inbox and try again.");
+            return;
+          }
+          if (detailGrader) {
+            ideasBatchGraderRef.current = { batchId: targetBatchId, grader: detailGrader };
+          }
+        }
+        setStaleWordingReload(false);
+        setUncertainIdeasItemKey(null);
+        setReconcilingIdeasSave(false);
+        setReconcileNotice(null);
         setBatchDetail(detail);
         if (detail.flagged_changes) setChanges(detail.flagged_changes);
         setCheckScore(detail.check_score ?? null);
@@ -711,6 +746,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setStage("batch");
         }
       } catch (e: unknown) {
+        if (fromStaleWordingReload) {
+          setStaleWordingReload(true);
+        }
         if (isComparison && !isAdminAuthError(e)) {
           setError("Could not load these comparisons. Reopen this set to try again.");
           return;
@@ -885,7 +923,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         fixTag?: string;
       } = {},
     ) => {
-      if (!batchDetail || !grader || saving) return;
+      if (!batchDetail || !grader || saving || staleWordingReload) return;
       const item = batchDetail.items[itemIdx];
       if (!item || !hasCardWords(item) || itemLacksCardWords(item)) return;
       const choices = inInbox ? item.choices ?? [] : item.choices ?? batchDetail.choices;
@@ -1044,20 +1082,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, staleWordingReload, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
   );
 
   const handleChoiceTrigger = useCallback(
     (choiceValue: string) => {
       // Assigned tasks reject free text. Only ordinary sets can collect a Fix note.
-      if (saving || reconcilingIdeasSave || uncertainIdeasItemKey) return;
+      if (saving || reconcilingIdeasSave || uncertainIdeasItemKey || staleWordingReload) return;
       if (!inInbox && choiceValue === "fix") {
         setPendingFix(true);
         return;
       }
       void submitAnswer(choiceValue);
     },
-    [inInbox, saving, reconcilingIdeasSave, uncertainIdeasItemKey, submitAnswer],
+    [inInbox, saving, reconcilingIdeasSave, uncertainIdeasItemKey, staleWordingReload, submitAnswer],
   );
 
   useEffect(() => {
@@ -1943,7 +1981,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     autoComplete="off"
                     maxLength={typing ? 150 : MAX_OPTIONAL_NOTE_INPUT_LENGTH}
                     onChange={(e) => {
-                      if (saving || reconcilingIdeasSave || uncertainIdeasItemKey) return;
+                      if (saving || reconcilingIdeasSave || uncertainIdeasItemKey || staleWordingReload) return;
                       setNote(e.target.value);
                       setError(null);
                     }}
@@ -2052,7 +2090,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       shortcut={CHOICE_KEY_HINTS[idx]}
                       compact={useTwoByTwo}
                       fullWidth={useTwoByTwo && ((inInbox && c.value === "skip") || idx === oddAnswerFullWidthIdx)}
-                      disabled={saving || activeItemNoWords || (c.value === "typed" && !note.trim())}
+                      disabled={saving || reconcilingIdeasSave || Boolean(uncertainIdeasItemKey) || staleWordingReload || activeItemNoWords || (c.value === "typed" && !note.trim())}
                       onClick={() => handleChoiceTrigger(c.value)}
                     />
                   ))}
@@ -2078,14 +2116,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             {staleWordingReload && (
               <button
                 type="button"
+                disabled={loading}
                 onClick={() => {
-                  setUncertainIdeasItemKey(null);
-                  setStaleWordingReload(false);
-                  setReconcilingIdeasSave(false);
-                  setReconcileNotice(null);
-                  void startBatch("batch", batchDetail.batch_id);
+                  void startBatch("batch", batchDetail.batch_id, { fromStaleWordingReload: true });
                 }}
-                className="min-h-11 rounded-lg border border-surface-border bg-surface-elevated px-3 py-1.5 text-sm font-semibold text-text-primary"
+                className="min-h-11 rounded-lg border border-surface-border bg-surface-elevated px-3 py-1.5 text-sm font-semibold text-text-primary disabled:opacity-50"
               >
                 Reload set
               </button>
