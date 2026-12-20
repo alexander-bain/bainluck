@@ -4267,3 +4267,176 @@ test.each([
     }
   },
 );
+
+test.each([
+  { role: "owner" as const, startDone: 7, bSavedDone: 9, expectedNextPos: 10, quota: false },
+  { role: "labeler" as const, startDone: 37, bSavedDone: 39, expectedNextPos: 40, quota: false },
+  { role: "owner" as const, startDone: 7, bSavedDone: 9, expectedNextPos: 10, quota: true },
+  { role: "labeler" as const, startDone: 37, bSavedDone: 39, expectedNextPos: 40, quota: true },
+])(
+  "matching retry 200 reconciles after lost second receipt or QuotaExceededError ($role, $startDone->$bSavedDone, quota=$quota)",
+  async ({ role, startDone, bSavedDone, expectedNextPos, quota }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    const origSetItem = Storage.prototype.setItem;
+    let setItemSpy: jest.SpyInstance | null = null;
+    if (quota) {
+      setItemSpy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === "bainluck_ideas_guard_v1") {
+          const err = new Error("QuotaExceededError");
+          err.name = "QuotaExceededError";
+          throw err;
+        }
+        return origSetItem.call(this, k, v);
+      });
+    }
+
+    try {
+      const BATCHL = `label-guess-ideas-v1-lost2-${role}-${startDone}-${quota ? "q" : "w"}`;
+      const graderName = "Helper";
+      const total = 40;
+      const makeItem = (pos: number) => ({
+        item_key: `fun:kalshi:lost2-${pos}`,
+        position: pos,
+        kind: "keep_fix_drop",
+        prompt: "Would you want to guess the chance?",
+        card: {
+          title: `Will it snow at Paperport Lost2 ${pos}?`,
+          category: "weather",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: "From the archive.",
+        },
+      });
+      const make40Detail = (done: number) => ({
+        ...EXTRA_META,
+        batch_id: BATCHL,
+        grader: graderName,
+        total_items: total,
+        completed_count: done,
+        already_completed: done,
+        examples: [],
+        instructions: ["Great and Keep stay separate."],
+        choices: CHOICES,
+        items: Array.from({ length: total - done }, (_, i) => makeItem(done + 1 + i)),
+        ...(done > 0
+          ? {
+              counted_answers: Object.fromEntries(
+                Array.from({ length: done }, (_, i) => [`fun:kalshi:lost2-${i + 1}`, "great"]),
+              ),
+              counted_title_sha256: Object.fromEntries(
+                Array.from({ length: done }, (_, i) => [
+                  `fun:kalshi:lost2-${i + 1}`,
+                  sha256Hex(`Will it snow at Paperport Lost2 ${i + 1}?`),
+                ]),
+              ),
+            }
+          : {}),
+      });
+
+      mockSecret = "owner-secret-1";
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCHL}`);
+      let serverDone = startDone;
+      let detailCalls = 0;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return {
+            grader: graderName,
+            batches: [{ ...EXTRA_META, batch_id: BATCHL, total_items: total, completed_count: serverDone }],
+          };
+        }
+        if (path === batchDetailPath(BATCHL)) {
+          detailCalls += 1;
+          return make40Detail(serverDone);
+        }
+        return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+      });
+      write.mockImplementationOnce(async (_url, _secret, req) => {
+        const body = JSON.parse(String(req.body));
+        serverDone = bSavedDone;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: "ok",
+            batch_id: BATCHL,
+            surface: SURFACE,
+            grader: graderName,
+            item_key: body.item_key,
+            position: body.position,
+            answer: body.answer,
+          }),
+        };
+      });
+
+      // Open Page A first at startDone.
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      expect(host.textContent).toContain(`Paperport Lost2 ${startDone + 1}`);
+      expect(detailCalls).toBe(1);
+
+      if (!quota) {
+        // Simulate B having persisted floor=startDone+1, then losing receipt on startDone+2,
+        // then reopening at bSavedDone (startBatch must persist floor=bSavedDone).
+        const scopeHash = sha256Hex(`${graderName}\0${BATCHL}`);
+        const firstKey = `fun:kalshi:lost2-${startDone + 1}`;
+        const firstSha = sha256Hex(`Will it snow at Paperport Lost2 ${startDone + 1}?`);
+        const existingRaw = localStorage.getItem("bainluck_ideas_guard_v1");
+        const existingMap = existingRaw ? JSON.parse(existingRaw) : {};
+        existingMap[scopeHash] = {
+          exp: Date.now() + 24 * 60 * 60 * 1000,
+          floor: startDone + 1,
+          total,
+          keyHashes: [sha256Hex(`${scopeHash}\0${firstKey}\0${firstSha}`)],
+          digestHashes: {
+            [sha256Hex(`${scopeHash}\0${firstKey}`)]: sha256Hex(
+              `${scopeHash}\0${firstKey}\0${firstSha}`,
+            ),
+          },
+        };
+        localStorage.setItem("bainluck_ideas_guard_v1", JSON.stringify(existingMap));
+
+        const prevServer = serverDone;
+        serverDone = bSavedDone;
+        const bRootEl = document.createElement("div");
+        document.body.appendChild(bRootEl);
+        const bRoot = createRoot(bRootEl);
+        try {
+          await act(async () => {
+            bRoot.render(<LabelPage />);
+          });
+          const bBtn = Array.from(bRootEl.querySelectorAll("button")).find((b) =>
+            b.textContent?.startsWith("Continue"),
+          ) as HTMLButtonElement | undefined;
+          expect(bBtn).toBeDefined();
+          await act(async () => {
+            bBtn?.click();
+          });
+        } finally {
+          await act(async () => {
+            bRoot.unmount();
+          });
+          bRootEl.remove();
+          serverDone = prevServer;
+        }
+        const storedAfterB = JSON.parse(localStorage.getItem("bainluck_ideas_guard_v1") || "{}")[scopeHash];
+        expect(storedAfterB.floor).toBe(bSavedDone);
+      }
+
+      const callsBeforeSave = detailCalls;
+      await clickButton("Great");
+
+      expect(detailCalls).toBe(callsBeforeSave + 1);
+      expect(host.textContent).not.toContain(`Paperport Lost2 ${bSavedDone}?`);
+      expect(host.textContent).toContain(`Paperport Lost2 ${expectedNextPos}`);
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      setItemSpy?.mockRestore();
+      mockAccess = prevAccess;
+    }
+  },
+);

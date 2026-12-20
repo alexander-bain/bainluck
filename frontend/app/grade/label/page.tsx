@@ -443,9 +443,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     titleSha: string | null = null,
     floor?: number,
     total?: number,
-  ) => {
+  ): boolean => {
     const cleanGrader = typeof graderKey === "string" ? graderKey.trim() : "";
-    if (!cleanGrader || !batchId.startsWith("label-guess-ideas-v1-")) return;
+    if (!cleanGrader || !batchId.startsWith("label-guess-ideas-v1-")) return true;
     const scopeKey = `${cleanGrader}\0${batchId}`;
     let map = confirmedIdeasByScopeRef.current.get(scopeKey);
     if (!map) {
@@ -458,7 +458,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       answer: normAnswer ?? prev?.answer ?? null,
       title_sha256: titleSha ?? prev?.title_sha256 ?? null,
     });
-    writePersistedIdeasScope(cleanGrader, batchId, {
+    return writePersistedIdeasScope(cleanGrader, batchId, {
       floor,
       total,
       itemKey,
@@ -1254,6 +1254,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               detail.already_completed,
               detail.total_items,
             );
+            writePersistedIdeasScope(detailGrader, targetBatchId, {
+              floor: detail.already_completed,
+              total: detail.total_items,
+            });
           }
         }
         setStaleWordingReload(false);
@@ -1829,17 +1833,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             nextFloor,
             batchDetail.total_items,
           );
-          if (answerPayload?.answer) {
-            recordConfirmedIdeasKey(
-              effectiveIdeasGrader,
-              batchDetail.batch_id,
-              item.item_key,
-              answerPayload.answer,
-              itemCardTitleSha256(item),
-              nextFloor,
-              batchDetail.total_items,
-            );
-          }
+          const guardWriteSucceeded = answerPayload?.answer
+            ? recordConfirmedIdeasKey(
+                effectiveIdeasGrader,
+                batchDetail.batch_id,
+                item.item_key,
+                answerPayload.answer,
+                itemCardTitleSha256(item),
+                nextFloor,
+                batchDetail.total_items,
+              )
+            : writePersistedIdeasScope(effectiveIdeasGrader, batchDetail.batch_id, {
+                floor: nextFloor,
+                total: batchDetail.total_items,
+              });
           const nextItemAfterSave = batchDetail.items[nextIdx];
           const nextScopeHash = effectiveIdeasGrader
             ? ideasScopeHash(effectiveIdeasGrader, batchDetail.batch_id)
@@ -1868,7 +1875,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     );
                   })())),
           );
-          if (prevFloorBeforeSave > localFloorAfterSave || nextItemAlreadySaved) {
+          if (
+            prevFloorBeforeSave > localFloorAfterSave ||
+            nextItemAlreadySaved ||
+            !guardWriteSucceeded
+          ) {
             await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader);
             return;
           }
