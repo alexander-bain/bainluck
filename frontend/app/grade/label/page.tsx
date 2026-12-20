@@ -1768,7 +1768,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     )
                   ) {
                     setBatchDetail({
-                      ...refreshed,
+                      ...batchDetail,
                       items: [],
                       already_completed: trustedCompleted,
                     });

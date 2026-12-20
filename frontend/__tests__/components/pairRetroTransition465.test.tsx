@@ -4048,3 +4048,143 @@ test.each([
     }
   },
 );
+
+test.each([
+  { role: "owner" as const, mode: "double_stale" as const },
+  { role: "labeler" as const, mode: "double_stale" as const },
+  { role: "owner" as const, mode: "stale_then_current" as const },
+  { role: "labeler" as const, mode: "stale_then_current" as const },
+])(
+  "rejected 409 detail keeps trusted withdrawal baseline for retries (History 1 singles: $role, $mode)",
+  async ({ role, mode }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const singles = makeSingles(10);
+      const pairs = makePairs(5);
+      const meta15 = { ...META, total_items: 15, completed_count: 9, withdrawn_triples: 0 };
+      const stale7 = {
+        ...makeDetail(7, [{ ...singles[8], position: 8, card: { ...singles[8].card, title: "Old single 9" } }]),
+        total_items: 15,
+        withdrawn_triples: 1,
+      };
+      const current8 = {
+        ...makeDetail(
+          8,
+          pairs.slice(1).map((p, idx) => ({
+            ...p,
+            position: 9 + idx,
+            card: { ...p.card, card_a: { ...p.card.card_a, title: `Current whole ${idx + 1}` } },
+          })),
+        ),
+        total_items: 15,
+        withdrawn_triples: 1,
+      };
+      let detailCalls = 0;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return { grader: "user:acct-a", batches: [meta15] };
+        }
+        if (path === batchDetailPath(BATCH_ID)) {
+          detailCalls += 1;
+          if (detailCalls === 1) {
+            return { ...makeDetail(9, [singles[9]]), total_items: 15, withdrawn_triples: 0 };
+          }
+          if (detailCalls === 2) return stale7;
+          return mode === "double_stale" ? stale7 : current8;
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write.mockImplementationOnce(async () => ({
+        ok: false,
+        status: 409,
+        text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+      }));
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Great");
+      expect(detailCalls).toBe(2);
+      expect(host.textContent).toContain("Load next cards");
+
+      await clickButton("Load next cards");
+      expect(detailCalls).toBe(3);
+      if (mode === "double_stale") {
+        expect(host.textContent).not.toContain("Old single 9");
+        expect(host.textContent).toContain("Load next cards");
+      } else {
+        expect(host.textContent).toContain("Current whole 1");
+      }
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
+
+test.each([{ role: "owner" as const }, { role: "labeler" as const }])(
+  "rejected 409 detail keeps trusted withdrawal baseline for retries (History 2 wholes: $role)",
+  async ({ role }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const singles = makeSingles(10);
+      const pairs = makePairs(5);
+      const meta15 = { ...META, total_items: 15, completed_count: 10, withdrawn_triples: 0 };
+      const stale7 = {
+        ...makeDetail(7, [{ ...singles[0], position: 1, card: { ...singles[0].card, title: "Old single 1" } }]),
+        total_items: 15,
+        withdrawn_triples: 1,
+      };
+      const current8 = {
+        ...makeDetail(
+          8,
+          pairs.slice(1).map((p, idx) => ({
+            ...p,
+            position: 9 + idx,
+            card: { ...p.card, card_a: { ...p.card.card_a, title: `Current whole ${idx + 1}` } },
+          })),
+        ),
+        total_items: 15,
+        withdrawn_triples: 1,
+      };
+      let detailCalls = 0;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return { grader: "user:acct-a", batches: [meta15] };
+        }
+        if (path === batchDetailPath(BATCH_ID)) {
+          detailCalls += 1;
+          if (detailCalls === 1) {
+            return { ...makeDetail(10, pairs), total_items: 15, withdrawn_triples: 0 };
+          }
+          if (detailCalls === 2) return stale7;
+          return current8;
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write.mockImplementationOnce(async () => ({
+        ok: false,
+        status: 409,
+        text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+      }));
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Great");
+      expect(detailCalls).toBe(2);
+      expect(host.textContent).toContain("Load next cards");
+
+      await clickButton("Load next cards");
+      expect(detailCalls).toBe(3);
+      expect(host.textContent).toContain("Current whole 1");
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
