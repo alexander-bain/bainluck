@@ -806,12 +806,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
       } catch (e: unknown) {
         if (request !== detailRequest.current) return;
-        if (fromStaleWordingReload) {
-          setStaleWordingReload(true);
-        }
         if (isComparison && !isAdminAuthError(e)) {
           setError("Could not load these comparisons. Reopen this set to try again.");
           return;
+        }
+        if (fromStaleWordingReload) {
+          setStaleWordingReload(true);
         }
         handleGradeDeckReadError(e, "Could not load this batch", {
           clearSecret,
