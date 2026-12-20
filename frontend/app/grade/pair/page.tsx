@@ -64,7 +64,11 @@ function Column({ side, label }: { side: PairSide[]; label: string }) {
 }
 
 function PairSession() {
-  const { secret, mode, email, accountSessionId, clearSecret } = useAdminAuth();
+  const { secret, mode, email, accountSessionId, credentialPending: rawCredentialPending, clearSecret } = useAdminAuth();
+  const credentialPending = Boolean(rawCredentialPending);
+  const credentialPendingRef = useRef(credentialPending);
+  credentialPendingRef.current = credentialPending;
+  const pendingAuthWaitersRef = useRef<Array<{ resolve: () => void; reject: (err: unknown) => void }>>([]);
   const isAccountMode = mode === "account";
   const secretRef = useRef(secret);
   secretRef.current = secret;
@@ -77,12 +81,27 @@ function PairSession() {
     : `secret:${secret}`;
   const sessionGenRef = useRef(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rejectPendingAuthWaiters = () => {
+    const waiters = pendingAuthWaitersRef.current.splice(0);
+    for (const w of waiters) {
+      w.reject(new DOMException("Session changed", "AbortError"));
+    }
+  };
   const clearRetryTimer = () => {
     if (retryTimerRef.current !== null) {
       clearTimeout(retryTimerRef.current);
       retryTimerRef.current = null;
     }
+    rejectPendingAuthWaiters();
   };
+  useEffect(() => {
+    if (!credentialPending && pendingAuthWaitersRef.current.length > 0) {
+      const waiters = pendingAuthWaitersRef.current.splice(0);
+      for (const w of waiters) {
+        w.resolve();
+      }
+    }
+  }, [credentialPending]);
   const [ref, setRef] = useState<{ slate: string | null; pair: string | null } | null | undefined>(undefined);
   const [deck, setDeck] = useState<PairDeck | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -178,7 +197,7 @@ function PairSession() {
 
   const pick = async (choice: PairChoice) => {
     const legacyName = isAccountMode ? "" : normalizeGraderName(grader);
-    if (!deck || (!isAccountMode && !legacyName) || saving || opened === null || saved || alreadyPicked) return;
+    if (!deck || (!isAccountMode && !legacyName) || saving || opened === null || saved || alreadyPicked || credentialPendingRef.current) return;
     const myGen = sessionGenRef.current;
     setSaving(true);
     setError(null);
@@ -221,6 +240,19 @@ function PairSession() {
                 reject(new DOMException("Session changed", "AbortError"));
                 return;
               }
+              if (credentialPendingRef.current) {
+                pendingAuthWaitersRef.current.push({
+                  resolve: () => {
+                    if (myGen !== sessionGenRef.current) {
+                      reject(new DOMException("Session changed", "AbortError"));
+                      return;
+                    }
+                    resolve();
+                  },
+                  reject,
+                });
+                return;
+              }
               resolve();
             }, ms);
           }),
@@ -252,6 +284,17 @@ function PairSession() {
         setError(`Not saved (${res.status}): ${errText}`);
         return;
       }
+      if (res.status === 204) {
+        if (myGen !== sessionGenRef.current) return;
+        setError("Could not verify your pick. Try again.");
+        return;
+      }
+      const okPayload = (await res.json().catch(() => null)) as { status?: unknown; detail?: unknown } | null;
+      if (myGen !== sessionGenRef.current) return;
+      if (!okPayload || okPayload.status !== "ok" || okPayload.detail != null) {
+        setError("Could not verify your pick. Try again.");
+        return;
+      }
       setSaved(choice);
     } catch {
       if (myGen !== sessionGenRef.current) return;
@@ -267,7 +310,7 @@ function PairSession() {
   if (error && !deck) return <Shell><p className="text-sm text-text-secondary">{error}</p></Shell>;
   if (!deck) return <Shell><p className="text-sm text-text-muted animate-pulse">Loading the two card lists…</p></Shell>;
 
-  const canPick = (isAccountMode || !!normalizeGraderName(grader)) && opened !== null && !saved && !alreadyPicked && !saving;
+  const canPick = (isAccountMode || !!normalizeGraderName(grader)) && opened !== null && !saved && !alreadyPicked && !saving && !credentialPending;
   const captureDay = formatCaptureDayPt(deck.captured_at);
   const count = deck.left.length;
   const countWord = count === 10 ? "ten" : String(count);

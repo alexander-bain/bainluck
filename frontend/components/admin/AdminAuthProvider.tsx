@@ -48,6 +48,8 @@ interface AdminAuthContextValue {
   displayName?: string | null;
   /** Resolved server access level (`reader`..`owner` or `token`), if known. */
   accessLevel?: AdminAccessLevel | null;
+  /** True while a changed account token is waiting for server identity verification. */
+  credentialPending?: boolean;
   clearSecret: (opts?: { rejected?: boolean }) => void;
 }
 
@@ -78,6 +80,7 @@ export default function AdminAuthProvider({
   }>({ signedIn: false, email: null });
   const [probeTick, setProbeTick] = useState(0);
   const [checking, setChecking] = useState(true);
+  const [credentialPending, setCredentialPending] = useState(false);
   const resolvedUserIdRef = useRef<number | null>(null);
   const probeGenRef = useRef(0);
   const refreshGenRef = useRef(0);
@@ -88,6 +91,7 @@ export default function AdminAuthProvider({
     probeGenRef.current += 1;
     refreshGenRef.current += 1;
     resolvedUserIdRef.current = null;
+    setCredentialPending(false);
     setAuth(adminAuthClear(opts));
   }, []);
 
@@ -95,6 +99,7 @@ export default function AdminAuthProvider({
     probeGenRef.current += 1;
     refreshGenRef.current += 1;
     resolvedUserIdRef.current = null;
+    setCredentialPending(false);
     setChecking(true);
     setAuth((prev) => (prev.mode === "account" ? ADMIN_AUTH_INITIAL : prev));
     setProbeTick((t) => t + 1);
@@ -123,6 +128,7 @@ export default function AdminAuthProvider({
     const myProbeGen = ++probeGenRef.current;
     refreshGenRef.current += 1;
     resolvedUserIdRef.current = null;
+    setCredentialPending(false);
     setChecking(true);
     setAuth((prev) => (prev.mode === "account" ? ADMIN_AUTH_INITIAL : prev));
     // SECURITY (Queue #252 Item 3, C-ADHOC-4): admin token is in-memory only.
@@ -224,6 +230,7 @@ export default function AdminAuthProvider({
       cancelled = true;
       probeGenRef.current += 1;
       refreshGenRef.current += 1;
+      setCredentialPending(false);
     };
   }, [minLevel, authUserUid, authUserEmail, probeTick, recheckAccess]);
 
@@ -248,6 +255,9 @@ export default function AdminAuthProvider({
         }
         if (myRefreshGen !== refreshGenRef.current) return;
         if (token === authSecretRef.current) return;
+        // A different credential was observed: freeze the current form and any
+        // pending retries immediately while identity verification is in flight.
+        setCredentialPending(true);
         const body = await adminFetchJSON("/api/admin/access-levels/me", token);
         if (cancelled) return;
         const refreshed = readAccessWhoami(body, token);
@@ -266,6 +276,7 @@ export default function AdminAuthProvider({
         }
         if (myRefreshGen === refreshGenRef.current) {
           setAuth((prev) => adminAuthRefreshToken(prev, token));
+          setCredentialPending(false);
         }
       } catch {
         // A failed refresh probe is never allowed to swap credentials;
@@ -282,6 +293,7 @@ export default function AdminAuthProvider({
     return () => {
       cancelled = true;
       refreshGenRef.current += 1;
+      setCredentialPending(false);
       clearInterval(timer);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
@@ -325,6 +337,7 @@ export default function AdminAuthProvider({
         accountSessionId: auth.accountSessionId ?? null,
         displayName: auth.displayName ?? null,
         accessLevel: auth.accessLevel ?? null,
+        credentialPending,
         clearSecret,
       }}
     >

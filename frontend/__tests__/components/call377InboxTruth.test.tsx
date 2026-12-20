@@ -495,7 +495,7 @@ describe("Call 377 (#14562) — inbox readiness, active grader identity, and emp
     global.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/api/admin/ranking/pair-picks")) {
-        return jsonRes({ choice: "left", already_picked: false });
+        return jsonRes({ status: "ok", choice: "left", already_picked: false });
       }
       if (url.includes("/api/admin/ranking/pair")) {
         return jsonRes({
