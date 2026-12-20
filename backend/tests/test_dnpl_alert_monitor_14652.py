@@ -13274,3 +13274,286 @@ def test_boundary_end_ids_evict_oldest_and_keep_newest_eight_on_persistence(monk
         assert res["status"] == "alert", (backend, res)
         saved_end = json.loads(shared[MONITOR_STATE_REDIS_KEY])["sources"]["kalshi"]["observed_failure_windows"]
         assert saved_end == [[t0.isoformat(), t_60.isoformat(), expected_newest_eight]], (backend, saved_end)
+
+
+def test_future_dated_evidence_never_clears_stop_or_pending_alarm(monkeypatch):
+    """Coordinator 7884416611: future-dated receipts or live markers cannot clear stops or pending alarms."""
+    from app.utils.dnpl_alert_monitor import MAX_FUTURE_CLOCK_SKEW_S, evaluate_dnpl_alert
+    from app.utils.dnpl_authority_registry import PREVIEW_AUTHORITY_MAX_FUTURE_SKEW_S, read_preview_authority_health
+
+    assert MAX_FUTURE_CLOCK_SKEW_S == PREVIEW_AUTHORITY_MAX_FUTURE_SKEW_S == 5.0
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    t0 = T0.replace(microsecond=0)
+
+    def _mk_rcpt(
+        source: str,
+        w_start: datetime,
+        w_end: datetime,
+        *,
+        emitted_at: datetime | None = None,
+        published: int = 20,
+        committed: int = 10,
+        preview_errors: int = 0,
+    ) -> dict:
+        em = emitted_at or w_end
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": published,
+            "committed": committed,
+            "preview_errors": preview_errors,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": em.isoformat(),
+            "emitted_at_ms": int(round(em.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+
+    def _seed_live(store: _FakeRedis, src: str, ts: datetime, count: int) -> None:
+        store.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": 4,
+            "frames_published_total": count,
+            "last_frame_published_at": ts.isoformat(),
+            "dyno": "worker-ws.1",
+        })
+
+    def _seed_stop(store: _FakeRedis, src: str, stop_at: datetime) -> None:
+        store.data[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{src}"] = json.dumps({
+            "source": src,
+            "bound": False,
+            "authority_state": "stopped",
+            "reported_at": stop_at.isoformat(),
+            "reason": "identity_changed",
+            "dyno": "worker-ws.1",
+        })
+
+    def _warm(store: _FakeRedis, base_t: datetime) -> None:
+        for idx, off in enumerate((-180, -120, -60)):
+            ts = base_t + timedelta(seconds=off)
+            for s_idx, s in enumerate(("kalshi", "polymarket")):
+                _seed_live(store, s, ts - timedelta(seconds=1), 100 + idx * 20 + s_idx * 100)
+                store.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{s}"] = json.dumps(
+                    _mk_rcpt(s, ts - timedelta(seconds=60), ts)
+                )
+            r = run_dnpl_alert_check(store, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+            if idx == 2:
+                assert r["status"] == "ok"
+
+    # 1. Direct read_preview_authority_health: reject >5s future live markers, allow +2s jitter.
+    for future_s in (60, 600):
+        reg_cli = _FakeRedis()
+        _seed_live(reg_cli, "kalshi", t0 + timedelta(seconds=future_s), 50)
+        _seed_live(reg_cli, "polymarket", t0 - timedelta(seconds=1), 60)
+        h = read_preview_authority_health(reg_cli, now=t0)
+        assert h is not None and h["bound"] is False
+        k = h["sources"]["kalshi"]
+        assert k["bound"] is False
+        assert k["authority_state"] == "unknown"
+        assert k["incarnation"] is None
+        assert k["last_frame_published_at"] is None
+        assert k["last_frame_age_s"] is None
+        assert k["dyno"] is None
+    jitter_cli = _FakeRedis()
+    _seed_live(jitter_cli, "kalshi", t0 + timedelta(seconds=2), 50)
+    _seed_live(jitter_cli, "polymarket", t0 - timedelta(seconds=1), 60)
+    hj = read_preview_authority_health(jitter_cli, now=t0)
+    assert hj is not None and hj["bound"] is True and hj["sources"]["kalshi"]["authority_state"] == "ready"
+
+    # 2. Coordinator exact repro: future receipts [T, T+60] and [T+540, T+600] must NOT clear stop (4/4).
+    for src in ("kalshi", "polymarket"):
+        peer = "polymarket" if src == "kalshi" else "kalshi"
+        # Baseline: clean [T-60, T] correctly sends FAIL.
+        reset_dnpl_alert_monitor_fallback_state()
+        base_cli = _FakeRedis()
+        _warm(base_cli, t0)
+        _seed_stop(base_cli, src, t0 - timedelta(seconds=5))
+        _seed_live(base_cli, src, t0 - timedelta(seconds=1), 200)
+        _seed_live(base_cli, peer, t0 - timedelta(seconds=1), 300)
+        base_cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+            _mk_rcpt(src, t0 - timedelta(seconds=60), t0)
+        )
+        base_cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(
+            _mk_rcpt(peer, t0 - timedelta(seconds=60), t0)
+        )
+        base_pings: list[str] = []
+        r_base = run_dnpl_alert_check(
+            base_cli,
+            now=t0,
+            ping_ok=lambda _e, _p=base_pings: (_p.append("ok") or True),
+            ping_fail=lambda _e, _p=base_pings: (_p.append("fail") or True),
+        )
+        assert r_base["status"] == "alert" and base_pings == ["fail"]
+
+        for w_start_off, w_end_off in ((0, 60), (540, 600)):
+            reset_dnpl_alert_monitor_fallback_state()
+            cli = _FakeRedis()
+            _warm(cli, t0)
+            _seed_stop(cli, src, t0 - timedelta(seconds=5))
+            _seed_live(cli, src, t0 - timedelta(seconds=1), 200)
+            _seed_live(cli, peer, t0 - timedelta(seconds=1), 300)
+            w_s = t0 + timedelta(seconds=w_start_off)
+            w_e = t0 + timedelta(seconds=w_end_off)
+            cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                _mk_rcpt(src, w_s, w_e, emitted_at=w_e)
+            )
+            cli.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(
+                _mk_rcpt(peer, t0 - timedelta(seconds=60), t0)
+            )
+            pings: list[str] = []
+            res = run_dnpl_alert_check(
+                cli,
+                now=t0,
+                ping_ok=lambda _e, _p=pings: (_p.append("ok") or True),
+                ping_fail=lambda _e, _p=pings: (_p.append("fail") or True),
+            )
+            assert res["status"] == "alert", (src, w_start_off, w_end_off, res)
+            assert res["sources"][src]["stop_superseded_by_recovery"] is False
+            assert pings == ["fail"], (src, w_start_off, w_end_off, pings)
+
+        # Control: [T, T+60] evaluated at T+60 clears cleanly on both feeds.
+        reset_dnpl_alert_monitor_fallback_state()
+        ctrl = _FakeRedis()
+        _warm(ctrl, t0)
+        _seed_live(ctrl, src, t0 - timedelta(seconds=1), 200)
+        _seed_live(ctrl, peer, t0 - timedelta(seconds=1), 300)
+        ctrl.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(_mk_rcpt(src, t0 - timedelta(seconds=60), t0))
+        ctrl.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(_mk_rcpt(peer, t0 - timedelta(seconds=60), t0))
+        run_dnpl_alert_check(ctrl, now=t0, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        _seed_stop(ctrl, src, t0 - timedelta(seconds=5))
+        t_60 = t0 + timedelta(seconds=60)
+        _seed_live(ctrl, src, t_60 - timedelta(seconds=1), 220)
+        _seed_live(ctrl, peer, t_60 - timedelta(seconds=1), 320)
+        ctrl.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(_mk_rcpt(src, t0, t_60, emitted_at=t_60))
+        ctrl.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(_mk_rcpt(peer, t0, t_60, emitted_at=t_60))
+        ctrl_pings: list[str] = []
+        r_ctrl = run_dnpl_alert_check(
+            ctrl,
+            now=t_60,
+            ping_ok=lambda _e, _p=ctrl_pings: (_p.append("ok") or True),
+            ping_fail=lambda _e, _p=ctrl_pings: (_p.append("fail") or True),
+        )
+        assert r_ctrl["status"] == "ok", (src, r_ctrl)
+        assert r_ctrl["sources"][src]["stop_superseded_by_recovery"] is True
+        assert ctrl_pings == ["ok"]
+
+        # Polling jitter control: +2s skew within MAX_FUTURE_CLOCK_SKEW_S still clears.
+        reset_dnpl_alert_monitor_fallback_state()
+        jit = _FakeRedis()
+        _warm(jit, t0)
+        _seed_live(jit, src, t0 - timedelta(seconds=1), 200)
+        _seed_live(jit, peer, t0 - timedelta(seconds=1), 300)
+        jit.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(_mk_rcpt(src, t0 - timedelta(seconds=60), t0))
+        jit.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(_mk_rcpt(peer, t0 - timedelta(seconds=60), t0))
+        run_dnpl_alert_check(jit, now=t0, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        _seed_stop(jit, src, t0 - timedelta(seconds=5))
+        _seed_live(jit, src, t_60 + timedelta(seconds=2), 220)
+        _seed_live(jit, peer, t_60 - timedelta(seconds=1), 320)
+        jit.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+            _mk_rcpt(src, t0, t_60 + timedelta(seconds=2), emitted_at=t_60 + timedelta(seconds=2))
+        )
+        jit.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(_mk_rcpt(peer, t0, t_60, emitted_at=t_60))
+        r_jit = run_dnpl_alert_check(jit, now=t_60, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        assert r_jit["status"] == "ok" and r_jit["sources"][src]["stop_superseded_by_recovery"] is True
+
+        # Future live marker path: valid clean receipt [T, T+60] at T+60 + future live marker T+120 must NOT clear.
+        reset_dnpl_alert_monitor_fallback_state()
+        lm = _FakeRedis()
+        _warm(lm, t0)
+        _seed_live(lm, src, t0 - timedelta(seconds=1), 200)
+        _seed_live(lm, peer, t0 - timedelta(seconds=1), 300)
+        lm.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(_mk_rcpt(src, t0 - timedelta(seconds=60), t0))
+        lm.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(_mk_rcpt(peer, t0 - timedelta(seconds=60), t0))
+        run_dnpl_alert_check(lm, now=t0, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+        _seed_stop(lm, src, t0 - timedelta(seconds=5))
+        _seed_live(lm, src, t0 + timedelta(seconds=120), 220)
+        _seed_live(lm, peer, t_60 - timedelta(seconds=1), 320)
+        lm.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(_mk_rcpt(src, t0, t_60, emitted_at=t_60))
+        lm.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(_mk_rcpt(peer, t0, t_60, emitted_at=t_60))
+        lm_pings: list[str] = []
+        r_lm = run_dnpl_alert_check(
+            lm,
+            now=t_60,
+            ping_ok=lambda _e, _p=lm_pings: (_p.append("ok") or True),
+            ping_fail=lambda _e, _p=lm_pings: (_p.append("fail") or True),
+        )
+        assert r_lm["status"] == "alert" and r_lm["sources"][src]["stop_superseded_by_recovery"] is False
+        assert lm_pings == ["fail"]
+
+        # Direct evaluate_dnpl_alert with caller-supplied last_frame_age_s=0.0 and future published_at also blocked.
+        direct_res = evaluate_dnpl_alert(
+            {
+                "bound": True,
+                "sources": {
+                    src: {
+                        "bound": True,
+                        "authority_state": "stopped",
+                        "incarnation": 4,
+                        "frames_published_total": 220,
+                        "last_frame_published_at": (t_60 + timedelta(seconds=60)).isoformat(),
+                        "last_frame_age_s": 0.0,
+                        "reported_at": (t0 - timedelta(seconds=5)).isoformat(),
+                        "reason": "identity_changed",
+                    },
+                    peer: {
+                        "bound": True,
+                        "authority_state": "ready",
+                        "incarnation": 4,
+                        "frames_published_total": 320,
+                        "last_frame_published_at": (t_60 - timedelta(seconds=1)).isoformat(),
+                    },
+                },
+            },
+            {
+                src: _mk_rcpt(src, t0, t_60, emitted_at=t_60),
+                peer: _mk_rcpt(peer, t0, t_60, emitted_at=t_60),
+            },
+            None,
+            now=t_60,
+        )
+        assert direct_res["status"] == "alert"
+        assert direct_res["sources"][src]["stop_superseded_by_recovery"] is False
+
+        # 3. Pending-alarm (active outage, no stop marker) path: future receipt or future marker must NOT clear.
+        for case in ("future_receipt_60", "future_receipt_600", "future_live_marker"):
+            reset_dnpl_alert_monitor_fallback_state()
+            pend = _FakeRedis()
+            _warm(pend, t0)
+            st = json.loads(pend.data[MONITOR_STATE_REDIS_KEY])
+            st["active_outage"] = True
+            st["outage_opened_at"] = (t0 - timedelta(seconds=5)).isoformat()
+            st["recovery_after"] = (t0 - timedelta(seconds=5)).isoformat()
+            st["outage_category"] = "preview_errors"
+            st["fail_acknowledged"] = True
+            pend.data[MONITOR_STATE_REDIS_KEY] = json.dumps(st)
+            _seed_live(pend, peer, t0 - timedelta(seconds=1), 320)
+            pend.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{peer}"] = json.dumps(
+                _mk_rcpt(peer, t0 - timedelta(seconds=60), t0)
+            )
+            if case == "future_live_marker":
+                _seed_live(pend, src, t0 + timedelta(seconds=60), 220)
+                pend.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                    _mk_rcpt(src, t0 - timedelta(seconds=5), t0)
+                )
+            else:
+                off_s = 60 if case == "future_receipt_60" else 600
+                _seed_live(pend, src, t0 - timedelta(seconds=1), 220)
+                pend.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                    _mk_rcpt(src, t0 + timedelta(seconds=off_s - 60), t0 + timedelta(seconds=off_s))
+                )
+            pend_pings: list[str] = []
+            r_pend = run_dnpl_alert_check(
+                pend,
+                now=t0,
+                ping_ok=lambda _e, _p=pend_pings: (_p.append("ok") or True),
+                ping_fail=lambda _e, _p=pend_pings: (_p.append("fail") or True),
+            )
+            assert r_pend["status"] == "alert", (src, case, r_pend)
+            assert "ok" not in pend_pings, (src, case, pend_pings)

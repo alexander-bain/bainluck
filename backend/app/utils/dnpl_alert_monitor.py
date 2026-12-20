@@ -53,6 +53,7 @@ from typing import Any, Callable, Optional
 
 from app.utils.dnpl_authority_registry import (
     PREVIEW_AUTHORITY_HEALTH_SOURCES,
+    PREVIEW_AUTHORITY_MAX_FUTURE_SKEW_S,
     read_preview_authority_health,
 )
 from app.utils.heartbeat import ping_heartbeat, ping_heartbeat_fail
@@ -1458,6 +1459,7 @@ CROSS_WORKER_CONTINUITY_GAP_S = 65.0
 STATE_CONTINUITY_GAP_S = 90.0
 MAX_LIVE_MARKER_AGE_S = 180.0
 MAX_RECEIPT_AGE_S = 180.0
+MAX_FUTURE_CLOCK_SKEW_S = PREVIEW_AUTHORITY_MAX_FUTURE_SKEW_S
 FROZEN_COUNTER_WINDOW_S = 180.0
 BETTERSTACK_PERIOD_S = 180
 BETTERSTACK_GRACE_S = 60
@@ -1838,12 +1840,17 @@ def _evaluate_source(
     else:
         live_age_s = None
 
+    live_not_future = (
+        published_at is not None
+        and (published_at - now).total_seconds() <= MAX_FUTURE_CLOCK_SKEW_S
+    )
     live_fresh = (
         bound
         and authority_state == "ready"
         and count is not None
         and count > 0
         and published_at is not None
+        and live_not_future
         and live_age_s is not None
         and live_age_s <= MAX_LIVE_MARKER_AGE_S
     )
@@ -1882,8 +1889,13 @@ def _evaluate_source(
             and r_refused is not None
         )
         if receipt_ts is not None:
+            receipt_future = any(
+                (dt - now).total_seconds() > MAX_FUTURE_CLOCK_SKEW_S
+                for dt in (receipt_window_start, receipt_window_end, receipt_emitted_at)
+                if dt is not None
+            )
             receipt_age_s = max(0.0, (now - receipt_ts).total_seconds())
-            receipt_fresh = receipt_valid and receipt_age_s <= MAX_RECEIPT_AGE_S
+            receipt_fresh = receipt_valid and (not receipt_future) and receipt_age_s <= MAX_RECEIPT_AGE_S
 
     receipt_missing = (not receipt_present) or (not receipt_valid)
     receipt_stale = receipt_valid and (not receipt_fresh)
@@ -2252,7 +2264,7 @@ def evaluate_dnpl_alert(
                 next_sources[src].pop("clean_window_start", None)
             s_health = health["sources"].get(src)
             p_dt = _parse_iso_dt(s_health.get("last_frame_published_at")) if isinstance(s_health, dict) else None
-            if p_dt is not None:
+            if p_dt is not None and (p_dt - now).total_seconds() <= MAX_FUTURE_CLOCK_SKEW_S:
                 pub_dts.append(p_dt)
                 next_sources[src]["clean_published_at"] = p_dt.isoformat()
             else:

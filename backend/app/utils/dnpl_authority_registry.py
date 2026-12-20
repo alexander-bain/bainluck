@@ -364,6 +364,7 @@ PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX = "bainluck:preview_authority_stopped:"
 PREVIEW_AUTHORITY_HEALTH_TTL_S = 300
 PREVIEW_AUTHORITY_LIVE_KEY_PREFIX = "bainluck:preview_authority_live:"
 PREVIEW_AUTHORITY_LIVE_TTL_S = 180
+PREVIEW_AUTHORITY_MAX_FUTURE_SKEW_S = 5.0
 PREVIEW_AUTHORITY_MARKER_TIMEOUT_S = 0.5
 PREVIEW_AUTHORITY_HEALTH_SOURCES = ("kalshi", "polymarket")
 ALLOWED_HALT_REASONS: frozenset[str] = frozenset(
@@ -489,11 +490,14 @@ def read_preview_authority_health(
         published_at = _marker_time(live.get("last_frame_published_at"))
         incarnation = live.get("incarnation")
         count = live.get("frames_published_total")
-        age_s = max(0.0, (now - published_at).total_seconds()) if published_at is not None else None
+        raw_age_s = (now - published_at).total_seconds() if published_at is not None else None
+        age_s = max(0.0, raw_age_s) if raw_age_s is not None else None
         recent = (
             live.get("bound") is True and live.get("authority_state") == "ready"
             and type(incarnation) is int and incarnation >= 0
             and type(count) is int and count > 0 and published_at is not None
+            and raw_age_s is not None
+            and raw_age_s >= -PREVIEW_AUTHORITY_MAX_FUTURE_SKEW_S
             and age_s is not None and age_s <= PREVIEW_AUTHORITY_LIVE_TTL_S
         )
         source = {
