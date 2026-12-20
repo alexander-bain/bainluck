@@ -1207,6 +1207,13 @@ function makeExtraSummary() {
     peer_matched_items: 0,
     peer_agreement_rate: null,
     answer_counts: { great: 10, keep: 40, fix: 0, dull: 0, drop: 0 },
+    ideas_summary: {
+      batch_id: EXTRA_BATCH_ID,
+      grader: "user:acct-a",
+      answered_items: 40,
+      total_items: 40,
+      counts: { great: 10, plain_keep: 30, fix: 0, dull: 0, drop: 0 },
+    },
     check_performance: {
       planted_seen: 0,
       planted_caught: 0,
@@ -1465,6 +1472,13 @@ test("valid Great inclusive-keep summary finishes cleanly on both Pairs (5 great
         great_count: 1,
         keep_count: 40,
         answer_counts: { great: 1, keep: 40, fix: 0, dull: 0, drop: 0 },
+        ideas_summary: {
+          batch_id: EXTRA_BATCH_ID,
+          grader: "user:acct-a",
+          answered_items: 40,
+          total_items: 40,
+          counts: { great: 1, plain_keep: 39, fix: 0, dull: 0, drop: 0 },
+        },
         labelers: [
           {
             grader: "user:acct-a",
