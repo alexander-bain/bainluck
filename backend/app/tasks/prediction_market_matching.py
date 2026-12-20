@@ -9399,15 +9399,23 @@ async def _find_matching_event(
     if result:
         return result
 
-    # ── Pass 1b (#8440): the venue's names EXTEND ours ─────────────────
+    # ── Pass 1b (#8440 / #16284): the venue's names EXTEND ours ────────
     extension_candidates = await _venue_name_extension_candidates(
         session, matchup, market, past_cutoff,
     )
     if receipt is not None:
         receipt.detail["venue_name_extension_candidates"] = len(extension_candidates)
+    extension_tie: list = []
     result = _score_candidates(
-        extension_candidates, matchup, market, now, scoring_ref, receipt=receipt
+        extension_candidates, matchup, market, now, scoring_ref, receipt=receipt,
+        refuse_ties=True, tie_out=extension_tie,
     )
+    if extension_tie:
+        logger.info(
+            "Venue-name-extension refused ambiguous tie for %s '%s' (%d tied candidates)",
+            market.source, market.name, len(extension_tie),
+        )
+        return None
     if result:
         logger.info(
             "Venue-name-extension matched %s '%s' → event %d (%s vs %s)",
@@ -9921,6 +9929,8 @@ def _same_fixture_twin(idless_event, sportsbook_event) -> bool:
 def _score_candidates(
     candidates, matchup, market, now, game_date_override=None, *, receipt=None,
     allow_unclassified_bucket: bool = False,
+    refuse_ties: bool = False,
+    tie_out: list | None = None,
 ):
     """Score candidate events and return the best match (or None).
 
@@ -10218,6 +10228,28 @@ def _score_candidates(
         if receipt is not None:
             receipt.detail["score_floor"] = 21
         return None
+
+    # #16284: on the venue-name-extension lookup path (refuse_ties=True), never
+    # guess between equally-best candidates after the #13142 sportsbook preference.
+    if refuse_ties and best_match is not None and best_event is not None:
+        best_is_sb = _is_sportsbook_row(best_event)
+        tied = [
+            (e, entry)
+            for e, entry in considered_matches
+            if entry["score"] == best_match["score"]
+            and (not best_is_sb or _is_sportsbook_row(e))
+        ]
+        if len(tied) > 1:
+            if tie_out is not None:
+                tie_out.extend(e.id for e, _entry in tied)
+            tied_ids = {e.id for e, _entry in tied}
+            for t in traces:
+                if t.verdict != "considered":
+                    continue
+                t.verdict = (
+                    "ambiguous_tie" if t.event_id in tied_ids else "lower_score"
+                )
+            return None
 
     for t in traces:
         if t.verdict != "considered":

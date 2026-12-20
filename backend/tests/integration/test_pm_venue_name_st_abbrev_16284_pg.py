@@ -177,14 +177,34 @@ class TestNegativeAndSafetyControls:
         assert await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)")) is None
 
     async def test_ambiguous_multiple_matches_stay_unlinked(self, pg):
-        # Two identical-timestamp equally-scoring rows in the same window must
-        # refuse to guess. Currently FAILS (pre-existing gap in _score_candidates
-        # on master too: picks the first candidate instead of returning None).
+        # Two identical-timestamp equally-scoring rows in Pass 1b must refuse
+        # to guess and must not fall through to Pass 2 (#16284).
         await _event(pg, 40, "Cedar Valley", "Alder St.", at=GAME)
         await _event(pg, 41, "Cedar Valley", "Alder St.", at=GAME)
         assert await _extension_ids(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)")) == [40, 41]
         picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)"))
         assert picked is None
+
+    async def test_unequal_timestamps_pick_closer_row_not_tie(self, pg):
+        await _event(pg, 42, "Cedar Valley", "Alder St.", at=GAME + timedelta(hours=1))
+        await _event(pg, 43, "Cedar Valley", "Alder St.", at=GAME)
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)"))
+        assert picked is not None
+        assert picked["event_id"] == 43
+
+    async def test_sportsbook_and_idless_twin_prefers_sportsbook_not_tie(self, pg):
+        await _event(pg, 44, "Cedar Valley", "Alder St.", at=GAME)
+        await pg.execute(
+            text(
+                "INSERT INTO events (id, sport_id, external_id, home_team_name, away_team_name, "
+                "commence_time, status) VALUES (45, :sp, NULL, 'Cedar Valley', 'Alder St.', :t, 'scheduled')"
+            ),
+            {"sp": WNCAAB, "t": GAME},
+        )
+        await pg.commit()
+        picked = await _find(pg, _market("Cedar Valley Hawks vs. Alder State Wolves (W)"))
+        assert picked is not None
+        assert picked["event_id"] == 44
 
     async def test_wrong_sport_is_refused_by_scoring(self, pg):
         await _event(pg, 50, "Cedar Valley", "Alder St.", sport=OTHER_SPORT)
