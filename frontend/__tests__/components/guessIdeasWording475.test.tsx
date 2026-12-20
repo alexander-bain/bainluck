@@ -4992,6 +4992,11 @@ test.each([
             ...baseSummary,
             keep_count: total - 1,
             answer_counts: { great: 0, keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            labelers: baseSummary.labelers.map((row) => ({
+              ...row,
+              keep_count: total - 1,
+              answer_counts: { great: 0, keep: total - 1, fix: 1, dull: 0, drop: 0 },
+            })),
             ideas_summary: {
               ...baseSummary.ideas_summary,
               counts: { great: 0, plain_keep: total - 1, fix: 1, dull: 0, drop: 0 },
