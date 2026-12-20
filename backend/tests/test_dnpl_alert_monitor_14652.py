@@ -2311,6 +2311,155 @@ def test_client_or_process_replacement_withholds_ok_even_after_pre_failure_advan
         thread.join(timeout=2.0)
 
 
+@pytest.mark.parametrize("worker_count", [1, 2, 3])
+def test_alternating_workers_make_progress_and_catch_missed_failure_write(monkeypatch, worker_count):
+    """Coordinator CHANGES (PR #16280 comment 7878163153): rotating realtime workers."""
+    hits: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    class _SharedFakeRedis(_FakeRedis):
+        def __init__(self, shared_data: dict[str, str]):
+            super().__init__()
+            self.data = shared_data
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+
+    def _rcpt(source: str, w_start: datetime, w_end: datetime, *, published: int = 25, committed: int = 20) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": published,
+            "committed": committed,
+            "preview_errors": 0,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    def _seed_at(shared: dict[str, str], ts: datetime, count: int) -> None:
+        for idx, src in enumerate(("kalshi", "polymarket")):
+            shared[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+                "bound": True, "authority_state": "ready", "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=10)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+            shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                _rcpt(src, ts - timedelta(seconds=65), ts - timedelta(seconds=5))
+            )
+
+    try:
+        # 1. 12 consecutive 60s ticks across worker_count rotating clients sharing one Redis dict:
+        #    first 2 polls establish the baseline, then 10 OKs follow.
+        shared: dict[str, str] = {}
+        workers = [_SharedFakeRedis(shared) for _ in range(worker_count)]
+        statuses: list[str] = []
+        for tick in range(12):
+            ts = T0 + timedelta(seconds=tick * 60)
+            _seed_at(shared, ts, 100 + tick * 25)
+            out = run_dnpl_alert_check(workers[tick % worker_count], now=ts)
+            statuses.append(out["status"])
+        assert statuses[:2] == ["baseline_pending", "baseline_pending"]
+        assert statuses[2:] == ["ok"] * 10
+        assert hits == ["/poll"] * 10
+
+        if worker_count == 3:
+            # 2. Continuous quiet period across 3 rotating workers -> 6/6 OK, zero FAIL.
+            hits.clear()
+            for src in ("kalshi", "polymarket"):
+                shared.pop(f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}", None)
+            for tick in range(12, 18):
+                ts = T0 + timedelta(seconds=tick * 60)
+                for src in ("kalshi", "polymarket"):
+                    shared[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                        _rcpt(src, ts - timedelta(seconds=65), ts - timedelta(seconds=5), published=0, committed=0)
+                    )
+                q = run_dnpl_alert_check(workers[tick % 3], now=ts)
+                assert q["status"] == "ok"
+                assert q["category"] == "quiet_period_ok"
+                assert q["ok_ping_sent"] is True
+            assert hits == ["/poll"] * 6
+
+            # 3. Outage recovery across 3 rotating workers -> converges cleanly without starving.
+            hits.clear()
+            shared.clear()
+            reset_dnpl_alert_monitor_fallback_state()
+            workers = [_SharedFakeRedis(shared) for _ in range(3)]
+            t_out = T0 + timedelta(seconds=2000)
+            assert run_dnpl_alert_check(workers[0], now=t_out)["fail_ping_delivered"] is True
+            assert run_dnpl_alert_check(workers[1], now=t_out + timedelta(seconds=60))["deduplicated"] is True
+            _seed_at(shared, t_out + timedelta(seconds=120), 500)
+            rec = run_dnpl_alert_check(workers[2], now=t_out + timedelta(seconds=120))
+            assert rec["status"] == "ok"
+            assert rec["ok_ping_sent"] is True
+            assert hits == ["/poll/fail", "/poll"]
+
+            # 4. Missed failure write across rotating workers (healthy at -25s, advance at -10s,
+            #    worker 0 fails MGET+SET at 0s, worker 1 polls at +60s) -> holds OK, then converges.
+            hits.clear()
+            shared.clear()
+            reset_dnpl_alert_monitor_fallback_state()
+            workers = [_SharedFakeRedis(shared) for _ in range(3)]
+            t_base = T0 + timedelta(seconds=4000)
+            for idx, offset_s in enumerate((-145, -85, -25)):
+                ts = t_base + timedelta(seconds=offset_s)
+                _seed_at(shared, ts, 600 + idx * 30)
+                res_s = run_dnpl_alert_check(workers[0], now=ts)
+                if offset_s == -25:
+                    assert res_s["status"] == "ok"
+            _seed_at(shared, t_base, 700)
+            saved_state_only = shared[MONITOR_STATE_REDIS_KEY]
+            ok_before = hits.count("/poll")
+
+            workers[0].fail_mget = True
+            workers[0].fail_set = True
+            fail_res = run_dnpl_alert_check(workers[0], now=t_base)
+            assert fail_res["status"] == "alert"
+            assert fail_res["fail_ping_delivered"] is True
+            workers[0].fail_mget = False
+            workers[0].fail_set = False
+            shared[MONITOR_STATE_REDIS_KEY] = saved_state_only
+
+            w1 = run_dnpl_alert_check(workers[1], now=t_base + timedelta(seconds=60))
+            assert w1["status"] == "baseline_pending"
+            assert w1["category"] == "stale_monitor_state"
+            assert w1["ok_ping_sent"] is False
+            assert hits.count("/poll") == ok_before
+
+            # Workers 2 and 0 converge to genuine recovery on consecutive 60s ticks without moving baseline.
+            _seed_at(shared, t_base + timedelta(seconds=120), 750)
+            w2 = run_dnpl_alert_check(workers[2], now=t_base + timedelta(seconds=120))
+            assert w2["status"] == "baseline_pending"
+            _seed_at(shared, t_base + timedelta(seconds=180), 800)
+            w3 = run_dnpl_alert_check(workers[0], now=t_base + timedelta(seconds=180))
+            assert w3["status"] == "ok"
+            assert w3["ok_ping_sent"] is True
+            assert hits.count("/poll") == ok_before + 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
 @pytest.mark.parametrize("stopped_source", ["kalshi", "polymarket"])
 def test_second_stop_during_outage_requires_clean_window_after_latest_stop(monkeypatch, stopped_source):
     """Checker FAIL Case 2 (PR #16280 comment 7877690735) via real HTTP sender callbacks."""

@@ -62,6 +62,7 @@ _FALLBACK_LOCK = threading.Lock()
 _FALLBACK_STATES: "OrderedDict[tuple[int, str], tuple[Optional[weakref.ref[Any]], dict[str, Any]]]" = OrderedDict()
 _CLIENT_INSTANCE_IDS: "OrderedDict[int, tuple[Optional[weakref.ref[Any]], str]]" = OrderedDict()
 MONITOR_INTERVAL_S = 60
+CROSS_WORKER_CONTINUITY_GAP_S = 65.0
 STATE_CONTINUITY_GAP_S = 90.0
 MAX_LIVE_MARKER_AGE_S = 180.0
 MAX_RECEIPT_AGE_S = 180.0
@@ -915,45 +916,46 @@ def run_dnpl_alert_check(
     if not state_record_missing:
         prev_instance_id = previous_state.get("monitor_instance_id")
         prev_updated_at = _parse_iso_dt(previous_state.get("state_updated_at"))
-        if not isinstance(prev_instance_id, str) or prev_instance_id != instance_id:
-            # Any client or process replacement breaks continuity as a class: a
-            # failed write from the prior instance cannot be ruled out from Redis alone.
-            state_continuity_broken = True
-        elif prev_updated_at is None:
+        if prev_updated_at is None:
             state_continuity_broken = True
         else:
             gap_s = (now - prev_updated_at).total_seconds()
             if gap_s >= STATE_CONTINUITY_GAP_S:
                 state_continuity_broken = True
             elif (
-                gap_s > float(MONITOR_INTERVAL_S)
-                and previous_state.get("active_outage") is not True
+                previous_state.get("active_outage") is not True
                 and previous_state.get("baseline_pending") is not True
             ):
-                # Delayed preceding healthy tick + missed write can fit inside 90s; if
-                # >60s elapsed and no new minute receipt rolled for >75s on a source, treat
-                # continuity as broken rather than re-approving unchanged evidence.
-                prev_sources_map = (
-                    previous_state.get("sources")
-                    if isinstance(previous_state.get("sources"), dict)
-                    else {}
-                )
-                for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
-                    prev_src_entry = prev_sources_map.get(src)
-                    if not isinstance(prev_src_entry, dict):
-                        continue
-                    prev_w_end = _parse_iso_dt(prev_src_entry.get("last_receipt_window_end"))
-                    if prev_w_end is None:
-                        continue
-                    rcpt = receipts.get(src)
-                    cur_w_end = (
-                        _parse_iso_dt(rcpt.get("window_end"))
-                        if isinstance(rcpt, dict) and rcpt.get("source") == src
-                        else None
+                instance_changed = not isinstance(prev_instance_id, str) or prev_instance_id != instance_id
+                if instance_changed and gap_s > CROSS_WORKER_CONTINUITY_GAP_S:
+                    # A different healthy worker arriving past the normal 60s cadence
+                    # (+5s jitter) cannot rule out a missed write on the prior worker.
+                    state_continuity_broken = True
+                elif gap_s > float(MONITOR_INTERVAL_S):
+                    # Delayed preceding healthy tick + missed write can fit inside 90s; if
+                    # >60s elapsed and no new minute receipt rolled for >75s on a source, treat
+                    # continuity as broken rather than re-approving unchanged evidence.
+                    prev_sources_map = (
+                        previous_state.get("sources")
+                        if isinstance(previous_state.get("sources"), dict)
+                        else {}
                     )
-                    if cur_w_end is not None and cur_w_end <= prev_w_end and (now - cur_w_end).total_seconds() > float(MONITOR_INTERVAL_S) + 15.0:
-                        state_continuity_broken = True
-                        break
+                    for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
+                        prev_src_entry = prev_sources_map.get(src)
+                        if not isinstance(prev_src_entry, dict):
+                            continue
+                        prev_w_end = _parse_iso_dt(prev_src_entry.get("last_receipt_window_end"))
+                        if prev_w_end is None:
+                            continue
+                        rcpt = receipts.get(src)
+                        cur_w_end = (
+                            _parse_iso_dt(rcpt.get("window_end"))
+                            if isinstance(rcpt, dict) and rcpt.get("source") == src
+                            else None
+                        )
+                        if cur_w_end is not None and cur_w_end <= prev_w_end and (now - cur_w_end).total_seconds() > float(MONITOR_INTERVAL_S) + 15.0:
+                            state_continuity_broken = True
+                            break
 
     if state_continuity_broken:
         previous_state = dict(previous_state)
