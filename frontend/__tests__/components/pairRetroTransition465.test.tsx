@@ -3347,8 +3347,8 @@ test("after 422 on card 21 at 20/33 with withdrawn_triples 1 unchanged, swap to 
 });
 
 test.each([
-  { name: "accepts drop of 3 (10 -> 7)", nextCompleted: 7, shouldAccept: true },
-  { name: "rejects drop of 4 (10 -> 6)", nextCompleted: 6, shouldAccept: false },
+  { name: "rejects drop of 3 (10 -> 7)", nextCompleted: 7, shouldAccept: false },
+  { name: "accepts drop of 2 (10 -> 8)", nextCompleted: 8, shouldAccept: true },
 ])("0 -> 1 withdrawal after 10 singles $name", async ({ nextCompleted, shouldAccept }) => {
   const singles = makeSingles(12);
   const meta33 = { ...META, total_items: 33, completed_count: 9, withdrawn_triples: 0 };
@@ -3507,7 +3507,7 @@ test.each([
         detailCalls += 1;
         if (detailCalls === 1) {
           return {
-            ...makeDetail(beforeC, [staleSingle]),
+            ...makeDetail(beforeC, [staleSingle, { ...singles[9], position: 10 }]),
             total_items: 15,
             withdrawn_triples: beforeW,
           };
@@ -3575,7 +3575,7 @@ test.each([
         detailCalls += 1;
         if (detailCalls === 1) {
           return {
-            ...makeDetail(beforeC, [currentSingle]),
+            ...makeDetail(beforeC, [currentSingle, { ...singles[7], position: beforeC + 2 }]),
             total_items: 15,
             withdrawn_triples: beforeW,
           };
@@ -3903,6 +3903,146 @@ test.each([
       } else {
         expect(host.textContent).toContain("Invented single 9");
       }
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
+
+test.each([
+  { role: "owner" as const, outcome: "409" as const, nextCompleted: 7, shouldAccept: false },
+  { role: "labeler" as const, outcome: "409" as const, nextCompleted: 7, shouldAccept: false },
+  { role: "owner" as const, outcome: "200" as const, nextCompleted: 7, shouldAccept: false },
+  { role: "labeler" as const, outcome: "200" as const, nextCompleted: 8, shouldAccept: true },
+])(
+  "singles screen 9/15 with 1 pending single ($role, $outcome -> w=0->1, $nextCompleted/15)",
+  async ({ role, outcome, nextCompleted, shouldAccept }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const singles = makeSingles(10);
+      const pairs = makePairs(5);
+      const meta15 = { ...META, total_items: 15, completed_count: 9, withdrawn_triples: 0 };
+      let detailCalls = 0;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return { grader: "user:acct-a", batches: [meta15] };
+        }
+        if (path === batchDetailPath(BATCH_ID)) {
+          detailCalls += 1;
+          if (detailCalls === 1) {
+            return { ...makeDetail(9, [singles[9]]), total_items: 15, withdrawn_triples: 0 };
+          }
+          return {
+            ...makeDetail(
+              nextCompleted,
+              nextCompleted === 7
+                ? [{ ...singles[0], position: 1, card: { ...singles[0].card, title: "Old single 1" } }]
+                : pairs.slice(0, 4),
+            ),
+            total_items: 15,
+            withdrawn_triples: 1,
+          };
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write.mockImplementationOnce(async (_url, _secret, req) => {
+        if (outcome === "409") {
+          return {
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+          };
+        }
+        return makeReceipt(req);
+      });
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Great");
+
+      expect(detailCalls).toBe(2);
+      if (shouldAccept) {
+        expect(host.textContent).toContain("Pair left 1");
+      } else {
+        expect(host.textContent).not.toContain("Old single 1");
+        expect(host.textContent).toContain("Load next cards");
+      }
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      mockAccess = prevAccess;
+    }
+  },
+);
+
+test.each([
+  { role: "owner" as const, firstRead: "direct" as const },
+  { role: "labeler" as const, firstRead: "direct" as const },
+  { role: "owner" as const, firstRead: "lost" as const },
+  { role: "labeler" as const, firstRead: "wrong_grader" as const },
+])(
+  "generic 409 Already saved on whole 11 at 10/15 accepts valid 8/15 after withdrawal ($role, $firstRead)",
+  async ({ role, firstRead }) => {
+    const prevAccess = mockAccess;
+    mockAccess = role;
+    try {
+      const pairs = makePairs(5);
+      const meta15 = { ...META, total_items: 15, completed_count: 10, withdrawn_triples: 0 };
+      const validDetail = {
+        ...makeDetail(
+          8,
+          pairs.slice(1).map((p, idx) => ({
+            ...p,
+            position: 9 + idx,
+            card: {
+              ...p.card,
+              card_a: { ...p.card.card_a, title: `Valid whole ${idx + 1}` },
+            },
+          })),
+        ),
+        total_items: 15,
+        withdrawn_triples: 1,
+      };
+      let detailCalls = 0;
+
+      read.mockImplementation(async (path: string) => {
+        if (path.startsWith(batchesPath(true))) {
+          return { grader: "user:acct-a", batches: [meta15] };
+        }
+        if (path === batchDetailPath(BATCH_ID)) {
+          detailCalls += 1;
+          if (detailCalls === 1) {
+            return { ...makeDetail(10, pairs), total_items: 15, withdrawn_triples: 0 };
+          }
+          if (detailCalls === 2 && firstRead === "lost") {
+            throw new Error("Network disconnected");
+          }
+          if (detailCalls === 2 && firstRead === "wrong_grader") {
+            return { ...validDetail, grader: "user:acct-other" };
+          }
+          return validDetail;
+        }
+        throw new Error(`Unexpected GET ${path}`);
+      });
+      write.mockImplementationOnce(async () => ({
+        ok: false,
+        status: 409,
+        text: async () => JSON.stringify({ detail: "Already saved." }),
+      }));
+
+      await renderPage();
+      await clickButton("Continue");
+      await dismissGuideIfShown();
+      await clickButton("Great");
+
+      if (firstRead !== "direct") {
+        expect(host.textContent).toContain("Load next cards");
+        await clickButton("Load next cards");
+      }
+      expect(host.textContent).toContain("Valid whole 1");
+      expect(write).toHaveBeenCalledTimes(1);
     } finally {
       mockAccess = prevAccess;
     }
