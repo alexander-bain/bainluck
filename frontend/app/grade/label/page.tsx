@@ -710,9 +710,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             refreshedEntry !== undefined &&
             refreshedEntry.raw_completed_count < expectedSummaryDone;
           if (!refreshedEntry || graderChanged || withdrawnChanged || progressAhead || summaryRegressed) {
-            if (!refreshedEntry || graderChanged || withdrawnChanged) {
-              pendingIdeasReconcileOptsRef.current = null;
-            }
             activeDetailInvalidated = true;
             detailRequest.current += 1;
             summaryRequest.current += 1;
@@ -737,12 +734,21 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         ) {
           ideasBatchGraderRef.current = null;
         }
-        if (
-          !nextListingGrader ||
-          (pendingIdeasReconcileOptsRef.current &&
-            pendingIdeasReconcileOptsRef.current.grader !== nextListingGrader)
-        ) {
-          pendingIdeasReconcileOptsRef.current = null;
+        const pendingRef = pendingIdeasReconcileOptsRef.current;
+        if (pendingRef) {
+          const pendingEntry = nextListedProgress.get(pendingRef.batchId);
+          const pendingWithdrawnChanged =
+            activeDetailRef.current?.batchId === pendingRef.batchId &&
+            typeof pendingEntry?.withdrawn_triples === "number" &&
+            pendingEntry.withdrawn_triples !== (activeDetailRef.current.withdrawnTriples ?? 0);
+          if (
+            !nextListingGrader ||
+            pendingRef.grader !== nextListingGrader ||
+            !pendingEntry ||
+            pendingWithdrawnChanged
+          ) {
+            pendingIdeasReconcileOptsRef.current = null;
+          }
         }
         listingGraderRef.current = nextListingGrader;
         if (typeof res.daily_streak === "number") {
