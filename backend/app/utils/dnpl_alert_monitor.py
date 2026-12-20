@@ -84,6 +84,7 @@ local expected_tok = tostring(ARGV[5] or '')
 local new_epoch = tonumber(ARGV[6]) or 0
 local new_acked = tonumber(ARGV[7]) or 0
 local new_outage_id = tostring(ARGV[8] or '')
+local new_fp = tostring(ARGV[9] or '')
 
 if not cur_raw then
   redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
@@ -105,10 +106,16 @@ local old_ms = tonumber(cur.state_updated_at_ms) or 0
 local old_active = (cur.active_outage == true) and 1 or 0
 local old_acked = (cur.fail_acknowledged == true) and 1 or 0
 local old_outage_id = tostring(cur.outage_id or '')
+local old_fp = tostring(cur.outage_fingerprint or '')
 local old_tok = tostring(cur.state_token or '')
 
 if new_ms < old_ms then
   return 0
+end
+if new_active == 1 and old_active == 1 and old_acked == 1
+   and old_outage_id ~= '' and new_outage_id ~= old_outage_id
+   and old_fp ~= '' and new_fp == old_fp then
+  return 3
 end
 if new_active == 1 and new_acked == 1 then
   if old_active == 0 then
@@ -196,6 +203,7 @@ def _persist_monitor_state_monotonic(
     new_acked = next_state.get("fail_acknowledged") is True
     new_epoch = _nonneg_int(next_state.get("fail_retry_epoch")) or 0
     new_outage_id = str(next_state.get("outage_id") or "")
+    new_fp = str(next_state.get("outage_fingerprint") or "")
     written_token = uuid.uuid4().hex
     next_state["state_updated_at"] = now_dt.isoformat()
     next_state["state_updated_at_ms"] = new_ms
@@ -217,12 +225,15 @@ def _persist_monitor_state_monotonic(
                 new_epoch,
                 1 if new_acked else 0,
                 new_outage_id,
+                new_fp,
             )
             res_code = int(res)
             if res_code == 1:
                 return ("written", written_token)
             if res_code == 2:
                 return ("needs_fresh_fail", "")
+            if res_code == 3:
+                return ("already_acked", "")
             return ("superseded", "")
         except Exception:
             logger.debug("dnpl_alert_monitor atomic state persist failed", exc_info=True)
@@ -258,7 +269,20 @@ def _persist_monitor_state_monotonic(
             old_active = existing.get("active_outage") is True
             old_acked = existing.get("fail_acknowledged") is True
             old_outage_id = str(existing.get("outage_id") or "")
+            old_fp = str(existing.get("outage_fingerprint") or "")
             old_tok = str(existing.get("state_token") or "")
+            if (
+                new_epoch >= old_epoch
+                and new_ms >= old_ms
+                and new_active
+                and old_active
+                and old_acked
+                and old_outage_id
+                and new_outage_id != old_outage_id
+                and old_fp
+                and new_fp == old_fp
+            ):
+                return ("already_acked", "")
             if new_epoch >= old_epoch and new_ms >= old_ms and new_active and new_acked:
                 if not old_active:
                     return ("needs_fresh_fail", "")
@@ -1495,6 +1519,10 @@ def run_dnpl_alert_check(
                 )
             if persist_status == "written":
                 redis_write_ok = True
+            elif persist_status == "already_acked":
+                superseded = True
+                deduplicated = True
+                confirmed_delivery = True
             elif persist_status == "superseded":
                 if expected_token == "__UNOBSERVED__":
                     # Unread Redis hit a higher epoch/timestamp: never silently drop
@@ -1523,7 +1551,7 @@ def run_dnpl_alert_check(
                         now,
                         expected_token=written_token,
                     )
-                    if ack_status in ("superseded", "needs_fresh_fail"):
+                    if ack_status in ("superseded", "needs_fresh_fail", "already_acked"):
                         superseded = True
                         confirmed_delivery = False
                     else:
