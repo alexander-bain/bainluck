@@ -38,6 +38,8 @@ import logging
 import re
 import threading
 import time
+import weakref
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -54,6 +56,9 @@ HEARTBEAT_ENV_VAR = "HEARTBEAT_URL_DNPL_PREVIEW"
 STARTUP_REBIND_HEARTBEAT_ENV_VAR = "HEARTBEAT_URL_DNPL_STARTUP_REBIND"
 MONITOR_STATE_REDIS_KEY = "bainluck:dnpl_alert_monitor:state"
 MONITOR_STATE_REDIS_TTL_S = 86400
+_FALLBACK_STATE_MAX_ENTRIES = 64
+_FALLBACK_LOCK = threading.Lock()
+_FALLBACK_STATES: "OrderedDict[tuple[int, str], tuple[Optional[weakref.ref[Any]], dict[str, Any]]]" = OrderedDict()
 MONITOR_INTERVAL_S = 60
 MAX_LIVE_MARKER_AGE_S = 180.0
 MAX_RECEIPT_AGE_S = 180.0
@@ -106,6 +111,68 @@ _STARTUP_REBIND_DISABLED_RE = re.compile(
     r"reason=(?P<reason>[^\s]+)\s+"
     r"fallback_mode=(?P<fallback_mode>[a-z0-9_:-]+)"
 )
+
+
+def reset_dnpl_alert_monitor_fallback_state() -> None:
+    """Clear the process-local outage/baseline fallback store (test helper)."""
+    with _FALLBACK_LOCK:
+        _FALLBACK_STATES.clear()
+
+
+def _fallback_key(redis_client: Any, env_var: str) -> tuple[int, str]:
+    return (id(redis_client), env_var)
+
+
+def _get_fallback_state(redis_client: Any, env_var: str) -> Optional[dict[str, Any]]:
+    key = _fallback_key(redis_client, env_var)
+    with _FALLBACK_LOCK:
+        entry = _FALLBACK_STATES.get(key)
+        if entry is None:
+            return None
+        ref, state = entry
+        if ref is not None and ref() is not redis_client:
+            _FALLBACK_STATES.pop(key, None)
+            return None
+        _FALLBACK_STATES.move_to_end(key)
+        return json.loads(json.dumps(state))
+
+
+def _set_fallback_state(redis_client: Any, env_var: str, state: dict[str, Any]) -> None:
+    key = _fallback_key(redis_client, env_var)
+    try:
+        ref: Optional[weakref.ref[Any]] = weakref.ref(redis_client)
+    except TypeError:
+        ref = None
+    snapshot = json.loads(json.dumps(state))
+    with _FALLBACK_LOCK:
+        _FALLBACK_STATES[key] = (ref, snapshot)
+        _FALLBACK_STATES.move_to_end(key)
+        while len(_FALLBACK_STATES) > _FALLBACK_STATE_MAX_ENTRIES:
+            _FALLBACK_STATES.popitem(last=False)
+
+
+def _clear_fallback_state(redis_client: Any, env_var: str) -> None:
+    key = _fallback_key(redis_client, env_var)
+    with _FALLBACK_LOCK:
+        entry = _FALLBACK_STATES.get(key)
+        if entry is not None:
+            ref, _ = entry
+            if ref is None or ref() is redis_client:
+                _FALLBACK_STATES.pop(key, None)
+
+
+def _receipt_window_after(
+    window_start: Optional[datetime],
+    window_end: Optional[datetime],
+    floor_dt: datetime,
+) -> bool:
+    return (
+        window_start is not None
+        and window_end is not None
+        and window_start >= floor_dt
+        and window_end > floor_dt
+        and window_end > window_start
+    )
 
 
 def _parse_iso_dt(value: Any) -> Optional[datetime]:
@@ -359,25 +426,6 @@ def _evaluate_source(
         and live_age_s <= MAX_LIVE_MARKER_AGE_S
     )
 
-    # Check stop marker vs publication timestamp.
-    stop_present = (
-        authority_state == "stopped"
-        or reported_at is not None
-        or stop_reason is not None
-    )
-    stop_active = False
-    stop_superseded_by_recovery = False
-    if stop_present:
-        if (
-            reported_at is not None
-            and published_at is not None
-            and reported_at < published_at
-            and live_fresh
-        ):
-            stop_superseded_by_recovery = True
-        else:
-            stop_active = True
-
     # Check per-source minute receipt freshness, completeness, and semantics.
     receipt_present = isinstance(receipt, dict)
     receipt_window_start: Optional[datetime] = None
@@ -416,6 +464,36 @@ def _evaluate_source(
     has_preview_errors = receipt_fresh and r_errors is not None and r_errors > 0
     has_authority_refused = receipt_fresh and r_refused is not None and r_refused > 0
 
+    # Check stop marker vs BOTH publication timestamp AND a clean positive receipt window.
+    stop_present = (
+        authority_state == "stopped"
+        or reported_at is not None
+        or stop_reason is not None
+    )
+    source_stop_at = reported_at if stop_present and reported_at is not None else None
+    stop_active = False
+    stop_superseded_by_recovery = False
+    if stop_present:
+        receipt_clean_after_stop = (
+            reported_at is not None
+            and receipt_fresh
+            and not has_preview_errors
+            and not has_authority_refused
+            and r_published is not None
+            and r_published > 0
+            and _receipt_window_after(receipt_window_start, receipt_window_end, reported_at)
+        )
+        if (
+            reported_at is not None
+            and published_at is not None
+            and published_at > reported_at
+            and live_fresh
+            and receipt_clean_after_stop
+        ):
+            stop_superseded_by_recovery = True
+        else:
+            stop_active = True
+
     quiet_period_ok = (
         receipt_fresh
         and r_committed == 0
@@ -423,6 +501,13 @@ def _evaluate_source(
         and r_errors == 0
         and r_refused == 0
         and not stop_active
+    )
+    # Track per-source latest failure timestamp so a second stop during one outage
+    # cannot clear on a clean window from before that source's latest failure.
+    prev_last_failure_at = (
+        _parse_iso_dt(prev_src.get("last_failure_at"))
+        if outage_opened_at is not None
+        else None
     )
     committed_only_fallback = (
         receipt_fresh
@@ -432,6 +517,13 @@ def _evaluate_source(
             or (r_refused is not None and r_refused > 0)
         )
     )
+    new_failure_ts: Optional[datetime] = None
+    if source_stop_at is not None and stop_active:
+        new_failure_ts = source_stop_at
+    elif (has_preview_errors or has_authority_refused or committed_only_fallback) and receipt_window_end is not None:
+        new_failure_ts = receipt_window_end
+    failure_candidates = [dt for dt in (prev_last_failure_at, new_failure_ts) if dt is not None]
+    latest_source_failure_at = max(failure_candidates) if failure_candidates else None
 
     # Track baseline for frozen-counter vs counter-reset detection.
     prev_count = _nonneg_int(prev_src.get("last_count"))
@@ -439,6 +531,10 @@ def _evaluate_source(
     prev_advanced_at = _parse_iso_dt(prev_src.get("last_advanced_at"))
 
     next_src = dict(prev_src)
+    if latest_source_failure_at is not None:
+        next_src["last_failure_at"] = latest_source_failure_at.isoformat()
+    else:
+        next_src.pop("last_failure_at", None)
     counter_reset = False
     counter_advanced = False
     frozen_counter = False
@@ -446,6 +542,7 @@ def _evaluate_source(
     if live_fresh and count is not None and published_at is not None:
         if prev_count is None or prev_published_at is None or prev_advanced_at is None:
             next_src = {
+                **next_src,
                 "last_count": count,
                 "last_published_at": published_at.isoformat(),
                 "last_advanced_at": now.isoformat(),
@@ -454,6 +551,7 @@ def _evaluate_source(
         elif count < prev_count and published_at > prev_published_at:
             counter_reset = True
             next_src = {
+                **next_src,
                 "last_count": count,
                 "last_published_at": published_at.isoformat(),
                 "last_advanced_at": now.isoformat(),
@@ -461,6 +559,7 @@ def _evaluate_source(
         elif count > prev_count:
             counter_advanced = True
             next_src = {
+                **next_src,
                 "last_count": count,
                 "last_published_at": published_at.isoformat(),
                 "last_advanced_at": now.isoformat(),
@@ -529,16 +628,13 @@ def _evaluate_source(
         return ({**base_info, "ok": False, "category": "stale_receipt", "reason": "minute_receipt_stale"}, next_src)
 
     # An active outage may only be cleared by fresh, bound, positive post-outage
-    # publishing evidence with zero preview errors and zero authority refusals.
-    if outage_opened_at is not None:
-        receipt_is_post_outage = (
-            receipt_window_start is not None
-            and receipt_window_end is not None
-            and receipt_window_start >= outage_opened_at
-            and receipt_window_end > outage_opened_at
-            and receipt_window_end > receipt_window_start
-        )
-        live_is_post_outage = published_at is not None and published_at > outage_opened_at
+    # publishing evidence with zero preview errors and zero authority refusals,
+    # strictly after both the outage start AND this source's own latest failure.
+    floor_candidates = [dt for dt in (outage_opened_at, prev_last_failure_at, source_stop_at) if dt is not None]
+    required_after = max(floor_candidates) if floor_candidates else None
+    if required_after is not None:
+        receipt_is_post_outage = _receipt_window_after(receipt_window_start, receipt_window_end, required_after)
+        live_is_post_outage = published_at is not None and published_at > required_after
         if not live_fresh or r_published is None or r_published <= 0:
             return (
                 {
@@ -630,6 +726,8 @@ def evaluate_dnpl_alert(
 
     failing = [src for src in PREVIEW_AUTHORITY_HEALTH_SOURCES if not src_results[src]["ok"]]
     if not failing:
+        for ns in next_sources.values():
+            ns.pop("last_failure_at", None)
         cats = {src_results[src]["category"] for src in PREVIEW_AUTHORITY_HEALTH_SOURCES}
         if "counter_reset_ok" in cats:
             overall = "counter_reset_ok"
@@ -645,6 +743,8 @@ def evaluate_dnpl_alert(
             "outage_fingerprint": None,
             "fail_acknowledged": False,
             "fail_attempts": 0,
+            "baseline_pending": False,
+            "baseline_observed_at": None,
             "last_unacked_outage": prev.get("last_unacked_outage"),
         }
         return {
@@ -732,6 +832,7 @@ def run_dnpl_alert_check(
     health = read_preview_authority_health(redis_client, now=now) if redis_client is not None else None
     receipts: dict[str, Optional[dict[str, Any]]] = {}
     previous_state: dict[str, Any] = {}
+    redis_state_present = False
     if redis_client is not None:
         try:
             extra_keys = [
@@ -742,10 +843,21 @@ def run_dnpl_alert_check(
             n = len(PREVIEW_AUTHORITY_HEALTH_SOURCES)
             for src, raw in zip(PREVIEW_AUTHORITY_HEALTH_SOURCES, raw_extras[:n], strict=True):
                 receipts[src] = _decode_json_dict(raw)
-            previous_state = _decode_json_dict(raw_extras[n]) or {}
+            decoded_state = _decode_json_dict(raw_extras[n])
+            if decoded_state is not None:
+                previous_state = decoded_state
+                redis_state_present = True
         except Exception:
             receipts = {}
             previous_state = {}
+
+    state_record_missing = False
+    if not redis_state_present:
+        fallback = _get_fallback_state(redis_client, env_var) if redis_client is not None else None
+        if fallback is not None:
+            previous_state = fallback
+        else:
+            state_record_missing = True
 
     result = evaluate_dnpl_alert(health, receipts, previous_state, now=now)
     detection_ms = round((time.monotonic() - t_start) * 1000.0, 3)
@@ -755,7 +867,42 @@ def run_dnpl_alert_check(
     prev_opened_at = previous_state.get("outage_opened_at")
     prev_category = previous_state.get("outage_category")
     prev_attempts = _nonneg_int(previous_state.get("fail_attempts")) or 0
+    prev_baseline_pending = previous_state.get("baseline_pending") is True
+    prev_baseline_at = _parse_iso_dt(previous_state.get("baseline_observed_at")) if prev_baseline_pending else None
     next_state = result["next_state"]
+
+    # Cross-process / missing-record fail-closed guard: when no outage/baseline
+    # record exists (or baseline_pending has not yet observed a clean post-baseline
+    # minute across all sources), withhold OK instead of clearing on old evidence.
+    baseline_hold = False
+    if result["status"] == "ok":
+        if state_record_missing:
+            baseline_hold = True
+            next_state["baseline_pending"] = True
+            next_state["baseline_observed_at"] = now.isoformat()
+        elif prev_baseline_pending and prev_baseline_at is not None:
+            all_post_baseline = True
+            for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
+                rcpt = receipts.get(src)
+                if not isinstance(rcpt, dict):
+                    all_post_baseline = False
+                    break
+                w_start = _parse_iso_dt(rcpt.get("window_start"))
+                w_end = _parse_iso_dt(rcpt.get("window_end"))
+                if not _receipt_window_after(w_start, w_end, prev_baseline_at):
+                    all_post_baseline = False
+                    break
+                src_cat = result["sources"].get(src, {}).get("category")
+                if src_cat != "quiet_period_ok":
+                    src_health = (health or {}).get("sources", {}).get(src) if isinstance(health, dict) else None
+                    pub_at = _parse_iso_dt(src_health.get("last_frame_published_at")) if isinstance(src_health, dict) else None
+                    if pub_at is None or pub_at <= prev_baseline_at:
+                        all_post_baseline = False
+                        break
+            if not all_post_baseline:
+                baseline_hold = True
+                next_state["baseline_pending"] = True
+                next_state["baseline_observed_at"] = prev_baseline_at.isoformat()
 
     ok_ping_sent = False
     fail_ping_attempted = False
@@ -765,7 +912,15 @@ def run_dnpl_alert_check(
     confirmed_delivery = False
     unacked_fail_delivery: Optional[dict[str, Any]] = None
 
-    if result["status"] == "ok":
+    if baseline_hold:
+        result = {
+            **result,
+            "status": "baseline_pending",
+            "category": "missing_monitor_state",
+            "immediate_page": False,
+            "next_state": next_state,
+        }
+    elif result["status"] == "ok":
         if prev_active and not prev_acked:
             unacked_fail_delivery = {
                 "opened_at": prev_opened_at,
@@ -789,11 +944,15 @@ def run_dnpl_alert_check(
         next_state["outage_fingerprint"] = None
         next_state["fail_acknowledged"] = False
         next_state["fail_attempts"] = 0
+        next_state["baseline_pending"] = False
+        next_state["baseline_observed_at"] = None
         t_send = time.monotonic()
         ok_ping_sent = bool(send_ok(env_var))
         send_ms = round((time.monotonic() - t_send) * 1000.0, 3)
         confirmed_delivery = ok_ping_sent
     else:
+        next_state["baseline_pending"] = False
+        next_state["baseline_observed_at"] = None
         if not prev_active:
             next_state["active_outage"] = True
             next_state["outage_opened_at"] = now.isoformat()
@@ -828,6 +987,10 @@ def run_dnpl_alert_check(
             )
         except Exception:
             logger.debug("dnpl_alert_monitor state persist failed", exc_info=True)
+        if next_state.get("active_outage") or next_state.get("baseline_pending"):
+            _set_fallback_state(redis_client, env_var, next_state)
+        else:
+            _clear_fallback_state(redis_client, env_var)
 
     return {
         **result,
