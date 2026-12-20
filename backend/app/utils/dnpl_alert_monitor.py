@@ -181,13 +181,74 @@ if new_epoch < old_epoch then
   return 0
 end
 
+local function healthy_proves_post_outage(cur_st, nxt_st)
+  local req = nil
+  local function consider(v)
+    local k = iso_key(v)
+    if k ~= nil and (req == nil or k > req) then
+      req = k
+    end
+  end
+  consider(nxt_st.outage_opened_at)
+  consider(nxt_st.recovery_after)
+  consider(nxt_st.state_updated_at)
+  if type(nxt_st.sources) == 'table' then
+    for _, s_val in pairs(nxt_st.sources) do
+      if type(s_val) == 'table' then
+        consider(s_val.last_failure_at)
+      end
+    end
+  end
+  if req == nil then
+    return true
+  end
+  local rf = iso_key(cur_st.clean_recovery_floor)
+  local pf = iso_key(cur_st.clean_published_floor)
+  if rf == nil or pf == nil then
+    return false
+  end
+  return rf >= req and pf > req
+end
+
 local old_ms = tonumber(cur.state_updated_at_ms) or 0
 local old_acked = (cur.fail_acknowledged == true) and 1 or 0
 local old_outage_id = tostring(cur.outage_id or '')
 local old_fp = tostring(cur.outage_fingerprint or '')
 local old_tok = tostring(cur.state_token or '')
 
+if old_active == 1 and new_active == 0
+   and (expected_tok == '__UNOBSERVED__' or old_tok ~= expected_tok) then
+  return 0
+end
+
 if new_ms < old_ms then
+  if old_active == 0 and new_active == 1 and new_acked == 0 then
+    local ok_n, nxt = pcall(cjson.decode, payload)
+    if ok_n and type(nxt) == 'table' and not healthy_proves_post_outage(cur, nxt) then
+      nxt.state_updated_at_ms = math.max(old_ms, new_ms)
+      local best_ts = max_iso(cur.state_updated_at, nxt.state_updated_at)
+      if best_ts ~= nil then
+        nxt.state_updated_at = best_ts
+      end
+      redis.call('SET', KEYS[1], cjson.encode(nxt), 'EX', ttl_s)
+      return 1
+    end
+  end
+  if old_active == 1 and old_acked == 0 and new_active == 1
+     and expected_tok ~= '__UNOBSERVED__' and old_tok == expected_tok
+     and (old_outage_id == '' or new_outage_id == old_outage_id) then
+    local ok_n, nxt = pcall(cjson.decode, payload)
+    if ok_n and type(nxt) == 'table' then
+      nxt.state_updated_at_ms = math.max(old_ms, new_ms)
+      local best_ts = max_iso(cur.state_updated_at, nxt.state_updated_at)
+      if best_ts ~= nil then
+        nxt.state_updated_at = best_ts
+      end
+      ratchet_evidence(nxt, cur)
+      redis.call('SET', KEYS[1], cjson.encode(nxt), 'EX', ttl_s)
+      return 1
+    end
+  end
   preserve_on_superseded()
   return 0
 end
@@ -333,6 +394,8 @@ def _is_state_superseded(
         old_ms = _state_timestamp_ms(parsed) if parsed is not None else 0
     old_active = existing.get("active_outage") is True
     old_tok = str(existing.get("state_token") or "")
+    if old_active and not new_active and (expected_token == "__UNOBSERVED__" or old_tok != expected_token):
+        return True
     if new_ms < old_ms:
         return True
     if new_ms == old_ms:
@@ -342,6 +405,30 @@ def _is_state_superseded(
             if expected_token != "__UNOBSERVED__" and old_tok != expected_token:
                 return True
     return False
+
+
+def _healthy_proves_post_outage(existing: dict[str, Any], incoming: dict[str, Any]) -> bool:
+    """True iff healthy ``existing`` has receipt & publish floors proving post-``incoming`` recovery."""
+    candidates: list[datetime] = []
+    for key in ("outage_opened_at", "recovery_after", "state_updated_at"):
+        dt = _parse_iso_dt(incoming.get(key))
+        if dt is not None:
+            candidates.append(dt)
+    inc_sources = incoming.get("sources")
+    if isinstance(inc_sources, dict):
+        for s_val in inc_sources.values():
+            if isinstance(s_val, dict):
+                dt = _parse_iso_dt(s_val.get("last_failure_at"))
+                if dt is not None:
+                    candidates.append(dt)
+    if not candidates:
+        return True
+    req_floor = max(candidates)
+    rf = _parse_iso_dt(existing.get("clean_recovery_floor"))
+    pf = _parse_iso_dt(existing.get("clean_published_floor"))
+    if rf is None or pf is None:
+        return False
+    return rf >= req_floor and pf > req_floor
 
 
 def _max_iso_str(a: Any, b: Any) -> Optional[str]:
@@ -572,6 +659,53 @@ def _persist_monitor_state_monotonic(
                     return ("needs_fresh_fail", "")
                 if old_outage_id and new_outage_id != old_outage_id:
                     return ("needs_fresh_fail", "")
+            if new_ms < old_ms:
+                if (
+                    new_epoch >= old_epoch
+                    and not old_active
+                    and new_active
+                    and not new_acked
+                    and not _healthy_proves_post_outage(existing, next_state)
+                ):
+                    accepted = dict(next_state)
+                    accepted["state_updated_at_ms"] = max(old_ms, new_ms)
+                    best_ts = _max_iso_str(existing.get("state_updated_at"), accepted.get("state_updated_at"))
+                    if best_ts is not None:
+                        accepted["state_updated_at"] = best_ts
+                    try:
+                        redis_client.set(
+                            MONITOR_STATE_REDIS_KEY,
+                            json.dumps(accepted),
+                            ex=MONITOR_STATE_REDIS_TTL_S,
+                        )
+                        return ("written", written_token)
+                    except Exception:
+                        logger.debug("dnpl_alert_monitor concurrent outage persist failed", exc_info=True)
+                        return ("error", "")
+                if (
+                    new_epoch >= old_epoch
+                    and old_active
+                    and not old_acked
+                    and new_active
+                    and expected_token != "__UNOBSERVED__"
+                    and old_tok == expected_token
+                    and (not old_outage_id or new_outage_id == old_outage_id)
+                ):
+                    accepted = _ratchet_active_outage_evidence(next_state, existing)
+                    accepted["state_updated_at_ms"] = max(old_ms, new_ms)
+                    best_ts = _max_iso_str(existing.get("state_updated_at"), accepted.get("state_updated_at"))
+                    if best_ts is not None:
+                        accepted["state_updated_at"] = best_ts
+                    try:
+                        redis_client.set(
+                            MONITOR_STATE_REDIS_KEY,
+                            json.dumps(accepted),
+                            ex=MONITOR_STATE_REDIS_TTL_S,
+                        )
+                        return ("written", written_token)
+                    except Exception:
+                        logger.debug("dnpl_alert_monitor bumped ack persist failed", exc_info=True)
+                        return ("error", "")
             if _is_state_superseded(
                 existing,
                 new_ms,
@@ -1279,6 +1413,8 @@ def evaluate_dnpl_alert(
             "recovery_after": prev.get("recovery_after"),
             "outage_category": prev.get("outage_category"),
             "outage_fingerprint": "unavailable_evidence",
+            "clean_recovery_floor": None,
+            "clean_published_floor": None,
             "fail_acknowledged": prev.get("fail_acknowledged") is True,
             "fail_attempts": _nonneg_int(prev.get("fail_attempts")) or 0,
             "last_unacked_outage": prev.get("last_unacked_outage"),
@@ -1310,6 +1446,32 @@ def evaluate_dnpl_alert(
     if not failing:
         for ns in next_sources.values():
             ns.pop("last_failure_at", None)
+        w_starts: list[datetime] = []
+        pub_dts: list[datetime] = []
+        for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
+            s_res = src_results[src]
+            rcpt = _decode_json_dict(receipts_map.get(src))
+            ws = _parse_iso_dt(rcpt.get("window_start")) if isinstance(rcpt, dict) else None
+            we = _parse_iso_dt(rcpt.get("window_end")) if isinstance(rcpt, dict) else None
+            if (
+                s_res.get("bound") is True
+                and s_res.get("category") != "quiet_period_ok"
+                and (s_res.get("published") or 0) > 0
+                and ws is not None
+                and we is not None
+                and ws < we
+            ):
+                w_starts.append(ws)
+            s_health = health["sources"].get(src)
+            p_dt = _parse_iso_dt(s_health.get("last_frame_published_at")) if isinstance(s_health, dict) else None
+            if p_dt is not None:
+                pub_dts.append(p_dt)
+        clean_recovery_floor = (
+            min(w_starts).isoformat() if len(w_starts) == len(PREVIEW_AUTHORITY_HEALTH_SOURCES) else None
+        )
+        clean_published_floor = (
+            min(pub_dts).isoformat() if len(pub_dts) == len(PREVIEW_AUTHORITY_HEALTH_SOURCES) else None
+        )
         cats = {src_results[src]["category"] for src in PREVIEW_AUTHORITY_HEALTH_SOURCES}
         if "counter_reset_ok" in cats:
             overall = "counter_reset_ok"
@@ -1324,6 +1486,8 @@ def evaluate_dnpl_alert(
             "recovery_after": None,
             "outage_category": None,
             "outage_fingerprint": None,
+            "clean_recovery_floor": clean_recovery_floor,
+            "clean_published_floor": clean_published_floor,
             "fail_acknowledged": False,
             "fail_attempts": 0,
             "baseline_pending": False,
@@ -1377,6 +1541,8 @@ def evaluate_dnpl_alert(
         "recovery_after": prev.get("recovery_after"),
         "outage_category": prev.get("outage_category") or overall,
         "outage_fingerprint": fingerprint,
+        "clean_recovery_floor": None,
+        "clean_published_floor": None,
         "fail_acknowledged": prev.get("fail_acknowledged") is True,
         "fail_attempts": _nonneg_int(prev.get("fail_attempts")) or 0,
         "last_unacked_outage": prev.get("last_unacked_outage"),
