@@ -579,12 +579,32 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         if (targetStage === "batch" && detail.items.length === 0) {
-          setStage("summary");
-          await loadSummary(detail, cleanName);
-        } else if (targetStage === "examples" && !hasPracticeExamples) {
-          if (detail.items.length === 0) {
+          if (
+            detail.already_completed < detail.total_items &&
+            !(detail.withdrawn_triples && detail.withdrawn_triples > 0)
+          ) {
+            setNextCardsError(
+              "Your saved answers are safe, but the next cards could not load. Try again.",
+            );
+            setStage("batch");
+          } else {
             setStage("summary");
             await loadSummary(detail, cleanName);
+          }
+        } else if (targetStage === "examples" && !hasPracticeExamples) {
+          if (detail.items.length === 0) {
+            if (
+              detail.already_completed < detail.total_items &&
+              !(detail.withdrawn_triples && detail.withdrawn_triples > 0)
+            ) {
+              setNextCardsError(
+                "Your saved answers are safe, but the next cards could not load. Try again.",
+              );
+              setStage("batch");
+            } else {
+              setStage("summary");
+              await loadSummary(detail, cleanName);
+            }
           } else if (!alreadySawGuide) {
             setGuideNextStage("batch");
             setStage("guide");
@@ -662,7 +682,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (refreshed.items.length > 0) {
           setItemIdx(0);
           setStage("batch");
-        } else if (refreshed.already_completed < refreshed.total_items) {
+        } else if (
+          refreshed.already_completed < refreshed.total_items &&
+          !(refreshed.withdrawn_triples && refreshed.withdrawn_triples > 0)
+        ) {
           setNextCardsError(
             "Your last answer was saved, but the next cards could not load. Try again.",
           );
@@ -1884,9 +1907,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const finishedBatchId = summary?.batch_id ?? batchDetail?.batch_id ?? selectedBatchId;
   const finishTotalItems = summary
     ? batchDetail && batchDetail.batch_id === finishedBatchId && batchDetail.total_items > 0
-      ? Math.max(summary.done_count, batchDetail.total_items)
+      ? Math.max(summary.done_count, summary.total_items, batchDetail.total_items)
       : summary.total_items
     : 0;
+  const withdrawnTriples =
+    summary?.retro_summary?.withdrawn_triples ?? batchDetail?.withdrawn_triples ?? 0;
+  const isIncompleteSummary = Boolean(
+    !comparing &&
+      !inInbox &&
+      summary &&
+      finishTotalItems > 0 &&
+      (summary.done_count < finishTotalItems || withdrawnTriples > 0),
+  );
   const nextWaitingBatch =
     batches.find(
       (b) =>
@@ -1910,7 +1942,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     <Shell balance={balance}>
       <div className="rounded-xl border border-surface-border bg-surface-card p-5 shadow-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
-          Finished
+          {isIncompleteSummary ? "Not finished" : "Finished"}
         </p>
         <h1 className="mt-1 text-xl font-semibold text-text-primary">
           {comparing
@@ -2019,7 +2051,29 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           {wording && summary?.answered_count === 0 ? "Skips saved." : "Saved."}
         </p>
 
+        {withdrawnTriples > 0 && (
+          <p
+            role="status"
+            data-testid="label-withdrawn-notice"
+            className="mt-3 rounded-lg border border-accent-warning bg-accent-warning/10 px-3 py-2 text-xs font-medium text-text-primary"
+          >
+            {withdrawnTriples === 1
+              ? "1 pair is currently withdrawn after a wording change."
+              : `${withdrawnTriples} pairs are currently withdrawn after a wording change.`}
+          </p>
+        )}
+
         <div className="mt-5 space-y-2.5">
+          {isIncompleteSummary && withdrawnTriples === 0 && (
+            <button
+              type="button"
+              data-testid="label-summary-resume"
+              onClick={() => void startBatch("batch", finishedBatchId)}
+              className="w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse"
+            >
+              Resume set
+            </button>
+          )}
           {nextWaitingBatch && (
             <>
               <button

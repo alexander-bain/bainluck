@@ -4553,6 +4553,10 @@ async def list_unified_label_batches(
             option["used_for"] = source["used_for"]
         if key == fun_choices.BATCH and source and source.get("unavailable_reason"):
             option["unavailable_reason"] = source["unavailable_reason"]
+        if key.startswith(pair_retro_inbox.RETRO_PREFIX) and source:
+            assigned_items = int(source.get("assigned_triples", 0)) * 3
+            option["total_items"] = max(option["total_items"], assigned_items)
+            option["withdrawn_triples"] = int(source.get("withdrawn_triples", 0))
     discover_finished = None
     if cu_inbox is True:
         if access == "owner":
@@ -4682,6 +4686,9 @@ async def get_unified_label_batch(
     )
     if batch_id.startswith(pair_retro_inbox.RETRO_PREFIX):
         payload = pair_retro_inbox.gate_payload_pairs(payload, spec, completed_keys)
+        assigned_items = int(spec.get("assigned_triples", 0)) * 3
+        payload["total_items"] = max(payload["total_items"], assigned_items)
+        payload["withdrawn_triples"] = int(spec.get("withdrawn_triples", 0))
     if spec.get("used_for"):
         payload["used_for"] = spec["used_for"]
     # Only summarize checks that this helper ALREADY answered (never reveal un-answered checks).
@@ -4976,6 +4983,8 @@ async def get_unified_label_summary(
             decoded,
             grader=clean_grader or None,
         )
+        assigned_items = int(spec.get("assigned_triples", 0)) * 3
+        out["total_items"] = max(out["total_items"], assigned_items)
     if spec.get("used_for"):
         out["used_for"] = spec["used_for"]
     out["daily_streak"] = (

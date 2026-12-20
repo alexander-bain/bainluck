@@ -344,11 +344,12 @@ async def specs(
     if has_malformed:
         return []
 
+    assigned_cases: list[dict[str, Any]] = []
     assigned_pairs: set[str] = set()
     assigned_components: set[MarketKey] = set()
     assigned_mids: set[int] = set()
     for case in parsed_cases:
-        if len(assigned_pairs) >= MAX_PAIRS:
+        if len(assigned_cases) >= MAX_PAIRS:
             break
         left = case["left"]
         right = case["right"]
@@ -368,16 +369,11 @@ async def specs(
         assigned_components.add(right_ext)
         assigned_mids.add(left["market_id"])
         assigned_mids.add(right["market_id"])
-    assigned_triples = len(assigned_pairs)
+        assigned_cases.append(case)
+    assigned_triples = len(assigned_cases)
 
     admitted: list[dict[str, Any]] = []
-    seen_pairs: set[str] = set()
-    seen_components: set[MarketKey] = set()
-    seen_mids: set[int] = set()
-
-    for case in parsed_cases:
-        if len(admitted) >= MAX_PAIRS:
-            break
+    for case in assigned_cases:
         left = case["left"]
         right = case["right"]
         left_ext = (left["source"], left["external_id"])
@@ -385,14 +381,6 @@ async def specs(
         left_tok = _single_id_token(*left_ext)
         right_tok = _single_id_token(*right_ext)
         pair_tok = _pair_id_token(left_ext, right_ext)
-        if (
-            pair_tok in seen_pairs
-            or left_ext in seen_components
-            or right_ext in seen_components
-            or left["market_id"] in seen_mids
-            or right["market_id"] in seen_mids
-        ):
-            continue
         if not _matches_db_row(left, by_mid.get(left["market_id"]), allowed_categories):
             continue
         if not _matches_db_row(right, by_mid.get(right["market_id"]), allowed_categories):
@@ -417,11 +405,6 @@ async def specs(
             for slot, expected in expected_slots
         ):
             continue
-        seen_pairs.add(pair_tok)
-        seen_components.add(left_ext)
-        seen_components.add(right_ext)
-        seen_mids.add(left["market_id"])
-        seen_mids.add(right["market_id"])
         admitted.append(
             {
                 "left": left,

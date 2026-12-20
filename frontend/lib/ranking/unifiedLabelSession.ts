@@ -146,6 +146,7 @@ export interface UnifiedBatchSummaryOption {
   example_count: number;
   total_items: number;
   completed_count: number;
+  withdrawn_triples?: number;
 }
 
 export interface CheckScoreSummary {
@@ -248,6 +249,7 @@ export interface UnifiedBatchDetailResponse {
   daily_streak?: number;
   flagged_resolved_count?: number;
   flagged_resolved_message?: string | null;
+  withdrawn_triples?: number;
   items: UnifiedLabelItem[];
 }
 
@@ -304,6 +306,13 @@ export interface UnifiedLabelSummaryResponse {
   check_score?: CheckScoreSummary;
   daily_streak?: number;
   flagged_resolved_message?: string | null;
+  retro_summary?: {
+    total_triples: number;
+    active_triples: number;
+    withdrawn_triples: number;
+    complete_triples: number;
+    incomplete_triples: number;
+  };
   helper_rows_kept_apart: boolean;
   labelers?: LabelerSummaryRow[];
   expert_labeler_count: number;

@@ -741,7 +741,8 @@ async def test_route_blocks_save_and_resume_on_drifted_triple_while_keeping_cont
             )
             assert r_resume.status_code == 200
             resume_body = r_resume.json()
-            assert resume_body["total_items"] == 3
+            assert resume_body["total_items"] == 6
+            assert resume_body["withdrawn_triples"] == 1
             assert resume_body["already_completed"] == 0
             assert all("Triple A" not in json.dumps(it) for it in resume_body["items"])
 
@@ -963,7 +964,8 @@ async def test_opposite_side_partial_save_withholds_entire_triple(tmp_path: Path
             )
             assert r_reload.status_code == 200
             body = r_reload.json()
-            assert body["total_items"] == 3
+            assert body["total_items"] == 6
+            assert body["withdrawn_triples"] == 1
             assert body["already_completed"] == 0
             assert all("Partial A" not in json.dumps(it) for it in body["items"])
 
@@ -1632,7 +1634,8 @@ async def test_client_item_keys_hide_pair_membership_on_initial_and_resumed_http
             )
             assert r_after_drift.status_code == 200
             drift_body = r_after_drift.json()
-            assert drift_body["total_items"] == (case_count - 1) * 3
+            assert drift_body["total_items"] == case_count * 3
+            assert drift_body["withdrawn_triples"] == 1
             assert drift_body["already_completed"] == 0
             assert all(saved_title not in json.dumps(it) for it in drift_body["items"])
             assert all(partner_new_title not in json.dumps(it) for it in drift_body["items"])
@@ -1998,18 +2001,33 @@ async def test_catalog_withdrawal_preserves_assigned_denominator_and_reports_wit
             )
             assert r_refused.status_code == 422
 
-            s_after = (
+            s_after_body = (
                 await client.get(
                     "/api/admin/ranking/label/summary",
                     params={"batch_id": "label-pair-retro-v1"},
                     headers={"Authorization": "Bearer owner-tok"},
                 )
-            ).json()["retro_summary"]
+            ).json()
+            assert s_after_body["total_items"] == 9
+            s_after = s_after_body["retro_summary"]
             assert s_after["total_triples"] == 3
             assert s_after["active_triples"] == 2
             assert s_after["withdrawn_triples"] == 1
             assert s_after["complete_triples"] == 2
             assert s_after["incomplete_triples"] == 1
+            b_after = next(
+                b
+                for b in (
+                    await client.get(
+                        "/api/admin/ranking/label/batches?cu_inbox=1",
+                        headers={"Authorization": "Bearer owner-tok"},
+                    )
+                ).json()["batches"]
+                if b["batch_id"] == "label-pair-retro-v1"
+            )
+            assert b_after["total_items"] == 9
+            assert b_after["completed_count"] < 9
+            assert b_after["withdrawn_triples"] == 1
 
             # Restoring the catalog wording restores triple 3 and the pending pair
             db.execute(
@@ -2038,6 +2056,96 @@ async def test_catalog_withdrawal_preserves_assigned_denominator_and_reports_wit
             assert [it["item_key"] for it in r_batch.json()["items"]] == [
                 withdrawn_pair["item_key"]
             ]
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_twelve_case_manifest_never_refills_from_spare_on_withdrawal(
+    tmp_path: Path, monkeypatch
+):
+    """Builder B 7877931792 / Coordinator 7877972007: cap=11 never refills from case #12."""
+    pairs = _pick_unreserved_pairs(12)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    cases = []
+    for idx, (l_ext, r_ext) in enumerate(pairs, 1):
+        l_mid = 9500 + idx * 2 - 1
+        r_mid = 9500 + idx * 2
+        l_title = f"Cap left {idx}"
+        r_title = f"Cap right {idx}"
+        _add_market(db, l_mid, l_ext[0], l_ext[1], l_title, status="closed", topic="weather")
+        _add_market(db, r_mid, r_ext[0], r_ext[1], r_title, status="closed", topic="weather")
+        cases.append(_case_dict(l_mid, l_ext, l_title, r_mid, r_ext, r_title))
+    db.commit()
+
+    manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    try:
+        from sqlalchemy import update as sa_update
+
+        # Withdraw case #1 by altering its left catalog title; case #12 must NOT fill the gap.
+        db.execute(
+            sa_update(FuturesMarket)
+            .where(FuturesMarket.id == cases[0]["left"]["market_id"])
+            .values(name="Cap left 1 withdrawn")
+        )
+        db.commit()
+
+        spec = (
+            await pair_retro_inbox.specs(_AsyncSessionAdapter(db), None, manifest_path=manifest)
+        )[0]
+        assert spec["assigned_triples"] == 11
+        assert len(spec["retro_triples"]) == 10
+        assert spec["withdrawn_triples"] == 1
+        admitted_keys = {k for triple in spec["retro_triples"] for k in triple}
+        spare_left_tok = pair_retro_inbox._single_id_token(
+            cases[11]["left"]["source"], cases[11]["left"]["external_id"]
+        )
+        spare_right_tok = pair_retro_inbox._single_id_token(
+            cases[11]["right"]["source"], cases[11]["right"]["external_id"]
+        )
+        assert not any(spare_left_tok in k or spare_right_tok in k for k in admitted_keys)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            b_opt = next(
+                b
+                for b in (
+                    await client.get(
+                        "/api/admin/ranking/label/batches?cu_inbox=1",
+                        headers={"Authorization": "Bearer owner-tok"},
+                    )
+                ).json()["batches"]
+                if b["batch_id"] == "label-pair-retro-v1"
+            )
+            assert b_opt["total_items"] == 33
+            assert b_opt["withdrawn_triples"] == 1
+
+            r_detail = (
+                await client.get(
+                    "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            assert r_detail["total_items"] == 33
+            assert r_detail["withdrawn_triples"] == 1
+
+            r_sum = (
+                await client.get(
+                    "/api/admin/ranking/label/summary",
+                    params={"batch_id": "label-pair-retro-v1"},
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            assert r_sum["total_items"] == 33
+            assert r_sum["retro_summary"]["total_triples"] == 11
+            assert r_sum["retro_summary"]["active_triples"] == 10
+            assert r_sum["retro_summary"]["withdrawn_triples"] == 1
     finally:
         app.dependency_overrides.clear()
         db.close()

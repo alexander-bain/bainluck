@@ -514,3 +514,82 @@ test.each(["wrong_item_key", "unreadable_json"] as const)(
     expect(host.textContent).not.toContain("cards finished");
   },
 );
+
+test("initial Continue at 10/15 with empty items stays on retryable error and never Finished", async () => {
+  let summaryCalls = 0;
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) return { batches: [{ ...META, completed_count: 10 }] };
+    if (path === batchDetailPath(BATCH_ID)) return makeDetail(10, []);
+    if (path === batchSummaryPath(BATCH_ID)) {
+      summaryCalls += 1;
+      return makeSummary();
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+
+  expect(summaryCalls).toBe(0);
+  expect(host.textContent).toContain("Your saved answers are safe, but the next cards could not load.");
+  expect(host.textContent).toContain("Load next cards");
+  expect(host.textContent).not.toContain("Finished");
+  expect(host.textContent).not.toContain("All saved");
+});
+
+test("inconsistent final receipt with incomplete summary (14/15) renders Not finished and Resume set", async () => {
+  const pairs = makePairs(5);
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) return { batches: [{ ...META, completed_count: 14 }] };
+    if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+    if (path === batchSummaryPath(BATCH_ID)) {
+      return { ...makeSummary(), done_count: 14, total_items: 15 };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+
+  expect(host.textContent).toContain("Not finished");
+  expect(host.textContent).toContain("14 of 15 cards finished");
+  expect(host.querySelector('[data-testid="label-summary-resume"]')).not.toBeNull();
+});
+
+test("withdrawal summary (6/9, withdrawn_triples=1) renders Not finished and withdrawal notice", async () => {
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { batches: [{ ...META, total_items: 9, completed_count: 6, withdrawn_triples: 1 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      return { ...makeDetail(6, []), total_items: 9, withdrawn_triples: 1 };
+    }
+    if (path === batchSummaryPath(BATCH_ID)) {
+      return {
+        ...makeSummary(),
+        total_items: 9,
+        done_count: 6,
+        retro_summary: {
+          total_triples: 3,
+          active_triples: 2,
+          withdrawn_triples: 1,
+          complete_triples: 2,
+          incomplete_triples: 1,
+        },
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+
+  expect(host.textContent).toContain("Not finished");
+  expect(host.querySelector('[data-testid="label-withdrawn-notice"]')?.textContent).toContain(
+    "1 pair is currently withdrawn after a wording change.",
+  );
+  expect(host.querySelector('[data-testid="label-summary-resume"]')).toBeNull();
+});
