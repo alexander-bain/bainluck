@@ -120,6 +120,49 @@ PREVIEW_RECEIPT_REDIS_TTL_S = 300
 PREVIEW_RECEIPT_WRITE_TIMEOUT_S = 0.5
 _PREVIEW_RECEIPT_DYNO_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}\.\d{1,8}$")
 
+# Atomic compare-and-update so a delayed writer returning after wait_for timeout
+# can never overwrite a newer window or erase an equal-time failure.
+_PREVIEW_RECEIPT_ATOMIC_SET_LUA = """
+local cur_raw = redis.call('GET', KEYS[1])
+local payload = ARGV[1]
+local ttl_s = tonumber(ARGV[2])
+local new_end = tonumber(ARGV[3]) or 0
+local new_emit = tonumber(ARGV[4]) or 0
+local new_fail = tonumber(ARGV[5]) or 0
+
+if not cur_raw then
+  redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
+  return 1
+end
+
+local ok, cur = pcall(cjson.decode, cur_raw)
+if not ok or type(cur) ~= 'table' then
+  redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
+  return 1
+end
+
+local old_end = tonumber(cur.window_end_ms) or 0
+local old_emit = tonumber(cur.emitted_at_ms) or 0
+local old_err = tonumber(cur.preview_errors) or 0
+local old_ref = tonumber(cur.authority_refused) or 0
+local old_fail = (old_err > 0 or old_ref > 0) and 1 or 0
+
+if new_end < old_end then
+  return 0
+end
+if new_end == old_end then
+  if old_fail == 1 and new_fail == 0 then
+    return 0
+  end
+  if new_fail == old_fail and new_emit < old_emit then
+    return 0
+  end
+end
+
+redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
+return 1
+"""
+
 
 def _safe_dyno(value: Any) -> Optional[str]:
     if isinstance(value, str) and _PREVIEW_RECEIPT_DYNO_RE.fullmatch(value):
@@ -127,11 +170,74 @@ def _safe_dyno(value: Any) -> Optional[str]:
     return None
 
 
-def _write_preview_receipt_snapshot_sync(key: str, payload: str) -> None:
+def _snapshot_fail_flag(snapshot: dict[str, Any]) -> int:
+    try:
+        err = int(snapshot.get("preview_errors") or 0)
+        ref = int(snapshot.get("authority_refused") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return 1 if (err > 0 or ref > 0) else 0
+
+
+def should_replace_preview_receipt(
+    existing_raw: Any,
+    candidate: dict[str, Any],
+) -> bool:
+    """Pure mirror of ``_PREVIEW_RECEIPT_ATOMIC_SET_LUA``."""
+    if existing_raw is None:
+        return True
+    if isinstance(existing_raw, dict):
+        cur = existing_raw
+    elif isinstance(existing_raw, (str, bytes)):
+        try:
+            cur = json.loads(existing_raw)
+        except (ValueError, TypeError):
+            return True
+    else:
+        return True
+    if not isinstance(cur, dict):
+        return True
+
+    new_end = int(candidate.get("window_end_ms") or 0)
+    new_emit = int(candidate.get("emitted_at_ms") or 0)
+    new_fail = _snapshot_fail_flag(candidate)
+
+    old_end = int(cur.get("window_end_ms") or 0)
+    old_emit = int(cur.get("emitted_at_ms") or 0)
+    old_fail = _snapshot_fail_flag(cur)
+
+    if new_end < old_end:
+        return False
+    if new_end == old_end:
+        if old_fail == 1 and new_fail == 0:
+            return False
+        if new_fail == old_fail and new_emit < old_emit:
+            return False
+    return True
+
+
+def _write_preview_receipt_snapshot_sync(
+    key: str,
+    payload: str,
+    window_end_ms: int,
+    emitted_at_ms: int,
+    fail_flag: int,
+) -> int:
     from app.tasks.redis_state import get_redis_client
 
     client = get_redis_client()
-    client.set(key, payload, ex=PREVIEW_RECEIPT_REDIS_TTL_S)
+    return int(
+        client.eval(
+            _PREVIEW_RECEIPT_ATOMIC_SET_LUA,
+            1,
+            key,
+            payload,
+            PREVIEW_RECEIPT_REDIS_TTL_S,
+            window_end_ms,
+            emitted_at_ms,
+            fail_flag,
+        )
+    )
 
 
 async def _write_preview_receipt_snapshot(snapshot: dict[str, Any]) -> None:
@@ -144,6 +250,9 @@ async def _write_preview_receipt_snapshot(snapshot: dict[str, Any]) -> None:
                 _write_preview_receipt_snapshot_sync,
                 f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{source}",
                 json.dumps(snapshot),
+                int(snapshot.get("window_end_ms") or 0),
+                int(snapshot.get("emitted_at_ms") or 0),
+                _snapshot_fail_flag(snapshot),
             ),
             timeout=PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
         )
@@ -440,10 +549,12 @@ class PreviewReceipt:
             _worst(self._live_moved.samples, self._live_moved.top),
             self._live_moved_late, _pairs(error_at),
         )
+        emitted_wall = self._wall()
         snapshot = {
             "source": self.source,
             "window_start": _iso(self._from),
             "window_end": _iso(window_end),
+            "window_end_ms": int(round(window_end * 1000)),
             "window_s": round(max(0.0, window_end - self._from), 3),
             "published": int(delta.get("published", 0)),
             "committed": int(self._committed),
@@ -451,7 +562,8 @@ class PreviewReceipt:
             "authority_refused": int(delta.get("authority_refused", 0)),
             "revoked": int(delta.get("revoked", 0)),
             "unpreviewed": int(len(unpreviewed) + self._purged),
-            "emitted_at": _iso(self._wall()),
+            "emitted_at": _iso(emitted_wall),
+            "emitted_at_ms": int(round(emitted_wall * 1000)),
             "dyno": _safe_dyno(os.getenv("DYNO")),
         }
         self._emit_snapshot(snapshot)

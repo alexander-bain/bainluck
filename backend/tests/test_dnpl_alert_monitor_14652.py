@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from app import tasks as tasks_mod
+from app.tasks import redis_state as redis_state_mod
 from app.utils import heartbeat as hb_mod
 from app.utils.dnpl_alert_monitor import (
     BETTERSTACK_GRACE_S,
@@ -63,7 +64,11 @@ from app.utils.dnpl_authority_registry import (
 )
 from app.utils.preview_receipt import (
     PREVIEW_RECEIPT_REDIS_KEY_PREFIX,
+    PREVIEW_RECEIPT_REDIS_TTL_S,
     PreviewReceipt,
+    _PREVIEW_RECEIPT_ATOMIC_SET_LUA,
+    _write_preview_receipt_snapshot,
+    should_replace_preview_receipt,
 )
 
 # Fixed far-past clock so wall-clock fixture guards always pass.
@@ -951,3 +956,134 @@ def test_nonblocking_log_handler_and_betterstack_filter(monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2.0)
+
+
+def _snapshot_at(
+    source: str,
+    window_end: datetime,
+    *,
+    emitted_at: datetime | None = None,
+    published: int = 20,
+    committed: int = 15,
+    preview_errors: int = 0,
+    authority_refused: int = 0,
+) -> dict:
+    emit = emitted_at or window_end
+    return {
+        "source": source,
+        "window_start": (window_end - timedelta(seconds=60)).isoformat(),
+        "window_end": window_end.isoformat(),
+        "window_end_ms": int(round(window_end.timestamp() * 1000)),
+        "window_s": 60.0,
+        "published": published,
+        "committed": committed,
+        "preview_errors": preview_errors,
+        "authority_refused": authority_refused,
+        "revoked": 0,
+        "unpreviewed": 0,
+        "emitted_at": emit.isoformat(),
+        "emitted_at_ms": int(round(emit.timestamp() * 1000)),
+        "dyno": "worker-ws.1",
+    }
+
+
+async def test_delayed_older_receipt_write_cannot_overwrite_newer_error(monkeypatch):
+    """Exact Coordinator race reproduction (PR #16280 comment 7877219507)."""
+    lock = threading.Lock()
+    entered_old = threading.Event()
+    release_old = threading.Event()
+    old_done = threading.Event()
+    store: dict[str, str] = {}
+    ttls: dict[str, int] = {}
+
+    class _AtomicBlockingRedis:
+        def eval(self, script, numkeys, key, payload, ttl_s, new_end, new_emit, new_fail):
+            assert script == _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+            assert numkeys == 1
+            candidate = json.loads(payload)
+            if int(candidate["window_end_ms"]) == int(round((T0 + timedelta(seconds=60)).timestamp() * 1000)):
+                entered_old.set()
+                release_old.wait(timeout=5.0)
+            try:
+                with lock:
+                    if should_replace_preview_receipt(store.get(key), candidate):
+                        store[key] = payload
+                        ttls[key] = int(ttl_s)
+                        return 1
+                    return 0
+            finally:
+                if int(candidate["window_end_ms"]) == int(round((T0 + timedelta(seconds=60)).timestamp() * 1000)):
+                    old_done.set()
+
+    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda: _AtomicBlockingRedis())
+
+    t_old = T0 + timedelta(seconds=60)
+    t_new_err = T0 + timedelta(seconds=90)
+    t_eval = T0 + timedelta(seconds=95)
+    t_recover = T0 + timedelta(seconds=120)
+    t_eval_rec = T0 + timedelta(seconds=125)
+
+    # 1. Older healthy write enters eval and blocks past the 0.5s wait_for timeout.
+    old_snap = _snapshot_at("kalshi", t_old, published=40, committed=30, preview_errors=0)
+    t_call = time.monotonic()
+    await _write_preview_receipt_snapshot(old_snap)
+    assert time.monotonic() - t_call < 1.5
+    assert entered_old.wait(timeout=2.0) is True
+    assert old_done.is_set() is False
+
+    # 2. Newer partial window with preview_errors=1 lands while older thread is still blocked.
+    err_snap = _snapshot_at("kalshi", t_new_err, published=5, committed=5, preview_errors=1)
+    await _write_preview_receipt_snapshot(err_snap)
+    key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}kalshi"
+    assert json.loads(store[key])["preview_errors"] == 1
+    assert ttls[key] == PREVIEW_RECEIPT_REDIS_TTL_S
+
+    # Evaluator reports preview_errors.
+    h = _health(t_eval)
+    poly_ok = _snapshot_at("polymarket", t_new_err, published=30, committed=20, preview_errors=0)
+    res_before = evaluate_dnpl_alert(h, {"kalshi": store[key], "polymarket": poly_ok}, {}, now=t_eval)
+    assert res_before["status"] == "alert"
+    assert res_before["category"] == "preview_errors"
+
+    # 3. Release delayed older healthy write -> atomic compare rejects it; error stays!
+    release_old.set()
+    assert old_done.wait(timeout=2.0) is True
+    assert json.loads(store[key])["preview_errors"] == 1
+    assert json.loads(store[key])["window_end_ms"] == err_snap["window_end_ms"]
+    assert ttls[key] == PREVIEW_RECEIPT_REDIS_TTL_S
+    res_after = evaluate_dnpl_alert(h, {"kalshi": store[key], "polymarket": poly_ok}, {}, now=t_eval)
+    assert res_after["status"] == "alert"
+    assert res_after["category"] == "preview_errors"
+
+    # 4. Genuine later healthy window cleanly replaces error and recovers to ok.
+    rec_snap = _snapshot_at("kalshi", t_recover, published=25, committed=20, preview_errors=0)
+    await _write_preview_receipt_snapshot(rec_snap)
+    assert json.loads(store[key])["preview_errors"] == 0
+    assert json.loads(store[key])["window_end_ms"] == rec_snap["window_end_ms"]
+    assert ttls[key] == PREVIEW_RECEIPT_REDIS_TTL_S
+    res_rec = evaluate_dnpl_alert(
+        _health(t_eval_rec),
+        {"kalshi": store[key], "polymarket": _snapshot_at("polymarket", t_recover)},
+        {},
+        now=t_eval_rec,
+    )
+    assert res_rec["status"] == "ok"
+
+
+def test_equal_time_receipt_windows_fail_safe():
+    w_end = T0 + timedelta(seconds=60)
+    err_snap = _snapshot_at("kalshi", w_end, emitted_at=w_end, preview_errors=1)
+    ok_later_emit = _snapshot_at("kalshi", w_end, emitted_at=w_end + timedelta(seconds=2), preview_errors=0)
+    ok_earlier_emit = _snapshot_at("kalshi", w_end, emitted_at=w_end - timedelta(seconds=2), preview_errors=0)
+    ok_same = _snapshot_at("kalshi", w_end, emitted_at=w_end, preview_errors=0)
+
+    # Error followed by healthy at same window_end_ms -> rejected (error preserved).
+    assert should_replace_preview_receipt(json.dumps(err_snap), ok_later_emit) is False
+    assert should_replace_preview_receipt(json.dumps(err_snap), ok_same) is False
+
+    # Healthy followed by error at same window_end_ms -> accepted (upgrades to error).
+    assert should_replace_preview_receipt(json.dumps(ok_later_emit), err_snap) is True
+
+    # Older emitted_at_ms at same window_end_ms and same failure state -> rejected.
+    assert should_replace_preview_receipt(json.dumps(ok_same), ok_earlier_emit) is False
+    assert should_replace_preview_receipt(json.dumps(ok_same), ok_later_emit) is True
