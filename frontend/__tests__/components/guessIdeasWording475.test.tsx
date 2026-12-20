@@ -1884,3 +1884,162 @@ test("refused stale-wording reload preserves draft and progress when detail grad
   expect(fixInput.value).toBe("keep-my-draft");
   expect(write).toHaveBeenCalledTimes(2);
 });
+
+test("visibilitychange refresh keeps Start cards disabled while detail GET is in flight", async () => {
+  mockSecret = "owner-secret";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  const deferreds: Array<(value: unknown) => void> = [];
+  let detailCalls = 0;
+  let listCalls = 0;
+
+  read.mockImplementation((path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCalls += 1;
+      return Promise.resolve({ grader: "Helper", batches: [EXTRA_META] });
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      detailCalls += 1;
+      return new Promise((resolve) => {
+        deferreds.push(resolve);
+      });
+    }
+    return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+  });
+
+  await renderPage();
+  const initialListCalls = listCalls;
+  await clickButton("Start cards");
+  expect(detailCalls).toBe(1);
+
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+
+  expect(listCalls).toBeGreaterThan(initialListCalls);
+  const startBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+    b.textContent?.startsWith("Start cards"),
+  ) as HTMLButtonElement | undefined;
+  expect(startBtn?.disabled).toBe(true);
+  expect(detailCalls).toBe(1);
+
+  await act(async () => {
+    deferreds[0](makeExtraDetail(0));
+  });
+  await dismissGuideIfShown();
+  expect(host.textContent).toContain("Paperport Extra 1");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("late detail GET cannot reopen an ideas set omitted by a visibilitychange list refresh", async () => {
+  mockSecret = "owner-secret";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let omitBatch = false;
+  let listCalls = 0;
+  let resolveDetail: ((value: unknown) => void) | null = null;
+
+  read.mockImplementation((path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCalls += 1;
+      return Promise.resolve({
+        grader: "Helper",
+        batches: omitBatch ? [] : [EXTRA_META],
+      });
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      return new Promise((resolve) => {
+        resolveDetail = resolve;
+      });
+    }
+    return Promise.resolve({ items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] });
+  });
+
+  await renderPage();
+  const initialListCalls = listCalls;
+  await clickButton("Start cards");
+  expect(resolveDetail).not.toBeNull();
+
+  omitBatch = true;
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(listCalls).toBeGreaterThan(initialListCalls);
+  expect(host.querySelector('[data-testid="missing-picked-batch"]')?.textContent).toContain(
+    "This requested set is not in your inbox right now.",
+  );
+
+  await act(async () => {
+    resolveDetail?.(makeExtraDetail(0));
+  });
+
+  expect(host.querySelector('[data-testid="missing-picked-batch"]')?.textContent).toContain(
+    "This requested set is not in your inbox right now.",
+  );
+  expect(host.textContent).not.toContain("Paperport Extra 1");
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("remembered grader A is cleared when listing refreshes with grader B on the same mount", async () => {
+  mockSecret = "owner-secret";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let listingGrader = "HelperA";
+  let detailGrader = "HelperA";
+  let listCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCalls += 1;
+      return { grader: listingGrader, batches: [EXTRA_META] };
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      return { ...makeExtraDetail(0), grader: detailGrader };
+    }
+    return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+  });
+  write.mockImplementation(async (_url, _secret, req) => {
+    const body = JSON.parse(String(req.body));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "ok",
+        batch_id: EXTRA_BATCH_ID,
+        surface: SURFACE,
+        grader: detailGrader,
+        item_key: body.item_key,
+        position: body.position,
+        answer: body.answer,
+      }),
+    };
+  });
+
+  // Open A to guide, then Back to Labeling
+  await renderPage();
+  await clickButton("Start cards");
+  expect(host.textContent).toContain("Back to Labeling");
+  await clickButton("Back to Labeling");
+
+  // Refresh listing with B while stale detail returns A -> must be blocked
+  const beforeRefresh = listCalls;
+  listingGrader = "HelperB";
+  detailGrader = "HelperA";
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(listCalls).toBeGreaterThan(beforeRefresh);
+
+  await clickButton("Start cards");
+  expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+  expect(host.textContent).not.toContain("Paperport Extra 1");
+  expect(write).not.toHaveBeenCalled();
+
+  // Detail matching B opens and saves cleanly
+  detailGrader = "HelperB";
+  await clickButton("Start cards");
+  await dismissGuideIfShown();
+  expect(host.textContent).toContain("Paperport Extra 1");
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(1);
+});

@@ -127,11 +127,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   // Only the credential that made the request can be rejected by its response.
   const activeSecret = useRef<string | null>(secret);
   const listRequest = useRef(0);
+  const detailRequest = useRef(0);
+  const inFlightDetailBatchIdRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     activeSecret.current = secret;
     return () => {
       activeSecret.current = null;
       listRequest.current += 1;
+      detailRequest.current += 1;
+      inFlightDetailBatchIdRef.current = null;
     };
   }, [secret]);
   const clearSecret = useCallback<typeof clearAccess>((opts) => {
@@ -322,15 +326,27 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setInboxOrder(res.inbox_order);
         setBatches(listed);
         const available = listed.filter(b => !(b.batch_id === FUN_CHOICE && b.unavailable_reason));
+        if (
+          inFlightDetailBatchIdRef.current &&
+          !available.some((b) => b.batch_id === inFlightDetailBatchIdRef.current)
+        ) {
+          detailRequest.current += 1;
+          inFlightDetailBatchIdRef.current = null;
+        }
         setChanges(res.flagged_changes ?? []);
         setDailyStatusMessage(res.daily_status_message ?? null);
-        listingGraderRef.current =
+        const nextListingGrader =
           typeof res.grader === "string" && res.grader.trim().length > 0
             ? res.grader.trim()
             : null;
-        if (!listingGraderRef.current) {
+        if (
+          !nextListingGrader ||
+          (ideasBatchGraderRef.current &&
+            ideasBatchGraderRef.current.grader !== nextListingGrader)
+        ) {
           ideasBatchGraderRef.current = null;
         }
+        listingGraderRef.current = nextListingGrader;
         if (typeof res.daily_streak === "number") {
           setDailyStreak(res.daily_streak);
         }
@@ -379,7 +395,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
       } finally {
         if (request === listRequest.current) {
-          setLoading(false);
+          if (!inFlightDetailBatchIdRef.current) {
+            setLoading(false);
+          }
           setInitialBatchesLoaded(true);
         }
       }
@@ -645,20 +663,30 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       if (isComparison && !canCompare) return;
       if (
         isAccountLabeler &&
-        targetBatchId.startsWith("label-guess-ideas-v1-") &&
-        !listingGraderRef.current &&
-        !(
-          ideasBatchGraderRef.current?.batchId === targetBatchId &&
-          ideasBatchGraderRef.current.grader
-        )
+        targetBatchId.startsWith("label-guess-ideas-v1-")
       ) {
-        if (fromStaleWordingReload) setStaleWordingReload(true);
-        setError("Could not verify this set. Reopen the inbox and try again.");
-        return;
+        const rememberedIdeasGrader =
+          ideasBatchGraderRef.current?.batchId === targetBatchId
+            ? ideasBatchGraderRef.current.grader
+            : null;
+        const expectedIdeasEntryGrader = fromStaleWordingReload
+          ? listingGraderRef.current &&
+            rememberedIdeasGrader &&
+            rememberedIdeasGrader !== listingGraderRef.current
+            ? null
+            : listingGraderRef.current || rememberedIdeasGrader
+          : listingGraderRef.current;
+        if (!expectedIdeasEntryGrader) {
+          if (fromStaleWordingReload) setStaleWordingReload(true);
+          setError("Could not verify this set. Reopen the inbox and try again.");
+          return;
+        }
       }
       if (overrideBatchId) {
         setSelectedBatchId(overrideBatchId);
       }
+      const request = ++detailRequest.current;
+      inFlightDetailBatchIdRef.current = targetBatchId;
       if (!isAccountLabeler) {
         try {
           localStorage.setItem(GRADER_NAME_STORAGE_KEY, cleanName);
@@ -685,6 +713,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           secret,
           isComparison ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : cleanName),
         );
+        if (request !== detailRequest.current) return;
         if (detail?.batch_id !== targetBatchId || (local && !targetBatchId.startsWith("label-cu-")) ||
             (isComparison ? !validFunChoiceBatch(detail) : detail.surface === FUN_SURFACE)) {
           if (fromStaleWordingReload) setStaleWordingReload(true);
@@ -698,12 +727,19 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             ? detailGraderRaw.trim()
             : null;
         if (isIdeasTarget) {
-          const expectedGrader =
-            (ideasBatchGraderRef.current?.batchId === targetBatchId
+          const rememberedIdeasGrader =
+            ideasBatchGraderRef.current?.batchId === targetBatchId
               ? ideasBatchGraderRef.current.grader
-              : null) ||
-            listingGraderRef.current ||
-            (!isAccountLabeler ? cleanName : null);
+              : null;
+          const expectedGrader = isAccountLabeler
+            ? fromStaleWordingReload
+              ? listingGraderRef.current &&
+                rememberedIdeasGrader &&
+                rememberedIdeasGrader !== listingGraderRef.current
+                ? null
+                : listingGraderRef.current || rememberedIdeasGrader
+              : listingGraderRef.current
+            : cleanName;
           if (expectedGrader === null || detailGrader !== expectedGrader) {
             if (fromStaleWordingReload) setStaleWordingReload(true);
             setError("Could not verify this set. Reopen the inbox and try again.");
@@ -769,6 +805,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setStage("batch");
         }
       } catch (e: unknown) {
+        if (request !== detailRequest.current) return;
         if (fromStaleWordingReload) {
           setStaleWordingReload(true);
         }
@@ -781,8 +818,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setError,
         });
       } finally {
-        setLoading(false);
-        setInitialBatchesLoaded(true);
+        if (request === detailRequest.current) {
+          inFlightDetailBatchIdRef.current = null;
+          setLoading(false);
+          setInitialBatchesLoaded(true);
+        }
       }
     },
     [isAccountLabeler, accountDisplayName, nameInput, selectedBatchId, secret, clearSecret, guideSeenMap, loadSummary, read, local, canCompare],
@@ -974,6 +1014,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       }
 
       setSaving(true);
+      detailRequest.current += 1;
+      inFlightDetailBatchIdRef.current = null;
       setError(null);
       setStaleWordingReload(false);
       setUncertainIdeasItemKey(null);
@@ -1765,7 +1807,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 </button>
                 <button
                   type="button"
-                  onClick={() => setStage("intro")}
+                  onClick={() => {
+                    detailRequest.current += 1;
+                    inFlightDetailBatchIdRef.current = null;
+                    setStage("intro");
+                  }}
                   className="w-full rounded-lg border border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-semibold text-text-secondary-strong"
                 >
                   Back to Labeling
@@ -1893,6 +1939,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             saving={saving} notice={notice} error={error}
             close={() => {
               summaryRequest.current += 1;
+              detailRequest.current += 1;
+              inFlightDetailBatchIdRef.current = null;
               setBatchDetail(null);
               setComparisonOmit(null);
               setStage("intro");
@@ -2402,6 +2450,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             type="button"
             onClick={() => {
               summaryRequest.current += 1;
+              detailRequest.current += 1;
+              inFlightDetailBatchIdRef.current = null;
               // A deliberate choice still opens its summary from Past sets.
               // Leaving that summary ends the choice, so the next action
               // follows the new order even when the old row still exists.
