@@ -67,8 +67,162 @@ MONITOR_STATE_REDIS_KEY = "bainluck:dnpl_alert_monitor:state"
 MONITOR_STATE_REDIS_TTL_S = 86400
 _FALLBACK_STATE_MAX_ENTRIES = 64
 _FALLBACK_LOCK = threading.Lock()
+_LOCAL_STATE_CAS_LOCK = threading.Lock()
 _FALLBACK_STATES: "OrderedDict[tuple[int, str], tuple[Optional[weakref.ref[Any]], dict[str, Any]]]" = OrderedDict()
 _CLIENT_INSTANCE_IDS: "OrderedDict[int, tuple[Optional[weakref.ref[Any]], str]]" = OrderedDict()
+
+# Atomic compare-and-set mirroring preview_receipt._PREVIEW_RECEIPT_ATOMIC_SET_LUA
+# so an older overlapping poll can never overwrite a newer poll's state or let an
+# equal-timestamp OK overwrite an active outage.
+_MONITOR_STATE_ATOMIC_SET_LUA = """
+local cur_raw = redis.call('GET', KEYS[1])
+local payload = ARGV[1]
+local ttl_s = tonumber(ARGV[2])
+local new_ms = tonumber(ARGV[3]) or 0
+local new_active = tonumber(ARGV[4]) or 0
+local expected_tok = tostring(ARGV[5] or '')
+
+if not cur_raw then
+  redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
+  return 1
+end
+
+local ok, cur = pcall(cjson.decode, cur_raw)
+if not ok or type(cur) ~= 'table' then
+  redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
+  return 1
+end
+
+local old_ms = tonumber(cur.state_updated_at_ms) or 0
+local old_active = (cur.active_outage == true) and 1 or 0
+local old_tok = tostring(cur.state_token or '')
+
+if new_ms < old_ms then
+  return 0
+end
+if new_ms == old_ms then
+  if new_active == 0 and (expected_tok == '__UNOBSERVED__' or old_tok ~= expected_tok) then
+    return 0
+  end
+  if old_active == 1 and new_active == 0 and old_tok ~= expected_tok then
+    return 0
+  end
+end
+
+redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
+return 1
+"""
+
+
+def _state_timestamp_ms(dt: datetime) -> int:
+    return int(round(dt.timestamp() * 1000.0))
+
+
+def _read_monitor_state_raw(redis_client: Any) -> Any:
+    if hasattr(redis_client, "get"):
+        return redis_client.get(MONITOR_STATE_REDIS_KEY)
+    vals = redis_client.mget([MONITOR_STATE_REDIS_KEY])
+    return vals[0] if vals else None
+
+
+def _is_state_superseded(
+    existing: dict[str, Any],
+    new_ms: int,
+    new_active: bool,
+    expected_token: str = "__UNOBSERVED__",
+) -> bool:
+    """Pure mirror of ``_MONITOR_STATE_ATOMIC_SET_LUA``."""
+    raw_old_ms = existing.get("state_updated_at_ms")
+    if isinstance(raw_old_ms, (int, float)) and not isinstance(raw_old_ms, bool):
+        old_ms = int(raw_old_ms)
+    else:
+        parsed = _parse_iso_dt(existing.get("state_updated_at"))
+        old_ms = _state_timestamp_ms(parsed) if parsed is not None else 0
+    old_active = existing.get("active_outage") is True
+    old_tok = str(existing.get("state_token") or "")
+    if new_ms < old_ms:
+        return True
+    if new_ms == old_ms:
+        if not new_active and (expected_token == "__UNOBSERVED__" or old_tok != expected_token):
+            return True
+        if old_active and not new_active and old_tok != expected_token:
+            return True
+    return False
+
+
+def _persist_monitor_state_monotonic(
+    redis_client: Any,
+    next_state: dict[str, Any],
+    now_dt: datetime,
+    *,
+    expected_token: str = "__UNOBSERVED__",
+) -> tuple[str, str]:
+    """Persist ``next_state`` only if it does not regress ``MONITOR_STATE_REDIS_KEY``.
+
+    Returns ``(status, written_token)`` where status is ``"written"``,
+    ``"superseded"``, or ``"error"``.
+    """
+    new_ms = _state_timestamp_ms(now_dt)
+    new_active = next_state.get("active_outage") is True
+    written_token = uuid.uuid4().hex
+    next_state["state_updated_at"] = now_dt.isoformat()
+    next_state["state_updated_at_ms"] = new_ms
+    next_state["state_token"] = written_token
+    payload = json.dumps(next_state)
+
+    if hasattr(redis_client, "eval"):
+        try:
+            res = redis_client.eval(
+                _MONITOR_STATE_ATOMIC_SET_LUA,
+                1,
+                MONITOR_STATE_REDIS_KEY,
+                payload,
+                MONITOR_STATE_REDIS_TTL_S,
+                new_ms,
+                1 if new_active else 0,
+                expected_token,
+            )
+            return ("written", written_token) if int(res) == 1 else ("superseded", "")
+        except Exception:
+            logger.debug("dnpl_alert_monitor atomic state persist failed", exc_info=True)
+            return ("error", "")
+
+    with _LOCAL_STATE_CAS_LOCK:
+        try:
+            raw = _read_monitor_state_raw(redis_client)
+        except Exception:
+            logger.debug("dnpl_alert_monitor state pre-read failed", exc_info=True)
+            if not new_active:
+                return ("error", "")
+            try:
+                redis_client.set(
+                    MONITOR_STATE_REDIS_KEY,
+                    payload,
+                    ex=MONITOR_STATE_REDIS_TTL_S,
+                )
+                return ("written", written_token)
+            except Exception:
+                logger.debug("dnpl_alert_monitor state persist failed", exc_info=True)
+                return ("error", "")
+
+        existing = _decode_json_dict(raw)
+        if existing is not None and _is_state_superseded(
+            existing,
+            new_ms,
+            new_active,
+            expected_token=expected_token,
+        ):
+            return ("superseded", "")
+        try:
+            redis_client.set(
+                MONITOR_STATE_REDIS_KEY,
+                payload,
+                ex=MONITOR_STATE_REDIS_TTL_S,
+            )
+            return ("written", written_token)
+        except Exception:
+            logger.debug("dnpl_alert_monitor state persist failed", exc_info=True)
+            return ("error", "")
 MONITOR_INTERVAL_S = 60
 CROSS_WORKER_CONTINUITY_GAP_S = 65.0
 STATE_CONTINUITY_GAP_S = 90.0
@@ -879,6 +1033,7 @@ def run_dnpl_alert_check(
     health = read_preview_authority_health(redis_client, now=now) if redis_client is not None else None
     receipts: dict[str, Optional[dict[str, Any]]] = {}
     redis_state: Optional[dict[str, Any]] = None
+    expected_token = "__UNOBSERVED__"
     if redis_client is not None:
         try:
             extra_keys = [
@@ -890,9 +1045,11 @@ def run_dnpl_alert_check(
             for src, raw in zip(PREVIEW_AUTHORITY_HEALTH_SOURCES, raw_extras[:n], strict=True):
                 receipts[src] = _decode_json_dict(raw)
             redis_state = _decode_json_dict(raw_extras[n])
+            expected_token = str(redis_state.get("state_token") or "") if isinstance(redis_state, dict) else ""
         except Exception:
             receipts = {}
             redis_state = None
+            expected_token = "__UNOBSERVED__"
 
     fallback = _get_fallback_state(redis_client, env_var) if redis_client is not None else None
     previous_state: dict[str, Any] = {}
@@ -1035,6 +1192,8 @@ def run_dnpl_alert_check(
     fail_ping_attempted = False
     fail_ping_delivered = False
     deduplicated = False
+    superseded = False
+    late_ok_reasserted_fail = False
     send_ms: Optional[float] = None
     confirmed_delivery = False
     unacked_fail_delivery: Optional[dict[str, Any]] = None
@@ -1049,19 +1208,20 @@ def run_dnpl_alert_check(
             "immediate_page": False,
             "next_state": next_state,
         }
-        next_state["state_updated_at"] = now.isoformat()
         next_state["monitor_instance_id"] = instance_id
         if redis_client is not None:
-            try:
-                redis_client.set(
-                    MONITOR_STATE_REDIS_KEY,
-                    json.dumps(next_state),
-                    ex=MONITOR_STATE_REDIS_TTL_S,
-                )
+            persist_status, _ = _persist_monitor_state_monotonic(
+                redis_client,
+                next_state,
+                now,
+                expected_token=expected_token,
+            )
+            if persist_status == "written":
                 redis_write_ok = True
-            except Exception:
-                logger.debug("dnpl_alert_monitor state persist failed", exc_info=True)
-            _set_fallback_state(redis_client, env_var, next_state)
+            elif persist_status == "superseded":
+                superseded = True
+            if persist_status != "superseded":
+                _set_fallback_state(redis_client, env_var, next_state)
     elif result["status"] == "ok":
         if prev_active and not prev_acked:
             unacked_fail_delivery = {
@@ -1089,26 +1249,66 @@ def run_dnpl_alert_check(
         next_state["fail_attempts"] = 0
         next_state["baseline_pending"] = False
         next_state["baseline_observed_at"] = None
-        t_send = time.monotonic()
-        ok_ping_sent = bool(send_ok(env_var))
-        send_ms = round((time.monotonic() - t_send) * 1000.0, 3)
-        confirmed_delivery = ok_ping_sent
-        next_state["state_updated_at"] = now.isoformat()
         next_state["monitor_instance_id"] = instance_id
+
         if redis_client is not None:
-            try:
-                redis_client.set(
-                    MONITOR_STATE_REDIS_KEY,
-                    json.dumps(next_state),
-                    ex=MONITOR_STATE_REDIS_TTL_S,
-                )
-                redis_write_ok = True
-            except Exception:
-                logger.debug("dnpl_alert_monitor state persist failed", exc_info=True)
-            if not redis_write_ok:
-                _set_fallback_state(redis_client, env_var, next_state)
+            persist_status, written_token = _persist_monitor_state_monotonic(
+                redis_client,
+                next_state,
+                now,
+                expected_token=expected_token,
+            )
+            if persist_status == "superseded":
+                superseded = True
+                result = {
+                    **result,
+                    "status": "superseded",
+                    "category": "superseded_by_newer_poll",
+                    "immediate_page": False,
+                    "next_state": next_state,
+                }
+            elif persist_status == "error":
+                result = {
+                    **result,
+                    "status": "baseline_pending",
+                    "category": "state_persist_failed",
+                    "immediate_page": False,
+                    "next_state": next_state,
+                }
             else:
+                redis_write_ok = True
                 _clear_fallback_state(redis_client, env_var)
+                t_send = time.monotonic()
+                ok_ping_sent = bool(send_ok(env_var))
+                send_ms = round((time.monotonic() - t_send) * 1000.0, 3)
+                confirmed_delivery = ok_ping_sent
+                if ok_ping_sent:
+                    # Re-check without re-writing so a concurrent outage that landed
+                    # while send_ok was in flight is never left cleared.
+                    try:
+                        latest_raw = _read_monitor_state_raw(redis_client)
+                        latest = _decode_json_dict(latest_raw)
+                        if (
+                            latest is not None
+                            and latest.get("active_outage") is True
+                            and str(latest.get("state_token") or "") != written_token
+                        ):
+                            late_ok_reasserted_fail = True
+                            fail_ping_attempted = True
+                            fail_ping_delivered = bool(send_fail(env_var))
+                            confirmed_delivery = fail_ping_delivered
+                            superseded = True
+                    except Exception:
+                        logger.debug("dnpl_alert_monitor post-ok re-check failed", exc_info=True)
+                        alert_channel = error_env_var
+                        fail_ping_attempted = True
+                        fail_ping_delivered = bool(send_fail(error_env_var))
+                        confirmed_delivery = False
+        else:
+            t_send = time.monotonic()
+            ok_ping_sent = bool(send_ok(env_var))
+            send_ms = round((time.monotonic() - t_send) * 1000.0, 3)
+            confirmed_delivery = ok_ping_sent
     else:
         next_state["baseline_pending"] = False
         next_state["baseline_observed_at"] = None
@@ -1130,46 +1330,51 @@ def run_dnpl_alert_check(
             next_state["fail_acknowledged"] = prev_acked
             next_state["fail_attempts"] = prev_attempts
 
-        # Persist active_outage BEFORE sending /fail so no sibling worker can send OK
-        # against a stale pre-outage record.
-        next_state["state_updated_at"] = now.isoformat()
+        # Persist active_outage monotonically BEFORE sending /fail so no sibling
+        # worker can send OK against a stale pre-outage record.
         next_state["monitor_instance_id"] = instance_id
+        persist_status = "error"
+        written_token = ""
         if redis_client is not None:
-            try:
-                redis_client.set(
-                    MONITOR_STATE_REDIS_KEY,
-                    json.dumps(next_state),
-                    ex=MONITOR_STATE_REDIS_TTL_S,
-                )
+            persist_status, written_token = _persist_monitor_state_monotonic(
+                redis_client,
+                next_state,
+                now,
+                expected_token=expected_token,
+            )
+            if persist_status == "written":
                 redis_write_ok = True
-            except Exception:
-                logger.debug("dnpl_alert_monitor state persist failed", exc_info=True)
+            elif persist_status == "superseded":
+                superseded = True
+                deduplicated = True
+                confirmed_delivery = True
 
-        # Unpersisted outages route strictly to the fail-only error channel so
-        # normal OK polls on `env_var` can never clear them.
-        alert_channel = env_var if redis_write_ok else error_env_var
-        if not next_state["fail_acknowledged"] or not redis_write_ok:
-            fail_ping_attempted = True
-            next_state["fail_attempts"] = int(next_state["fail_attempts"]) + 1
-            t_send = time.monotonic()
-            fail_ping_delivered = bool(send_fail(alert_channel))
-            send_ms = round((time.monotonic() - t_send) * 1000.0, 3)
-            if redis_write_ok:
-                next_state["fail_acknowledged"] = fail_ping_delivered
-                try:
-                    redis_client.set(
-                        MONITOR_STATE_REDIS_KEY,
-                        json.dumps(next_state),
-                        ex=MONITOR_STATE_REDIS_TTL_S,
+        if not superseded:
+            # Unpersisted outages route strictly to the fail-only error channel so
+            # normal OK polls on `env_var` can never clear them.
+            alert_channel = env_var if redis_write_ok else error_env_var
+            if not next_state["fail_acknowledged"] or not redis_write_ok:
+                fail_ping_attempted = True
+                next_state["fail_attempts"] = int(next_state["fail_attempts"]) + 1
+                t_send = time.monotonic()
+                fail_ping_delivered = bool(send_fail(alert_channel))
+                send_ms = round((time.monotonic() - t_send) * 1000.0, 3)
+                if redis_write_ok:
+                    next_state["fail_acknowledged"] = fail_ping_delivered
+                    ack_status, _ = _persist_monitor_state_monotonic(
+                        redis_client,
+                        next_state,
+                        now,
+                        expected_token=written_token,
                     )
-                except Exception:
-                    logger.debug("dnpl_alert_monitor ack persist failed", exc_info=True)
-            confirmed_delivery = fail_ping_delivered
-        else:
-            deduplicated = True
-            confirmed_delivery = True
+                    if ack_status == "superseded":
+                        superseded = True
+                confirmed_delivery = fail_ping_delivered
+            else:
+                deduplicated = True
+                confirmed_delivery = True
 
-        if redis_client is not None:
+        if redis_client is not None and not superseded:
             _set_fallback_state(redis_client, env_var, next_state)
 
     return {
@@ -1179,6 +1384,8 @@ def run_dnpl_alert_check(
         "fail_ping_delivered": fail_ping_delivered,
         "fail_ping_sent": fail_ping_delivered,
         "deduplicated": deduplicated,
+        "superseded": superseded,
+        "late_ok_reasserted_fail": late_ok_reasserted_fail,
         "unacked_fail_delivery": unacked_fail_delivery,
         "alert_channel": alert_channel,
         "state_persisted": redis_write_ok,
