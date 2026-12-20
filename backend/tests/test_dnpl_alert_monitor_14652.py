@@ -80,6 +80,7 @@ from app.utils.preview_receipt import (
     PREVIEW_RECEIPT_REDIS_TTL_S,
     PreviewReceipt,
     _PREVIEW_RECEIPT_ATOMIC_SET_LUA,
+    _snapshot_fail_flag,
     _write_preview_receipt_snapshot,
     should_replace_preview_receipt,
 )
@@ -8989,3 +8990,128 @@ def test_same_worker_retries_after_valid_ack_clear_advances_epoch(monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2.0)
+
+
+def test_receipt_writer_preserves_committed_only_fallback_on_equal_window():
+    """Coordinator CHANGES (PR #16280 comment 7880929298): equal-window writer keeps committed_only_fallback."""
+    assert "local old_pub = tonumber(cur.published)" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+    assert "local old_com = tonumber(cur.committed) or 0" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+    assert "local old_committed_only = (old_pub == 0 and old_com > 0)" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+    assert "local old_fail = (old_err > 0 or old_ref > 0 or old_committed_only) and 1 or 0" in _PREVIEW_RECEIPT_ATOMIC_SET_LUA
+
+    def _mk_receipt(
+        source: str,
+        w_end: datetime,
+        emitted_at_ms: int,
+        *,
+        published: int | None,
+        committed: int,
+        preview_errors: int = 0,
+        authority_refused: int = 0,
+    ) -> dict:
+        w_start = w_end - timedelta(seconds=60)
+        doc: dict = {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": 60.0,
+            "committed": committed,
+            "preview_errors": preview_errors,
+            "authority_refused": authority_refused,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": datetime.fromtimestamp(emitted_at_ms / 1000.0, tz=timezone.utc).isoformat(),
+            "emitted_at_ms": emitted_at_ms,
+            "dyno": "worker-ws.1",
+        }
+        if published is not None:
+            doc["published"] = published
+        return doc
+
+    end_ts = T0
+    end_ms = int(round(end_ts.timestamp() * 1000))
+    assert _snapshot_fail_flag(_mk_receipt("kalshi", end_ts, end_ms + 100, published=0, committed=10)) == 1
+    assert _snapshot_fail_flag(_mk_receipt("kalshi", end_ts, end_ms + 100, published=0, committed=0)) == 0
+    assert _snapshot_fail_flag(_mk_receipt("kalshi", end_ts, end_ms + 100, published=20, committed=10)) == 0
+    assert _snapshot_fail_flag(_mk_receipt("kalshi", end_ts, end_ms + 100, published=20, committed=10, preview_errors=1)) == 1
+    assert _snapshot_fail_flag(_mk_receipt("kalshi", end_ts, end_ms + 100, published=20, committed=10, authority_refused=1)) == 1
+    assert _snapshot_fail_flag(_mk_receipt("kalshi", end_ts, end_ms + 100, published=None, committed=10)) == 0
+
+    def _lua_mirror_should_replace(existing_raw: str | None, candidate: dict) -> bool:
+        if existing_raw is None:
+            return True
+        cur = json.loads(existing_raw)
+        if not isinstance(cur, dict):
+            return True
+        new_end = int(candidate.get("window_end_ms") or 0)
+        new_emit = int(candidate.get("emitted_at_ms") or 0)
+        new_fail = _snapshot_fail_flag(candidate)
+        old_end = int(cur.get("window_end_ms") or 0)
+        old_emit = int(cur.get("emitted_at_ms") or 0)
+        old_err = int(cur.get("preview_errors") or 0) if cur.get("preview_errors") is not None else 0
+        old_ref = int(cur.get("authority_refused") or 0) if cur.get("authority_refused") is not None else 0
+        old_pub = int(cur["published"]) if isinstance(cur.get("published"), (int, float)) and not isinstance(cur.get("published"), bool) else None
+        old_com = int(cur.get("committed") or 0)
+        old_committed_only = old_pub == 0 and old_com > 0
+        old_fail = 1 if (old_err > 0 or old_ref > 0 or old_committed_only) else 0
+        if new_end < old_end:
+            return False
+        if new_end == old_end:
+            if old_fail == 1 and new_fail == 0:
+                return False
+            if new_fail == old_fail and new_emit < old_emit:
+                return False
+        return True
+
+    def _apply_pair(impl: str, first: dict, second: dict) -> dict:
+        raw: str | None = json.dumps(first)
+        fn = should_replace_preview_receipt if impl == "python" else _lua_mirror_should_replace
+        if fn(raw, second):
+            raw = json.dumps(second)
+        return json.loads(raw)
+
+    def _eval_with_receipt(src: str, receipt: dict, now_ts: datetime) -> dict:
+        other = "polymarket" if src == "kalshi" else "kalshi"
+        other_end = datetime.fromisoformat(receipt["window_end"])
+        receipts = {
+            src: receipt,
+            other: _mk_receipt(other, other_end, int(round(other_end.timestamp() * 1000)) + 50, published=20, committed=10),
+        }
+        return evaluate_dnpl_alert(_health(now_ts), receipts, {}, now=now_ts)
+
+    for impl in ("python", "lua"):
+        for src in ("kalshi", "polymarket"):
+            clean_g = _mk_receipt(src, end_ts, end_ms + 200, published=20, committed=10)
+            fail_f = _mk_receipt(src, end_ts, end_ms + 100, published=0, committed=10)
+            # Both write orders preserve F and evaluate committed_only_fallback.
+            for first, second in ((fail_f, clean_g), (clean_g, fail_f)):
+                survivor = _apply_pair(impl, first, second)
+                assert survivor["published"] == 0 and survivor["committed"] == 10, (impl, src)
+                ev = _eval_with_receipt(src, survivor, end_ts + timedelta(seconds=5))
+                assert ev["status"] == "alert", (impl, src, ev)
+                assert ev["category"] == "committed_only_fallback", (impl, src, ev)
+
+            # Controls: preview_errors=1 and authority_refused=1 survive clean_g in both orders.
+            for field, expected_cat in (("preview_errors", "preview_errors"), ("authority_refused", "authority_refused")):
+                ctrl = _mk_receipt(src, end_ts, end_ms + 100, published=20, committed=10, **{field: 1})
+                for first, second in ((ctrl, clean_g), (clean_g, ctrl)):
+                    survivor = _apply_pair(impl, first, second)
+                    assert survivor[field] == 1, (impl, src, field)
+                    ev = _eval_with_receipt(src, survivor, end_ts + timedelta(seconds=5))
+                    assert ev["status"] == "alert", (impl, src, field, ev)
+                    assert ev["category"] == expected_cat, (impl, src, field, ev)
+
+            # Quiet 0/0 is replaced by later clean_g on the same window, and quiet 0/0 alone evaluates ok.
+            quiet = _mk_receipt(src, end_ts, end_ms + 100, published=0, committed=0)
+            assert _apply_pair(impl, quiet, clean_g)["published"] == 20
+            ev_quiet = _eval_with_receipt(src, quiet, end_ts + timedelta(seconds=5))
+            assert ev_quiet["status"] == "ok", (impl, src, ev_quiet)
+
+            # Genuinely later clean window replaces committed_only_fallback F and evaluates ok.
+            later_ts = end_ts + timedelta(seconds=60)
+            later_clean = _mk_receipt(src, later_ts, int(round(later_ts.timestamp() * 1000)) + 100, published=20, committed=10)
+            survivor = _apply_pair(impl, fail_f, later_clean)
+            assert survivor["window_end_ms"] == later_clean["window_end_ms"]
+            ev_later = _eval_with_receipt(src, survivor, later_ts + timedelta(seconds=5))
+            assert ev_later["status"] == "ok", (impl, src, ev_later)

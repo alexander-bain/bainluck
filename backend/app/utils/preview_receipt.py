@@ -145,7 +145,10 @@ local old_end = tonumber(cur.window_end_ms) or 0
 local old_emit = tonumber(cur.emitted_at_ms) or 0
 local old_err = tonumber(cur.preview_errors) or 0
 local old_ref = tonumber(cur.authority_refused) or 0
-local old_fail = (old_err > 0 or old_ref > 0) and 1 or 0
+local old_pub = tonumber(cur.published)
+local old_com = tonumber(cur.committed) or 0
+local old_committed_only = (old_pub == 0 and old_com > 0)
+local old_fail = (old_err > 0 or old_ref > 0 or old_committed_only) and 1 or 0
 
 if new_end < old_end then
   return 0
@@ -170,13 +173,22 @@ def _safe_dyno(value: Any) -> Optional[str]:
     return None
 
 
-def _snapshot_fail_flag(snapshot: dict[str, Any]) -> int:
+def _snapshot_int(value: Any) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
     try:
-        err = int(snapshot.get("preview_errors") or 0)
-        ref = int(snapshot.get("authority_refused") or 0)
+        return int(value)
     except (TypeError, ValueError):
-        return 0
-    return 1 if (err > 0 or ref > 0) else 0
+        return None
+
+
+def _snapshot_fail_flag(snapshot: dict[str, Any]) -> int:
+    err = _snapshot_int(snapshot.get("preview_errors")) or 0
+    ref = _snapshot_int(snapshot.get("authority_refused")) or 0
+    pub = _snapshot_int(snapshot.get("published"))
+    com = _snapshot_int(snapshot.get("committed")) or 0
+    committed_only = pub == 0 and com > 0
+    return 1 if (err > 0 or ref > 0 or committed_only) else 0
 
 
 def should_replace_preview_receipt(
