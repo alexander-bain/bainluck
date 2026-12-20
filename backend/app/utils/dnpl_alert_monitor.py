@@ -734,7 +734,10 @@ local function is_confirmed_stop_category(cat)
       or cat == 'both_sources_stopped'
 end
 local function is_non_stop_warning_category(cat)
-  return cat == 'preview_errors' or cat == 'authority_refused'
+  return cat == 'preview_errors'
+      or cat == 'authority_refused'
+      or cat == 'missing_receipt'
+      or cat == 'stale_receipt'
 end
 local function is_escalation_over_warning(old_cat, new_cat)
   if not is_non_stop_warning_category(old_cat) then
@@ -2574,6 +2577,8 @@ def evaluate_dnpl_alert(
 _NON_STOP_WARNING_CATEGORIES = frozenset({
     "preview_errors",
     "authority_refused",
+    "missing_receipt",
+    "stale_receipt",
 })
 _ESCALATION_OVER_PREVIEW_ERRORS_ORDER = (
     "conflict_stop_outlasts_live",
