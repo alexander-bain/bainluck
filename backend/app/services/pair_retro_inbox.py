@@ -191,14 +191,12 @@ def load_manifest(path: Path | None = None) -> dict[str, Any] | None:
     return {"version": version, "cases": cases}
 
 
-def _parse_component(raw: Any) -> dict[str, Any] | None:
+def _parse_component_identity(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, Mapping):
         return None
     source = raw.get("source")
     external_id = raw.get("external_id")
     market_id = raw.get("market_id")
-    title = raw.get("title")
-    title_hash = raw.get("title_sha256")
     if (
         not isinstance(source, str)
         or not source.strip()
@@ -206,41 +204,38 @@ def _parse_component(raw: Any) -> dict[str, Any] | None:
         or not external_id.strip()
         or type(market_id) is not int
         or market_id <= 0
-        or not isinstance(title, str)
-        or not title.strip()
-        or not isinstance(title_hash, str)
-        or _SHA256_RE.fullmatch(title_hash) is None
     ):
         return None
-    if (
-        raw.get("eligible") is not True
-        or raw.get("retired") is not False
-        or raw.get("active_game") is not False
-    ):
-        return None
-    clean_title = title.strip()
-    if _sha256_text(clean_title) != title_hash:
-        return None
+    title = raw.get("title")
+    title_hash = raw.get("title_sha256")
+    clean_title = title.strip() if isinstance(title, str) and title.strip() else ""
+    valid_title = (
+        bool(clean_title)
+        and isinstance(title_hash, str)
+        and _SHA256_RE.fullmatch(title_hash) is not None
+        and _sha256_text(clean_title) == title_hash
+    )
+    eligible_ok = (
+        valid_title
+        and raw.get("eligible") is True
+        and raw.get("retired") is False
+        and raw.get("active_game") is False
+    )
     return {
         "source": source.strip(),
         "external_id": external_id.strip(),
         "market_id": market_id,
-        "title": clean_title,
-        "title_sha256": title_hash,
+        "title": clean_title if valid_title else "",
+        "title_sha256": title_hash if valid_title else "",
+        "eligible_ok": eligible_ok,
     }
 
 
-def _parse_case(raw: Any) -> dict[str, Any] | None:
+def _parse_case_identity(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, Mapping):
         return None
-    if (
-        raw.get("pair_eligible") is not True
-        or raw.get("pair_retired") is not False
-        or raw.get("pair_active_game") is not False
-    ):
-        return None
-    left = _parse_component(raw.get("left"))
-    right = _parse_component(raw.get("right"))
+    left = _parse_component_identity(raw.get("left"))
+    right = _parse_component_identity(raw.get("right"))
     if left is None or right is None:
         return None
     left_ext = (left["source"], left["external_id"])
@@ -253,7 +248,14 @@ def _parse_case(raw: Any) -> dict[str, Any] | None:
         or is_reserved_pair(left_ext, right_ext)
     ):
         return None
-    return {"left": left, "right": right}
+    eligible_ok = (
+        raw.get("pair_eligible") is True
+        and raw.get("pair_retired") is False
+        and raw.get("pair_active_game") is False
+        and left["eligible_ok"] is True
+        and right["eligible_ok"] is True
+    )
+    return {"left": left, "right": right, "eligible_ok": eligible_ok}
 
 
 def _matches_db_row(
@@ -306,42 +308,13 @@ async def specs(
         return []
 
     parsed_cases: list[dict[str, Any]] = []
-    market_ids: set[int] = set()
     for raw_case in manifest["cases"]:
-        parsed = _parse_case(raw_case)
+        parsed = _parse_case_identity(raw_case)
         if parsed is None:
             continue
         parsed_cases.append(parsed)
-        market_ids.add(parsed["left"]["market_id"])
-        market_ids.add(parsed["right"]["market_id"])
 
-    if not parsed_cases or not market_ids:
-        return []
-
-    res = await db.execute(
-        select(
-            FuturesMarket.id,
-            FuturesMarket.source,
-            FuturesMarket.external_id,
-            FuturesMarket.name,
-            FuturesMarket.status,
-            FuturesMarket.llm_sport_category,
-        ).where(FuturesMarket.id.in_(sorted(market_ids)))
-    )
-    by_mid: dict[int, tuple[int, str, str, str, str, str]] = {
-        int(row[0]): (
-            int(row[0]),
-            row[1],
-            row[2],
-            row[3],
-            row[4],
-            row[5],
-        )
-        for row in res.all()
-    }
-
-    issued_by_slot, has_malformed = await _load_issued_wording_digests(db, batch_id)
-    if has_malformed:
+    if not parsed_cases:
         return []
 
     assigned_cases: list[dict[str, Any]] = []
@@ -372,8 +345,45 @@ async def specs(
         assigned_cases.append(case)
     assigned_triples = len(assigned_cases)
 
+    market_ids: set[int] = set()
+    for case in assigned_cases:
+        if not case["eligible_ok"]:
+            continue
+        market_ids.add(case["left"]["market_id"])
+        market_ids.add(case["right"]["market_id"])
+    if not market_ids:
+        return []
+
+    res = await db.execute(
+        select(
+            FuturesMarket.id,
+            FuturesMarket.source,
+            FuturesMarket.external_id,
+            FuturesMarket.name,
+            FuturesMarket.status,
+            FuturesMarket.llm_sport_category,
+        ).where(FuturesMarket.id.in_(sorted(market_ids)))
+    )
+    by_mid: dict[int, tuple[int, str, str, str, str, str]] = {
+        int(row[0]): (
+            int(row[0]),
+            row[1],
+            row[2],
+            row[3],
+            row[4],
+            row[5],
+        )
+        for row in res.all()
+    }
+
+    issued_by_slot, has_malformed = await _load_issued_wording_digests(db, batch_id)
+    if has_malformed:
+        return []
+
     admitted: list[dict[str, Any]] = []
     for case in assigned_cases:
+        if not case["eligible_ok"]:
+            continue
         left = case["left"]
         right = case["right"]
         left_ext = (left["source"], left["external_id"])

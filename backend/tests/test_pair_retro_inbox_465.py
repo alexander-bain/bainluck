@@ -2149,3 +2149,320 @@ async def test_twelve_case_manifest_never_refills_from_spare_on_withdrawal(
     finally:
         app.dependency_overrides.clear()
         db.close()
+
+
+_SEVEN_MANIFEST_MUTATIONS = [
+    ("pair_retired", lambda c: c.__setitem__("pair_retired", True)),
+    ("pair_eligible", lambda c: c.__setitem__("pair_eligible", False)),
+    ("pair_active_game", lambda c: c.__setitem__("pair_active_game", True)),
+    ("left_retired", lambda c: c["left"].__setitem__("retired", True)),
+    ("left_eligible", lambda c: c["left"].__setitem__("eligible", False)),
+    ("left_active_game", lambda c: c["left"].__setitem__("active_game", True)),
+    ("left_title_sha256", lambda c: c["left"].__setitem__("title_sha256", "0" * 64)),
+]
+
+
+@pytest.mark.asyncio
+async def test_same_version_manifest_flags_preserve_five_case_assignment_and_denominator(
+    tmp_path: Path, monkeypatch
+):
+    """Checker 7878594096 / Coordinator 7878683620: 14/15 -> 12/15 (1 withdrawn), never 12/12."""
+    import copy
+
+    pairs = _pick_unreserved_pairs(5)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    cases = []
+    for idx, (l_ext, r_ext) in enumerate(pairs, 1):
+        l_mid = 9700 + idx * 2 - 1
+        r_mid = 9700 + idx * 2
+        l_title = f"Flag five left {idx}"
+        r_title = f"Flag five right {idx}"
+        _add_market(db, l_mid, l_ext[0], l_ext[1], l_title, status="closed", topic="weather")
+        _add_market(db, r_mid, r_ext[0], r_ext[1], r_title, status="closed", topic="weather")
+        cases.append(_case_dict(l_mid, l_ext, l_title, r_mid, r_ext, r_title))
+    db.commit()
+
+    manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            detail_init = (
+                await client.get(
+                    "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            assert detail_init["total_items"] == 15
+            for item in detail_init["items"]:
+                r = await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers={"Authorization": "Bearer owner-tok"},
+                    json={
+                        "batch_id": "label-pair-retro-v1",
+                        "item_key": item["item_key"],
+                        "position": item["position"],
+                        "answer": "keep",
+                        "expert": True,
+                    },
+                )
+                assert r.status_code == 200
+
+            pairs_detail = (
+                await client.get(
+                    "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            assert len(pairs_detail["items"]) == 5
+            for item in pairs_detail["items"][:4]:
+                r = await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers={"Authorization": "Bearer owner-tok"},
+                    json={
+                        "batch_id": "label-pair-retro-v1",
+                        "item_key": item["item_key"],
+                        "position": item["position"],
+                        "answer": "keep",
+                        "expert": True,
+                    },
+                )
+                assert r.status_code == 200
+            remaining_pair = pairs_detail["items"][4]
+            target_idx = next(
+                i
+                for i, c in enumerate(cases)
+                if pair_retro_inbox._pair_id_token(
+                    (c["left"]["source"], c["left"]["external_id"]),
+                    (c["right"]["source"], c["right"]["external_id"]),
+                )
+                in remaining_pair["item_key"]
+            )
+
+            for mut_name, mutate in _SEVEN_MANIFEST_MUTATIONS:
+                mutated = copy.deepcopy(cases)
+                mutate(mutated[target_idx])
+                _write_manifest(tmp_path, "v1", mutated)
+
+                b_opt = next(
+                    b
+                    for b in (
+                        await client.get(
+                            "/api/admin/ranking/label/batches?cu_inbox=1",
+                            headers={"Authorization": "Bearer owner-tok"},
+                        )
+                    ).json()["batches"]
+                    if b["batch_id"] == "label-pair-retro-v1"
+                )
+                assert b_opt["total_items"] == 15, mut_name
+                assert b_opt["completed_count"] == 12, mut_name
+                assert b_opt["withdrawn_triples"] == 1, mut_name
+
+                d_mut = (
+                    await client.get(
+                        "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                        headers={"Authorization": "Bearer owner-tok"},
+                    )
+                ).json()
+                assert d_mut["total_items"] == 15, mut_name
+                assert d_mut["already_completed"] == 12, mut_name
+                assert d_mut["withdrawn_triples"] == 1, mut_name
+
+                s_mut = (
+                    await client.get(
+                        "/api/admin/ranking/label/summary",
+                        params={"batch_id": "label-pair-retro-v1"},
+                        headers={"Authorization": "Bearer owner-tok"},
+                    )
+                ).json()
+                assert s_mut["total_items"] == 15, mut_name
+                assert s_mut["done_count"] == 12, mut_name
+                rs = s_mut["retro_summary"]
+                assert rs["total_triples"] == 5, mut_name
+                assert rs["active_triples"] == 4, mut_name
+                assert rs["withdrawn_triples"] == 1, mut_name
+                assert rs["complete_triples"] == 4, mut_name
+                assert rs["incomplete_triples"] == 1, mut_name
+
+                r_refused = await client.post(
+                    "/api/admin/ranking/label/answers",
+                    headers={"Authorization": "Bearer owner-tok"},
+                    json={
+                        "batch_id": "label-pair-retro-v1",
+                        "item_key": remaining_pair["item_key"],
+                        "position": remaining_pair["position"],
+                        "answer": "keep",
+                        "expert": True,
+                    },
+                )
+                assert r_refused.status_code in (404, 422), mut_name
+
+            _write_manifest(tmp_path, "v1", cases)
+            s_restored = (
+                await client.get(
+                    "/api/admin/ranking/label/summary",
+                    params={"batch_id": "label-pair-retro-v1"},
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            assert s_restored["total_items"] == 15
+            assert s_restored["done_count"] == 14
+            assert s_restored["retro_summary"]["withdrawn_triples"] == 0
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_same_version_manifest_flags_never_refill_from_spare_in_twelve_case_set(
+    tmp_path: Path, monkeypatch
+):
+    """Checker 7878594096 / Coordinator 7878683620: 1/33 -> 0/33 with no spare admitted."""
+    import copy
+
+    pairs = _pick_unreserved_pairs(12)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    cases = []
+    for idx, (l_ext, r_ext) in enumerate(pairs, 1):
+        l_mid = 9800 + idx * 2 - 1
+        r_mid = 9800 + idx * 2
+        l_title = f"Flag cap left {idx}"
+        r_title = f"Flag cap right {idx}"
+        _add_market(db, l_mid, l_ext[0], l_ext[1], l_title, status="closed", topic="weather")
+        _add_market(db, r_mid, r_ext[0], r_ext[1], r_title, status="closed", topic="weather")
+        cases.append(_case_dict(l_mid, l_ext, l_title, r_mid, r_ext, r_title))
+    db.commit()
+
+    manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    spare_left_tok = pair_retro_inbox._single_id_token(
+        cases[11]["left"]["source"], cases[11]["left"]["external_id"]
+    )
+    spare_right_tok = pair_retro_inbox._single_id_token(
+        cases[11]["right"]["source"], cases[11]["right"]["external_id"]
+    )
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            d0 = (
+                await client.get(
+                    "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            first_item = d0["items"][0]
+            target_idx = next(
+                i
+                for i, c in enumerate(cases)
+                if any(
+                    pair_retro_inbox._single_id_token(
+                        c[side]["source"], c[side]["external_id"]
+                    )
+                    in first_item["item_key"]
+                    for side in ("left", "right")
+                )
+            )
+            r_save = await client.post(
+                "/api/admin/ranking/label/answers",
+                headers={"Authorization": "Bearer owner-tok"},
+                json={
+                    "batch_id": "label-pair-retro-v1",
+                    "item_key": first_item["item_key"],
+                    "position": first_item["position"],
+                    "answer": "keep",
+                    "expert": True,
+                },
+            )
+            assert r_save.status_code == 200
+
+            for mut_name, mutate in _SEVEN_MANIFEST_MUTATIONS:
+                mutated = copy.deepcopy(cases)
+                mutate(mutated[target_idx])
+                _write_manifest(tmp_path, "v1", mutated)
+
+                d_mut = (
+                    await client.get(
+                        "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                        headers={"Authorization": "Bearer owner-tok"},
+                    )
+                ).json()
+                assert d_mut["total_items"] == 33, mut_name
+                assert d_mut["already_completed"] == 0, mut_name
+                assert d_mut["withdrawn_triples"] == 1, mut_name
+                keys = [it["item_key"] for it in d_mut["items"]]
+                assert not any(
+                    spare_left_tok in k or spare_right_tok in k for k in keys
+                ), mut_name
+
+                s_mut = (
+                    await client.get(
+                        "/api/admin/ranking/label/summary",
+                        params={"batch_id": "label-pair-retro-v1"},
+                        headers={"Authorization": "Bearer owner-tok"},
+                    )
+                ).json()
+                assert s_mut["total_items"] == 33, mut_name
+                assert s_mut["done_count"] == 0, mut_name
+                assert s_mut["retro_summary"]["total_triples"] == 11, mut_name
+                assert s_mut["retro_summary"]["active_triples"] == 10, mut_name
+                assert s_mut["retro_summary"]["withdrawn_triples"] == 1, mut_name
+
+            _write_manifest(tmp_path, "v1", cases)
+            s_restored = (
+                await client.get(
+                    "/api/admin/ranking/label/summary",
+                    params={"batch_id": "label-pair-retro-v1"},
+                    headers={"Authorization": "Bearer owner-tok"},
+                )
+            ).json()
+            assert s_restored["total_items"] == 33
+            assert s_restored["done_count"] == 1
+            assert s_restored["retro_summary"]["withdrawn_triples"] == 0
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_all_withdrawn_manifest_cases_return_404(tmp_path: Path, monkeypatch):
+    pairs = _pick_unreserved_pairs(2)
+    db, owner, helper, _ = _setup_db(add_categories_column=True)
+    cases = []
+    for idx, (l_ext, r_ext) in enumerate(pairs, 1):
+        l_mid = 9900 + idx * 2 - 1
+        r_mid = 9900 + idx * 2
+        l_title = f"All withdrawn left {idx}"
+        r_title = f"All withdrawn right {idx}"
+        _add_market(db, l_mid, l_ext[0], l_ext[1], l_title, status="closed", topic="weather")
+        _add_market(db, r_mid, r_ext[0], r_ext[1], r_title, status="closed", topic="weather")
+        c = _case_dict(l_mid, l_ext, l_title, r_mid, r_ext, r_title)
+        c["pair_retired"] = True
+        cases.append(c)
+    db.commit()
+
+    manifest = _write_manifest(tmp_path, "v1", cases)
+    monkeypatch.setattr(pair_retro_inbox, "DEFAULT_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(discover_round, "answered_between", AsyncMock(return_value=False))
+    _install_auth_and_db(monkeypatch, db, {"owner-tok": owner, "helper-tok": helper})
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r = await client.get(
+                "/api/admin/ranking/label/batch/label-pair-retro-v1",
+                headers={"Authorization": "Bearer owner-tok"},
+            )
+            assert r.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+        db.close()

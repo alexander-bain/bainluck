@@ -299,6 +299,7 @@ export interface UnifiedLabelSummaryResponse {
   grader_expert: boolean;
   grader_pool: "expert_gold" | "helper_separate";
   done_count: number;
+  answer_counts?: Record<string, number>;
   peer_overlap_items: number;
   peer_matched_items: number;
   peer_agreement_rate: number | null;
@@ -308,6 +309,13 @@ export interface UnifiedLabelSummaryResponse {
   daily_streak?: number;
   flagged_resolved_message?: string | null;
   retro_summary?: {
+    batch_id?: string;
+    grader?: string | null;
+    counts?: Record<string, number>;
+    by_role?: {
+      single?: Record<string, number>;
+      pair?: Record<string, number>;
+    };
     total_triples: number;
     active_triples: number;
     withdrawn_triples: number;

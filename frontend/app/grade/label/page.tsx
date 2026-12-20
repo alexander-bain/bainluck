@@ -79,6 +79,144 @@ type Stage = "intro" | "guide" | "examples" | "batch" | "summary";
 
 const CHOICE_KEY_HINTS = ["1", "2", "3", "4", "5"];
 const PAIR_RETRO_PREFIX = "label-pair-retro-";
+const IDEAS_PREFIX = "label-guess-ideas-v1-";
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function isNonNegSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function sumCountMap(value: unknown): number | null {
+  if (!isPlainRecord(value)) return null;
+  let total = 0;
+  for (const v of Object.values(value)) {
+    if (!isNonNegSafeInt(v)) return null;
+    total += v;
+  }
+  return Number.isSafeInteger(total) ? total : null;
+}
+
+function matchesTrustedGrader(
+  actual: unknown,
+  expectedGrader: string | null,
+): boolean {
+  if (expectedGrader) {
+    return typeof actual === "string" && actual.trim() === expectedGrader;
+  }
+  return actual === undefined;
+}
+
+function isValidTrackedSummary(
+  res: unknown,
+  opts: {
+    batchId: string;
+    surface: string;
+    expectedGrader: string | null;
+    expectedBatchTotal: number;
+    isPairRetro: boolean;
+  },
+): res is UnifiedLabelSummaryResponse {
+  if (!isPlainRecord(res)) return false;
+  if (res.batch_id !== opts.batchId) return false;
+  if (res.surface !== opts.surface) return false;
+  if (!matchesTrustedGrader(res.grader, opts.expectedGrader)) return false;
+  if (!isNonNegSafeInt(res.total_items) || res.total_items <= 0) return false;
+  if (!isNonNegSafeInt(res.done_count)) return false;
+  if (res.done_count > res.total_items) return false;
+  if (opts.expectedBatchTotal > 0 && res.done_count > opts.expectedBatchTotal) return false;
+  if (!isPlainRecord(res.check_performance)) return false;
+
+  if (res.answer_counts !== undefined) {
+    const sum = sumCountMap(res.answer_counts);
+    if (sum === null || sum !== res.done_count) return false;
+  }
+
+  if (res.answered_count !== undefined || res.skipped_count !== undefined) {
+    if (res.answered_count !== undefined && !isNonNegSafeInt(res.answered_count)) return false;
+    if (res.skipped_count !== undefined && !isNonNegSafeInt(res.skipped_count)) return false;
+    if (res.answered_count !== undefined && res.skipped_count !== undefined) {
+      if (res.answered_count + res.skipped_count !== res.done_count) return false;
+    } else if (res.answered_count !== undefined && res.answered_count !== res.done_count) {
+      return false;
+    }
+  }
+
+  if (res.labelers !== undefined) {
+    if (!Array.isArray(res.labelers) || res.labelers.length > 1) return false;
+    if (res.labelers.length === 1) {
+      const row = res.labelers[0];
+      if (!isPlainRecord(row)) return false;
+      if (!matchesTrustedGrader(row.grader, opts.expectedGrader)) return false;
+      if (!isNonNegSafeInt(row.done_count) || row.done_count !== res.done_count) return false;
+      if (
+        row.total_items !== undefined &&
+        (!isNonNegSafeInt(row.total_items) || row.total_items !== res.total_items)
+      ) {
+        return false;
+      }
+      if (row.batch_id !== undefined && row.batch_id !== opts.batchId) return false;
+      if (row.answer_counts !== undefined) {
+        const rowSum = sumCountMap(row.answer_counts);
+        if (rowSum === null || rowSum !== res.done_count) return false;
+      }
+    }
+  }
+
+  if (opts.isPairRetro && res.retro_summary !== undefined) {
+    const retro = res.retro_summary;
+    if (!isPlainRecord(retro)) return false;
+    if (retro.batch_id !== undefined && retro.batch_id !== opts.batchId) return false;
+    if (retro.grader !== undefined && !matchesTrustedGrader(retro.grader, opts.expectedGrader)) {
+      return false;
+    }
+    const {
+      total_triples: totalTriples,
+      active_triples: activeTriples,
+      withdrawn_triples: withdrawnTriples,
+      complete_triples: completeTriples,
+      incomplete_triples: incompleteTriples,
+    } = retro;
+    if (
+      !isNonNegSafeInt(totalTriples) ||
+      !isNonNegSafeInt(activeTriples) ||
+      !isNonNegSafeInt(withdrawnTriples) ||
+      !isNonNegSafeInt(completeTriples) ||
+      !isNonNegSafeInt(incompleteTriples)
+    ) {
+      return false;
+    }
+    if (activeTriples + withdrawnTriples !== totalTriples) return false;
+    if (completeTriples + incompleteTriples !== totalTriples) return false;
+    if (completeTriples > activeTriples) return false;
+    if (totalTriples * 3 !== res.total_items) return false;
+    if (res.done_count > activeTriples * 3) return false;
+    if (res.done_count >= res.total_items && incompleteTriples > 0) return false;
+    if (retro.counts !== undefined) {
+      const countsSum = sumCountMap(retro.counts);
+      if (countsSum === null || countsSum !== res.done_count) return false;
+    }
+    if (retro.by_role !== undefined) {
+      if (!isPlainRecord(retro.by_role)) return false;
+      const singleSum = sumCountMap(retro.by_role.single);
+      const pairSum = sumCountMap(retro.by_role.pair);
+      if (singleSum === null || pairSum === null || singleSum + pairSum !== res.done_count) {
+        return false;
+      }
+      if (isPlainRecord(retro.counts)) {
+        const sMap = retro.by_role.single as Record<string, number>;
+        const pMap = retro.by_role.pair as Record<string, number>;
+        for (const [k, v] of Object.entries(retro.counts)) {
+          if ((sMap[k] ?? 0) + (pMap[k] ?? 0) !== v) return false;
+        }
+      }
+    }
+  }
+
+  return true;
+}
 
 export default function UnifiedLabelPage() {
   usePageTracking({ pageType: "admin_grade" });
@@ -495,37 +633,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setError("Could not verify the totals. Reopen this set to check your progress.");
           return;
         }
-        if (batchId.startsWith(PAIR_RETRO_PREFIX)) {
+        if (
+          batchId.startsWith(PAIR_RETRO_PREFIX) ||
+          batchId.startsWith(IDEAS_PREFIX)
+        ) {
           const expectedGrader =
             (typeof detail.grader === "string" && detail.grader.trim()) ||
             sessionGraderRef.current ||
             (!isAccountLabeler ? graderName.trim() : null);
-          const summaryGrader = typeof res?.grader === "string" ? res.grader.trim() : "";
-          const graderMatches = expectedGrader
-            ? summaryGrader === expectedGrader
-            : res?.grader === undefined;
           const expectedBatchTotal = Math.max(detail.total_items, 0);
-          const contradictoryComplete =
-            typeof res?.done_count === "number" &&
-            typeof res?.total_items === "number" &&
-            res.done_count >= res.total_items &&
-            (res.retro_summary?.incomplete_triples ?? 0) > 0;
-          const validRetro =
-            Boolean(res && typeof res === "object") &&
-            res.batch_id === batchId &&
-            res.surface === detail.surface &&
-            graderMatches &&
-            typeof res.total_items === "number" &&
-            Number.isSafeInteger(res.total_items) &&
-            res.total_items > 0 &&
-            typeof res.done_count === "number" &&
-            Number.isSafeInteger(res.done_count) &&
-            res.done_count >= 0 &&
-            res.done_count <= res.total_items &&
-            (expectedBatchTotal === 0 || res.done_count <= expectedBatchTotal) &&
-            !contradictoryComplete &&
-            Boolean(res.check_performance && typeof res.check_performance === "object");
-          if (!validRetro) {
+          if (
+            !isValidTrackedSummary(res, {
+              batchId,
+              surface: detail.surface,
+              expectedGrader,
+              expectedBatchTotal,
+              isPairRetro: batchId.startsWith(PAIR_RETRO_PREFIX),
+            })
+          ) {
             setSummary(null);
             setSummaryFailed(true);
             setError("Could not verify these totals. Retry to check your progress.");
@@ -866,18 +991,26 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setDailyStreak(answerPayload.daily_streak);
         }
         if (
-          batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) &&
-          (answerPayload?.status !== "ok" ||
+          batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) ||
+          batchDetail.batch_id.startsWith(IDEAS_PREFIX)
+        ) {
+          const expectedReceiptGrader =
+            (typeof batchDetail.grader === "string" && batchDetail.grader.trim()) ||
+            sessionGraderRef.current ||
+            (!isAccountLabeler && grader ? grader.trim() : null);
+          if (
+            answerPayload?.status !== "ok" ||
             answerPayload.batch_id !== batchDetail.batch_id ||
+            (answerPayload.surface !== undefined &&
+              answerPayload.surface !== batchDetail.surface) ||
+            !matchesTrustedGrader(answerPayload.grader, expectedReceiptGrader) ||
             answerPayload.item_key !== item.item_key ||
             answerPayload.position !== item.position ||
-            answerPayload.answer !== answer)
-        ) {
-          setError("Could not verify this answer. Try again or reload the inbox.");
-          return;
-        }
-        if (typeof answerPayload?.grader === "string" && answerPayload.grader.trim().length > 0) {
-          sessionGraderRef.current = answerPayload.grader.trim();
+            answerPayload.answer !== answer
+          ) {
+            setError("Could not verify this answer. Try again or reload the inbox.");
+            return;
+          }
         }
         setNote("");
         setFixNote("");

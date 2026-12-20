@@ -543,7 +543,12 @@ test("inconsistent final receipt with incomplete summary (14/15) renders Not fin
     if (path.startsWith(batchesPath(true))) return { batches: [{ ...META, completed_count: 14 }] };
     if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
     if (path === batchSummaryPath(BATCH_ID)) {
-      return { ...makeSummary(), done_count: 14, total_items: 15 };
+      return {
+        ...makeSummary(),
+        done_count: 14,
+        total_items: 15,
+        answer_counts: { great: 4, keep: 10, fix: 0, dull: 0, drop: 0 },
+      };
     }
     throw new Error(`Unexpected GET ${path}`);
   });
@@ -572,6 +577,7 @@ test("withdrawal summary (6/9, withdrawn_triples=1) renders Not finished and wit
         ...makeSummary(),
         total_items: 9,
         done_count: 6,
+        answer_counts: { great: 2, keep: 4, fix: 0, dull: 0, drop: 0 },
         retro_summary: {
           total_triples: 3,
           active_triples: 2,
@@ -610,6 +616,7 @@ test("reopen at 12/15 with withdrawn triple and rejected summary GET never shows
         ...makeSummary(),
         total_items: 15,
         done_count: 12,
+        answer_counts: { great: 4, keep: 8, fix: 0, dull: 0, drop: 0 },
         retro_summary: {
           total_triples: 5,
           active_triples: 4,
@@ -707,6 +714,7 @@ test("delayed pending retry stays unverified until resolved with 12/15 withdrawa
       ...makeSummary(),
       done_count: 12,
       total_items: 15,
+      answer_counts: { great: 4, keep: 8, fix: 0, dull: 0, drop: 0 },
       retro_summary: {
         total_triples: 5,
         active_triples: 4,
@@ -830,7 +838,20 @@ test.each(INCONSISTENT_RETRY_CASES)(
       }
       throw new Error(`Unexpected GET ${path}`);
     });
-    write.mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+    write.mockImplementationOnce(async (_url, _secret, req) => {
+      const expected = batchesGrader ?? detailGrader;
+      if (!expected) return makeReceipt(req);
+      const body = JSON.parse(String(req.body));
+      return {
+        ok: true,
+        json: async () => ({
+          ...body,
+          surface: SURFACE,
+          status: "ok",
+          grader: expected,
+        }),
+      };
+    });
 
     await renderPage();
     await clickButton("Continue");
@@ -864,7 +885,18 @@ test("retry returning matching 15/15 summary renders Finished without a second s
     }
     throw new Error(`Unexpected GET ${path}`);
   });
-  write.mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    const body = JSON.parse(String(req.body));
+    return {
+      ok: true,
+      json: async () => ({
+        ...body,
+        surface: SURFACE,
+        status: "ok",
+        grader: "user:acct-owner",
+      }),
+    };
+  });
 
   await renderPage();
   await clickButton("Continue");
@@ -876,5 +908,307 @@ test("retry returning matching 15/15 summary renders Finished without a second s
   expect(host.textContent).toContain("Finished");
   expect(host.textContent).toContain("15 of 15 cards finished");
   expect(host.querySelector('[data-testid="label-summary-retry"]')).toBeNull();
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("save receipt claiming a different grader is rejected and never overwrites trusted session grader", async () => {
+  const pairs = makePairs(5);
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+    if (path === batchSummaryPath(BATCH_ID)) {
+      return {
+        ...makeSummary(),
+        grader: "user:acct-b",
+        labelers: [{ grader: "user:acct-b", done_count: 15, total_items: 15 }],
+      };
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    const body = JSON.parse(String(req.body));
+    return {
+      ok: true,
+      json: async () => ({
+        ...body,
+        surface: SURFACE,
+        status: "ok",
+        grader: "user:acct-b",
+      }),
+    };
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+
+  expect(host.textContent).toContain("Could not verify this answer");
+  expect(host.textContent).not.toContain("Finished");
+  expect(host.textContent).not.toContain("All saved");
+  expect(read).not.toHaveBeenCalledWith(batchSummaryPath(BATCH_ID), expect.anything(), expect.anything());
+});
+
+const PAIR_NESTED_MUTATIONS: Array<{
+  name: string;
+  build: () => Record<string, unknown>;
+}> = [
+  {
+    name: "nested retro_summary.grader mismatch",
+    build: () => ({
+      ...makeSummary(),
+      grader: "user:acct-a",
+      retro_summary: {
+        batch_id: BATCH_ID,
+        grader: "user:acct-b",
+        total_triples: 5,
+        active_triples: 5,
+        withdrawn_triples: 0,
+        complete_triples: 5,
+        incomplete_triples: 0,
+        counts: { great: 5, keep: 10, fix: 0, dull: 0, drop: 0 },
+      },
+    }),
+  },
+  {
+    name: "nested retro_summary.batch_id mismatch",
+    build: () => ({
+      ...makeSummary(),
+      grader: "user:acct-a",
+      retro_summary: {
+        batch_id: "label-pair-retro-other",
+        grader: "user:acct-a",
+        total_triples: 5,
+        active_triples: 5,
+        withdrawn_triples: 0,
+        complete_triples: 5,
+        incomplete_triples: 0,
+      },
+    }),
+  },
+  {
+    name: "nested retro_summary.counts mismatch",
+    build: () => ({
+      ...makeSummary(),
+      grader: "user:acct-a",
+      retro_summary: {
+        batch_id: BATCH_ID,
+        grader: "user:acct-a",
+        total_triples: 5,
+        active_triples: 5,
+        withdrawn_triples: 0,
+        complete_triples: 5,
+        incomplete_triples: 0,
+        counts: { great: 4, keep: 10, fix: 0, dull: 0, drop: 0 },
+      },
+    }),
+  },
+  {
+    name: "nested labelers grader mismatch",
+    build: () => ({
+      ...makeSummary(),
+      grader: "user:acct-a",
+      labelers: [{ grader: "user:acct-b", done_count: 15, total_items: 15 }],
+    }),
+  },
+  {
+    name: "nested labelers done_count mismatch",
+    build: () => ({
+      ...makeSummary(),
+      grader: "user:acct-a",
+      labelers: [{ grader: "user:acct-a", done_count: 14, total_items: 15 }],
+    }),
+  },
+  {
+    name: "nested answer_counts sum mismatch",
+    build: () => ({
+      ...makeSummary(),
+      grader: "user:acct-a",
+      answer_counts: { great: 4, keep: 10, fix: 0, dull: 0, drop: 0 },
+    }),
+  },
+];
+
+test.each(PAIR_NESTED_MUTATIONS)(
+  "pairs retry rejects inconsistent nested payload ($name)",
+  async ({ build }) => {
+    const pairs = makePairs(5);
+    let summaryAttempts = 0;
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [{ ...META, completed_count: 14 }] };
+      }
+      if (path === batchDetailPath(BATCH_ID)) return makeDetail(14, pairs.slice(4));
+      if (path === batchSummaryPath(BATCH_ID)) {
+        summaryAttempts += 1;
+        if (summaryAttempts === 1) throw new Error("Summary fetch failed");
+        return build();
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async (_url, _secret, req) => {
+      const body = JSON.parse(String(req.body));
+      return {
+        ok: true,
+        json: async () => ({ ...body, surface: SURFACE, status: "ok", grader: "user:acct-a" }),
+      };
+    });
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Keep");
+    await clickButton("Retry summary");
+
+    expect(summaryAttempts).toBe(2);
+    expect(host.textContent).toContain("Could not load summary");
+    expect(host.textContent).toContain("Could not verify completion.");
+    expect(host.querySelector('[data-testid="label-summary-retry"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("Finished");
+    expect(host.textContent).not.toContain("All saved");
+  },
+);
+
+const EXTRA_BATCH_ID = "label-guess-ideas-v1-extra-01";
+const EXTRA_META = {
+  ...META,
+  batch_id: EXTRA_BATCH_ID,
+  title: "Extra ideas set",
+  short_label: "Extra ideas",
+  total_items: 40,
+  completed_count: 39,
+};
+
+function makeExtraSummary() {
+  return {
+    ...EXTRA_META,
+    grader: "user:acct-a",
+    done_count: 40,
+    total_items: 40,
+    labelers: [{ grader: "user:acct-a", done_count: 40, total_items: 40 }],
+    other_labeler_count: 0,
+    peer_overlap_items: 0,
+    peer_matched_items: 0,
+    peer_agreement_rate: null,
+    answer_counts: { great: 10, keep: 30, fix: 0, dull: 0, drop: 0 },
+    check_performance: {
+      planted_seen: 0,
+      planted_caught: 0,
+      known_clean_seen: 0,
+      known_clean_kept: 0,
+      passed: null,
+    },
+  };
+}
+
+const EXTRA_INVALID_CASES: Array<{ name: string; build: () => Record<string, unknown> }> = [
+  { name: "changed batch_id", build: () => ({ ...makeExtraSummary(), batch_id: "label-guess-ideas-v1-other" }) },
+  { name: "changed surface", build: () => ({ ...makeExtraSummary(), surface: "label_other" }) },
+  { name: "changed grader", build: () => ({ ...makeExtraSummary(), grader: "user:acct-b" }) },
+  {
+    name: "omitted done_count",
+    build: () => {
+      const next = { ...makeExtraSummary() } as Record<string, unknown>;
+      delete next.done_count;
+      return next;
+    },
+  },
+  { name: "done_count 41 of 40", build: () => ({ ...makeExtraSummary(), done_count: 41, total_items: 40 }) },
+  {
+    name: "nested answer_counts 39 under 40/40",
+    build: () => ({
+      ...makeExtraSummary(),
+      answer_counts: { great: 9, keep: 30, fix: 0, dull: 0, drop: 0 },
+    }),
+  },
+  {
+    name: "nested labelers done_count 39 under 40/40",
+    build: () => ({
+      ...makeExtraSummary(),
+      labelers: [{ grader: "user:acct-a", done_count: 39, total_items: 40 }],
+    }),
+  },
+  { name: "empty object", build: () => ({}) },
+  { name: "batch-only object", build: () => ({ batch_id: EXTRA_BATCH_ID }) },
+];
+
+test.each(EXTRA_INVALID_CASES)(
+  "Extra retry rejects inconsistent summary ($name) without throwing",
+  async ({ build }) => {
+    let summaryAttempts = 0;
+    const item = { ...makeSingles(1)[0], item_key: "idea:extra:40", position: 40 };
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [EXTRA_META] };
+      }
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        return { ...EXTRA_META, already_completed: 39, examples: [], instructions: [], choices: CHOICES, items: [item] };
+      }
+      if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
+        summaryAttempts += 1;
+        if (summaryAttempts === 1) throw new Error("Summary fetch failed");
+        return build();
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async (_url, _secret, req) => {
+      const body = JSON.parse(String(req.body));
+      return {
+        ok: true,
+        json: async () => ({ ...body, surface: SURFACE, status: "ok", grader: "user:acct-a" }),
+      };
+    });
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Keep");
+    await clickButton("Retry summary");
+
+    expect(summaryAttempts).toBe(2);
+    expect(host.textContent).toContain("Could not load summary");
+    expect(host.textContent).toContain("Could not verify completion.");
+    expect(host.querySelector('[data-testid="label-summary-retry"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("Finished");
+    expect(host.textContent).not.toContain("All saved");
+  },
+);
+
+test("Extra retry accepts matching 40/40 summary without a second save", async () => {
+  let summaryAttempts = 0;
+  const item = { ...makeSingles(1)[0], item_key: "idea:extra:40", position: 40 };
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [EXTRA_META] };
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      return { ...EXTRA_META, already_completed: 39, examples: [], instructions: [], choices: CHOICES, items: [item] };
+    }
+    if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
+      summaryAttempts += 1;
+      if (summaryAttempts === 1) throw new Error("Summary fetch failed");
+      return makeExtraSummary();
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    const body = JSON.parse(String(req.body));
+    return {
+      ok: true,
+      json: async () => ({ ...body, surface: SURFACE, status: "ok", grader: "user:acct-a" }),
+    };
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  await clickButton("Retry summary");
+
+  expect(summaryAttempts).toBe(2);
+  expect(host.textContent).toContain("Finished");
+  expect(host.textContent).toContain("40 of 40 cards finished");
   expect(write).toHaveBeenCalledTimes(1);
 });
