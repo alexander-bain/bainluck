@@ -53,6 +53,7 @@ from app.utils.dnpl_alert_monitor import (
     STATE_CONTINUITY_GAP_S,
     UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR,
     _MONITOR_STATE_ATOMIC_SET_LUA,
+    _UNCERTAIN_OK_ATOMIC_CLEAR_LUA,
     _healthy_clears_active_outage,
     _healthy_proves_post_outage,
     _max_iso_str,
@@ -7761,7 +7762,21 @@ def test_post_ok_sustained_read_fault_and_refused_error_retries_on_resume(monkey
             return self.data.get(key)
 
     class _LuaSustainedFaultRedis(_PySustainedFaultRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked, new_outage_id="", new_fp=""):
+        def eval(self, script, numkeys, key, *args):
+            if script == _UNCERTAIN_OK_ATOMIC_CLEAR_LUA:
+                assert numkeys == 1
+                expected_id = str(args[0] or "")
+                cur_raw = self.data.get(key)
+                if cur_raw is None:
+                    return 0
+                cur = json.loads(cur_raw)
+                if str(cur.get("marker_id") or "") != expected_id:
+                    return 0
+                self.data.pop(key, None)
+                return 1
+            payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked = args[:7]
+            new_outage_id = args[7] if len(args) > 7 else ""
+            new_fp = args[8] if len(args) > 8 else ""
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
             cur_raw = self.data.get(key)
@@ -7905,7 +7920,10 @@ def test_post_ok_sustained_read_fault_and_refused_error_retries_on_resume(monkey
                             assert r120["fail_ping_delivered"] is True
                             assert r120["alert_channel"] == HEARTBEAT_ENV_VAR
                             assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is True
-                            assert json.loads(shared[MONITOR_UNCERTAIN_OK_REDIS_KEY])["active"] is False
+                            assert (
+                                MONITOR_UNCERTAIN_OK_REDIS_KEY not in shared
+                                or json.loads(shared[MONITOR_UNCERTAIN_OK_REDIS_KEY])["active"] is False
+                            )
 
                             # +180.020: deduplicates cleanly.
                             t_180 = t0 + timedelta(seconds=180, milliseconds=20)
@@ -7922,7 +7940,374 @@ def test_post_ok_sustained_read_fault_and_refused_error_retries_on_resume(monkey
                             assert rec["ok_ping_sent"] is True
                             assert rec["unacked_fail_delivery"] is not None
                             assert rec["unacked_fail_delivery"]["fail_acknowledged"] is False
-                            assert json.loads(shared[MONITOR_UNCERTAIN_OK_REDIS_KEY])["active"] is False
+                            assert (
+                                MONITOR_UNCERTAIN_OK_REDIS_KEY not in shared
+                                or json.loads(shared[MONITOR_UNCERTAIN_OK_REDIS_KEY])["active"] is False
+                            )
+    finally:
+        ok_hook["fn"] = None
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_uncertain_ok_stale_cleanup_and_failed_marker_write(monkeypatch):
+    """Checker FAIL (PR #16280 comment 7880584408): marker CAS cleanup + local fallback on failed SET."""
+    from http.server import ThreadingHTTPServer
+
+    assert "cur.marker_id" in _UNCERTAIN_OK_ATOMIC_CLEAR_LUA
+    assert "redis.call('DEL', KEYS[1])" in _UNCERTAIN_OK_ATOMIC_CLEAR_LUA
+
+    hits: list[str] = []
+    ok_hook = {"fn": None}
+    error_codes: list[int] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path == "/poll" and ok_hook["fn"] is not None:
+                fn = ok_hook["fn"]
+                ok_hook["fn"] = None
+                fn()
+            code = 200
+            if self.path == "/monitor-error/fail" and error_codes:
+                code = error_codes.pop(0)
+            hits.append(f"{self.path}:{code}")
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(b"ok" if code == 200 else b"err")
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, f"http://127.0.0.1:{port}/monitor-error")
+
+    def _rcpt(source: str, w_start: datetime, w_end: datetime, *, errors: int = 0) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 25,
+            "committed": 20,
+            "preview_errors": errors,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    def _seed(
+        store: dict[str, str],
+        w_start: datetime,
+        w_end: datetime,
+        pub_at: datetime,
+        count: int,
+        *,
+        err_src: str | None = None,
+        stop_src: str | None = None,
+        stop_at: datetime | None = None,
+    ) -> None:
+        for idx, src in enumerate(("kalshi", "polymarket")):
+            stopped = src == stop_src and stop_at is not None
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+                "bound": not stopped,
+                "authority_state": "stopped" if stopped else "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": pub_at.isoformat(),
+                "dyno": "worker-ws.1",
+            })
+            store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                _rcpt(src, w_start, w_end, errors=1 if src == err_src else 0)
+            )
+            hkey = f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}{src}"
+            if stopped:
+                store[hkey] = json.dumps({
+                    "source": src,
+                    "bound": False,
+                    "authority_state": "stopped",
+                    "reported_at": stop_at.isoformat(),
+                    "reason": "identity_changed",
+                    "dyno": "worker-ws.1",
+                })
+            else:
+                store.pop(hkey, None)
+
+    class _PyMarkerRedis(_FakeRedis):
+        def __init__(self, shared_data: dict[str, str], *, before_marker_clear=None):
+            super().__init__()
+            self.data = shared_data
+            self._fault_gets = 0
+            self._fail_marker_set = False
+            self._before_marker_clear = before_marker_clear
+
+        def arm_fault(self, gets: int = 2, *, fail_marker_set: bool = False):
+            self._fault_gets = gets
+            self._fail_marker_set = fail_marker_set
+
+        def get(self, key):
+            if self._fault_gets > 0 and key == MONITOR_STATE_REDIS_KEY:
+                self._fault_gets -= 1
+                raise TimeoutError("transient read timeout")
+            return self.data.get(key)
+
+        def set(self, key, value, ex=None):
+            if key == MONITOR_UNCERTAIN_OK_REDIS_KEY:
+                if self._fail_marker_set:
+                    self._fail_marker_set = False
+                    raise TimeoutError("marker write timeout")
+                if self._before_marker_clear is not None and json.loads(value).get("active") is False:
+                    fn = self._before_marker_clear
+                    self._before_marker_clear = None
+                    fn()
+            super().set(key, value, ex=ex)
+
+    class _LuaMarkerRedis(_PyMarkerRedis):
+        def eval(self, script, numkeys, key, *args):
+            if script == _UNCERTAIN_OK_ATOMIC_CLEAR_LUA:
+                assert numkeys == 1
+                if self._before_marker_clear is not None:
+                    fn = self._before_marker_clear
+                    self._before_marker_clear = None
+                    fn()
+                expected_id = str(args[0] or "")
+                cur_raw = self.data.get(key)
+                if cur_raw is None:
+                    return 0
+                cur = json.loads(cur_raw)
+                if str(cur.get("marker_id") or "") != expected_id:
+                    return 0
+                self.data.pop(key, None)
+                return 1
+            payload, ttl_s, new_ms, new_active, expected_tok, new_epoch, new_acked = args[:7]
+            new_outage_id = args[7] if len(args) > 7 else ""
+            new_fp = args[8] if len(args) > 8 else ""
+            assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+            assert numkeys == 1
+            cur_raw = self.data.get(key)
+            if cur_raw is not None:
+                cur = json.loads(cur_raw)
+                old_active = 1 if cur.get("active_outage") is True else 0
+                old_epoch = int(cur.get("fail_retry_epoch") or 0)
+                if int(new_epoch) < old_epoch:
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                    return 0
+                old_ms = int(cur.get("state_updated_at_ms") or 0)
+                old_acked = 1 if cur.get("fail_acknowledged") is True else 0
+                old_outage_id = str(cur.get("outage_id") or "")
+                old_fp = str(cur.get("outage_fingerprint") or "")
+                old_tok = str(cur.get("state_token") or "")
+                if old_active == 1 and int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
+                    return 0
+                if old_active == 1 and int(new_active) == 0 and not _healthy_clears_active_outage(cur, json.loads(payload)):
+                    return 0
+                if int(new_ms) < old_ms:
+                    if old_active == 0 and int(new_active) == 1:
+                        nxt = json.loads(payload)
+                        if not _healthy_proves_post_outage(cur, nxt):
+                            if int(new_acked) == 1:
+                                return 2
+                            nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
+                            best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
+                            if best_ts is not None:
+                                nxt["state_updated_at"] = best_ts
+                            self.data[key] = json.dumps(nxt)
+                            return 1
+                    if (
+                        old_active == 1
+                        and old_acked == 0
+                        and int(new_active) == 1
+                        and str(expected_tok) != "__UNOBSERVED__"
+                        and old_tok == str(expected_tok)
+                        and (not old_outage_id or str(new_outage_id) == old_outage_id)
+                    ):
+                        nxt = _ratchet_active_outage_evidence(json.loads(payload), cur)
+                        nxt["state_updated_at_ms"] = max(old_ms, int(new_ms))
+                        best_ts = _max_iso_str(cur.get("state_updated_at"), nxt.get("state_updated_at"))
+                        if best_ts is not None:
+                            nxt["state_updated_at"] = best_ts
+                        self.data[key] = json.dumps(nxt)
+                        return 1
+                    if old_active == 1 and int(new_active) == 1:
+                        self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                    return 0
+                same_outage_late_ack = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) == old_outage_id
+                    and str(expected_tok) != "__UNOBSERVED__"
+                    and old_tok != str(expected_tok)
+                )
+                diff_outage_same_fp = (
+                    bool(old_outage_id)
+                    and str(new_outage_id) != old_outage_id
+                    and bool(old_fp)
+                    and str(new_fp) == old_fp
+                )
+                if (
+                    int(new_active) == 1
+                    and old_active == 1
+                    and old_acked == 1
+                    and (same_outage_late_ack or diff_outage_same_fp)
+                ):
+                    merged = _merge_acked_outage_state(cur, json.loads(payload))
+                    self.data[key] = json.dumps(merged)
+                    return 3
+                if int(new_active) == 1 and int(new_acked) == 1:
+                    if old_active == 0:
+                        return 2
+                    if old_acked == 0 and old_tok != str(expected_tok):
+                        return 2
+                    if old_outage_id and str(new_outage_id) != old_outage_id:
+                        return 2
+                if int(new_ms) == old_ms and not (old_active == 0 and int(new_active) == 1 and int(new_acked) == 0):
+                    if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
+                        return 0
+                    if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        if old_active == 1 and int(new_active) == 1:
+                            self.data[key] = json.dumps(_ratchet_active_outage_evidence(cur, json.loads(payload)))
+                        return 0
+                if old_active == 1 and int(new_active) == 1:
+                    self.data[key] = json.dumps(_ratchet_active_outage_evidence(json.loads(payload), cur))
+                    return 1
+            self.data[key] = payload
+            return 1
+
+    try:
+        t0 = T0.replace(microsecond=0)
+        # Half 1: stale cleanup from A must never erase newer marker M2 written by B.
+        for backend in ("python", "lua"):
+            redis_cls = _PyMarkerRedis if backend == "python" else _LuaMarkerRedis
+            for src in ("kalshi", "polymarket"):
+                hits.clear()
+                error_codes[:] = [200, 503]
+                reset_dnpl_alert_monitor_fallback_state()
+                shared: dict[str, str] = {}
+                warm = redis_cls(shared)
+                for idx, offset_s in enumerate((-180, -120, -60)):
+                    ts = t0 + timedelta(seconds=offset_s)
+                    _seed(shared, ts - timedelta(seconds=60), ts, ts - timedelta(seconds=10), 100 + idx * 20)
+                    run_dnpl_alert_check(warm, now=ts)
+
+                # At T: clean OK + 1 read timeout during post-OK recheck creates marker M1.
+                _seed(shared, t0 - timedelta(seconds=60), t0, t0 - timedelta(seconds=10), 160)
+                t_cli = redis_cls(shared)
+                ok_hook["fn"] = lambda _c=t_cli: _c.arm_fault(gets=1)
+                t_res = run_dnpl_alert_check(t_cli, now=t0)
+                assert t_res["confirmed_delivery"] is False
+                m1_id = json.loads(shared[MONITOR_UNCERTAIN_OK_REDIS_KEY])["marker_id"]
+
+                # Clean A at +60 verifies OK and pauses right before clearing M1.
+                a_pause = threading.Event()
+                rel_a = threading.Event()
+                a_cli = redis_cls(shared, before_marker_clear=lambda: (a_pause.set(), rel_a.wait(timeout=5.0)))
+                _seed(shared, t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=50), 180)
+                a_res: dict = {}
+                t_a = threading.Thread(target=lambda: a_res.update(run_dnpl_alert_check(a_cli, now=t0 + timedelta(seconds=60))))
+                t_a.start()
+                assert a_pause.wait(timeout=5.0)
+
+                # While A is paused before DELETE: stop accepted at +60.015 (clears M1), late OK B at +60.010 writes M2 (503 side channel).
+                hits.clear()
+                t_b = t0 + timedelta(seconds=60, milliseconds=10)
+                t_stop = t0 + timedelta(seconds=60, milliseconds=15)
+                b_cli = redis_cls(shared)
+
+                def _during_b_ok(_src=src, _shared=shared, _t0=t0, _t_stop=t_stop, _b_cli=b_cli):
+                    _seed(_shared, _t0, _t0 + timedelta(seconds=60), _t0 + timedelta(seconds=59), 180, stop_src=_src, stop_at=_t_stop)
+                    stop_res = run_dnpl_alert_check(redis_cls(_shared), now=_t_stop)
+                    assert stop_res["fail_ping_delivered"] is True
+                    _b_cli.arm_fault(gets=2)
+
+                ok_hook["fn"] = _during_b_ok
+                b_res = run_dnpl_alert_check(b_cli, now=t_b)
+                assert b_res["confirmed_delivery"] is False
+                m2 = json.loads(shared[MONITOR_UNCERTAIN_OK_REDIS_KEY])
+                assert m2["active"] is True
+                m2_id = m2["marker_id"]
+                assert m2_id != m1_id
+
+                # Resume A's delayed cleanup -> M2 must remain intact.
+                rel_a.set()
+                t_a.join(timeout=5.0)
+                assert json.loads(shared[MONITOR_UNCERTAIN_OK_REDIS_KEY])["marker_id"] == m2_id
+                assert json.loads(shared[MONITOR_UNCERTAIN_OK_REDIS_KEY])["active"] is True
+
+                # +120.020 retries FAIL on main channel; +180.020 deduplicates.
+                hits.clear()
+                _seed(shared, t0 + timedelta(seconds=60), t0 + timedelta(seconds=120), t0 + timedelta(seconds=119), 200, stop_src=src, stop_at=t_stop)
+                r120 = run_dnpl_alert_check(redis_cls(shared), now=t0 + timedelta(seconds=120, milliseconds=20))
+                assert r120["fail_ping_attempted"] is True, (backend, src)
+                assert r120["fail_ping_delivered"] is True
+                assert hits == ["/poll/fail:200"]
+
+                _seed(shared, t0 + timedelta(seconds=120), t0 + timedelta(seconds=180), t0 + timedelta(seconds=179), 220, stop_src=src, stop_at=t_stop)
+                r180 = run_dnpl_alert_check(redis_cls(shared), now=t0 + timedelta(seconds=180, milliseconds=20))
+                assert r180["deduplicated"] is True
+                assert r180["fail_ping_attempted"] is False
+
+        # Half 2: cache interruption spanning both GETs AND marker SET (same process retries via local fallback).
+        for backend in ("python", "lua"):
+            redis_cls = _PyMarkerRedis if backend == "python" else _LuaMarkerRedis
+            for src in ("kalshi", "polymarket"):
+                for scenario in ("retry_at_120", "clean_recovery_records_unacked"):
+                    hits.clear()
+                    error_codes[:] = [503]
+                    reset_dnpl_alert_monitor_fallback_state()
+                    shared = {}
+                    warm = redis_cls(shared)
+                    for idx, offset_s in enumerate((-180, -120, -60)):
+                        ts = t0 + timedelta(seconds=offset_s)
+                        _seed(shared, ts - timedelta(seconds=60), ts, ts - timedelta(seconds=10), 100 + idx * 20)
+                        run_dnpl_alert_check(warm, now=ts)
+
+                    hits.clear()
+                    _seed(shared, t0 - timedelta(seconds=60), t0, t0 - timedelta(seconds=10), 160, err_src=src)
+                    assert run_dnpl_alert_check(redis_cls(shared), now=t0)["fail_ping_delivered"] is True
+
+                    t_ok = t0 + timedelta(seconds=60, milliseconds=10)
+                    t_stop = t0 + timedelta(seconds=60, milliseconds=15)
+                    _seed(shared, t0, t0 + timedelta(seconds=60), t0 + timedelta(seconds=59), 180)
+                    ok_cli = redis_cls(shared)
+
+                    def _during_full_fault(_src=src, _shared=shared, _t0=t0, _t_stop=t_stop, _ok_cli=ok_cli):
+                        _seed(_shared, _t0, _t0 + timedelta(seconds=60), _t0 + timedelta(seconds=59), 180, stop_src=_src, stop_at=_t_stop)
+                        stop_res = run_dnpl_alert_check(redis_cls(_shared), now=_t_stop)
+                        assert stop_res["fail_ping_delivered"] is True
+                        _ok_cli.arm_fault(gets=2, fail_marker_set=True)
+
+                    ok_hook["fn"] = _during_full_fault
+                    ok_res = run_dnpl_alert_check(ok_cli, now=t_ok)
+                    assert ok_res["confirmed_delivery"] is False
+                    assert hits == ["/poll/fail:200", "/poll/fail:200", "/poll:200", "/monitor-error/fail:503"]
+                    assert MONITOR_UNCERTAIN_OK_REDIS_KEY not in shared
+
+                    if scenario == "retry_at_120":
+                        _seed(shared, t0 + timedelta(seconds=60), t0 + timedelta(seconds=120), t0 + timedelta(seconds=119), 200, stop_src=src, stop_at=t_stop)
+                        r120 = run_dnpl_alert_check(redis_cls(shared), now=t0 + timedelta(seconds=120, milliseconds=20))
+                        assert r120["fail_ping_attempted"] is True, (backend, src)
+                        assert r120["fail_ping_delivered"] is True
+                        assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is True
+
+                        _seed(shared, t0 + timedelta(seconds=120), t0 + timedelta(seconds=180), t0 + timedelta(seconds=179), 220, stop_src=src, stop_at=t_stop)
+                        r180 = run_dnpl_alert_check(redis_cls(shared), now=t0 + timedelta(seconds=180, milliseconds=20))
+                        assert r180["deduplicated"] is True
+                        assert r180["fail_ping_attempted"] is False
+                    else:
+                        _seed(shared, t0 + timedelta(seconds=61), t0 + timedelta(seconds=121), t0 + timedelta(seconds=121), 220)
+                        rec = run_dnpl_alert_check(redis_cls(shared), now=t0 + timedelta(seconds=122))
+                        assert rec["status"] == "ok", (backend, src)
+                        assert rec["ok_ping_sent"] is True
+                        assert rec["unacked_fail_delivery"] is not None
+                        assert rec["unacked_fail_delivery"]["fail_acknowledged"] is False
     finally:
         ok_hook["fn"] = None
         server.shutdown()

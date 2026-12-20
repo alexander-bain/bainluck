@@ -71,6 +71,23 @@ _FALLBACK_LOCK = threading.Lock()
 _LOCAL_STATE_CAS_LOCK = threading.Lock()
 _FALLBACK_STATES: "OrderedDict[tuple[int, str], tuple[Optional[weakref.ref[Any]], dict[str, Any]]]" = OrderedDict()
 _CLIENT_INSTANCE_IDS: "OrderedDict[int, tuple[Optional[weakref.ref[Any]], str]]" = OrderedDict()
+_LOCAL_UNCERTAIN_OK: "OrderedDict[str, str]" = OrderedDict()
+
+_UNCERTAIN_OK_ATOMIC_CLEAR_LUA = """
+local cur_raw = redis.call('GET', KEYS[1])
+if not cur_raw then
+  return 0
+end
+local ok, cur = pcall(cjson.decode, cur_raw)
+if not ok or type(cur) ~= 'table' then
+  return 0
+end
+if tostring(cur.marker_id or '') ~= tostring(ARGV[1] or '') then
+  return 0
+end
+redis.call('DEL', KEYS[1])
+return 1
+"""
 
 # Atomic compare-and-set mirroring preview_receipt._PREVIEW_RECEIPT_ATOMIC_SET_LUA
 # so an older overlapping poll can never overwrite a newer poll's state or let an
@@ -889,6 +906,7 @@ def reset_dnpl_alert_monitor_fallback_state() -> None:
     with _FALLBACK_LOCK:
         _FALLBACK_STATES.clear()
         _CLIENT_INSTANCE_IDS.clear()
+        _LOCAL_UNCERTAIN_OK.clear()
 
 
 def _get_client_instance_id(redis_client: Any) -> str:
@@ -1654,14 +1672,32 @@ def evaluate_dnpl_alert(
     }
 
 
-def _mark_uncertain_ok(redis_client: Any, now: datetime, written_token: str) -> None:
+def _get_local_uncertain_ok(env_var: str) -> str:
+    with _FALLBACK_LOCK:
+        val = _LOCAL_UNCERTAIN_OK.get(env_var, "")
+        if val:
+            _LOCAL_UNCERTAIN_OK.move_to_end(env_var)
+        return val
+
+
+def _clear_local_uncertain_ok(env_var: str, expected_marker_id: str) -> None:
+    if not expected_marker_id:
+        return
+    with _FALLBACK_LOCK:
+        if _LOCAL_UNCERTAIN_OK.get(env_var) == expected_marker_id:
+            _LOCAL_UNCERTAIN_OK.pop(env_var, None)
+
+
+def _mark_uncertain_ok(redis_client: Any, env_var: str, now: datetime, written_token: str) -> str:
     """Write-only marker flagging that a post-OK re-check could not verify/clear Redis state."""
+    marker_id = uuid.uuid4().hex
     try:
         redis_client.set(
             MONITOR_UNCERTAIN_OK_REDIS_KEY,
             json.dumps(
                 {
                     "active": True,
+                    "marker_id": marker_id,
                     "uncertain_at": now.isoformat(),
                     "written_token": written_token,
                 }
@@ -1670,21 +1706,49 @@ def _mark_uncertain_ok(redis_client: Any, now: datetime, written_token: str) -> 
         )
     except Exception:
         logger.debug("dnpl_alert_monitor uncertain_ok marker write failed", exc_info=True)
+        with _FALLBACK_LOCK:
+            _LOCAL_UNCERTAIN_OK[env_var] = marker_id
+            _LOCAL_UNCERTAIN_OK.move_to_end(env_var)
+            while len(_LOCAL_UNCERTAIN_OK) > _FALLBACK_STATE_MAX_ENTRIES:
+                _LOCAL_UNCERTAIN_OK.popitem(last=False)
+    return marker_id
 
 
-def _clear_uncertain_ok(redis_client: Any) -> None:
-    """Clear ``MONITOR_UNCERTAIN_OK_REDIS_KEY`` once a fresh FAIL is acked or OK is verified."""
-    try:
-        if hasattr(redis_client, "delete"):
-            redis_client.delete(MONITOR_UNCERTAIN_OK_REDIS_KEY)
-        else:
-            redis_client.set(
+def _clear_uncertain_ok(redis_client: Any, expected_marker_id: str) -> None:
+    """Clear ``MONITOR_UNCERTAIN_OK_REDIS_KEY`` only if ``marker_id`` still matches."""
+    if not expected_marker_id:
+        return
+    if hasattr(redis_client, "eval"):
+        try:
+            redis_client.eval(
+                _UNCERTAIN_OK_ATOMIC_CLEAR_LUA,
+                1,
                 MONITOR_UNCERTAIN_OK_REDIS_KEY,
-                json.dumps({"active": False}),
-                ex=1,
+                expected_marker_id,
             )
-    except Exception:
-        logger.debug("dnpl_alert_monitor uncertain_ok marker clear failed", exc_info=True)
+        except Exception:
+            logger.debug("dnpl_alert_monitor atomic uncertain_ok marker clear failed", exc_info=True)
+        return
+    with _LOCAL_STATE_CAS_LOCK:
+        try:
+            if hasattr(redis_client, "get"):
+                raw = redis_client.get(MONITOR_UNCERTAIN_OK_REDIS_KEY)
+            else:
+                vals = redis_client.mget([MONITOR_UNCERTAIN_OK_REDIS_KEY])
+                raw = vals[0] if vals else None
+            doc = _decode_json_dict(raw)
+            if not isinstance(doc, dict) or str(doc.get("marker_id") or "") != expected_marker_id:
+                return
+            if hasattr(redis_client, "delete"):
+                redis_client.delete(MONITOR_UNCERTAIN_OK_REDIS_KEY)
+            else:
+                redis_client.set(
+                    MONITOR_UNCERTAIN_OK_REDIS_KEY,
+                    json.dumps({"active": False, "marker_id": expected_marker_id}),
+                    ex=1,
+                )
+        except Exception:
+            logger.debug("dnpl_alert_monitor uncertain_ok marker clear failed", exc_info=True)
 
 
 def _is_valid_post_ok_state(state: Optional[dict[str, Any]]) -> bool:
@@ -1801,7 +1865,8 @@ def run_dnpl_alert_check(
     receipts: dict[str, Optional[dict[str, Any]]] = {}
     redis_state: Optional[dict[str, Any]] = None
     expected_token = "__UNOBSERVED__"
-    uncertain_ok_active = False
+    redis_uncertain_marker_id = ""
+    local_uncertain_marker_id = _get_local_uncertain_ok(env_var)
     if redis_client is not None:
         try:
             extra_keys = [
@@ -1816,12 +1881,14 @@ def run_dnpl_alert_check(
             redis_state = _decode_json_dict(raw_extras[n])
             expected_token = str(redis_state.get("state_token") or "") if isinstance(redis_state, dict) else ""
             uncertain_ok_doc = _decode_json_dict(raw_extras[n + 1]) if len(raw_extras) > n + 1 else None
-            uncertain_ok_active = isinstance(uncertain_ok_doc, dict) and uncertain_ok_doc.get("active") is True
+            if isinstance(uncertain_ok_doc, dict) and uncertain_ok_doc.get("active") is True:
+                redis_uncertain_marker_id = str(uncertain_ok_doc.get("marker_id") or "")
         except Exception:
             receipts = {}
             redis_state = None
             expected_token = "__UNOBSERVED__"
-            uncertain_ok_active = False
+            redis_uncertain_marker_id = ""
+    uncertain_ok_active = bool(redis_uncertain_marker_id or local_uncertain_marker_id)
 
     fallback = _get_fallback_state(redis_client, env_var) if redis_client is not None else None
     previous_state: dict[str, Any] = {}
@@ -2098,7 +2165,10 @@ def run_dnpl_alert_check(
                                     send_error_on_failure=True,
                                 )
                         elif uncertain_ok_active:
-                            _clear_uncertain_ok(redis_client)
+                            if redis_uncertain_marker_id:
+                                _clear_uncertain_ok(redis_client, redis_uncertain_marker_id)
+                            if local_uncertain_marker_id:
+                                _clear_local_uncertain_ok(env_var, local_uncertain_marker_id)
                     except Exception:
                         logger.debug("dnpl_alert_monitor post-ok re-check failed", exc_info=True)
                         alert_channel = error_env_var
@@ -2119,7 +2189,7 @@ def run_dnpl_alert_check(
                             send_error_on_failure=False,
                         )
                         if not cleared_written:
-                            _mark_uncertain_ok(redis_client, now, written_token)
+                            _mark_uncertain_ok(redis_client, env_var, now, written_token)
         else:
             t_send = time.monotonic()
             ok_ping_sent = bool(send_ok(env_var))
@@ -2220,7 +2290,10 @@ def run_dnpl_alert_check(
                     else:
                         confirmed_delivery = fail_ping_delivered
                         if uncertain_ok_active and fail_ping_delivered and ack_status == "written":
-                            _clear_uncertain_ok(redis_client)
+                            if redis_uncertain_marker_id:
+                                _clear_uncertain_ok(redis_client, redis_uncertain_marker_id)
+                            if local_uncertain_marker_id:
+                                _clear_local_uncertain_ok(env_var, local_uncertain_marker_id)
                 else:
                     confirmed_delivery = fail_ping_delivered
             else:
