@@ -3347,8 +3347,8 @@ test("after 422 on card 21 at 20/33 with withdrawn_triples 1 unchanged, swap to 
 });
 
 test.each([
-  { name: "rejects drop of 3 (10 -> 7)", nextCompleted: 7, shouldAccept: false },
-  { name: "accepts drop of 2 (10 -> 8)", nextCompleted: 8, shouldAccept: true },
+  { name: "accepts drop of 3 (10 -> 7)", nextCompleted: 7, shouldAccept: true },
+  { name: "rejects drop of 4 (10 -> 6)", nextCompleted: 6, shouldAccept: false },
 ])("0 -> 1 withdrawal after 10 singles $name", async ({ nextCompleted, shouldAccept }) => {
   const singles = makeSingles(12);
   const meta33 = { ...META, total_items: 33, completed_count: 9, withdrawn_triples: 0 };
@@ -3400,7 +3400,7 @@ test.each([
   { name: "1->1 swap at 9/15 accepts 6/15", beforeW: 1, afterW: 1, beforeC: 9, afterC: 6, shouldAccept: true },
   { name: "1->1 swap at 9/15 rejects 5/15", beforeW: 1, afterW: 1, beforeC: 9, afterC: 5, shouldAccept: false },
   { name: "2->1 swap at 6/15 accepts 4/15", beforeW: 2, afterW: 1, beforeC: 6, afterC: 4, shouldAccept: true },
-  { name: "2->1 swap at 6/15 rejects 3/15", beforeW: 2, afterW: 1, beforeC: 6, afterC: 3, shouldAccept: false },
+  { name: "2->1 swap at 6/15 rejects 2/15", beforeW: 2, afterW: 1, beforeC: 6, afterC: 2, shouldAccept: false },
   { name: "2->1 swap at 8/15 accepts 5/15", beforeW: 2, afterW: 1, beforeC: 8, afterC: 5, shouldAccept: true },
   { name: "2->1 swap at 8/15 rejects 4/15", beforeW: 2, afterW: 1, beforeC: 8, afterC: 4, shouldAccept: false },
   { name: "1->2 swap at 11/15 accepts 5/15", beforeW: 1, afterW: 2, beforeC: 11, afterC: 5, shouldAccept: true },
@@ -3471,6 +3471,140 @@ test.each([
       expect(host.textContent).toContain(
         "Your last answer was not saved, and fresh cards could not load. Return to the inbox and reopen this set.",
       );
+    }
+    expect(write).toHaveBeenCalledTimes(1);
+  },
+);
+
+test.each([
+  { name: "0->1 at 9/15 accepts 6/15 (route witness)", beforeW: 0, afterW: 1, beforeC: 9, afterC: 6, shouldAccept: true },
+  { name: "0->1 at 9/15 rejects 5/15", beforeW: 0, afterW: 1, beforeC: 9, afterC: 5, shouldAccept: false },
+  { name: "0->0 at 9/15 rejects 8/15", beforeW: 0, afterW: 0, beforeC: 9, afterC: 8, shouldAccept: false },
+  { name: "1->0 at 9/15 rejects 8/15", beforeW: 1, afterW: 0, beforeC: 9, afterC: 8, shouldAccept: false },
+])(
+  "five-triple 422 recovery after restored singles $name",
+  async ({ beforeW, afterW, beforeC, afterC, shouldAccept }) => {
+    const singles = makeSingles(10);
+    const staleSingle = {
+      ...singles[6],
+      position: 7,
+      card: { ...singles[6].card, title: "Stale restored single 7" },
+    };
+    const nextSingle = {
+      ...singles[5],
+      position: 6,
+      card: { ...singles[5].card, title: "Refreshed single 6" },
+    };
+    const meta15 = { ...META, total_items: 15, completed_count: beforeC, withdrawn_triples: beforeW };
+    const raw422 = "Raw server 422: withdrawn after restore.";
+    let detailCalls = 0;
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [meta15] };
+      }
+      if (path === batchDetailPath(BATCH_ID)) {
+        detailCalls += 1;
+        if (detailCalls === 1) {
+          return {
+            ...makeDetail(beforeC, [staleSingle]),
+            total_items: 15,
+            withdrawn_triples: beforeW,
+          };
+        }
+        return {
+          ...makeDetail(afterC, [nextSingle]),
+          total_items: 15,
+          withdrawn_triples: afterW,
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async () => ({
+      ok: false,
+      status: 422,
+      text: async () => raw422,
+    }));
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Keep");
+    await clickButton("Load next cards");
+    expect(detailCalls).toBe(2);
+    if (shouldAccept) {
+      expect(host.textContent).toContain("Refreshed single 6");
+      expect(host.textContent).not.toContain(raw422);
+    } else {
+      expect(host.textContent).not.toContain("Refreshed single 6");
+      expect(host.textContent).toContain(
+        "Your last answer was not saved, and fresh cards could not load. Return to the inbox and reopen this set.",
+      );
+    }
+    expect(write).toHaveBeenCalledTimes(1);
+  },
+);
+
+test.each([
+  { name: "10/15 w=0 -> 5/15 w=2 accepted", beforeW: 0, afterW: 2, beforeC: 10, afterC: 5, shouldAccept: true },
+  { name: "10/15 w=0 -> 4/15 w=2 rejected", beforeW: 0, afterW: 2, beforeC: 10, afterC: 4, shouldAccept: false },
+  { name: "8/15 w=2 -> 3/15 w=2 accepted", beforeW: 2, afterW: 2, beforeC: 8, afterC: 3, shouldAccept: true },
+  { name: "8/15 w=2 -> 2/15 w=2 rejected", beforeW: 2, afterW: 2, beforeC: 8, afterC: 2, shouldAccept: false },
+])(
+  "409 Already saved after restored singles $name",
+  async ({ beforeW, afterW, beforeC, afterC, shouldAccept }) => {
+    const singles = makeSingles(10);
+    const currentSingle = {
+      ...singles[8],
+      position: beforeC + 1,
+      card: { ...singles[8].card, title: "Pending restored single" },
+    };
+    const remainingSingle = {
+      ...singles[9],
+      position: afterC + 1,
+      card: { ...singles[9].card, title: "Remaining single after 409" },
+    };
+    const meta15 = { ...META, total_items: 15, completed_count: beforeC, withdrawn_triples: beforeW };
+    let detailCalls = 0;
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [meta15] };
+      }
+      if (path === batchDetailPath(BATCH_ID)) {
+        detailCalls += 1;
+        if (detailCalls === 1) {
+          return {
+            ...makeDetail(beforeC, [currentSingle]),
+            total_items: 15,
+            withdrawn_triples: beforeW,
+          };
+        }
+        return {
+          ...makeDetail(afterC, [remainingSingle]),
+          total_items: 15,
+          withdrawn_triples: afterW,
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async () => ({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+    }));
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Great");
+    expect(detailCalls).toBe(2);
+    if (shouldAccept) {
+      expect(host.textContent).toContain("Remaining single after 409");
+      expect(host.textContent).toContain("Already saved as keep.");
+    } else {
+      expect(host.textContent).not.toContain("Remaining single after 409");
+      expect(host.textContent).toContain("Load next cards");
     }
     expect(write).toHaveBeenCalledTimes(1);
   },

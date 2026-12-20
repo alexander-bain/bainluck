@@ -139,15 +139,11 @@ function maxRetroWithdrawalDrop(
   totalItems: number,
   currentWithdrawn: number,
   refreshedWithdrawn: number,
-  baselineCompleted: number,
 ): number {
   const totalTriples = Math.floor(totalItems / 3);
   const activeTriplesBefore = Math.max(0, totalTriples - currentWithdrawn);
   const maxNewlyWithdrawn = Math.min(Math.max(0, refreshedWithdrawn), activeTriplesBefore);
-  if (maxNewlyWithdrawn <= 0) return 0;
-  const activeSinglesBefore = activeTriplesBefore * 2;
-  const completedPairsBefore = Math.max(0, baselineCompleted - activeSinglesBefore);
-  return maxNewlyWithdrawn * 2 + Math.min(maxNewlyWithdrawn, completedPairsBefore);
+  return maxNewlyWithdrawn * 3;
 }
 
 function isValidPairRetroDetail(
@@ -517,6 +513,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     >
   >(new Map());
   const listedProgressGraderRef = useRef<string | null>(null);
+  const verifiedIdeasProgressRef = useRef<
+    Map<string, { completed_count: number; total_items: number }>
+  >(new Map());
+  const recordVerifiedIdeasProgress = (
+    graderKey: string | null,
+    batchId: string,
+    completedCount: number,
+    totalItems: number,
+  ) => {
+    if (!graderKey || !batchId.startsWith("label-guess-ideas-v1-")) return;
+    const mapKey = `${graderKey}\0${batchId}`;
+    const prev = verifiedIdeasProgressRef.current.get(mapKey);
+    const nextCompleted = prev ? Math.max(prev.completed_count, completedCount) : completedCount;
+    verifiedIdeasProgressRef.current.set(mapKey, {
+      completed_count: Math.min(totalItems, nextCompleted),
+      total_items: totalItems,
+    });
+  };
   const activeDetailRef = useRef<{
     batchId: string;
     grader: string | null;
@@ -573,7 +587,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const sessionGraderRef = useRef<string | null>(null);
   // Returning to the inbox or opening another set invalidates late totals and errors.
   const summaryRequest = useRef(0);
-  useEffect(() => () => { summaryRequest.current += 1; detailRequest.current += 1; saveRequest.current += 1; inFlightDetailBatchIdRef.current = null; listedProgressByBatchRef.current.clear(); listedProgressGraderRef.current = null; }, []);
+  useEffect(() => () => { summaryRequest.current += 1; detailRequest.current += 1; saveRequest.current += 1; inFlightDetailBatchIdRef.current = null; listedProgressByBatchRef.current.clear(); listedProgressGraderRef.current = null; verifiedIdeasProgressRef.current.clear(); }, []);
   const [nameInput, setNameInput] = useState("");
   const [expert, setExpert] = useState(false);
   const effectiveExpert = isAccountLabeler
@@ -774,13 +788,28 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         >();
         for (const b of available) {
           const withdrawnRaw = (b as { withdrawn_triples?: unknown }).withdrawn_triples;
-          const prevEntry = sameListedGrader
-            ? listedProgressByBatchRef.current.get(b.batch_id)
-            : undefined;
-          const completedCount =
-            b.batch_id.startsWith("label-guess-ideas-v1-") && prevEntry
-              ? Math.max(prevEntry.completed_count, b.completed_count)
-              : b.completed_count;
+          let completedCount = b.completed_count;
+          if (b.batch_id.startsWith("label-guess-ideas-v1-") && refreshedListGrader) {
+            recordVerifiedIdeasProgress(
+              refreshedListGrader,
+              b.batch_id,
+              b.completed_count,
+              b.total_items,
+            );
+            const verifiedEntry = verifiedIdeasProgressRef.current.get(
+              `${refreshedListGrader}\0${b.batch_id}`,
+            );
+            if (verifiedEntry) {
+              completedCount = Math.max(verifiedEntry.completed_count, b.completed_count);
+            }
+          } else {
+            const prevEntry = sameListedGrader
+              ? listedProgressByBatchRef.current.get(b.batch_id)
+              : undefined;
+            if (b.batch_id.startsWith("label-guess-ideas-v1-") && prevEntry) {
+              completedCount = Math.max(prevEntry.completed_count, b.completed_count);
+            }
+          }
           nextListedProgress.set(b.batch_id, {
             completed_count: completedCount,
             raw_completed_count: b.completed_count,
@@ -1304,7 +1333,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             refreshed.total_items,
             currentWithdrawn,
             refreshedWithdrawn,
-            baselineCompleted,
           );
           const progressDroppedTooFar =
             refreshed.already_completed < baselineCompleted - maxAllowedDrop;
@@ -1506,9 +1534,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 permanent: true,
               });
               lastAnswerWasRejectedRef.current = false;
-              const trustedCompleted = Math.max(
-                batchDetail.already_completed,
-                maxRetroCompletedRef.current,
+              const trustedCompleted = Math.min(
+                batchDetail.total_items,
+                Math.max(batchDetail.already_completed + 1, maxRetroCompletedRef.current),
               );
               maxRetroCompletedRef.current = trustedCompleted;
               const savedMatch = /already saved as\s+([a-z_]+)/i.exec(detailMessage);
@@ -1540,6 +1568,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     !refreshed.grader.trim() ||
                     !matchesTrustedGrader(refreshed.grader, expectedGrader)
                   ) {
+                    setBatchDetail({
+                      ...batchDetail,
+                      items: [],
+                      already_completed: trustedCompleted,
+                    });
+                    setItemIdx(0);
+                    setRetroConflictNotice(detailMessage);
+                    setNextCardsError("Could not verify this set. Reopen the inbox and try again.");
                     setError("Could not verify this set. Reopen the inbox and try again.");
                     return;
                   }
@@ -1550,6 +1586,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     !expectedSha ||
                     refreshed.assignment_sha256 !== expectedSha
                   ) {
+                    setBatchDetail({
+                      ...batchDetail,
+                      items: [],
+                      already_completed: trustedCompleted,
+                    });
+                    setItemIdx(0);
+                    setRetroConflictNotice(detailMessage);
+                    setNextCardsError("This set changed. Reload the inbox before answering.");
                     setError("This set changed. Reload the inbox before answering.");
                     return;
                   }
@@ -1559,7 +1603,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     refreshed.total_items,
                     currentWithdrawn,
                     refreshedWithdrawn,
-                    trustedCompleted,
                   );
                   if (
                     refreshed.already_completed < trustedCompleted - maxAllowedDrop409 ||
