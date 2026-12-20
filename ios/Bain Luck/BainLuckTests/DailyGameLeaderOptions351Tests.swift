@@ -49,19 +49,48 @@ final class DailyGameLeaderOptions351Tests: XCTestCase {
         let lockInFrame = try XCTUnwrap(
             Self.frame(ofIdentifier: "dailyGame.lockIn", in: defaultRender.host, window: defaultRender.window)
                 ?? Self.frame(matchingText: "Lock in", in: defaultRender.host, window: defaultRender.window),
-            "Missing sticky Lock in footer"
+            "Missing sticky Lock in button"
         )
+        let footerTopFromContainer = Self.frame(ofIdentifier: "dailyGame.lockInFooter", in: defaultRender.host, window: defaultRender.window)?.minY
+        let actualFooterTop = min(footerTopFromContainer ?? (lockInFrame.minY - 11), lockInFrame.minY - 11)
         let opt3Frame = try XCTUnwrap(
             Self.frame(matchingText: "North Strings", in: defaultRender.host, window: defaultRender.window),
             "Missing option 3 frame ('North Strings')"
         )
-        let peekPoints = lockInFrame.minY - opt3Frame.minY
-        print("[Report351 default 390x844] opt3.minY=\(opt3Frame.minY) lockIn.minY=\(lockInFrame.minY) peek=\(peekPoints)")
+        let peekPoints = actualFooterTop - opt3Frame.minY
+        print("[Report351 default 390x844] opt3.minY=\(opt3Frame.minY) footerTop=\(actualFooterTop) footerContainerMinY=\(String(describing: footerTopFromContainer)) lockIn.minY=\(lockInFrame.minY) peek=\(peekPoints)")
         XCTAssertGreaterThanOrEqual(
             peekPoints,
             24,
-            "Option 3 must visibly peek at least 24pt above Lock in on 390x844 (opt3.minY=\(opt3Frame.minY), lockIn.minY=\(lockInFrame.minY))"
+            "Option 3 must visibly peek at least 24pt above the actual footer top on 390x844 (opt3.minY=\(opt3Frame.minY), footerTop=\(actualFooterTop))"
         )
+        XCTAssertTrue(
+            defaultOCR.contains("North Strings"),
+            "Option 3 label ('North Strings') must be visibly readable above the footer divider on 390x844; OCR=\(defaultOCR)"
+        )
+
+        // Save default 390x844 PNG
+        let outDir = URL(fileURLWithPath: "/tmp/renders-16289")
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        try XCTUnwrap(defaultRender.image.pngData()).write(to: outDir.appendingPathComponent("report351-default-390x844.png"))
+
+        // Verify scrolling to bottom exposes option 4 ('Pine Percussion') at 390x844
+        if let sv = Self.findScrollView(in: defaultRender.host.view), sv.contentSize.height > sv.bounds.height + 1 {
+            let maxOffset = max(0, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+            sv.setContentOffset(CGPoint(x: 0, y: maxOffset), animated: false)
+            defaultRender.host.view.setNeedsLayout()
+            defaultRender.host.view.layoutIfNeeded()
+            let scrolledFmt = UIGraphicsImageRendererFormat()
+            scrolledFmt.scale = 2
+            let scrolledImg = UIGraphicsImageRenderer(size: CGSize(width: 390, height: 844), format: scrolledFmt).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(origin: .zero, size: CGSize(width: 390, height: 844)))
+                _ = defaultRender.host.view.drawHierarchy(in: defaultRender.host.view.bounds, afterScreenUpdates: true)
+            }
+            let scrolledOCR = try Self.recognizeText(in: scrolledImg)
+            print("[Report351 scrolled 390x844] maxOffset=\(maxOffset) hasOpt4=\(scrolledOCR.contains("Pine Percussion"))")
+            XCTAssertTrue(scrolledOCR.contains("Pine Percussion"), "Option 4 ('Pine Percussion') must be reachable by scrolling at 390x844; OCR=\(scrolledOCR)")
+        }
         defaultRender.window.isHidden = true
         defaultRender.window.rootViewController = nil
 
@@ -73,8 +102,19 @@ final class DailyGameLeaderOptions351Tests: XCTestCase {
             "AX5 390x844 4-option leader card must show '4 options' cue; OCR=\(axOCR)"
         )
         XCTAssertFalse(axOCR.contains("…"), "AX5 390x844 OCR must not truncate: \(axOCR)")
+        try XCTUnwrap(axRender.image.pngData()).write(to: outDir.appendingPathComponent("report351-ax5-390x2800.png"))
         axRender.window.isHidden = true
         axRender.window.rootViewController = nil
+
+        // 3) Selecting last option (index 3), switching to index 1, reselecting index 3, and locking in persists index 3.
+        vm.selectTapOption(3)
+        XCTAssertEqual(vm.draftGuess, 3)
+        vm.selectTapOption(1)
+        XCTAssertEqual(vm.draftGuess, 1)
+        vm.selectTapOption(3)
+        XCTAssertEqual(vm.draftGuess, 3)
+        vm.lockInCurrentAnswer()
+        XCTAssertEqual(vm.answers[9], 3, "Lock in must commit selected final option index 3")
     }
 
     // MARK: - Helpers
@@ -85,26 +125,41 @@ final class DailyGameLeaderOptions351Tests: XCTestCase {
         let image: UIImage
     }
 
+    private static func findScrollView(in view: UIView) -> UIScrollView? {
+        if let sv = view as? UIScrollView { return sv }
+        for sub in view.subviews {
+            if let found = findScrollView(in: sub) { return found }
+        }
+        return nil
+    }
+
     private static func render<V: View>(_ view: V, size: CGSize, dynamicType: DynamicTypeSize) async throws -> RenderOutput {
         let host = hostForMeasurement(
             view.environment(\.colorScheme, .light),
             at: dynamicType
         )
-        host.view.frame = CGRect(origin: .zero, size: size)
-        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        let frame = CGRect(origin: .zero, size: size)
+        host.view.frame = frame
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: frame)
+        window.frame = frame
+        window.overrideUserInterfaceStyle = .light
         window.rootViewController = host
+        window.isHidden = false
         window.makeKeyAndVisible()
         host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
-        try? await Task.sleep(nanoseconds: 220_000_000)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 2
+        fmt.opaque = true
         let img = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
             UIColor.white.setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
-            if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
-                window.layer.render(in: ctx.cgContext)
+            ctx.fill(frame)
+            if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
+                host.view.layer.render(in: ctx.cgContext)
             }
         }
         return RenderOutput(host: host, window: window, image: img)
