@@ -215,7 +215,46 @@ local function merge_cur_and_nxt_seen(cur_list, nxt_list)
   return merge_seen_ids(cur_list, nxt_list)
 end
 
+local function merge_observed_watermarks(target, donor)
+  if type(donor.sources) ~= 'table' then
+    return
+  end
+  local t_sources = (type(target.sources) == 'table') and target.sources or {}
+  local changed = false
+  for src, d_src in pairs(donor.sources) do
+    if type(d_src) == 'table' then
+      local d_end = d_src.last_observed_failure_end
+      local d_id = d_src.last_observed_failure_id
+      local has_d_end = (type(d_end) == 'string' and d_end ~= '')
+      local has_d_id = (type(d_id) == 'string' and d_id ~= '')
+      if has_d_end or has_d_id then
+        local t_src = (type(t_sources[src]) == 'table') and t_sources[src] or {}
+        local t_end = t_src.last_observed_failure_end
+        local t_id = t_src.last_observed_failure_id
+        local tk = iso_key(t_end)
+        local dk = iso_key(d_end)
+        if dk ~= nil and (tk == nil or dk > tk) then
+          t_src.last_observed_failure_end = d_end
+          if has_d_id then
+            t_src.last_observed_failure_id = d_id
+          end
+        elseif dk ~= nil and tk ~= nil and dk == tk and (type(t_id) ~= 'string' or t_id == '') and has_d_id then
+          t_src.last_observed_failure_id = d_id
+        elseif dk == nil and tk == nil and (type(t_id) ~= 'string' or t_id == '') and has_d_id then
+          t_src.last_observed_failure_id = d_id
+        end
+        t_sources[src] = t_src
+        changed = true
+      end
+    end
+  end
+  if changed or type(target.sources) == 'table' then
+    target.sources = t_sources
+  end
+end
+
 local function ratchet_evidence(target, donor)
+  merge_observed_watermarks(target, donor)
   local rec = max_iso(target.recovery_after, donor.recovery_after)
   if rec ~= nil then
     target.recovery_after = rec
@@ -467,12 +506,32 @@ if new_active == 1 and old_active == 1 and old_acked == 1
           local old_lf = cur_src.last_failure_at
           local old_rr = cur_src.receipt_recovery_after
           local old_rw = cur_src.last_receipt_window_end
+          local old_oe = cur_src.last_observed_failure_end
+          local old_oi = cur_src.last_observed_failure_id
           for k, v in pairs(inc_src) do
             cur_src[k] = v
           end
           cur_src.last_failure_at = max_iso(old_lf, inc_src.last_failure_at)
           cur_src.receipt_recovery_after = max_iso(old_rr, inc_src.receipt_recovery_after)
           cur_src.last_receipt_window_end = max_iso(old_rw, inc_src.last_receipt_window_end)
+          local ok_old = iso_key(old_oe)
+          local ok_inc = iso_key(inc_src.last_observed_failure_end)
+          if ok_old ~= nil and (ok_inc == nil or ok_old > ok_inc) then
+            cur_src.last_observed_failure_end = old_oe
+            if type(old_oi) == 'string' and old_oi ~= '' then
+              cur_src.last_observed_failure_id = old_oi
+            end
+          elseif ok_inc ~= nil then
+            cur_src.last_observed_failure_end = inc_src.last_observed_failure_end
+            if type(inc_src.last_observed_failure_id) == 'string' and inc_src.last_observed_failure_id ~= '' then
+              cur_src.last_observed_failure_id = inc_src.last_observed_failure_id
+            elseif type(old_oi) == 'string' and old_oi ~= '' then
+              cur_src.last_observed_failure_id = old_oi
+            end
+          elseif (type(cur_src.last_observed_failure_id) ~= 'string' or cur_src.last_observed_failure_id == '')
+                 and type(old_oi) == 'string' and old_oi ~= '' then
+            cur_src.last_observed_failure_id = old_oi
+          end
           merged_sources[src] = cur_src
         end
       end
@@ -521,13 +580,14 @@ if old_active == 1 and new_active == 1 then
   end
 end
 
-if type(cur.seen_failure_ids) == 'table' and #cur.seen_failure_ids > 0 then
+if (type(cur.seen_failure_ids) == 'table' and #cur.seen_failure_ids > 0) or type(cur.sources) == 'table' then
   local ok_n, nxt = pcall(cjson.decode, payload)
   if ok_n and type(nxt) == 'table' then
     local seen = merge_cur_and_nxt_seen(cur.seen_failure_ids, nxt.seen_failure_ids)
     if seen ~= nil then
       nxt.seen_failure_ids = seen
     end
+    merge_observed_watermarks(nxt, cur)
     redis.call('SET', KEYS[1], cjson.encode(nxt), 'EX', ttl_s)
     return 1
   end
@@ -682,6 +742,48 @@ def _merge_cur_and_nxt_seen(
     return _merge_seen_failure_ids(cur_seen, nxt_seen)
 
 
+def _merge_observed_watermarks(target: dict[str, Any], donor: dict[str, Any]) -> dict[str, Any]:
+    """Monotonically merge per-source ``last_observed_failure_end`` and paired ``last_observed_failure_id``."""
+    donor_sources = donor.get("sources")
+    if not isinstance(donor_sources, dict):
+        return target
+    raw_t_sources = target.get("sources")
+    t_sources: dict[str, Any] = (
+        {k: dict(v) if isinstance(v, dict) else v for k, v in raw_t_sources.items()}
+        if isinstance(raw_t_sources, dict)
+        else {}
+    )
+    changed = False
+    for src, d_src in donor_sources.items():
+        if not isinstance(d_src, dict):
+            continue
+        d_end = d_src.get("last_observed_failure_end")
+        d_id = d_src.get("last_observed_failure_id")
+        has_d_end = isinstance(d_end, str) and bool(d_end)
+        has_d_id = isinstance(d_id, str) and bool(d_id)
+        if not (has_d_end or has_d_id):
+            continue
+        t_src = dict(t_sources.get(src)) if isinstance(t_sources.get(src), dict) else {}
+        t_end_dt = _parse_iso_dt(t_src.get("last_observed_failure_end"))
+        d_end_dt = _parse_iso_dt(d_end)
+        t_id = str(t_src.get("last_observed_failure_id") or "")
+        if d_end_dt is not None and (t_end_dt is None or d_end_dt > t_end_dt):
+            t_src["last_observed_failure_end"] = d_end
+            if has_d_id:
+                t_src["last_observed_failure_id"] = d_id
+        elif d_end_dt is not None and t_end_dt is not None and d_end_dt == t_end_dt and not t_id and has_d_id:
+            t_src["last_observed_failure_id"] = d_id
+        elif d_end_dt is None and t_end_dt is None and not t_id and has_d_id:
+            t_src["last_observed_failure_id"] = d_id
+        t_sources[src] = t_src
+        changed = True
+    if changed or isinstance(raw_t_sources, dict):
+        result = dict(target)
+        result["sources"] = t_sources
+        return result
+    return target
+
+
 def _ratchet_active_outage_evidence(
     target: dict[str, Any],
     donor: dict[str, Any],
@@ -690,7 +792,7 @@ def _ratchet_active_outage_evidence(
     cur_is_donor: bool = False,
 ) -> dict[str, Any]:
     """Monotonically advance recovery_after and per-source failure/receipt timestamps only."""
-    result = dict(target)
+    result = _merge_observed_watermarks(target, donor)
     if cur_is_donor:
         merged_seen = _merge_cur_and_nxt_seen(
             donor.get("seen_failure_ids"),
@@ -791,6 +893,8 @@ def _merge_acked_outage_state(
         old_lf = cur_src.get("last_failure_at")
         old_rr = cur_src.get("receipt_recovery_after")
         old_rw = cur_src.get("last_receipt_window_end")
+        old_oe = cur_src.get("last_observed_failure_end")
+        old_oi = str(cur_src.get("last_observed_failure_id") or "")
         cur_src.update(inc_src)
         best_lf = _max_iso_str(old_lf, inc_src.get("last_failure_at"))
         if best_lf is not None:
@@ -807,6 +911,21 @@ def _merge_acked_outage_state(
             cur_src["last_receipt_window_end"] = best_rw
         else:
             cur_src.pop("last_receipt_window_end", None)
+        ok_old = _parse_iso_dt(old_oe)
+        ok_inc = _parse_iso_dt(inc_src.get("last_observed_failure_end"))
+        inc_oi = str(inc_src.get("last_observed_failure_id") or "")
+        if ok_old is not None and (ok_inc is None or ok_old > ok_inc):
+            cur_src["last_observed_failure_end"] = old_oe
+            if old_oi:
+                cur_src["last_observed_failure_id"] = old_oi
+        elif ok_inc is not None:
+            cur_src["last_observed_failure_end"] = inc_src.get("last_observed_failure_end")
+            if inc_oi:
+                cur_src["last_observed_failure_id"] = inc_oi
+            elif old_oi:
+                cur_src["last_observed_failure_id"] = old_oi
+        elif not str(cur_src.get("last_observed_failure_id") or "") and old_oi:
+            cur_src["last_observed_failure_id"] = old_oi
         merged_sources[src] = cur_src
     if merged_sources or isinstance(existing.get("sources"), dict):
         merged["sources"] = merged_sources
@@ -1043,8 +1162,8 @@ def _persist_monitor_state_monotonic(
                         cur_is_donor=True,
                     )
                 )
-            elif existing is not None and existing.get("seen_failure_ids"):
-                merged_doc = dict(next_state)
+            elif existing is not None and (existing.get("seen_failure_ids") or isinstance(existing.get("sources"), dict)):
+                merged_doc = _merge_observed_watermarks(next_state, existing)
                 merged_seen = _merge_cur_and_nxt_seen(
                     existing.get("seen_failure_ids"),
                     next_state.get("seen_failure_ids"),
@@ -2349,18 +2468,31 @@ def run_dnpl_alert_check(
         (redis_state or {}).get("seen_failure_ids") if isinstance(redis_state, dict) else None,
     )
     seen_failure_set = set(seen_failure_ids)
+    prev_sources_map = previous_state.get("sources") if isinstance(previous_state.get("sources"), dict) else {}
     effective_receipt_failures: dict[str, Optional[dict[str, Any]]] = {}
     new_observed_failure_ids: dict[str, str] = {}
+    new_observed_failure_meta: dict[str, tuple[str, Optional[datetime]]] = {}
     for src, doc in receipt_failures.items():
         if isinstance(doc, dict):
             fid = str(doc.get("failure_id") or "")
-            if fid and fid in seen_failure_set:
+            f_end = _parse_iso_dt(doc.get("window_end"))
+            prev_src = prev_sources_map.get(src) if isinstance(prev_sources_map.get(src), dict) else {}
+            prev_obs_end = _parse_iso_dt(prev_src.get("last_observed_failure_end"))
+            prev_obs_id = str(prev_src.get("last_observed_failure_id") or "")
+            already_seen = (
+                bool(fid and fid in seen_failure_set)
+                or bool(fid and prev_obs_id and fid == prev_obs_id)
+                or (f_end is not None and prev_obs_end is not None and f_end < prev_obs_end)
+            )
+            if already_seen:
                 effective_receipt_failures[src] = None
-                if redis_client is not None:
+                if redis_client is not None and fid:
                     _clear_preview_receipt_failure(redis_client, src, fid)
                 continue
             if fid:
                 new_observed_failure_ids[src] = fid
+            if fid or f_end is not None:
+                new_observed_failure_meta[src] = (fid, f_end)
         effective_receipt_failures[src] = doc
 
     result = evaluate_dnpl_alert(
@@ -2655,6 +2787,23 @@ def run_dnpl_alert_check(
                 seen_failure_ids,
                 list(new_observed_failure_ids.values()),
             )
+        if new_observed_failure_meta:
+            ns_sources = (
+                {k: dict(v) if isinstance(v, dict) else v for k, v in next_state.get("sources", {}).items()}
+                if isinstance(next_state.get("sources"), dict)
+                else {}
+            )
+            for f_src, (f_id, f_end) in new_observed_failure_meta.items():
+                if f_end is None:
+                    continue
+                cur_ns = dict(ns_sources.get(f_src)) if isinstance(ns_sources.get(f_src), dict) else {}
+                prev_end_dt = _parse_iso_dt(cur_ns.get("last_observed_failure_end"))
+                if prev_end_dt is None or f_end >= prev_end_dt:
+                    cur_ns["last_observed_failure_end"] = f_end.isoformat()
+                    if f_id:
+                        cur_ns["last_observed_failure_id"] = f_id
+                    ns_sources[f_src] = cur_ns
+            next_state["sources"] = ns_sources
         next_state["monitor_instance_id"] = instance_id
         persist_status = "error"
         written_token = ""
