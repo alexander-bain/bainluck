@@ -38,6 +38,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 import weakref
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -59,6 +60,7 @@ MONITOR_STATE_REDIS_TTL_S = 86400
 _FALLBACK_STATE_MAX_ENTRIES = 64
 _FALLBACK_LOCK = threading.Lock()
 _FALLBACK_STATES: "OrderedDict[tuple[int, str], tuple[Optional[weakref.ref[Any]], dict[str, Any]]]" = OrderedDict()
+_CLIENT_INSTANCE_IDS: "OrderedDict[int, tuple[Optional[weakref.ref[Any]], str]]" = OrderedDict()
 MONITOR_INTERVAL_S = 60
 STATE_CONTINUITY_GAP_S = 90.0
 MAX_LIVE_MARKER_AGE_S = 180.0
@@ -115,9 +117,33 @@ _STARTUP_REBIND_DISABLED_RE = re.compile(
 
 
 def reset_dnpl_alert_monitor_fallback_state() -> None:
-    """Clear the process-local outage/baseline fallback store (test helper)."""
+    """Clear process-local fallback state and client continuity IDs (test helper)."""
     with _FALLBACK_LOCK:
         _FALLBACK_STATES.clear()
+        _CLIENT_INSTANCE_IDS.clear()
+
+
+def _get_client_instance_id(redis_client: Any) -> str:
+    """Stable UUID per live ``redis_client`` object in this process."""
+    key = id(redis_client)
+    with _FALLBACK_LOCK:
+        entry = _CLIENT_INSTANCE_IDS.get(key)
+        if entry is not None:
+            ref, inst_id = entry
+            if ref is None or ref() is redis_client:
+                _CLIENT_INSTANCE_IDS.move_to_end(key)
+                return inst_id
+            _CLIENT_INSTANCE_IDS.pop(key, None)
+        try:
+            ref_new: Optional[weakref.ref[Any]] = weakref.ref(redis_client)
+        except TypeError:
+            ref_new = None
+        inst_id = uuid.uuid4().hex
+        _CLIENT_INSTANCE_IDS[key] = (ref_new, inst_id)
+        _CLIENT_INSTANCE_IDS.move_to_end(key)
+        while len(_CLIENT_INSTANCE_IDS) > _FALLBACK_STATE_MAX_ENTRIES:
+            _CLIENT_INSTANCE_IDS.popitem(last=False)
+        return inst_id
 
 
 def _fallback_key(redis_client: Any, env_var: str) -> tuple[int, str]:
@@ -884,10 +910,16 @@ def run_dnpl_alert_check(
     else:
         state_record_missing = True
 
+    instance_id = _get_client_instance_id(redis_client) if redis_client is not None else uuid.uuid4().hex
     state_continuity_broken = False
     if not state_record_missing:
+        prev_instance_id = previous_state.get("monitor_instance_id")
         prev_updated_at = _parse_iso_dt(previous_state.get("state_updated_at"))
-        if prev_updated_at is None:
+        if not isinstance(prev_instance_id, str) or prev_instance_id != instance_id:
+            # Any client or process replacement breaks continuity as a class: a
+            # failed write from the prior instance cannot be ruled out from Redis alone.
+            state_continuity_broken = True
+        elif prev_updated_at is None:
             state_continuity_broken = True
         else:
             gap_s = (now - prev_updated_at).total_seconds()
@@ -1069,6 +1101,7 @@ def run_dnpl_alert_check(
             confirmed_delivery = True
 
     next_state["state_updated_at"] = now.isoformat()
+    next_state["monitor_instance_id"] = instance_id
     if redis_client is not None:
         redis_write_ok = False
         try:
