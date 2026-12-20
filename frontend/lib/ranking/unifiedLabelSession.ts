@@ -245,6 +245,7 @@ export interface UnifiedBatchDetailResponse {
   examples: UnifiedLabelExample[];
   total_items: number;
   already_completed: number;
+  grader?: string | null;
   check_score?: CheckScoreSummary;
   daily_streak?: number;
   flagged_resolved_count?: number;

@@ -169,6 +169,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [batchDetail, setBatchDetail] = useState<UnifiedBatchDetailResponse | null>(null);
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
   const [summaryFailed, setSummaryFailed] = useState(false);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const sessionGraderRef = useRef<string | null>(null);
   // Returning to the inbox or opening another set invalidates late totals and errors.
   const summaryRequest = useRef(0);
   useEffect(() => () => { summaryRequest.current += 1; }, []);
@@ -300,6 +302,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         ) {
           throw new Error("Unexpected inbox payload");
         }
+        sessionGraderRef.current =
+          typeof res.grader === "string" && res.grader.trim().length > 0
+            ? res.grader.trim()
+            : null;
         const listed = res.batches.filter((b) =>
           (b.total_items > 0 || (b.batch_id === FUN_CHOICE && b.unavailable_reason)) &&
           (!local || b.batch_id.startsWith("label-cu-")) &&
@@ -464,7 +470,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     async (detail: UnifiedBatchDetailResponse, graderName: string) => {
       const request = ++summaryRequest.current;
       const batchId = detail.batch_id;
+      setSummaryLoading(true);
       setSummaryFailed(false);
+      setError(null);
       try {
         const res = await read<UnifiedLabelSummaryResponse>(
           batchSummaryPath(batchId),
@@ -486,6 +494,43 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             !assignedBreakdown(res, res.done_count, res.total_items))) {
           setError("Could not verify the totals. Reopen this set to check your progress.");
           return;
+        }
+        if (batchId.startsWith(PAIR_RETRO_PREFIX)) {
+          const expectedGrader =
+            (typeof detail.grader === "string" && detail.grader.trim()) ||
+            sessionGraderRef.current ||
+            (!isAccountLabeler ? graderName.trim() : null);
+          const summaryGrader = typeof res?.grader === "string" ? res.grader.trim() : "";
+          const graderMatches = expectedGrader
+            ? summaryGrader === expectedGrader
+            : res?.grader === undefined;
+          const expectedBatchTotal = Math.max(detail.total_items, 0);
+          const contradictoryComplete =
+            typeof res?.done_count === "number" &&
+            typeof res?.total_items === "number" &&
+            res.done_count >= res.total_items &&
+            (res.retro_summary?.incomplete_triples ?? 0) > 0;
+          const validRetro =
+            Boolean(res && typeof res === "object") &&
+            res.batch_id === batchId &&
+            res.surface === detail.surface &&
+            graderMatches &&
+            typeof res.total_items === "number" &&
+            Number.isSafeInteger(res.total_items) &&
+            res.total_items > 0 &&
+            typeof res.done_count === "number" &&
+            Number.isSafeInteger(res.done_count) &&
+            res.done_count >= 0 &&
+            res.done_count <= res.total_items &&
+            (expectedBatchTotal === 0 || res.done_count <= expectedBatchTotal) &&
+            !contradictoryComplete &&
+            Boolean(res.check_performance && typeof res.check_performance === "object");
+          if (!validRetro) {
+            setSummary(null);
+            setSummaryFailed(true);
+            setError("Could not verify these totals. Retry to check your progress.");
+            return;
+          }
         }
         setSummary(res);
         if (res.flagged_changes) setChanges(res.flagged_changes);
@@ -510,6 +555,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           clearSecret,
           setError,
         });
+      } finally {
+        if (request === summaryRequest.current) {
+          setSummaryLoading(false);
+        }
       }
     },
     [secret, clearSecret, isAccountLabeler, read],
@@ -545,6 +594,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       summaryRequest.current += 1;
       setSummary(null);
       setSummaryFailed(false);
+      setSummaryLoading(false);
       setLastCheckFeedback(null);
       setNote("");
       try {
@@ -825,6 +875,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         ) {
           setError("Could not verify this answer. Try again or reload the inbox.");
           return;
+        }
+        if (typeof answerPayload?.grader === "string" && answerPayload.grader.trim().length > 0) {
+          sessionGraderRef.current = answerPayload.grader.trim();
         }
         setNote("");
         setFixNote("");
@@ -1920,11 +1973,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     : 0;
   const withdrawnTriples =
     summary?.retro_summary?.withdrawn_triples ?? batchDetail?.withdrawn_triples ?? 0;
-  const isUnverifiedSummary = Boolean(!comparing && !inInbox && !summary && summaryFailed);
+  const incompleteTriples = summary?.retro_summary?.incomplete_triples ?? 0;
+  const isUnverifiedSummary = Boolean(
+    !comparing && !inInbox && !summary && (summaryFailed || summaryLoading),
+  );
   const isIncompleteSummary = Boolean(
     !comparing &&
       !inInbox &&
       (withdrawnTriples > 0 ||
+        incompleteTriples > 0 ||
         (summary && finishTotalItems > 0 && summary.done_count < finishTotalItems)),
   );
   const nextWaitingBatch =
@@ -1952,9 +2009,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
           {isIncompleteSummary
             ? "Not finished"
-            : isUnverifiedSummary
-              ? "Could not load summary"
-              : "Finished"}
+            : summaryLoading && !summary
+              ? "Loading summary…"
+              : isUnverifiedSummary
+                ? "Could not load summary"
+                : "Finished"}
         </p>
         <h1 className="mt-1 text-xl font-semibold text-text-primary">
           {comparing
@@ -1963,9 +2022,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             ? inInbox && summary.answered_count !== undefined && summary.skipped_count !== undefined
               ? `${summary.answered_count} answered · ${summary.skipped_count} skipped`
               : `${summary.done_count} of ${finishTotalItems} cards finished, ${grader}.`
-            : isUnverifiedSummary || isIncompleteSummary
-              ? "Could not verify completion."
-              : inInbox ? "Set complete" : `All saved, ${grader}.`}
+            : summaryLoading
+              ? "Loading summary…"
+              : isUnverifiedSummary || isIncompleteSummary
+                ? "Could not verify completion."
+                : inInbox ? "Set complete" : `All saved, ${grader}.`}
         </h1>
 
         {consistency && <p className="mt-3 text-sm text-text-primary">{consistency}</p>}
@@ -2006,7 +2067,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         )}
 
         {showPeerResults && (() => {
-          const checkLines = formatPlainCheckResultLines(summary.check_performance);
+          const checkLines =
+            summary.check_performance && typeof summary.check_performance === "object"
+              ? formatPlainCheckResultLines(summary.check_performance)
+              : [];
           if (checkLines.length === 0) return null;
           return (
             <div className="mt-3 rounded-lg border border-surface-border bg-surface-deep p-3">
@@ -2063,7 +2127,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           className="mt-3 text-xs leading-relaxed text-text-secondary-strong"
         >
           {isUnverifiedSummary
-            ? "Your saved answers are safe. Retry to verify completion."
+            ? summaryLoading
+              ? "Your saved answers are safe. Checking completion…"
+              : "Your saved answers are safe. Retry to verify completion."
             : wording && summary?.answered_count === 0 ? "Skips saved." : "Saved."}
         </p>
 
@@ -2080,7 +2146,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         )}
 
         <div className="mt-5 space-y-2.5">
-          {isUnverifiedSummary && batchDetail && grader && (
+          {!summaryLoading && isUnverifiedSummary && batchDetail && grader && (
             <button
               type="button"
               data-testid="label-summary-retry"
@@ -2090,7 +2156,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               Retry summary
             </button>
           )}
-          {(isIncompleteSummary || isUnverifiedSummary) && withdrawnTriples === 0 && (
+          {!summaryLoading && (isIncompleteSummary || isUnverifiedSummary) && withdrawnTriples === 0 && (
             <button
               type="button"
               data-testid="label-summary-resume"
