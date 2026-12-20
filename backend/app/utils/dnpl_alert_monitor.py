@@ -81,6 +81,7 @@ local ttl_s = tonumber(ARGV[2])
 local new_ms = tonumber(ARGV[3]) or 0
 local new_active = tonumber(ARGV[4]) or 0
 local expected_tok = tostring(ARGV[5] or '')
+local new_epoch = tonumber(ARGV[6]) or 0
 
 if not cur_raw then
   redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
@@ -91,6 +92,11 @@ local ok, cur = pcall(cjson.decode, cur_raw)
 if not ok or type(cur) ~= 'table' then
   redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
   return 1
+end
+
+local old_epoch = tonumber(cur.fail_retry_epoch) or 0
+if new_epoch < old_epoch then
+  return 0
 end
 
 local old_ms = tonumber(cur.state_updated_at_ms) or 0
@@ -129,8 +135,12 @@ def _is_state_superseded(
     new_ms: int,
     new_active: bool,
     expected_token: str = "__UNOBSERVED__",
+    new_epoch: int = 0,
 ) -> bool:
     """Pure mirror of ``_MONITOR_STATE_ATOMIC_SET_LUA``."""
+    old_epoch = _nonneg_int(existing.get("fail_retry_epoch")) or 0
+    if new_epoch < old_epoch:
+        return True
     raw_old_ms = existing.get("state_updated_at_ms")
     if isinstance(raw_old_ms, (int, float)) and not isinstance(raw_old_ms, bool):
         old_ms = int(raw_old_ms)
@@ -162,10 +172,12 @@ def _persist_monitor_state_monotonic(
     """
     new_ms = _state_timestamp_ms(now_dt)
     new_active = next_state.get("active_outage") is True
+    new_epoch = _nonneg_int(next_state.get("fail_retry_epoch")) or 0
     written_token = uuid.uuid4().hex
     next_state["state_updated_at"] = now_dt.isoformat()
     next_state["state_updated_at_ms"] = new_ms
     next_state["state_token"] = written_token
+    next_state["fail_retry_epoch"] = new_epoch
     payload = json.dumps(next_state)
 
     if hasattr(redis_client, "eval"):
@@ -179,6 +191,7 @@ def _persist_monitor_state_monotonic(
                 new_ms,
                 1 if new_active else 0,
                 expected_token,
+                new_epoch,
             )
             return ("written", written_token) if int(res) == 1 else ("superseded", "")
         except Exception:
@@ -209,6 +222,7 @@ def _persist_monitor_state_monotonic(
             new_ms,
             new_active,
             expected_token=expected_token,
+            new_epoch=new_epoch,
         ):
             return ("superseded", "")
         try:
@@ -1137,9 +1151,11 @@ def run_dnpl_alert_check(
     prev_recovery_after = previous_state.get("recovery_after")
     prev_category = previous_state.get("outage_category")
     prev_attempts = _nonneg_int(previous_state.get("fail_attempts")) or 0
+    prev_retry_epoch = _nonneg_int(previous_state.get("fail_retry_epoch")) or 0
     prev_baseline_pending = previous_state.get("baseline_pending") is True
     prev_baseline_at = _parse_iso_dt(previous_state.get("baseline_observed_at")) if prev_baseline_pending else None
     next_state = result["next_state"]
+    next_state["fail_retry_epoch"] = prev_retry_epoch
 
     # Cross-process / missing- or stale-record fail-closed guard: when no continuous
     # healthy/outage record exists (or baseline_pending has not yet observed bound,
@@ -1309,12 +1325,14 @@ def run_dnpl_alert_check(
                                     if (
                                         cur_latest is None
                                         or cur_latest.get("active_outage") is not True
-                                        or cur_latest.get("fail_acknowledged") is not True
                                     ):
                                         cleared_written = True
                                         break
                                     cleared = dict(cur_latest)
                                     cleared["fail_acknowledged"] = False
+                                    cleared["fail_retry_epoch"] = (
+                                        _nonneg_int(cur_latest.get("fail_retry_epoch")) or 0
+                                    ) + 1
                                     cur_dt = _parse_iso_dt(cur_latest.get("state_updated_at")) or now
                                     cur_tok = str(cur_latest.get("state_token") or "")
                                     clear_status, _ = _persist_monitor_state_monotonic(
@@ -1404,8 +1422,8 @@ def run_dnpl_alert_check(
                 redis_write_ok = True
             elif persist_status == "superseded":
                 superseded = True
-                deduplicated = True
-                confirmed_delivery = True
+                deduplicated = False
+                confirmed_delivery = False
 
         if not superseded:
             # Unpersisted outages route strictly to the fail-only error channel so
@@ -1427,7 +1445,11 @@ def run_dnpl_alert_check(
                     )
                     if ack_status == "superseded":
                         superseded = True
-                confirmed_delivery = fail_ping_delivered
+                        confirmed_delivery = False
+                    else:
+                        confirmed_delivery = fail_ping_delivered
+                else:
+                    confirmed_delivery = fail_ping_delivered
             else:
                 deduplicated = True
                 confirmed_delivery = True

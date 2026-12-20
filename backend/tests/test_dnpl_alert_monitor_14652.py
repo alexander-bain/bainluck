@@ -2965,22 +2965,24 @@ def test_overlapping_polls_never_clear_newer_outage_or_regress_state(monkeypatch
     eval_calls: list[tuple] = []
 
     class _EvalFakeRedis(_SharedRedis):
-        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch=0):
             assert script == _MONITOR_STATE_ATOMIC_SET_LUA
             assert numkeys == 1
-            eval_calls.append((key, int(new_ms), int(new_active), str(expected_tok)))
+            eval_calls.append((key, int(new_ms), int(new_active), str(expected_tok), int(new_epoch)))
             cur_raw = self.data.get(key)
             if cur_raw is not None:
                 cur = json.loads(cur_raw)
+                old_epoch = int(cur.get("fail_retry_epoch") or 0)
+                if int(new_epoch) < old_epoch:
+                    return 0
                 old_ms = int(cur.get("state_updated_at_ms") or 0)
-                old_active = 1 if cur.get("active_outage") is True else 0
                 old_tok = str(cur.get("state_token") or "")
                 if int(new_ms) < old_ms:
                     return 0
                 if int(new_ms) == old_ms:
                     if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
                         return 0
-                    if old_active == 1 and int(new_active) == 0 and old_tok != str(expected_tok):
+                    if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
                         return 0
             self.data[key] = payload
             return 1
@@ -2994,12 +2996,23 @@ def test_overlapping_polls_never_clear_newer_outage_or_regress_state(monkeypatch
         "state_updated_at": t_b.isoformat(),
         "state_updated_at_ms": t_b_ms,
         "state_token": "tok-b",
+        "fail_retry_epoch": 2,
         "monitor_instance_id": "worker-b",
     })
+    # Newer timestamp with lower fail_retry_epoch must be rejected by Lua EVAL.
+    st_lower_epoch, _ = _persist_monitor_state_monotonic(
+        ev_client,
+        {"active_outage": True, "fail_acknowledged": True, "fail_retry_epoch": 1},
+        t_b + timedelta(seconds=1),
+        expected_token="tok-b",
+    )
+    assert st_lower_epoch == "superseded"
+    assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_retry_epoch"] == 2
+
     # Older T0 healthy write must be rejected by Lua EVAL.
     st_old, _ = _persist_monitor_state_monotonic(
         ev_client,
-        {"active_outage": False},
+        {"active_outage": False, "fail_retry_epoch": 2},
         T0,
         expected_token="tok-a",
     )
@@ -3010,17 +3023,17 @@ def test_overlapping_polls_never_clear_newer_outage_or_regress_state(monkeypatch
     # Equal-timestamp healthy write with a stale token must be rejected by Lua EVAL.
     st_eq_stale, _ = _persist_monitor_state_monotonic(
         ev_client,
-        {"active_outage": False},
+        {"active_outage": False, "fail_retry_epoch": 2},
         t_b,
         expected_token="tok-stale",
     )
     assert st_eq_stale == "superseded"
     assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["active_outage"] is True
 
-    # Equal-timestamp healthy write observing the current token succeeds (sequential recovery).
+    # Equal-timestamp healthy write observing the current token and epoch succeeds (sequential recovery).
     st_eq_seq, new_tok = _persist_monitor_state_monotonic(
         ev_client,
-        {"active_outage": False},
+        {"active_outage": False, "fail_retry_epoch": 2},
         t_b,
         expected_token="tok-b",
     )
@@ -3192,3 +3205,242 @@ def test_uncertain_late_ok_or_failed_correction_clears_ack_for_retries():
         _run_scenario("v2a_lost_ok_reply_comp_ok")
         _run_scenario("v2b_lost_ok_reply_and_drop_comp")
     _run_scenario("ctrl_ok_never_arrived")
+
+
+def test_ack_races_delayed_b_reply_and_delayed_c_read():
+    """Checker FAIL (PR #16280 comment 7878576839): delayed B reply & delayed C state read."""
+
+    def _rcpt(source: str, w_start: datetime, w_end: datetime, *, errors: int = 0) -> dict:
+        return {
+            "source": source,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": round((w_end - w_start).total_seconds(), 3),
+            "published": 25,
+            "committed": 20,
+            "preview_errors": errors,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+        }
+
+    def _seed_at(store: dict[str, str], ts: datetime, count: int, *, err_src: str | None = None) -> None:
+        for idx, src in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + idx * 100,
+                "last_frame_published_at": (ts - timedelta(seconds=10)).isoformat(),
+                "dyno": "worker-ws.1",
+            })
+            store[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"] = json.dumps(
+                _rcpt(
+                    src,
+                    ts - timedelta(seconds=65),
+                    ts - timedelta(seconds=5),
+                    errors=1 if src == err_src else 0,
+                )
+            )
+
+    class _PySharedRedis(_FakeRedis):
+        def __init__(self, shared_data: dict[str, str], *, pause_on_second_mget=None):
+            super().__init__()
+            self.data = shared_data
+            self._mget_calls = 0
+            self._pause_on_second_mget = pause_on_second_mget
+
+        def mget(self, keys):
+            self._mget_calls += 1
+            vals = super().mget(keys)
+            if self._pause_on_second_mget is not None and self._mget_calls == 2:
+                self._pause_on_second_mget()
+            return vals
+
+        def get(self, key):
+            if self.fail_mget:
+                raise RuntimeError("redis get down")
+            return self.data.get(key)
+
+    class _LuaSharedRedis(_PySharedRedis):
+        def eval(self, script, numkeys, key, payload, ttl_s, new_ms, new_active, expected_tok, new_epoch):
+            assert script == _MONITOR_STATE_ATOMIC_SET_LUA
+            assert numkeys == 1
+            cur_raw = self.data.get(key)
+            if cur_raw is not None:
+                cur = json.loads(cur_raw)
+                old_epoch = int(cur.get("fail_retry_epoch") or 0)
+                if int(new_epoch) < old_epoch:
+                    return 0
+                old_ms = int(cur.get("state_updated_at_ms") or 0)
+                old_tok = str(cur.get("state_token") or "")
+                if int(new_ms) < old_ms:
+                    return 0
+                if int(new_ms) == old_ms:
+                    if int(new_active) == 0 and (str(expected_tok) == "__UNOBSERVED__" or old_tok != str(expected_tok)):
+                        return 0
+                    if str(expected_tok) != "__UNOBSERVED__" and old_tok != str(expected_tok):
+                        return 0
+            self.data[key] = payload
+            return 1
+
+    t_b = T0 + timedelta(seconds=1)
+    t_c = T0 + timedelta(seconds=2)
+
+    for backend in ("python", "lua"):
+        redis_cls = _PySharedRedis if backend == "python" else _LuaSharedRedis
+        for race in ("delay_b_reply", "delay_c_read"):
+            for err_src in ("kalshi", "polymarket"):
+                for ok_reply in (True, False):
+                    reset_dnpl_alert_monitor_fallback_state()
+                    shared: dict[str, str] = {}
+                    receiver: list[str] = []
+                    sig_lock = threading.Lock()
+                    a_in_ok = threading.Event()
+                    release_a = threading.Event()
+                    b_in_fail = threading.Event()
+                    release_b = threading.Event()
+                    c_in_mget = threading.Event()
+                    release_c = threading.Event()
+                    a_res: dict = {}
+                    b_res: dict = {}
+                    c_res: dict = {}
+
+                    def _ping_ok(env_name: str, _reply=ok_reply, _a_in=a_in_ok, _rel_a=release_a) -> bool:
+                        if threading.current_thread().name == "thread-a":
+                            _a_in.set()
+                            assert _rel_a.wait(timeout=5.0)
+                            with sig_lock:
+                                receiver.append(f"OK:{env_name}")
+                            return _reply
+                        with sig_lock:
+                            receiver.append(f"OK:{env_name}")
+                        return True
+
+                    def _ping_fail(env_name: str, _race=race, _b_in=b_in_fail, _rel_b=release_b) -> bool:
+                        tname = threading.current_thread().name
+                        if tname == "thread-a":
+                            # Refuse A's compensating FAIL without recording delivery.
+                            return False
+                        with sig_lock:
+                            receiver.append(f"FAIL:{env_name}")
+                        if _race == "delay_b_reply" and tname == "thread-b":
+                            _b_in.set()
+                            assert _rel_b.wait(timeout=5.0)
+                        return True
+
+                    def _pause_c(_c_in=c_in_mget, _rel_c=release_c) -> None:
+                        _c_in.set()
+                        assert _rel_c.wait(timeout=5.0)
+
+                    workers = [redis_cls(shared) for _ in range(3)]
+                    for idx, offset_s in enumerate((-180, -120, -60)):
+                        ts = T0 + timedelta(seconds=offset_s)
+                        _seed_at(shared, ts, 100 + idx * 25)
+                        warm = run_dnpl_alert_check(workers[0], now=ts, ping_ok=_ping_ok, ping_fail=_ping_fail)
+                        if offset_s == -60:
+                            assert warm["status"] == "ok"
+
+                    # Start A at T0 and pause inside ping_ok.
+                    _seed_at(shared, T0, 200)
+                    t_a = threading.Thread(
+                        target=lambda: a_res.update(
+                            run_dnpl_alert_check(workers[0], now=T0, ping_ok=_ping_ok, ping_fail=_ping_fail)
+                        ),
+                        name="thread-a",
+                    )
+                    t_a.start()
+                    assert a_in_ok.wait(timeout=5.0)
+
+                    # B observes fresh error at T0+1s and delivers FAIL.
+                    _seed_at(shared, t_b, 210, err_src=err_src)
+                    if race == "delay_b_reply":
+                        t_b_thr = threading.Thread(
+                            target=lambda: b_res.update(
+                                run_dnpl_alert_check(workers[1], now=t_b, ping_ok=_ping_ok, ping_fail=_ping_fail)
+                            ),
+                            name="thread-b",
+                        )
+                        t_b_thr.start()
+                        assert b_in_fail.wait(timeout=5.0)
+                        # A delivers old OK after B's FAIL and A's compensating FAIL is refused.
+                        release_a.set()
+                        t_a.join(timeout=5.0)
+                        assert not t_a.is_alive()
+                        # Now release B to attempt storing fail_acknowledged=True on the old token/epoch.
+                        release_b.set()
+                        t_b_thr.join(timeout=5.0)
+                        assert not t_b_thr.is_alive()
+                        assert b_res["superseded"] is True
+                        assert b_res["confirmed_delivery"] is False
+                    else:
+                        b_res.update(
+                            run_dnpl_alert_check(workers[1], now=t_b, ping_ok=_ping_ok, ping_fail=_ping_fail)
+                        )
+                        assert b_res["status"] == "alert"
+                        assert json.loads(shared[MONITOR_STATE_REDIS_KEY])["fail_acknowledged"] is True
+                        # C starts at T0+2s, reads acknowledged outage + bad minute, pauses on 2nd MGET.
+                        _seed_at(shared, t_c, 220, err_src=err_src)
+                        c_client = redis_cls(shared, pause_on_second_mget=_pause_c)
+                        t_c_thr = threading.Thread(
+                            target=lambda: c_res.update(
+                                run_dnpl_alert_check(c_client, now=t_c, ping_ok=_ping_ok, ping_fail=_ping_fail)
+                            ),
+                            name="thread-c",
+                        )
+                        t_c_thr.start()
+                        assert c_in_mget.wait(timeout=5.0)
+                        # A delivers old OK and fails compensating FAIL -> clears ack + bumps epoch.
+                        release_a.set()
+                        t_a.join(timeout=5.0)
+                        assert not t_a.is_alive()
+                        # Resume C at T0+2s -> must be rejected by monotonic fail_retry_epoch.
+                        release_c.set()
+                        t_c_thr.join(timeout=5.0)
+                        assert not t_c_thr.is_alive()
+                        assert c_res["superseded"] is True
+                        assert c_res["deduplicated"] is False
+                        assert c_res["confirmed_delivery"] is False
+
+                    mid_state = json.loads(shared[MONITOR_STATE_REDIS_KEY])
+                    assert mid_state["active_outage"] is True
+                    assert mid_state["fail_acknowledged"] is False
+                    assert mid_state["fail_retry_epoch"] >= 1
+                    assert receiver[-1] == f"OK:{HEARTBEAT_ENV_VAR}"
+
+                    # Fresh errors at +61, +121, +181 across 3 workers -> +61 retries & delivers FAIL.
+                    retries = 0
+                    for idx, offset_s in enumerate((61, 121, 181)):
+                        ts = T0 + timedelta(seconds=offset_s)
+                        _seed_at(shared, ts, 250 + idx * 30, err_src=err_src)
+                        r_err = run_dnpl_alert_check(
+                            workers[(idx + 2) % 3],
+                            now=ts,
+                            ping_ok=_ping_ok,
+                            ping_fail=_ping_fail,
+                        )
+                        assert r_err["status"] == "alert"
+                        if r_err["fail_ping_attempted"]:
+                            retries += 1
+                        assert receiver[-1] == f"FAIL:{HEARTBEAT_ENV_VAR}"
+                    assert retries == 1
+                    final_err_state = json.loads(shared[MONITOR_STATE_REDIS_KEY])
+                    assert final_err_state["fail_acknowledged"] is True
+                    assert final_err_state["fail_retry_epoch"] >= 1
+
+                    # Three later clean advancing minutes restore OK.
+                    for idx, offset_s in enumerate((241, 301, 361)):
+                        ts = T0 + timedelta(seconds=offset_s)
+                        _seed_at(shared, ts, 360 + idx * 30)
+                        r_rec = run_dnpl_alert_check(
+                            workers[idx % 3],
+                            now=ts,
+                            ping_ok=_ping_ok,
+                            ping_fail=_ping_fail,
+                        )
+                    assert r_rec["status"] == "ok"
+                    assert receiver[-1] == f"OK:{HEARTBEAT_ENV_VAR}"
