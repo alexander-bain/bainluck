@@ -142,6 +142,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     >
   >(new Map());
   const listedProgressGraderRef = useRef<string | null>(null);
+  const verifiedIdeasProgressRef = useRef<
+    Map<string, { completed_count: number; total_items: number }>
+  >(new Map());
+  const recordVerifiedIdeasProgress = (
+    graderKey: string | null,
+    batchId: string,
+    completedCount: number,
+    totalItems: number,
+  ) => {
+    if (!graderKey || !batchId.startsWith("label-guess-ideas-v1-")) return;
+    const mapKey = `${graderKey}\0${batchId}`;
+    const prev = verifiedIdeasProgressRef.current.get(mapKey);
+    const nextCompleted = prev ? Math.max(prev.completed_count, completedCount) : completedCount;
+    verifiedIdeasProgressRef.current.set(mapKey, {
+      completed_count: Math.min(totalItems, nextCompleted),
+      total_items: totalItems,
+    });
+  };
   const activeDetailRef = useRef<{
     batchId: string;
     grader: string | null;
@@ -195,7 +213,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
   // Returning to the inbox or opening another set invalidates late totals and errors.
   const summaryRequest = useRef(0);
-  useEffect(() => () => { summaryRequest.current += 1; detailRequest.current += 1; saveRequest.current += 1; inFlightDetailBatchIdRef.current = null; listedProgressByBatchRef.current.clear(); listedProgressGraderRef.current = null; }, []);
+  useEffect(() => () => { summaryRequest.current += 1; detailRequest.current += 1; saveRequest.current += 1; inFlightDetailBatchIdRef.current = null; listedProgressByBatchRef.current.clear(); listedProgressGraderRef.current = null; verifiedIdeasProgressRef.current.clear(); }, []);
   const [nameInput, setNameInput] = useState("");
   const [expert, setExpert] = useState(false);
   const effectiveExpert = isAccountLabeler
@@ -390,13 +408,28 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         >();
         for (const b of available) {
           const withdrawnRaw = (b as { withdrawn_triples?: unknown }).withdrawn_triples;
-          const prevEntry = sameListedGrader
-            ? listedProgressByBatchRef.current.get(b.batch_id)
-            : undefined;
-          const completedCount =
-            b.batch_id.startsWith("label-guess-ideas-v1-") && prevEntry
-              ? Math.max(prevEntry.completed_count, b.completed_count)
-              : b.completed_count;
+          let completedCount = b.completed_count;
+          if (b.batch_id.startsWith("label-guess-ideas-v1-") && refreshedListGrader) {
+            recordVerifiedIdeasProgress(
+              refreshedListGrader,
+              b.batch_id,
+              b.completed_count,
+              b.total_items,
+            );
+            const verifiedEntry = verifiedIdeasProgressRef.current.get(
+              `${refreshedListGrader}\0${b.batch_id}`,
+            );
+            if (verifiedEntry) {
+              completedCount = Math.max(verifiedEntry.completed_count, b.completed_count);
+            }
+          } else {
+            const prevEntry = sameListedGrader
+              ? listedProgressByBatchRef.current.get(b.batch_id)
+              : undefined;
+            if (b.batch_id.startsWith("label-guess-ideas-v1-") && prevEntry) {
+              completedCount = Math.max(prevEntry.completed_count, b.completed_count);
+            }
+          }
           nextListedProgress.set(b.batch_id, {
             completed_count: completedCount,
             raw_completed_count: b.completed_count,
@@ -729,6 +762,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             setReconcileNotice(null);
             throw new Error("Could not verify these totals. Reopen this set to check your progress.");
           }
+          recordVerifiedIdeasProgress(
+            expectedGrader,
+            batchId,
+            Number((raw as Record<string, unknown>).done_count),
+            detail.total_items,
+          );
         }
         if (batchId === FUN_CHOICE) {
           if (res?.batch_id !== batchId || res.surface !== FUN_SURFACE ||
@@ -867,10 +906,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               : listingGraderRef.current
             : cleanName;
           const listed = listedProgressByBatchRef.current.get(targetBatchId);
+          const verified = expectedGrader
+            ? verifiedIdeasProgressRef.current.get(`${expectedGrader}\0${targetBatchId}`)
+            : undefined;
+          const knownFloor = Math.max(listed?.completed_count ?? 0, verified?.completed_count ?? 0);
+          const knownTotal = verified?.total_items ?? listed?.total_items ?? detail.total_items;
           const staleVsListing = Boolean(
-            listed &&
-              (detail.already_completed < listed.completed_count ||
-                (listed.completed_count >= listed.total_items && detail.items.length > 0)),
+            (listed || verified) &&
+              (detail.already_completed < knownFloor ||
+                (knownFloor >= knownTotal && detail.items.length > 0)),
           );
           if (expectedGrader === null || detailGrader !== expectedGrader || staleVsListing) {
             if (fromStaleWordingReload) setStaleWordingReload(true);
@@ -879,6 +923,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           }
           if (detailGrader) {
             ideasBatchGraderRef.current = { batchId: targetBatchId, grader: detailGrader };
+            recordVerifiedIdeasProgress(
+              detailGrader,
+              targetBatchId,
+              detail.already_completed,
+              detail.total_items,
+            );
           }
         }
         setStaleWordingReload(false);
@@ -1065,6 +1115,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setError(null);
           const label = detailSnapshot.choices.find((c) => c.value === countedRaw)?.label ?? countedRaw;
           setReconcileNotice(`Already saved as ${label}.`);
+          recordVerifiedIdeasProgress(
+            refreshedGrader,
+            detailSnapshot.batch_id,
+            refreshed.items.length === 0 ? refreshed.total_items : refreshed.already_completed,
+            refreshed.total_items,
+          );
           setBatchDetail(refreshed);
           setItemIdx(0);
           setNote("");
@@ -1282,6 +1338,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           ideasSavedAnswersRef.current.byKey.set(item.item_key, answerPayload.answer);
         }
         const nextIdx = itemIdx + 1;
+        if (isIdeasBatch) {
+          const detailGraderRaw = (batchDetail as { grader?: unknown }).grader;
+          const effectiveIdeasGrader =
+            (typeof detailGraderRaw === "string" && detailGraderRaw.trim()) ||
+            (ideasBatchGraderRef.current?.batchId === batchDetail.batch_id
+              ? ideasBatchGraderRef.current.grader
+              : null) ||
+            listingGraderRef.current ||
+            (!isAccountLabeler ? grader.trim() : null);
+          recordVerifiedIdeasProgress(
+            effectiveIdeasGrader,
+            batchDetail.batch_id,
+            Math.min(batchDetail.total_items, batchDetail.already_completed + nextIdx),
+            batchDetail.total_items,
+          );
+        }
         if (nextIdx >= batchDetail.items.length) {
           setBatches((prev) =>
             prev.map((b) =>

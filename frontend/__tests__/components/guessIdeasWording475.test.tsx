@@ -2818,3 +2818,221 @@ test.each([
     expect(write).not.toHaveBeenCalled();
   },
 );
+
+test.each([
+  { name: "immediate receipt", mode: "receipt" as const },
+  { name: "reconcile after network failure", mode: "network" as const },
+  { name: "reconcile after unreadable response", mode: "unreadable" as const },
+])(
+  "after verified 2/2 completion ($mode), Back to Labeling with stale 1/2 list and detail blocks repeat POST",
+  async ({ mode }) => {
+    mockSecret = "owner-secret-1";
+    window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+    let listCalls = 0;
+    let detailCalls = 0;
+    let finished = false;
+    const lastMeta = { ...EXTRA_META, completed_count: 1 };
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        listCalls += 1;
+        return { grader: "Helper", batches: [{ ...EXTRA_META, completed_count: 1 }] };
+      }
+      if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+        detailCalls += 1;
+        if (detailCalls === 1) return makeExtraDetail(1);
+        if (finished && detailCalls === 2 && mode !== "receipt") {
+          return {
+            ...makeExtraDetail(2),
+            counted_answers: { "fun:kalshi:extra-2": "keep" },
+            counted_title_sha256: {
+              "fun:kalshi:extra-2": sha256Hex("Will it snow at Paperport Extra 2?"),
+            },
+          };
+        }
+        return makeExtraDetail(1);
+      }
+      if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
+        return buildIdeasSummaryPayload(lastMeta, "Helper", 0, 2);
+      }
+      return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+    });
+    write.mockImplementationOnce(async (_url, _secret, req) => {
+      finished = true;
+      const body = JSON.parse(String(req.body));
+      if (mode === "network") {
+        throw new Error("Network disconnected");
+      }
+      if (mode === "unreadable") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new Error("Truncated body");
+          },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "ok",
+          batch_id: EXTRA_BATCH_ID,
+          surface: SURFACE,
+          grader: "Helper",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        }),
+      };
+    });
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Keep");
+    expect(host.textContent).toContain("2 of 2 cards finished");
+    expect(host.textContent).not.toContain("first person to label");
+    expect(host.textContent).toContain("No shared peer answers to compare against yet.");
+    expect(write).toHaveBeenCalledTimes(1);
+
+    await clickButton("Back to Labeling");
+    await clickButton("Continue");
+    expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+    expect(host.textContent).not.toContain("Paperport Extra 2");
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(listCalls).toBeGreaterThanOrEqual(1);
+  },
+);
+
+test("temporary list omission after verified 2/2 keeps stale 1/2 detail blocked across reappear", async () => {
+  mockSecret = "owner-secret-1";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let listCalls = 0;
+  let detailCalls = 0;
+  const lastMeta = { ...EXTRA_META, completed_count: 1 };
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      listCalls += 1;
+      if (listCalls === 1) {
+        return { grader: "Helper", batches: [{ ...EXTRA_META, completed_count: 1 }] };
+      }
+      if (listCalls === 2) {
+        return { grader: "Helper", batches: [] };
+      }
+      return { grader: "Helper", batches: [{ ...EXTRA_META, completed_count: 1 }] };
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      detailCalls += 1;
+      return makeExtraDetail(1);
+    }
+    if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
+      return buildIdeasSummaryPayload(lastMeta, "Helper", 0, 2);
+    }
+    return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    const body = JSON.parse(String(req.body));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "ok",
+        batch_id: EXTRA_BATCH_ID,
+        surface: SURFACE,
+        grader: "Helper",
+        item_key: body.item_key,
+        position: body.position,
+        answer: body.answer,
+      }),
+    };
+  });
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Keep");
+  expect(host.textContent).toContain("2 of 2 cards finished");
+  await clickButton("Back to Labeling");
+
+  // Trigger a list refresh that omits the set, then another that brings it back stale at 1/2
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await act(async () => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await clickButton("Continue");
+  expect(host.textContent).toContain("Could not verify this set. Reopen the inbox and try again.");
+  expect(host.textContent).not.toContain("Paperport Extra 2");
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(detailCalls).toBe(2);
+});
+
+test("different account switching in after Helper finished 2/2 can open and answer 1/2", async () => {
+  mockSecret = "owner-secret-1";
+  window.history.replaceState({}, "", `/grade/label?batch=${EXTRA_BATCH_ID}`);
+  let activeGrader = "Helper";
+  let detailCalls = 0;
+
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return {
+        grader: activeGrader,
+        batches: [{ ...EXTRA_META, completed_count: activeGrader === "Helper" ? 2 : 1 }],
+      };
+    }
+    if (path === batchDetailPath(EXTRA_BATCH_ID)) {
+      detailCalls += 1;
+      if (activeGrader === "Helper") {
+        return { ...makeExtraDetail(2), grader: "Helper" };
+      }
+      return { ...makeExtraDetail(1), grader: "Helper B" };
+    }
+    if (path === batchSummaryPath(EXTRA_BATCH_ID)) {
+      return buildIdeasSummaryPayload(
+        { ...EXTRA_META, completed_count: 2 },
+        activeGrader,
+        0,
+        2,
+      );
+    }
+    return { items: [], counts: { total: 0, graded: 0, held: 0 }, total: 0, graded: 0, rows: [] };
+  });
+  write.mockImplementationOnce(async (_url, _secret, req) => {
+    const body = JSON.parse(String(req.body));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "ok",
+        batch_id: EXTRA_BATCH_ID,
+        surface: SURFACE,
+        grader: "Helper B",
+        item_key: body.item_key,
+        position: body.position,
+        answer: body.answer,
+      }),
+    };
+  });
+
+  await renderPage();
+  await clickButton("View summary");
+  expect(host.textContent).toContain("2 of 2 cards finished");
+
+  // Switch to Helper B (still at 1/2)
+  activeGrader = "Helper B";
+  mockSecret = "owner-secret-2";
+  await act(async () => {
+    root.render(<LabelPage />);
+  });
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  expect(host.textContent).toContain("Paperport Extra 2");
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(detailCalls).toBe(2);
+});
