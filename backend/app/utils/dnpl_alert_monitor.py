@@ -1146,7 +1146,12 @@ def run_dnpl_alert_check(
     detection_ms = round((time.monotonic() - t_start) * 1000.0, 3)
 
     prev_active = previous_state.get("active_outage") is True
-    prev_acked = previous_state.get("fail_acknowledged") is True
+    prev_acked = (
+        previous_state.get("fail_acknowledged") is True
+        and redis_state is not None
+        and redis_state.get("active_outage") is True
+        and redis_state.get("fail_acknowledged") is True
+    )
     prev_opened_at = previous_state.get("outage_opened_at")
     prev_recovery_after = previous_state.get("recovery_after")
     prev_category = previous_state.get("outage_category")
@@ -1421,9 +1426,14 @@ def run_dnpl_alert_check(
             if persist_status == "written":
                 redis_write_ok = True
             elif persist_status == "superseded":
-                superseded = True
-                deduplicated = False
-                confirmed_delivery = False
+                if expected_token == "__UNOBSERVED__":
+                    # Unread Redis hit a higher epoch/timestamp: never silently drop
+                    # the alert; fail closed to the independent error channel.
+                    redis_write_ok = False
+                else:
+                    superseded = True
+                    deduplicated = False
+                    confirmed_delivery = False
 
         if not superseded:
             # Unpersisted outages route strictly to the fail-only error channel so
