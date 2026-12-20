@@ -60,6 +60,7 @@ _FALLBACK_STATE_MAX_ENTRIES = 64
 _FALLBACK_LOCK = threading.Lock()
 _FALLBACK_STATES: "OrderedDict[tuple[int, str], tuple[Optional[weakref.ref[Any]], dict[str, Any]]]" = OrderedDict()
 MONITOR_INTERVAL_S = 60
+STATE_CONTINUITY_GAP_S = 90.0
 MAX_LIVE_MARKER_AGE_S = 180.0
 MAX_RECEIPT_AGE_S = 180.0
 FROZEN_COUNTER_WINDOW_S = 180.0
@@ -831,8 +832,7 @@ def run_dnpl_alert_check(
 
     health = read_preview_authority_health(redis_client, now=now) if redis_client is not None else None
     receipts: dict[str, Optional[dict[str, Any]]] = {}
-    previous_state: dict[str, Any] = {}
-    redis_state_present = False
+    redis_state: Optional[dict[str, Any]] = None
     if redis_client is not None:
         try:
             extra_keys = [
@@ -843,21 +843,46 @@ def run_dnpl_alert_check(
             n = len(PREVIEW_AUTHORITY_HEALTH_SOURCES)
             for src, raw in zip(PREVIEW_AUTHORITY_HEALTH_SOURCES, raw_extras[:n], strict=True):
                 receipts[src] = _decode_json_dict(raw)
-            decoded_state = _decode_json_dict(raw_extras[n])
-            if decoded_state is not None:
-                previous_state = decoded_state
-                redis_state_present = True
+            redis_state = _decode_json_dict(raw_extras[n])
         except Exception:
             receipts = {}
-            previous_state = {}
+            redis_state = None
 
+    fallback = _get_fallback_state(redis_client, env_var) if redis_client is not None else None
+    previous_state: dict[str, Any] = {}
     state_record_missing = False
-    if not redis_state_present:
-        fallback = _get_fallback_state(redis_client, env_var) if redis_client is not None else None
-        if fallback is not None:
+    if redis_state is not None and fallback is not None:
+        r_ts = _parse_iso_dt(redis_state.get("state_updated_at"))
+        f_ts = _parse_iso_dt(fallback.get("state_updated_at"))
+        if f_ts is not None and r_ts is not None:
+            if f_ts > r_ts:
+                previous_state = fallback
+            elif r_ts > f_ts:
+                previous_state = redis_state
+            else:
+                previous_state = fallback if fallback.get("active_outage") is True else redis_state
+        elif f_ts is not None:
             previous_state = fallback
+        elif r_ts is not None:
+            previous_state = redis_state
         else:
-            state_record_missing = True
+            previous_state = fallback if fallback.get("active_outage") is True else redis_state
+    elif fallback is not None:
+        previous_state = fallback
+    elif redis_state is not None:
+        previous_state = redis_state
+    else:
+        state_record_missing = True
+
+    state_continuity_broken = False
+    if (
+        not state_record_missing
+        and previous_state.get("active_outage") is not True
+        and previous_state.get("baseline_pending") is not True
+    ):
+        prev_updated_at = _parse_iso_dt(previous_state.get("state_updated_at"))
+        if prev_updated_at is None or (now - prev_updated_at).total_seconds() > STATE_CONTINUITY_GAP_S:
+            state_continuity_broken = True
 
     result = evaluate_dnpl_alert(health, receipts, previous_state, now=now)
     detection_ms = round((time.monotonic() - t_start) * 1000.0, 3)
@@ -871,16 +896,20 @@ def run_dnpl_alert_check(
     prev_baseline_at = _parse_iso_dt(previous_state.get("baseline_observed_at")) if prev_baseline_pending else None
     next_state = result["next_state"]
 
-    # Cross-process / missing-record fail-closed guard: when no outage/baseline
-    # record exists (or baseline_pending has not yet observed a clean post-baseline
-    # minute across all sources), withhold OK instead of clearing on old evidence.
+    # Cross-process / missing- or stale-record fail-closed guard: when no continuous
+    # healthy/outage record exists (or baseline_pending has not yet observed bound,
+    # positive, clean post-baseline publishing across all sources), withhold OK instead
+    # of clearing an open alarm on old evidence or quiet 0/0 receipts.
     baseline_hold = False
+    baseline_category = "missing_monitor_state"
     if result["status"] == "ok":
-        if state_record_missing:
+        if state_record_missing or state_continuity_broken:
             baseline_hold = True
+            baseline_category = "missing_monitor_state" if state_record_missing else "stale_monitor_state"
             next_state["baseline_pending"] = True
             next_state["baseline_observed_at"] = now.isoformat()
         elif prev_baseline_pending and prev_baseline_at is not None:
+            baseline_category = "missing_monitor_state"
             all_post_baseline = True
             for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
                 rcpt = receipts.get(src)
@@ -892,13 +921,21 @@ def run_dnpl_alert_check(
                 if not _receipt_window_after(w_start, w_end, prev_baseline_at):
                     all_post_baseline = False
                     break
-                src_cat = result["sources"].get(src, {}).get("category")
-                if src_cat != "quiet_period_ok":
-                    src_health = (health or {}).get("sources", {}).get(src) if isinstance(health, dict) else None
-                    pub_at = _parse_iso_dt(src_health.get("last_frame_published_at")) if isinstance(src_health, dict) else None
-                    if pub_at is None or pub_at <= prev_baseline_at:
-                        all_post_baseline = False
-                        break
+                src_info = result["sources"].get(src, {})
+                r_pub = src_info.get("published")
+                if (
+                    src_info.get("bound") is not True
+                    or src_info.get("category") == "quiet_period_ok"
+                    or r_pub is None
+                    or r_pub <= 0
+                ):
+                    all_post_baseline = False
+                    break
+                src_health = (health or {}).get("sources", {}).get(src) if isinstance(health, dict) else None
+                pub_at = _parse_iso_dt(src_health.get("last_frame_published_at")) if isinstance(src_health, dict) else None
+                if pub_at is None or pub_at <= prev_baseline_at:
+                    all_post_baseline = False
+                    break
             if not all_post_baseline:
                 baseline_hold = True
                 next_state["baseline_pending"] = True
@@ -916,7 +953,7 @@ def run_dnpl_alert_check(
         result = {
             **result,
             "status": "baseline_pending",
-            "category": "missing_monitor_state",
+            "category": baseline_category,
             "immediate_page": False,
             "next_state": next_state,
         }
@@ -978,16 +1015,19 @@ def run_dnpl_alert_check(
             deduplicated = True
             confirmed_delivery = True
 
+    next_state["state_updated_at"] = now.isoformat()
     if redis_client is not None:
+        redis_write_ok = False
         try:
             redis_client.set(
                 MONITOR_STATE_REDIS_KEY,
                 json.dumps(next_state),
                 ex=MONITOR_STATE_REDIS_TTL_S,
             )
+            redis_write_ok = True
         except Exception:
             logger.debug("dnpl_alert_monitor state persist failed", exc_info=True)
-        if next_state.get("active_outage") or next_state.get("baseline_pending"):
+        if next_state.get("active_outage") or next_state.get("baseline_pending") or not redis_write_ok:
             _set_fallback_state(redis_client, env_var, next_state)
         else:
             _clear_fallback_state(redis_client, env_var)
