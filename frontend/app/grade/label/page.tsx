@@ -716,8 +716,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (request !== detailRequest.current) return;
         if (detail?.batch_id !== targetBatchId || (local && !targetBatchId.startsWith("label-cu-")) ||
             (isComparison ? !validFunChoiceBatch(detail) : detail.surface === FUN_SURFACE)) {
-          if (fromStaleWordingReload) setStaleWordingReload(true);
           setError("Could not verify this set. Reopen the inbox and try again.");
+          if (fromStaleWordingReload) setStaleWordingReload(true);
           return;
         }
         const isIdeasTarget = targetBatchId.startsWith("label-guess-ideas-v1-");
