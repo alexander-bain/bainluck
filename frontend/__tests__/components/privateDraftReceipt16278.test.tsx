@@ -1,0 +1,347 @@
+/** @jest-environment jsdom */
+/**
+ * #16278 / Checker 7893024719: private draft batches (`label-drafts-*`) must
+ * verify the server's exact receipt before incrementing saved counts, advancing,
+ * or marking the batch Done — including after a 429 retry and at position 50.
+ */
+
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import LabelPage from "@/app/grade/label/page";
+import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
+import { batchesPath, batchDetailPath, batchSummaryPath } from "@/lib/ranking/unifiedLabelSession";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+jest.mock("@/components/AuthProvider", () => ({
+  useOptionalAuthContext: () => ({ user: { uid: "acct-owner" } }),
+}));
+jest.mock("@/components/admin/AdminAuthProvider", () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+  useAdminAuth: () => ({ mode: "account", accessLevel: "owner", secret: "tok-owner", email: null }),
+}));
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+jest.mock("@/components/admin/LabelProgress", () => () => null);
+jest.mock("@/lib/discoverInteractions", () => ({ setDiscoverLearningGate: () => {} }));
+jest.mock("@/lib/adminFetch", () => ({
+  AdminApiError: jest.requireActual("@/lib/adminFetch").AdminApiError,
+  adminFetchJSON: jest.fn(),
+  adminFetch: jest.fn(),
+  isAdminAuthError: () => false,
+}));
+
+const read = adminFetchJSON as jest.Mock;
+const write = adminFetch as jest.Mock;
+
+const BATCH_ID = "label-drafts-test-50";
+const SURFACE = "label_triage";
+const CHOICES = [
+  { value: "great", label: "Great", hint: "Standout card." },
+  { value: "keep", label: "Keep", hint: "Good as it is." },
+  { value: "fix", label: "Fix", hint: "Needs better words." },
+  { value: "dull", label: "Dull", hint: "Not interesting." },
+  { value: "drop", label: "Drop", hint: "Wrong or broken." },
+];
+
+function makeItem(pos: number) {
+  return {
+    item_key: `test-draft-${String(pos).padStart(2, "0")}-abcdef012345`,
+    position: pos,
+    kind: "keep_fix_drop",
+    prompt: "Great, keep, fix, dull, or drop this game card?",
+    card: {
+      title: `Will Harbor Club ${pos} announce a new stadium?`,
+      category: "sports",
+      date_line: "",
+      layout: "bare",
+      preview_rows: [],
+      what_to_check: [],
+      footer_note: null,
+    },
+  };
+}
+
+function makeDetail(startPos: 1 | 50) {
+  const items =
+    startPos === 1
+      ? [makeItem(1), makeItem(2)]
+      : [makeItem(50)];
+  return {
+    batch_id: BATCH_ID,
+    surface: SURFACE,
+    question_kind: "keep_fix_drop",
+    title: "Daily drafts · test-50",
+    short_label: "Daily drafts",
+    total_items: 50,
+    completed_count: startPos === 1 ? 0 : 49,
+    already_completed: startPos === 1 ? 0 : 49,
+    example_count: 0,
+    used_for: "Private test.",
+    start_here: true,
+    grader: "user:101",
+    examples: [],
+    instructions: [],
+    choices: CHOICES,
+    items,
+  };
+}
+
+const jsonRes = (body: unknown, status = 200) =>
+  ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: () => null },
+    text: async () => JSON.stringify(body),
+    json: async () => body,
+    clone: () => jsonRes(body, status),
+  }) as unknown as Response;
+
+const empty200 = () =>
+  ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    text: async () => "",
+    json: async () => {
+      throw new SyntaxError("Unexpected end of JSON input");
+    },
+    clone: () => empty200(),
+  }) as unknown as Response;
+
+const noContent204 = () =>
+  ({
+    ok: true,
+    status: 204,
+    headers: { get: () => null },
+    text: async () => "",
+    json: async () => {
+      throw new SyntaxError("Unexpected end of JSON input");
+    },
+    clone: () => noContent204(),
+  }) as unknown as Response;
+
+const malformed200 = () =>
+  ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    text: async () => "{bad json",
+    json: async () => {
+      throw new SyntaxError("Unexpected token b");
+    },
+    clone: () => malformed200(),
+  }) as unknown as Response;
+
+const rateLimit429 = () =>
+  ({
+    ok: false,
+    status: 429,
+    headers: { get: (k: string) => (k.toLowerCase() === "retry-after" ? "0.01" : null) },
+    text: async () => JSON.stringify({ detail: "busy", retry_after: 0.01 }),
+    json: async () => ({ detail: "busy", retry_after: 0.01 }),
+    clone: () => rateLimit429(),
+  }) as unknown as Response;
+
+const validReceipt = (pos: number, answer = "keep", extra: Record<string, unknown> = {}) => ({
+  status: "ok",
+  batch_id: BATCH_ID,
+  surface: SURFACE,
+  item_key: makeItem(pos).item_key,
+  position: pos,
+  answer,
+  grader: "user:101",
+  expert: true,
+  ...extra,
+});
+
+async function flush(n = 6) {
+  for (let i = 0; i < n; i++) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+function clickButton(container: HTMLElement, text: string) {
+  const btn = Array.from(container.querySelectorAll("button")).find((b) =>
+    b.textContent?.trim().startsWith(text),
+  );
+  if (!btn) throw new Error(`Button not found: ${text}`);
+  btn.click();
+}
+
+async function openDraftBatch(container: HTMLElement, root: Root, startPos: 1 | 50) {
+  read.mockImplementation(async (url: string) => {
+    if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
+      return {
+        batch_id: BATCH_ID,
+        total_items: 50,
+        completed_count: 50,
+        done_count: 50,
+        labelers: [],
+        other_labeler_count: 0,
+        peer_overlap_items: 0,
+        peer_matched_items: 0,
+        peer_agreement_rate: null,
+        answer_counts: { great: 0, keep: 50, fix: 0, dull: 0, drop: 0 },
+        check_performance: {
+          planted_seen: 0,
+          planted_caught: 0,
+          known_clean_seen: 0,
+          known_clean_kept: 0,
+          passed: null,
+        },
+      };
+    }
+    if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+      return makeDetail(startPos);
+    }
+    if (url.startsWith(batchesPath(true)) || url.includes("/batches")) {
+      return {
+        grader: "user:101",
+        batches: [
+          {
+            batch_id: BATCH_ID,
+            surface: SURFACE,
+            question_kind: "keep_fix_drop",
+            title: "Daily drafts · test-50",
+            short_label: "Daily drafts",
+            total_items: 50,
+            completed_count: startPos === 1 ? 0 : 49,
+            example_count: 0,
+            used_for: "Private test.",
+            start_here: true,
+          },
+        ],
+      };
+    }
+    return makeDetail(startPos);
+  });
+
+  window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+  await act(async () => {
+    root.render(React.createElement(LabelPage));
+  });
+  await flush(10);
+  const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+    (b.textContent?.trim() ?? "").startsWith(startPos === 1 ? "Start cards" : "Continue"),
+  );
+  if (!openBtn) throw new Error(`Start button not found. Screen: ${container.textContent?.slice(0, 200)}`);
+  await act(async () => {
+    openBtn.click();
+  });
+  await flush(10);
+  for (let i = 0; i < 4; i++) {
+    const startBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+    );
+    if (!startBtn) break;
+    await act(async () => {
+      startBtn.click();
+    });
+    await flush(6);
+  }
+}
+
+describe("#16278 private draft receipt verification", () => {
+  let container: HTMLDivElement;
+  let root: Root | null;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(window, "scrollTo").mockImplementation(() => {});
+    window.history.replaceState({}, "", "/grade/label");
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    container.remove();
+  });
+
+  const invalidCases: Array<[string, (pos: number) => void]> = [
+    ["empty 200", () => write.mockResolvedValueOnce(empty200())],
+    ["204 No Content", () => write.mockResolvedValueOnce(noContent204())],
+    ["malformed JSON", () => write.mockResolvedValueOnce(malformed200())],
+    ["empty object {}", () => write.mockResolvedValueOnce(jsonRes({}))],
+    ["wrong status", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "keep", { status: "err" })))],
+    ["wrong batch_id", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "keep", { batch_id: "label-drafts-other" })))],
+    ["wrong item_key", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "keep", { item_key: "wrong-key" })))],
+    ["wrong position", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "keep", { position: pos + 1 })))],
+    ["wrong answer", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "drop")))],
+    ["wrong surface", (pos) => write.mockResolvedValueOnce(jsonRes(validReceipt(pos, "keep", { surface: "other" })))],
+    [
+      "429 followed by empty 200",
+      () => {
+        write.mockResolvedValueOnce(rateLimit429()).mockResolvedValueOnce(empty200());
+      },
+    ],
+  ];
+
+  for (const startPos of [1, 50] as const) {
+    for (const [label, setupMock] of invalidCases) {
+      it(`refuses ${label} at position ${startPos} without advancing or marking Done`, async () => {
+        setupMock(startPos);
+        await openDraftBatch(container, root!, startPos);
+        expect(container.textContent).toContain(`Will Harbor Club ${startPos} announce`);
+
+        await act(async () => {
+          clickButton(container, "Keep");
+        });
+        if (label.startsWith("429")) {
+          await act(async () => {
+            await new Promise((r) => setTimeout(r, 80));
+          });
+        }
+        await flush();
+
+        expect(container.textContent).toContain("Could not verify this answer. Try again or reload the inbox.");
+        expect(container.textContent).toContain(`Will Harbor Club ${startPos} announce`);
+        if (startPos === 1) {
+          expect(container.textContent).not.toContain("Will Harbor Club 2 announce");
+        } else {
+          expect(container.textContent).not.toContain("All caught up");
+          expect(container.textContent).not.toContain("50 of 50");
+        }
+      });
+    }
+  }
+
+  it("429 followed by valid receipt advances once at position 1 and completes at position 50", async () => {
+    write.mockResolvedValueOnce(rateLimit429()).mockResolvedValueOnce(jsonRes(validReceipt(1, "keep")));
+    await openDraftBatch(container, root!, 1);
+    await act(async () => {
+      clickButton(container, "Keep");
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    await flush();
+    expect(container.textContent).toContain("Will Harbor Club 2 announce");
+
+    await act(async () => {
+      root?.unmount();
+    });
+    root = createRoot(container);
+    write.mockReset();
+    write.mockResolvedValueOnce(jsonRes(validReceipt(50, "keep", { already_saved: true })));
+    await openDraftBatch(container, root!, 50);
+    await act(async () => {
+      clickButton(container, "Keep");
+    });
+    await flush();
+    expect(container.textContent).not.toContain("Could not verify this answer");
+  });
+});

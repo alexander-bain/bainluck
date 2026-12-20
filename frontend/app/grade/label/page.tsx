@@ -301,6 +301,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const fixNoteInputRef = useRef<HTMLInputElement | null>(null);
   const comparing = batchDetail?.batch_id === FUN_CHOICE;
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
+  const isPrivateDraft = batchDetail?.batch_id.startsWith("label-drafts-");
   const [staleWordingReload, setStaleWordingReload] = useState(false);
   const staleWordingReloadRef = useRef(staleWordingReload);
   staleWordingReloadRef.current = staleWordingReload;
@@ -1966,8 +1967,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           recordLateIdeasNoteNotSaved(answerPayload);
           return;
         }
-        if ((inInbox || comparing) && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
+        if ((inInbox || comparing || isPrivateDraft) && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
             (comparing && (answerPayload.surface !== FUN_SURFACE || (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
+            (isPrivateDraft && answerPayload.surface !== "label_triage") ||
             answerPayload.item_key !== item.item_key || answerPayload.position !== item.position ||
             answerPayload.answer !== answer)) {
           setError("Could not verify this answer. Try again or reload the inbox.");
@@ -2107,12 +2109,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           await reconcileIdeasSaveRef.current(batchDetail, item.item_key, grader);
           return;
         }
-        setError(!inInbox && !comparing && e instanceof Error ? e.message : "Could not save answer");
+        setError(!inInbox && !comparing && !isPrivateDraft && e instanceof Error ? e.message : "Could not save answer");
       } finally {
         if (thisSave === saveRequest.current) setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, isPrivateDraft, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
   );
 
   const handleChoiceTrigger = useCallback(
