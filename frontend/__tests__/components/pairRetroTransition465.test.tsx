@@ -1970,3 +1970,100 @@ test.each([
     expect(host.textContent).not.toContain("Finished");
   },
 );
+
+async function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLInputElement.prototype,
+    "value",
+  )?.set;
+  await act(async () => {
+    setter?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+test("PAIR_RETRO 409 Already saved clears Add a note so it does not leak to the next item", async () => {
+  const pairs = makePairs(5);
+  let detailCalls = 0;
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 13 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      return detailCalls === 1
+        ? makeDetail(13, pairs.slice(3))
+        : makeDetail(14, pairs.slice(4));
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write
+    .mockImplementationOnce(async () => ({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+    }))
+    .mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Add a note");
+  const noteInput = host.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+  expect(noteInput).not.toBeNull();
+  await setInputValue(noteInput, "invented-note-marker-485");
+
+  await clickButton("Great");
+  expect(host.textContent).toContain("Already saved as keep.");
+  expect(host.querySelector('input[aria-label="Optional note"]')).toBeNull();
+  expect(host.querySelector('[data-testid="label-add-note-link"]')).not.toBeNull();
+
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(2);
+  const secondBody = JSON.parse(String(write.mock.calls[1][2].body));
+  expect(secondBody.note).toBeNull();
+});
+
+test("PAIR_RETRO 409 Already saved closes Fix panel and clears fix note before the next item", async () => {
+  const pairs = makePairs(5);
+  let detailCalls = 0;
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(batchesPath(true))) {
+      return { grader: "user:acct-a", batches: [{ ...META, completed_count: 13 }] };
+    }
+    if (path === batchDetailPath(BATCH_ID)) {
+      detailCalls += 1;
+      return detailCalls === 1
+        ? makeDetail(13, pairs.slice(3))
+        : makeDetail(14, pairs.slice(4));
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  write
+    .mockImplementationOnce(async () => ({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({ detail: "Already saved as keep." }),
+    }))
+    .mockImplementationOnce(async (_url, _secret, req) => makeReceipt(req));
+
+  await renderPage();
+  await clickButton("Continue");
+  await dismissGuideIfShown();
+  await clickButton("Fix");
+  const fixInput = host.querySelector(
+    'input[aria-label="What should change? A few words is enough."]',
+  ) as HTMLInputElement;
+  expect(fixInput).not.toBeNull();
+  await setInputValue(fixInput, "invented-fix-marker-485");
+
+  await clickButton("Save Fix");
+  expect(host.textContent).toContain("Already saved as keep.");
+  expect(host.querySelector('[data-testid="label-fix-note-panel"]')).toBeNull();
+
+  await clickButton("Keep");
+  expect(write).toHaveBeenCalledTimes(2);
+  const secondBody = JSON.parse(String(write.mock.calls[1][2].body));
+  expect(secondBody.note).toBeNull();
+});

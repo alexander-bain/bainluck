@@ -1183,6 +1183,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   }
                   setBatchDetail(refreshed);
                   setItemIdx(0);
+                  setNote("");
+                  setFixNote("");
+                  setNoteOpen(false);
+                  setPendingFix(false);
                   setRetroConflictNotice(detailMessage);
                   setError(detailMessage);
                   if (refreshed.items.length === 0) {
