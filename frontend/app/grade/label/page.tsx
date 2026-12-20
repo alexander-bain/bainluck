@@ -1905,9 +1905,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   }
 
   const finishedBatchId = summary?.batch_id ?? batchDetail?.batch_id ?? selectedBatchId;
+  const isPairRetroSummary = finishedBatchId.startsWith(PAIR_RETRO_PREFIX);
   const finishTotalItems = summary
     ? batchDetail && batchDetail.batch_id === finishedBatchId && batchDetail.total_items > 0
-      ? Math.max(summary.done_count, summary.total_items, batchDetail.total_items)
+      ? isPairRetroSummary
+        ? Math.max(summary.done_count, summary.total_items, batchDetail.total_items)
+        : Math.max(summary.done_count, batchDetail.total_items)
       : summary.total_items
     : 0;
   const withdrawnTriples =
