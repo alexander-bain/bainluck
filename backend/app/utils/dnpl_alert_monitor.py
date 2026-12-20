@@ -82,6 +82,7 @@ local new_ms = tonumber(ARGV[3]) or 0
 local new_active = tonumber(ARGV[4]) or 0
 local expected_tok = tostring(ARGV[5] or '')
 local new_epoch = tonumber(ARGV[6]) or 0
+local new_acked = tonumber(ARGV[7]) or 0
 
 if not cur_raw then
   redis.call('SET', KEYS[1], payload, 'EX', ttl_s)
@@ -100,17 +101,20 @@ if new_epoch < old_epoch then
 end
 
 local old_ms = tonumber(cur.state_updated_at_ms) or 0
+local old_active = (cur.active_outage == true) and 1 or 0
 local old_tok = tostring(cur.state_token or '')
 
 if new_ms < old_ms then
   return 0
 end
 if new_ms == old_ms then
-  if new_active == 0 and (expected_tok == '__UNOBSERVED__' or old_tok ~= expected_tok) then
-    return 0
-  end
-  if expected_tok ~= '__UNOBSERVED__' and old_tok ~= expected_tok then
-    return 0
+  if not (old_active == 0 and new_active == 1 and new_acked == 0) then
+    if new_active == 0 and (expected_tok == '__UNOBSERVED__' or old_tok ~= expected_tok) then
+      return 0
+    end
+    if expected_tok ~= '__UNOBSERVED__' and old_tok ~= expected_tok then
+      return 0
+    end
   end
 end
 
@@ -136,6 +140,7 @@ def _is_state_superseded(
     new_active: bool,
     expected_token: str = "__UNOBSERVED__",
     new_epoch: int = 0,
+    new_acked: bool = False,
 ) -> bool:
     """Pure mirror of ``_MONITOR_STATE_ATOMIC_SET_LUA``."""
     old_epoch = _nonneg_int(existing.get("fail_retry_epoch")) or 0
@@ -147,14 +152,16 @@ def _is_state_superseded(
     else:
         parsed = _parse_iso_dt(existing.get("state_updated_at"))
         old_ms = _state_timestamp_ms(parsed) if parsed is not None else 0
+    old_active = existing.get("active_outage") is True
     old_tok = str(existing.get("state_token") or "")
     if new_ms < old_ms:
         return True
     if new_ms == old_ms:
-        if not new_active and (expected_token == "__UNOBSERVED__" or old_tok != expected_token):
-            return True
-        if expected_token != "__UNOBSERVED__" and old_tok != expected_token:
-            return True
+        if not (not old_active and new_active and not new_acked):
+            if not new_active and (expected_token == "__UNOBSERVED__" or old_tok != expected_token):
+                return True
+            if expected_token != "__UNOBSERVED__" and old_tok != expected_token:
+                return True
     return False
 
 
@@ -172,6 +179,7 @@ def _persist_monitor_state_monotonic(
     """
     new_ms = _state_timestamp_ms(now_dt)
     new_active = next_state.get("active_outage") is True
+    new_acked = next_state.get("fail_acknowledged") is True
     new_epoch = _nonneg_int(next_state.get("fail_retry_epoch")) or 0
     written_token = uuid.uuid4().hex
     next_state["state_updated_at"] = now_dt.isoformat()
@@ -192,6 +200,7 @@ def _persist_monitor_state_monotonic(
                 1 if new_active else 0,
                 expected_token,
                 new_epoch,
+                1 if new_acked else 0,
             )
             return ("written", written_token) if int(res) == 1 else ("superseded", "")
         except Exception:
@@ -223,6 +232,7 @@ def _persist_monitor_state_monotonic(
             new_active,
             expected_token=expected_token,
             new_epoch=new_epoch,
+            new_acked=new_acked,
         ):
             return ("superseded", "")
         try:
