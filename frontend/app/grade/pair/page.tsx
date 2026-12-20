@@ -76,6 +76,13 @@ function PairSession() {
         : `account-token:${secret}`
     : `secret:${secret}`;
   const sessionGenRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearRetryTimer = () => {
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  };
   const [ref, setRef] = useState<{ slate: string | null; pair: string | null } | null | undefined>(undefined);
   const [deck, setDeck] = useState<PairDeck | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -111,9 +118,17 @@ function PairSession() {
   }, [isAccountMode, sessionKey]);
 
   useEffect(() => {
+    return () => {
+      sessionGenRef.current += 1;
+      clearRetryTimer();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!ref) return;
     let cancelled = false;
     sessionGenRef.current += 1;
+    clearRetryTimer();
     setSaving(false);
     setDeck(null);
     setError(null);
@@ -156,6 +171,8 @@ function PairSession() {
       });
     return () => {
       cancelled = true;
+      sessionGenRef.current += 1;
+      clearRetryTimer();
     };
   }, [ref, sessionKey, isAccountMode, clearSecret]);
 
@@ -197,7 +214,9 @@ function PairSession() {
               reject(new DOMException("Session changed", "AbortError"));
               return;
             }
-            setTimeout(() => {
+            clearRetryTimer();
+            retryTimerRef.current = setTimeout(() => {
+              retryTimerRef.current = null;
               if (myGen !== sessionGenRef.current) {
                 reject(new DOMException("Session changed", "AbortError"));
                 return;
@@ -219,6 +238,8 @@ function PairSession() {
         }
         if (detail === "already picked") {
           // Only a verified earlier choice can show completion; other 409s stay errors.
+          // Never display an unconfirmed local radio answer beside verified completion.
+          setOpened(null);
           setAlreadyPicked(true);
           return;
         }
@@ -280,25 +301,27 @@ function PairSession() {
           onChange={(e) => setGrader(e.target.value)}
         />
       )}
-      <fieldset className="mt-3 text-sm text-text-primary">
-        <legend className="font-semibold">Have you already opened Discover today?</legend>
-        <div className="mt-1 flex gap-4">
-          {[["yes", true], ["no", false]].map(([label, value]) => (
-            <label key={String(label)} className="flex items-center gap-2">
-              <input
-                type="radio"
-                name="opened"
-                checked={opened === value}
-                disabled={saving || saved !== null || alreadyPicked}
-                onChange={() => {
-                  if (!saving && !saved && !alreadyPicked) setOpened(value as boolean);
-                }}
-              />
-              {label === "yes" ? "Yes" : "No"}
-            </label>
-          ))}
-        </div>
-      </fieldset>
+      {!alreadyPicked && (
+        <fieldset className="mt-3 text-sm text-text-primary">
+          <legend className="font-semibold">Have you already opened Discover today?</legend>
+          <div className="mt-1 flex gap-4">
+            {[["yes", true], ["no", false]].map(([label, value]) => (
+              <label key={String(label)} className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="opened"
+                  checked={opened === value}
+                  disabled={saving || saved !== null || alreadyPicked}
+                  onChange={() => {
+                    if (!saving && !saved && !alreadyPicked) setOpened(value as boolean);
+                  }}
+                />
+                {label === "yes" ? "Yes" : "No"}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
 
       {/* Phone: the two lists take turns at full size. */}
       <div className="mt-3 flex gap-2 md:hidden" role="tablist">

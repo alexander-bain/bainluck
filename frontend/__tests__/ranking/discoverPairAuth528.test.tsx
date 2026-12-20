@@ -715,4 +715,39 @@ describe("Call 528: Discover pair authenticated binding and verified completion"
     expect(radios()[1].checked).toBe(true);
     expect(radios()[0].checked).toBe(false);
   });
+
+  it("lost reply followed by changed radio and verified 409 hides unconfirmed exposure beside completion (Checker 7892223923)", async () => {
+    mockFetchJSON.mockResolvedValue(makeDeck({ already_picked: false }));
+    mockFetch
+      .mockRejectedValueOnce(new Error("connection dropped after server commit"))
+      .mockResolvedValueOnce(jsonResponse({ detail: "already picked" }, 409));
+
+    await act(async () => {
+      root?.render(React.createElement(PairPage));
+    });
+    await flush();
+
+    // First attempt with Yes loses its reply.
+    await act(async () => {
+      clickRadio(container, "Yes");
+    });
+    await act(async () => {
+      clickButton(container, "Left is better");
+    });
+    await flush();
+    expect(container.textContent).toContain("Not saved: the network dropped. Try again.");
+
+    // Player flips radio to No and retries -> 409 "already picked".
+    await act(async () => {
+      clickRadio(container, "No");
+    });
+    await act(async () => {
+      clickButton(container, "Left is better");
+    });
+    await flush();
+
+    expect(container.textContent).toContain("Already picked for this morning. The first pick stands.");
+    // No unconfirmed radio may remain displayed beside completion.
+    expect(container.querySelectorAll("input[name='opened']").length).toBe(0);
+  });
 });
