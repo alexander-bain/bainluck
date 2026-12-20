@@ -109,6 +109,7 @@ from app.utils.live_blend import (
 )
 from app.utils.venue_competition import (
     POLYMARKET_EVENT_SLUG_KEY,
+    POLYMARKET_LEAGUE_CODES,
     polymarket_league_code,
     venue_named_league,
     venue_named_sport_family,
@@ -9411,6 +9412,19 @@ async def _find_matching_event(
             market.source, market.name, VENUE_NAME_EXTENSION_LIMIT,
         )
         return None
+    market_meta = getattr(market, "market_metadata", None)
+    ext_slug_code = (
+        polymarket_league_code(market_meta.get(POLYMARKET_EVENT_SLUG_KEY))
+        if isinstance(market_meta, dict) else None
+    )
+    if ext_slug_code and any(ext_slug_code in codes for codes in POLYMARKET_LEAGUE_CODES.values()):
+        extension_candidates = [
+            e for e in extension_candidates
+            if not (
+                e.sport and e.sport.key
+                and venue_refuses_placement(market_meta, e.sport.key) is not None
+            )
+        ]
     extension_tie: list = []
     result = _score_candidates(
         extension_candidates, matchup, market, now, scoring_ref, receipt=receipt,
@@ -9583,12 +9597,23 @@ def _expanded_trailing_st_sqlite(element, compiler, **kw):
 VENUE_NAME_EXTENSION_LIMIT = 20
 
 
-def _extension_required_division(market) -> Optional[str]:
-    """Explicit college basketball division required on Pass 1b (#16284).
+_EXTENSION_SLUG_TO_SPORT_KEY: dict[str, str] = {
+    "wnba": "basketball_wnba",
+    "nba": "basketball_nba",
+    "nfl": "americanfootball_nfl",
+    "cfb": "americanfootball_ncaaf",
+    "mlb": "baseball_mlb",
+    "nhl": "icehockey_nhl",
+}
 
-    Never overrides an explicit professional league / other venue slug
-    (e.g. ``wnba-*``, ``nwsl-*``) or a non-basketball sport category when a
-    title carries a generic ``(W)`` marker.
+
+def _extension_required_division(market) -> Optional[str]:
+    """Explicit venue league/division required on Pass 1b (#16284).
+
+    Enforces any unambiguous league named by ``venue_named_league`` (e.g.
+    ``uwcl``, ``cbb``, ``cwbb``) and explicit pro/major slugs such as ``wnba``.
+    Never lets a generic ``(W)`` title marker override an explicit non-college
+    venue slug or a non-basketball sport category.
     """
     meta = getattr(market, "market_metadata", None)
     named = venue_named_league(
@@ -9596,12 +9621,13 @@ def _extension_required_division(market) -> Optional[str]:
         getattr(market, "external_id", None),
         meta,
     )
-    if named in ("basketball_ncaab", "basketball_wncaab"):
-        return named
     if named is not None:
-        return None
+        return named
     slug = meta.get(POLYMARKET_EVENT_SLUG_KEY) if isinstance(meta, dict) else None
-    if polymarket_league_code(slug) is not None:
+    slug_code = polymarket_league_code(slug)
+    if slug_code in _EXTENSION_SLUG_TO_SPORT_KEY:
+        return _EXTENSION_SLUG_TO_SPORT_KEY[slug_code]
+    if slug_code is not None:
         return None
     category = str(getattr(market, "llm_sport_category", "") or "").strip().lower()
     if category and category not in ("basketball", "basketball_wncaab"):
