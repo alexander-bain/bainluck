@@ -135,6 +135,21 @@ function matchesTrustedGrader(
   return actual === undefined;
 }
 
+function maxRetroWithdrawalDrop(
+  totalItems: number,
+  currentWithdrawn: number,
+  refreshedWithdrawn: number,
+  baselineCompleted: number,
+): number {
+  const totalTriples = Math.floor(totalItems / 3);
+  const activeTriplesBefore = Math.max(0, totalTriples - currentWithdrawn);
+  const maxNewlyWithdrawn = Math.min(Math.max(0, refreshedWithdrawn), activeTriplesBefore);
+  if (maxNewlyWithdrawn <= 0) return 0;
+  const activeSinglesBefore = activeTriplesBefore * 2;
+  const completedPairsBefore = Math.max(0, baselineCompleted - activeSinglesBefore);
+  return maxNewlyWithdrawn * 2 + Math.min(maxNewlyWithdrawn, completedPairsBefore);
+}
+
 function isValidPairRetroDetail(
   detail: UnifiedBatchDetailResponse,
   expectedGrader: string | null,
@@ -1281,24 +1296,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const refreshedWithdrawn =
             typeof refreshed.withdrawn_triples === "number" ? refreshed.withdrawn_triples : 0;
           const withdrawalIncreased = refreshedWithdrawn > currentWithdrawn;
-          const singleCapacity = Math.floor((refreshed.total_items * 2) / 3);
-          const maxDropPerTriple = currentDetail.already_completed <= singleCapacity ? 2 : 3;
-          const effectiveWithdrawnDelta =
-            lastAnswerWasRejectedRef.current && refreshedWithdrawn === currentWithdrawn
-              ? refreshedWithdrawn
-              : Math.max(0, refreshedWithdrawn - currentWithdrawn);
-          const maxAllowedDrop = effectiveWithdrawnDelta * maxDropPerTriple;
           const baselineCompleted = Math.max(
             currentDetail.already_completed,
             maxRetroCompletedRef.current,
           );
+          const maxAllowedDrop = maxRetroWithdrawalDrop(
+            refreshed.total_items,
+            currentWithdrawn,
+            refreshedWithdrawn,
+            baselineCompleted,
+          );
           const progressDroppedTooFar =
             refreshed.already_completed < baselineCompleted - maxAllowedDrop;
           const allowBlockedAfterSwap = (it: { item_key: string }) =>
-            (refreshed.items.length > 0 && refreshed.items[0].item_key !== it.item_key) ||
-            (lastAnswerWasRejectedRef.current &&
-              refreshedWithdrawn > 0 &&
-              refreshed.already_completed < currentDetail.already_completed);
+            refreshed.items.length > 0 && refreshed.items[0].item_key !== it.item_key;
           if (
             typeof refreshed.grader !== "string" ||
             !refreshed.grader.trim() ||
@@ -1338,7 +1349,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             }
           });
           maxRetroCompletedRef.current =
-            effectiveWithdrawnDelta > 0 && refreshed.already_completed < baselineCompleted
+            maxAllowedDrop > 0 && refreshed.already_completed < baselineCompleted
               ? refreshed.already_completed
               : Math.max(maxRetroCompletedRef.current, refreshed.already_completed);
         }
@@ -1544,10 +1555,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   }
                   const refreshedWithdrawn =
                     typeof refreshed.withdrawn_triples === "number" ? refreshed.withdrawn_triples : 0;
-                  const withdrawalIncreased = refreshedWithdrawn > currentWithdrawn;
+                  const maxAllowedDrop409 = maxRetroWithdrawalDrop(
+                    refreshed.total_items,
+                    currentWithdrawn,
+                    refreshedWithdrawn,
+                    trustedCompleted,
+                  );
                   if (
-                    (!withdrawalIncreased &&
-                      refreshed.already_completed < maxRetroCompletedRef.current) ||
+                    refreshed.already_completed < trustedCompleted - maxAllowedDrop409 ||
                     refreshed.items.some(
                       (it) =>
                         it.item_key === item.item_key ||
@@ -1571,9 +1586,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     );
                     return;
                   }
-                  maxRetroCompletedRef.current = withdrawalIncreased
-                    ? refreshed.already_completed
-                    : Math.max(maxRetroCompletedRef.current, refreshed.already_completed);
+                  maxRetroCompletedRef.current =
+                    maxAllowedDrop409 > 0 && refreshed.already_completed < trustedCompleted
+                      ? refreshed.already_completed
+                      : Math.max(maxRetroCompletedRef.current, refreshed.already_completed);
                   lastAnswerWasRejectedRef.current = false;
                   setBatchDetail(refreshed);
                   setItemIdx(0);

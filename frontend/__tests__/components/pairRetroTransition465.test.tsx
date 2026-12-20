@@ -3395,3 +3395,83 @@ test.each([
   }
   expect(write).toHaveBeenCalledTimes(1);
 });
+
+test.each([
+  { name: "1->1 swap at 9/15 accepts 6/15", beforeW: 1, afterW: 1, beforeC: 9, afterC: 6, shouldAccept: true },
+  { name: "1->1 swap at 9/15 rejects 5/15", beforeW: 1, afterW: 1, beforeC: 9, afterC: 5, shouldAccept: false },
+  { name: "2->1 swap at 6/15 accepts 4/15", beforeW: 2, afterW: 1, beforeC: 6, afterC: 4, shouldAccept: true },
+  { name: "2->1 swap at 6/15 rejects 3/15", beforeW: 2, afterW: 1, beforeC: 6, afterC: 3, shouldAccept: false },
+  { name: "2->1 swap at 8/15 accepts 5/15", beforeW: 2, afterW: 1, beforeC: 8, afterC: 5, shouldAccept: true },
+  { name: "2->1 swap at 8/15 rejects 4/15", beforeW: 2, afterW: 1, beforeC: 8, afterC: 4, shouldAccept: false },
+  { name: "1->2 swap at 11/15 accepts 5/15", beforeW: 1, afterW: 2, beforeC: 11, afterC: 5, shouldAccept: true },
+  { name: "1->2 swap at 11/15 rejects 4/15", beforeW: 1, afterW: 2, beforeC: 11, afterC: 4, shouldAccept: false },
+])(
+  "five-triple 422 recovery $name",
+  async ({ beforeW, afterW, beforeC, afterC, shouldAccept }) => {
+    const singles = makeSingles(10);
+    const pairs = makePairs(5);
+    const staleCard = {
+      ...pairs[1],
+      position: beforeC + 1,
+      card: {
+        ...pairs[1].card,
+        card_a: { ...pairs[1].card.card_a, title: "Stale whole A" },
+        card_b: { ...pairs[1].card.card_b, title: "Stale whole B" },
+      },
+    };
+    const restoredSingle = {
+      ...singles[0],
+      position: afterC + 1,
+      card: { ...singles[0].card, title: "Newly restored single 1" },
+    };
+    const meta15 = { ...META, total_items: 15, completed_count: beforeC, withdrawn_triples: beforeW };
+    const raw422 = "Raw server 422: triple swapped after completion.";
+    let detailCalls = 0;
+
+    read.mockImplementation(async (path: string) => {
+      if (path.startsWith(batchesPath(true))) {
+        return { grader: "user:acct-a", batches: [meta15] };
+      }
+      if (path === batchDetailPath(BATCH_ID)) {
+        detailCalls += 1;
+        if (detailCalls === 1) {
+          return {
+            ...makeDetail(beforeC, [staleCard]),
+            total_items: 15,
+            withdrawn_triples: beforeW,
+          };
+        }
+        return {
+          ...makeDetail(afterC, [restoredSingle]),
+          total_items: 15,
+          withdrawn_triples: afterW,
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+    write.mockImplementationOnce(async () => ({
+      ok: false,
+      status: 422,
+      text: async () => raw422,
+    }));
+
+    await renderPage();
+    await clickButton("Continue");
+    await dismissGuideIfShown();
+    await clickButton("Keep");
+    expect(host.textContent).toContain("Load next cards");
+
+    await clickButton("Load next cards");
+    expect(detailCalls).toBe(2);
+    if (shouldAccept) {
+      expect(host.textContent).toContain("Newly restored single 1");
+      expect(host.textContent).not.toContain(raw422);
+    } else {
+      expect(host.textContent).not.toContain("Newly restored single 1");
+      expect(host.textContent).toContain(
+        "Your last answer was not saved, and fresh cards could not load. Return to the inbox and reopen this set.",
+      );
+    }
+    expect(write).toHaveBeenCalledTimes(1);
+  },
+);
