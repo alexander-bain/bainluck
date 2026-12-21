@@ -23706,3 +23706,163 @@ def test_d889_second_venue_below_threshold_never_inherits_first_venue_silence(mo
             assert read_preview_authority_health(r, now=t_420)["monitor_alert"]["active"] is False
 
 
+def test_d889_alternating_idle_venue_never_blocks_active_silence_recovery(monkeypatch):
+    for env_name in (
+        HEARTBEAT_ENV_VAR,
+        UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR,
+        STARTUP_REBIND_HEARTBEAT_ENV_VAR,
+    ):
+        monkeypatch.delenv(env_name, raising=False)
+
+    for active_src, idle_src in (("kalshi", "polymarket"), ("polymarket", "kalshi")):
+        # 1. Active venue fails at 360s, then sends a real live blend every minute 420..1560s.
+        #    Idle venue (0 active markets) publishes an upcoming frame through 360s, then
+        #    alternates 0 at 420s, 1 at 480s, 0 at 540s, ... through 1560s.
+        reset_dnpl_alert_monitor_fallback_state()
+        r = _FakeRedis()
+        ok_pings: list[str] = []
+        fail_pings: list[str] = []
+        active = {active_src: 1, idle_src: 0}
+        active_count = 10
+        idle_count = 20
+        idle_last_pub = None
+
+        r.data[MONITOR_STATE_REDIS_KEY] = json.dumps(
+            {
+                "sources": {},
+                "active_outage": False,
+                "monitor_instance_id": "d889-alt-inst",
+                "state_updated_at": (T0 - timedelta(seconds=60)).isoformat(),
+                "state_updated_at_ms": int((T0 - timedelta(seconds=60)).timestamp() * 1000),
+                "state_token": "tok-alt-0",
+            }
+        )
+
+        for sec in range(0, 1561, 60):
+            now = T0 + timedelta(seconds=sec)
+            pub_at = now - timedelta(seconds=2)
+            active_count += 1
+            active_is_live_blend = sec >= 420
+            idle_publishes = (sec <= 360) or ((sec // 60) % 2 == 0)
+            if idle_publishes:
+                idle_count += 1
+                idle_last_pub = pub_at
+            active_rcpt = _d889_receipt(
+                active_src,
+                now,
+                published=1,
+                live_blends_published=1 if active_is_live_blend else 0,
+                last_live_blend_published_at=pub_at if active_is_live_blend else None,
+            )
+            idle_rcpt = _d889_receipt(
+                idle_src,
+                now,
+                published=1 if idle_publishes else 0,
+                live_blends_published=0,
+            )
+            active_live = {
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 5,
+                "frames_published_total": active_count,
+                "last_frame_published_at": pub_at.isoformat(),
+                "dyno": "worker-ws.1",
+            }
+            idle_live = (
+                {
+                    "bound": True,
+                    "authority_state": "ready",
+                    "incarnation": 5,
+                    "frames_published_total": idle_count,
+                    "last_frame_published_at": idle_last_pub.isoformat(),
+                    "dyno": "worker-ws.1",
+                }
+                if idle_last_pub is not None
+                else None
+            )
+            _seed_d889_redis(
+                r,
+                now,
+                kalshi_receipt=active_rcpt if active_src == "kalshi" else idle_rcpt,
+                poly_receipt=idle_rcpt if active_src == "kalshi" else active_rcpt,
+                kalshi_live=active_live if active_src == "kalshi" else idle_live,
+                poly_live=idle_live if active_src == "kalshi" else active_live,
+            )
+            res = run_dnpl_alert_check(
+                r,
+                now=now,
+                active_live_markets=active,
+                ping_ok=lambda e, _p=ok_pings: _p.append(e) or True,
+                ping_fail=lambda e, _p=fail_pings: _p.append(e) or True,
+            )
+            if sec <= 300:
+                assert res["status"] == "ok", (active_src, sec, res)
+            elif sec == 360:
+                assert res["status"] == "alert", (active_src, sec, res)
+                assert res["category"] == "active_market_silence"
+            else:
+                assert res["status"] == "ok", (active_src, sec, res)
+                assert res["category"] not in ("superseded_by_newer_poll", "stale_recovery_marker")
+                assert read_preview_authority_health(r, now=now)["monitor_alert"]["active"] is False
+        assert len(ok_pings) >= 1
+
+        # 2. Negative control: withhold active_src live blends -> alert MUST stay active.
+        reset_dnpl_alert_monitor_fallback_state()
+        r_ctl = _FakeRedis()
+        ok_ctl: list[str] = []
+        fail_ctl: list[str] = []
+        r_ctl.data[MONITOR_STATE_REDIS_KEY] = json.dumps(
+            {
+                "sources": {active_src: {"active_markets_since": T0.isoformat()}},
+                "active_outage": False,
+                "monitor_instance_id": "d889-alt-ctl",
+                "state_updated_at": (T0 + timedelta(seconds=300)).isoformat(),
+                "state_updated_at_ms": int((T0 + timedelta(seconds=300)).timestamp() * 1000),
+                "state_token": "tok-alt-ctl",
+            }
+        )
+        idle_last_pub = T0 + timedelta(seconds=358)
+        for sec, idle_publishes in ((360, True), (420, False), (480, True), (540, False)):
+            now = T0 + timedelta(seconds=sec)
+            pub_at = now - timedelta(seconds=2)
+            if idle_publishes:
+                idle_last_pub = pub_at
+            active_rcpt = _d889_receipt(active_src, now, published=1, live_blends_published=0)
+            idle_rcpt = _d889_receipt(
+                idle_src, now, published=1 if idle_publishes else 0, live_blends_published=0
+            )
+            active_live = {
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 5,
+                "frames_published_total": 50 + sec,
+                "last_frame_published_at": pub_at.isoformat(),
+                "dyno": "worker-ws.1",
+            }
+            idle_live = {
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 5,
+                "frames_published_total": 80 + sec,
+                "last_frame_published_at": idle_last_pub.isoformat(),
+                "dyno": "worker-ws.1",
+            }
+            _seed_d889_redis(
+                r_ctl,
+                now,
+                kalshi_receipt=active_rcpt if active_src == "kalshi" else idle_rcpt,
+                poly_receipt=idle_rcpt if active_src == "kalshi" else active_rcpt,
+                kalshi_live=active_live if active_src == "kalshi" else idle_live,
+                poly_live=idle_live if active_src == "kalshi" else active_live,
+            )
+            res_ctl = run_dnpl_alert_check(
+                r_ctl,
+                now=now,
+                active_live_markets=active,
+                ping_ok=lambda e, _p=ok_ctl: _p.append(e) or True,
+                ping_fail=lambda e, _p=fail_ctl: _p.append(e) or True,
+            )
+            assert res_ctl["status"] == "alert", (active_src, sec, res_ctl)
+            assert ok_ctl == [], (active_src, sec, ok_ctl)
+
+

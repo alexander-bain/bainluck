@@ -2560,6 +2560,7 @@ def _evaluate_source(
         "receipt_present": receipt_present,
         "receipt_valid": receipt_valid,
         "receipt_fresh": receipt_fresh,
+        "quiet_period_ok": quiet_period_ok,
         "receipt_age_s": round(receipt_age_s, 3) if receipt_age_s is not None else None,
         "stop_superseded_by_recovery": stop_superseded_by_recovery,
         "counter_reset": counter_reset,
@@ -2828,7 +2829,7 @@ def evaluate_dnpl_alert(
             ws = _parse_iso_dt(rcpt.get("window_start")) if isinstance(rcpt, dict) else None
             we = _parse_iso_dt(rcpt.get("window_end")) if isinstance(rcpt, dict) else None
             if (
-                s_res.get("category") == "quiet_period_ok"
+                s_res.get("quiet_period_ok") is True
                 and s_res.get("active_live_markets") == 0
             ):
                 next_sources[src]["quiet_idle_ok"] = True
