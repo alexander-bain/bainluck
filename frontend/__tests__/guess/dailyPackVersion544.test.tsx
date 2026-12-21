@@ -7245,42 +7245,43 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
     }
   });
 
-  it("CROSS_ACCOUNT_RECEIPT_REUSE: scopes saved daily submission receipts by ownerUid so account 2 never reuses account 1's group/entry/nickname (versioned & unversioned) while same-account retries still recover", async () => {
-    const playTapZeroRun = async () => {
-      const startBtn = host.querySelector('[data-testid="start-button"]') as HTMLButtonElement | null;
-      expect(startBtn).not.toBeNull();
-      await act(async () => {
-        startBtn!.click();
-      });
-      await flushUi(4);
-      for (let i = 0; i < PACK_DAY.cards.length; i += 1) {
-        const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
-        if (tapZero) {
-          await act(async () => {
-            tapZero.click();
-          });
-        }
+  const playTapZeroRun = async () => {
+    const startBtn = host.querySelector('[data-testid="start-button"]') as HTMLButtonElement | null;
+    expect(startBtn).not.toBeNull();
+    await act(async () => {
+      startBtn!.click();
+    });
+    await flushUi(4);
+    for (let i = 0; i < PACK_DAY.cards.length; i += 1) {
+      const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
+      if (tapZero) {
         await act(async () => {
-          (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement | null)?.click();
+          tapZero.click();
+        });
+      }
+      await act(async () => {
+        (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement | null)?.click();
+      });
+      await flushUi(3);
+      const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+      if (nextBtn) {
+        await act(async () => {
+          nextBtn.click();
         });
         await flushUi(3);
-        const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
-        if (nextBtn) {
-          await act(async () => {
-            nextBtn.click();
-          });
-          await flushUi(3);
-        }
-        const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement | null;
-        if (roundBtn) {
-          await act(async () => {
-            roundBtn.click();
-          });
-          await flushUi(3);
-        }
       }
-      await flushUi(12);
-    };
+      const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement | null;
+      if (roundBtn) {
+        await act(async () => {
+          roundBtn.click();
+        });
+        await flushUi(3);
+      }
+    }
+    await flushUi(12);
+  };
+
+  it("CROSS_ACCOUNT_RECEIPT_REUSE: scopes saved daily submission receipts by ownerUid so account 2 never reuses account 1's group/entry/nickname (versioned & unversioned) while same-account retries still recover", async () => {
 
     const runReceiptCase = async (opts: {
       version: string | null;
@@ -7461,5 +7462,242 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
     expect(loadSavedDailySubmission(PACK_DAY.id, fp, "u2")?.entryId).toBe(22);
     expect(loadSavedDailySubmission(PACK_DAY.id, fp, null)).toBeNull();
     expect(loadSavedDailySubmission(PACK_DAY.id, fp)).toBeNull();
+  });
+
+  test("LEGACY_OWNER_UNKNOWN: four-field pre-upgrade receipt without ownerUid is never adopted by guest or signed-in players, while explicit guest receipt recovers", async () => {
+    const legacyKey = `bainluck_guess_saved_sub_v1:${PACK_DAY.id}`;
+    const fp = buildDailySubmissionFingerprint([0, 1, 2], [3, 4, 5], null);
+    window.localStorage.clear();
+    window.localStorage.setItem(
+      legacyKey,
+      JSON.stringify([{ fingerprint: fp, groupCode: "LEGACY1", entryId: 77, nickname: "EarlierUser" }]),
+    );
+
+    // Neither guest nor signed-in player may infer ownership from a missing ownerUid key.
+    expect(loadSavedDailySubmission(PACK_DAY.id, fp, null)).toBeNull();
+    expect(loadSavedDailySubmission(PACK_DAY.id, fp, undefined)).toBeNull();
+    expect(loadSavedDailySubmission(PACK_DAY.id, fp, "acct-1")).toBeNull();
+
+    // Explicit guest save (ownerUid: null) keeps the legacy record intact and recovers for guest only.
+    saveSavedDailySubmission(PACK_DAY.id, {
+      fingerprint: fp,
+      groupCode: "GUEST2",
+      entryId: 88,
+      nickname: "GuestTwo",
+      ownerUid: null,
+    });
+    const stored = JSON.parse(window.localStorage.getItem(legacyKey) || "[]") as Array<Record<string, unknown>>;
+    expect(stored).toHaveLength(2);
+    expect(stored[0].groupCode).toBe("LEGACY1");
+    expect("ownerUid" in stored[0]).toBe(false);
+    expect(stored[1].ownerUid).toBeNull();
+    expect(loadSavedDailySubmission(PACK_DAY.id, fp, null)?.groupCode).toBe("GUEST2");
+    expect(loadSavedDailySubmission(PACK_DAY.id, fp, "acct-1")).toBeNull();
+
+    // Mounted replay signed out with legacy 4-field receipt must submit a fresh group, not inherit LEGACY1.
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    const postedGroups: string[] = [];
+    let capturedAnswers: number[] = [];
+    let capturedTimes: number[] = [];
+    try {
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: false,
+        isLoading: false,
+        user: null,
+        getToken: jest.fn(async () => null),
+      };
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/guess/groups/") && init?.method === "POST") {
+          const code = url.split("/api/guess/groups/")[1]?.split("/")[0] || "";
+          const body = JSON.parse(String(init.body || "{}")) as { answers: number[]; step_times: number[]; nickname?: string };
+          postedGroups.push(code);
+          capturedAnswers = body.answers;
+          capturedTimes = body.step_times;
+          return mockJsonResponse(201, {
+            entry_id: 901,
+            entry_key: "key-901",
+            nickname: body.nickname || "Guest",
+            group_code: code,
+            board: { group_code: code, day: PACK_DAY.id, entries: [] },
+          });
+        }
+        return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+      }) as unknown as typeof global.fetch;
+
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion={null} />);
+      });
+      await flushUi(6);
+      await playTapZeroRun();
+      await act(async () => {
+        root.unmount();
+      });
+      root = createRoot(host);
+
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      postedGroups.length = 0;
+      const matchFp = buildDailySubmissionFingerprint(capturedAnswers, capturedTimes, null);
+      window.localStorage.setItem(
+        legacyKey,
+        JSON.stringify([{ fingerprint: matchFp, groupCode: "LEGACY99", entryId: 99, nickname: "PriorAcct" }]),
+      );
+
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion={null} />);
+      });
+      await flushUi(6);
+      await playTapZeroRun();
+
+      const saved = loadGame(PACK_DAY);
+      expect(saved?.groupCode).not.toBe("LEGACY99");
+      expect(saved?.boardEntryId).not.toBe(99);
+      expect(saved?.boardNickname).not.toBe("PriorAcct");
+      expect(window.location.search).not.toContain("group=LEGACY99");
+      expect(postedGroups).toHaveLength(1);
+      const stillStored = JSON.parse(window.localStorage.getItem(legacyKey) || "[]") as Array<Record<string, unknown>>;
+      expect(stillStored.some((r) => r.groupCode === "LEGACY99" && !("ownerUid" in r))).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  test("INTERRUPTED_RETRY_WHILE_LOADING: waits for auth.isLoading to settle before consuming auto-submit or replacing receipt", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    const postedGroups: string[] = [];
+    try {
+      for (const version of ["pv-a", null] as const) {
+        for (const settleTo of ["signed-in", "guest"] as const) {
+          for (const replyMode of ["immediate", "delayed"] as const) {
+            window.localStorage.clear();
+            saveBetCheckAnswer("no");
+            postedGroups.length = 0;
+            let capturedAnswers: number[] = [];
+            let capturedTimes: number[] = [];
+            const origGroup = settleTo === "signed-in" ? "GRP-SIG" : "GRP-GST";
+
+            mockAuthState = {
+              ...mockAuthState,
+              isAuthenticated: settleTo === "signed-in",
+              isLoading: false,
+              user: settleTo === "signed-in" ? { uid: "acct-load-1", email: "maya@example.com" } : null,
+              getToken: jest.fn(async () => (settleTo === "signed-in" ? "tok-load-1" : null)),
+            };
+            let releaseDelayedBoard: (() => void) | null = null;
+            let holdBoardReads = false;
+            global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+              const url = typeof input === "string" ? input : input.toString();
+              if (url.includes("/api/guess/groups/") && init?.method === "POST") {
+                const body = JSON.parse(String(init.body || "{}")) as { answers: number[]; step_times: number[]; nickname?: string };
+                postedGroups.push(url);
+                capturedAnswers = body.answers;
+                capturedTimes = body.step_times;
+                return mockJsonResponse(201, {
+                  entry_id: 511,
+                  entry_key: "key-511",
+                  nickname: body.nickname || "Maya",
+                  group_code: origGroup,
+                  board: { group_code: origGroup, day: PACK_DAY.id, entries: [] },
+                });
+              }
+              if (holdBoardReads && replyMode === "delayed") {
+                await new Promise<void>((resolve) => {
+                  releaseDelayedBoard = resolve;
+                });
+              }
+              return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+            }) as unknown as typeof global.fetch;
+
+            // Complete a game to capture a realistic results state and receipt.
+            window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}`);
+            await act(async () => {
+              root.render(<ChanceGame pack={PACK_DAY} packVersion={version} />);
+            });
+            await flushUi(6);
+            await playTapZeroRun();
+            const completedGame = loadGame(PACK_DAY);
+            expect(completedGame).not.toBeNull();
+            await act(async () => {
+              root.unmount();
+            });
+            root = createRoot(host);
+
+            // Simulate interruption right after receipt write and before group confirmation is persisted.
+            postedGroups.length = 0;
+            holdBoardReads = true;
+            saveSavedDailySubmission(PACK_DAY.id, {
+              fingerprint: buildDailySubmissionFingerprint(capturedAnswers, capturedTimes, version),
+              groupCode: origGroup,
+              entryId: 511,
+              nickname: "MayaOrig",
+              ...(version ? { packVersion: version } : {}),
+              ownerUid: settleTo === "signed-in" ? "acct-load-1" : null,
+            });
+            saveGame({
+              ...completedGame!,
+              groupCode: null,
+              boardEntryId: null,
+              boardNickname: null,
+              joinedGroups: [],
+              groupEntries: {},
+            });
+
+            // Remount while auth identity is still loading.
+            mockAuthState = {
+              ...mockAuthState,
+              isAuthenticated: false,
+              isLoading: true,
+              user: null,
+              getToken: jest.fn(async () => null),
+            };
+            window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}`);
+            await act(async () => {
+              root.render(<ChanceGame pack={PACK_DAY} packVersion={version} />);
+            });
+            await flushUi(6);
+            expect(postedGroups).toHaveLength(0);
+            expect(window.location.search).not.toContain("group=");
+
+            // Now settle identity to the original owner; receipt must restore with zero new submissions.
+            mockAuthState = {
+              ...mockAuthState,
+              isAuthenticated: settleTo === "signed-in",
+              isLoading: false,
+              user: settleTo === "signed-in" ? { uid: "acct-load-1", email: "maya@example.com" } : null,
+              getToken: jest.fn(async () => (settleTo === "signed-in" ? "tok-load-1" : null)),
+            };
+            await act(async () => {
+              root.render(<ChanceGame pack={PACK_DAY} packVersion={version} />);
+            });
+            await flushUi(6);
+            if (releaseDelayedBoard) {
+              (releaseDelayedBoard as () => void)();
+            }
+            await flushUi(8);
+
+            expect(postedGroups).toHaveLength(0);
+            expect(window.location.search).toContain(`group=${origGroup}`);
+            const restored = loadGame(PACK_DAY);
+            expect(restored?.groupCode).toBe(origGroup);
+            expect(restored?.boardEntryId).toBe(511);
+            expect(restored?.boardNickname).toBe("MayaOrig");
+            await act(async () => {
+              root.unmount();
+            });
+            root = createRoot(host);
+          }
+        }
+      }
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

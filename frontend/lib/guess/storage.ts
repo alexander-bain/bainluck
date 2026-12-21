@@ -883,6 +883,19 @@ export function buildDailySubmissionFingerprint(
   return version ? `v:${version}|${body}` : body;
 }
 
+function readExplicitSubmissionOwner(rec: { ownerUid?: unknown }): { known: boolean; owner: string | null } {
+  if (!Object.prototype.hasOwnProperty.call(rec, "ownerUid")) {
+    return { known: false, owner: null };
+  }
+  if (rec.ownerUid === null) {
+    return { known: true, owner: null };
+  }
+  if (typeof rec.ownerUid === "string") {
+    return { known: true, owner: normalizeSubmissionOwnerUid(rec.ownerUid) };
+  }
+  return { known: false, owner: null };
+}
+
 export function loadSavedDailySubmission(
   day: string,
   fingerprint: string,
@@ -907,10 +920,8 @@ export function loadSavedDailySubmission(
           packVersion?: unknown;
           ownerUid?: unknown;
         };
-        const recordOwner = normalizeSubmissionOwnerUid(
-          typeof rec.ownerUid === "string" ? rec.ownerUid : null,
-        );
-        if (recordOwner !== requestedOwner) {
+        const recordOwner = readExplicitSubmissionOwner(rec);
+        if (!recordOwner.known || recordOwner.owner !== requestedOwner) {
           continue;
         }
         const packVersion =
@@ -921,7 +932,7 @@ export function loadSavedDailySubmission(
           entryId: typeof rec.entryId === "number" && rec.entryId > 0 ? rec.entryId : null,
           nickname: typeof rec.nickname === "string" && rec.nickname.trim() ? rec.nickname.trim() : null,
           ...(packVersion ? { packVersion } : {}),
-          ...(recordOwner ? { ownerUid: recordOwner } : {}),
+          ownerUid: recordOwner.owner,
         };
       }
     }
@@ -946,11 +957,11 @@ export function saveSavedDailySubmission(day: string, record: SavedDailySubmissi
             Boolean(item && typeof item === "object" && typeof (item as { fingerprint?: unknown }).fingerprint === "string"),
         )
       : [];
-    const idx = existing.findIndex(
-      (r) =>
-        r.fingerprint === record.fingerprint &&
-        normalizeSubmissionOwnerUid(typeof r.ownerUid === "string" ? r.ownerUid : null) === incomingOwner,
-    );
+    const idx = existing.findIndex((r) => {
+      if (r.fingerprint !== record.fingerprint) return false;
+      const existingOwner = readExplicitSubmissionOwner(r);
+      return existingOwner.known && existingOwner.owner === incomingOwner;
+    });
     const incomingVersion =
       typeof record.packVersion === "string" && record.packVersion.trim() ? record.packVersion.trim() : null;
     const prevVersion =
@@ -964,7 +975,7 @@ export function saveSavedDailySubmission(day: string, record: SavedDailySubmissi
       entryId: record.entryId ?? (idx >= 0 ? existing[idx].entryId : null),
       nickname: record.nickname ?? (idx >= 0 ? existing[idx].nickname : null),
       ...(resolvedVersion ? { packVersion: resolvedVersion } : {}),
-      ...(incomingOwner ? { ownerUid: incomingOwner } : {}),
+      ownerUid: incomingOwner,
     };
     const next = idx >= 0 ? existing.map((r, i) => (i === idx ? merged : r)) : [...existing, merged];
     window.localStorage.setItem(key, JSON.stringify(next));

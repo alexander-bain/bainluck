@@ -4354,7 +4354,7 @@ export default function ChanceGame({
             entryId: adoptedId,
             nickname: adoptedNick,
             ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
-            ...(startOwnerUid ? { ownerUid: startOwnerUid } : {}),
+            ownerUid: startOwnerUid ?? null,
           });
         }
         const nextJoined = joinedGroupsRef.current.includes(code)
@@ -4503,7 +4503,7 @@ export default function ChanceGame({
                   entryId: finalId,
                   nickname: finalNick,
                   ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
-                  ...(startOwnerUid ? { ownerUid: startOwnerUid } : {}),
+                  ownerUid: startOwnerUid ?? null,
                 });
                 if (finalId) {
                   localInteractionGenRef.current += 1;
@@ -4632,7 +4632,7 @@ export default function ChanceGame({
                 entryId: savedEntryId,
                 nickname: submittedNick,
                 ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
-                ...(startOwnerUid ? { ownerUid: startOwnerUid } : {}),
+                ownerUid: startOwnerUid ?? null,
               });
               rememberOwnEntryIds([savedEntryId]);
               setSavedEntryIds((prev) =>
@@ -5777,6 +5777,7 @@ export default function ChanceGame({
     if (isLegacyPack || hydratedFromAccount || game.phase !== "results" || pendingJoinBoard) return;
     if (packChanged || packChangedRef.current || saveStatusRef.current === "pack_changed") return;
     if (suppressAutoSubmitAfterExit || suppressAutoSubmitAfterExitRef.current) return;
+    if (auth?.isLoading || latestAuthRef.current?.isLoading) return;
     if (initialGroupCode && boardLoading) return;
     if (groupCode && (joinedGroups.includes(groupCode) || Boolean(groupEntries[groupCode]))) {
       return;
@@ -5874,6 +5875,7 @@ export default function ChanceGame({
   }, [
     isLegacyPack,
     isToday,
+    auth?.isLoading,
     hydratedFromAccount,
     packChanged,
     game.phase,
