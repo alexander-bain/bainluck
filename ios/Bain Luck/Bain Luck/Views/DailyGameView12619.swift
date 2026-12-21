@@ -108,6 +108,7 @@ struct DailyGameView12619: View {
     @State private var heldKeptNoteSlotKey: String? = nil
     @State private var deferredLateCrownOfferSlotKey: String? = nil
     @State private var heldUnnamedRenameSlotKey858A: String? = nil
+    @State private var sessionSubmittedGraphEntryIds548: [String: Int] = [:]
 
     private enum SendNameAskOrigin15642: Equatable {
         case hero
@@ -2541,18 +2542,22 @@ struct DailyGameView12619: View {
             return nil
         }
         if let restored = vm.restoredAccountGame {
-            guard restored.dayPt == packId,
-                  let restoredId = restored.boardEntryId,
-                  restoredId > 0,
-                  board.entries.contains(where: { $0.entryId == restoredId }) else {
-                return nil
-            }
+            guard restored.dayPt == packId else { return nil }
             if let metaGroup = restored.metaJson?.groupCode,
                !metaGroup.isEmpty,
                metaGroup != activeGroupCode {
                 return nil
             }
-            return restoredId
+            if let restoredId = restored.boardEntryId, restoredId > 0 {
+                return board.entries.contains(where: { $0.entryId == restoredId }) ? restoredId : nil
+            }
+            if let uid = resolvedAccountUserId, !uid.isEmpty,
+               let sessionId = sessionSubmittedGraphEntryIds548["\(uid)|\(packId)|\(activeGroupCode)"],
+               sessionId > 0,
+               board.entries.contains(where: { $0.entryId == sessionId }) {
+                return sessionId
+            }
+            return nil
         }
         if let storedId = groupStore.submittedEntryId(groupCode: activeGroupCode, dayPT: packId),
            storedId > 0,
@@ -3482,11 +3487,18 @@ struct DailyGameView12619: View {
     ) {
         guard isSignedIn, !vm.isPracticeReplay,
               vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
-        let resolvedEntryId = entryId
-            ?? groupStore.submittedEntryId(groupCode: groupCode, dayPT: vm.edition?.day ?? pack.id)
-            ?? currentPlayerPublicBoardEntryId
-        guard let resolvedEntryId, resolvedEntryId > 0 else { return }
+        let dayPT = vm.edition?.day ?? pack.id
         let uid = resolvedAccountUserId
+        if let entryId, entryId > 0, let uid, !uid.isEmpty {
+            sessionSubmittedGraphEntryIds548["\(uid)|\(dayPT)|\(groupCode)"] = entryId
+        }
+        let resolvedEntryId: Int? = {
+            if let entryId, entryId > 0 { return entryId }
+            guard vm.restoredAccountGame == nil else { return nil }
+            return groupStore.submittedEntryId(groupCode: groupCode, dayPT: dayPT)
+                ?? currentPlayerPublicBoardEntryId
+        }()
+        guard let resolvedEntryId, resolvedEntryId > 0 else { return }
         accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
         let payload = buildFinishedSyncPayload(
             pack: pack,
@@ -4501,6 +4513,10 @@ struct DailyGameView12619: View {
             syncedNickname = nickname
             explicitEntryId = entryId
             wasAlreadySent = false
+            if let entryId, entryId > 0,
+               let uid = resolvedAccountUserId, !uid.isEmpty {
+                sessionSubmittedGraphEntryIds548["\(uid)|\(dayPT)|\(code)"] = entryId
+            }
         case .alreadySent(let code, let nickname):
             syncedCode = code
             syncedNickname = nickname
@@ -4528,11 +4544,13 @@ struct DailyGameView12619: View {
             await groupBoardVM.load(groupCode: syncedCode, day: dayPT)
         }
         syncWinnerCrownFromLoadedBoard()
-        syncBoardEntryIdToAccountIfNeeded(
-            pack: pack,
-            groupCode: syncedCode,
-            entryId: explicitEntryId
-        )
+        if !wasAlreadySent || vm.restoredAccountGame == nil {
+            syncBoardEntryIdToAccountIfNeeded(
+                pack: pack,
+                groupCode: syncedCode,
+                entryId: explicitEntryId
+            )
+        }
         if wasAlreadySent {
             await publicBoardVM.loadIfNeeded(
                 day: dayPT,
