@@ -3068,7 +3068,27 @@ export default function ChanceGame({
     suppressAutoSubmitAfterExitRef.current = suppressAfterExit;
     setSuppressAutoSubmitAfterExit(suppressAfterExit);
     const restoredGroupEntries = effectiveLocal?.groupEntries ?? {};
-    const priorJoined = Array.from(new Set([...(effectiveLocal?.joinedGroups ?? []), ...Object.keys(restoredGroupEntries)]));
+    const confirmedGroupCodes = new Set<string>();
+    const confirmedGroupEntries: Record<string, SavedGroupBoardEntry> = {};
+    const hasConfirmedHereEntryId = Boolean(
+      effectiveLocal?.here.some((p) => typeof p.entryId === "number" && Number.isInteger(p.entryId) && p.entryId > 0),
+    );
+    for (const [code, entry] of Object.entries(restoredGroupEntries)) {
+      if (typeof entry?.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0) {
+        confirmedGroupCodes.add(code);
+        confirmedGroupEntries[code] = entry;
+      }
+    }
+    if (
+      effectiveLocalGroupCode &&
+      ((typeof effectiveLocal?.boardEntryId === "number" &&
+        Number.isInteger(effectiveLocal.boardEntryId) &&
+        effectiveLocal.boardEntryId > 0) ||
+        hasConfirmedHereEntryId)
+    ) {
+      confirmedGroupCodes.add(effectiveLocalGroupCode);
+    }
+    const priorJoined = Array.from(confirmedGroupCodes);
     setJoinedGroups(priorJoined);
     joinedGroupsRef.current = priorJoined;
     setGroupEntries(restoredGroupEntries);
@@ -3110,7 +3130,25 @@ export default function ChanceGame({
       } else {
         const extra = mergeFromLink([...effectiveLocal.here, ...effectiveLocal.link], fromLink);
         const localLinks = [...effectiveLocal.link, ...extra];
-        const visit = evaluateGroupVisitOnResults(isLegacyPack, effectiveLocal, initialGroupCode);
+        const preserveUnconfirmedForVisit = Boolean(
+          initialGroupCode &&
+            (effectiveLocal.refusedBoardName?.groupCode === initialGroupCode ||
+              ((effectiveLocal.joinedGroups ?? []).length === 0 &&
+                effectiveLocalGroupCode === initialGroupCode &&
+                effectiveLocal.here.some((p) => p.name.trim().toLowerCase() !== "you"))),
+        );
+        const effectiveLocalForVisit = preserveUnconfirmedForVisit
+          ? effectiveLocal
+          : {
+              ...effectiveLocal,
+              groupCode:
+                effectiveLocalGroupCode && confirmedGroupCodes.has(effectiveLocalGroupCode)
+                  ? effectiveLocalGroupCode
+                  : null,
+              joinedGroups: priorJoined,
+              groupEntries: confirmedGroupEntries,
+            };
+        const visit = evaluateGroupVisitOnResults(isLegacyPack, effectiveLocalForVisit, initialGroupCode);
         if (visit.restoreResults) {
           const targetGroupCode = initialGroupCode ?? effectiveLocalGroupCode ?? null;
           const targetGroupMeta = targetGroupCode ? restoredGroupEntries[targetGroupCode] : undefined;
@@ -4016,7 +4054,7 @@ export default function ChanceGame({
           : p.name;
         if (
           isUnnamed &&
-          (codeAlreadyJoined || Boolean(codeSavedEntry?.entryId || codeSavedEntry?.nickname)) &&
+          (codeAlreadyJoined || Boolean(codeSavedEntry?.entryId)) &&
           (!codeSavedEntry?.answers || answersMatch(p.guesses, codeSavedEntry.answers))
         ) {
           savedKeysRef.current.add(perGroupKey);

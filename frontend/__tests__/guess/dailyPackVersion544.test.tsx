@@ -4445,4 +4445,124 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
       Object.defineProperty(navigator, "share", { value: origShare, configurable: true });
     }
   });
+
+  it("PRE_544_MASTER_UPGRADE: groupCode without confirmed entryId requires explicit Add on reopen, while confirmed entryId stays joined", async () => {
+    const groupCode = "grp_legacy_544";
+    const localEntry = makeCompletedEntry(PACK_DAY, "You");
+    const answers = localEntry.guesses as number[];
+    const score = totalPoints(PACK_DAY, localEntry);
+    const steps = PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, localEntry, s).points);
+
+    // Case 1: legacy storage with groupCode + joinedGroups (NO entryId receipt), signed out, both versions absent
+    localStorage.setItem(
+      `bainluck_guess_v1:${PACK_DAY.id}`,
+      JSON.stringify({
+        packId: PACK_DAY.id,
+        groupCode,
+        joinedGroups: [groupCode],
+        boardNickname: "Maya",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [localEntry],
+        link: [],
+      }),
+    );
+
+    const parsedUnconfirmed = loadGame(PACK_DAY);
+    // Even if raw.joinedGroups carried an unconfirmed code, ChanceGame filters it to confirmed entryId receipts.
+    expect(parsedUnconfirmed?.boardEntryId ?? null).toBeNull();
+
+    let postCount = 0;
+    global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes(`/api/guess/groups/${groupCode}/entries`) && init?.method === "POST") {
+        postCount += 1;
+        return mockJsonResponse(201, {
+          day: PACK_DAY.id,
+          edition_code: PACK_DAY.code,
+          group_code: groupCode,
+          entry_key: "ek-901",
+          me: {
+            entry_id: 901,
+            nickname: "Maya",
+            answers,
+            step_times: PACK_DAY.steps.map(() => 5),
+            points: score,
+            step_points: steps,
+            total_time_seconds: 15,
+          },
+          entries: [
+            {
+              entry_id: 901,
+              nickname: "Maya",
+              answers,
+              step_times: PACK_DAY.steps.map(() => 5),
+              points: score,
+              step_points: steps,
+              total_time_seconds: 15,
+            },
+          ],
+        });
+      }
+      if (u.includes(`/api/guess/groups/${groupCode}`)) {
+        return mockJsonResponse(200, {
+          day: PACK_DAY.id,
+          edition_code: PACK_DAY.code,
+          group_code: groupCode,
+          entries: [],
+        });
+      }
+      return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+    }) as unknown as typeof global.fetch;
+
+    await act(async () => {
+      root.render(<ChanceGame pack={PACK_DAY} initialGroupCode={groupCode} />);
+    });
+    await flushUi(8);
+
+    const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+    expect(addBtn).not.toBeNull();
+    expect(postCount).toBe(0);
+
+    await act(async () => {
+      addBtn?.click();
+    });
+    await flushUi(8);
+    expect(postCount).toBe(1);
+
+    // Case 2: confirmed entryId receipt on legacy master save stays joined with zero duplicate POSTs.
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    postCount = 0;
+
+    localStorage.setItem(
+      `bainluck_guess_v1:${PACK_DAY.id}`,
+      JSON.stringify({
+        packId: PACK_DAY.id,
+        groupCode,
+        boardEntryId: 901,
+        boardNickname: "Maya",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [localEntry],
+        link: [],
+      }),
+    );
+    expect(loadGame(PACK_DAY)?.joinedGroups).toEqual([groupCode]);
+
+    await act(async () => {
+      root.render(<ChanceGame pack={PACK_DAY} initialGroupCode={groupCode} />);
+    });
+    await flushUi(8);
+
+    expect(host.querySelector('[data-testid="add-my-game-btn"]')).toBeNull();
+    expect(postCount).toBe(0);
+  });
 });
