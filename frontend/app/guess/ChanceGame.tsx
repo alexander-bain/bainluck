@@ -2848,7 +2848,7 @@ export default function ChanceGame({
   }, []);
 
   const markPackChanged = useCallback(
-    (options?: { hideScores?: boolean }) => {
+    (_options?: { hideScores?: boolean }) => {
       submitGenRef.current += 1;
       renameReqGenRef.current += 1;
       setRenameBusy(false);
@@ -2858,10 +2858,8 @@ export default function ChanceGame({
       packChangedRef.current = true;
       setPackChanged(true);
       setPendingJoinBoard(false);
-      if (options?.hideScores) {
-        restoreVersionMismatchRef.current = true;
-        setRestoreVersionMismatch(true);
-      }
+      restoreVersionMismatchRef.current = true;
+      setRestoreVersionMismatch(true);
       if (!isLegacyPack && gameRef.current.phase !== "home") {
         saveGame({
           packId: pack.id,
@@ -3687,6 +3685,10 @@ export default function ChanceGame({
   // second group at the same table plays against the first.
   const playAgain = useCallback(() => {
     if (!isToday && !isLegacyPack) return;
+    if (packChangedRef.current || restoreVersionMismatchRef.current) {
+      restartAfterPackChange();
+      return;
+    }
     submitGenRef.current += 1;
     renameReqGenRef.current += 1;
     boardReqGenRef.current += 1;
@@ -3742,7 +3744,7 @@ export default function ChanceGame({
       ],
     }));
     window.scrollTo(0, 0);
-  }, [isToday, isLegacyPack, boardNickname, boardEntryId, game.here, rememberOwnEntryIds, pack.id]);
+  }, [isToday, isLegacyPack, boardNickname, boardEntryId, game.here, rememberOwnEntryIds, pack.id, packVersion, restartAfterPackChange]);
 
   const lockIn = useCallback(() => {
     if (draft === null || !isValidGuess(card, draft)) return;
@@ -4368,7 +4370,7 @@ export default function ChanceGame({
   const publicBoardRequestEntryId = game.phase === "results" ? primaryEntryId : null;
 
   useEffect(() => {
-    if (isLegacyPack || (game.phase !== "results" && !(game.phase === "home" && showStartBoard))) return;
+    if (isLegacyPack || packChanged || restoreVersionMismatch || (game.phase !== "results" && !(game.phase === "home" && showStartBoard))) return;
     let cancelled = false;
     setPublicBoardLoading(true);
     setPublicBoardError(null);
@@ -4397,7 +4399,35 @@ export default function ChanceGame({
         ) {
           throw new Error("Unreadable public board response.");
         }
-        if (!cancelled) setPublicBoard(res);
+        if (cancelled) return;
+        if (gameRef.current.phase === "results" && playedPackVersionRef.current) {
+          const meRow =
+            res.me ??
+            (publicBoardRequestEntryId
+              ? res.entries.find((e) => e.entry_id === publicBoardRequestEntryId) ?? null
+              : null);
+          const primaryLocal = gameRef.current.here[0];
+          if (
+            meRow &&
+            primaryLocal &&
+            primaryLocal.guesses.length === pack.cards.length &&
+            primaryLocal.guesses.every((g) => typeof g === "number")
+          ) {
+            const expectedScore = totalPoints(pack, primaryLocal);
+            const expectedSteps = pack.steps.map((_, s) => stepScore(pack, primaryLocal, s).points);
+            const stepMismatch =
+              !Array.isArray(meRow.step_points) ||
+              meRow.step_points.length !== pack.steps.length ||
+              meRow.step_points.some(
+                (v, idx) => typeof v !== "number" || !Number.isFinite(v) || v !== expectedSteps[idx],
+              );
+            if (meRow.points !== expectedScore || stepMismatch) {
+              markPackChanged();
+              return;
+            }
+          }
+        }
+        setPublicBoard(res);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -4410,7 +4440,7 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [isLegacyPack, game.phase, showStartBoard, pack.id, dayPossessive, publicPage, publicBoardRequestEntryId, publicRefreshTick]);
+  }, [isLegacyPack, packChanged, restoreVersionMismatch, game.phase, showStartBoard, pack, dayPossessive, publicPage, publicBoardRequestEntryId, publicRefreshTick, markPackChanged]);
 
   const refreshAdminHidden = useCallback(
     async (token: string) => {
@@ -5026,6 +5056,7 @@ export default function ChanceGame({
       rawName: string,
       options?: { optimisticLocal?: boolean; onError?: (message: string) => void },
     ): Promise<boolean> => {
+      if (packChangedRef.current || restoreVersionMismatchRef.current) return false;
       const nextName = cleanDraftName(rawName);
       if (!nextName || nextName.toLowerCase() === "you" || (!isLegacyPack && !isAllowedNicknameChars(rawName))) {
         if (!isLegacyPack && rawName.trim().length > 0 && !isAllowedNicknameChars(rawName)) {
@@ -6694,6 +6725,9 @@ export default function ChanceGame({
                       type="button"
                       data-testid="send-name-skip"
                       onClick={() => {
+                        if (packChangedRef.current || restoreVersionMismatchRef.current) return;
+                        renameReqGenRef.current += 1;
+                        setRenameBusy(false);
                         markSendNameAskAnswered();
                         setSendNameAsked(true);
                         setSendNamePromptOpen(false);
