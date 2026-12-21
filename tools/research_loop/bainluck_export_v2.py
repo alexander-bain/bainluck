@@ -537,8 +537,8 @@ def _parse_iso_utc(raw: str | None) -> datetime.datetime:
     text = re.sub(r"([+-]\d{2})$", r"\1:00", text)
     try:
         dt = datetime.datetime.fromisoformat(text)
-    except ValueError as exc:
-        raise ValueError(f"Invalid as_of_utc timestamp: {raw!r}") from exc
+    except ValueError as parse_err:
+        raise ValueError(f"Invalid as_of_utc timestamp: {raw!r}") from parse_err
     if dt.tzinfo is None:
         raise ValueError(f"Naive as_of_utc timestamp is not allowed: {raw!r}")
     return dt.astimezone(datetime.timezone.utc)
