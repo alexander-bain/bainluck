@@ -1440,3 +1440,66 @@ def test_balanced_totals_do_not_prove_balanced_duel_order():
     for i, c in enumerate(cards):
         c["discover_side"] = "right" if i % 2 else "left"
     assert pro._position_balance(cards[::-1], 5)
+
+
+def test_pre_offer_member_effect_is_separate_and_bound(warehouse, monkeypatch):
+    from tools.research_loop.combo_audit import bind_member_test, member_test_report
+    from copy import deepcopy
+
+    entries = []
+    forecasts = {}
+    blind = []
+    for i in range(24):
+        ids = [f"{i}-{j}" for j in range(3 if i == 23 else 2)]
+        forecasts.update({k: (1, {"p_great": i / 24}) for k in ids})
+        entries.append(
+            dict(
+                combo_id=f"q{i}",
+                atom_ids=ids,
+                score=i / 50,
+                w1_score=3,
+                synergy_score=1 - i / 100,
+                acquisition_arm="G1",
+                generator="G1_parallel_family",
+                sampling_propensity=1.0,
+            )
+        )
+        blind.append(dict(card_id=str(i), position=i + 1, prompt="Fixture"))
+    del forecasts["21-0"]
+    entries[22].update(
+        generator="matched_random_control", match={"anchor": "q0", "method": "fam"}
+    )
+    original_blind = deepcopy(blind)
+    bind_member_test(entries, forecasts)
+    assert "member_test_v1" not in entries[21] and "member_test_v1" not in entries[22]
+    assert entries[23]["member_test_v1"]["whole"]["rank"] == 1
+    assert entries[0]["member_test_v1"]["whole"]["rank"] == 1
+    assert entries[20]["member_test_v1"]["with_e1"]["rank"] == 1
+    group = [
+        (dict(target_key=e["combo_id"], **e), "great" if i == 0 else "keep")
+        for i, e in enumerate(entries[:22])
+    ]
+    scores = member_test_report(group[::-1])
+    assert (scores["covered"], scores["unscored"]) == (21, 1)
+    assert scores["whole"]["precision_at_20"] == 0.05
+    assert scores["with_e1"]["precision_at_20"] == 0
+    assert scores["whole"]["great_keep_auc"] == 1.0
+    assert scores["with_e1"]["great_keep_auc"] == 0
+    monkeypatch.setattr(
+        pro, "_forecasts", lambda *args: {e["combo_id"]: {"model": {}} for e in entries}
+    )
+    with closing(init_warehouse(warehouse)) as conn, conn:
+        digest = pro.record_proposal(conn, "trial", entries, blind, "t")
+        locked = pro._get(conn, "proposal:trial")
+        assert sha256_json(locked) == digest
+        assert locked[0]["member_test_v1"] == entries[0]["member_test_v1"]
+        assert all("member_test_v1" not in c["display"] for c in locked)
+        changed = deepcopy(entries)
+        changed[0]["member_test_v1"]["whole"]["score"] = 0.1
+        with pytest.raises(ValueError, match="immutable"):
+            pro.record_proposal(conn, "trial", changed, blind, "t")
+        assert pro._get(conn, "proposal:trial") == locked
+    assert blind == original_blind
+    group[1][0]["member_test_v1"]["whole"]["rank"] = 1
+    with pytest.raises(ValueError, match="precommitted"):
+        member_test_report(group)

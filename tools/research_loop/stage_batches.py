@@ -903,6 +903,15 @@ def stage_batches_1_and_2(
                 }
             )
 
+        # An earlier locked proposal always retains its original schema.
+        # No shadow predictions are reconstructed after first exposure.
+        if b2_key_entries:
+            from .combo_audit import bind_member_test
+
+            previous = _get(conn, "proposal:" + BATCH_2_ID)
+            if previous is None or any("member_test_v1" in c for c in previous):
+                bind_member_test(b2_key_entries, rank_idx.get("E1_SingleStack", {}))
+
         b1_manifest_sha = sha256_json(
             {"batch_id": single_id, "seed": SEED_BATCH_1, "cards": b1_blind_cards}
         )

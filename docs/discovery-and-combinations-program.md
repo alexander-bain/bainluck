@@ -241,6 +241,8 @@ Read `status` under `tier1.coverage` for counts from the current eligible title 
 
 For new Batch 2 returns, use `structured_by_shape` for prospective ranking among the generated questions. Keep pairs and larger sets separate. `by_shape` retains the full draw for audit, including controls. `matched_pairs` tests the controls against their original partners. The Great versus plain Keep AUC uses frozen utility. Great versus all other grades has separate utility and probability AUCs, with the probability result absent when probabilities are incomplete. Compare only identical judged pools with complete model coverage. Preserve earlier evaluation records as originally written.
 
+For fresh Batch 2 proposals, the private `member_test_v1` comparison freezes three orders before display. Compare the current prior with an equal-weight mean of W1 divided by five and the group synergy score. Test the same mean at 80% weight plus 20% of the average E1 Great probability of its members. This fixed sensitivity test measures the contribution of standalone predictions to ranking on a common judged pool. It does not change the draw or predict additional grades. Rank pairs separately from larger sets. Report omitted groups when any member forecast is unavailable, exclude controls, and leave old proposals untouched. Treat a tied top-20 cutoff as descriptive.
+
 ### Offer evidence under 884–886
 
 Run only the research CLI. The old second-wave runner cannot send cards, and the former live importer delegates to the complete-export validator. Original offers, predictions and receipts stay immutable. A new face needs a new study. Keep every input, response and individual forecast outside git.

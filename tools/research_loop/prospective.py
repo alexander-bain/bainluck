@@ -156,6 +156,11 @@ def record_proposal(conn, proposal, entries, blind, stamp):
                 "surface": "label_private_draft",
                 "generator": entry.get("generator"),
                 **({"match": entry["match"]} if entry.get("match") else {}),
+                **(
+                    {"member_test_v1": entry["member_test_v1"]}
+                    if "member_test_v1" in entry
+                    else {}
+                ),
                 "acquisition_arm": entry["acquisition_arm"],
                 "sampling_propensity": entry["sampling_propensity"],
                 "predictions": forecasts[key],
@@ -1125,7 +1130,7 @@ def _report(conn, batch, answers):
     if batch == 2:
         # Study 2 has passed the disjoint-identity and complete export checks.
         # Keep controls for their separate matched test only.
-        from .combo_audit import leave_pair_out
+        from .combo_audit import leave_pair_out, member_test_report
 
         # Preserve the complete draw for auditing. Adding easy controls can
         # raise its AUC with no change at all in the order of model picks.
@@ -1143,6 +1148,9 @@ def _report(conn, batch, answers):
         }
         result["structured_by_shape"] = {
             shape: _measure(group) for shape, group in structured.items() if group
+        }
+        result["member_test_v1"] = {
+            shape: member_test_report(group) for shape, group in structured.items() if group
         }
         result["retrospective_combo_ranking"] = {
             shape: leave_pair_out(group) for shape, group in structured.items() if group
