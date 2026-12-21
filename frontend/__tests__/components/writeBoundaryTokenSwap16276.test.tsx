@@ -746,4 +746,149 @@ describe("#16276 write-boundary account verification on token change", () => {
       expect(write).toHaveBeenCalledTimes(0);
     }
   });
+
+  it("allows valid next answer at positions 1, 24, and 49 when renewal verification reports new progress before delayed ordinary listing (Coordinator 7904924338, Checker 7905050747)", async () => {
+    const PD_BATCH_ID = "label-drafts-test-valid-next";
+    for (const savedPos of [1, 24, 49]) {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      mockAuth.secret = "tok-acct-1";
+      const startCompleted = savedPos - 1;
+      const afterCompleted = savedPos;
+      const pdSummary = {
+        batch_id: PD_BATCH_ID,
+        surface: SURFACE,
+        question_kind: "keep_fix_drop",
+        title: "Daily drafts · next",
+        short_label: "Daily drafts",
+        total_items: 50,
+        completed_count: startCompleted,
+        example_count: 0,
+        used_for: "Private test.",
+        start_here: true,
+      };
+      const pdDetail = {
+        ...pdSummary,
+        already_completed: startCompleted,
+        grader: "user:101",
+        examples: [],
+        instructions: [],
+        choices: CHOICES,
+        items: Array.from({ length: 50 - startCompleted }, (_, i) => ({
+          item_key: `draft-next-${savedPos + i}`,
+          position: savedPos + i,
+          kind: "keep_fix_drop",
+          prompt: "Rate this card.",
+          card: {
+            title: `Will Harbor Club ${savedPos + i} host a race?`,
+            category: "sports",
+            date_line: "",
+            layout: "bare",
+            preview_rows: [],
+            what_to_check: [],
+            footer_note: null,
+          },
+        })),
+      };
+
+      let holdRenewed = false;
+      let heldRenewed: Array<(v: unknown) => void> = [];
+      read.mockImplementation(async (url: string, token?: string) => {
+        if (url === batchDetailPath(PD_BATCH_ID) || url.includes(`/batch/${PD_BATCH_ID}`)) {
+          return pdDetail;
+        }
+        if (holdRenewed && token === "tok-acct-1-renewed" && url.includes("/api/admin/ranking/label/batches")) {
+          return new Promise((resolve) => {
+            heldRenewed.push(resolve);
+          });
+        }
+        return { grader: "user:101", batches: [pdSummary] };
+      });
+
+      window.history.replaceState({}, "", `/grade/label?batch=${PD_BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+      );
+      await act(async () => { openBtn?.click(); });
+      await flush(10);
+      for (let i = 0; i < 4; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+        );
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(6);
+      }
+
+      // 1) Confirm save at savedPos
+      write.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => "",
+        json: async () => ({
+          status: "ok",
+          batch_id: PD_BATCH_ID,
+          surface: SURFACE,
+          item_key: `draft-next-${savedPos}`,
+          position: savedPos,
+          answer: "keep",
+          grader: "user:101",
+          expert: true,
+        }),
+      } as unknown as Response);
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(10);
+      expect(write).toHaveBeenCalledTimes(1);
+
+      // 2) Renew same account (hold ordinary list), click next card (verification held)
+      holdRenewed = true;
+      mockAuth.secret = "tok-acct-1-renewed";
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(4);
+      write.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => "",
+        json: async () => ({
+          status: "ok",
+          batch_id: PD_BATCH_ID,
+          surface: SURFACE,
+          item_key: `draft-next-${savedPos + 1}`,
+          position: savedPos + 1,
+          answer: "keep",
+          grader: "user:101",
+          expert: true,
+        }),
+      } as unknown as Response);
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(4);
+      expect(heldRenewed.length).toBeGreaterThanOrEqual(2);
+      const resolveVerify = heldRenewed[heldRenewed.length - 1];
+      const resolveOrdinary = heldRenewed[heldRenewed.length - 2];
+
+      // 3) Verification returns FIRST with correct new progress -> MUST send the valid next answer!
+      await act(async () => {
+        resolveVerify({
+          grader: "user:101",
+          batches: [{ ...pdSummary, completed_count: afterCompleted }],
+        });
+      });
+      await flush(10);
+      expect(write).toHaveBeenCalledTimes(2);
+
+      // Finish delayed identical listing cleanly
+      await act(async () => {
+        resolveOrdinary({
+          grader: "user:101",
+          batches: [{ ...pdSummary, completed_count: afterCompleted }],
+        });
+      });
+      await flush(6);
+    }
+  });
 });

@@ -3800,12 +3800,27 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         const nextIdx = itemIdx + 1;
         if (isPrivateDraft && originalExpectedGrader) {
+          const confirmedBefore = batchDetail.already_completed + itemIdx;
+          const confirmedAfter = batchDetail.already_completed + nextIdx;
           recordPrivateDraftProgress(
             originalExpectedGrader,
             batchDetail.batch_id,
-            batchDetail.already_completed + nextIdx,
+            confirmedAfter,
             batchDetail.total_items,
           );
+          if (listedProgressGraderRef.current === originalExpectedGrader) {
+            const prevListed = listedProgressByBatchRef.current.get(batchDetail.batch_id);
+            if (
+              prevListed &&
+              prevListed.total_items === batchDetail.total_items &&
+              prevListed.completed_count === confirmedBefore
+            ) {
+              listedProgressByBatchRef.current.set(batchDetail.batch_id, {
+                ...prevListed,
+                completed_count: confirmedAfter,
+              });
+            }
+          }
         }
         let verifiedPrivateDraftSummary: UnifiedLabelSummaryResponse | null = null;
         if (isPrivateDraft && nextIdx >= batchDetail.items.length) {
