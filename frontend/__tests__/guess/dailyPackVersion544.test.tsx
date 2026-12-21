@@ -6488,4 +6488,347 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
       ownerUid: "acct-sf-1",
     });
   });
+
+  it("DIRECT_SWITCH_PUBLIC_RACE_NO_FALSE_CONFLICT: never requests or applies account 1's public row after direct switch (with or without loading render)", async () => {
+    const groupA = "GRPDS1";
+    const e1 = makeCompletedEntry(PACK_DAY, "MayaOne");
+    const oldRow = {
+      entry_id: 701,
+      nickname: "MayaOne",
+      answers: e1.guesses as number[],
+      step_times: e1.times.map((t) => Math.round(t)),
+      points: totalPoints(PACK_DAY, e1),
+      step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, e1, s).points),
+      total_time_seconds: e1.times.reduce((a, t) => a + Math.round(t), 0),
+    };
+    const publicRequestedIds: Array<string | null> = [];
+    let releaseOldPublic: (() => void) | null = null;
+    const oldPublicDeferred = new Promise<Response>((resolve) => {
+      releaseOldPublic = () =>
+        resolve(
+          mockJsonResponse(200, {
+            entries: [oldRow],
+            total_count: 1,
+            page: 1,
+            total_pages: 1,
+            me: oldRow,
+          }),
+        );
+    });
+    let releaseFreshGroup: (() => void) | null = null;
+    let postedFresh = false;
+    let syncedAcct2 = 0;
+
+    let activeAcct = 1;
+    mockAuthState = {
+      ...mockAuthState,
+      isAuthenticated: true,
+      isLoading: false,
+      user: { uid: "acct-ds-1", email: "ds1@example.com" },
+      getToken: jest.fn(async () => "tok-ds-1"),
+    };
+    global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("/api/guess/me/games") && init?.method === "POST") {
+        if (activeAcct === 2) syncedAcct2 += 1;
+        return mockJsonResponse(200, { results: [{ status: "saved" }] });
+      }
+      if (u.includes("/api/guess/me/games")) {
+        if (activeAcct === 1) {
+          return mockJsonResponse(200, {
+            day_pt: PACK_DAY.id,
+            daily_played: true,
+            daily_streak: 1,
+            daily_game: {
+              day_pt: PACK_DAY.id,
+              edition_code: PACK_DAY.code,
+              answers: e1.guesses,
+              step_times: e1.times.map((t) => Math.round(t)),
+              points: oldRow.points,
+              board_entry_id: 701,
+              group_code: groupA,
+              meta_json: { pack_version: "pv-a" },
+            },
+            games: [],
+          });
+        }
+        return mockJsonResponse(200, {
+          day_pt: PACK_DAY.id,
+          daily_played: false,
+          daily_streak: 0,
+          daily_game: null,
+          games: [],
+        });
+      }
+      if (u.includes(`/api/guess/groups/${groupA}/entries`) && init?.method === "POST") {
+        postedFresh = true;
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        const submittedEntry = {
+          ...e1,
+          guesses: body.answers as number[],
+          times: body.step_times as number[],
+        };
+        const row2 = {
+          entry_id: 802,
+          nickname: String(body.nickname),
+          answers: body.answers as number[],
+          step_times: body.step_times as number[],
+          points: totalPoints(PACK_DAY, submittedEntry),
+          step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, submittedEntry, s).points),
+          total_time_seconds: (body.step_times as number[]).reduce((a, t) => a + t, 0),
+        };
+        return new Promise<Response>((resolve) => {
+          releaseFreshGroup = () =>
+            resolve(
+              mockJsonResponse(201, {
+                day: PACK_DAY.id,
+                edition_code: PACK_DAY.code,
+                group_code: groupA,
+                pack_version: "pv-a",
+                entry_id: 802,
+                entry_key: "k-ds-802",
+                me: row2,
+                entries: [oldRow, row2],
+              }),
+            );
+        });
+      }
+      if (u.includes(`/api/guess/groups/${groupA}`)) {
+        return mockJsonResponse(200, {
+          day: PACK_DAY.id,
+          edition_code: PACK_DAY.code,
+          group_code: groupA,
+          pack_version: "pv-a",
+          entries: [oldRow],
+        });
+      }
+      if (u.includes("/api/guess/public-board") || u.includes("/board")) {
+        const parsed = new URL(u, "http://localhost");
+        const entryIdParam = parsed.searchParams.get("entry_id");
+        publicRequestedIds.push(entryIdParam);
+        if (entryIdParam === "701") {
+          return oldPublicDeferred;
+        }
+        return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+      }
+      return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+    }) as unknown as typeof global.fetch;
+
+    saveGame({
+      packId: PACK_DAY.id,
+      packVersion: "pv-a",
+      groupCode: groupA,
+      joinedGroups: [groupA],
+      groupEntries: {
+        [groupA]: { entryId: 701, entryKey: "k-ds-701", nickname: "MayaOne", answers: e1.guesses as number[], ownerUid: "acct-ds-1" },
+      },
+      groupEntriesByOwner: {
+        "acct-ds-1": {
+          [groupA]: { entryId: 701, entryKey: "k-ds-701", nickname: "MayaOne", answers: e1.guesses as number[], ownerUid: "acct-ds-1" },
+        },
+      },
+      resultOwnerUid: "acct-ds-1",
+      boardEntryId: 701,
+      boardEntryKey: "k-ds-701",
+      boardNickname: "MayaOne",
+      phase: "results",
+      index: PACK_DAY.cards.length - 1,
+      turn: 0,
+      here: [{ ...e1, entryId: 701 }],
+      link: [],
+    });
+
+    await act(async () => {
+      root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupA} />);
+    });
+    await flushUi(8);
+    publicRequestedIds.length = 0;
+
+    // Intervening loading render while switching directly from acct 1 to acct 2.
+    activeAcct = 2;
+    mockAuthState = {
+      ...mockAuthState,
+      isAuthenticated: false,
+      isLoading: true,
+      user: null,
+      getToken: jest.fn(async () => null),
+    };
+    await act(async () => {
+      root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupA} />);
+    });
+    await flushUi(4);
+
+    // Finish switch directly to empty account 2.
+    mockAuthState = {
+      ...mockAuthState,
+      isAuthenticated: true,
+      isLoading: false,
+      user: { uid: "acct-ds-2", email: "ds2@example.com" },
+      getToken: jest.fn(async () => "tok-ds-2"),
+    };
+    await act(async () => {
+      root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupA} />);
+    });
+    await flushUi(8);
+
+    // No public request after switch should select account 1's row 701.
+    expect(publicRequestedIds).not.toContain("701");
+
+    // Start fresh and complete a distinct run.
+    saveBetCheckAnswer("no");
+    const startBtn = host.querySelector('[data-testid="start-button"]') as HTMLButtonElement | null;
+    expect(startBtn).not.toBeNull();
+    await act(async () => {
+      startBtn!.click();
+    });
+    await flushUi(4);
+    for (let i = 0; i < PACK_DAY.cards.length; i += 1) {
+      const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
+      if (tapZero) {
+        await act(async () => {
+          tapZero.click();
+        });
+      }
+      await act(async () => {
+        (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement | null)?.click();
+      });
+      await flushUi(3);
+      const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+      if (nextBtn) {
+        await act(async () => {
+          nextBtn.click();
+        });
+        await flushUi(3);
+      }
+      const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement | null;
+      if (roundBtn) {
+        await act(async () => {
+          roundBtn.click();
+        });
+        await flushUi(3);
+      }
+    }
+    await flushUi(6);
+    expect(postedFresh).toBe(true);
+    expect(publicRequestedIds).not.toContain("701");
+
+    // Release delayed old public row first, then fresh group 201 response.
+    await act(async () => {
+      releaseOldPublic?.();
+    });
+    await flushUi(4);
+    await act(async () => {
+      releaseFreshGroup?.();
+    });
+    await flushUi(10);
+
+    expect(host.querySelector('[data-testid="save-pack-changed-restart"]')).toBeNull();
+    expect(syncedAcct2).toBeGreaterThanOrEqual(1);
+    const saved = loadGame(PACK_DAY);
+    expect(saved?.groupEntries?.[groupA]).toMatchObject({ entryId: 802, ownerUid: "acct-ds-2" });
+  });
+
+  it("JOINED_GROUP_SWITCH_HIDES_RENAME_ON_HELD_AND_503_READ: hides account 1 Rename during held/503 read and offers Retry", async () => {
+    const groupC = "GRPJR1";
+    const e1 = makeCompletedEntry(PACK_DAY, "MayaOne");
+    saveGame({
+      packId: PACK_DAY.id,
+      packVersion: "pv-a",
+      groupCode: groupC,
+      joinedGroups: [groupC],
+      groupEntries: {
+        [groupC]: { entryId: 901, entryKey: "k-jr-901", nickname: "MayaOne", answers: e1.guesses as number[], ownerUid: "acct-jr-1" },
+      },
+      groupEntriesByOwner: {
+        "acct-jr-1": {
+          [groupC]: { entryId: 901, entryKey: "k-jr-901", nickname: "MayaOne", answers: e1.guesses as number[], ownerUid: "acct-jr-1" },
+        },
+      },
+      resultOwnerUid: "acct-jr-1",
+      boardEntryId: 901,
+      boardEntryKey: "k-jr-901",
+      boardNickname: "MayaOne",
+      phase: "results",
+      index: PACK_DAY.cards.length - 1,
+      turn: 0,
+      here: [{ ...e1, name: "You", entryId: 901 }],
+      link: [],
+    });
+
+    let releaseHeldAccount: (() => void) | null = null;
+    let acctAttempt = 0;
+    mockAuthState = {
+      ...mockAuthState,
+      isAuthenticated: true,
+      isLoading: false,
+      user: { uid: "acct-jr-2", email: "jr2@example.com" },
+      getToken: jest.fn(async () => "tok-jr-2"),
+    };
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (u.includes("/api/guess/me/games")) {
+        acctAttempt += 1;
+        if (acctAttempt === 1) {
+          return new Promise<Response>((resolve) => {
+            releaseHeldAccount = () => resolve(mockJsonResponse(503, { detail: "unavailable" }));
+          });
+        }
+        return mockJsonResponse(200, {
+          day_pt: PACK_DAY.id,
+          daily_played: false,
+          daily_streak: 0,
+          daily_game: null,
+          games: [],
+        });
+      }
+      if (u.includes(`/api/guess/groups/${groupC}`)) {
+        return mockJsonResponse(200, {
+          day: PACK_DAY.id,
+          edition_code: PACK_DAY.code,
+          group_code: groupC,
+          pack_version: "pv-a",
+          entries: [
+            {
+              entry_id: 901,
+              nickname: "MayaOne",
+              answers: e1.guesses as number[],
+              step_times: e1.times.map((t) => Math.round(t)),
+              points: totalPoints(PACK_DAY, e1),
+              step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, e1, s).points),
+              total_time_seconds: 15,
+            },
+          ],
+        });
+      }
+      return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+    }) as unknown as typeof global.fetch;
+
+    await act(async () => {
+      root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupC} />);
+    });
+    await flushUi(6);
+
+    // Held read: Rename form must be hidden and loading shown.
+    expect(host.querySelector('[data-testid="unnamed-board-rename"]')).toBeNull();
+    expect(host.querySelector('[data-testid="board-save-button"]')).toBeNull();
+    expect(host.querySelector('[data-testid="account-sync-loading"]')).not.toBeNull();
+
+    // 503 response: Rename stays hidden and Retry banner appears.
+    await act(async () => {
+      releaseHeldAccount?.();
+    });
+    await flushUi(8);
+    expect(host.querySelector('[data-testid="unnamed-board-rename"]')).toBeNull();
+    expect(host.querySelector('[data-testid="account-sync-error"]')).not.toBeNull();
+    const retryBtn = host.querySelector('[data-testid="account-sync-retry"]') as HTMLButtonElement | null;
+    expect(retryBtn).not.toBeNull();
+
+    // Retry returns empty: resets cleanly to start screen.
+    await act(async () => {
+      retryBtn!.click();
+    });
+    await flushUi(10);
+    expect(host.querySelector('[data-testid="start-button"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="unnamed-board-rename"]')).toBeNull();
+  });
 });

@@ -2363,6 +2363,8 @@ export default function ChanceGame({
   const [boardNickname, setBoardNickname] = useState<string | null>(null);
   const [boardEntryId, setBoardEntryId] = useState<number | null>(null);
   const [accountPublicEntryId, setAccountPublicEntryId] = useState<number | null>(null);
+  const accountPublicEntryIdRef = useRef<number | null>(null);
+  accountPublicEntryIdRef.current = accountPublicEntryId;
   const [boardEntryKey, setBoardEntryKey] = useState<string | null>(null);
   const [linkSenderName, setLinkSenderName] = useState<string | null>(null);
   const linkSenderNameRef = useRef<string | null>(null);
@@ -3772,6 +3774,9 @@ export default function ChanceGame({
     boardNicknameRef.current = null;
     setBoardEntryId(null);
     boardEntryIdRef.current = null;
+    setAccountPublicEntryId(null);
+    accountPublicEntryIdRef.current = null;
+    setPublicBoard(null);
     setBoardEntryKey(null);
     boardEntryKeyRef.current = null;
     for (const [gCode, entry] of Object.entries(groupEntriesRef.current)) {
@@ -3895,6 +3900,7 @@ export default function ChanceGame({
     setBoardNickname(null);
     setBoardEntryId(null);
     setAccountPublicEntryId(null);
+    accountPublicEntryIdRef.current = null;
     setBoardEntryKey(null);
     setRenameBusy(false);
     setRenameError(null);
@@ -3962,6 +3968,7 @@ export default function ChanceGame({
     setBoardNickname(null);
     setBoardEntryId(null);
     setAccountPublicEntryId(null);
+    accountPublicEntryIdRef.current = null;
     setBoardEntryKey(null);
     setRenameBusy(false);
     setRenameError(null);
@@ -4762,6 +4769,7 @@ export default function ChanceGame({
   const myEntryIds = ownEntryIdSet;
 
   const currentAuthUidForPublic = auth?.isAuthenticated ? (auth.user?.uid || "signed-in") : null;
+  const authIsLoading = Boolean(auth?.isLoading);
   const activeGroupMetaForPublic = groupCode ? groupEntries[groupCode] : undefined;
   const activeGroupReceiptIsForeign = Boolean(
     activeGroupMetaForPublic?.ownerUid &&
@@ -4769,17 +4777,29 @@ export default function ChanceGame({
         (resultOwnerUidRef.current !== null &&
           activeGroupMetaForPublic.ownerUid !== resultOwnerUidRef.current)),
   );
+  const foreignOrPendingJoinedOwner = Boolean(
+    (authIsLoading && resultOwnerUid !== null) ||
+      (auth?.isAuthenticated &&
+        ((resultOwnerUid !== null && resultOwnerUid !== authUserKey) ||
+          activeGroupReceiptIsForeign)),
+  );
   const publicBoardRequestEntryId =
-    game.phase === "results" && !activeGroupReceiptIsForeign
+    game.phase === "results" &&
+    !activeGroupReceiptIsForeign &&
+    !(authIsLoading && resultOwnerUid !== null) &&
+    !(auth?.isAuthenticated && resultOwnerUid !== null && resultOwnerUid !== currentAuthUidForPublic)
       ? (primaryEntryId ?? accountPublicEntryId)
       : null;
 
   useEffect(() => {
     if (isLegacyPack || packChanged || restoreVersionMismatch || (game.phase !== "results" && !(game.phase === "home" && showStartBoard))) return;
     let cancelled = false;
+    const reqOwner = currentAuthUidForPublic;
+    const reqResultOwner = resultOwnerUidRef.current;
+    const reqEntryId = publicBoardRequestEntryId;
     setPublicBoardLoading(true);
     setPublicBoardError(null);
-    fetchPublicBoard(pack.id, publicPage, 20, publicBoardRequestEntryId)
+    fetchPublicBoard(pack.id, publicPage, 20, reqEntryId)
       .then((res) => {
         const hasBadEntry =
           Array.isArray(res?.entries) &&
@@ -4805,25 +4825,36 @@ export default function ChanceGame({
           throw new Error("Unreadable public board response.");
         }
         if (cancelled) return;
-        const currentOwnerForPublic = latestAuthRef.current?.isAuthenticated
-          ? (latestAuthRef.current.user?.uid || "signed-in")
+        const latestAuth = latestAuthRef.current;
+        const currentOwnerForPublic = latestAuth?.isAuthenticated
+          ? (latestAuth.user?.uid || "signed-in")
           : null;
+        if (
+          (latestAuth?.isLoading && (reqOwner !== null || resultOwnerUidRef.current !== null)) ||
+          reqOwner !== currentOwnerForPublic ||
+          resultOwnerUidRef.current !== reqResultOwner
+        ) {
+          return;
+        }
         const activeCodeForPublic = groupCodeRef.current;
         const activeMetaForPublic = activeCodeForPublic ? groupEntriesRef.current[activeCodeForPublic] : undefined;
         const foreignOrPendingForPublic = Boolean(
-          activeMetaForPublic?.ownerUid &&
+          (activeMetaForPublic?.ownerUid &&
             (activeMetaForPublic.ownerUid !== currentOwnerForPublic ||
               (resultOwnerUidRef.current !== null &&
-                activeMetaForPublic.ownerUid !== resultOwnerUidRef.current)),
+                activeMetaForPublic.ownerUid !== resultOwnerUidRef.current))) ||
+            (resultOwnerUidRef.current !== null &&
+              currentOwnerForPublic !== null &&
+              resultOwnerUidRef.current !== currentOwnerForPublic),
         );
         if (
           !foreignOrPendingForPublic &&
           gameRef.current.phase === "results" &&
-          publicBoardRequestEntryId &&
+          reqEntryId &&
           Boolean(playedPackVersionRef.current || normalizePackVersion(packVersion))
         ) {
           const meRow =
-            res.me ?? res.entries.find((e) => e.entry_id === publicBoardRequestEntryId) ?? null;
+            res.me ?? res.entries.find((e) => e.entry_id === reqEntryId) ?? null;
           const primaryLocal = gameRef.current.here[0];
           if (
             meRow &&
@@ -4858,7 +4889,7 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [isLegacyPack, packChanged, restoreVersionMismatch, game.phase, showStartBoard, pack, packVersion, dayPossessive, publicPage, publicBoardRequestEntryId, publicRefreshTick, markPackChanged]);
+  }, [isLegacyPack, packChanged, restoreVersionMismatch, game.phase, showStartBoard, pack, packVersion, dayPossessive, publicPage, publicBoardRequestEntryId, currentAuthUidForPublic, resultOwnerUid, authIsLoading, publicRefreshTick, markPackChanged]);
 
   const refreshAdminHidden = useCallback(
     async (token: string) => {
@@ -5423,6 +5454,9 @@ export default function ChanceGame({
           setPendingJoinBoard(false);
           setBoardEntryId(null);
           boardEntryIdRef.current = null;
+          setAccountPublicEntryId(null);
+          accountPublicEntryIdRef.current = null;
+          setPublicBoard(null);
           setBoardEntryKey(null);
           boardEntryKeyRef.current = null;
           setBoardNickname(null);
@@ -7170,31 +7204,31 @@ export default function ChanceGame({
             onLeaveGroup={leaveFailedGroup}
           />
         )}
-        {!isLegacyPack && pendingJoinBoard && groupCode && (
-          auth?.isAuthenticated && resultOwnerUid && resultOwnerUid !== authUserKey ? (
-            accountSyncError ? (
-              <section className={PANEL} data-testid="account-sync-error" role="alert">
-                <div className="text-sm font-black text-text-primary">Could not check your saved game.</div>
-                <p className="mt-1 text-sm text-text-secondary">{accountSyncError}</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAccountSyncError(null);
-                    setAccountHydrateTick((t) => t + 1);
-                  }}
-                  data-testid="account-sync-retry"
-                  className={`${QUIET} mt-3`}
-                >
-                  Try again
-                </button>
-              </section>
-            ) : (
-              <p className={`${PANEL} text-sm text-text-secondary`} data-testid="account-sync-loading">
-                Loading your game…
-              </p>
-            )
+        {!isLegacyPack && groupCode && foreignOrPendingJoinedOwner && (
+          accountSyncError ? (
+            <section className={PANEL} data-testid="account-sync-error" role="alert">
+              <div className="text-sm font-black text-text-primary">Could not check your saved game.</div>
+              <p className="mt-1 text-sm text-text-secondary">{accountSyncError}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountSyncError(null);
+                  setAccountHydrateTick((t) => t + 1);
+                }}
+                data-testid="account-sync-retry"
+                className={`${QUIET} mt-3`}
+              >
+                Try again
+              </button>
+            </section>
           ) : (
-            <section className={PANEL} data-testid="add-my-game-panel">
+            <p className={`${PANEL} text-sm text-text-secondary`} data-testid="account-sync-loading">
+              Loading your game…
+            </p>
+          )
+        )}
+        {!isLegacyPack && pendingJoinBoard && groupCode && !foreignOrPendingJoinedOwner && (
+          <section className={PANEL} data-testid="add-my-game-panel">
               <div className="text-sm font-black text-text-primary">
                 {isUnnamedSolo
                   ? "You already finished this day's cards."
@@ -7217,7 +7251,6 @@ export default function ChanceGame({
                 Add my game to this board
               </button>
             </section>
-          )
         )}
         {!isLegacyPack && saveStatus === "saving" && (
           <p className={`${PANEL} text-sm text-text-secondary`} data-testid="save-status">
@@ -7623,7 +7656,7 @@ export default function ChanceGame({
           </div>
         )}
 
-        {!isLegacyPack && isUnnamedSolo && boardNickname && groupCode && boardEntryId && boardEntryKey && (
+        {!isLegacyPack && isUnnamedSolo && boardNickname && groupCode && boardEntryId && boardEntryKey && !foreignOrPendingJoinedOwner && (
           <section className={PANEL} data-testid="unnamed-board-rename">
             <p className="text-sm font-bold text-text-primary">
               You are on this group&apos;s board as {boardNickname}
