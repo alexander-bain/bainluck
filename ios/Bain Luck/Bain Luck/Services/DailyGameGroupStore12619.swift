@@ -292,7 +292,8 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         nickname: String? = nil,
         entryId: Int? = nil,
         entryKey: String? = nil,
-        packVersion: String? = nil
+        packVersion: String? = nil,
+        preserveRunGeneration: Bool = false
     ) {
         let token = "\(dayPT)|\(groupCode)"
         lock.lock()
@@ -331,7 +332,8 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
             }
             defaults.set(keyMap, forKey: DefaultsName.submittedEntryKeys)
         }
-        if let cleanedVersion = packVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanedVersion.isEmpty {
+        if !preserveRunGeneration,
+           let cleanedVersion = packVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanedVersion.isEmpty {
             var versionMap = (defaults.dictionary(forKey: DefaultsName.submittedPackVersions) as? [String: String]) ?? [:]
             versionMap[token] = cleanedVersion
             if versionMap.count > 60 {
@@ -340,15 +342,17 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
             }
             defaults.set(versionMap, forKey: DefaultsName.submittedPackVersions)
         }
-        let trimmedDay = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
-        let freshMap = (defaults.dictionary(forKey: DefaultsName.freshRunGenerations) as? [String: Int]) ?? [:]
-        var runGenMap = (defaults.dictionary(forKey: DefaultsName.submittedRunGenerations) as? [String: Int]) ?? [:]
-        runGenMap[token] = freshMap[trimmedDay] ?? 0
-        if runGenMap.count > 60 {
-            let keep = Set(stored)
-            runGenMap = runGenMap.filter { keep.contains($0.key) }
+        if !preserveRunGeneration {
+            let trimmedDay = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
+            let freshMap = (defaults.dictionary(forKey: DefaultsName.freshRunGenerations) as? [String: Int]) ?? [:]
+            var runGenMap = (defaults.dictionary(forKey: DefaultsName.submittedRunGenerations) as? [String: Int]) ?? [:]
+            runGenMap[token] = freshMap[trimmedDay] ?? 0
+            if runGenMap.count > 60 {
+                let keep = Set(stored)
+                runGenMap = runGenMap.filter { keep.contains($0.key) }
+            }
+            defaults.set(runGenMap, forKey: DefaultsName.submittedRunGenerations)
         }
-        defaults.set(runGenMap, forKey: DefaultsName.submittedRunGenerations)
         lock.unlock()
     }
 

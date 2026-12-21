@@ -364,7 +364,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         store.saveKeptGroupCode(groupCode)
         if store.hasSubmitted(groupCode: groupCode, dayPT: dayPT, packVersion: packVersion) {
             store.saveBoardName(cleanedName)
-            store.recordSubmitted(groupCode: groupCode, dayPT: dayPT, nickname: cleanedName, packVersion: packVersion)
+            store.recordSubmitted(groupCode: groupCode, dayPT: dayPT, nickname: cleanedName, packVersion: packVersion, preserveRunGeneration: true)
             submissionError = nil
             return (true, false, false, false, false)
         }
@@ -609,7 +609,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 entryId: entryId,
                 entryKey: entryKey,
                 cleanedName: cleanedName,
-                store: store
+                store: store,
+                packVersion: packVersion
             )
             return (rename.groupCode, rename.nickname, rename.posted, rename.blockedByNameError, rename.packChanged, rename.clientError, rename.staleIgnored, true)
         }
@@ -617,7 +618,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         if store.hasSubmitted(groupCode: code, dayPT: dayPT, packVersion: packVersion) {
             store.saveBoardName(cleanedName)
             store.markSendNameAskAnswered()
-            store.recordSubmitted(groupCode: code, dayPT: dayPT, nickname: cleanedName, packVersion: packVersion)
+            store.recordSubmitted(groupCode: code, dayPT: dayPT, nickname: cleanedName, packVersion: packVersion, preserveRunGeneration: true)
             submissionError = nil
             return (code, cleanedName, true, false, false, false, false, true)
         }
@@ -661,7 +662,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         entryId: Int,
         entryKey: String,
         cleanedName: String,
-        store: DailyGameGroupStore12619
+        store: DailyGameGroupStore12619,
+        packVersion: String? = nil
     ) async -> (groupCode: String, nickname: String, posted: Bool, blockedByNameError: Bool, packChanged: Bool, clientError: Bool, staleIgnored: Bool) {
         submitGeneration += 1
         let currentSubmit = submitGeneration
@@ -701,14 +703,21 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 nickname: updatedNick,
                 entryId: entryId,
                 entryKey: entryKey,
-                packVersion: board.packVersion
+                packVersion: board.packVersion,
+                preserveRunGeneration: true
             )
             return (code, updatedNick, true, false, false, false, false)
         } catch let APIError.httpError(statusCode, body) {
+            let isPackChanged = Self.isDailyPackChangedResponse(statusCode: statusCode, body: body)
+            if isPackChanged {
+                recordRejectedPackVersion545(packVersion: packVersion, dayPT: dayPT)
+                if let storedVersion = store.submittedPackVersion(groupCode: code, dayPT: dayPT) {
+                    recordRejectedPackVersion545(packVersion: storedVersion, dayPT: dayPT)
+                }
+            }
             guard currentSubmit == submitGeneration else {
                 return (code, cleanedName, false, false, false, false, true)
             }
-            let isPackChanged = Self.isDailyPackChangedResponse(statusCode: statusCode, body: body)
             let isNameRefusal = !isPackChanged && Self.isNicknameRefusalResponse(statusCode: statusCode, body: body)
             lastSubmitWasPackChanged = isPackChanged
             lastSubmitWasNameRefusal = isNameRefusal

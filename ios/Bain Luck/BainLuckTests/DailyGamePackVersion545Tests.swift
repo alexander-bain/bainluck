@@ -3137,6 +3137,539 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             XCTFail("Expected .sent for distinct-version catch-up, got \(catchUpOutcome)")
         }
     }
+
+    func testOverlappingSupersededPublicReadStillLatchesConflict545() async {
+        func makePublicBoard(entryId: Int, points: Int, stepPoints: [Int]) -> DailyGamePublicBoardResponse12619 {
+            let row = DailyGamePublicBoardEntry12619(
+                entryId: entryId,
+                rank: 1,
+                nickname: "Casey",
+                points: points,
+                stepPoints: stepPoints,
+                stepLabels: ["Easy", "Medium", "Hard"],
+                totalTimeSeconds: 36
+            )
+            return DailyGamePublicBoardResponse12619(
+                day: "2026-12-21",
+                editionCode: "2026-12-21",
+                totalCount: 1,
+                page: 1,
+                totalPages: 1,
+                entries: [row],
+                me: row
+            )
+        }
+
+        let store = makeIsolatedStore()
+        store.saveConfirmedSelfSnapshot(
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: "ovlp545grp",
+                day: "2026-12-21",
+                packVersion: "pv-v1",
+                entryId: 930,
+                nickname: "Casey",
+                points: 180,
+                stepPoints: [60, 60, 60]
+            )
+        )
+        let drifted = makePublicBoard(entryId: 930, points: 180, stepPoints: [50, 70, 60])
+
+        final class GateBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _count = 0
+            private var _firstEntered = false
+            private var _secondEntered = false
+            private var _firstStarted: CheckedContinuation<Void, Never>?
+            private var _secondStarted: CheckedContinuation<Void, Never>?
+            private var _firstRelease: CheckedContinuation<Void, Never>?
+            private var _secondRelease: CheckedContinuation<Void, Never>?
+            private var _firstReleased = false
+            private var _secondReleased = false
+
+            func nextIndex() -> Int {
+                lock.lock(); defer { lock.unlock() }
+                _count += 1
+                return _count
+            }
+            func markEntered(_ idx: Int) {
+                let cont: CheckedContinuation<Void, Never>?
+                lock.lock()
+                if idx == 1 {
+                    _firstEntered = true
+                    cont = _firstStarted
+                    _firstStarted = nil
+                } else {
+                    _secondEntered = true
+                    cont = _secondStarted
+                    _secondStarted = nil
+                }
+                lock.unlock()
+                cont?.resume()
+            }
+            func waitEntered(_ idx: Int) async {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    lock.lock()
+                    let done = (idx == 1) ? _firstEntered : _secondEntered
+                    if done {
+                        lock.unlock()
+                        cont.resume()
+                    } else if idx == 1 {
+                        _firstStarted = cont
+                        lock.unlock()
+                    } else {
+                        _secondStarted = cont
+                        lock.unlock()
+                    }
+                }
+            }
+            func waitRelease(_ idx: Int) async {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    lock.lock()
+                    let already = (idx == 1) ? _firstReleased : _secondReleased
+                    if already {
+                        lock.unlock()
+                        cont.resume()
+                    } else if idx == 1 {
+                        _firstRelease = cont
+                        lock.unlock()
+                    } else {
+                        _secondRelease = cont
+                        lock.unlock()
+                    }
+                }
+            }
+            func release(_ idx: Int) {
+                let cont: CheckedContinuation<Void, Never>?
+                lock.lock()
+                if idx == 1 {
+                    _firstReleased = true
+                    cont = _firstRelease
+                    _firstRelease = nil
+                } else {
+                    _secondReleased = true
+                    cont = _secondRelease
+                    _secondRelease = nil
+                }
+                lock.unlock()
+                cont?.resume()
+            }
+        }
+        let gates = GateBox()
+        let pubVM = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in
+                let idx = gates.nextIndex()
+                gates.markEntered(idx)
+                await gates.waitRelease(idx)
+                return drifted
+            },
+            snapshotStore: store
+        )
+
+        let firstTask = Task {
+            await pubVM.load(day: "2026-12-21", page: 1, entryId: 930, groupCode: "ovlp545grp")
+        }
+        await gates.waitEntered(1)
+        // Start second overlapping load (superseding requestNumber of firstTask).
+        let secondTask = Task {
+            await pubVM.load(day: "2026-12-21", page: 1, entryId: 930, groupCode: "ovlp545grp")
+        }
+        await gates.waitEntered(2)
+        // Release first (now superseded) conflicting response BEFORE second finishes.
+        gates.release(1)
+        await firstTask.value
+
+        XCTAssertTrue(
+            pubVM.hasConflict545(day: "2026-12-21", groupCode: "ovlp545grp"),
+            "Superseded public read detecting conflict must still latch sticky conflict before second read finishes"
+        )
+        gates.release(2)
+        await secondTask.value
+        XCTAssertTrue(pubVM.hasConflict545(day: "2026-12-21", groupCode: "ovlp545grp"))
+    }
+
+    func testNoSelfPublicReadPreservesConflictUntilAlignedSelfRow545() async {
+        func makePublicBoard(entries: [DailyGamePublicBoardEntry12619], me: DailyGamePublicBoardEntry12619?) -> DailyGamePublicBoardResponse12619 {
+            DailyGamePublicBoardResponse12619(
+                day: "2026-12-21",
+                editionCode: "2026-12-21",
+                totalCount: entries.count,
+                page: 1,
+                totalPages: 1,
+                entries: entries,
+                me: me
+            )
+        }
+
+        let store = makeIsolatedStore()
+        store.saveConfirmedSelfSnapshot(
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: "noself545g",
+                day: "2026-12-21",
+                packVersion: "pv-v1",
+                entryId: 940,
+                nickname: "Casey",
+                points: 180,
+                stepPoints: [60, 60, 60]
+            )
+        )
+        let driftedSelf = DailyGamePublicBoardEntry12619(
+            entryId: 940, rank: 1, nickname: "Casey", points: 180,
+            stepPoints: [50, 70, 60], stepLabels: ["Easy", "Medium", "Hard"], totalTimeSeconds: 36
+        )
+        let alignedSelf = DailyGamePublicBoardEntry12619(
+            entryId: 940, rank: 1, nickname: "Casey", points: 180,
+            stepPoints: [60, 60, 60], stepLabels: ["Easy", "Medium", "Hard"], totalTimeSeconds: 36
+        )
+        let outsider = DailyGamePublicBoardEntry12619(
+            entryId: 999, rank: 1, nickname: "Jordan", points: 120,
+            stepPoints: [40, 40, 40], stepLabels: ["Easy", "Medium", "Hard"], totalTimeSeconds: 45
+        )
+        var nextBoard = makePublicBoard(entries: [driftedSelf], me: driftedSelf)
+        let pubVM = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in nextBoard },
+            snapshotStore: store
+        )
+
+        // Latch conflict via groupCode=nil (day-wide) read.
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 940, groupCode: nil)
+        XCTAssertTrue(pubVM.hasConflict545(day: "2026-12-21", groupCode: "noself545g"))
+
+        // Empty 200 board must NOT clear conflict.
+        nextBoard = makePublicBoard(entries: [], me: nil)
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 940, groupCode: "noself545g")
+        XCTAssertTrue(pubVM.hasConflict545(day: "2026-12-21", groupCode: "noself545g"))
+        XCTAssertEqual(pubVM.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+
+        // Outsiders-only 200 board (no me / no matching entryId) must NOT clear conflict.
+        nextBoard = makePublicBoard(entries: [outsider], me: nil)
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 940, groupCode: "noself545g")
+        XCTAssertTrue(pubVM.hasConflict545(day: "2026-12-21", groupCode: "noself545g"))
+        XCTAssertEqual(pubVM.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+
+        // Aligned self row clears both group-scoped and day-wide conflict.
+        nextBoard = makePublicBoard(entries: [alignedSelf], me: alignedSelf)
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 940, groupCode: "noself545g")
+        XCTAssertFalse(pubVM.hasConflict545(day: "2026-12-21", groupCode: "noself545g"))
+        XCTAssertNil(pubVM.refreshError)
+    }
+
+    func testInlineRenameAfterStartFreshDoesNotStampNewRunGeneration545() async {
+        for version in ["pv-same", nil] as [String?] {
+            let store = makeIsolatedStore()
+            store.saveKeptGroupCode("ren545grp")
+            store.recordSubmitted(
+                groupCode: "ren545grp",
+                dayPT: "2026-12-21",
+                nickname: "Player 4321",
+                entryId: 950,
+                entryKey: "key-950",
+                packVersion: version
+            )
+            XCTAssertTrue(store.hasSubmitted(groupCode: "ren545grp", dayPT: "2026-12-21", packVersion: version))
+
+            // Start fresh bumps generation for the day; old receipt is no longer current.
+            store.bumpFreshRunGeneration(dayPT: "2026-12-21")
+            XCTAssertFalse(store.hasSubmitted(groupCode: "ren545grp", dayPT: "2026-12-21", packVersion: version))
+
+            let vm = DailyGameGroupBoardViewModel12619(
+                renamer: { code, entryId, _, nickname in
+                    self.makeBoardResponse(groupCode: code, nickname: nickname, entryId: entryId, packVersion: version)
+                },
+                snapshotStore: store
+            )
+            let rename = await vm.renameBoardEntry(
+                groupCode: "ren545grp",
+                dayPT: "2026-12-21",
+                rawName: "Riley",
+                store: store
+            )
+            XCTAssertTrue(rename.renamed)
+            XCTAssertFalse(
+                store.hasSubmitted(groupCode: "ren545grp", dayPT: "2026-12-21", packVersion: version),
+                "Inline rename of an old receipt must NOT stamp the new freshRunGeneration (version: \(version ?? "nil"))"
+            )
+        }
+    }
+
+    func testRenamePackChangedRecordsRejectionEvenWhenSuperseded545() async {
+        let nested409 = #"{"detail":{"reason":"daily_pack_changed","message":"Updated"}}"#
+
+        // Case 1: direct non-stale 409 daily_pack_changed on rename records rejection.
+        let storeDirect = makeIsolatedStore()
+        storeDirect.saveKeptGroupCode("r409dir545")
+        storeDirect.recordSubmitted(
+            groupCode: "r409dir545",
+            dayPT: "2026-12-21",
+            nickname: "Player 4100",
+            entryId: 960,
+            entryKey: "key-960",
+            packVersion: "pv-v1"
+        )
+        let vmDirect = DailyGameGroupBoardViewModel12619(
+            renamer: { _, _, _, _ in
+                throw APIError.httpError(statusCode: 409, body: nested409)
+            },
+            snapshotStore: storeDirect
+        )
+        let directRes = await vmDirect.commitSendName15642Detailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [5, 5, 5],
+            incomingGroupCode: "r409dir545",
+            rawName: "Riley",
+            store: storeDirect,
+            packVersion: "pv-v1"
+        )
+        XCTAssertTrue(directRes.packChanged)
+        XCTAssertTrue(vmDirect.isPackVersionRejected545(packVersion: "pv-v1", dayPT: "2026-12-21"))
+
+        // Case 2: superseded (stale) 409 daily_pack_changed during concurrent load still blocks subsequent send/skip.
+        let storeStale = makeIsolatedStore()
+        storeStale.saveKeptGroupCode("r409stl545")
+        storeStale.recordSubmitted(
+            groupCode: "r409stl545",
+            dayPT: "2026-12-21",
+            nickname: "Player 4200",
+            entryId: 961,
+            entryKey: "key-961",
+            packVersion: "pv-v1"
+        )
+        final class RenameGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _entered = false
+            private var _started: CheckedContinuation<Void, Never>?
+            private var _release: CheckedContinuation<Void, Never>?
+            private var _released = false
+            private var _submitCount = 0
+
+            var submitCount: Int {
+                lock.lock(); defer { lock.unlock() }
+                return _submitCount
+            }
+            func incrementSubmit() {
+                lock.lock(); _submitCount += 1; lock.unlock()
+            }
+            func waitForRelease() async {
+                let startedCont: CheckedContinuation<Void, Never>?
+                lock.lock()
+                _entered = true
+                startedCont = _started
+                _started = nil
+                lock.unlock()
+                startedCont?.resume()
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    lock.lock()
+                    if _released {
+                        lock.unlock()
+                        cont.resume()
+                    } else {
+                        _release = cont
+                        lock.unlock()
+                    }
+                }
+            }
+            func waitEntered() async {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    lock.lock()
+                    if _entered {
+                        lock.unlock()
+                        cont.resume()
+                    } else {
+                        _started = cont
+                        lock.unlock()
+                    }
+                }
+            }
+            func release() {
+                let cont: CheckedContinuation<Void, Never>?
+                lock.lock()
+                _released = true
+                cont = _release
+                _release = nil
+                lock.unlock()
+                cont?.resume()
+            }
+        }
+        let gate = RenameGate()
+        let vmStale = DailyGameGroupBoardViewModel12619(
+            loader: { code, day in
+                DailyGameGroupBoardResponse12619(
+                    day: day ?? "2026-12-21",
+                    editionCode: "2026-12-21",
+                    groupCode: code,
+                    entries: []
+                )
+            },
+            submitter: { code, submission in
+                gate.incrementSubmit()
+                return self.makeBoardResponse(groupCode: code, nickname: submission.nickname, entryId: 962, packVersion: "pv-v1")
+            },
+            renamer: { _, _, _, _ in
+                await gate.waitForRelease()
+                throw APIError.httpError(statusCode: 409, body: nested409)
+            },
+            snapshotStore: storeStale
+        )
+        let renameTask = Task {
+            await vmStale.commitSendName15642Detailed(
+                dayPT: "2026-12-21",
+                answers: [0, 1, 64],
+                stepTimes: [5, 5, 5],
+                incomingGroupCode: "r409stl545",
+                rawName: "Riley",
+                store: storeStale,
+                packVersion: "pv-v1"
+            )
+        }
+        await gate.waitEntered()
+        // Concurrent load bumps submitGeneration so rename returns staleIgnored.
+        await vmStale.load(groupCode: "r409stl545", day: "2026-12-21")
+        gate.release()
+        let staleRes = await renameTask.value
+        XCTAssertTrue(staleRes.staleIgnored)
+        XCTAssertTrue(vmStale.isPackVersionRejected545(packVersion: "pv-v1", dayPT: "2026-12-21"))
+
+        let blockedAuto = await vmStale.autoAddFinishedScoreDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [5, 5, 5],
+            incomingGroupCode: "r409stl545",
+            store: storeStale,
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(blockedAuto.posted)
+        XCTAssertTrue(blockedAuto.packChanged)
+        XCTAssertEqual(gate.submitCount, 0)
+    }
+
+    func testRestoredAccountGroupCodeOverridesPriorKeptGroupOnAutoSync545() async throws {
+        let dayPT = "2026-12-21"
+        let edition = makeEdition(day: dayPT, packVersion: "pv-v1")
+        let accountJSON = Data(#"""
+        {
+          "day_pt": "2026-12-21",
+          "daily_played": true,
+          "daily_days_played": 2,
+          "daily_streak": 2,
+          "daily_game": {
+            "day_pt": "2026-12-21",
+            "client_game_id": "web-daily-2026-12-21",
+            "edition_code": "2026-12-21",
+            "board_entry_id": null,
+            "step_times": [5, 5, 5],
+            "meta_json": { "pack_version": "pv-v1", "group_code": "restoredx5" },
+            "answers": [
+              {"card_index": 0, "card_id": "inv-c1", "guess_value": 0},
+              {"card_index": 1, "card_id": "inv-c2", "guess_value": 1},
+              {"card_index": 2, "card_id": "inv-c3", "guess_value": 64}
+            ]
+          }
+        }
+        """#.utf8)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Call545AccountOrigin.self]
+        Call545AccountOrigin.handler = { req in
+            if req.url?.path == "/api/guess/me/stats" {
+                return (200, Data(#"{"available":false,"days_played":0,"current_streak":0,"best_streak":0,"accuracy_by_topic":{},"recent_plays":[]}"#.utf8))
+            }
+            return (200, accountJSON)
+        }
+        let api = APIClient(session: URLSession(configuration: config))
+        let formatter = ISO8601DateFormatter()
+        let packDate = try XCTUnwrap(formatter.date(from: "\(dayPT)T18:00:00Z"))
+
+        let vm = DailyGameViewModel12619(
+            loader: { edition },
+            tracker: makeIsolatedTracker(),
+            anonymousBackTomorrowRecorder: { _ in },
+            runClockLoop: false
+        )
+        await vm.load(restoreSavedCompletion: false, expectedDayPT: dayPT)
+        await vm.refreshForPlayDoor(accountUserID: "user-545-target", date: packDate, api: api)
+        XCTAssertEqual(vm.restoredAccountGame?.metaJson?.groupCode, "restoredx5")
+        XCTAssertNil(vm.restoredAccountGame?.boardEntryId)
+
+        let store = makeIsolatedStore()
+        store.saveKeptGroupCode("priory545g")
+        let recorder = SendRecorder()
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: makeIsolatedTracker(),
+            submitter: { code, submission in
+                recorder.calls.append((code, submission))
+                return self.makeBoardResponse(groupCode: code, nickname: submission.nickname, entryId: 970, packVersion: "pv-v1")
+            },
+            codeGenerator: { "fallback545" },
+            playerNumberGenerator: { 5450 }
+        )
+        let syncSuite = "Call545Acct.\(UUID().uuidString)"
+        createdSuiteNames.append(syncSuite)
+        let syncDefaults = UserDefaults(suiteName: syncSuite)!
+        syncDefaults.removePersistentDomain(forName: syncSuite)
+        let syncStore = DailyGameAccountSyncStore15290(defaults: syncDefaults)
+        let accountSync = DailyGameAccountSyncController15290(
+            store: syncStore,
+            saveHandler: { payload in
+                DailyGameSyncSaveResponse15290(
+                    status: "saved",
+                    game: DailyGameSyncedGame15290(
+                        id: 1,
+                        gameKind: payload.gameKind,
+                        dayPt: payload.dayPt,
+                        clientGameId: payload.clientGameId,
+                        editionCode: payload.editionCode,
+                        boardEntryId: payload.boardEntryId,
+                        score: payload.score,
+                        correctCount: payload.correctCount,
+                        cardsCount: payload.cardsCount,
+                        avgMiss: payload.avgMiss,
+                        stepTimes: payload.stepTimes,
+                        completedAt: nil
+                    )
+                )
+            },
+            carryInHandler: { items in
+                DailyGameSyncCarryInResponse15290(
+                    savedCount: items.count,
+                    alreadySavedCount: 0,
+                    keptExistingDailyCount: 0,
+                    results: []
+                )
+            }
+        )
+        let view = DailyGameView12619(
+            vm: vm,
+            isSignedIn: true,
+            accountUserId: "user-545-target",
+            playerName: nil,
+            groupBoardVM: DailyGameGroupBoardViewModel12619(
+                loader: { code, day in
+                    DailyGameGroupBoardResponse12619(day: day ?? dayPT, editionCode: edition.pack.code, groupCode: code, entries: [])
+                },
+                snapshotStore: store
+            ),
+            groupStore: store,
+            publicBoardVM: DailyGamePublicBoardViewModel12619(
+                loader: { day, page, pageSize, _ in
+                    DailyGamePublicBoardResponse12619(
+                        day: day ?? dayPT,
+                        editionCode: edition.pack.code,
+                        totalCount: 0,
+                        page: page,
+                        pageSize: pageSize,
+                        totalPages: 1,
+                        entries: []
+                    )
+                },
+                snapshotStore: store
+            ),
+            accountSyncController: accountSync,
+            boardAutoSender: sender
+        )
+        await view.autoSyncFinishedBoard(pack: edition.pack)
+        XCTAssertEqual(recorder.calls.count, 1)
+        XCTAssertEqual(recorder.calls.first?.groupCode, "restoredx5", "Restored account groupCode must override prior-day kept groupCode on auto-sync")
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {

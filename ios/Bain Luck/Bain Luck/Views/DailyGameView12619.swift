@@ -2894,6 +2894,7 @@ struct DailyGameView12619: View {
     private func activeBoardDisplayNickname(for groupCode: String? = nil) -> String? {
         if let code = groupCode ?? activeGroupBoardCode,
            let dayPT = currentBoardDayPT,
+           groupStore.hasSubmitted(groupCode: code, dayPT: dayPT, packVersion: vm.playedPackVersion),
            let submitted = groupStore.submittedNickname(groupCode: code, dayPT: dayPT) {
             return submitted
         }
@@ -2919,7 +2920,7 @@ struct DailyGameView12619: View {
            vm.restoredAccountGame?.boardEntryId != nil {
             return false
         }
-        if groupStore.hasSubmitted(groupCode: code, dayPT: day) {
+        if groupStore.hasSubmitted(groupCode: code, dayPT: day, packVersion: vm.playedPackVersion) {
             return false
         }
         let knownPublicSelfId: Int? = {
@@ -2949,7 +2950,9 @@ struct DailyGameView12619: View {
            groupCode == code {
             return true
         }
-        return groupStore.hasSubmittedAnyBoard(dayPT: day)
+        return groupStore.submittedGroupCodes(dayPT: day).contains {
+            groupStore.hasSubmitted(groupCode: $0, dayPT: day, packVersion: vm.playedPackVersion)
+        }
     }
 
     private var currentPublicBoardPage: Int {
@@ -4126,9 +4129,10 @@ struct DailyGameView12619: View {
            let activeCode = activeGroupBoardCode,
            !isPendingJoinBoard(for: activeCode) {
             let dayPT = vm.edition?.day ?? pack.id
+            let hasCurrentRunReceipt = groupStore.hasSubmitted(groupCode: activeCode, dayPT: dayPT, packVersion: vm.playedPackVersion)
             let hasExplicitName = groupStore.hasExplicitBoardName || savedBoardNameState != nil
-            let entryId = groupStore.submittedEntryId(groupCode: activeCode, dayPT: dayPT)
-            let entryKey = groupStore.submittedEntryKey(groupCode: activeCode, dayPT: dayPT)
+            let entryId = hasCurrentRunReceipt ? groupStore.submittedEntryId(groupCode: activeCode, dayPT: dayPT) : nil
+            let entryKey = hasCurrentRunReceipt ? groupStore.submittedEntryKey(groupCode: activeCode, dayPT: dayPT) : nil
             let standInName = activeBoardDisplayNickname(for: activeCode)
             let showRealCard = !hasExplicitName
                 && entryId != nil
@@ -4193,6 +4197,11 @@ struct DailyGameView12619: View {
             store: groupStore
         )
         if !res.renamed {
+            if groupBoardVM.lastSubmitWasPackChanged {
+                boardPostPackChangedMessage = groupBoardVM.submissionError
+                    ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+                boardPostError = nil
+            }
             unnamedRenameError858A = groupBoardVM.submissionError ?? "Could not update your name right now."
             return
         }
@@ -4626,7 +4635,7 @@ struct DailyGameView12619: View {
             : nil
         let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode)
             ? groupCode
-            : (keptGroupCodeState ?? restoredGroupCode)
+            : (restoredGroupCode ?? keptGroupCodeState)
         if !isExplicitRetry,
            let incoming,
            isPendingJoinBoard(for: incoming, dayPT: dayPT) {
@@ -4651,10 +4660,12 @@ struct DailyGameView12619: View {
         }
         if !isExplicitRetry,
            vm.restoredAccountGame == nil,
-           groupStore.hasSubmittedAnyBoard(dayPT: dayPT) {
+           groupStore.submittedGroupCodes(dayPT: dayPT).contains(where: {
+               groupStore.hasSubmitted(groupCode: $0, dayPT: dayPT, packVersion: vm.playedPackVersion)
+           }) {
             let fallbackCode = incoming ?? groupStore.submittedGroupCodes(dayPT: dayPT).last
             if let fallbackCode,
-               !groupStore.hasSubmitted(groupCode: fallbackCode, dayPT: dayPT) {
+               !groupStore.hasSubmitted(groupCode: fallbackCode, dayPT: dayPT, packVersion: vm.playedPackVersion) {
                 return
             }
         }
