@@ -778,6 +778,39 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             setStage("intro");
             setError("This set changed. Reopen it from the inbox.");
           }
+        } else if (
+          activeDetail &&
+          (stageRef.current === "guide" ||
+            stageRef.current === "examples" ||
+            stageRef.current === "batch") &&
+          activeDetail.batchId.startsWith("label-drafts-")
+        ) {
+          const refreshedEntry = nextListedProgress.get(activeDetail.batchId);
+          const refreshedGrader =
+            typeof res.grader === "string" && res.grader.trim().length > 0
+              ? res.grader.trim()
+              : null;
+          const ownerGrader =
+            privateDraftOwnerRef.current?.batchId === activeDetail.batchId
+              ? privateDraftOwnerRef.current.grader
+              : activeDetail.grader;
+          const pdGraderBad =
+            isAccountLabeler &&
+            (!refreshedGrader || (ownerGrader !== null && refreshedGrader !== ownerGrader));
+          const pdTotalChanged =
+            refreshedEntry !== undefined &&
+            refreshedEntry.total_items !== activeDetail.totalItems;
+          const pdFinished =
+            refreshedEntry !== undefined &&
+            refreshedEntry.completed_count >= refreshedEntry.total_items;
+          const pdAhead =
+            refreshedEntry !== undefined &&
+            refreshedEntry.completed_count > activeDetail.knownCompleted;
+          if (!refreshedEntry || pdGraderBad || pdTotalChanged || pdFinished || pdAhead) {
+            privateDraftRecoveryBlockedRef.current = true;
+            setPrivateDraftIdentityMissing(true);
+            setError("This set changed or is no longer open for this account. Return to Labeling to reload.");
+          }
         }
         setChanges(res.flagged_changes ?? []);
         setDailyStatusMessage(res.daily_status_message ?? null);
@@ -933,7 +966,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         labelRequestInit(isAccountLabeler ? null : grader),
       );
       const freshItems = freshDetail?.items ?? [];
-      const freshMatchesCurrent = freshItems[0]?.item_key === currentItemKey;
+      const currentPosition = batchDetail.items[itemIdx]?.position;
+      const freshMatchesBatch = freshDetail?.batch_id === batchDetail.batch_id;
+      const freshMatchesTotal = freshDetail?.total_items === batchDetail.total_items;
+      const freshMatchesCompleted = freshDetail?.already_completed === expectedCompleted;
+      const freshMatchesCurrent =
+        freshItems[0]?.item_key === currentItemKey &&
+        freshItems[0]?.position === currentPosition;
       const freshExpected = freshDetail
         ? resolvePrivateDraftExpectedGrader(
             freshDetail,
@@ -943,6 +982,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           )
         : null;
       if (
+        !freshMatchesBatch ||
+        !freshMatchesTotal ||
+        !freshMatchesCompleted ||
         !freshMatchesCurrent ||
         !freshExpected ||
         freshExpected !== nextExpected ||
@@ -1513,6 +1555,21 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setUncertainIdeasItemKey(null);
         setReconcilingIdeasSave(false);
         setReconcileNotice(preservedNoteNotSavedNotice);
+        if (detail.batch_id.startsWith("label-drafts-") && detail.items.length > 0) {
+          const latestListed = listedProgressByBatchRef.current.get(detail.batch_id);
+          const detailCompleted = detail.already_completed ?? 0;
+          if (
+            latestListed &&
+            (latestListed.total_items !== detail.total_items ||
+              latestListed.completed_count >= latestListed.total_items ||
+              latestListed.completed_count > detailCompleted)
+          ) {
+            setBatchDetail(null);
+            setStage("intro");
+            setError("This set changed. Reopen it from the inbox.");
+            return;
+          }
+        }
         const openedPrivateDraftOwner = detail.batch_id.startsWith("label-drafts-")
           ? resolvePrivateDraftExpectedGrader(
               detail,
