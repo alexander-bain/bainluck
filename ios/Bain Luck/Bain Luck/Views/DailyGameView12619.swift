@@ -3197,8 +3197,7 @@ struct DailyGameView12619: View {
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         groupBoardVM.clearSubmissionError()
         if let explicit = savedBoardNameState ?? groupStore.boardName {
-            let boardGen = groupBoardVM.boardRefreshGeneration
-            let result = await groupBoardVM.addScoreToBoard(
+            let result = await groupBoardVM.addScoreToBoardDetailed(
                 dayPT: dayPT,
                 answers: cleanAnswers,
                 stepTimes: vm.submissionStepTimes,
@@ -3207,8 +3206,8 @@ struct DailyGameView12619: View {
                 store: groupStore,
                 packVersion: vm.playedPackVersion
             )
-            guard groupBoardVM.boardRefreshGeneration == boardGen else { return }
-            if groupBoardVM.lastSubmitWasPackChanged {
+            guard !result.staleIgnored else { return }
+            if result.packChanged {
                 boardPostPackChangedMessage = groupBoardVM.submissionError
                     ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
                 boardPostError = nil
@@ -3234,8 +3233,7 @@ struct DailyGameView12619: View {
                 await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
             }
         } else {
-            let boardGen = groupBoardVM.boardRefreshGeneration
-            let result = await groupBoardVM.autoAddFinishedScore(
+            let result = await groupBoardVM.autoAddFinishedScoreDetailed(
                 dayPT: dayPT,
                 answers: cleanAnswers,
                 stepTimes: vm.submissionStepTimes,
@@ -3243,8 +3241,8 @@ struct DailyGameView12619: View {
                 store: groupStore,
                 packVersion: vm.playedPackVersion
             )
-            guard groupBoardVM.boardRefreshGeneration == boardGen else { return }
-            if groupBoardVM.lastSubmitWasPackChanged {
+            guard !result.staleIgnored else { return }
+            if result.packChanged {
                 boardPostPackChangedMessage = groupBoardVM.submissionError
                     ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
                 boardPostError = nil
@@ -4173,8 +4171,7 @@ struct DailyGameView12619: View {
 
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
-        let boardGen = groupBoardVM.boardRefreshGeneration
-        let result = await groupBoardVM.commitSendName15642(
+        let result = await groupBoardVM.commitSendName15642Detailed(
             dayPT: dayPT,
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
@@ -4183,8 +4180,8 @@ struct DailyGameView12619: View {
             store: groupStore,
             packVersion: vm.playedPackVersion
         )
-        guard groupBoardVM.boardRefreshGeneration == boardGen else { return }
-        if groupBoardVM.lastSubmitWasPackChanged {
+        guard !result.staleIgnored else { return }
+        if result.packChanged {
             boardPostPackChangedMessage = groupBoardVM.submissionError
                 ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
             boardPostError = nil
@@ -4193,6 +4190,10 @@ struct DailyGameView12619: View {
         }
         if result.blockedByNameError {
             sendNameError15642 = groupBoardVM.submissionError ?? DailyGameCopy12619.sendNameInvalidError
+            return
+        }
+        guard result.posted else {
+            sendNameError15642 = groupBoardVM.submissionError ?? "Could not update your name right now."
             return
         }
 
@@ -4586,14 +4587,8 @@ struct DailyGameView12619: View {
             pastedEarlierBoard = earlier
             return nil
         }
-        groupStore.saveKeptGroupCode(parsed.groupCode)
-        keptGroupCodeState = parsed.groupCode
-        if let sender = parsed.senderNickname {
-            groupStore.saveSenderNickname(sender, forGroupCode: parsed.groupCode)
-        }
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
-        let boardGen = groupBoardVM.boardRefreshGeneration
-        let result = await groupBoardVM.autoAddFinishedScore(
+        let result = await groupBoardVM.autoAddFinishedScoreDetailed(
             dayPT: dayPT,
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
@@ -4601,17 +4596,28 @@ struct DailyGameView12619: View {
             store: groupStore,
             packVersion: vm.playedPackVersion
         )
-        guard groupBoardVM.boardRefreshGeneration == boardGen else { return nil }
-        if groupBoardVM.lastSubmitWasPackChanged {
-            boardPostPackChangedMessage = groupBoardVM.submissionError
+        guard !result.staleIgnored else { return nil }
+        if result.packChanged {
+            let msg = groupBoardVM.submissionError
                 ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+            boardPostPackChangedMessage = msg
             boardPostError = nil
-            return nil
+            return msg
         }
+        guard result.posted else {
+            return groupBoardVM.submissionError ?? "Could not join that group right now."
+        }
+        groupStore.saveKeptGroupCode(result.groupCode)
+        if let sender = parsed.senderNickname {
+            groupStore.saveSenderNickname(sender, forGroupCode: result.groupCode)
+        }
+        keptGroupCodeState = result.groupCode
         activeBoardNicknameState = result.nickname
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
-        if case .loaded(let loaded) = groupBoardVM.state, loaded.groupCode == result.groupCode {
+        if case .loaded(let loaded) = groupBoardVM.state,
+           loaded.groupCode == result.groupCode,
+           loaded.day == dayPT {
             // Already updated from submitter response.
         } else {
             await groupBoardVM.load(groupCode: result.groupCode, day: dayPT)
@@ -4641,8 +4647,7 @@ struct DailyGameView12619: View {
         let shareCode: String
         let shareNickname: String?
         if persistExplicitName {
-            let boardGen = groupBoardVM.boardRefreshGeneration
-            let result = await groupBoardVM.prepareChallengeSend(
+            let result = await groupBoardVM.prepareChallengeSendDetailed(
                 dayPT: dayPT,
                 answers: cleanAnswers,
                 stepTimes: vm.submissionStepTimes,
@@ -4651,8 +4656,8 @@ struct DailyGameView12619: View {
                 store: groupStore,
                 packVersion: vm.playedPackVersion
             )
-            guard groupBoardVM.boardRefreshGeneration == boardGen else { return }
-            if groupBoardVM.lastSubmitWasPackChanged {
+            guard !result.staleIgnored else { return }
+            if result.packChanged {
                 boardPostPackChangedMessage = groupBoardVM.submissionError
                     ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
                 boardPostError = nil
@@ -4668,8 +4673,7 @@ struct DailyGameView12619: View {
             shareCode = result.groupCode
             shareNickname = groupStore.boardName
         } else {
-            let boardGen = groupBoardVM.boardRefreshGeneration
-            let result = await groupBoardVM.autoAddFinishedScore(
+            let result = await groupBoardVM.autoAddFinishedScoreDetailed(
                 dayPT: dayPT,
                 answers: cleanAnswers,
                 stepTimes: vm.submissionStepTimes,
@@ -4677,8 +4681,8 @@ struct DailyGameView12619: View {
                 store: groupStore,
                 packVersion: vm.playedPackVersion
             )
-            guard groupBoardVM.boardRefreshGeneration == boardGen else { return }
-            if groupBoardVM.lastSubmitWasPackChanged {
+            guard !result.staleIgnored else { return }
+            if result.packChanged {
                 boardPostPackChangedMessage = groupBoardVM.submissionError
                     ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
                 boardPostError = nil
@@ -4722,8 +4726,7 @@ struct DailyGameView12619: View {
         guard let pack = vm.pack else { return }
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
-        let boardGen = groupBoardVM.boardRefreshGeneration
-        let result = await groupBoardVM.addScoreToBoard(
+        let result = await groupBoardVM.addScoreToBoardDetailed(
             dayPT: dayPT,
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
@@ -4732,8 +4735,8 @@ struct DailyGameView12619: View {
             store: groupStore,
             packVersion: vm.playedPackVersion
         )
-        guard groupBoardVM.boardRefreshGeneration == boardGen else { return }
-        if groupBoardVM.lastSubmitWasPackChanged {
+        guard !result.staleIgnored else { return }
+        if result.packChanged {
             boardPostPackChangedMessage = groupBoardVM.submissionError
                 ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
             boardPostError = nil

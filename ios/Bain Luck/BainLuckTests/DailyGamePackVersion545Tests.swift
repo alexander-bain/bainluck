@@ -1465,6 +1465,198 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         XCTAssertEqual(vm.playedPackVersion, "pv-b")
         XCTAssertTrue(vm.answers.isEmpty, "Late account read after PT rollover must not load day A partial under day B")
     }
+
+    // MARK: - Checker 7909257353 regressions (`JOIN_SELF_REFRESH`, `STALE_RENAME_SHARE`, `422 EXTRA_FORBIDDEN`)
+
+    func testJoinFriendBoardDoesNotPersistKeptGroupBeforePostSucceedsOrOnPackChanged() async {
+        // Nested 409 daily_pack_changed on Join Y must keep settled group X unchanged and return packChanged = true.
+        let storeFail = makeIsolatedStore()
+        storeFail.saveKeptGroupCode("grp545xxx")
+        var checkedKeptDuringPost: String?
+        let vmFail = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in
+                checkedKeptDuringPost = storeFail.keptGroupCode
+                throw APIError.httpError(
+                    statusCode: 409,
+                    body: #"{"detail":{"reason":"daily_pack_changed","day":"2026-12-21","message":"Today's game was updated."}}"#
+                )
+            }
+        )
+        let failRes = await vmFail.autoAddFinishedScoreDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "grp545yyy",
+            store: storeFail,
+            playerNumberGenerator: { 4100 },
+            packVersion: "pv-v1"
+        )
+        XCTAssertEqual(checkedKeptDuringPost, "grp545xxx", "Join Y must not persist Y as kept group before POST succeeds")
+        XCTAssertFalse(failRes.posted)
+        XCTAssertTrue(failRes.packChanged)
+        XCTAssertFalse(failRes.staleIgnored)
+        XCTAssertEqual(storeFail.keptGroupCode, "grp545xxx")
+        XCTAssertFalse(storeFail.hasSubmitted(groupCode: "grp545yyy", dayPT: "2026-12-21"))
+
+        // Matching success on Join Y persists Y only after POST succeeds and does not mark itself stale.
+        let storeOK = makeIsolatedStore()
+        storeOK.saveKeptGroupCode("grp545xxx")
+        let boardY = makeBoardResponse(groupCode: "grp545yyy", nickname: "Player 4101", packVersion: "pv-v2")
+        let vmOK = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in boardY }
+        )
+        let okRes = await vmOK.autoAddFinishedScoreDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "grp545yyy",
+            store: storeOK,
+            playerNumberGenerator: { 4101 },
+            packVersion: "pv-v2"
+        )
+        XCTAssertTrue(okRes.posted)
+        XCTAssertFalse(okRes.packChanged)
+        XCTAssertFalse(okRes.staleIgnored)
+        XCTAssertEqual(storeOK.keptGroupCode, "grp545yyy")
+        XCTAssertTrue(storeOK.hasSubmitted(groupCode: "grp545yyy", dayPT: "2026-12-21"))
+        XCTAssertEqual(vmOK.state, .loaded(boardY))
+    }
+
+    func testStaleRenameSupersededByJoinYReturnsStaleIgnoredAcrossAllFiveOutcomes() async {
+        let outcomes: [(String, () throws -> DailyGameGroupBoardResponse12619)] = [
+            ("success", { self.makeBoardResponse(groupCode: "grp545ren", nickname: "Morgan", entryId: 901, entryKey: "k901", packVersion: "pv-v2") }),
+            ("name409", { throw APIError.httpError(statusCode: 409, body: Self.duplicateName409Body) }),
+            ("refused422", { throw APIError.httpError(statusCode: 422, body: Self.nicknameRefused422Body) }),
+            ("pack409", { throw APIError.httpError(statusCode: 409, body: Self.nestedPackChangedBody) }),
+            ("server500", { throw APIError.httpError(statusCode: 500, body: "Internal Server Error") }),
+        ]
+
+        for (label, produceResult) in outcomes {
+            let store = makeIsolatedStore()
+            store.saveKeptGroupCode("grp545ren")
+            store.recordSubmitted(groupCode: "grp545ren", dayPT: "2026-12-21", nickname: "Player 1111", entryId: 901, entryKey: "k901")
+
+            var renameCont: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
+            var joinCont: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
+            let vm = DailyGameGroupBoardViewModel12619(
+                submitter: { _, _ in
+                    try await withCheckedThrowingContinuation { cont in
+                        joinCont = cont
+                    }
+                },
+                renamer: { _, _, _, _ in
+                    try await withCheckedThrowingContinuation { cont in
+                        renameCont = cont
+                    }
+                }
+            )
+            let refreshGenBefore = vm.boardRefreshGeneration
+
+            let patchTask = Task {
+                await vm.commitSendName15642Detailed(
+                    dayPT: "2026-12-21",
+                    answers: [0, 1, 64],
+                    stepTimes: [10, 12, 14],
+                    incomingGroupCode: "grp545ren",
+                    rawName: "Morgan",
+                    store: store,
+                    packVersion: "pv-v2"
+                )
+            }
+            await Task.yield()
+            let joinTask = Task {
+                await vm.autoAddFinishedScoreDetailed(
+                    dayPT: "2026-12-21",
+                    answers: [0, 1, 64],
+                    stepTimes: [10, 12, 14],
+                    incomingGroupCode: "grp545yyy",
+                    store: store,
+                    playerNumberGenerator: { 4200 },
+                    packVersion: "pv-v2"
+                )
+            }
+            await Task.yield()
+            // Join Y increments submitGeneration without changing boardRefreshGeneration.
+            XCTAssertEqual(vm.boardRefreshGeneration, refreshGenBefore)
+
+            do {
+                let b = try produceResult()
+                renameCont?.resume(returning: b)
+            } catch {
+                renameCont?.resume(throwing: error)
+            }
+            let patchRes = await patchTask.value
+            XCTAssertTrue(patchRes.staleIgnored, "[\(label)] superseded PATCH must return staleIgnored = true")
+            XCTAssertFalse(patchRes.posted, "[\(label)] superseded PATCH must return posted = false")
+            XCTAssertFalse(patchRes.blockedByNameError)
+            XCTAssertFalse(patchRes.packChanged)
+            XCTAssertNil(store.boardName, "[\(label)] stale PATCH must not save boardName")
+            XCTAssertFalse(store.hasAnsweredSendNameAsk, "[\(label)] stale PATCH must not mark ask answered")
+
+            joinCont?.resume(returning: makeBoardResponse(groupCode: "grp545yyy", nickname: "Player 4200", packVersion: "pv-v2"))
+            let joinRes = await joinTask.value
+            XCTAssertTrue(joinRes.posted, "[\(label)] newer Join Y must still succeed")
+        }
+    }
+
+    func testExtraForbidden422WithoutOverlapRoutesToGenericFailureWithoutNameChanges() async {
+        let extraForbiddenBody =
+            #"{"detail":[{"type":"extra_forbidden","loc":["body","pack_version"],"msg":"Extra inputs are not permitted"}]}"#
+        let store = makeIsolatedStore()
+        store.saveBoardName("Casey")
+
+        let vm = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in
+                throw APIError.httpError(statusCode: 422, body: extraForbiddenBody)
+            }
+        )
+
+        let manualRes = await vm.addScoreToBoardDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            groupCode: "extra545mn",
+            boardName: "Casey",
+            store: store,
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(manualRes.posted)
+        XCTAssertFalse(manualRes.blockedByNameError)
+        XCTAssertFalse(manualRes.packChanged)
+        XCTAssertFalse(manualRes.staleIgnored)
+        XCTAssertEqual(vm.submissionError, "Could not add your score right now.")
+        XCTAssertEqual(store.boardName, "Casey")
+
+        let autoRes = await vm.autoAddFinishedScoreDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "extra545au",
+            store: store,
+            playerNumberGenerator: { 4300 },
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(autoRes.posted)
+        XCTAssertFalse(autoRes.packChanged)
+        XCTAssertFalse(autoRes.staleIgnored)
+        XCTAssertEqual(store.boardName, "Casey")
+
+        let sendRes = await vm.commitSendName15642Detailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "extra545sn",
+            rawName: "Morgan",
+            store: store,
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(sendRes.posted)
+        XCTAssertFalse(sendRes.blockedByNameError)
+        XCTAssertFalse(sendRes.packChanged)
+        XCTAssertFalse(sendRes.staleIgnored)
+        XCTAssertEqual(store.boardName, "Casey")
+        XCTAssertFalse(store.hasAnsweredSendNameAsk)
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {
