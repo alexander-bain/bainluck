@@ -22954,3 +22954,136 @@ def test_d889_check_dnpl_alert_task_passes_independent_live_market_reader(monkey
     assert res == {"status": "ok"}
     assert seen["read_active_live_markets"] is mon_mod.read_active_live_markets_by_venue
 
+
+@pytest.mark.asyncio
+async def test_d889_health_exposes_monitor_alert_and_clear_without_heartbeat_urls(monkeypatch):
+    for env_name in (
+        HEARTBEAT_ENV_VAR,
+        UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR,
+        STARTUP_REBIND_HEARTBEAT_ENV_VAR,
+    ):
+        monkeypatch.delenv(env_name, raising=False)
+
+    class _PingableFakeRedis(_FakeRedis):
+        def ping(self):
+            return True
+
+    class _FakeConn:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def execute(self, _stmt):
+            return None
+
+    class _FakeEngine:
+        def connect(self):
+            return _FakeConn()
+
+    import app.routes.health as health_route
+    import app.services.database as db_mod
+
+    r = _PingableFakeRedis()
+    monkeypatch.setattr(db_mod, "engine", _FakeEngine())
+    monkeypatch.setattr(redis_state_mod, "get_redis_client", lambda: r)
+
+    # Seed continuous healthy state with activity start at T0.
+    active = {"kalshi": 1, "polymarket": 0}
+    r.data[MONITOR_STATE_REDIS_KEY] = json.dumps(
+        {
+            "sources": {"kalshi": {"active_markets_since": T0.isoformat()}},
+            "active_outage": False,
+            "monitor_instance_id": "d889-health-inst",
+            "state_updated_at": (T0 + timedelta(seconds=241)).isoformat(),
+            "state_updated_at_ms": int((T0 + timedelta(seconds=241)).timestamp() * 1000),
+            "state_token": "tok-health-0",
+        }
+    )
+
+    # Alert tick at 301s with NO ping overrides and ALL heartbeat URLs unset.
+    t_301 = T0 + timedelta(seconds=301)
+    _seed_d889_redis(
+        r,
+        t_301,
+        kalshi_receipt=_d889_receipt("kalshi", t_301),
+        poly_receipt=_d889_receipt("polymarket", t_301),
+    )
+    res_alert = run_dnpl_alert_check(r, now=t_301, active_live_markets=active)
+    assert res_alert["status"] == "alert"
+    assert res_alert["category"] == "active_market_silence"
+    assert res_alert["fail_ping_attempted"] is True
+    assert res_alert["fail_ping_delivered"] is False
+
+    # Existing read_preview_authority_health carries computed alert + reason.
+    pa_alert = read_preview_authority_health(r, now=t_301)
+    assert pa_alert["stop_reported"] is False
+    assert pa_alert["monitor_alert"] == {
+        "active": True,
+        "category": "active_market_silence",
+        "reason": "active_markets_without_live_blend",
+        "opened_at": t_301.isoformat(),
+        "updated_at": t_301.isoformat(),
+        "sources": ["kalshi"],
+    }
+
+    # Existing /api/health returns HTTP 200 status="ok" (ordinary committed path healthy)
+    # while exposing preview_authority.monitor_alert.
+    resp_alert = await health_route.api_health_check()
+    assert resp_alert.status_code == 200
+    body_alert = json.loads(resp_alert.body)
+    assert body_alert["status"] == "ok"
+    assert body_alert["preview_authority"]["monitor_alert"]["active"] is True
+    assert body_alert["preview_authority"]["monitor_alert"]["category"] == "active_market_silence"
+    assert (
+        body_alert["preview_authority"]["monitor_alert"]["reason"]
+        == "active_markets_without_live_blend"
+    )
+    assert body_alert["preview_authority"]["monitor_alert"]["sources"] == ["kalshi"]
+
+    # Recovery tick at 365s with real post-outage live blend on kalshi (heartbeat URLs still unset).
+    t_365 = T0 + timedelta(seconds=365)
+    blend_rec = T0 + timedelta(seconds=360)
+    _seed_d889_redis(
+        r,
+        t_365,
+        kalshi_receipt=_d889_receipt(
+            "kalshi",
+            t_365,
+            published=2,
+            live_blends_published=2,
+            last_live_blend_published_at=blend_rec,
+        ),
+        poly_receipt=_d889_receipt("polymarket", t_365),
+        kalshi_live={
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": 5,
+            "frames_published_total": 12,
+            "last_frame_published_at": blend_rec.isoformat(),
+            "dyno": "worker-ws.1",
+        },
+    )
+    res_clear = run_dnpl_alert_check(r, now=t_365, active_live_markets=active)
+    assert res_clear["status"] == "ok", res_clear
+
+    pa_clear = read_preview_authority_health(r, now=t_365)
+    assert pa_clear["monitor_alert"] == {
+        "active": False,
+        "category": None,
+        "reason": None,
+        "opened_at": None,
+        "updated_at": t_365.isoformat(),
+        "sources": [],
+    }
+    resp_clear = await health_route.api_health_check()
+    assert resp_clear.status_code == 200
+    body_clear = json.loads(resp_clear.body)
+    assert body_clear["status"] == "ok"
+    assert body_clear["preview_authority"]["monitor_alert"]["active"] is False
+    assert body_clear["preview_authority"]["monitor_alert"]["category"] is None
+    assert body_clear["preview_authority"]["monitor_alert"]["reason"] is None
+    assert body_clear["preview_authority"]["monitor_alert"]["sources"] == []
+
+

@@ -596,16 +596,29 @@ local function healthy_clears_active_outage(cur_st, nxt_st)
       if n_src == nil then
         return false
       end
-      local ws = iso_key(n_src.clean_window_start)
-      local pa = iso_key(n_src.clean_published_at)
-      if fk ~= nil and (ws == nil or pa == nil or ws < fk or pa <= fk) then
-        return false
-      end
-      if rfl_k ~= nil and (pa == nil or pa <= rfl_k) then
-        return false
-      end
-      if rfr_k ~= nil and (ws == nil or ws < rfr_k) then
-        return false
+      local src_own_floor = (c_src ~= nil) and (
+        iso_key(c_src.last_failure_at) ~= nil
+        or iso_key(c_src.receipt_recovery_after) ~= nil
+      ) or false
+      if cur_st.outage_category == 'active_market_silence'
+         and not src_own_floor
+         and rfl_k == nil
+         and rfr_k == nil
+         and n_src.quiet_idle_ok == true then
+        -- Unaffected idle venue (0 active live markets, quiet_period_ok) need not
+        -- publish a post-outage blend to clear another venue's active_market_silence.
+      else
+        local ws = iso_key(n_src.clean_window_start)
+        local pa = iso_key(n_src.clean_published_at)
+        if fk ~= nil and (ws == nil or pa == nil or ws < fk or pa <= fk) then
+          return false
+        end
+        if rfl_k ~= nil and (pa == nil or pa <= rfl_k) then
+          return false
+        end
+        if rfr_k ~= nil and (ws == nil or ws < rfr_k) then
+          return false
+        end
       end
     end
   end
@@ -968,6 +981,18 @@ def _healthy_clears_active_outage(existing: dict[str, Any], incoming: dict[str, 
         n_src = inc_sources.get(src) if isinstance(inc_sources.get(src), dict) else None
         if n_src is None:
             return False
+        src_own_floor = c_src is not None and (
+            _parse_iso_dt(c_src.get("last_failure_at")) is not None
+            or _parse_iso_dt(c_src.get("receipt_recovery_after")) is not None
+        )
+        if (
+            existing.get("outage_category") == "active_market_silence"
+            and not src_own_floor
+            and rfl_dt is None
+            and rfr_dt is None
+            and n_src.get("quiet_idle_ok") is True
+        ):
+            continue
         ws = _parse_iso_dt(n_src.get("clean_window_start"))
         pa = _parse_iso_dt(n_src.get("clean_published_at"))
         if src_floor is not None and (ws is None or pa is None or ws < src_floor or pa <= src_floor):
@@ -2712,6 +2737,7 @@ def evaluate_dnpl_alert(
             "outage_opened_at": prev.get("outage_opened_at"),
             "recovery_after": prev.get("recovery_after"),
             "outage_category": prev.get("outage_category"),
+            "outage_reason": prev.get("outage_reason") or "missing_source_health",
             "outage_fingerprint": "unavailable_evidence",
             "clean_recovery_floor": None,
             "clean_published_floor": None,
@@ -2761,6 +2787,13 @@ def evaluate_dnpl_alert(
             rcpt = _decode_json_dict(receipts_map.get(src))
             ws = _parse_iso_dt(rcpt.get("window_start")) if isinstance(rcpt, dict) else None
             we = _parse_iso_dt(rcpt.get("window_end")) if isinstance(rcpt, dict) else None
+            if (
+                s_res.get("category") == "quiet_period_ok"
+                and s_res.get("active_live_markets") == 0
+            ):
+                next_sources[src]["quiet_idle_ok"] = True
+            else:
+                next_sources[src].pop("quiet_idle_ok", None)
             if (
                 s_res.get("bound") is True
                 and s_res.get("category") != "quiet_period_ok"
@@ -2818,6 +2851,7 @@ def evaluate_dnpl_alert(
             "outage_opened_at": None,
             "recovery_after": None,
             "outage_category": None,
+            "outage_reason": None,
             "outage_fingerprint": None,
             "clean_recovery_floor": clean_recovery_floor,
             "clean_published_floor": clean_published_floor,
@@ -2874,6 +2908,7 @@ def evaluate_dnpl_alert(
     for ns in next_sources.values():
         ns.pop("clean_window_start", None)
         ns.pop("clean_published_at", None)
+        ns.pop("quiet_idle_ok", None)
 
     prev_cat = prev.get("outage_category")
     escalation_cat = (
@@ -2882,6 +2917,22 @@ def evaluate_dnpl_alert(
         else None
     )
     next_cat = escalation_cat or prev_cat or overall
+    primary_reason = next(
+        (
+            src_results[src].get("reason")
+            for src in failing
+            if src_results[src].get("category") == overall and src_results[src].get("reason")
+        ),
+        None,
+    ) or next(
+        (src_results[src].get("reason") for src in failing if src_results[src].get("reason")),
+        None,
+    )
+    next_reason = (
+        primary_reason
+        if (not prev_active or escalation_cat is not None)
+        else (prev.get("outage_reason") or primary_reason)
+    )
     fingerprint = f"{escalation_cat if escalation_cat is not None else overall}:{','.join(sorted(failing))}"
     next_state = {
         "sources": next_sources,
@@ -2889,6 +2940,7 @@ def evaluate_dnpl_alert(
         "outage_opened_at": prev.get("outage_opened_at"),
         "recovery_after": prev.get("recovery_after"),
         "outage_category": next_cat,
+        "outage_reason": next_reason,
         "outage_fingerprint": fingerprint,
         "clean_recovery_floor": None,
         "clean_published_floor": None,
@@ -3327,7 +3379,12 @@ def run_dnpl_alert_check(
 
     future_live_markers: dict[str, datetime] = {}
     health = (
-        read_preview_authority_health(redis_client, now=now, future_live_out=future_live_markers)
+        read_preview_authority_health(
+            redis_client,
+            now=now,
+            future_live_out=future_live_markers,
+            include_monitor_alert=False,
+        )
         if redis_client is not None
         else None
     )
@@ -3874,6 +3931,7 @@ def run_dnpl_alert_check(
             next_state["outage_opened_at"] = outage_anchor.isoformat()
             next_state["recovery_after"] = outage_anchor.isoformat()
             next_state["outage_category"] = result["category"]
+            next_state["outage_reason"] = result["next_state"].get("outage_reason")
             next_state["fail_acknowledged"] = False
             next_state["fail_attempts"] = 0
         else:
@@ -3896,6 +3954,7 @@ def run_dnpl_alert_check(
                     else outage_anchor.isoformat()
                 )
                 next_state["outage_category"] = escalation_cat
+                next_state["outage_reason"] = result["next_state"].get("outage_reason")
                 next_state["fail_acknowledged"] = False
                 next_state["fail_attempts"] = 0
             else:
@@ -3905,6 +3964,10 @@ def run_dnpl_alert_check(
                 else:
                     next_state["recovery_after"] = prev_recovery_after or prev_opened_at or now.isoformat()
                 next_state["outage_category"] = prev_category or result["category"]
+                next_state["outage_reason"] = (
+                    previous_state.get("outage_reason")
+                    or result["next_state"].get("outage_reason")
+                )
                 next_state["fail_acknowledged"] = prev_acked
                 next_state["fail_attempts"] = prev_attempts
             if uncertain_ok_active:
