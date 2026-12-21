@@ -245,6 +245,16 @@ def test_partial_catalog_never_enables_dense_features(
         return original(self, items)
 
     monkeypatch.setattr(engine.B0_Random, "predict", check_blind)
+    # Identical primary entities now form a single exposure component.
+    # Keep that negative control, then make independent entities for the
+    # separate test of partial inputs and blind model features.
+    assert (
+        ev.run_single_cv_benchmark(path, save_to_db=False)["status"]
+        == "insufficient_data"
+    )
+    rows[:] = [
+        replace(row, primary_entity=f"subject-{i}") for i, row in enumerate(rows)
+    ]
     result = ev.run_single_cv_benchmark(path, save_to_db=False)
     assert result["use_cached_traits"] is result["use_tier1"] is False
     assert "E1_SingleStack_vs_B2_FunRank_Hashed" in result["comparisons"]

@@ -1516,6 +1516,9 @@ def _identity_tokens(item: MarketItem) -> Iterable[tuple[str, str]]:
         value = getattr(item, field)
         if value:
             yield field, subject_key(value) if field == "alias_subject_id" else str(value)
+    primary = subject_key(item.primary_entity)
+    if primary and primary != "unknown":
+        yield "alias_subject_id", primary
     if item.source and item.external_id:
         yield "market", json.dumps([item.source, item.external_id])
     if item.normalized_title():

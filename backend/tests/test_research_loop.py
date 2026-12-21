@@ -808,3 +808,30 @@ def test_wave2_predicate_cap_e2_ranker_and_engagement_guard() -> None:
     fit_info = ranker.fit(labeled)
     assert fit_info["status"] == "ok"
     assert ranker.weights
+
+
+def test_generated_alias_and_plain_semantic_subject_quarantined():
+    from tools.research_loop import single_engine as engine
+    from tools.research_loop.atomize import _make_alias_subject_id
+    from tools.research_loop.combo_engine import subject_tokens
+    from tools.research_loop.split_guard import excluded_stories
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE market_atoms(atom_id,story_cluster_id,is_sealed_eval,alias_subject_id)")
+    conn.execute("CREATE TABLE atom_semantics(atom_id,primary_entity)")
+    for i in range(256):
+        suffix = chr(97 + i // 16) + chr(97 + i % 16)
+        name = "Quartz Harbor" + suffix
+        alias = _make_alias_subject_id(name + " opens")
+        assert alias.startswith("ent_")
+        held, dev = f"held{i}", f"dev{i}"
+        conn.executemany("INSERT INTO market_atoms VALUES(?,?,?,?)",
+            [(held,held,1,alias),(dev,dev,0,None)])
+        conn.execute("INSERT INTO atom_semantics VALUES(?,?)",(dev,name.lower()))
+        assert subject_tokens({"primary_entity":name}) == subject_tokens({"alias_subject_id":alias})
+    assert len(excluded_stories(conn)) == 512
+    conn.close()
+    items = _probe_rows(3)
+    items[0].alias_subject_id = "ent_quartz_harbor"
+    items[1].primary_entity = "Quartz Harbor"
+    assert engine._make_group_folds(items)[0] == engine._make_group_folds(items)[1]

@@ -435,9 +435,15 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
             current = left | right
             _require(not used.intersection(current), "repeated story or ingredient")
             used.update(current)
-    from .card_faces import check_frozen_faces
+    from .card_faces import check_frozen_faces, visible_key
 
     check_frozen_faces(conn, cards, excluded, batch)
+    for c in cards:
+        if c["right_atom_ids"]:
+            _require(
+                visible_key(c["display"]["left"]) != visible_key(c["display"]["right"]),
+                "identical visible choices",
+            )
     if batch in (1, 2):
         _check_model_ranks(cards, batch)
     if batch == 1:
@@ -571,6 +577,11 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
                     "missing or altered component",
                 )
         duels = [c for c in cards if c["right_atom_ids"]]
+        _require(
+            components and len({c["strongest_model"] for c in duels}) == 1,
+            "one strongest-part model required",
+        )
+        _check_model_ranks(list(components.values()), 3)
         sides = Counter()
         groups = set()
         for c in duels:
@@ -598,7 +609,7 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
             best = min(
                 whole,
                 key=lambda a: (
-                    components[a]["predictions"][model]["rank_in_universe"],
+                    -components[a]["predictions"][model]["utility_score"],
                     a,
                 ),
             )
@@ -941,11 +952,31 @@ def _report(conn, batch, answers):
     arms = defaultdict(Counter)
     votes = Counter()
     decisive = []
+    controls = set()
+    control_votes = Counter()
+    if batch == 3:
+        parent = _get(conn, _study(2))
+        controls = {
+            tuple(c["atom_ids"])
+            for c in parent["cards"]
+            if c["acquisition_arm"] == "matched_random_control"
+        }
     for c, g in answers:
         if c["right_atom_ids"]:
             favored = "left" if len(c["atom_ids"]) > 1 else "right"
             if batch == 5:
                 favored = "left" if c["discover_side"] == "right" else "right"
+            if (
+                batch == 3
+                and tuple(c["atom_ids"] if favored == "left" else c["right_atom_ids"])
+                in controls
+            ):
+                control_votes[
+                    g
+                    if g in ("both", "neither")
+                    else ("whole" if g == favored else "part")
+                ] += 1
+                continue
             if g in ("both", "neither"):
                 votes[g] += 1
             else:
@@ -1003,7 +1034,7 @@ def _report(conn, batch, answers):
     if batch == 3:
         grades = {c["atom_ids"][0]: g for c, g in answers if not c["right_atom_ids"]}
         synergy = defaultdict(Counter)
-        parent = _get(conn, _study(2))
+        control_synergy = defaultdict(Counter)
         blocks = {tuple(b) for b in parent["component_sample"]["blocks"]}
         covered = Counter()
         for row in _check_result(conn, parent):
@@ -1013,7 +1044,8 @@ def _report(conn, batch, answers):
             _require(all(k in grades for k in members), "incomplete part responses")
             covered["pair" if len(members) == 2 else "set"] += 1
             if all(grades.get(aid) in ("keep", "dull") for aid in members):
-                synergy["pair" if len(members) == 2 else "set"][
+                bucket = control_synergy if tuple(members) in controls else synergy
+                bucket["pair" if len(members) == 2 else "set"][
                     row["canonical_grade"]
                 ] += 1
         _require(sum(covered.values()) == len(blocks), "missing whole outcomes")
@@ -1028,6 +1060,13 @@ def _report(conn, batch, answers):
             "first_exposure": False,
         }
         result["whole_given_ordinary_parts"] = {k: dict(v) for k, v in synergy.items()}
+        result["sampled_controls"] = {
+            "n": len(controls & blocks),
+            "votes": dict(control_votes),
+            "whole_given_ordinary_parts": {
+                k: dict(v) for k, v in control_synergy.items()
+            },
+        }
     if batch == 4:
         # Each complete block contributes a single contrast per factor.
         # Never treat the eight variants of the same atoms as independent.
@@ -1149,12 +1188,65 @@ def _bound_grades(conn, study):
     return sha256_json([dict(r) for r in rows]), rows
 
 
+def _handoff(conn, study, *, create=False):
+    """An immutable first handoff is required before any display."""
+    key = _study(study["batch"]) + ":handoff"
+    original = _get(conn, key)
+    if original is None and create:
+        stamp = datetime.now(UTC).isoformat()
+        original = {"manifest_sha256": sha256_json(study), "checked_at": stamp}
+        _put(conn, key, original, stamp)
+    _require(
+        original
+        and original["manifest_sha256"] == sha256_json(study)
+        and _time(original["checked_at"]) >= _time(study["frozen_at"]),
+        "missing or changed pre-offer handoff",
+    )
+    return original
+
+
+def _chronology(study, rows, handoff):
+    """Use actual first displays in frozen order, never answer/export order."""
+    _require(set(rows) == {c["card_id"] for c in study["cards"]}, "missing display")
+    start = _time(handoff["checked_at"])
+    previous = None
+    prior_offer = None
+    explicit = ["first_display_at" in row for row in rows.values()]
+    _require(all(explicit) or not any(explicit), "partial display receipts")
+    last_part_grade = None
+    displays = []
+    for c in study["cards"]:
+        row = rows[c["card_id"]]
+        offered = _time(row["offered_at"])
+        graded = _time(row["graded_at"])
+        _require(offered > start, "first display must follow handoff")
+        _require(prior_offer is None or prior_offer <= offered, "offer order changed")
+        prior_offer = offered
+        # Bulk availability can be simultaneous. In that case E must also
+        # provide an original individual first-display receipt on every row.
+        shown = _time(row.get("first_display_at", row["offered_at"]))
+        _require(offered <= shown <= graded, "invalid first display time")
+        _require(previous is None or previous < shown, "first displays out of order")
+        if study["batch"] == 3:
+            if c["right_atom_ids"]:
+                _require(
+                    last_part_grade and last_part_grade < shown,
+                    "grade components before duels",
+                )
+            else:
+                last_part_grade = max(graded, last_part_grade or graded)
+        displays.append(shown)
+        previous = shown
+    return displays
+
+
 def _check_result(conn, study):
     result = _get(conn, _study(study["batch"]) + ":result")
     _lock_rows(conn, study)
     digest, rows = _bound_grades(conn, study)
     _require(
         result
+        and result.get("handoff_sha256") == sha256_json(_handoff(conn, study))
         and result["judgments_sha256"] == digest
         and result["manifest_sha256"] == sha256_json(study),
         "changed study",
@@ -1214,6 +1306,7 @@ def evaluate_batch(warehouse_db_path: Path, *, batch: int, grades_path: Path) ->
                 prior["judgments_sha256"] == _bound_grades(conn, study)[0],
                 "judgments changed",
             )
+            _check_result(conn, study)
             return prior["report"]
         _require(
             not conn.execute(
@@ -1222,6 +1315,8 @@ def evaluate_batch(warehouse_db_path: Path, *, batch: int, grades_path: Path) ->
             ).fetchone(),
             "assignment already graded elsewhere",
         )
+        handoff = _handoff(conn, study)
+        displays = _chronology(study, by_id, handoff)
         _design(
             conn,
             warehouse_db_path,
@@ -1272,14 +1367,14 @@ def evaluate_batch(warehouse_db_path: Path, *, batch: int, grades_path: Path) ->
         if batch == 5:
             from .discover_observation import verify
 
-            report["discover_page"] = verify(
-                conn, study, study["cards"], max(_time(r["offered_at"]) for r in rows)
-            )
+            report["discover_page"] = verify(conn, study, study["cards"], max(displays))
         _put(
             conn,
             key + ":result",
             {
                 "report": report,
+                "handoff_sha256": sha256_json(handoff),
+                "first_displays": [t.isoformat() for t in displays],
                 "export_sha256": sha256_json(export),
                 "manifest_sha256": summary["manifest_sha256"],
                 "judgments_sha256": _bound_grades(conn, study)[0],

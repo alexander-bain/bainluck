@@ -101,9 +101,20 @@ def proposals(path):
 
 
 def export(path, batch, grades):
-    with closing(init_warehouse(path)) as conn:
+    from tools.research_loop.push_to_grade import verify_handoff
+
+    with closing(init_warehouse(path)) as conn, conn:
         study = pro._get(conn, pro._study(batch))
-    now = datetime.now(UTC).isoformat()
+        if batch == 2 and len(study["cards"]) == 1:
+            # This abbreviated component test has no preceding singles study.
+            pro._handoff(conn, study, create=True)
+        else:
+            blind = pro._read(path.parent / f"study_{batch}_blind.json")
+            verify_handoff(conn, batch, blind)
+
+    def instant():
+        return datetime.now(UTC).isoformat()
+
     return {
         **{k: study[k] for k in pro.IDENTITY},
         "manifest_sha256": sha256_json(study),
@@ -111,8 +122,8 @@ def export(path, batch, grades):
             {
                 **{k: c[k] for k in pro.BIND},
                 "raw_grade": g,
-                "graded_at": now,
-                "offered_at": now,
+                "offered_at": instant(),
+                "graded_at": instant(),
             }
             for c, g in zip(study["cards"], grades, strict=True)
         ],
@@ -137,7 +148,17 @@ def test_replay_and_complete_export(warehouse, tmp_path):
             "atom_ids",
         )
     )
+    with closing(init_warehouse(warehouse)) as conn:
+        study = pro._get(conn, pro._study(1))
+        with pytest.raises(ValueError, match="handoff"):
+            pro._handoff(conn, study)
     grades = export(warehouse, 1, ["great", "keep", "dull", "fix", "drop"] * 10)
+    with closing(init_warehouse(warehouse)) as conn:
+        receipt = pro._handoff(conn, study)
+        assert pro._handoff(conn, study, create=True) == receipt
+        assert pro._time(receipt["checked_at"]) < pro._time(
+            grades["grades"][0]["offered_at"]
+        )
     invalid = grades["grades"].pop()
     with pytest.raises(ValueError, match="complete"):
         pro.evaluate_batch(
@@ -339,6 +360,13 @@ def graded_components(warehouse, tmp_path, monkeypatch):
         grades_path=write(tmp_path / "grades", export(warehouse, 2, ["great"])),
     )
     assert result["by_shape"]["pair"]["counts"] == {"great": 1}
+    weak = card(1, ["1"])
+    weak["predictions"]["model"]["utility_score"] = 0.1
+    wrong = make_plan(3, cards=[weak, card(2, ["2"]), duel])
+    with pytest.raises(ValueError, match="rank inconsistent"):
+        pro.freeze_batch(
+            warehouse, tmp_path, batch=3, plan_path=write(tmp_path / "weak", wrong)
+        )
     pro.freeze_batch(warehouse, tmp_path, **args)
     result = pro.evaluate_batch(
         warehouse,
@@ -412,8 +440,6 @@ def test_factorial_and_same_snapshot_discover(warehouse, tmp_path, graded_compon
     duels = []
     for i, side in enumerate(("left", "right")):
         c = card(i + 1, [str(22 + i)], [str(24 + i)])
-        c["display"]["left"]["prompt"] = f"challenger {i}"
-        _face(c["display"]["left"])
         c.update(
             discover_side=side,
             discover_position=2 * i + 1,
@@ -1123,3 +1149,99 @@ def test_control_anchors_need_volume_without_changing_grade_predictions():
     assert len({row["match"]["anchor"] for row in selected if row["match"]}) == 6
     assert [row["candidate"].combo_id for row in selected[6:8]] == ["0", "2"]
     assert [c.score for c in candidates] == list(range(100, 72, -2))
+
+
+def test_ordered_first_displays_must_follow_handoff_and_precede_grading():
+    from itertools import combinations
+
+    now = datetime.now(UTC)
+
+    def at(step):
+        return (now + timedelta(seconds=step)).isoformat()
+
+    cards = [card(i, [str(i)], [str(i + 20)]) for i in range(1, 21)]
+    study = {"batch": 5, "cards": cards}
+    checked = {"checked_at": at(0)}
+    original = {
+        c["card_id"]: {"offered_at": at(i), "graded_at": at(50 + i)}
+        for i, c in enumerate(cards, 1)
+    }
+    assert len(pro._chronology(study, original, checked)) == 20
+    for a, b in combinations(original, 2):
+        with pytest.raises(ValueError, match="order"):
+            pro._chronology(
+                study, {**original, a: original[b], b: original[a]}, checked
+            )
+    with pytest.raises(ValueError, match="handoff"):
+        pro._chronology(
+            study, {**original, "1": dict(original["1"], offered_at=at(-1))}, checked
+        )
+    simultaneous = {k: dict(v, offered_at=at(1)) for k, v in original.items()}
+    with pytest.raises(ValueError, match="order"):
+        pro._chronology(study, simultaneous, checked)
+    for k, row in simultaneous.items():
+        row["first_display_at"] = original[k]["offered_at"]
+    assert len(pro._chronology(study, simultaneous, checked)) == 20
+    study.update(
+        batch=3, cards=[card(1, ["1"]), card(2, ["2"]), card(3, ["1", "2"], ["1"])]
+    )
+    with pytest.raises(ValueError, match="before duels"):
+        pro._chronology(study, {k: original[k] for k in ("1", "2", "3")}, checked)
+
+
+def test_discover_duel_ignores_hidden_metadata_and_requires_source_wording(warehouse):
+    from copy import deepcopy
+
+    duel = card(1, ["1"], ["2"])
+    duel["discover_side"] = "right"
+    plan = make_plan(5, cards=[duel])
+    with closing(init_warehouse(warehouse)) as conn:
+        attack = deepcopy(duel)
+        attack["display"]["right"] = dict(attack["display"]["left"], context_line="")
+        with pytest.raises(ValueError, match="identical visible"):
+            pro._design(conn, warehouse, plan, [attack], 5)
+        challenger = duel["display"]["left"]
+        challenger["prompt"] = "Unrelated?"
+        _face(challenger)
+        with pytest.raises(ValueError, match="frozen card"):
+            pro._design(conn, warehouse, plan, [duel], 5)
+        conn.execute(
+            "UPDATE market_atoms SET alias_subject_id='ent_same_person' WHERE atom_id='1'"
+        )
+        conn.execute(
+            "UPDATE market_atoms SET alias_subject_id='Same Person' WHERE atom_id='2'"
+        )
+        with pytest.raises(ValueError, match="overlapping"):
+            pro._design(conn, warehouse, plan, [duel], 5)
+
+
+def test_sampled_ordinary_controls_have_their_own_denominator(monkeypatch):
+    parent = {
+        "component_sample": {"blocks": [["1", "2"], ["3", "4"]]},
+        "cards": [
+            card(1, ["1", "2"]),
+            {**card(2, ["3", "4"]), "acquisition_arm": "matched_random_control"},
+        ],
+    }
+    monkeypatch.setattr(pro, "_get", lambda *_: parent)
+    monkeypatch.setattr(
+        pro,
+        "_check_result",
+        lambda *_: [
+            {"atom_ids_json": json.dumps(["1", "2"]), "canonical_grade": "great"},
+            {"atom_ids_json": json.dumps(["3", "4"]), "canonical_grade": "keep"},
+        ],
+    )
+    answers = [(card(i, [str(i)]), "dull") for i in range(1, 5)]
+    answers += [
+        (card(5, ["1", "2"], ["1"]), "left"),
+        (card(6, ["3"], ["3", "4"]), "left"),
+    ]
+    report = pro._report(None, 3, answers)
+    assert report["whole_vs_part"]["votes"] == {"challenger": 1}
+    assert report["whole_given_ordinary_parts"] == {"pair": {"great": 1}}
+    assert report["sampled_controls"] == {
+        "n": 1,
+        "votes": {"part": 1},
+        "whole_given_ordinary_parts": {"pair": {"keep": 1}},
+    }

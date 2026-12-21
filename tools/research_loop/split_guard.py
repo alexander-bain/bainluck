@@ -7,7 +7,10 @@ import unicodedata
 
 
 def subject_key(value: str | None) -> str:
-    text = unicodedata.normalize("NFKC", value or "").casefold()
+    text = unicodedata.normalize("NFKC", value or "").casefold().strip()
+    # The atomizer prefixes its generated subject with ent_. The envelope
+    # is not part of the subject supplied by the semantic extractor.
+    text = text.removeprefix("ent_")
     return "".join(ch for ch in text if ch.isalnum())
 
 

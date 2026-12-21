@@ -80,6 +80,7 @@ def verify_handoff(conn, batch, blind_deck):
         _require,
         _sequence,
         _design,
+        _handoff,
     )
 
     _require(batch in range(1, 6))
@@ -118,7 +119,10 @@ def verify_handoff(conn, batch, blind_deck):
         next(row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main")
     )
     _design(conn, path, plan, cards, batch)
-    return lock
+    if batch <= 2:
+        _project(cards, plan["assignment_id"], combo=batch == 2, frozen=True)
+    receipt = _handoff(conn, study, create=True)
+    return {**lock, "checked_at": receipt["checked_at"]}
 
 
 def bound_payload(conn, batch, blind_deck):

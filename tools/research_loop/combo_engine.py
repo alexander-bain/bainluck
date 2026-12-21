@@ -20,7 +20,6 @@ import random
 import re
 import sqlite3
 import sys
-import unicodedata
 from array import array
 from collections import Counter, defaultdict
 from contextlib import closing
@@ -29,7 +28,7 @@ from typing import Any
 
 from .gemini_adapter import has_number_literal
 from .schema import ComboCandidate, sha256_text
-from .split_guard import excluded_stories
+from .split_guard import excluded_stories, subject_key
 
 # ---------------------------------------------------------------------------
 # Copy-ban & lexical constants
@@ -212,8 +211,7 @@ def _norm_entity(val: str | None) -> str:
 
 
 def _subject_name(value):
-    normalized = unicodedata.normalize("NFKC", str(value or "")).casefold()
-    return "".join(ch for ch in normalized if ch.isalnum())
+    return subject_key(str(value or ""))
 
 
 def subject_tokens(member: dict[str, Any]) -> frozenset[str]:

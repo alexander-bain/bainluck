@@ -195,6 +195,11 @@ def validate(face):
         actual = {k: face.get(k) for k in ("source", "layout")}
         if actual != _presentation(face["category"], rows):
             raise ValueError("incorrect reader presentation")
+        if actual["layout"] == "binary" and (
+            any(r["percent"] is None for r in rows)
+            or sum(r["percent"] for r in rows) != 100
+        ):
+            raise ValueError("binary display needs two complementary percentages")
     # Optional fields added by a newer importer are not part of an older
     # frozen payload. Never materialize their defaults on replay.
     if parsed.model_dump(exclude_unset=True) != face:
@@ -372,11 +377,16 @@ def check_frozen_faces(conn, cards, excluded, batch):
             if batch == 5 and side == row["discover_side"]:
                 _observed_face(shown, items)
                 continue
+            if batch == 5 and len(items) > 1:
+                from .combo_engine import _display_title
+
+                if shown["member_titles"] != [_display_title(a) for a in items]:
+                    raise ValueError("challenger options changed")
             if len(items) == 1:
                 # A component reuses the parent proposition (including the
                 # field question). The design checks that wording separately.
                 atom = items[0]
-                if batch in (3, 5):
+                if batch == 3:
                     atom["raw_title"] = shown["prompt"]
                 expected = from_market(atom, legs)
             else:
@@ -388,3 +398,22 @@ def check_frozen_faces(conn, cards, excluded, batch):
                 expected.pop("layout", None)
             if face != expected:
                 raise ValueError("frozen card face changed")
+
+
+def visible_key(display):
+    """Only rendered fields distinguish duel sides. Ignore transport metadata."""
+    face = display["face"]
+
+    def text(value):
+        return " ".join(normalize("NFKC", value or "").casefold().split())
+
+    return (
+        *(
+            text(face[k])
+            for k in ("category", "date_line", "prompt_text", "footer_note")
+        ),
+        tuple(
+            (text(r["label"]), r["percent"], text(r["display_value"]))
+            for r in face["preview_rows"]
+        ),
+    )

@@ -202,6 +202,11 @@ def test_optional_presentation_does_not_rewrite_or_flip_old_faces(monkeypatch):
     monkeypatch.setattr(inbox, "Card", Extended)
     face = compile_face(BINARY, combo=False)
     assert (face["source"], face["layout"]) == ("discover", "binary")
+    for index in (0, 1):
+        rows = [dict(r) for r in face["preview_rows"]]
+        rows[index].update(percent=None, display_value="Hidden")
+        with pytest.raises(ValueError, match="binary display"):
+            validate(dict(face, preview_rows=rows))
     group = compile_face(WHOLE, combo=True)
     assert (group["source"], group["layout"]) == ("guess", "rows")
     for wrong in (dict(face, source="guess"), dict(group, layout="binary")):

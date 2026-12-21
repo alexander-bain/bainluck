@@ -424,6 +424,11 @@ def _identity_digests(atom):
     """Use the same normalized wording and subject keys as scoring and admission."""
     from .single_engine import normalized_text
 
+    # Preserve lookup in historical digest registries which included the
+    # generated prefix, while adding the same key as the plain subject.
+    alias = atom["alias_subject_id"] or ""
+    if alias.casefold().startswith("ent_"):
+        yield bytes.fromhex(sha256_json(["alias", "ent" + subject_key(alias)]))
     for field, value in (
         ("atom", atom["atom_id"]),
         ("venue", [atom["source"], atom["external_id"]]),
