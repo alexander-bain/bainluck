@@ -20,6 +20,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     @Published private(set) var refreshError: String?
     @Published private(set) var currentPage: Int = 1
     @Published private(set) var lastPointsByPage: [Int: Int] = [:]
+    @Published private(set) var lastLoadDetectedConflict545: Bool = false
 
     private var requestNumber = 0
     private var trackedDay: String?
@@ -45,9 +46,12 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     static func isConflictingPublicBoard545(
         incoming: DailyGamePublicBoardResponse12619,
         snapshots: [DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545],
-        entryId: Int?
+        entryId: Int?,
+        groupCode: String? = nil
     ) -> Bool {
-        let daySnapshots = snapshots.filter { $0.day == incoming.day }
+        let daySnapshots = snapshots.filter { snap in
+            snap.day == incoming.day && (groupCode == nil || snap.groupCode == groupCode)
+        }
         guard !daySnapshots.isEmpty else { return false }
 
         var candidates: [DailyGamePublicBoardEntry12619] = []
@@ -97,22 +101,43 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     /// already `.loaded`, preventing `.task` from flashing `ProgressView()` over an
     /// already-rendered board on view mounts or re-entries. Explicit pull-to-refresh, retry,
     /// and page-change actions continue to call `load(...)`.
-    func loadIfNeeded(day: String? = nil, page: Int = 1, entryId: Int? = nil) async {
+    func reconcileLoadedBoardWithSnapshots(
+        day: String,
+        entryId: Int? = nil,
+        groupCode: String? = nil
+    ) {
+        guard case .loaded(let existing) = state, existing.day == day else { return }
+        let snapshots = snapshotStore.confirmedSelfSnapshots(dayPT: day)
+        if Self.isConflictingPublicBoard545(
+            incoming: existing,
+            snapshots: snapshots,
+            entryId: entryId,
+            groupCode: groupCode
+        ) {
+            state = .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+            refreshError = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+            lastLoadDetectedConflict545 = true
+            isRefreshing = false
+        }
+    }
+
+    func loadIfNeeded(day: String? = nil, page: Int = 1, entryId: Int? = nil, groupCode: String? = nil) async {
         let targetPage = max(1, page)
         let requestedDay = day ?? DailyGameBadge625A.pacificDayString()
-        let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)"
+        let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)|\(groupCode ?? "")"
         if case .loaded = state, lastLoadedRequestKey == requestKey {
             return
         }
-        await load(day: requestedDay, page: targetPage, entryId: entryId)
+        await load(day: requestedDay, page: targetPage, entryId: entryId, groupCode: groupCode)
     }
 
-    func load(day: String? = nil, page: Int = 1, entryId: Int? = nil) async {
+    func load(day: String? = nil, page: Int = 1, entryId: Int? = nil, groupCode: String? = nil) async {
         let targetPage = max(1, page)
         let requestedDay = day ?? DailyGameBadge625A.pacificDayString()
-        let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)"
+        let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)|\(groupCode ?? "")"
         requestNumber += 1
         let currentRequest = requestNumber
+        lastLoadDetectedConflict545 = false
         let hasExistingBoard: Bool = {
             if case .loaded(let board) = state { return board.day == requestedDay }
             return false
@@ -133,7 +158,13 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             let response = try await loader(requestedDay, targetPage, Self.defaultPageSize, entryId)
             guard currentRequest == requestNumber else { return }
             let daySnapshots = snapshotStore.confirmedSelfSnapshots(dayPT: response.day)
-            if Self.isConflictingPublicBoard545(incoming: response, snapshots: daySnapshots, entryId: entryId) {
+            if Self.isConflictingPublicBoard545(
+                incoming: response,
+                snapshots: daySnapshots,
+                entryId: entryId,
+                groupCode: groupCode
+            ) {
+                lastLoadDetectedConflict545 = true
                 refreshError = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
                 if !hasExistingBoard {
                     state = .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)

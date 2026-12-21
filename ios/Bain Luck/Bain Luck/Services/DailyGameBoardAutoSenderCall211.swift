@@ -100,7 +100,7 @@ final class DailyGameBoardAutoSenderCall211 {
         let code = (incomingGroupCode.flatMap { DailyGameGroupBoardLogic12619.isValidGroupCode($0) ? $0 : nil })
             ?? store.ensureKeptGroupCode(generator: codeGenerator)
 
-        if store.hasSubmitted(groupCode: code, dayPT: trimmedDay) {
+        if store.hasSubmitted(groupCode: code, dayPT: trimmedDay, packVersion: packVersion) {
             let existing = store.submittedNickname(groupCode: code, dayPT: trimmedDay)
                 ?? store.effectiveBoardName(generator: playerNumberGenerator)
             return .alreadySent(groupCode: code, nickname: existing)
@@ -183,7 +183,8 @@ final class DailyGameBoardAutoSenderCall211 {
                     dayPT: trimmedDay,
                     nickname: finalNickname,
                     entryId: resolvedEntryId,
-                    entryKey: board.entryKey
+                    entryKey: board.entryKey,
+                    packVersion: board.packVersion ?? submission.packVersion
                 )
                 if !usingGeneratedDefault {
                     store.saveBoardName(finalNickname)

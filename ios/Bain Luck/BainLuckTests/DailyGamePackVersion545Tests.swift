@@ -1540,7 +1540,7 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         for (label, produceResult) in outcomes {
             let store = makeIsolatedStore()
             store.saveKeptGroupCode("grp545ren")
-            store.recordSubmitted(groupCode: "grp545ren", dayPT: "2026-12-21", nickname: "Player 1111", entryId: 901, entryKey: "k901")
+            store.recordSubmitted(groupCode: "grp545ren", dayPT: "2026-12-21", nickname: "Player 1111", entryId: 901, entryKey: "k901", packVersion: "pv-v2")
 
             var renameCont: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
             var joinCont: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
@@ -2560,7 +2560,8 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             dayPT: "2026-12-21",
             nickname: "Player 4901",
             entryId: 501,
-            entryKey: "key-501"
+            entryKey: "key-501",
+            packVersion: "pv-v1"
         )
         let rename503 = await vm503.commitSendName15642Detailed(
             dayPT: "2026-12-21",
@@ -2801,6 +2802,188 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         )
         hostPackChanged.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
         hostPackChanged.view.layoutIfNeeded()
+    }
+
+    // MARK: - Coordinator 7912964251 & Checker 7912943191 regressions
+
+    func testPublicConflictFlagPreIdReconcileAndOtherGroupAliasScoping() async {
+        func makePublicBoard(entryId: Int, points: Int, stepPoints: [Int]) -> DailyGamePublicBoardResponse12619 {
+            let row = DailyGamePublicBoardEntry12619(
+                entryId: entryId,
+                rank: 1,
+                nickname: "Casey",
+                points: points,
+                stepPoints: stepPoints,
+                stepLabels: ["Easy", "Medium", "Hard"],
+                totalTimeSeconds: 36
+            )
+            return DailyGamePublicBoardResponse12619(
+                day: "2026-12-21",
+                editionCode: "2026-12-21",
+                totalCount: 1,
+                page: 1,
+                totalPages: 1,
+                entries: [row],
+                me: row
+            )
+        }
+
+        // 1. PRE_ID_BOARD: pre-ID public board loads drifted row X before snapshot X is recorded;
+        // once snapshot X arrives, reconcileLoadedBoardWithSnapshots replaces it with .failed and sets conflict flag.
+        let store = makeIsolatedStore()
+        let driftedX = makePublicBoard(entryId: 800, points: 180, stepPoints: [50, 70, 60])
+        let alignedX = makePublicBoard(entryId: 800, points: 180, stepPoints: [60, 60, 60])
+        var nextPublic = driftedX
+        let pubVM = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in nextPublic },
+            snapshotStore: store
+        )
+
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: nil, groupCode: "grp545xxxx")
+        XCTAssertEqual(pubVM.state, .loaded(driftedX))
+        XCTAssertFalse(pubVM.lastLoadDetectedConflict545)
+
+        store.saveConfirmedSelfSnapshot(
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: "grp545xxxx",
+                day: "2026-12-21",
+                packVersion: "pv-v1",
+                entryId: 800,
+                nickname: "Casey",
+                points: 180,
+                stepPoints: [60, 60, 60]
+            )
+        )
+        pubVM.reconcileLoadedBoardWithSnapshots(day: "2026-12-21", entryId: 800, groupCode: "grp545xxxx")
+        XCTAssertEqual(pubVM.state, .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage))
+        XCTAssertTrue(pubVM.lastLoadDetectedConflict545)
+
+        // 2. PUBLIC_CONFLICT_STILL_SHARES: clean load clears flag; subsequent conflicting load sets it.
+        nextPublic = alignedX
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 800, groupCode: "grp545xxxx")
+        XCTAssertEqual(pubVM.state, .loaded(alignedX))
+        XCTAssertFalse(pubVM.lastLoadDetectedConflict545)
+
+        nextPublic = driftedX
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 800, groupCode: "grp545xxxx")
+        XCTAssertTrue(pubVM.lastLoadDetectedConflict545)
+        XCTAssertEqual(pubVM.state, .loaded(alignedX))
+
+        // Ordinary network error resets conflict flag to false.
+        let netErrVM = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in throw URLError(.notConnectedToInternet) },
+            snapshotStore: store
+        )
+        await netErrVM.load(day: "2026-12-21", page: 1, entryId: 800, groupCode: "grp545xxxx")
+        XCTAssertFalse(netErrVM.lastLoadDetectedConflict545)
+
+        // 3. OTHER_GROUP_ALIAS: drifted group Z snapshot matching alias row must NOT validate group X read.
+        store.saveConfirmedSelfSnapshot(
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: "grp545zzzz",
+                day: "2026-12-21",
+                packVersion: "pv-v2",
+                entryId: 900,
+                nickname: "Casey",
+                points: 180,
+                stepPoints: [50, 70, 60]
+            )
+        )
+        let aliasMatchingZ = makePublicBoard(entryId: 950, points: 180, stepPoints: [50, 70, 60])
+        XCTAssertTrue(
+            DailyGamePublicBoardViewModel12619.isConflictingPublicBoard545(
+                incoming: aliasMatchingZ,
+                snapshots: store.confirmedSelfSnapshots(dayPT: "2026-12-21"),
+                entryId: 950,
+                groupCode: "grp545xxxx"
+            ),
+            "Alias matching a different group Z's snapshot must be rejected when reading group X"
+        )
+    }
+
+    func testFreshReplayReceiptRequiresMatchingPackVersionWhilePreservingPriorEntry() async {
+        let store = makeIsolatedStore()
+        store.recordSubmitted(
+            groupCode: "frsh545grp",
+            dayPT: "2026-12-21",
+            nickname: "Casey",
+            entryId: 601,
+            entryKey: "key-601",
+            packVersion: "pv-A"
+        )
+        XCTAssertTrue(store.hasSubmitted(groupCode: "frsh545grp", dayPT: "2026-12-21", packVersion: "pv-A"))
+        XCTAssertFalse(store.hasSubmitted(groupCode: "frsh545grp", dayPT: "2026-12-21", packVersion: "pv-B"))
+
+        let recorder = SendRecorder()
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: makeIsolatedTracker(),
+            submitter: { code, submission in
+                recorder.calls.append((code, submission))
+                return self.makeBoardResponse(groupCode: code, nickname: submission.nickname, entryId: 602, packVersion: "pv-B")
+            },
+            codeGenerator: { "frsh545grp" },
+            playerNumberGenerator: { 5101 }
+        )
+        let outcome = await sender.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            preferredNickname: "Casey",
+            incomingGroupCode: "frsh545grp",
+            packVersion: "pv-B"
+        )
+        XCTAssertEqual(recorder.calls.count, 1, "Receipt for pack A must not satisfy pack B after Start fresh")
+        XCTAssertEqual(recorder.calls.first?.submission.packVersion, "pv-B")
+        if case .sent = outcome {} else {
+            XCTFail("Expected .sent for pack B, got \(outcome)")
+        }
+        XCTAssertTrue(store.hasSubmitted(groupCode: "frsh545grp", dayPT: "2026-12-21", packVersion: "pv-B"))
+    }
+
+    func testHeldJoinRefreshStillRecordsRejectedPackVersionOnStale409() async {
+        var holdCont: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
+        let entered = expectation(description: "held join POST entered")
+        let freshBoard = makeBoardResponse(groupCode: "hldj545grp", nickname: "FreshPlayer", packVersion: "pv-v2")
+        let vm = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in freshBoard },
+            submitter: { _, _ in
+                entered.fulfill()
+                return try await withCheckedThrowingContinuation { cont in
+                    holdCont = cont
+                }
+            },
+            snapshotStore: makeIsolatedStore()
+        )
+
+        let joinTask = Task {
+            await vm.autoAddFinishedScoreDetailed(
+                dayPT: "2026-12-21",
+                answers: [0, 1, 64],
+                stepTimes: [10, 12, 14],
+                incomingGroupCode: "hldj545grp",
+                store: makeIsolatedStore(),
+                packVersion: "pv-v1"
+            )
+        }
+        await fulfillment(of: [entered], timeout: 2.0)
+
+        // Interleaved refresh supersedes submitGeneration while Join is held.
+        await vm.load(groupCode: "hldj545grp", day: "2026-12-21")
+        holdCont?.resume(throwing: APIError.httpError(statusCode: 409, body: Self.nestedPackChangedBody))
+        let res = await joinTask.value
+
+        XCTAssertTrue(res.staleIgnored)
+        XCTAssertEqual(vm.state, .loaded(freshBoard), "Stale reply must still not clobber refreshed board state")
+        XCTAssertNil(vm.submissionError, "Stale reply must still not clobber submissionError")
+        XCTAssertTrue(
+            vm.isPackVersionRejected545(packVersion: "pv-v1", dayPT: "2026-12-21"),
+            "Late nested 409 daily_pack_changed must record rejected packVersion even when superseded by load()"
+        )
+        XCTAssertFalse(vm.isPackVersionRejected545(packVersion: "pv-v2", dayPT: "2026-12-21"))
+
+        vm.clearSubmissionError()
+        XCTAssertFalse(vm.isPackVersionRejected545(packVersion: "pv-v1", dayPT: "2026-12-21"))
     }
 }
 

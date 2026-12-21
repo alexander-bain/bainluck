@@ -19,6 +19,7 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         static let sendNameAsked = "bainluck_guess_send_name_asked_v1"
         static let multiPlayerPairs = "bl_12619_group_multi_pairs"
         static let confirmedSelfSnapshots = "bl_12619_group_confirmed_snapshots_545"
+        static let submittedPackVersions = "bl_12619_group_submitted_pack_versions_545"
     }
 
     private let defaults: UserDefaults
@@ -193,6 +194,32 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         return stored.contains(token)
     }
 
+    func submittedPackVersion(groupCode: String, dayPT: String) -> String? {
+        let token = "\(dayPT)|\(groupCode)"
+        lock.lock()
+        let map = defaults.dictionary(forKey: DefaultsName.submittedPackVersions) as? [String: String]
+        let raw = map?[token]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.unlock()
+        if let raw, !raw.isEmpty {
+            return raw
+        }
+        return confirmedSelfSnapshot(groupCode: groupCode, dayPT: dayPT)?.packVersion
+    }
+
+    func hasSubmitted(groupCode: String, dayPT: String, packVersion: String?) -> Bool {
+        guard hasSubmitted(groupCode: groupCode, dayPT: dayPT) else {
+            return false
+        }
+        guard let expected = packVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !expected.isEmpty else {
+            return true
+        }
+        guard let recorded = submittedPackVersion(groupCode: groupCode, dayPT: dayPT) else {
+            return false
+        }
+        return recorded == expected
+    }
+
     func submittedNickname(groupCode: String, dayPT: String) -> String? {
         let token = "\(dayPT)|\(groupCode)"
         lock.lock()
@@ -227,7 +254,8 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         dayPT: String,
         nickname: String? = nil,
         entryId: Int? = nil,
-        entryKey: String? = nil
+        entryKey: String? = nil,
+        packVersion: String? = nil
     ) {
         let token = "\(dayPT)|\(groupCode)"
         lock.lock()
@@ -265,6 +293,15 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
                 keyMap = keyMap.filter { keep.contains($0.key) }
             }
             defaults.set(keyMap, forKey: DefaultsName.submittedEntryKeys)
+        }
+        if let cleanedVersion = packVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanedVersion.isEmpty {
+            var versionMap = (defaults.dictionary(forKey: DefaultsName.submittedPackVersions) as? [String: String]) ?? [:]
+            versionMap[token] = cleanedVersion
+            if versionMap.count > 60 {
+                let keep = Set(stored)
+                versionMap = versionMap.filter { keep.contains($0.key) }
+            }
+            defaults.set(versionMap, forKey: DefaultsName.submittedPackVersions)
         }
         lock.unlock()
     }
