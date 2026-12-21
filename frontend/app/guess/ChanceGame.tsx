@@ -3238,7 +3238,6 @@ export default function ChanceGame({
     const exactGuessMatches = shouldRecoverByGuesses
       ? storedEntries.filter((s) => {
           if (!entriesShareAllGuesses(primary, s)) return false;
-          if (hydratedFromAccount) return true;
           if (storedEntryConflictsWithLocal(s, primary)) return false;
           return pack.steps.every((_, idx) => {
             const localT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(primary.times[idx] ?? 0)));
@@ -4410,9 +4409,7 @@ export default function ChanceGame({
           Boolean(playedPackVersionRef.current || normalizePackVersion(packVersion))
         ) {
           const meRow =
-            res.me && res.me.entry_id === publicBoardRequestEntryId
-              ? res.me
-              : res.entries.find((e) => e.entry_id === publicBoardRequestEntryId) ?? null;
+            res.me ?? res.entries.find((e) => e.entry_id === publicBoardRequestEntryId) ?? null;
           const primaryLocal = gameRef.current.here[0];
           if (
             meRow &&
