@@ -1384,4 +1384,227 @@ describe("#16278 private draft receipt verification", () => {
       expect(write).toHaveBeenCalledTimes(0);
     }
   });
+
+  it("blocks second click without reload, blocks clicks during in-flight reload, and refuses to unlock A's retained draft for account B (Checker 7903109869)", async () => {
+    const CHANGED_ERR = "This set changed or is no longer open for this account. Return to Labeling to reload.";
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    const mountAndTriggerSwitch = async (mode: 1 | 50, reloadImpl?: () => Promise<unknown>) => {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      let deferList = false;
+      let deferDetail = false;
+      let resolvePendingList: ((v: unknown) => void) | null = null;
+      let resolvePendingDetail: ((v: unknown) => void) | null = null;
+      let useReloadMode = false;
+      let reloadListImpl: (() => Promise<unknown>) | null = null;
+      let reloadDetailImpl: (() => Promise<unknown>) | null = null;
+      read.mockImplementation(async (url: string) => {
+        if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
+          return {
+            batch_id: BATCH_ID,
+            surface: SURFACE,
+            total_items: 50,
+            completed_count: 50,
+            done_count: 50,
+            grader: "user:B",
+            grader_expert: true,
+            used_for: "Private test.",
+            labelers: [],
+            other_labeler_count: 0,
+            peer_overlap_items: 0,
+            peer_matched_items: 0,
+            peer_agreement_rate: null,
+            answer_counts: { great: 0, keep: 50, fix: 0, dull: 0, drop: 0 },
+            check_performance: {
+              planted_seen: 0,
+              planted_caught: 0,
+              known_clean_seen: 0,
+              known_clean_kept: 0,
+              passed: null,
+            },
+          };
+        }
+        if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+          if (useReloadMode && reloadDetailImpl) return reloadDetailImpl();
+          if (deferDetail) {
+            deferDetail = false;
+            return new Promise((r) => { resolvePendingDetail = r; });
+          }
+          return makeDetail(mode);
+        }
+        if (useReloadMode && reloadListImpl) return reloadListImpl();
+        if (useReloadMode && reloadImpl) return reloadImpl();
+        if (deferList) {
+          deferList = false;
+          return new Promise((r) => { resolvePendingList = r; });
+        }
+        return {
+          grader: "user:101",
+          batches: [{
+            batch_id: BATCH_ID,
+            surface: SURFACE,
+            question_kind: "keep_fix_drop",
+            title: "Daily drafts · test-50",
+            short_label: "Daily drafts",
+            total_items: 50,
+            completed_count: mode === 1 ? 0 : 49,
+            example_count: 0,
+            used_for: "Private test.",
+            start_here: true,
+          }],
+        };
+      });
+
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      deferDetail = true;
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        (b.textContent?.trim() ?? "").startsWith(mode === 1 ? "Start cards" : "Continue"),
+      );
+      await act(async () => { openBtn?.click(); });
+      deferList = true;
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await act(async () => { resolvePendingDetail?.(makeDetail(mode)); });
+      await flush(10);
+      for (let i = 0; i < 4; i++) {
+        const startBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+        );
+        if (!startBtn) break;
+        await act(async () => { startBtn.click(); });
+        await flush(6);
+      }
+      const addLink = container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement | null;
+      if (addLink) {
+        await act(async () => { addLink.click(); });
+        await flush(4);
+      }
+      const noteInput = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+      await act(async () => { setInputValue(noteInput, "Owner A private note"); });
+
+      let resolvePost!: (r: Response) => void;
+      write.mockImplementationOnce(() => new Promise((r) => { resolvePost = r; }));
+      await act(async () => { clickButton(container, "Keep"); });
+      await act(async () => {
+        resolvePendingList?.({
+          grader: "user:B",
+          batches: [{
+            batch_id: BATCH_ID,
+            surface: SURFACE,
+            question_kind: "keep_fix_drop",
+            title: "Daily drafts · test-50",
+            short_label: "Daily drafts",
+            total_items: 50,
+            completed_count: mode === 1 ? 0 : 49,
+            example_count: 0,
+            used_for: "Private test.",
+            start_here: true,
+          }],
+        });
+      });
+      await act(async () => { resolvePost(jsonRes(validReceipt(mode, "keep", { grader: "user:B" }))); });
+      await flush(10);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(noteInput.value).toBe("Owner A private note");
+      expect(container.textContent).not.toContain("Will Harbor Club 2 announce");
+      expect(container.textContent).not.toContain("50 of 50 cards finished");
+
+      return {
+        noteInput,
+        enterReloadMode: (
+          listFn: () => Promise<unknown>,
+          detailFn?: () => Promise<unknown>,
+        ) => {
+          useReloadMode = true;
+          reloadListImpl = listFn;
+          reloadDetailImpl = detailFn ?? null;
+        },
+      };
+    };
+
+    // 1) Clicking again WITHOUT Reload inbox at pos 1 and pos 50 sends ZERO extra POSTs
+    for (const mode of [1, 50] as const) {
+      const ctx = await mountAndTriggerSwitch(mode);
+      write.mockResolvedValue(jsonRes(validReceipt(mode, "keep", { grader: "user:B" })));
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(8);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(ctx.noteInput.value).toBe("Owner A private note");
+      expect(container.textContent).not.toContain("Will Harbor Club 2 announce");
+      expect(container.textContent).not.toContain("50 of 50 cards finished");
+    }
+
+    // 2) While Reload inbox is in flight (held listing), clicking sends ZERO extra POSTs
+    const ctx2 = await mountAndTriggerSwitch(1);
+    let resolveHeldReloadList!: (v: unknown) => void;
+    ctx2.enterReloadMode(() => new Promise((r) => { resolveHeldReloadList = r; }));
+    const reloadBtn2 = container.querySelector('[data-testid="private-draft-reload-inbox"]') as HTMLButtonElement;
+    await act(async () => { reloadBtn2.click(); });
+    write.mockResolvedValue(jsonRes(validReceipt(1, "keep", { grader: "user:B" })));
+    await act(async () => { clickButton(container, "Keep"); });
+    await flush(6);
+    expect(write).toHaveBeenCalledTimes(1);
+
+    // 3) Completing Reload inbox with valid B and same item_key STILL refuses to unlock A's retained note for B
+    await act(async () => {
+      resolveHeldReloadList({
+        grader: "user:B",
+        batches: [{
+          batch_id: BATCH_ID,
+          surface: SURFACE,
+          question_kind: "keep_fix_drop",
+          title: "Daily drafts · test-50",
+          short_label: "Daily drafts",
+          total_items: 50,
+          completed_count: 0,
+          example_count: 0,
+          used_for: "Private test.",
+          start_here: true,
+        }],
+      });
+    });
+    await flush(10);
+    expect(container.textContent).toContain(CHANGED_ERR);
+    await act(async () => { clickButton(container, "Keep"); });
+    await flush(8);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain("Will Harbor Club 2 announce");
+
+    // 4) Positive control: intact A recovery (user:101 + same item_key) clears the block and advances cleanly
+    const ctx4 = await mountAndTriggerSwitch(1);
+    ctx4.enterReloadMode(
+      async () => ({
+        grader: "user:101",
+        batches: [{
+          batch_id: BATCH_ID,
+          surface: SURFACE,
+          question_kind: "keep_fix_drop",
+          title: "Daily drafts · test-50",
+          short_label: "Daily drafts",
+          total_items: 50,
+          completed_count: 0,
+          example_count: 0,
+          used_for: "Private test.",
+          start_here: true,
+        }],
+      }),
+      async () => makeDetail(1),
+    );
+    const reloadBtn4 = container.querySelector('[data-testid="private-draft-reload-inbox"]') as HTMLButtonElement;
+    await act(async () => { reloadBtn4.click(); });
+    await flush(10);
+    write.mockResolvedValueOnce(jsonRes(validReceipt(1, "keep", { grader: "user:101" })));
+    await act(async () => { clickButton(container, "Keep"); });
+    await flush(10);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Will Harbor Club 2 announce");
+  });
 });
