@@ -424,6 +424,27 @@ def _build_matched_random_controls(
     return controls
 
 
+def _combo_marks(c, by_id):
+    """All identities occupied by one question in a disjoint slate."""
+    marks = {
+        (field, by_id[k][field])
+        for k in c.atom_ids
+        for field in (
+            "atom_id",
+            "twin_equivalence_id",
+            "entailment_group_id",
+            "exposure_component",
+            "story_cluster_id",
+            "alias_subject_id",
+        )
+        if by_id[k].get(field)
+    }
+    marks.update(
+        ("subject", s) for k in c.atom_ids for s in subject_tokens(by_id[k])
+    )
+    return marks
+
+
 def _select_batch_2_combos(
     combo_candidates: list[ComboCandidate],
     control_combo_candidates: list[ComboCandidate] | None,
@@ -486,22 +507,7 @@ def _select_batch_2_combos(
                 break
             if c.combo_id in seen or any(k not in by_id for k in c.atom_ids):
                 continue
-            marks = {
-                (field, by_id[k][field])
-                for k in c.atom_ids
-                for field in (
-                    "atom_id",
-                    "twin_equivalence_id",
-                    "entailment_group_id",
-                    "exposure_component",
-                    "story_cluster_id",
-                    "alias_subject_id",
-                )
-                if by_id[k].get(field)
-            }
-            marks.update(
-                ("subject", s) for k in c.atom_ids for s in subject_tokens(by_id[k])
-            )
+            marks = _combo_marks(c, by_id)
             if used & marks:
                 continue
             match = None

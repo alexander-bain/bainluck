@@ -1524,7 +1524,11 @@ def _number_key(a):
 
 
 def _indices_for(a):
-    entities = sorted(subject_tokens(a))
+    # Extra name variants are conservative exclusions. A possible alias
+    # alone cannot supply the positive link for a shared-person question.
+    entities = sorted({
+        _subject_name(a.get(field)) for field in ("alias_subject_id", "primary_entity")
+    } - {"", "unknown"})
     pred, horizon = a["predicate_family"], a["horizon_bucket"]
     if pred not in _PREDICATE_G1_BLOCKLIST:
         yield "G1_parallel_family", (pred, a["life_domain"], horizon, a["polarity"])
@@ -1617,7 +1621,98 @@ def _retain_parallel(pool, limit=500):
     return dict((leaders + repeats)[:limit])
 
 
-def _frame_candidates(atoms, single_scores, g6_proposals, *, hybrid=True):
+def _conflict_runs(generator, bucket):
+    """Keep nearby options first, then skip runs that cannot supply a rival.
+
+    The input is sorted by price. Skip contiguous runs of a hard conflict in
+    one step, then check each surviving pair in full. Each row has a bounded
+    scan even when several different conflicts alternate. The ordinary window
+    is always examined first and retains its order.
+    """
+    parallel = generator.startswith("G1")
+    fields = [
+        "story_cluster_id",
+        "entailment_group_id",
+        "twin_equivalence_id",
+        "parent_group_id",
+    ]
+    if generator in {"G2_persona_crossroads", "G3_civic_collision"}:
+        fields.append("predicate_family")
+    if generator == "G3_civic_collision":
+        fields.append("life_domain")
+    n = len(bucket)
+    columns = [[row.get(field) for row in bucket] for field in fields]
+    if generator == "G1b_multi_honor":
+        columns.append([_honor(row) for row in bucket])
+    elif generator != "G2_persona_crossroads":
+        columns.append([_subject(row) for row in bucket])
+    if not parallel:
+        columns.append([round(_atom_prob(row), 4) for row in bucket])
+    runs = []
+    for values in columns:
+        stop = list(range(1, n + 1))
+        for j in range(n - 2, -1, -1):
+            if values[j] == values[j + 1]:
+                stop[j] = stop[j + 1]
+        runs.append((values, stop))
+
+    return runs
+
+
+def _price_window(generator, bucket, propose, *, refill):
+    """Fill at most four local proposals per anchor using the same vetoes."""
+    parallel = generator.startswith("G1")
+    width = 4
+    n = len(bucket)
+    runs = _conflict_runs(generator, bucket) if refill and n > width + 1 else []
+
+    def add(group, j):
+        trial = [bucket[k] for k in group] + [bucket[j]]
+        if not propose(_lineup_relation(generator, trial), trial):
+            return False
+        if parallel:
+            group.append(j)
+        return True
+
+    for i, anchor in enumerate(bucket[:-1]):
+        group = [i]
+        initial = list(range(i + 1, min(i + width + 1, n)))
+        if parallel:
+            initial.sort(key=lambda j, a=anchor: -_cosine(a, bucket[j]))
+        accepted = sum(add(group, j) for j in initial)
+        if not runs or accepted == width:
+            continue
+
+        # A parallel lineup must be disjoint from all its chosen options.
+        # For independent pairs only the anchor is shared. Cap probes even
+        # if several different kinds of conflict alternate.
+        j = i + width + 1
+        for _ in range(16):
+            if j >= n or accepted == width:
+                break
+            skip = max(
+                (
+                    stop[j]
+                    for values, stop in runs
+                    if values[j] not in ("", None, "unknown")
+                    and any(values[k] == values[j] for k in group)
+                ),
+                default=j,
+            )
+            if skip > j:
+                j = skip
+            else:
+                accepted += add(group, j)
+                j += 1
+
+
+def _lineup_relation(generator, group):
+    if generator == "G1_parallel_family" and len({m["atom_kind"] for m in group}) > 1:
+        return "G1b_cross_format"
+    return generator
+
+
+def _frame_candidates(atoms, single_scores, g6_proposals, *, hybrid=True, refill=True):
     """Slot joins and dense retrieval. Bound both fan-out and retained proposals."""
     by_id = {a["atom_id"]: a for a in atoms}
     index = defaultdict(list)
@@ -1629,20 +1724,20 @@ def _frame_candidates(atoms, single_scores, g6_proposals, *, hybrid=True):
     # catalog. Only these pay for copy compilation and the detailed rubric.
     best = defaultdict(dict)
 
-    def propose(gen, group):
+    def propose(gen, group) -> bool:
         if not _frame_match(gen, group):
-            return
+            return False
         ids = tuple(sorted(a["atom_id"] for a in group))
         pool = best[gen]
         if ids in pool:
-            return
+            return True
         if not _all_pairs_valid(
             group, allow_parallel_same_predicate=gen.startswith("G1")
         ):
-            return
+            return False
         similarity = min(_cosine(a, b) for a, b in itertools.combinations(group, 2))
         if gen == "G6_llm_scout" and similarity <= 0:
-            return
+            return False
         # Cross-domain yardsticks benefit from distance, not paraphrases.
         cohesion = (1 + (-similarity if gen.startswith("G5") else similarity)) / 2
         p1, p2 = sorted((_atom_prob(a) for a in group), reverse=True)[:2]
@@ -1656,6 +1751,8 @@ def _frame_candidates(atoms, single_scores, g6_proposals, *, hybrid=True):
             else:
                 best[gen] = dict(heapq.nlargest(500, pool.items(), key=lambda kv: kv[1][0]))
 
+        return True
+
     for (gen, _), bucket in index.items():
         if len(bucket) < 2:
             continue
@@ -1663,39 +1760,19 @@ def _frame_candidates(atoms, single_scores, g6_proposals, *, hybrid=True):
         # search across the cohort, even when the closest analogy is far
         # away in price. Replaying an earlier research panel is immutable.
         bucket.sort(key=lambda a: (_atom_prob(a), a["atom_id"]))
-        windows = ((a, bucket[i + 1 : i + 5]) for i, a in enumerate(bucket[:-1]))
-        if not gen.startswith("G1"):
-            for a, neighbors in windows:
-                for b in neighbors:
-                    propose(gen, [a, b])
+        # Keep original panel and yardstick windows unchanged.
+        _price_window(gen, bucket, propose, refill=hybrid and refill and not gen.startswith("G5"))
+        if not hybrid or len(bucket) <= 2 or not gen.startswith("G1"):
             continue
-        local = (
-            (a, sorted(neighbors, key=lambda b: -_cosine(a, b)))
-            for a, neighbors in windows
-        )
-        extended = ()
-        if hybrid and len(bucket) > 2:
-            from .parallel_neighbors import parallel_neighbors
-            extended = parallel_neighbors(bucket)
-        for a, neighbors in itertools.chain(local, extended):
+        from .parallel_neighbors import parallel_neighbors
+        for a, neighbors in parallel_neighbors(bucket):
             group = [a]
             for b in neighbors:
                 if len(group) == 5:
                     break
-                relation = gen
-                if (
-                    gen == "G1_parallel_family"
-                    and len({m["atom_kind"] for m in [*group, b]}) > 1
-                ):
-                    relation = "G1b_cross_format"
-                if not _frame_match(relation, group + [b]):
-                    continue
-                if not _all_pairs_valid(
-                    [*group, b], allow_parallel_same_predicate=True
-                ):
-                    continue
-                group.append(b)
-                propose(relation, list(group))
+                relation = _lineup_relation(gen, [*group, b])
+                if propose(relation, group + [b]):
+                    group.append(b)
     for a, b in _dense_neighbors(atoms):
         propose("G6_llm_scout", [a, b])
     for prop in g6_proposals or []:
@@ -1764,7 +1841,46 @@ def _fits_reader(candidate, by_id):
     return True
 
 
-def _study_priority(ranked, atoms):
+def _extend_tied_lineups(chosen, valid, by_id, min_anchors):
+    """Prefer more distinct options only on an exact tie with a nested lineup.
+
+    Protect all other provisional choices, including their story aliases, and
+    retain enough measured pairs for the requested control comparisons.
+    """
+    from .stage_batches import _combo_marks
+
+    def measured(c):
+        return len(c.atom_ids) == 2 and all(
+            by_id[k].get("volume_24h") is not None for k in c.atom_ids
+        )
+
+    occupied = set().union(*(_combo_marks(c, by_id) for c in chosen))
+    anchors = sum(map(measured, chosen))
+    options = defaultdict(list)
+    for c in valid:
+        if c.generator.startswith("G1") and len(c.atom_ids) > 2:
+            options[c.generator, c.score, c.w1_score].append(c)
+    for current in chosen:
+        tied = options.get((current.generator, current.score, current.w1_score))
+        if not tied or (measured(current) and anchors <= min_anchors):
+            yield current
+            continue
+        base = set(current.atom_ids)
+        existing = _combo_marks(current, by_id)
+        for candidate in sorted(tied, key=lambda c: (-len(c.atom_ids), c.combo_id)):
+            if not base < set(candidate.atom_ids):
+                continue
+            extra = _combo_marks(candidate, by_id) - existing
+            if not occupied.intersection(extra):
+                occupied.update(extra)
+                anchors -= measured(current)
+                yield candidate
+                break
+        else:
+            yield current
+
+
+def _study_priority(ranked, atoms, *, lineups=True, min_anchors=6):
     """Reserve viable ingredients before a common relation consumes a scarce one.
 
     This is a dry run of the existing slate constraints. It uses no grades,
@@ -1777,7 +1893,10 @@ def _study_priority(ranked, atoms):
     provisional = _select_batch_2_combos(
         valid, [], atoms, random.Random(472), require_verified=True
     )
-    priority = {row["candidate"].combo_id for row in provisional}
+    chosen = [row["candidate"] for row in provisional]
+    if lineups:
+        chosen = _extend_tied_lineups(chosen, valid, by_id, min_anchors)
+    priority = {c.combo_id for c in chosen}
     return sorted(valid, key=lambda c: c.combo_id not in priority)
 
 
@@ -1804,7 +1923,7 @@ def semantic_shortlist(
     return _shortlist_atoms(atoms, limit, development_panel)
 
 
-def _shortlist_atoms(atoms, limit, development_panel):
+def _shortlist_atoms(atoms, limit, development_panel, *, refill=True, lineups=True):
     """Pure Stage 0 selection. No receipts, grades or provider calls."""
     from .stage_batches import _build_matched_random_controls
 
@@ -1813,7 +1932,7 @@ def _shortlist_atoms(atoms, limit, development_panel):
     reserved = min(12, limit // 5)
     proposals = _rank_atoms(
         atoms, require_semantics=True, top_k=limit, hybrid=not development_panel,
-        protect_study=not development_panel,
+        protect_study=not development_panel, refill=refill, lineups=lineups,
     )
     if not reserved or not proposals:
         return proposals
@@ -1943,6 +2062,8 @@ def _rank_atoms(
     g6_proposals=None,
     require_semantics=True,
     hybrid=True,
+    refill=True,
+    lineups=True,
     protect_study=False,
 ):
     all_atoms = [a for a in all_atoms if _eligible_member(a)]
@@ -1955,7 +2076,9 @@ def _rank_atoms(
     if single_scores:
         single_scores = _SingleScores(single_scores)
     if require_semantics:
-        candidates = _frame_candidates(rep_atoms, single_scores, g6_proposals, hybrid=hybrid)
+        candidates = _frame_candidates(
+            rep_atoms, single_scores, g6_proposals, hybrid=hybrid, refill=refill
+        )
     else:
         candidates = _legacy_candidates(
             rep_atoms, atom_map, single_scores, g6_proposals
@@ -1992,7 +2115,9 @@ def _rank_atoms(
             target.append(c)
         ranked = leaders + rest
         if protect_study:
-            ranked = _study_priority(ranked, all_atoms)
+            ranked = _study_priority(
+                ranked, all_atoms, lineups=refill and lineups, min_anchors=min(6, top_k // 5)
+            )
     ranked = ranked[:max_candidates]
 
     # Diversity selection: soft cap max_appearances_per_entity = 2 in top 50,

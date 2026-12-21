@@ -338,3 +338,75 @@ def study_supply(conn: sqlite3.Connection) -> dict:
         "arms": dict(Counter(row["acquisition_arm"] for row in slate)),
         "by_size": dict(Counter(len(row["candidate"].atom_ids) for row in slate)),
     }
+
+
+def _window_comparison(atoms, limit):
+    """Paired development replay on one fixed list of eligible frames.
+
+    Isolate the typed window and the lineup tie-break. Compare questions by their
+    unordered member identities, separately from matched control draws.
+    No method can consume verifier slots or issue a grading assignment.
+    """
+    import random
+    from collections import Counter
+
+    from . import combo_engine as engine
+    from .stage_batches import _select_batch_2_combos
+
+    if not 1 <= limit <= 300:
+        raise ValueError("No available comparison budget")
+    seen = {}
+    summary = {}
+    for label, refill, lineups in (
+        ("previous", False, False), ("refill", True, False), ("fuller", True, True)
+    ):
+        candidates = engine._shortlist_atoms(atoms, limit, 0, refill=refill, lineups=lineups)
+        selected = _select_batch_2_combos(
+            candidates, [], atoms, random.Random(472), require_verified=True
+        )
+        direct = [r["candidate"] for r in selected if not r["match"]]
+        seen[label] = {tuple(sorted(c.atom_ids)) for c in direct}
+        summary[label] = {
+            "shortlisted": len(candidates),
+            "selected": len(selected),
+            "matched_controls": len(selected) - len(direct),
+            "structured_by_size": dict(Counter(len(c.atom_ids) for c in direct)),
+            "operators": dict(Counter(c.generator for c in direct)),
+        }
+    first, second = seen["previous"], seen["refill"]
+    return {
+        "limit_per_method": limit,
+        "shared": len(first & second),
+        "previous_only": len(first - second),
+        "refill_only": len(second - first),
+        "fuller_vs_refill_added": len(seen["fuller"] - second),
+        "fuller_vs_refill_removed": len(second - seen["fuller"]),
+        "methods": summary,
+    }
+
+
+def window_supply(conn: sqlite3.Connection) -> dict:
+    """Aggregate retrieval diagnostic. Requires a pinned, read-only snapshot."""
+    from .card_faces import _check_outcome_policy
+    from .combo_engine import _available_slots
+    from .exposure import offer_components
+
+    if not conn.in_transaction:
+        raise ValueError("Read all methods in one snapshot")
+    if not conn.execute("PRAGMA query_only").fetchone()[0]:
+        raise ValueError("Enable query_only on the diagnostic connection")
+    _check_outcome_policy(conn)
+    atoms, report = _covered_inputs(conn)
+    excluded, components = offer_components(conn)
+    inputs = [
+        dict(a, exposure_component=components[a["story_cluster_id"]])
+        for a in atoms
+        if a["story_cluster_id"] not in excluded
+    ]
+    report["after_exposure"] = len(inputs)
+    if not inputs:
+        return report
+    limit = _available_slots(conn, inputs[0]["snapshot_id"], 0)
+    if limit <= 0:
+        return {**report, "status": "no_slots"}
+    return {**report, **_window_comparison(inputs, limit)}
