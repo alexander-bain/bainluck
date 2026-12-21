@@ -866,6 +866,11 @@ export interface SavedDailySubmissionRecord {
   entryId: number | null;
   nickname: string | null;
   packVersion?: string | null;
+  ownerUid?: string | null;
+}
+
+function normalizeSubmissionOwnerUid(ownerUid?: string | null): string | null {
+  return typeof ownerUid === "string" && ownerUid.trim() ? ownerUid.trim() : null;
 }
 
 export function buildDailySubmissionFingerprint(
@@ -878,10 +883,15 @@ export function buildDailySubmissionFingerprint(
   return version ? `v:${version}|${body}` : body;
 }
 
-export function loadSavedDailySubmission(day: string, fingerprint: string): SavedDailySubmissionRecord | null {
+export function loadSavedDailySubmission(
+  day: string,
+  fingerprint: string,
+  ownerUid?: string | null,
+): SavedDailySubmissionRecord | null {
   if (typeof window === "undefined") return null;
   const cleanDay = day.trim();
   if (!cleanDay || !fingerprint) return null;
+  const requestedOwner = normalizeSubmissionOwnerUid(ownerUid);
   try {
     const raw = window.localStorage.getItem(`${SAVED_SUBMISSIONS_PREFIX}${cleanDay}`);
     if (!raw) return null;
@@ -895,7 +905,14 @@ export function loadSavedDailySubmission(day: string, fingerprint: string): Save
           entryId?: unknown;
           nickname?: unknown;
           packVersion?: unknown;
+          ownerUid?: unknown;
         };
+        const recordOwner = normalizeSubmissionOwnerUid(
+          typeof rec.ownerUid === "string" ? rec.ownerUid : null,
+        );
+        if (recordOwner !== requestedOwner) {
+          continue;
+        }
         const packVersion =
           typeof rec.packVersion === "string" && rec.packVersion.trim() ? rec.packVersion.trim() : null;
         return {
@@ -904,6 +921,7 @@ export function loadSavedDailySubmission(day: string, fingerprint: string): Save
           entryId: typeof rec.entryId === "number" && rec.entryId > 0 ? rec.entryId : null,
           nickname: typeof rec.nickname === "string" && rec.nickname.trim() ? rec.nickname.trim() : null,
           ...(packVersion ? { packVersion } : {}),
+          ...(recordOwner ? { ownerUid: recordOwner } : {}),
         };
       }
     }
@@ -918,6 +936,7 @@ export function saveSavedDailySubmission(day: string, record: SavedDailySubmissi
   const cleanDay = day.trim();
   if (!cleanDay || !record.fingerprint) return;
   const key = `${SAVED_SUBMISSIONS_PREFIX}${cleanDay}`;
+  const incomingOwner = normalizeSubmissionOwnerUid(record.ownerUid);
   try {
     const raw = window.localStorage.getItem(key);
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
@@ -927,7 +946,11 @@ export function saveSavedDailySubmission(day: string, record: SavedDailySubmissi
             Boolean(item && typeof item === "object" && typeof (item as { fingerprint?: unknown }).fingerprint === "string"),
         )
       : [];
-    const idx = existing.findIndex((r) => r.fingerprint === record.fingerprint);
+    const idx = existing.findIndex(
+      (r) =>
+        r.fingerprint === record.fingerprint &&
+        normalizeSubmissionOwnerUid(typeof r.ownerUid === "string" ? r.ownerUid : null) === incomingOwner,
+    );
     const incomingVersion =
       typeof record.packVersion === "string" && record.packVersion.trim() ? record.packVersion.trim() : null;
     const prevVersion =
@@ -941,6 +964,7 @@ export function saveSavedDailySubmission(day: string, record: SavedDailySubmissi
       entryId: record.entryId ?? (idx >= 0 ? existing[idx].entryId : null),
       nickname: record.nickname ?? (idx >= 0 ? existing[idx].nickname : null),
       ...(resolvedVersion ? { packVersion: resolvedVersion } : {}),
+      ...(incomingOwner ? { ownerUid: incomingOwner } : {}),
     };
     const next = idx >= 0 ? existing.map((r, i) => (i === idx ? merged : r)) : [...existing, merged];
     window.localStorage.setItem(key, JSON.stringify(next));

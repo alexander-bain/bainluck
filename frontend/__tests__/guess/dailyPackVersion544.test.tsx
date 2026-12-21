@@ -7244,4 +7244,222 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
       root = createRoot(host);
     }
   });
+
+  it("CROSS_ACCOUNT_RECEIPT_REUSE: scopes saved daily submission receipts by ownerUid so account 2 never reuses account 1's group/entry/nickname (versioned & unversioned) while same-account retries still recover", async () => {
+    const playTapZeroRun = async () => {
+      const startBtn = host.querySelector('[data-testid="start-button"]') as HTMLButtonElement | null;
+      expect(startBtn).not.toBeNull();
+      await act(async () => {
+        startBtn!.click();
+      });
+      await flushUi(4);
+      for (let i = 0; i < PACK_DAY.cards.length; i += 1) {
+        const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
+        if (tapZero) {
+          await act(async () => {
+            tapZero.click();
+          });
+        }
+        await act(async () => {
+          (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement | null)?.click();
+        });
+        await flushUi(3);
+        const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+        if (nextBtn) {
+          await act(async () => {
+            nextBtn.click();
+          });
+          await flushUi(3);
+        }
+        const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement | null;
+        if (roundBtn) {
+          await act(async () => {
+            roundBtn.click();
+          });
+          await flushUi(3);
+        }
+      }
+      await flushUi(12);
+    };
+
+    const runReceiptCase = async (opts: {
+      version: string | null;
+      ownerOnReceipt: string | null;
+      activeOwner: string;
+      expectReuse: boolean;
+      differentTimes?: boolean;
+      differentVersion?: string | null;
+    }) => {
+      const nowSpy = jest.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+      try {
+        window.localStorage.clear();
+        saveBetCheckAnswer("no");
+        const groupOne = "GRPRR1";
+        let capturedAnswers: number[] = [];
+        let capturedTimes: number[] = [];
+        const postedGroups: string[] = [];
+
+        mockAuthState = {
+          ...mockAuthState,
+          isAuthenticated: true,
+          isLoading: false,
+          user: { uid: opts.ownerOnReceipt ?? "acct-rr-seed", email: "seed@example.com" },
+          getToken: jest.fn(async () => "tok-rr-seed"),
+        };
+        global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+          const u = String(url);
+          if (u.includes("/api/guess/me/games") && init?.method === "POST") {
+            return mockJsonResponse(200, { results: [{ status: "saved" }] });
+          }
+          if (u.includes("/api/guess/me/games")) {
+            return mockJsonResponse(200, {
+              day_pt: PACK_DAY.id,
+              daily_played: false,
+              daily_streak: 0,
+              daily_game: null,
+              games: [],
+            });
+          }
+          const m = u.match(/\/api\/guess\/groups\/([^/?]+)\/entries/);
+          if (m && init?.method === "POST") {
+            const g = m[1];
+            postedGroups.push(g);
+            const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+            capturedAnswers = body.answers as number[];
+            capturedTimes = body.step_times as number[];
+            const row = {
+              entry_id: 522,
+              nickname: String(body.nickname),
+              answers: body.answers as number[],
+              step_times: body.step_times as number[],
+              points: totalPoints(PACK_DAY, {
+                ...makeCompletedEntry(PACK_DAY, "You"),
+                guesses: body.answers as number[],
+                times: body.step_times as number[],
+              }),
+              step_points: PACK_DAY.steps.map((_, s) =>
+                stepScore(
+                  PACK_DAY,
+                  {
+                    ...makeCompletedEntry(PACK_DAY, "You"),
+                    guesses: body.answers as number[],
+                    times: body.step_times as number[],
+                  },
+                  s,
+                ).points,
+              ),
+              total_time_seconds: 0,
+            };
+            return mockJsonResponse(201, {
+              day: PACK_DAY.id,
+              edition_code: PACK_DAY.code,
+              group_code: g,
+              ...(opts.version ? { pack_version: opts.version } : {}),
+              entry_id: 522,
+              entry_key: "k-rr-522",
+              me: row,
+              entries: [row],
+            });
+          }
+          if (u.includes(`/api/guess/groups/${groupOne}`)) {
+            return mockJsonResponse(200, {
+              day: PACK_DAY.id,
+              edition_code: PACK_DAY.code,
+              group_code: groupOne,
+              ...(opts.version ? { pack_version: opts.version } : {}),
+              entries: [],
+            });
+          }
+          return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+        }) as unknown as typeof global.fetch;
+
+        // First pass: capture the exact real answers and rounded step times produced by playTapZeroRun.
+        window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}`);
+        await act(async () => {
+          root.render(<ChanceGame pack={PACK_DAY} packVersion={opts.version} />);
+        });
+        await flushUi(6);
+        await playTapZeroRun();
+        expect(capturedAnswers.length).toBe(PACK_DAY.cards.length);
+        await act(async () => {
+          root.unmount();
+        });
+        root = createRoot(host);
+
+        // Clear the game slot only, seed the saved daily submission receipt with exact fingerprint.
+        window.localStorage.clear();
+        saveBetCheckAnswer("no");
+        postedGroups.length = 0;
+        const seededVersion = opts.differentVersion !== undefined ? opts.differentVersion : opts.version;
+        const seededTimes = opts.differentTimes ? capturedTimes.map((t) => t + 9) : capturedTimes;
+        saveSavedDailySubmission(PACK_DAY.id, {
+          fingerprint: buildDailySubmissionFingerprint(capturedAnswers, seededTimes, seededVersion),
+          groupCode: groupOne,
+          entryId: 411,
+          nickname: "MayaOne",
+          ...(seededVersion ? { packVersion: seededVersion } : {}),
+          ...(opts.ownerOnReceipt ? { ownerUid: opts.ownerOnReceipt } : {}),
+        });
+
+        mockAuthState = {
+          ...mockAuthState,
+          isAuthenticated: true,
+          isLoading: false,
+          user: { uid: opts.activeOwner, email: `${opts.activeOwner}@example.com` },
+          getToken: jest.fn(async () => `tok-${opts.activeOwner}`),
+        };
+        window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}`);
+        await act(async () => {
+          root.render(<ChanceGame pack={PACK_DAY} packVersion={opts.version} />);
+        });
+        await flushUi(6);
+        await playTapZeroRun();
+
+        const saved = loadGame(PACK_DAY);
+        if (opts.expectReuse) {
+          expect(saved?.groupCode).toBe(groupOne);
+          expect(saved?.boardEntryId).toBe(411);
+          expect(saved?.boardNickname).toBe("MayaOne");
+          expect(window.location.search).toContain(`group=${groupOne}`);
+          expect(postedGroups).toHaveLength(0);
+        } else {
+          expect(saved?.groupCode).not.toBe(groupOne);
+          expect(saved?.boardEntryId).not.toBe(411);
+          expect(saved?.boardNickname).not.toBe("MayaOne");
+          expect(window.location.search).not.toContain(`group=${groupOne}`);
+          expect(postedGroups).toHaveLength(1);
+          expect(postedGroups[0]).not.toBe(groupOne);
+        }
+      } finally {
+        nowSpy.mockRestore();
+      }
+    };
+
+    const cases = [
+      { version: "pv-a", ownerOnReceipt: "acct-rr-1", activeOwner: "acct-rr-2", expectReuse: false },
+      { version: null, ownerOnReceipt: "acct-rr-1", activeOwner: "acct-rr-2", expectReuse: false },
+      { version: "pv-a", ownerOnReceipt: null, activeOwner: "acct-rr-2", expectReuse: false },
+      { version: "pv-a", ownerOnReceipt: "acct-rr-1", activeOwner: "acct-rr-1", expectReuse: true },
+      { version: null, ownerOnReceipt: "acct-rr-1", activeOwner: "acct-rr-1", expectReuse: true },
+      { version: "pv-a", ownerOnReceipt: "acct-rr-1", activeOwner: "acct-rr-2", expectReuse: false, differentTimes: true },
+      { version: "pv-a", ownerOnReceipt: "acct-rr-1", activeOwner: "acct-rr-2", expectReuse: false, differentVersion: "pv-b" },
+    ];
+    for (const c of cases) {
+      await runReceiptCase(c);
+      await act(async () => {
+        root.unmount();
+      });
+      root = createRoot(host);
+    }
+
+    // Storage-level check: identical fingerprint under two owners stays isolated without merging.
+    window.localStorage.clear();
+    const fp = buildDailySubmissionFingerprint([0, 1], [3, 4], "pv-a");
+    saveSavedDailySubmission(PACK_DAY.id, { fingerprint: fp, groupCode: "GRPO1", entryId: 11, nickname: "Maya", packVersion: "pv-a", ownerUid: "u1" });
+    saveSavedDailySubmission(PACK_DAY.id, { fingerprint: fp, groupCode: "GRPO2", entryId: 22, nickname: "Devon", packVersion: "pv-a", ownerUid: "u2" });
+    expect(loadSavedDailySubmission(PACK_DAY.id, fp, "u1")?.entryId).toBe(11);
+    expect(loadSavedDailySubmission(PACK_DAY.id, fp, "u2")?.entryId).toBe(22);
+    expect(loadSavedDailySubmission(PACK_DAY.id, fp, null)).toBeNull();
+    expect(loadSavedDailySubmission(PACK_DAY.id, fp)).toBeNull();
+  });
 });

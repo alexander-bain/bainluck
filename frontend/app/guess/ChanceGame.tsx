@@ -4354,6 +4354,7 @@ export default function ChanceGame({
             entryId: adoptedId,
             nickname: adoptedNick,
             ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
+            ...(startOwnerUid ? { ownerUid: startOwnerUid } : {}),
           });
         }
         const nextJoined = joinedGroupsRef.current.includes(code)
@@ -4502,6 +4503,7 @@ export default function ChanceGame({
                   entryId: finalId,
                   nickname: finalNick,
                   ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
+                  ...(startOwnerUid ? { ownerUid: startOwnerUid } : {}),
                 });
                 if (finalId) {
                   localInteractionGenRef.current += 1;
@@ -4630,6 +4632,7 @@ export default function ChanceGame({
                 entryId: savedEntryId,
                 nickname: submittedNick,
                 ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
+                ...(startOwnerUid ? { ownerUid: startOwnerUid } : {}),
               });
               rememberOwnEntryIds([savedEntryId]);
               setSavedEntryIds((prev) =>
@@ -5790,10 +5793,17 @@ export default function ChanceGame({
         const roundedTimes = pack.steps.map((_, s) =>
           Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(firstPlayer.times[s] ?? 0))),
         );
-        const savedSub = loadSavedDailySubmission(
-          pack.id,
-          buildDailySubmissionFingerprint(answers, roundedTimes, playedPackVersionRef.current),
-        );
+        const recoveryAuth = latestAuthRef.current;
+        const recoveryOwnerUid = recoveryAuth?.isAuthenticated
+          ? (recoveryAuth.user?.uid || "signed-in")
+          : null;
+        const savedSub = recoveryAuth?.isLoading
+          ? null
+          : loadSavedDailySubmission(
+              pack.id,
+              buildDailySubmissionFingerprint(answers, roundedTimes, playedPackVersionRef.current),
+              recoveryOwnerUid,
+            );
         if (savedSub?.groupCode) {
           code = savedSub.groupCode;
           const isFirstUnnamed = firstPlayer.name.trim().toLowerCase() === "you";
@@ -5802,6 +5812,7 @@ export default function ChanceGame({
             entryKey: groupEntriesRef.current[code]?.entryKey ?? null,
             nickname: savedSub.nickname,
             answers,
+            ...(recoveryOwnerUid ? { ownerUid: recoveryOwnerUid } : {}),
           };
           const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, recoveredMeta);
           groupEntriesRef.current = nextGroupEntries;
