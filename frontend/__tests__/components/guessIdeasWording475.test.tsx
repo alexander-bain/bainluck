@@ -5556,6 +5556,21 @@ test.each([
       // Ordinary 10-minute session renewal arrives while the save POST is still held.
       mockSecret = "owner-secret-2";
       await renderPage();
+      if (pos === total) {
+        const archive = host.querySelector('[data-testid="label-inbox-archive"] summary') as HTMLElement | null;
+        if (archive) {
+          await act(async () => {
+            archive.click();
+          });
+        }
+        const finishedBtn = Array.from(host.querySelectorAll('[data-testid="label-inbox-finished"] button')).find(
+          (b) => (b.textContent ?? "").includes("Done"),
+        ) as HTMLButtonElement | undefined;
+        expect(finishedBtn).toBeDefined();
+        await act(async () => {
+          finishedBtn!.click();
+        });
+      }
       expect(host.textContent).toContain(pos === total ? "View summary" : "Continue");
 
       const deliverHeld200 = async () => {

@@ -2940,7 +2940,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             nextFloor,
             refreshed.total_items,
           );
-          setBatchDetail(refreshed);
+          if (
+          refreshed.batch_id.startsWith(PAIR_RETRO_PREFIX) &&
+          typeof refreshed.grader === "string" &&
+          refreshed.grader.trim() &&
+          (!listedProgressGraderRef.current ||
+            matchesTrustedGrader(refreshed.grader, listedProgressGraderRef.current))
+        ) {
+          listedProgressByBatchRef.current.set(refreshed.batch_id, {
+            completed_count: refreshed.already_completed,
+            raw_completed_count: refreshed.already_completed,
+            total_items: refreshed.total_items,
+            withdrawn_triples:
+              typeof refreshed.withdrawn_triples === "number"
+                ? refreshed.withdrawn_triples
+                : undefined,
+          });
+        }
+        setBatchDetail(refreshed);
           setItemIdx(0);
           setNote("");
           setFixNote("");
@@ -3151,6 +3168,23 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 ? pendingRetroSinglesRef.current.keys.size
                 : null,
             replaceBaseline: refreshed.already_completed < baselineCompleted,
+          });
+        }
+        if (
+          refreshed.batch_id.startsWith(PAIR_RETRO_PREFIX) &&
+          typeof refreshed.grader === "string" &&
+          refreshed.grader.trim() &&
+          (!listedProgressGraderRef.current ||
+            matchesTrustedGrader(refreshed.grader, listedProgressGraderRef.current))
+        ) {
+          listedProgressByBatchRef.current.set(refreshed.batch_id, {
+            completed_count: refreshed.already_completed,
+            raw_completed_count: refreshed.already_completed,
+            total_items: refreshed.total_items,
+            withdrawn_triples:
+              typeof refreshed.withdrawn_triples === "number"
+                ? refreshed.withdrawn_triples
+                : undefined,
           });
         }
         setBatchDetail(refreshed);
@@ -3801,7 +3835,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     replaceBaseline: refreshed.already_completed < trustedCompleted,
                   });
                   lastAnswerWasRejectedRef.current = false;
-                  setBatchDetail(refreshed);
+                  if (
+          refreshed.batch_id.startsWith(PAIR_RETRO_PREFIX) &&
+          typeof refreshed.grader === "string" &&
+          refreshed.grader.trim() &&
+          (!listedProgressGraderRef.current ||
+            matchesTrustedGrader(refreshed.grader, listedProgressGraderRef.current))
+        ) {
+          listedProgressByBatchRef.current.set(refreshed.batch_id, {
+            completed_count: refreshed.already_completed,
+            raw_completed_count: refreshed.already_completed,
+            total_items: refreshed.total_items,
+            withdrawn_triples:
+              typeof refreshed.withdrawn_triples === "number"
+                ? refreshed.withdrawn_triples
+                : undefined,
+          });
+        }
+        setBatchDetail(refreshed);
                   setItemIdx(0);
                   setNote("");
                   setFixNote("");

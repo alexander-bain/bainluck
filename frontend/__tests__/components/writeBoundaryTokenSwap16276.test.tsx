@@ -2117,10 +2117,10 @@ describe("#16276 write-boundary account verification on token change", () => {
         expect(write).toHaveBeenCalledTimes(1);
       } else {
         expect(container.textContent).toContain("View summary");
-        const retryBtn = container.querySelector('[data-testid="label-inbox-retry"]') as HTMLButtonElement;
-        await act(async () => { retryBtn.click(); });
-        await flush(8);
-        expect(container.textContent).toContain("View summary");
+        await act(async () => { clickButton(container, "View summary"); });
+        await flush(10);
+        expect(container.textContent).not.toContain("Could not verify this set.");
+        expect(container.textContent).toContain("Not finished");
         expect(write).toHaveBeenCalledTimes(1);
       }
     }
