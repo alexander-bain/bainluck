@@ -21659,6 +21659,7 @@ def test_coordinator_7904965540_ttl_lookup_failure_bounds_promotion_and_drops_st
     # Case D: missing-store (redis_client=None) branch routes alert cleanly with no UnboundLocalError.
     monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
     monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    monkeypatch.setattr("app.tasks.redis_state.get_redis_client", lambda: None)
     err_calls: list[str] = []
     ok_calls: list[str] = []
     out = run_dnpl_alert_check(
@@ -21670,3 +21671,207 @@ def test_coordinator_7904965540_ttl_lookup_failure_bounds_promotion_and_drops_st
     assert out["status"] == "alert"
     assert ok_calls == []
     assert err_calls == [UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR]
+
+
+def test_checker_7905134995_fallback_clear_preserves_concurrent_stop_and_vanished_key(monkeypatch):
+    """Checker 7905134995: non-eval fallback clear re-verifies key after ttl() so C/deletion are never clobbered."""
+    from app.utils.dnpl_alert_monitor import _clear_preview_receipt_failure
+    from app.utils.preview_receipt import merge_preview_receipt_failure, should_replace_preview_receipt
+
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    t0 = T0.replace(microsecond=0)
+
+    def _mk_rcpt(src: str, end_s: float, *, pub: int = 10, com: int = 5, err: int = 0, fid: str = "") -> dict:
+        w_end = t0 + timedelta(seconds=end_s)
+        w_start = w_end - timedelta(seconds=60)
+        d = {
+            "source": src,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": 60.0,
+            "published": pub,
+            "committed": com,
+            "preview_errors": err,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+        if fid:
+            d["failure_id"] = fid
+        return d
+
+    def _seed_live(store: dict[str, str], ts: datetime, count: int) -> None:
+        for s_idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + s_idx * 100,
+                "last_frame_published_at": ts.isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _write(store: dict[str, str], snap: dict) -> None:
+        src = snap["source"]
+        main_key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"
+        fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}"
+        if snap.get("preview_errors", 0) or snap.get("authority_refused", 0) or (snap.get("published", 0) == 0 and snap.get("committed", 0) > 0):
+            merged_f = merge_preview_receipt_failure(store.get(fail_key), snap)
+            if merged_f is not None:
+                store[fail_key] = json.dumps(merged_f)
+        if should_replace_preview_receipt(store.get(main_key), snap):
+            store[main_key] = json.dumps(snap)
+
+    class _RaceNoEvalRedis:
+        def __init__(self, store: dict[str, str], fail_key: str):
+            self.data = store
+            self.fail_key = fail_key
+            self.refuse_delete = False
+            self.on_get_fail_key = None
+            self.on_ttl_fail_key = None
+
+        def get(self, k: str):
+            if k == self.fail_key and self.on_get_fail_key is not None:
+                fn = self.on_get_fail_key
+                self.on_get_fail_key = None
+                fn()
+            return self.data.get(k)
+
+        def mget(self, keys: list[str]):
+            return [self.data.get(k) for k in keys]
+
+        def set(self, k: str, v: str, ex: int | None = None, nx: bool = False):
+            if nx and k in self.data:
+                return False
+            self.data[k] = v
+            return True
+
+        def delete(self, k: str):
+            if k == self.fail_key and self.refuse_delete:
+                raise RuntimeError("delete refused")
+            return 1 if self.data.pop(k, None) is not None else 0
+
+        def ttl(self, k: str):
+            if k == self.fail_key and self.on_ttl_fail_key is not None:
+                fn = self.on_ttl_fail_key
+                self.on_ttl_fail_key = None
+                return fn()
+            return 1800
+
+    # End-to-end Subcases 1 & 2 across both feeds x warm/restarted monitors x (TimeoutError vs ttl=2).
+    for src in ("kalshi", "polymarket"):
+        peer = "polymarket" if src == "kalshi" else "kalshi"
+        fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}"
+        for restarted in (False, True):
+            for ttl_mode in ("timeout_with_c", "ttl_2_with_c"):
+                reset_dnpl_alert_monitor_fallback_state()
+                store: dict[str, str] = {}
+                cli = _RaceNoEvalRedis(store, fail_key)
+                # Seed clean minutes ending at -120, -60, 0; poll 59.5s after each end.
+                for idx, end_s in enumerate((-120, -60, 0)):
+                    ts_poll = t0 + timedelta(seconds=end_s + 59.5)
+                    _seed_live(store, ts_poll, 100 + idx * 10)
+                    for s in (src, peer):
+                        _write(store, _mk_rcpt(s, end_s))
+                    run_dnpl_alert_check(cli, now=ts_poll, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+
+                # Committed-only failure A at +60; ack at +119.5 while refusing delete of A.
+                _write(store, _mk_rcpt(src, 60, pub=0, com=1, fid="stop-A"))
+                _write(store, _mk_rcpt(peer, 60))
+                cli.refuse_delete = True
+                ts_ack = t0 + timedelta(seconds=119.5)
+                _seed_live(store, ts_ack, 140)
+                r_ack = run_dnpl_alert_check(cli, now=ts_ack, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+                assert r_ack["status"] == "alert", (src, restarted, ttl_mode, r_ack)
+                cli.refuse_delete = False
+
+                if restarted:
+                    reset_dnpl_alert_monitor_fallback_state()
+
+                # Clean minutes at +120 and +180; poll at +180.1.
+                for end_s in (120, 180):
+                    for s in (src, peer):
+                        _write(store, _mk_rcpt(s, end_s))
+
+                # Inject warning B (+179.95) after bulk read & before clear reads A;
+                # inject newer committed-only stop C (+180.05) during ttl().
+                def _insert_b(_store=store, _src=src):
+                    _write(_store, _mk_rcpt(_src, 179.95, pub=5, com=2, err=1, fid="warn-B"))
+
+                def _insert_c_during_ttl(_store=store, _src=src, _mode=ttl_mode):
+                    _write(_store, _mk_rcpt(_src, 180.05, pub=0, com=1, fid="stop-C"))
+                    if _mode == "timeout_with_c":
+                        raise TimeoutError("ttl timed out")
+                    return 2
+
+                cli.on_get_fail_key = _insert_b
+                cli.on_ttl_fail_key = _insert_c_during_ttl
+
+                ts_180 = t0 + timedelta(seconds=180.1)
+                _seed_live(store, ts_180, 180)
+                pings_180: list[str] = []
+                r_180 = run_dnpl_alert_check(
+                    cli,
+                    now=ts_180,
+                    ping_ok=lambda _e, _p=pings_180: (_p.append("ok") or True),
+                    ping_fail=lambda _e, _p=pings_180: (_p.append("fail") or True),
+                )
+                assert r_180["status"] == "alert" and "ok" not in pings_180, (src, restarted, ttl_mode, r_180, pings_180)
+                # Stop C MUST have been preserved (never overwritten by warning B) and recorded by the monitor.
+                state_180 = json.loads(store[MONITOR_STATE_REDIS_KEY])
+                assert "stop-C" in (state_180.get("seen_failure_ids") or []), (src, restarted, ttl_mode, state_180)
+                assert "warn-B" not in (state_180.get("seen_failure_ids") or []), (src, restarted, ttl_mode, state_180)
+                assert r_180["category"] in ("committed_only_fallback", "single_source_stopped", "silent_worker", "silent_source"), r_180
+
+                # +240.1: minute started before C -> OK MUST be withheld; C is recorded.
+                ts_240 = t0 + timedelta(seconds=240.1)
+                _seed_live(store, ts_240, 220)
+                for s in (src, peer):
+                    _write(store, _mk_rcpt(s, 240))
+                pings_240: list[str] = []
+                r_240 = run_dnpl_alert_check(
+                    cli,
+                    now=ts_240,
+                    ping_ok=lambda _e, _p=pings_240: (_p.append("ok") or True),
+                    ping_fail=lambda _e, _p=pings_240: (_p.append("fail") or True),
+                )
+                assert "ok" not in pings_240, (src, restarted, ttl_mode, r_240, pings_240)
+
+                # +300.1: after a complete subsequent clean minute -> first OK is allowed.
+                ts_300 = t0 + timedelta(seconds=300.1)
+                _seed_live(store, ts_300, 260)
+                for s in (src, peer):
+                    _write(store, _mk_rcpt(s, 300))
+                pings_300: list[str] = []
+                r_300 = run_dnpl_alert_check(
+                    cli,
+                    now=ts_300,
+                    ping_ok=lambda _e, _p=pings_300: (_p.append("ok") or True),
+                    ping_fail=lambda _e, _p=pings_300: (_p.append("fail") or True),
+                )
+                assert r_300["status"] == "ok" and pings_300 == ["ok"], (src, restarted, ttl_mode, r_300, pings_300)
+
+    # Subcase 3: vanished key during ttl() (both returning -2 and raising TimeoutError) -> "missing", never resurrects B.
+    for ttl_outcome in ("minus_2", "timeout"):
+        fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi"
+        store_v: dict[str, str] = {}
+        _write(store_v, _mk_rcpt("kalshi", 60, pub=0, com=1, fid="stop-A"))
+        _write(store_v, _mk_rcpt("kalshi", 179.95, pub=5, com=2, err=1, fid="warn-B"))
+        cli_v = _RaceNoEvalRedis(store_v, fail_key)
+
+        def _vanish_during_ttl(_store=store_v, _fk=fail_key, _o=ttl_outcome):
+            _store.pop(_fk, None)
+            if _o == "timeout":
+                raise TimeoutError("ttl timed out")
+            return -2
+
+        cli_v.on_ttl_fail_key = _vanish_during_ttl
+        res_v = _clear_preview_receipt_failure(cli_v, "kalshi", "stop-A", now=t0 + timedelta(seconds=180.1))
+        assert res_v == "missing", (ttl_outcome, res_v)
+        assert fail_key not in store_v, (ttl_outcome, store_v)

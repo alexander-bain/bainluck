@@ -2856,11 +2856,13 @@ def _clear_preview_receipt_failure(
             return "error"
     with _LOCAL_STATE_CAS_LOCK:
         try:
-            if hasattr(redis_client, "get"):
-                raw = redis_client.get(key)
-            else:
+            def _read_raw() -> Any:
+                if hasattr(redis_client, "get"):
+                    return redis_client.get(key)
                 vals = redis_client.mget([key])
-                raw = vals[0] if vals else None
+                return vals[0] if vals else None
+
+            raw = _read_raw()
             doc = _decode_json_dict(raw)
             if not isinstance(doc, dict):
                 return "missing"
@@ -2900,6 +2902,18 @@ def _clear_preview_receipt_failure(
                         return "missing"
                     if isinstance(raw_ttl, int) and not isinstance(raw_ttl, bool) and raw_ttl > 0:
                         rem_ttl = raw_ttl
+                    # Re-read immediately after ttl() before writing or deleting so a
+                    # concurrent newer stop or vanished key during ttl() is never clobbered
+                    # or resurrected (even when ttl() succeeded or raised TimeoutError).
+                    cur_doc = _decode_json_dict(_read_raw())
+                    if not isinstance(cur_doc, dict):
+                        return "missing"
+                    if str(cur_doc.get("failure_id") or "") != expected_failure_id:
+                        return "replaced"
+                    cur_lw = cur_doc.get("later_warning")
+                    cur_lw_id = str(cur_lw.get("failure_id") or "") if isinstance(cur_lw, dict) else ""
+                    if cur_lw_id != lw_id:
+                        return "replaced"
                 if rem_ttl <= 0:
                     if hasattr(redis_client, "delete"):
                         redis_client.delete(key)
