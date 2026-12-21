@@ -201,13 +201,17 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         defaults.set(data, forKey: StorageKey.inProgress)
     }
 
-    func loadInProgress(for pack: DailyGamePack12619) -> CompletionSnapshot? {
+    func loadInProgress(
+        for pack: DailyGamePack12619,
+        expectedPackVersion: String? = nil
+    ) -> CompletionSnapshot? {
         lock.lock()
         defer { lock.unlock() }
         guard let data = defaults.data(forKey: StorageKey.inProgress),
               let saved = try? JSONDecoder().decode(InProgress.self, from: data),
               saved.snapshot.dayPT == pack.id,
               saved.cardIDs == pack.cards.map(\.id),
+              saved.snapshot.packVersion == expectedPackVersion,
               !saved.snapshot.answers.isEmpty,
               saved.snapshot.answers.count < pack.cards.count else { return nil }
         return saved.snapshot

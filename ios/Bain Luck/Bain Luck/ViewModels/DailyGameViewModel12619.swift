@@ -680,11 +680,14 @@ final class DailyGameViewModel12619: ObservableObject {
             }
             if restoreSavedCompletion,
                let saved = tracker.loadLocalCompletion(for: dayPT),
-               saved.answers.count == loaded.pack.cards.count {
+               saved.answers.count == loaded.pack.cards.count,
+               saved.packVersion == loaded.packVersion {
                 restore(saved, pack: loaded.pack)
                 return
             }
-            isPlayedToday = tracker.isPlayedToday(dayPT: dayPT)
+            let mismatchedLocalCompletion = restoreSavedCompletion
+                && (tracker.loadLocalCompletion(for: dayPT).map { $0.packVersion != loaded.packVersion } ?? false)
+            isPlayedToday = mismatchedLocalCompletion ? false : tracker.isPlayedToday(dayPT: dayPT)
             betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
             betCheckChoice = nil
             betCheckBannerChoice = nil
@@ -698,7 +701,7 @@ final class DailyGameViewModel12619: ObservableObject {
             stepTimes = Array(repeating: 0, count: max(1, loaded.pack.steps.count))
             timedOutIndices = []
             currentIndex = 0
-            if restoreSavedCompletion, let partial = tracker.loadInProgress(for: loaded.pack) {
+            if restoreSavedCompletion, let partial = tracker.loadInProgress(for: loaded.pack, expectedPackVersion: loaded.packVersion) {
                 answers = partial.answers
                 timedOutIndices = Set(partial.timedOutIndices)
                 stepTimes = Self.normalizedStepTimes(

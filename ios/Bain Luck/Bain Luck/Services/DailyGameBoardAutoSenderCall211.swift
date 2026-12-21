@@ -29,6 +29,7 @@ nonisolated enum DailyGameBoardSendOutcomeCall211: Equatable, Sendable {
     case alreadySent(groupCode: String, nickname: String)
     case skippedIncomplete
     case skippedNoSavedGame
+    case staleIgnored
     case packChanged(String)
     case failed(String)
 }
@@ -51,6 +52,12 @@ final class DailyGameBoardAutoSenderCall211 {
     private let codeGenerator: () -> String
     private let playerNumberGenerator: () -> Int
     private var inFlightKeys: Set<String> = []
+    private var sendGeneration: Int = 0
+
+    func invalidatePendingSubmissions() {
+        sendGeneration += 1
+        inFlightKeys.removeAll()
+    }
 
     init(
         store: DailyGameGroupStore12619 = .shared,
@@ -97,13 +104,18 @@ final class DailyGameBoardAutoSenderCall211 {
             return .alreadySent(groupCode: code, nickname: existing)
         }
 
-        let dedupKey = "\(trimmedDay)|\(code)"
+        let dedupKey = "\(trimmedDay)|\(code)|\(packVersion ?? "")"
         if inFlightKeys.contains(dedupKey) {
             let pendingName = store.effectiveBoardName(generator: playerNumberGenerator)
             return .alreadySent(groupCode: code, nickname: pendingName)
         }
         inFlightKeys.insert(dedupKey)
-        defer { inFlightKeys.remove(dedupKey) }
+        let generation = sendGeneration
+        defer {
+            if generation == sendGeneration {
+                inFlightKeys.remove(dedupKey)
+            }
+        }
 
         let cleanedPreferred: String? = {
             guard let cleaned = DailyGameChallengeLink639A.cleanNickname(preferredNickname),
@@ -130,6 +142,15 @@ final class DailyGameBoardAutoSenderCall211 {
             )
             do {
                 let board = try await submitter(code, submission)
+                guard generation == sendGeneration else {
+                    return .staleIgnored
+                }
+                guard DailyGameGroupBoardViewModel12619.responseMatchesSubmittedPackVersion(
+                    submitted: submission.packVersion,
+                    returned: board.packVersion
+                ) else {
+                    return .packChanged(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+                }
                 let matched = board.entries.first {
                     $0.nickname.caseInsensitiveCompare(candidateNickname) == .orderedSame
                 }
@@ -152,6 +173,9 @@ final class DailyGameBoardAutoSenderCall211 {
                     entryId: resolvedEntryId
                 )
             } catch let APIError.httpError(statusCode, body) {
+                guard generation == sendGeneration else {
+                    return .staleIgnored
+                }
                 if DailyGameGroupBoardViewModel12619.isDailyPackChangedResponse(
                     statusCode: statusCode,
                     body: body
@@ -171,6 +195,9 @@ final class DailyGameBoardAutoSenderCall211 {
                 )
                 break
             } catch {
+                guard generation == sendGeneration else {
+                    return .staleIgnored
+                }
                 lastErrorMessage = "Could not add your score right now."
                 break
             }

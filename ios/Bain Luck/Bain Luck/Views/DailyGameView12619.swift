@@ -2406,6 +2406,7 @@ struct DailyGameView12619: View {
                     Button("Start fresh") {
                         self.boardPostPackChangedMessage = nil
                         boardPostError = nil
+                        boardAutoSender.invalidatePendingSubmissions()
                         groupBoardVM.clearSubmissionError()
                         Task { await vm.startFreshAfterPackChange() }
                     }
@@ -4492,13 +4493,15 @@ struct DailyGameView12619: View {
                 return
             }
         }
+        let expectedPackVersion = vm.playedPackVersion
         let outcome = await boardAutoSender.sendFinishedGame(
             dayPT: dayPT,
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
             incomingGroupCode: incoming,
-            packVersion: vm.playedPackVersion
+            packVersion: expectedPackVersion
         )
+        guard vm.phase == .finished, vm.playedPackVersion == expectedPackVersion else { return }
 
         let syncedCode: String
         let syncedNickname: String?
@@ -4515,6 +4518,8 @@ struct DailyGameView12619: View {
             syncedNickname = nickname
             explicitEntryId = nil
             wasAlreadySent = true
+        case .staleIgnored:
+            return
         case .packChanged(let message):
             boardPostPackChangedMessage = message
             boardPostError = nil

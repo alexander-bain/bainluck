@@ -66,6 +66,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     func load(groupCode: String, day: String? = nil) async {
         requestNumber += 1
         submitGeneration += 1
+        isSubmitting = false
         let currentRequest = requestNumber
         let requestedDay = day ?? DailyGameBadge625A.pacificDayString(for: nowProvider())
         requestedBoard = (groupCode, requestedDay)
@@ -135,6 +136,15 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             let requestAtSubmission = requestNumber
             let board = try await submitter(groupCode, submission)
             guard currentSubmit == submitGeneration else { return nil }
+            guard Self.responseMatchesSubmittedPackVersion(
+                submitted: submission.packVersion,
+                returned: board.packVersion
+            ) else {
+                lastSubmitWasPackChanged = true
+                lastSubmitWasNameRefusal = false
+                submissionError = Self.dailyPackChangedMessage
+                return nil
+            }
             if requestAtSubmission == requestNumber ||
                 (requestedBoard?.group == board.groupCode && requestedBoard?.day == board.day) {
                 state = .loaded(board)
@@ -508,6 +518,12 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         submissionError = nil
         lastSubmitWasNameRefusal = false
         lastSubmitWasPackChanged = false
+    }
+
+    /// Checks that a board response carrying `pack_version` agrees with the submitted `pack_version`.
+    static func responseMatchesSubmittedPackVersion(submitted: String?, returned: String?) -> Bool {
+        guard let submitted, let returned else { return true }
+        return submitted == returned
     }
 
     /// Recognizes a `409 daily_pack_changed` response with either top-level `{"reason": ...}`

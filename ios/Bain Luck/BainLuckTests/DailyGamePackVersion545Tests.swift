@@ -525,10 +525,204 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         let submitResult = await submitTask.value
 
         XCTAssertFalse(submitResult)
+        XCTAssertTrue(vm.isSubmitting == false, "isSubmitting must be cleared when load supersedes an in-flight submit")
         XCTAssertFalse(vm.lastSubmitWasPackChanged, "Delayed 409 after fresh load must be ignored")
         XCTAssertFalse(vm.lastSubmitWasNameRefusal)
         XCTAssertNil(vm.submissionError)
         XCTAssertEqual(vm.state, .loaded(freshBoard))
+    }
+
+    func testRefreshDuringInFlightSubmitAndRenameClearsBusyAndAllowsNextAction() async {
+        // Submit superseded by load -> isSubmitting resets immediately and subsequent submit succeeds.
+        let freshBoard = makeBoardResponse(groupCode: "busy545grp", nickname: "FreshPlayer", packVersion: "pv-v2")
+        let nextBoard = makeBoardResponse(groupCode: "busy545grp", nickname: "SecondPlayer", entryId: 702, packVersion: "pv-v2")
+        var submitCall = 0
+        var submitContinuation: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
+        let submitVM = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in freshBoard },
+            submitter: { _, _ in
+                submitCall += 1
+                if submitCall == 1 {
+                    return try await withCheckedThrowingContinuation { cont in
+                        submitContinuation = cont
+                    }
+                }
+                return nextBoard
+            }
+        )
+
+        let firstSubmit = Task {
+            await submitVM.submit(
+                groupCode: "busy545grp",
+                submission: DailyGameGroupEntrySubmission12619(
+                    day: "2026-12-21",
+                    nickname: "FirstPlayer",
+                    answers: [0, 1, 64],
+                    stepTimes: [10, 12, 14],
+                    packVersion: "pv-v1"
+                )
+            )
+        }
+        await Task.yield()
+        XCTAssertTrue(submitVM.isSubmitting, "submitVM must be busy while submit is suspended")
+        await submitVM.load(groupCode: "busy545grp", day: "2026-12-21")
+        XCTAssertFalse(submitVM.isSubmitting, "load must clear isSubmitting when superseding an in-flight submit")
+        submitContinuation?.resume(returning: makeBoardResponse(groupCode: "busy545grp", nickname: "OldPlayer", packVersion: "pv-v1"))
+        let firstPosted = await firstSubmit.value
+        XCTAssertFalse(firstPosted)
+        XCTAssertFalse(submitVM.isSubmitting)
+        XCTAssertEqual(submitVM.state, .loaded(freshBoard))
+
+        let secondPosted = await submitVM.submit(
+            groupCode: "busy545grp",
+            submission: DailyGameGroupEntrySubmission12619(
+                day: "2026-12-21",
+                nickname: "SecondPlayer",
+                answers: [0, 1, 64],
+                stepTimes: [10, 12, 14],
+                packVersion: "pv-v2"
+            )
+        )
+        XCTAssertTrue(secondPosted)
+        XCTAssertFalse(submitVM.isSubmitting)
+        XCTAssertEqual(submitVM.state, .loaded(nextBoard))
+
+        // Rename superseded by load -> isSubmitting resets immediately and subsequent rename succeeds.
+        let store = makeIsolatedStore()
+        store.recordSubmitted(groupCode: "busy545ren", dayPT: "2026-12-21", nickname: "Player 1111", entryId: 901, entryKey: "k901")
+        var renameCall = 0
+        var renameContinuation: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
+        let renamedBoard = makeBoardResponse(groupCode: "busy545ren", nickname: "Morgan", entryId: 901, entryKey: "k901", packVersion: "pv-v2")
+        let renameVM = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in freshBoard },
+            renamer: { _, _, _, _ in
+                renameCall += 1
+                if renameCall == 1 {
+                    return try await withCheckedThrowingContinuation { cont in
+                        renameContinuation = cont
+                    }
+                }
+                return renamedBoard
+            }
+        )
+        let firstRename = Task {
+            await renameVM.renameBoardEntry(
+                groupCode: "busy545ren",
+                dayPT: "2026-12-21",
+                rawName: "Taylor",
+                store: store
+            )
+        }
+        await Task.yield()
+        XCTAssertTrue(renameVM.isSubmitting, "renameVM must be busy while rename is suspended")
+        await renameVM.load(groupCode: "busy545ren", day: "2026-12-21")
+        XCTAssertFalse(renameVM.isSubmitting, "load must clear isSubmitting when superseding an in-flight rename")
+        renameContinuation?.resume(returning: makeBoardResponse(groupCode: "busy545ren", nickname: "Taylor", entryId: 901, entryKey: "k901", packVersion: "pv-v1"))
+        let firstRenameResult = await firstRename.value
+        XCTAssertFalse(firstRenameResult.renamed)
+        XCTAssertFalse(renameVM.isSubmitting)
+
+        let secondRenameResult = await renameVM.renameBoardEntry(
+            groupCode: "busy545ren",
+            dayPT: "2026-12-21",
+            rawName: "Morgan",
+            store: store
+        )
+        XCTAssertTrue(secondRenameResult.renamed)
+        XCTAssertFalse(renameVM.isSubmitting)
+        XCTAssertEqual(renameVM.state, .loaded(renamedBoard))
+    }
+
+    func testResponsePackVersionMismatchIsRejectedBeforeRecordingOrUpdatingBoard() async {
+        // Auto-sender rejects decodable success carrying a mismatched pack_version before recording.
+        let senderStore = makeIsolatedStore()
+        let recorder = SendRecorder()
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: senderStore,
+            tracker: makeIsolatedTracker(),
+            submitter: { groupCode, submission in
+                recorder.calls.append((groupCode, submission))
+                return self.makeBoardResponse(groupCode: groupCode, nickname: submission.nickname, packVersion: "pv-v2")
+            },
+            codeGenerator: { "resp545mis" },
+            playerNumberGenerator: { 8301 }
+        )
+        let outcome = await sender.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            packVersion: "pv-v1"
+        )
+        XCTAssertEqual(recorder.calls.count, 1)
+        XCTAssertEqual(outcome, .packChanged(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage))
+        XCTAssertFalse(senderStore.hasSubmitted(groupCode: "resp545mis", dayPT: "2026-12-21"))
+
+        // Auto-sender ignores delayed success released after invalidatePendingSubmissions and allows a fresh v2 send.
+        let staleStore = makeIsolatedStore()
+        var staleCall = 0
+        var staleCont: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
+        let staleSender = DailyGameBoardAutoSenderCall211(
+            store: staleStore,
+            tracker: makeIsolatedTracker(),
+            submitter: { groupCode, submission in
+                staleCall += 1
+                if staleCall == 1 {
+                    return try await withCheckedThrowingContinuation { cont in
+                        staleCont = cont
+                    }
+                }
+                return self.makeBoardResponse(groupCode: groupCode, nickname: submission.nickname, packVersion: "pv-v2")
+            },
+            codeGenerator: { "resp545stl" },
+            playerNumberGenerator: { 8302 }
+        )
+        let firstTask = Task {
+            await staleSender.sendFinishedGame(
+                dayPT: "2026-12-21",
+                answers: [0, 1, 64],
+                stepTimes: [10, 12, 14],
+                packVersion: "pv-v1"
+            )
+        }
+        await Task.yield()
+        staleSender.invalidatePendingSubmissions()
+        staleCont?.resume(returning: makeBoardResponse(groupCode: "resp545stl", nickname: "Player 8302", packVersion: "pv-v1"))
+        let staleOutcome = await firstTask.value
+        XCTAssertEqual(staleOutcome, .staleIgnored)
+        XCTAssertFalse(staleStore.hasSubmitted(groupCode: "resp545stl", dayPT: "2026-12-21"))
+
+        let freshOutcome = await staleSender.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            packVersion: "pv-v2"
+        )
+        if case .sent(_, _, _) = freshOutcome {} else {
+            XCTFail("Expected fresh v2 send to succeed after stale invalidation, got \(freshOutcome)")
+        }
+        XCTAssertTrue(staleStore.hasSubmitted(groupCode: "resp545stl", dayPT: "2026-12-21"))
+
+        // GroupBoardViewModel rejects mismatched pack_version before updating state or recording submission.
+        let vmStore = makeIsolatedStore()
+        let vm = DailyGameGroupBoardViewModel12619(
+            submitter: { groupCode, submission in
+                self.makeBoardResponse(groupCode: groupCode, nickname: submission.nickname, packVersion: "pv-v2")
+            }
+        )
+        let res = await vm.addScoreToBoard(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            groupCode: "resp545vm",
+            boardName: "Casey",
+            store: vmStore,
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(res.posted)
+        XCTAssertFalse(res.blockedByNameError)
+        XCTAssertTrue(vm.lastSubmitWasPackChanged)
+        XCTAssertEqual(vm.state, .idle)
+        XCTAssertFalse(vmStore.hasSubmitted(groupCode: "resp545vm", dayPT: "2026-12-21"))
     }
 
     // MARK: - Queued catch-up retries (`DailyGameAppOpenCatchUpCall211` + `DailyGameViewModel12619`)
@@ -640,34 +834,197 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         XCTAssertNil(recorderLegacy.calls.first?.submission.packVersion, "Legacy answers must never receive a newer fetched pack_version")
     }
 
-    func testViewModelRestoreKeepsSavedPackVersionAndStartFreshClearsOnlyCurrentDay() async {
+    func testPartialInProgressDoesNotRebindToDifferentOrNewerPackVersion() async {
+        let packA = makeThreeCardPack(day: "2026-12-21")
+        let cardIDs = packA.cards.map(\.id)
+
+        // Saved partial under pv-v1 with identical ordered card IDs must not resume under pv-v2.
+        for length in [1, 2] {
+            let tracker = makeIsolatedTracker()
+            tracker.saveInProgress(
+                DailyGameReturnPing12619.CompletionSnapshot(
+                    dayPT: "2026-12-21",
+                    answers: Array(repeating: 0, count: length),
+                    timedOutIndices: [],
+                    stepTimes: [10, 0, 0],
+                    packVersion: "pv-v1"
+                ),
+                cardIDs: cardIDs
+            )
+            XCTAssertNil(tracker.loadInProgress(for: packA, expectedPackVersion: "pv-v2"))
+            XCTAssertNotNil(tracker.loadInProgress(for: packA, expectedPackVersion: "pv-v1"))
+
+            let vm = DailyGameViewModel12619(
+                loader: { self.makeEdition(day: "2026-12-21", packVersion: "pv-v2") },
+                tracker: tracker,
+                runClockLoop: false
+            )
+            await vm.load(restoreSavedCompletion: true, expectedDayPT: "2026-12-21")
+            XCTAssertEqual(vm.playedPackVersion, "pv-v2")
+            XCTAssertTrue(vm.answers.isEmpty, "Partial answers from pv-v1 (len \(length)) must not acquire pv-v2")
+        }
+
+        // Legacy partial (nil packVersion) must not be relabeled as pv-v2.
+        let legacyTracker = makeIsolatedTracker()
+        legacyTracker.saveInProgress(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: "2026-12-21",
+                answers: [0],
+                timedOutIndices: [],
+                stepTimes: [10, 0, 0],
+                packVersion: nil
+            ),
+            cardIDs: cardIDs
+        )
+        XCTAssertNil(legacyTracker.loadInProgress(for: packA, expectedPackVersion: "pv-v2"))
+        let legacyVM = DailyGameViewModel12619(
+            loader: { self.makeEdition(day: "2026-12-21", packVersion: "pv-v2") },
+            tracker: legacyTracker,
+            runClockLoop: false
+        )
+        await legacyVM.load(restoreSavedCompletion: true, expectedDayPT: "2026-12-21")
+        XCTAssertTrue(legacyVM.answers.isEmpty)
+        XCTAssertEqual(legacyVM.playedPackVersion, "pv-v2")
+
+        // Control: unchanged pv-v1 restores partial cleanly.
+        let matchTracker = makeIsolatedTracker()
+        matchTracker.saveInProgress(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: "2026-12-21",
+                answers: [0],
+                timedOutIndices: [],
+                stepTimes: [10, 0, 0],
+                packVersion: "pv-v1"
+            ),
+            cardIDs: cardIDs
+        )
+        let matchVM = DailyGameViewModel12619(
+            loader: { self.makeEdition(day: "2026-12-21", packVersion: "pv-v1") },
+            tracker: matchTracker,
+            runClockLoop: false
+        )
+        await matchVM.load(restoreSavedCompletion: true, expectedDayPT: "2026-12-21")
+        XCTAssertEqual(matchVM.answers, [0])
+        XCTAssertEqual(matchVM.playedPackVersion, "pv-v1")
+    }
+
+    func testCompletedPackAMatchesScoreAndRefusesMismatchedRestoreAgainstPackB() async {
+        let packA = makeThreeCardPack(day: "2026-12-21")
+        // Pack B has the same card count and IDs, but opposite answers/slider truth so scoring differs.
+        let packB = DailyGamePack12619(
+            id: "2026-12-21",
+            code: "2026-12-21",
+            asOf: "2026-12-21T09:00:00Z",
+            perRound: 1,
+            steps: packA.steps,
+            coinTaps: [0, 1, nil],
+            topics: packA.topics,
+            cards: [
+                DailyGameCard12619(
+                    id: "inv-c1",
+                    kind: .side,
+                    topic: "Sports",
+                    emoji: "🏀",
+                    prompt: "Invented side card one revised",
+                    short: "Inv1",
+                    context: "Invented context",
+                    answer: 1,
+                    tapOptions: packA.cards[0].tapOptions
+                ),
+                DailyGameCard12619(
+                    id: "inv-c2",
+                    kind: .side,
+                    topic: "News",
+                    emoji: "🗞️",
+                    prompt: "Invented side card two revised",
+                    short: "Inv2",
+                    context: "Invented context",
+                    answer: 0,
+                    tapOptions: packA.cards[1].tapOptions
+                ),
+                DailyGameCard12619(
+                    id: "inv-c3",
+                    kind: .chance,
+                    topic: "Tech",
+                    emoji: "💻",
+                    prompt: "Invented slider card three revised",
+                    short: "Inv3",
+                    context: "Invented context",
+                    answer: 10
+                ),
+            ]
+        )
+        let savedAnswers: [Int?] = [0, 1, 64]
+        let expectedScoreA = zip(packA.cards, savedAnswers).reduce(0) { acc, pair in
+            acc + DailyGameScoring12619.pointsFor(pair.0, guess: pair.1)
+        }
+        let mismatchedScoreB = zip(packB.cards, savedAnswers).reduce(0) { acc, pair in
+            acc + DailyGameScoring12619.pointsFor(pair.0, guess: pair.1)
+        }
+        XCTAssertNotEqual(expectedScoreA, mismatchedScoreB, "Fixture packs must produce distinct scores")
+
         let tracker = makeIsolatedTracker()
-        // Prior day played history must remain untouched when starting fresh on today.
         _ = tracker.recordPlayedToday(dayPT: "2026-12-20")
         tracker.saveLocalCompletion(
             DailyGameReturnPing12619.CompletionSnapshot(
                 dayPT: "2026-12-21",
-                answers: [0, 1, 64],
+                answers: savedAnswers,
                 timedOutIndices: [],
                 stepTimes: [10, 12, 14],
                 packVersion: "pv-v1"
             )
         )
 
-        let vm = DailyGameViewModel12619(
-            loader: { self.makeEdition(day: "2026-12-21", packVersion: "pv-v2") },
+        // Loading matching pack A restores exact score and version.
+        let vmA = DailyGameViewModel12619(
+            loader: {
+                DailyGameEdition12619(
+                    day: "2026-12-21",
+                    todayDay: "2026-12-21",
+                    isToday: true,
+                    editionCode: "2026-12-21",
+                    frozenAt: "2026-12-21T08:00:00Z",
+                    pack: packA,
+                    packVersion: "pv-v1"
+                )
+            },
             tracker: tracker,
             runClockLoop: false
         )
-        await vm.load(restoreSavedCompletion: true, expectedDayPT: "2026-12-21")
-        XCTAssertEqual(vm.playedPackVersion, "pv-v1", "Restored old answers must stay bound to saved pack_version, never pv-v2")
-        XCTAssertEqual(vm.phase, .finished)
+        await vmA.load(restoreSavedCompletion: true, expectedDayPT: "2026-12-21")
+        XCTAssertEqual(vmA.phase, .finished)
+        XCTAssertEqual(vmA.playedPackVersion, "pv-v1")
+        XCTAssertEqual(vmA.totalPoints, expectedScoreA)
 
-        await vm.startFreshAfterPackChange()
+        // Loading mismatched pack B must NOT score A's answers against B.
+        let vmB = DailyGameViewModel12619(
+            loader: {
+                DailyGameEdition12619(
+                    day: "2026-12-21",
+                    todayDay: "2026-12-21",
+                    isToday: true,
+                    editionCode: "2026-12-21",
+                    frozenAt: "2026-12-21T09:00:00Z",
+                    pack: packB,
+                    packVersion: "pv-v2"
+                )
+            },
+            tracker: tracker,
+            runClockLoop: false
+        )
+        await vmB.load(restoreSavedCompletion: true, expectedDayPT: "2026-12-21")
+        XCTAssertNotEqual(vmB.phase, .finished)
+        XCTAssertTrue(vmB.answers.isEmpty)
+        XCTAssertEqual(vmB.totalPoints, 0)
+        XCTAssertEqual(vmB.playedPackVersion, "pv-v2")
+        XCTAssertFalse(vmB.isPlayedToday)
+
+        // Explicit startFreshAfterPackChange clears only today while preserving prior day history.
+        await vmA.startFreshAfterPackChange()
         XCTAssertNil(tracker.loadLocalCompletion(for: "2026-12-21"))
-        XCTAssertEqual(vm.playedPackVersion, "pv-v2")
+        XCTAssertEqual(vmA.playedPackVersion, "pv-v1")
         XCTAssertTrue(tracker.isPlayedToday(dayPT: "2026-12-20") || tracker.currentStreak(on: "2026-12-20") >= 1)
-        if case .finished = vm.phase {
+        if case .finished = vmA.phase {
             XCTFail("startFreshAfterPackChange must reload a fresh run instead of staying finished")
         }
     }
