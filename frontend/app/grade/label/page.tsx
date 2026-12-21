@@ -3155,15 +3155,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         setBatchDetail(refreshed);
         setBatches((prev) =>
-          prev.map((b) =>
-            b.batch_id === refreshed.batch_id
-              ? {
-                  ...b,
-                  completed_count: refreshed.already_completed,
-                  total_items: refreshed.total_items,
-                }
-              : b,
-          ),
+          prev.map((b) => {
+            if (b.batch_id !== refreshed.batch_id) return b;
+            const nextRow = {
+              ...b,
+              completed_count: refreshed.already_completed,
+              total_items: refreshed.total_items,
+              ...(typeof refreshed.withdrawn_triples === "number"
+                ? { withdrawn_triples: refreshed.withdrawn_triples }
+                : {}),
+            };
+            return remainingItemsForBatch(nextRow) === 0
+              ? { ...nextRow, start_here: false }
+              : nextRow;
+          }),
         );
         if (refreshed.items.length > 0) {
           lastAnswerWasRejectedRef.current = false;
@@ -4487,9 +4492,19 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const withdrawnClosedRows = closedRows.filter(isWithdrawnClosed);
     const finishedRows = closedRows.filter(slot => !isWithdrawnClosed(slot));
     const first = waitingRows[0];
-    // The server may have marked a row now folded into Optional grading.
-    // Use the first remaining row in its order for both the mark and the action.
-    const startId = (canCompare && inboxOrder) || first?.start_here ? first?.id : undefined;
+    // The server may have marked a row now folded into Optional grading, or a
+    // cached row may still carry start_here after it ran out of actionable cards
+    // and a listing refresh failed. Recompute from actionable rows.
+    const hasStaleStartMarker = Boolean(
+      order.some((slot) => slot.start_here && slot.id !== first?.id && remaining.get(slot.id) === 0),
+    );
+    const currentExhausted = Boolean(
+      currentBatch && remainingItemsForBatch(currentBatch) === 0,
+    );
+    const startId =
+      (canCompare && inboxOrder) || first?.start_here || (first && (hasStaleStartMarker || currentExhausted))
+        ? first?.id
+        : undefined;
     const missingPickedBatch = Boolean(
       pickedBatch && initialBatchesLoaded && !byId.has(pickedBatch),
     );

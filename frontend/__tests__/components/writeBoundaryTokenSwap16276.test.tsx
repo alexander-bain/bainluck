@@ -16,7 +16,7 @@ import { batchDetailPath } from "@/lib/ranking/unifiedLabelSession";
 
 const mockAuth = {
   mode: "account" as const,
-  accessLevel: "owner" as const,
+  accessLevel: "owner" as "owner" | "labeler",
   secret: "tok-acct-1",
   email: null as string | null,
 };
@@ -1834,6 +1834,294 @@ describe("#16276 write-boundary account verification on token change", () => {
         if (c.withOrder) {
           expect(openBtn?.textContent).toContain("Start here");
         }
+      }
+    }
+  });
+
+  test("failed listing refresh after withdrawal updates cached counts and advances primary action for both roles (7907300831 / 7907361175)", async () => {
+    const retroId = "label-pair-retro-refresh-fail";
+    const openId = "label-open-one-card";
+    const makePairCard = () => ({
+      item_key: "pair-last-1",
+      position: 12,
+      kind: "compare_pair",
+      prompt: "Which is better?",
+      card: {
+        layout: "fun_pair",
+        context_line: "",
+        what_to_check: [],
+        card_a: { label: "A", title: "Harbor Alpha", layout: "bare", preview_rows: [] },
+        card_b: { label: "B", title: "Harbor Beta", layout: "bare", preview_rows: [] },
+      },
+    });
+    const makeSingleCard = () => ({
+      item_key: "open-one-card",
+      position: 1,
+      kind: "keep_fix_drop",
+      prompt: "Rate this card.",
+      choices: CHOICES,
+      card: {
+        title: "Harbor waiting single",
+        category: "sports",
+        date_line: "",
+        layout: "bare",
+        preview_rows: [],
+        what_to_check: [],
+        footer_note: null,
+      },
+    });
+
+    const cases: Array<{
+      role: "owner" | "labeler";
+      afterWithdrawn: number;
+      afterCompleted: number;
+      hasSecondSet: boolean;
+    }> = [
+      { role: "owner", afterWithdrawn: 2, afterCompleted: 9, hasSecondSet: true },
+      { role: "labeler", afterWithdrawn: 2, afterCompleted: 9, hasSecondSet: true },
+      { role: "owner", afterWithdrawn: 1, afterCompleted: 12, hasSecondSet: true },
+      { role: "labeler", afterWithdrawn: 1, afterCompleted: 12, hasSecondSet: true },
+      { role: "labeler", afterWithdrawn: 2, afterCompleted: 9, hasSecondSet: false },
+    ];
+
+    for (const c of cases) {
+      await act(async () => { root?.unmount(); });
+      container.remove();
+      localStorage.clear();
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      mockAuth.secret = "tok-acct-1";
+      mockAuth.mode = "account";
+      mockAuth.accessLevel = c.role;
+      mockAuth.email = `${c.role}@example.com`;
+      read.mockReset();
+      write.mockReset();
+
+      let listCall = 0;
+      let retroDetailCall = 0;
+      const initialRetro = {
+        batch_id: retroId,
+        surface: "pair_retro",
+        question_kind: "compare_pair",
+        title: "Retro refresh set",
+        short_label: "Retro",
+        completed_count: 11,
+        total_items: 15,
+        withdrawn_triples: 1,
+        example_count: 0,
+        start_here: true,
+        record_only: false,
+        place: 1,
+      };
+      const openRow = {
+        batch_id: openId,
+        surface: "cu_inbox",
+        question_kind: "keep_fix_drop",
+        title: "Waiting single set",
+        short_label: "Waiting single",
+        completed_count: 0,
+        total_items: 1,
+        example_count: 0,
+        start_here: false,
+        record_only: false,
+        place: 2,
+      };
+      const initialOrder = c.hasSecondSet
+        ? [
+            { id: retroId, place: 1, start_here: true, record_only: false },
+            { id: openId, place: 2, start_here: false, record_only: false },
+          ]
+        : [{ id: retroId, place: 1, start_here: true, record_only: false }];
+      const refreshedOrder = c.hasSecondSet
+        ? [
+            { id: retroId, place: 1, start_here: false, record_only: false },
+            { id: openId, place: 2, start_here: true, record_only: false },
+          ]
+        : [{ id: retroId, place: 1, start_here: false, record_only: false }];
+
+      read.mockImplementation(async (url: string) => {
+        if (url.includes("/batches")) {
+          listCall += 1;
+          if (listCall === 1) {
+            return {
+              grader: "user:101",
+              batches: c.hasSecondSet ? [initialRetro, openRow] : [initialRetro],
+              inbox_order: initialOrder,
+            };
+          }
+          if (listCall === 2) {
+            throw Object.assign(new Error("503 unavailable"), { status: 503 });
+          }
+          return {
+            grader: "user:101",
+            batches: c.hasSecondSet
+              ? [{ ...initialRetro, completed_count: c.afterCompleted, withdrawn_triples: c.afterWithdrawn, start_here: false }, { ...openRow, start_here: true }]
+              : [{ ...initialRetro, completed_count: c.afterCompleted, withdrawn_triples: c.afterWithdrawn, start_here: false }],
+            inbox_order: refreshedOrder,
+          };
+        }
+        if (url.includes(`/batch/${retroId}`)) {
+          retroDetailCall += 1;
+          if (retroDetailCall === 1) {
+            return {
+              batch_id: retroId,
+              surface: "pair_retro",
+              question_kind: "compare_pair",
+              title: "Retro refresh set",
+              short_label: "Retro",
+              intro: "Rate pairs.",
+              total_items: 15,
+              already_completed: 11,
+              withdrawn_triples: 1,
+              assignment_sha256: "sha-retro-7907300831",
+              grader: "user:101",
+              examples: [],
+              instructions: [],
+              choices: PAIR_CHOICES,
+              items: [makePairCard()],
+            };
+          }
+          return {
+            batch_id: retroId,
+            surface: "pair_retro",
+            question_kind: "compare_pair",
+            title: "Retro refresh set",
+            short_label: "Retro",
+            intro: "Rate pairs.",
+            total_items: 15,
+            already_completed: c.afterCompleted,
+            withdrawn_triples: c.afterWithdrawn,
+            assignment_sha256: "sha-retro-7907300831",
+            grader: "user:101",
+            examples: [],
+            instructions: [],
+            choices: PAIR_CHOICES,
+            items: [],
+          };
+        }
+        if (url.includes(`/batch/${openId}`)) {
+          return {
+            batch_id: openId,
+            surface: "cu_inbox",
+            question_kind: "keep_fix_drop",
+            title: "Waiting single set",
+            short_label: "Waiting single",
+            intro: "Rate.",
+            total_items: 1,
+            already_completed: 0,
+            grader: "user:101",
+            examples: [],
+            instructions: [],
+            choices: CHOICES,
+            items: [makeSingleCard()],
+          };
+        }
+        if (url.includes(`/summary?batch_id=${retroId}`)) {
+          return {
+            batch_id: retroId,
+            surface: "pair_retro",
+            question_kind: "compare_pair",
+            title: "Retro refresh set",
+            short_label: "Retro",
+            grader: "user:101",
+            grader_expert: c.role === "owner",
+            done_count: c.afterCompleted,
+            total_items: 15,
+            labelers: [{ grader: "user:101", count: c.afterCompleted }],
+            other_labeler_count: 0,
+            peer_overlap_items: 0,
+            peer_matched_items: 0,
+            peer_agreement_rate: null,
+            great_count: 0,
+            keep_count: c.afterCompleted,
+            answer_counts: { great: 0, keep: c.afterCompleted, fix: 0, dull: 0, drop: 0 },
+            check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_kept: 0, passed: null },
+            retro_summary: {
+              total_triples: 5,
+              active_triples: 5 - c.afterWithdrawn,
+              withdrawn_triples: c.afterWithdrawn,
+              complete_triples: 5 - c.afterWithdrawn,
+              incomplete_triples: 0,
+            },
+          };
+        }
+        return { grader: "user:101", batches: [] };
+      });
+
+      write.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => "",
+        json: async () => ({
+          status: "ok",
+          batch_id: retroId,
+          surface: "pair_retro",
+          item_key: "pair-last-1",
+          position: 12,
+          answer: "keep",
+          grader: "user:101",
+          expert: c.role === "owner",
+        }),
+      } as unknown as Response);
+
+      window.history.replaceState({}, "", "/grade/label");
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      await act(async () => { clickButton(container, "Continue"); });
+      await flush(8);
+      for (let i = 0; i < 3; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+        );
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(4);
+      }
+
+      // Save last pair -> detail returns items: [] with updated completed/withdrawn -> summary.
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(12);
+      expect(write).toHaveBeenCalledTimes(1);
+
+      // Return to Labeling with 503 on listing refresh.
+      await act(async () => { clickButton(container, "Back to Labeling"); });
+      await flush(12);
+
+      // Never advertise stale "3 left" on the exhausted set.
+      expect(container.textContent).not.toContain("3 left");
+      expect(container.querySelector('[data-testid="label-inbox-retry"]')).not.toBeNull();
+
+      if (c.hasSecondSet) {
+        const openRowBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+          (b.textContent ?? "").includes("Waiting single set"),
+        );
+        expect(openRowBtn?.textContent).toContain("Start here");
+        // Primary action opens the waiting single set directly even while refresh failed.
+        const actionBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Start cards|Start labeling|Continue)/.test(b.textContent?.trim() ?? ""),
+        );
+        expect(actionBtn).toBeDefined();
+        await act(async () => { actionBtn!.click(); });
+        await flush(10);
+        for (let i = 0; i < 3; i++) {
+          const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+            /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+          );
+          if (!sb) break;
+          await act(async () => { sb.click(); });
+          await flush(4);
+        }
+        expect(container.textContent).toContain("Harbor waiting single");
+        expect(write).toHaveBeenCalledTimes(1);
+      } else {
+        expect(container.textContent).toContain("View summary");
+        const retryBtn = container.querySelector('[data-testid="label-inbox-retry"]') as HTMLButtonElement;
+        await act(async () => { retryBtn.click(); });
+        await flush(8);
+        expect(container.textContent).toContain("View summary");
+        expect(write).toHaveBeenCalledTimes(1);
       }
     }
   });
