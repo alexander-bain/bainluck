@@ -2028,7 +2028,7 @@ describe("#16276 write-boundary account verification on token change", () => {
             grader_expert: c.role === "owner",
             done_count: c.afterCompleted,
             total_items: 15,
-            labelers: [{ grader: "user:101", count: c.afterCompleted }],
+            labelers: [{ grader: "user:101", done_count: c.afterCompleted }],
             other_labeler_count: 0,
             peer_overlap_items: 0,
             peer_matched_items: 0,
@@ -2123,6 +2123,255 @@ describe("#16276 write-boundary account verification on token change", () => {
         expect(container.textContent).toContain("Not finished");
         expect(write).toHaveBeenCalledTimes(1);
       }
+    }
+  });
+
+  it("updates visible inbox row and Start here priority after a last-item 409 conflict and repeated 503 listing refreshes (Checker 7909150198)", async () => {
+    const PAIR_CHOICES = [
+      { id: "keep", label: "Keep", hint: "Keep." },
+      { id: "drop", label: "Drop", hint: "Drop." },
+    ];
+    const makePairCard = () => ({
+      item_key: "pair-conflict-last",
+      position: 15,
+      kind: "compare_pair",
+      prompt: "Which is better?",
+      card: {
+        layout: "fun_pair",
+        context_line: "",
+        what_to_check: [],
+        card_a: { label: "A", title: "Harbor Alpha", layout: "bare", preview_rows: [] },
+        card_b: { label: "B", title: "Harbor Beta", layout: "bare", preview_rows: [] },
+      },
+    });
+    const makeSingleCard = () => ({
+      item_key: "single-waiting-1",
+      position: 1,
+      kind: "keep_fix_drop",
+      prompt: "Rate this card.",
+      choices: CHOICES,
+      card: {
+        title: "Harbor waiting single",
+        category: "sports",
+        date_line: "",
+        layout: "bare",
+        preview_rows: [],
+        what_to_check: [],
+        footer_note: null,
+      },
+    });
+
+    const cases = [
+      { afterCompleted: 15, afterWithdrawn: 0, hasSecondSet: false, expectedHeading: "15 of 15 cards finished" },
+      { afterCompleted: 15, afterWithdrawn: 0, hasSecondSet: true, expectedHeading: "15 of 15 cards finished" },
+      { afterCompleted: 9, afterWithdrawn: 2, hasSecondSet: false, expectedHeading: "Not finished" },
+      { afterCompleted: 9, afterWithdrawn: 2, hasSecondSet: true, expectedHeading: "Not finished" },
+    ];
+
+    for (const c of cases) {
+      await act(async () => { root?.unmount(); });
+      container.remove();
+      localStorage.clear();
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      mockAuth.secret = "tok-acct-conflict";
+      mockAuth.mode = "account";
+      mockAuth.accessLevel = "owner";
+      mockAuth.email = "owner@example.com";
+      read.mockReset();
+      write.mockReset();
+
+      const retroId = "label-pair-retro-2020-01-17";
+      const openId = "label-open-waiting-conflict";
+      let listCall = 0;
+      let retroDetailCall = 0;
+
+      const initialRetro = {
+        batch_id: retroId,
+        surface: "pair_retro",
+        question_kind: "compare_pair",
+        title: "Retro conflict set",
+        short_label: "Retro",
+        total_items: 15,
+        completed_count: c.afterWithdrawn === 0 ? 14 : 9,
+        withdrawn_triples: c.afterWithdrawn === 0 ? 0 : 1,
+        assignment_sha256: "sha-retro-7909150198",
+        example_count: 0,
+        used_for: "Private test.",
+        start_here: true,
+      };
+      const openRow = {
+        batch_id: openId,
+        surface: "cu_inbox",
+        question_kind: "keep_fix_drop",
+        title: "Waiting single set",
+        short_label: "Waiting single",
+        total_items: 1,
+        completed_count: 0,
+        example_count: 0,
+        used_for: "Private test.",
+        start_here: false,
+      };
+      const initialOrder = c.hasSecondSet
+        ? [
+            { id: retroId, place: 1, start_here: true, record_only: false },
+            { id: openId, place: 2, start_here: false, record_only: false },
+          ]
+        : [{ id: retroId, place: 1, start_here: true, record_only: false }];
+
+      read.mockImplementation(async (url: string) => {
+        if (url.includes("/batches")) {
+          listCall += 1;
+          if (listCall === 1) {
+            return {
+              grader: "user:101",
+              batches: c.hasSecondSet ? [initialRetro, openRow] : [initialRetro],
+              inbox_order: initialOrder,
+            };
+          }
+          throw Object.assign(new Error("503 unavailable"), { status: 503 });
+        }
+        if (url.includes(`/batch/${retroId}`)) {
+          retroDetailCall += 1;
+          if (retroDetailCall === 1) {
+            return {
+              batch_id: retroId,
+              surface: "pair_retro",
+              question_kind: "compare_pair",
+              title: "Retro conflict set",
+              short_label: "Retro",
+              intro: "Rate pairs.",
+              total_items: 15,
+              already_completed: initialRetro.completed_count,
+              withdrawn_triples: initialRetro.withdrawn_triples,
+              assignment_sha256: "sha-retro-7909150198",
+              grader: "user:101",
+              examples: [],
+              instructions: [],
+              choices: PAIR_CHOICES,
+              items: [makePairCard()],
+            };
+          }
+          return {
+            batch_id: retroId,
+            surface: "pair_retro",
+            question_kind: "compare_pair",
+            title: "Retro conflict set",
+            short_label: "Retro",
+            intro: "Rate pairs.",
+            total_items: 15,
+            already_completed: c.afterCompleted,
+            withdrawn_triples: c.afterWithdrawn,
+            assignment_sha256: "sha-retro-7909150198",
+            grader: "user:101",
+            examples: [],
+            instructions: [],
+            choices: PAIR_CHOICES,
+            items: [],
+          };
+        }
+        if (url.includes(`/batch/${openId}`)) {
+          return {
+            batch_id: openId,
+            surface: "cu_inbox",
+            question_kind: "keep_fix_drop",
+            title: "Waiting single set",
+            short_label: "Waiting single",
+            intro: "Rate.",
+            total_items: 1,
+            already_completed: 0,
+            grader: "user:101",
+            examples: [],
+            instructions: [],
+            choices: CHOICES,
+            items: [makeSingleCard()],
+          };
+        }
+        if (url.includes(`/summary?batch_id=${retroId}`)) {
+          return {
+            batch_id: retroId,
+            surface: "pair_retro",
+            question_kind: "compare_pair",
+            title: "Retro conflict set",
+            short_label: "Retro",
+            grader: "user:101",
+            grader_expert: true,
+            done_count: c.afterCompleted,
+            total_items: 15,
+            labelers: [{ grader: "user:101", done_count: c.afterCompleted }],
+            other_labeler_count: 0,
+            peer_overlap_items: 0,
+            peer_matched_items: 0,
+            peer_agreement_rate: null,
+            great_count: 0,
+            keep_count: c.afterCompleted,
+            answer_counts: { great: 0, keep: c.afterCompleted, fix: 0, dull: 0, drop: 0 },
+            check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_kept: 0, passed: null },
+            retro_summary: {
+              total_triples: 5,
+              active_triples: 5 - c.afterWithdrawn,
+              withdrawn_triples: c.afterWithdrawn,
+              complete_triples: 5 - c.afterWithdrawn,
+              incomplete_triples: 0,
+            },
+          };
+        }
+        return { grader: "user:101", batches: [] };
+      });
+
+      write.mockResolvedValueOnce({
+        ok: false,
+        status: 409,
+        headers: { get: () => null },
+        text: async () => JSON.stringify({ detail: "Already saved as Keep." }),
+        json: async () => ({ detail: "Already saved as Keep." }),
+      } as unknown as Response);
+
+      window.history.replaceState({}, "", "/grade/label");
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      await act(async () => { clickButton(container, "Continue"); });
+      await flush(8);
+      for (let i = 0; i < 3; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+        );
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(4);
+      }
+
+      await act(async () => { clickButton(container, "Drop"); });
+      await flush(12);
+      expect(write).toHaveBeenCalledTimes(1);
+
+      await act(async () => { clickButton(container, "Back to Labeling"); });
+      await flush(12);
+
+      // Must NOT show Continue on the exhausted retro set after 409 + 503.
+      const primaryAction = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^Continue/.test(b.textContent?.trim() ?? ""),
+      );
+      expect(primaryAction).toBeUndefined();
+      expect(container.querySelector('[data-testid="label-inbox-retry"]')).not.toBeNull();
+
+      if (c.hasSecondSet) {
+        const openRowBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+          (b.textContent ?? "").includes("Waiting single set"),
+        );
+        expect(openRowBtn?.textContent).toContain("Start here");
+        const retroRowBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+          (b.textContent ?? "").includes("Retro conflict set"),
+        );
+        expect(retroRowBtn?.textContent ?? "").not.toContain("Start here");
+      } else {
+        expect(container.textContent).toContain("View summary");
+        await act(async () => { clickButton(container, "View summary"); });
+        await flush(10);
+        expect(container.textContent).toContain(c.expectedHeading);
+      }
+      expect(write).toHaveBeenCalledTimes(1);
     }
   });
 });

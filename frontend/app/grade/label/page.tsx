@@ -3853,6 +3853,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           });
         }
         setBatchDetail(refreshed);
+        setBatches((prev) =>
+          prev.map((b) => {
+            if (b.batch_id !== refreshed.batch_id) return b;
+            const nextRow = {
+              ...b,
+              completed_count: refreshed.already_completed,
+              total_items: refreshed.total_items,
+              ...(typeof refreshed.withdrawn_triples === "number"
+                ? { withdrawn_triples: refreshed.withdrawn_triples }
+                : {}),
+            };
+            return remainingItemsForBatch(nextRow) === 0
+              ? { ...nextRow, start_here: false }
+              : nextRow;
+          }),
+        );
                   setItemIdx(0);
                   setNote("");
                   setFixNote("");
