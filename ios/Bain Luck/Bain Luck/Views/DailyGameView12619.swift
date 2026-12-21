@@ -2168,13 +2168,11 @@ struct DailyGameView12619: View {
                     )
                 }
                 .onChange(of: activeGroupBoardCode) { _, newCode in
-                    if let day = currentBoardDayPT {
-                        publicBoardVM.reconcileLoadedBoardWithSnapshots(
-                            day: day,
-                            entryId: currentPlayerPublicBoardEntryId,
-                            groupCode: newCode
-                        )
-                    }
+                    publicBoardVM.setActiveGroupCode545(
+                        newCode,
+                        day: currentBoardDayPT,
+                        entryId: currentPlayerPublicBoardEntryId
+                    )
                 }
                 .task(id: "\(pack.id)|\(isSignedIn)|\(resolvedAccountUserId ?? "")") {
                     await refreshStatsSlot15642(pack: pack, force: false)

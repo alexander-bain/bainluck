@@ -26,8 +26,26 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     private var trackedDay: String?
     private var lastLoadedRequestKey: String?
     private var conflictedDayGroups545: Set<String> = []
+    private(set) var activeGroupCode545: String?
+    private var hasExplicitActiveGroup545: Bool = false
     private let loader: @Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619
     private let snapshotStore: DailyGameGroupStore12619
+
+    func setActiveGroupCode545(
+        _ groupCode: String?,
+        day: String?,
+        entryId: Int? = nil
+    ) {
+        activeGroupCode545 = groupCode
+        hasExplicitActiveGroup545 = true
+        if let day, !day.isEmpty {
+            reconcileLoadedBoardWithSnapshots(
+                day: day,
+                entryId: entryId,
+                groupCode: groupCode
+            )
+        }
+    }
 
     func hasConflict545(day: String, groupCode: String? = nil) -> Bool {
         if lastLoadDetectedConflict545 {
@@ -200,8 +218,12 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)|\(groupCode ?? "")"
         requestNumber += 1
         let currentRequest = requestNumber
+        let currentActiveGroupAtStart: String? = hasExplicitActiveGroup545 ? activeGroupCode545 : groupCode
         let conflictKey = "\(requestedDay)|\(groupCode ?? "")"
-        lastLoadDetectedConflict545 = conflictedDayGroups545.contains(conflictKey) || conflictedDayGroups545.contains("\(requestedDay)|")
+        let activeConflictKeyAtStart = "\(requestedDay)|\(currentActiveGroupAtStart ?? "")"
+        lastLoadDetectedConflict545 = conflictedDayGroups545.contains(conflictKey)
+            || conflictedDayGroups545.contains(activeConflictKeyAtStart)
+            || conflictedDayGroups545.contains("\(requestedDay)|")
         let hasExistingBoard: Bool = {
             if case .loaded(let board) = state { return board.day == requestedDay }
             return false
@@ -221,15 +243,32 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         do {
             let response = try await loader(requestedDay, targetPage, Self.defaultPageSize, entryId)
             let daySnapshots = snapshotStore.confirmedSelfSnapshots(dayPT: response.day)
-            let detectedConflict = Self.isConflictingPublicBoard545(
+            let currentActiveGroup: String? = hasExplicitActiveGroup545 ? activeGroupCode545 : groupCode
+            let responseConflictKey = "\(response.day)|\(groupCode ?? "")"
+            let activeConflictKey = "\(response.day)|\(currentActiveGroup ?? "")"
+            let detectedRequestConflict = Self.isConflictingPublicBoard545(
                 incoming: response,
                 snapshots: daySnapshots,
                 entryId: entryId,
                 groupCode: groupCode
             )
-            let responseConflictKey = "\(response.day)|\(groupCode ?? "")"
-            if detectedConflict {
+            let detectedActiveConflict: Bool = {
+                guard currentActiveGroup != groupCode else { return false }
+                return Self.isConflictingPublicBoard545(
+                    incoming: response,
+                    snapshots: daySnapshots,
+                    entryId: entryId,
+                    groupCode: currentActiveGroup
+                )
+            }()
+            if detectedRequestConflict {
                 conflictedDayGroups545.insert(responseConflictKey)
+            }
+            if detectedActiveConflict {
+                conflictedDayGroups545.insert(activeConflictKey)
+            }
+            let detectedConflict = detectedRequestConflict || detectedActiveConflict
+            if detectedConflict {
                 lastLoadDetectedConflict545 = true
             }
             guard currentRequest == requestNumber else { return }
@@ -255,23 +294,40 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             currentPage = max(1, response.page)
             state = .loaded(response)
             lastLoadedRequestKey = requestKey
-            if Self.hasAlignedSelfRow545(
+            let alignedForRequest = Self.hasAlignedSelfRow545(
                 incoming: response,
                 snapshots: daySnapshots,
                 entryId: entryId,
                 groupCode: groupCode
-            ) {
-                conflictedDayGroups545.remove(responseConflictKey)
-                if groupCode == nil || Self.hasAlignedSelfRow545(
+            )
+            let alignedForActive: Bool = {
+                guard currentActiveGroup != groupCode else { return alignedForRequest }
+                return Self.hasAlignedSelfRow545(
                     incoming: response,
                     snapshots: daySnapshots,
                     entryId: entryId,
-                    groupCode: nil
-                ) {
-                    conflictedDayGroups545.remove("\(response.day)|")
-                }
+                    groupCode: currentActiveGroup
+                )
+            }()
+            if alignedForRequest {
+                conflictedDayGroups545.remove(responseConflictKey)
+            }
+            if currentActiveGroup != groupCode && alignedForActive {
+                conflictedDayGroups545.remove(activeConflictKey)
+            }
+            if (alignedForRequest || alignedForActive)
+                && (groupCode == nil
+                    || (currentActiveGroup == nil && currentActiveGroup != groupCode && alignedForActive)
+                    || Self.hasAlignedSelfRow545(
+                        incoming: response,
+                        snapshots: daySnapshots,
+                        entryId: entryId,
+                        groupCode: nil
+                    )) {
+                conflictedDayGroups545.remove("\(response.day)|")
             }
             let stillConflicted = conflictedDayGroups545.contains(responseConflictKey)
+                || conflictedDayGroups545.contains(activeConflictKey)
                 || conflictedDayGroups545.contains("\(response.day)|")
             lastLoadDetectedConflict545 = stillConflicted
             refreshError = stillConflicted ? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage : nil

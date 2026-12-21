@@ -4000,6 +4000,156 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         await pubVM.load(day: "2026-12-21", page: 1, entryId: 995, groupCode: "empty545gr")
         XCTAssertFalse(pubVM.hasConflict545(day: "2026-12-21", groupCode: "empty545gr"))
     }
+
+    func testDelayedGroupAPublicLoadChecksActiveGroupBAtCompletionAndPreservesNoAutoRetry545() async {
+        let dayPT = "2026-12-21"
+        let entryId = 996
+        func makePublicBoard(points: Int, stepPoints: [Int]) -> DailyGamePublicBoardResponse12619 {
+            let row = DailyGamePublicBoardEntry12619(
+                entryId: entryId, rank: 1, nickname: "Sora", points: points,
+                stepPoints: stepPoints, stepLabels: ["Easy", "Medium", "Hard"], totalTimeSeconds: 28
+            )
+            return DailyGamePublicBoardResponse12619(
+                day: dayPT, editionCode: dayPT,
+                totalCount: 1, page: 1, totalPages: 1, entries: [row], me: row
+            )
+        }
+        func makeSnapshot(groupCode: String, points: Int, stepPoints: [Int]) -> DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545 {
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: groupCode, day: dayPT, packVersion: "pv-v1",
+                entryId: entryId, nickname: "Sora", points: points, stepPoints: stepPoints
+            )
+        }
+
+        // Case 1: First load for group A held in flight -> switch to conflicting group B -> release A.
+        let store1 = makeIsolatedStore()
+        store1.saveConfirmedSelfSnapshot(makeSnapshot(groupCode: "grpa545x", points: 180, stepPoints: [60, 60, 60]))
+        store1.saveConfirmedSelfSnapshot(makeSnapshot(groupCode: "grpb545x", points: 150, stepPoints: [50, 50, 50]))
+        var calls1 = 0
+        var cont1: CheckedContinuation<DailyGamePublicBoardResponse12619, Never>?
+        var entered1Cont: AsyncStream<Void>.Continuation?
+        let entered1 = AsyncStream<Void> { cont in
+            entered1Cont = cont
+        }
+        var entered1Iter = entered1.makeAsyncIterator()
+        let vm1 = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in
+                calls1 += 1
+                entered1Cont?.yield(())
+                return await withCheckedContinuation { cont in
+                    cont1 = cont
+                }
+            },
+            snapshotStore: store1
+        )
+        let task1 = Task {
+            await vm1.load(day: dayPT, page: 1, entryId: entryId, groupCode: "grpa545x")
+        }
+        _ = await entered1Iter.next()
+        XCTAssertEqual(vm1.state, .loading)
+        // Switch active group to conflicting B while A is still loading.
+        vm1.setActiveGroupCode545("grpb545x", day: dayPT, entryId: entryId)
+        cont1?.resume(returning: makePublicBoard(points: 180, stepPoints: [60, 60, 60]))
+        await task1.value
+        XCTAssertEqual(vm1.state, .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage))
+        XCTAssertEqual(vm1.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+        XCTAssertTrue(vm1.hasConflict545(day: dayPT, groupCode: "grpb545x"))
+        XCTAssertEqual(calls1, 1)
+
+        // Case 4 (no-auto-retry): calling setActiveGroupCode545 while failed must NOT trigger a new loader call.
+        vm1.setActiveGroupCode545("grpc545x", day: dayPT, entryId: entryId)
+        XCTAssertEqual(vm1.state, .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage))
+        XCTAssertEqual(calls1, 1, "Group switch on failed public board must not auto-retry")
+
+        // Case 2: Refresh for group A held in flight while existing board matches B -> switch to B -> delayed A conflicts with B.
+        let store2 = makeIsolatedStore()
+        store2.saveConfirmedSelfSnapshot(makeSnapshot(groupCode: "grpb545x", points: 140, stepPoints: [40, 50, 50]))
+        let initialBoardB = makePublicBoard(points: 140, stepPoints: [40, 50, 50])
+        let conflictingBoardA = makePublicBoard(points: 180, stepPoints: [60, 60, 60])
+        var shouldHold2 = false
+        var cont2: CheckedContinuation<DailyGamePublicBoardResponse12619, Never>?
+        var entered2Cont: AsyncStream<Void>.Continuation?
+        let entered2 = AsyncStream<Void> { cont in
+            entered2Cont = cont
+        }
+        var entered2Iter = entered2.makeAsyncIterator()
+        let vm2 = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in
+                if shouldHold2 {
+                    entered2Cont?.yield(())
+                    return await withCheckedContinuation { cont in
+                        cont2 = cont
+                    }
+                }
+                return initialBoardB
+            },
+            snapshotStore: store2
+        )
+        await vm2.load(day: dayPT, page: 1, entryId: entryId, groupCode: "grpb545x")
+        XCTAssertEqual(vm2.state, .loaded(initialBoardB))
+        shouldHold2 = true
+        let task2 = Task {
+            await vm2.load(day: dayPT, page: 1, entryId: entryId, groupCode: "grpa545x")
+        }
+        _ = await entered2Iter.next()
+        // Reconcile sees existing board matching B (140), so only A's delayed completion (180) catches the conflict with B.
+        vm2.setActiveGroupCode545("grpb545x", day: dayPT, entryId: entryId)
+        XCTAssertEqual(vm2.state, .loaded(initialBoardB))
+        cont2?.resume(returning: conflictingBoardA)
+        await task2.value
+        XCTAssertEqual(vm2.state, .loaded(initialBoardB), "Refresh conflict must retain existing aligned board")
+        XCTAssertEqual(vm2.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+        XCTAssertTrue(vm2.hasConflict545(day: dayPT, groupCode: "grpb545x"))
+        XCTAssertFalse(vm2.isRefreshing)
+
+        // Case 3: Delayed A -> switch to aligned B -> B clears cleanly while unrelated group C conflict is retained.
+        let store3 = makeIsolatedStore()
+        store3.saveConfirmedSelfSnapshot(makeSnapshot(groupCode: "grpa545x", points: 180, stepPoints: [60, 60, 60]))
+        store3.saveConfirmedSelfSnapshot(makeSnapshot(groupCode: "grpb545x", points: 180, stepPoints: [60, 60, 60]))
+        store3.saveConfirmedSelfSnapshot(makeSnapshot(groupCode: "grpc545x", points: 120, stepPoints: [40, 40, 40]))
+        var nextBoard3 = makePublicBoard(points: 180, stepPoints: [60, 60, 60])
+        var holdAligned = false
+        var cont3: CheckedContinuation<DailyGamePublicBoardResponse12619, Never>?
+        var entered3Cont: AsyncStream<Void>.Continuation?
+        let entered3 = AsyncStream<Void> { cont in
+            entered3Cont = cont
+        }
+        var entered3Iter = entered3.makeAsyncIterator()
+        let vm3Both = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in
+                if holdAligned {
+                    entered3Cont?.yield(())
+                    return await withCheckedContinuation { cont in
+                        cont3 = cont
+                    }
+                }
+                return nextBoard3
+            },
+            snapshotStore: store3
+        )
+        // First hit group C conflict (points 180 vs C snapshot 120).
+        await vm3Both.load(day: dayPT, page: 1, entryId: entryId, groupCode: "grpc545x")
+        XCTAssertTrue(vm3Both.hasConflict545(day: dayPT, groupCode: "grpc545x"))
+        // Seed group B conflict (points 170 vs B snapshot 180).
+        nextBoard3 = makePublicBoard(points: 170, stepPoints: [50, 60, 60])
+        await vm3Both.load(day: dayPT, page: 1, entryId: entryId, groupCode: "grpb545x")
+        XCTAssertTrue(vm3Both.hasConflict545(day: dayPT, groupCode: "grpb545x"))
+        // Now hold a delayed request for A returning 180/[60,60,60], switch active group to B, release A.
+        let alignedBoard = makePublicBoard(points: 180, stepPoints: [60, 60, 60])
+        nextBoard3 = alignedBoard
+        holdAligned = true
+        let task3 = Task {
+            await vm3Both.load(day: dayPT, page: 1, entryId: entryId, groupCode: "grpa545x")
+        }
+        _ = await entered3Iter.next()
+        vm3Both.setActiveGroupCode545("grpb545x", day: dayPT, entryId: entryId)
+        cont3?.resume(returning: alignedBoard)
+        await task3.value
+        XCTAssertEqual(vm3Both.state, .loaded(alignedBoard))
+        XCTAssertNil(vm3Both.refreshError)
+        XCTAssertFalse(vm3Both.hasConflict545(day: dayPT, groupCode: "grpb545x"), "Aligned B must clear B conflict")
+        XCTAssertTrue(vm3Both.hasConflict545(day: dayPT, groupCode: "grpc545x"), "Unrelated group C conflict must be retained")
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {
