@@ -107,6 +107,7 @@ function PairSession() {
   const [error, setError] = useState<string | null>(null);
   const [grader, setGrader] = useState("");
   const [showLegacyNameInput, setShowLegacyNameInput] = useState(false);
+  const lastCheckedHeaderNameRef = useRef<string>("");
   const [saved, setSaved] = useState<PairChoice | null>(null);
   const [saving, setSaving] = useState(false);
   // Amendment 2: asked before the columns, stored with the pick.
@@ -129,7 +130,8 @@ function PairSession() {
     try {
       const stored = localStorage.getItem(GRADER_KEY) || "";
       setGrader(stored);
-      setShowLegacyNameInput(!normalizeGraderName(stored));
+      // Keep any remembered name visible and correctable for a legacy deck with no verified pick.
+      setShowLegacyNameInput(true);
     } catch {
       // storage unavailable: the grader types a name
       setShowLegacyNameInput(true);
@@ -165,6 +167,7 @@ function PairSession() {
         legacyHeaderName = "";
       }
     }
+    lastCheckedHeaderNameRef.current = legacyHeaderName;
     const readInit =
       !isAccountMode && legacyHeaderName
         ? { headers: { "X-Grader-Name": encodeURIComponent(legacyHeaderName) } }
@@ -211,6 +214,21 @@ function PairSession() {
           }
         }
       };
+      if (!isAccountMode && legacyName !== lastCheckedHeaderNameRef.current) {
+        const rechecked = await adminFetchJSON<PairDeck>(
+          pairPath(ref!.slate, ref!.pair),
+          secretRef.current,
+          { headers: { "X-Grader-Name": encodeURIComponent(legacyName) } },
+        );
+        if (myGen !== sessionGenRef.current) return;
+        lastCheckedHeaderNameRef.current = legacyName;
+        if (rechecked?.already_picked === true) {
+          rememberLegacyName();
+          setOpened(null);
+          setAlreadyPicked(true);
+          return;
+        }
+      }
       const body = JSON.stringify({
         slate_id: deck.slate_id,
         pair: deck.pair,

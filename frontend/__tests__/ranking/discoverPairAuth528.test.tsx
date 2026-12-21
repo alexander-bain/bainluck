@@ -888,4 +888,65 @@ describe("Call 528: Discover pair authenticated binding and verified completion"
     await flush();
     expect(JSON.parse(String(mockFetch.mock.calls[0][2]?.body)).grader).toBe("");
   });
+
+  it("keeps pre-existing unverified localStorage name visible and editable on upgrade and rechecks deck before attributing a changed name (Checker 7903125414, Coordinator 7903243713)", async () => {
+    const setNameValue = (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    mockAuth.mode = "secret";
+    mockAuth.secret = "legacy-secret";
+    mockAuth.email = null;
+    mockAuth.accessLevel = "token";
+    localStorage.setItem("bainluck_grader_name", "Maya");
+
+    mockFetchJSON.mockReset();
+    mockFetch.mockReset();
+    mockFetchJSON.mockResolvedValueOnce(makeDeck({ already_picked: false }));
+    await act(async () => { root?.unmount(); });
+    root = createRoot(container);
+    await act(async () => { root!.render(React.createElement(PairPage)); });
+    await flush();
+
+    // Input MUST stay visible and editable with the remembered name pre-filled
+    const input = container.querySelector('input[placeholder="Your name"]') as HTMLInputElement | null;
+    expect(input).not.toBeNull();
+    expect(input?.disabled).toBe(false);
+    expect(input?.value).toBe("Maya");
+
+    // Change name to Devon -> rechecks deck with X-Grader-Name: Devon BEFORE POSTing
+    await act(async () => { setNameValue(input!, "Devon"); });
+    await act(async () => { clickRadio(container, "No"); });
+    mockFetchJSON.mockResolvedValueOnce(makeDeck({ already_picked: false }));
+    mockFetch.mockResolvedValueOnce(jsonResponse({ status: "ok" }, 200));
+    await act(async () => { clickButton(container, "Left is better"); });
+    await flush();
+    expect(mockFetchJSON).toHaveBeenCalledTimes(2);
+    expect(mockFetchJSON.mock.calls[1]?.[2]).toEqual({ headers: { "X-Grader-Name": "Devon" } });
+    expect(JSON.parse(String(mockFetch.mock.calls[0][2]?.body)).grader).toBe("Devon");
+    expect(input?.disabled).toBe(true);
+    expect(localStorage.getItem("bainluck_grader_name")).toBe("Devon");
+
+    // Changed name whose recheck returns already_picked: true shows completion WITHOUT POSTing
+    mockFetchJSON.mockReset();
+    mockFetch.mockReset();
+    localStorage.setItem("bainluck_grader_name", "Maya");
+    mockFetchJSON.mockResolvedValueOnce(makeDeck({ already_picked: false }));
+    await act(async () => { root?.unmount(); });
+    root = createRoot(container);
+    await act(async () => { root!.render(React.createElement(PairPage)); });
+    await flush();
+    const inputB = container.querySelector('input[placeholder="Your name"]') as HTMLInputElement;
+    expect(inputB.value).toBe("Maya");
+    await act(async () => { setNameValue(inputB, "Devon"); });
+    await act(async () => { clickRadio(container, "No"); });
+    mockFetchJSON.mockResolvedValueOnce(makeDeck({ already_picked: true }));
+    await act(async () => { clickButton(container, "Left is better"); });
+    await flush();
+    expect(mockFetch).toHaveBeenCalledTimes(0);
+    expect(container.textContent).toContain("Already picked for this morning. The first pick stands.");
+    expect(inputB.disabled).toBe(true);
+  });
 });
