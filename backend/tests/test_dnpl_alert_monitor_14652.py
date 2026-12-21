@@ -23314,3 +23314,157 @@ def test_d889_health_updates_reason_and_venue_when_silence_shifts_to_peer_error(
                 )
 
 
+def test_d889_peer_warning_shifting_to_silence_holds_on_missing_counts(monkeypatch):
+    for env_name in (
+        HEARTBEAT_ENV_VAR,
+        UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR,
+        STARTUP_REBIND_HEARTBEAT_ENV_VAR,
+    ):
+        monkeypatch.delenv(env_name, raising=False)
+
+    warn_cases = (
+        ("preview_errors", 1, 0),
+        ("authority_refused", 0, 1),
+    )
+    for work_src, silent_src in (("kalshi", "polymarket"), ("polymarket", "kalshi")):
+        for warn_cat, w_err, w_ref in warn_cases:
+            for exc_cls in (ConnectionError, TimeoutError):
+                reset_dnpl_alert_monitor_fallback_state()
+                r = _FakeRedis()
+                ok_pings: list[str] = []
+                fail_pings: list[str] = []
+                active = {work_src: 1, silent_src: 1}
+                r.data[MONITOR_STATE_REDIS_KEY] = json.dumps(
+                    {
+                        "sources": {
+                            work_src: {
+                                "active_markets_since": T0.isoformat(),
+                                "last_live_blend_at": T0.isoformat(),
+                            },
+                            silent_src: {
+                                "active_markets_since": T0.isoformat(),
+                            },
+                        },
+                        "active_outage": False,
+                        "monitor_instance_id": "d889-rev-inst",
+                        "state_updated_at": (T0 + timedelta(seconds=240)).isoformat(),
+                        "state_updated_at_ms": int((T0 + timedelta(seconds=240)).timestamp() * 1000),
+                        "state_token": "tok-rev-0",
+                    }
+                )
+
+                def _seed_step(sec: int, *, work_err=0, work_ref=0, silent_blend=False, count_offset=10):
+                    now = T0 + timedelta(seconds=sec)
+                    pub_at = now - timedelta(seconds=2)
+                    work_rcpt = _d889_receipt(
+                        work_src,
+                        now,
+                        published=1,
+                        live_blends_published=1,
+                        last_live_blend_published_at=pub_at,
+                        preview_errors=work_err,
+                        authority_refused=work_ref,
+                    )
+                    silent_rcpt = _d889_receipt(
+                        silent_src,
+                        now,
+                        published=1,
+                        live_blends_published=1 if silent_blend else 0,
+                        last_live_blend_published_at=pub_at if silent_blend else None,
+                    )
+                    live_doc = {
+                        "bound": True,
+                        "authority_state": "ready",
+                        "incarnation": 5,
+                        "frames_published_total": count_offset,
+                        "last_frame_published_at": pub_at.isoformat(),
+                        "dyno": "worker-ws.1",
+                    }
+                    _seed_d889_redis(
+                        r,
+                        now,
+                        kalshi_receipt=work_rcpt if work_src == "kalshi" else silent_rcpt,
+                        poly_receipt=silent_rcpt if work_src == "kalshi" else work_rcpt,
+                        kalshi_live=live_doc,
+                        poly_live=live_doc,
+                    )
+                    return now
+
+                # 300s: warning opens outage on working venue.
+                t_300 = _seed_step(300, work_err=w_err, work_ref=w_ref, count_offset=20)
+                r_300 = run_dnpl_alert_check(
+                    r,
+                    now=t_300,
+                    active_live_markets=active,
+                    ping_ok=lambda e, _p=ok_pings: _p.append(e) or True,
+                    ping_fail=lambda e, _p=fail_pings: _p.append(e) or True,
+                )
+                assert r_300["status"] == "alert"
+                assert r_300["category"] == warn_cat
+                opened_at = json.loads(r.data[MONITOR_STATE_REDIS_KEY])["outage_opened_at"]
+
+                # 360s: remove fault on working venue -> silence alert on silent_src.
+                t_360 = _seed_step(360, count_offset=21)
+                r_360 = run_dnpl_alert_check(
+                    r,
+                    now=t_360,
+                    active_live_markets=active,
+                    ping_ok=lambda e, _p=ok_pings: _p.append(e) or True,
+                    ping_fail=lambda e, _p=fail_pings: _p.append(e) or True,
+                )
+                assert r_360["status"] == "alert"
+                assert r_360["category"] == "active_market_silence"
+                pa_360 = read_preview_authority_health(r, now=t_360)
+                assert pa_360["monitor_alert"]["category"] == "active_market_silence"
+                assert pa_360["monitor_alert"]["sources"] == [silent_src]
+
+                # 420s: keep same unrelated publications, fail count reader -> MUST stay alert.
+                t_420 = _seed_step(420, count_offset=22)
+
+                def _failing_reader(_cls=exc_cls):
+                    raise _cls("simulated count failure")
+
+                r_420 = run_dnpl_alert_check(
+                    r,
+                    now=t_420,
+                    read_active_live_markets=_failing_reader,
+                    ping_ok=lambda e, _p=ok_pings: _p.append(e) or True,
+                    ping_fail=lambda e, _p=fail_pings: _p.append(e) or True,
+                )
+                key = (work_src, silent_src, warn_cat, exc_cls.__name__)
+                assert r_420["status"] == "alert", (key, r_420)
+                assert r_420["category"] == "active_market_silence", (key, r_420)
+                assert ok_pings == [], (key, ok_pings)
+                st_420 = json.loads(r.data[MONITOR_STATE_REDIS_KEY])
+                assert st_420["active_outage"] is True
+                assert st_420["outage_opened_at"] == opened_at
+                pa_420 = read_preview_authority_health(r, now=t_420)
+                assert pa_420["monitor_alert"]["active"] is True
+                assert pa_420["monitor_alert"]["category"] == "active_market_silence"
+                assert pa_420["monitor_alert"]["sources"] == [silent_src]
+
+                # Counts-present control at 480s with unrelated publications also stays alert.
+                t_480 = _seed_step(480, count_offset=23)
+                r_480 = run_dnpl_alert_check(
+                    r,
+                    now=t_480,
+                    active_live_markets=active,
+                    ping_ok=lambda e, _p=ok_pings: _p.append(e) or True,
+                    ping_fail=lambda e, _p=fail_pings: _p.append(e) or True,
+                )
+                assert r_480["status"] == "alert", (key, r_480)
+                assert ok_pings == [], (key, ok_pings)
+
+                # Real live blend on silent_src at 540s clears cleanly even with missing counts.
+                t_540 = _seed_step(540, silent_blend=True, count_offset=24)
+                r_540 = run_dnpl_alert_check(
+                    r,
+                    now=t_540,
+                    read_active_live_markets=_failing_reader,
+                    ping_ok=lambda e, _p=ok_pings: _p.append(e) or True,
+                    ping_fail=lambda e, _p=fail_pings: _p.append(e) or True,
+                )
+                assert r_540["status"] == "ok", (key, r_540)
+                assert read_preview_authority_health(r, now=t_540)["monitor_alert"]["active"] is False
+
+

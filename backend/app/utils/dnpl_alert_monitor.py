@@ -2168,6 +2168,7 @@ def _evaluate_source(
     future_live_marker_at: Optional[datetime] = None,
     active_live_markets: Optional[int] = None,
     outage_category: Optional[str] = None,
+    alert_category: Optional[str] = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if not isinstance(src_health, dict):
         return (
@@ -2402,6 +2403,14 @@ def _evaluate_source(
         active_silence_s = max(0.0, (now - silence_anchor).total_seconds())
         active_market_silence = active_silence_s > ACTIVE_MARKET_SILENCE_THRESHOLD_S
 
+    prev_active_silence = (
+        outage_opened_at is not None
+        and (
+            outage_category == "active_market_silence"
+            or alert_category == "active_market_silence"
+            or prev_src.get("active_silence_failed") is True
+        )
+    )
     new_failure_ts: Optional[datetime] = None
     if source_stop_at is not None and stop_active:
         new_failure_ts = source_stop_at
@@ -2413,7 +2422,7 @@ def _evaluate_source(
         # start of the first post-outage recovery minute.
         new_failure_ts = (
             prev_last_failure_at
-            if outage_category == "active_market_silence" and prev_last_failure_at is not None
+            if prev_active_silence and prev_last_failure_at is not None
             else now
         )
 
@@ -2604,6 +2613,7 @@ def _evaluate_source(
         return ({**base_info, "ok": False, "category": unseen_failure_cat, "reason": "unseen_receipt_failure"}, next_src)
 
     if active_market_silence:
+        next_src["active_silence_failed"] = True
         return (
             {
                 **base_info,
@@ -2668,7 +2678,7 @@ def _evaluate_source(
                 next_src,
             )
         if (
-            outage_category == "active_market_silence"
+            prev_active_silence
             and (
                 has_active_live_markets
                 or (
@@ -2681,6 +2691,7 @@ def _evaluate_source(
                 or effective_last_live_blend_at <= required_after
             )
         ):
+            next_src["active_silence_failed"] = True
             return (
                 {
                     **base_info,
@@ -2690,6 +2701,7 @@ def _evaluate_source(
                 },
                 next_src,
             )
+        next_src.pop("active_silence_failed", None)
 
     if quiet_period_ok and not live_fresh:
         return ({**base_info, "ok": True, "category": "quiet_period_ok", "reason": None}, next_src)
@@ -2780,6 +2792,7 @@ def evaluate_dnpl_alert(
 
     active_markets_map = active_live_markets if isinstance(active_live_markets, dict) else {}
     prev_outage_cat = prev.get("outage_category") if prev_active else None
+    prev_alert_cat = prev.get("alert_category") if prev_active else None
     src_results: dict[str, dict[str, Any]] = {}
     next_sources: dict[str, dict[str, Any]] = {}
     for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
@@ -2794,6 +2807,7 @@ def evaluate_dnpl_alert(
             future_live_marker_at=(future_live_markers or {}).get(src),
             active_live_markets=_normalize_active_live_count(active_markets_map.get(src)),
             outage_category=prev_outage_cat if isinstance(prev_outage_cat, str) else None,
+            alert_category=prev_alert_cat if isinstance(prev_alert_cat, str) else None,
         )
         src_results[src] = res
         next_sources[src] = ns
@@ -2803,6 +2817,7 @@ def evaluate_dnpl_alert(
         for ns in next_sources.values():
             ns.pop("last_failure_at", None)
             ns.pop("receipt_recovery_after", None)
+            ns.pop("active_silence_failed", None)
         w_starts: list[datetime] = []
         pub_dts: list[datetime] = []
         for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
