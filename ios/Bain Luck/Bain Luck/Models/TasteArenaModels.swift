@@ -42,6 +42,7 @@ nonisolated struct TasteArenaStateResponse: Codable, Sendable, Equatable {
     let clover: TasteArenaCloverState
     let wallet: TasteArenaWalletState
     let isOwner: Bool
+    let hasPreviousDuel: Bool?
 }
 
 nonisolated struct TasteArenaCardOption: Codable, Sendable, Equatable, Identifiable {
@@ -72,9 +73,23 @@ nonisolated struct TasteArenaNextDuelResponse: Codable, Sendable, Equatable {
     let cardB: TasteArenaDuelCard
 }
 
-nonisolated enum TasteArenaGuessValue: Encodable, Sendable, Equatable {
+nonisolated enum TasteArenaGuessValue: Codable, Sendable, Equatable {
     case percent(Int)
     case contender(String)
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let intVal = try? container.decode(Int.self) {
+            self = .percent(intVal)
+        } else if let strVal = try? container.decode(String.self) {
+            self = .contender(strVal)
+        } else {
+            throw DecodingError.typeMismatch(
+                TasteArenaGuessValue.self,
+                DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Expected Int or String guess value")
+            )
+        }
+    }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
@@ -110,9 +125,41 @@ nonisolated struct TasteArenaTurnResponse: Codable, Sendable, Equatable {
     let earnedCents: Int
     let xpGained: Int
     let stageUp: Bool
+    let revised: Bool?
     let cloverState: TasteArenaCloverState
     let wallet: TasteArenaWalletState
     let quip: String
+}
+
+nonisolated struct TasteArenaUndoResultSnapshot: Codable, Sendable, Equatable {
+    let actualA: Int
+    let actualB: Int
+    let optionsA: [TasteArenaRevealedOption]
+    let optionsB: [TasteArenaRevealedOption]
+    let revealLineA: String
+    let revealLineB: String
+    let accuracyAPts: Int?
+    let accuracyBPts: Int?
+    let earnedCents: Int
+    let xpGained: Int
+    let stageUp: Bool
+    let revised: Bool?
+    let quip: String
+}
+
+nonisolated struct TasteArenaUndoRequest: Encodable, Sendable {
+    let duelId: String?
+}
+
+nonisolated struct TasteArenaUndoResponse: Codable, Sendable, Equatable {
+    let duelId: String
+    let cardA: TasteArenaDuelCard
+    let cardB: TasteArenaDuelCard
+    let guessA: TasteArenaGuessValue?
+    let guessB: TasteArenaGuessValue?
+    let verdict: String
+    let issueTags: [String]
+    let result: TasteArenaUndoResultSnapshot
 }
 
 nonisolated struct TasteArenaImpactSummary: Codable, Sendable, Equatable {

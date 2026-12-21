@@ -73,6 +73,16 @@ struct TasteArenaView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
                 }
+                if model.canGoBack {
+                    ToolbarItem(placement: .navigation) {
+                        Button {
+                            Task { await model.goBackToPreviousDuel() }
+                        } label: {
+                            Label("Back", systemImage: "arrow.uturn.backward")
+                        }
+                        .accessibilityIdentifier("taste-arena-back-toolbar")
+                    }
+                }
                 if model.isOwner {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Impact & Helpers") {
@@ -240,34 +250,86 @@ struct TasteArenaView: View {
     }
 
     private var verdictPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(model.turnResult == nil ? "Which card belongs higher on Discover?" : "Round saved & revealed")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DS.textPrimary)
-                Spacer()
-                if let res = model.turnResult {
-                    Text("+\(res.xpGained) XP · +\(TasteArenaFormatting.usd(res.earnedCents))")
-                        .font(.caption2.weight(.bold))
-                        .monospacedDigit()
-                        .foregroundStyle(DS.kalshiGreen)
+        let verdictLocked = model.turnResult != nil && !model.isRevising
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                if model.canGoBack {
+                    Button {
+                        Task { await model.goBackToPreviousDuel() }
+                    } label: {
+                        Label("Back", systemImage: "arrow.uturn.backward")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(DS.trackBg, in: Capsule())
+                            .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+                            .foregroundStyle(DS.textPrimary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("taste-arena-back")
+                }
+
+                Text(
+                    model.isRevising
+                        ? "Changed your mind? Pick a new verdict"
+                        : model.turnResult == nil
+                            ? "Which card belongs higher on Discover?"
+                            : (model.turnResult?.revised == true ? "Verdict updated" : "Round saved & revealed")
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+
+                Spacer(minLength: 0)
+
+                if let res = model.turnResult, !model.isRevising {
+                    Text(
+                        res.revised == true
+                            ? (res.xpGained != 0
+                                ? "Updated · \(res.xpGained > 0 ? "+" : "")\(res.xpGained) XP · no extra charge"
+                                : "Updated · no extra charge")
+                            : "+\(res.xpGained) XP · +\(TasteArenaFormatting.usd(res.earnedCents))"
+                    )
+                    .font(.caption2.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.kalshiGreen)
                 }
             }
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 ForEach(TasteArenaFormatting.verdictOptions, id: \.value) { option in
                     let active = model.selectedVerdict == option.value
+                    let isPrior = model.isRevising && model.priorVerdict == option.value
                     Button {
                         Task { await model.submitVerdict(option.value) }
                     } label: {
-                        Text(option.label)
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(active ? DS.emerald : DS.trackBg, in: RoundedRectangle(cornerRadius: 8))
-                            .foregroundStyle(active ? Color.white : DS.textPrimary)
+                        HStack(spacing: 6) {
+                            Text(option.label)
+                                .font(.caption.weight(.semibold))
+                            if isPrior {
+                                Text("PRIOR")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(DS.emerald, in: Capsule())
+                                    .foregroundStyle(Color.white)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(
+                            active
+                                ? (model.isRevising ? DS.emerald.opacity(0.16) : DS.emerald)
+                                : DS.trackBg,
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(isPrior ? DS.emerald : Color.clear, lineWidth: 1.5)
+                        )
+                        .foregroundStyle(active && !model.isRevising ? Color.white : DS.textPrimary)
                     }
                     .buttonStyle(.plain)
-                    .disabled(model.submitting || model.turnResult != nil)
+                    .disabled(model.submitting || verdictLocked)
                 }
             }
 
@@ -287,7 +349,7 @@ struct TasteArenaView: View {
                                 .foregroundStyle(DS.textPrimary)
                         }
                         .buttonStyle(.plain)
-                        .disabled(model.submitting || model.turnResult != nil)
+                        .disabled(model.submitting || verdictLocked)
                     }
                 }
             }

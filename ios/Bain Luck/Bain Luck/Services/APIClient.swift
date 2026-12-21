@@ -2685,6 +2685,10 @@ extension APIClient: ShowdownLinkRoundServiceProtocol15350 {
         return try await postEncodable("/api/admin/taste-arena/turn", body: body)
     }
 
+    func undoTasteArenaTurn(_ body: TasteArenaUndoRequest = TasteArenaUndoRequest(duelId: nil)) async throws -> TasteArenaUndoResponse {
+        return try await postEncodable("/api/admin/taste-arena/undo", body: body)
+    }
+
     func fetchTasteArenaOwnerOverview() async throws -> TasteArenaOwnerOverviewResponse {
         return try await fetch("/api/admin/taste-arena/owner/overview", cacheTTL: nil)
     }

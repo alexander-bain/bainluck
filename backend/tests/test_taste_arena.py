@@ -381,3 +381,162 @@ def test_owner_endpoints_auth_rate_and_payout():
         ov2 = client.get("/api/admin/taste-arena/owner/overview").json()
         assert ov2["helpers"][0]["rate_cents"] == 50
         assert ov2["helpers"][0]["unpaid_balance_cents"] == 100
+
+
+def test_undo_returns_404_when_no_previous_duel():
+    _store, fake_read, fake_publish = _make_fake_store()
+    app, _ = _build_test_app(level="labeler", user_id=401)
+    with patch.object(svc, "read_snapshot", fake_read), patch.object(svc, "publish_snapshot", fake_publish):
+        res = TestClient(app).post("/api/admin/taste-arena/undo", json={})
+        assert res.status_code == 404
+
+
+def test_turn_revision_and_undo_are_idempotent_no_double_payout_or_xp():
+    _store, fake_read, fake_publish = _make_fake_store()
+    added: list = []
+    db = _make_mock_db(added_rows=added)
+
+    async def _execute(stmt):
+        text_sql = str(stmt)
+        res = MagicMock()
+        if "FROM ranking_grades" in text_sql and "slate_id" in text_sql:
+            res.scalars.return_value.all.return_value = list(added)
+            return res
+        res.scalars.return_value.all.return_value = []
+        res.scalar_one_or_none.return_value = None
+        res.scalar_one.return_value = 0
+        res.all.return_value = []
+        return res
+
+    db.execute = AsyncMock(side_effect=_execute)
+    app, _ = _build_test_app(level="labeler", user_id=42, db=db)
+
+    with patch.object(svc, "read_snapshot", fake_read), patch.object(svc, "publish_snapshot", fake_publish):
+        client = TestClient(app)
+        duel = client.get("/api/admin/taste-arena/next-duel").json()
+        guess_a = 50 if duel["card_a"]["kind"] == "binary" else duel["card_a"]["options"][0]["label"]
+        guess_b = 50 if duel["card_b"]["kind"] == "binary" else duel["card_b"]["options"][0]["label"]
+
+        first = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": duel["duel_id"],
+                "card_a_id": duel["card_a"]["id"],
+                "card_b_id": duel["card_b"]["id"],
+                "guess_a": guess_a,
+                "guess_b": guess_b,
+                "verdict": "a_better",
+                "issue_tags": ["too_niche"],
+                "play_ms": 2200,
+                "enable_llm_quip": False,
+            },
+        )
+        assert first.status_code == 200
+        d1 = first.json()
+        assert d1["revised"] is False
+        assert d1["earned_cents"] == 25
+        assert d1["wallet"]["unpaid_balance_cents"] == 25
+        assert d1["clover_state"]["duels_total"] == 1
+        assert d1["clover_state"]["streak"] == 1
+        first_xp = d1["clover_state"]["xp"]
+        assert len(added) == 1
+
+        state = client.get("/api/admin/taste-arena/state").json()
+        assert state["has_previous_duel"] is True
+
+        undo_res = client.post("/api/admin/taste-arena/undo", json={})
+        assert undo_res.status_code == 200
+        undone = undo_res.json()
+        assert undone["duel_id"] == duel["duel_id"]
+        assert undone["verdict"] == "a_better"
+        assert undone["issue_tags"] == ["too_niche"]
+
+        revised = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": duel["duel_id"],
+                "card_a_id": duel["card_a"]["id"],
+                "card_b_id": duel["card_b"]["id"],
+                "guess_a": guess_a,
+                "guess_b": guess_b,
+                "verdict": "b_better",
+                "issue_tags": ["confusing_wording"],
+                "play_ms": 3400,
+                "enable_llm_quip": False,
+            },
+        )
+        assert revised.status_code == 200
+        d2 = revised.json()
+        assert d2["revised"] is True
+        assert d2["earned_cents"] == 0
+        assert d2["wallet"]["unpaid_balance_cents"] == 25
+        assert d2["wallet"]["earned_today_cents"] == 25
+        assert d2["xp_gained"] == 0
+        assert d2["clover_state"]["xp"] == first_xp
+        assert d2["clover_state"]["duels_total"] == 1
+        assert d2["clover_state"]["streak"] == 1
+        # Still exactly ONE row, updated in place!
+        assert len(added) == 1
+        assert added[0].served_card_json["verdict"] == "b_better"
+        assert added[0].served_card_json["revised"] is True
+        assert added[0].note == "confusing_wording"
+
+
+def test_revision_adjusts_xp_delta_only_when_guess_changes():
+    _store, fake_read, fake_publish = _make_fake_store()
+    added: list = []
+    db = _make_mock_db(added_rows=added)
+
+    async def _execute(stmt):
+        text_sql = str(stmt)
+        res = MagicMock()
+        if "FROM ranking_grades" in text_sql and "slate_id" in text_sql:
+            res.scalars.return_value.all.return_value = list(added)
+            return res
+        res.scalars.return_value.all.return_value = []
+        res.scalar_one_or_none.return_value = None
+        res.scalar_one.return_value = 0
+        res.all.return_value = []
+        return res
+
+    db.execute = AsyncMock(side_effect=_execute)
+    app, _ = _build_test_app(level="labeler", user_id=43, db=db)
+
+    with patch.object(svc, "read_snapshot", fake_read), patch.object(svc, "publish_snapshot", fake_publish):
+        client = TestClient(app)
+        # Use fallback card 900001 (62% Yes) and 900002 (6% Yes) directly via POST /turn
+        first = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": "duel_delta_check",
+                "card_a_id": 900001,
+                "card_b_id": 900002,
+                "guess_a": 10,  # far off
+                "guess_b": 90,  # far off
+                "verdict": "a_better",
+                "play_ms": 1800,
+                "enable_llm_quip": False,
+            },
+        ).json()
+        assert first["xp_gained"] == 30  # 20 base + 10 both guessed
+
+        second = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": "duel_delta_check",
+                "card_a_id": 900001,
+                "card_b_id": 900002,
+                "guess_a": 60,  # spot on (2 pts off <= 8) -> +15 bonus delta
+                "guess_b": 90,
+                "verdict": "both_great",
+                "play_ms": 2500,
+                "enable_llm_quip": False,
+            },
+        ).json()
+        assert second["revised"] is True
+        assert second["xp_gained"] == 15
+        assert second["clover_state"]["xp"] == 45
+        assert second["wallet"]["unpaid_balance_cents"] == 25
+        assert len(added) == 1
+        assert added[0].grade == "great"
+

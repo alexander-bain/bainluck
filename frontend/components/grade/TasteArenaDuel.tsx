@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Undo2 } from "lucide-react";
 import {
   BINARY_GUESS_CHIPS,
   ISSUE_TAG_LABELS,
@@ -197,11 +198,15 @@ interface TasteArenaDuelProps {
   selectedTags: IssueTag[];
   result: TurnResponse | null;
   submitting: boolean;
+  canGoBack?: boolean;
+  isRevising?: boolean;
+  priorVerdict?: DuelVerdict | null;
   onGuessA: (value: number | string) => void;
   onGuessB: (value: number | string) => void;
   onToggleTag: (tag: IssueTag) => void;
   onSubmitVerdict: (verdict: DuelVerdict) => void;
   onNextDuel: () => void;
+  onBack?: () => void;
 }
 
 export default function TasteArenaDuel({
@@ -213,23 +218,42 @@ export default function TasteArenaDuel({
   selectedTags,
   result,
   submitting,
+  canGoBack = false,
+  isRevising = false,
+  priorVerdict = null,
   onGuessA,
   onGuessB,
   onToggleTag,
   onSubmitVerdict,
   onNextDuel,
+  onBack,
 }: TasteArenaDuelProps) {
-  const [selectedVerdict, setSelectedVerdict] = useState<DuelVerdict | null>(null);
+  const [selectedVerdict, setSelectedVerdict] = useState<DuelVerdict | null>(priorVerdict);
+  const verdictLocked = Boolean(result) && !isRevising;
 
   useEffect(() => {
-    setSelectedVerdict(null);
-  }, [duelId]);
+    setSelectedVerdict(priorVerdict);
+  }, [duelId, priorVerdict, isRevising]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (submitting || result) return;
+      if (submitting) return;
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((event.key === "z" || event.key === "Z" || event.key === "Backspace") && canGoBack && onBack) {
+        event.preventDefault();
+        onBack();
+        return;
+      }
+      if (verdictLocked) return;
       const keyMap: Record<string, DuelVerdict> = {
         "1": "a_better",
         "2": "b_better",
@@ -245,7 +269,7 @@ export default function TasteArenaDuel({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onSubmitVerdict, result, submitting]);
+  }, [canGoBack, onBack, onSubmitVerdict, submitting, verdictLocked]);
 
   const bothGuessed = guessA !== null && guessB !== null;
 
@@ -279,17 +303,44 @@ export default function TasteArenaDuel({
       {/* Verdict & micro-tags panel */}
       <section className="rounded-card border border-surface-border bg-surface-card p-4 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm font-semibold text-text-primary">
-            {result
-              ? "Round saved & revealed"
-              : bothGuessed
-                ? "Guesses locked — which card was better?"
-                : "Which card belongs higher on Discover? (Keys 1–4)"}
-          </p>
-          {result ? (
-            <span className="rounded-full bg-accent-live/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-accent-live tabular-nums">
-              +{result.xp_gained} XP
-              {result.earned_cents > 0 ? ` · +$${(result.earned_cents / 100).toFixed(2)}` : ""}
+          <div className="flex flex-wrap items-center gap-2">
+            {canGoBack && onBack ? (
+              <button
+                type="button"
+                disabled={submitting}
+                data-testid="back-duel-btn"
+                onClick={onBack}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-surface-border bg-surface-elevated px-3 py-1 text-xs font-semibold text-text-primary transition-colors hover:border-accent-brand disabled:opacity-50"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                <span>Back</span>
+                <span className="rounded bg-surface-card px-1 font-mono text-[10px] text-text-secondary">
+                  Z
+                </span>
+              </button>
+            ) : null}
+            <p className="text-sm font-semibold text-text-primary">
+              {isRevising
+                ? "Changed your mind? Pick a new verdict (1 click)"
+                : result
+                  ? result.revised
+                    ? "Verdict updated"
+                    : "Round saved & revealed"
+                  : bothGuessed
+                    ? "Guesses locked — which card was better?"
+                    : "Which card belongs higher on Discover? (Keys 1–4)"}
+            </p>
+          </div>
+          {result && !isRevising ? (
+            <span
+              data-testid="round-reward-badge"
+              className="rounded-full bg-accent-live/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-accent-live tabular-nums"
+            >
+              {result.revised
+                ? result.xp_gained !== 0
+                  ? `Updated · ${result.xp_gained > 0 ? "+" : ""}${result.xp_gained} XP · no extra charge`
+                  : "Updated · no extra charge"
+                : `+${result.xp_gained} XP${result.earned_cents > 0 ? ` · +$${(result.earned_cents / 100).toFixed(2)}` : ""}`}
             </span>
           ) : null}
         </div>
@@ -297,32 +348,41 @@ export default function TasteArenaDuel({
         <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
           {VERDICT_OPTIONS.map((opt) => {
             const active = selectedVerdict === opt.value;
+            const isPrior = isRevising && priorVerdict === opt.value;
             return (
               <button
                 key={opt.value}
                 type="button"
-                disabled={submitting || Boolean(result)}
+                disabled={submitting || verdictLocked}
                 data-testid={`verdict-${opt.value}`}
+                data-prior={isPrior ? "true" : undefined}
                 onClick={() => {
                   setSelectedVerdict(opt.value);
                   onSubmitVerdict(opt.value);
                 }}
                 className={`flex min-h-[44px] items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs font-semibold transition-colors ${
                   active
-                    ? "border-accent-brand bg-accent-brand text-text-inverse"
+                    ? isRevising
+                      ? "border-accent-brand bg-accent-brand/15 text-text-primary ring-2 ring-accent-brand/40"
+                      : "border-accent-brand bg-accent-brand text-text-inverse"
                     : "border-surface-border bg-surface-elevated text-text-primary hover:border-accent-brand"
                 } disabled:cursor-default disabled:opacity-65`}
               >
                 <span
                   className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded font-mono text-[11px] tabular-nums ${
-                    active
+                    active && !isRevising
                       ? "bg-surface-card/20 text-text-inverse"
                       : "bg-surface-card text-text-secondary"
                   }`}
                 >
                   {opt.keyHint}
                 </span>
-                <span>{opt.label}</span>
+                <span className="flex-1">{opt.label}</span>
+                {isPrior ? (
+                  <span className="rounded bg-accent-brand px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-text-inverse">
+                    Prior
+                  </span>
+                ) : null}
               </button>
             );
           })}
@@ -337,7 +397,7 @@ export default function TasteArenaDuel({
               <button
                 key={tag}
                 type="button"
-                disabled={submitting || Boolean(result)}
+                disabled={submitting || verdictLocked}
                 data-testid={`tag-${tag}`}
                 onClick={() => onToggleTag(tag)}
                 className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
@@ -353,7 +413,12 @@ export default function TasteArenaDuel({
         </div>
 
         {result && (
-          <div className="mt-4 flex justify-end">
+          <div className="mt-4 flex items-center justify-end gap-2">
+            {isRevising && (
+              <span className="text-xs text-text-muted">
+                Or keep your prior pick:
+              </span>
+            )}
             <button
               type="button"
               data-testid="next-duel-btn"

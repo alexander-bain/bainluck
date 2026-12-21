@@ -41,6 +41,7 @@ export interface ArenaStateResponse {
   clover: CloverState;
   wallet: WalletState;
   is_owner: boolean;
+  has_previous_duel?: boolean;
 }
 
 export interface DuelCardOption {
@@ -79,9 +80,21 @@ export interface TurnResponse {
   earned_cents: number;
   xp_gained: number;
   stage_up: boolean;
+  revised?: boolean;
   clover_state: CloverState;
   wallet: WalletState;
   quip: string;
+}
+
+export interface UndoTurnResponse {
+  duel_id: string;
+  card_a: DuelCard;
+  card_b: DuelCard;
+  guess_a: number | string | null;
+  guess_b: number | string | null;
+  verdict: DuelVerdict;
+  issue_tags: IssueTag[];
+  result: Omit<TurnResponse, "clover_state" | "wallet">;
 }
 
 export interface OwnerHelperRow {

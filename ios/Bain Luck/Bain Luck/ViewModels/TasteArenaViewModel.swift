@@ -1,5 +1,17 @@
 import Combine
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
+
+private struct TasteArenaCompletedSnapshot {
+    let duel: TasteArenaNextDuelResponse
+    let guessA: TasteArenaGuessValue?
+    let guessB: TasteArenaGuessValue?
+    let selectedTags: Set<String>
+    let verdict: String
+    let result: TasteArenaTurnResponse
+}
 
 final class TasteArenaViewModel: ObservableObject {
     @Published private(set) var clover: TasteArenaCloverState?
@@ -20,8 +32,17 @@ final class TasteArenaViewModel: ObservableObject {
     @Published private(set) var ownerOverview: TasteArenaOwnerOverviewResponse?
     @Published private(set) var overviewLoading = false
     @Published private(set) var overviewError: String?
+    @Published private(set) var hasPreviousDuel = false
+    @Published private(set) var isRevising = false
+    @Published private(set) var priorVerdict: String?
 
+    private var previousTurn: TasteArenaCompletedSnapshot?
+    private var stashedNextDuel: TasteArenaNextDuelResponse?
     private var duelStartedAt: Date = Date()
+
+    var canGoBack: Bool {
+        !submitting && !isRevising && (previousTurn != nil || hasPreviousDuel)
+    }
 
     @MainActor
     func loadInitial() async {
@@ -35,6 +56,7 @@ final class TasteArenaViewModel: ObservableObject {
             clover = state.clover
             wallet = state.wallet
             isOwner = state.isOwner
+            hasPreviousDuel = state.hasPreviousDuel ?? false
             resetDuelState(with: duel)
         } catch {
             errorMessage = "Could not load Taste Arena right now. Try again in a moment."
@@ -44,11 +66,101 @@ final class TasteArenaViewModel: ObservableObject {
     @MainActor
     func loadNextDuel() async {
         errorMessage = nil
+        if let stashed = stashedNextDuel {
+            stashedNextDuel = nil
+            resetDuelState(with: stashed)
+            return
+        }
         do {
             let next = try await APIClient.shared.fetchTasteArenaNextDuel()
             resetDuelState(with: next)
         } catch {
             errorMessage = "Could not deal the next duel."
+        }
+    }
+
+    @MainActor
+    func goBackToPreviousDuel() async {
+        guard canGoBack else { return }
+        errorMessage = nil
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+
+        // Case 1: Reopen the just-submitted duel for 1-tap verdict switch
+        if let current = currentDuel, turnResult != nil,
+           let prev = previousTurn, prev.duel.duelId == current.duelId {
+            isRevising = true
+            priorVerdict = prev.verdict
+            selectedVerdict = prev.verdict
+            return
+        }
+
+        // Case 2: Restore previous duel from memory and stash the current unplayed duel
+        if let prev = previousTurn {
+            if let current = currentDuel, turnResult == nil {
+                stashedNextDuel = current
+            }
+            currentDuel = prev.duel
+            guessA = prev.guessA
+            guessB = prev.guessB
+            selectedTags = prev.selectedTags
+            selectedVerdict = prev.verdict
+            priorVerdict = prev.verdict
+            turnResult = prev.result
+            isRevising = true
+            return
+        }
+
+        // Case 3: Restore from server-side durable profile after fresh launch
+        if hasPreviousDuel, let existingClover = clover, let existingWallet = wallet {
+            do {
+                let restored = try await APIClient.shared.undoTasteArenaTurn()
+                if let current = currentDuel, turnResult == nil {
+                    stashedNextDuel = current
+                }
+                let restoredDuel = TasteArenaNextDuelResponse(
+                    duelId: restored.duelId,
+                    cardA: restored.cardA,
+                    cardB: restored.cardB
+                )
+                let snap = restored.result
+                let fullResult = TasteArenaTurnResponse(
+                    actualA: snap.actualA,
+                    actualB: snap.actualB,
+                    optionsA: snap.optionsA,
+                    optionsB: snap.optionsB,
+                    revealLineA: snap.revealLineA,
+                    revealLineB: snap.revealLineB,
+                    accuracyAPts: snap.accuracyAPts,
+                    accuracyBPts: snap.accuracyBPts,
+                    earnedCents: snap.earnedCents,
+                    xpGained: snap.xpGained,
+                    stageUp: snap.stageUp,
+                    revised: snap.revised,
+                    cloverState: existingClover,
+                    wallet: existingWallet,
+                    quip: snap.quip
+                )
+                currentDuel = restoredDuel
+                guessA = restored.guessA
+                guessB = restored.guessB
+                selectedTags = Set(restored.issueTags)
+                selectedVerdict = restored.verdict
+                priorVerdict = restored.verdict
+                turnResult = fullResult
+                isRevising = true
+                previousTurn = TasteArenaCompletedSnapshot(
+                    duel: restoredDuel,
+                    guessA: restored.guessA,
+                    guessB: restored.guessB,
+                    selectedTags: Set(restored.issueTags),
+                    verdict: restored.verdict,
+                    result: fullResult
+                )
+            } catch {
+                errorMessage = "Could not restore the previous duel."
+            }
         }
     }
 
@@ -66,7 +178,7 @@ final class TasteArenaViewModel: ObservableObject {
 
     @MainActor
     func toggleIssueTag(_ tag: String) {
-        guard turnResult == nil else { return }
+        guard turnResult == nil || isRevising else { return }
         if selectedTags.contains(tag) {
             selectedTags.remove(tag)
         } else {
@@ -76,7 +188,7 @@ final class TasteArenaViewModel: ObservableObject {
 
     @MainActor
     func submitVerdict(_ verdict: String) async {
-        guard let duel = currentDuel, !submitting, turnResult == nil else { return }
+        guard let duel = currentDuel, !submitting, (turnResult == nil || isRevising) else { return }
         selectedVerdict = verdict
         submitting = true
         errorMessage = nil
@@ -98,11 +210,22 @@ final class TasteArenaViewModel: ObservableObject {
             turnResult = response
             clover = response.cloverState
             wallet = response.wallet
-            xpPulse = response.xpGained
+            xpPulse = response.xpGained != 0 ? response.xpGained : nil
             walletPulseCents = response.earnedCents > 0 ? response.earnedCents : nil
             didStageUp = response.stageUp
+            isRevising = false
+            priorVerdict = verdict
+            hasPreviousDuel = true
+            previousTurn = TasteArenaCompletedSnapshot(
+                duel: duel,
+                guessA: guessA,
+                guessB: guessB,
+                selectedTags: selectedTags,
+                verdict: verdict,
+                result: response
+            )
         } catch {
-            selectedVerdict = nil
+            selectedVerdict = isRevising ? priorVerdict : nil
             errorMessage = "Could not save that round. Try again."
         }
     }
@@ -155,6 +278,8 @@ final class TasteArenaViewModel: ObservableObject {
         guessB = nil
         selectedTags = []
         selectedVerdict = nil
+        priorVerdict = nil
+        isRevising = false
         turnResult = nil
         xpPulse = nil
         walletPulseCents = nil

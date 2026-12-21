@@ -256,6 +256,111 @@ describe("TasteArenaDuel", () => {
     });
     expect(onNextDuel).toHaveBeenCalledTimes(1);
   });
+
+  it("supports Back button, Z/Backspace shortcuts, prior pick highlight, and 1-click verdict switch", async () => {
+    const onBack = jest.fn();
+    const onSubmitVerdict = jest.fn();
+
+    await renderNode(
+      <TasteArenaDuel
+        duelId="duel_abc"
+        cardA={cardA}
+        cardB={cardB}
+        guessA={null}
+        guessB={null}
+        selectedTags={[]}
+        result={null}
+        submitting={false}
+        canGoBack
+        onGuessA={jest.fn()}
+        onGuessB={jest.fn()}
+        onToggleTag={jest.fn()}
+        onSubmitVerdict={onSubmitVerdict}
+        onNextDuel={jest.fn()}
+        onBack={onBack}
+      />,
+    );
+
+    const backBtn = container.querySelector('[data-testid="back-duel-btn"]') as HTMLButtonElement;
+    expect(backBtn).not.toBeNull();
+    await act(async () => {
+      backBtn.click();
+    });
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z" }));
+    });
+    expect(onBack).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace" }));
+    });
+    expect(onBack).toHaveBeenCalledTimes(3);
+
+    // Ignored when typing in an input
+    const input = document.createElement("input");
+    container.appendChild(input);
+    input.focus();
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
+    });
+    expect(onBack).toHaveBeenCalledTimes(3);
+
+    // Revision mode unlocks verdict buttons and highlights prior pick
+    await renderNode(
+      <TasteArenaDuel
+        duelId="duel_abc"
+        cardA={cardA}
+        cardB={cardB}
+        guessA={70}
+        guessB="Naz Reid"
+        selectedTags={[]}
+        result={sampleResult}
+        submitting={false}
+        isRevising
+        priorVerdict="a_better"
+        onGuessA={jest.fn()}
+        onGuessB={jest.fn()}
+        onToggleTag={jest.fn()}
+        onSubmitVerdict={onSubmitVerdict}
+        onNextDuel={jest.fn()}
+      />,
+    );
+
+    const verdictA = container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement;
+    const verdictB = container.querySelector('[data-testid="verdict-b_better"]') as HTMLButtonElement;
+    expect(verdictA.getAttribute("data-prior")).toBe("true");
+    expect(verdictA.textContent).toContain("Prior");
+    expect(verdictB.disabled).toBe(false);
+
+    await act(async () => {
+      verdictB.click();
+    });
+    expect(onSubmitVerdict).toHaveBeenCalledWith("b_better");
+
+    // Updated result badge shows no extra charge
+    await renderNode(
+      <TasteArenaDuel
+        duelId="duel_abc"
+        cardA={cardA}
+        cardB={cardB}
+        guessA={70}
+        guessB="Naz Reid"
+        selectedTags={[]}
+        result={{ ...sampleResult, revised: true, earned_cents: 0, xp_gained: 0 }}
+        submitting={false}
+        onGuessA={jest.fn()}
+        onGuessB={jest.fn()}
+        onToggleTag={jest.fn()}
+        onSubmitVerdict={jest.fn()}
+        onNextDuel={jest.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-testid="round-reward-badge"]')?.textContent).toBe(
+      "Updated · no extra charge",
+    );
+  });
 });
 
 describe("OwnerArenaCockpit", () => {

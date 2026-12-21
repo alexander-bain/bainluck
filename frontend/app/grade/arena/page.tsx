@@ -18,7 +18,17 @@ import {
   type OwnerHelperRow,
   type OwnerOverviewResponse,
   type TurnResponse,
+  type UndoTurnResponse,
 } from "@/lib/tasteArena/types";
+
+interface CompletedDuelSnapshot {
+  duel: NextDuelResponse;
+  guessA: number | string | null;
+  guessB: number | string | null;
+  selectedTags: IssueTag[];
+  verdict: DuelVerdict;
+  result: TurnResponse;
+}
 
 export default function TasteArenaPage() {
   // Mandatory GA4 hooks BEFORE any conditional return.
@@ -56,6 +66,11 @@ function TasteArenaShell() {
   const [overview, setOverview] = useState<OwnerOverviewResponse | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [previousTurn, setPreviousTurn] = useState<CompletedDuelSnapshot | null>(null);
+  const [hasPreviousDuel, setHasPreviousDuel] = useState(false);
+  const [stashedNextDuel, setStashedNextDuel] = useState<NextDuelResponse | null>(null);
+  const [isRevising, setIsRevising] = useState(false);
+  const [priorVerdict, setPriorVerdict] = useState<DuelVerdict | null>(null);
   const duelStartRef = useRef<number>(Date.now());
 
   const isOwner = Boolean(arena?.is_owner || accessLevel === "owner");
@@ -65,9 +80,17 @@ function TasteArenaShell() {
     setGuessB(null);
     setSelectedTags([]);
     setResult(null);
+    setIsRevising(false);
+    setPriorVerdict(null);
     setStageUp(false);
     setXpPulse(null);
     setWalletPulse(null);
+    if (stashedNextDuel) {
+      setDuel(stashedNextDuel);
+      setStashedNextDuel(null);
+      duelStartRef.current = Date.now();
+      return;
+    }
     try {
       const next = await adminFetchJSON<NextDuelResponse>(
         "/api/admin/taste-arena/next-duel",
@@ -79,7 +102,7 @@ function TasteArenaShell() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load the next duel.");
     }
-  }, [secret]);
+  }, [secret, stashedNextDuel]);
 
   useEffect(() => {
     let cancelled = false;
@@ -96,6 +119,7 @@ function TasteArenaShell() {
       .then(([stateRes, duelRes]) => {
         if (cancelled) return;
         setArena(stateRes);
+        setHasPreviousDuel(Boolean(stateRes.has_previous_duel));
         setDuel(duelRes);
         duelStartRef.current = Date.now();
       })
@@ -119,7 +143,7 @@ function TasteArenaShell() {
 
   const handleSubmitVerdict = useCallback(
     async (verdict: DuelVerdict) => {
-      if (!duel || submitting || result) return;
+      if (!duel || submitting || (result && !isRevising)) return;
       setSubmitting(true);
       setError(null);
       try {
@@ -142,13 +166,25 @@ function TasteArenaShell() {
           },
         );
         setResult(res);
-        setXpPulse(res.xp_gained);
+        setIsRevising(false);
+        setPriorVerdict(verdict);
+        setPreviousTurn({
+          duel,
+          guessA,
+          guessB,
+          selectedTags,
+          verdict,
+          result: res,
+        });
+        setHasPreviousDuel(true);
+        setXpPulse(res.xp_gained !== 0 ? res.xp_gained : null);
         setStageUp(res.stage_up);
         setWalletPulse(res.earned_cents > 0 ? res.earned_cents : null);
         setArena((prev) => ({
           clover: res.clover_state,
           wallet: res.wallet,
           is_owner: prev?.is_owner ?? false,
+          has_previous_duel: true,
         }));
       } catch (err) {
         setError(err instanceof Error ? err.message : "Could not save this round.");
@@ -156,8 +192,77 @@ function TasteArenaShell() {
         setSubmitting(false);
       }
     },
-    [duel, guessA, guessB, result, secret, selectedTags, submitting],
+    [duel, guessA, guessB, isRevising, result, secret, selectedTags, submitting],
   );
+
+  const handleBack = useCallback(async () => {
+    if (submitting) return;
+    setError(null);
+    // Case 1: Current duel already submitted — immediately unlock it for 1-click revision
+    if (result && duel && previousTurn?.duel.duel_id === duel.duel_id) {
+      setIsRevising(true);
+      setPriorVerdict(previousTurn.verdict);
+      return;
+    }
+    // Case 2: On a fresh next duel — restore previous duel from state and stash current
+    if (previousTurn) {
+      if (duel && !result) {
+        setStashedNextDuel(duel);
+      }
+      setDuel(previousTurn.duel);
+      setGuessA(previousTurn.guessA);
+      setGuessB(previousTurn.guessB);
+      setSelectedTags(previousTurn.selectedTags);
+      setResult(previousTurn.result);
+      setPriorVerdict(previousTurn.verdict);
+      setIsRevising(true);
+      return;
+    }
+    // Case 3: Fresh page reload with server-side previous duel
+    if (hasPreviousDuel) {
+      try {
+        const restored = await adminFetchJSON<UndoTurnResponse>(
+          "/api/admin/taste-arena/undo",
+          secret,
+          { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) },
+        );
+        if (duel && !result) {
+          setStashedNextDuel(duel);
+        }
+        const restoredDuel: NextDuelResponse = {
+          duel_id: restored.duel_id,
+          card_a: restored.card_a,
+          card_b: restored.card_b,
+        };
+        const fallbackClover = arena?.clover;
+        const fallbackWallet = arena?.wallet;
+        if (fallbackClover && fallbackWallet) {
+          const fullResult: TurnResponse = {
+            ...restored.result,
+            clover_state: fallbackClover,
+            wallet: fallbackWallet,
+          };
+          setDuel(restoredDuel);
+          setGuessA(restored.guess_a);
+          setGuessB(restored.guess_b);
+          setSelectedTags(restored.issue_tags || []);
+          setResult(fullResult);
+          setPriorVerdict(restored.verdict);
+          setIsRevising(true);
+          setPreviousTurn({
+            duel: restoredDuel,
+            guessA: restored.guess_a,
+            guessB: restored.guess_b,
+            selectedTags: restored.issue_tags || [],
+            verdict: restored.verdict,
+            result: fullResult,
+          });
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not restore the previous duel.");
+      }
+    }
+  }, [arena, duel, hasPreviousDuel, previousTurn, result, secret, submitting]);
 
   const loadOwnerOverview = useCallback(async () => {
     setOverviewLoading(true);
@@ -290,11 +395,15 @@ function TasteArenaShell() {
             selectedTags={selectedTags}
             result={result}
             submitting={submitting}
+            canGoBack={Boolean(previousTurn || hasPreviousDuel) && !isRevising}
+            isRevising={isRevising}
+            priorVerdict={priorVerdict}
             onGuessA={setGuessA}
             onGuessB={setGuessB}
             onToggleTag={handleToggleTag}
             onSubmitVerdict={(v) => void handleSubmitVerdict(v)}
             onNextDuel={() => void loadDuel()}
+            onBack={() => void handleBack()}
           />
         ) : null}
 

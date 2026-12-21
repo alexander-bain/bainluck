@@ -25,6 +25,7 @@ from app.services.taste_arena_service import (
     get_owner_overview,
     mark_helper_paid,
     submit_duel_turn,
+    undo_last_duel_turn,
     update_helper_rate,
 )
 
@@ -66,6 +67,10 @@ class MarkPaidRequest(BaseModel):
     user_id: int
     amount_cents: int = Field(..., gt=0, le=1_000_000)
     note: Optional[str] = Field(default=None, max_length=120)
+
+
+class UndoTurnRequest(BaseModel):
+    duel_id: Optional[str] = Field(default=None, max_length=64)
 
 
 @router.get("/state")
@@ -112,6 +117,24 @@ async def arena_submit_turn(
         play_ms=body.play_ms,
         enable_llm_quip=body.enable_llm_quip,
     )
+
+
+@router.post("/undo")
+async def arena_undo_last_turn(
+    request: Request,
+    body: Optional[UndoTurnRequest] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    _check_admin_secret(request=request, min_level="labeler")
+    uid, _email, _display_name, _level = _caller_identity(request)
+    restored = await undo_last_duel_turn(
+        db,
+        user_id=uid,
+        duel_id=body.duel_id if body else None,
+    )
+    if restored is None:
+        raise HTTPException(status_code=404, detail="No previous duel to go back to")
+    return restored
 
 
 @router.get("/owner/overview")
