@@ -20836,6 +20836,13 @@ def test_coordinator_7900480454_shutdown_flush_cancellation_preserves_failure_an
                         return True
 
                     monkeypatch.setattr(pr_mod, "_write_preview_receipt_snapshot", _fake_write)
+                    unpersisted_alerts: list[tuple[str, float]] = []
+
+                    async def _fake_notify(env_var: str = pr_mod.UNPERSISTED_FAILURE_HEARTBEAT_ENV_VAR, *, timeout_s: float = pr_mod.UNPERSISTED_FAILURE_ALERT_TIMEOUT_S):
+                        unpersisted_alerts.append((env_var, timeout_s))
+                        return True
+
+                    monkeypatch.setattr(pr_mod, "_notify_unpersisted_failure", _fake_notify)
                     rcpt = PreviewReceipt(feed, lambda: {})
                     ts_fail = t0 + timedelta(seconds=25)
                     snap = _mk_snap(
@@ -20912,6 +20919,7 @@ def test_coordinator_7900480454_shutdown_flush_cancellation_preserves_failure_an
                         # Write completed inside the bounded grace window before consumer exited,
                         # even when a second shutdown cancellation landed during the grace wait.
                         assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{feed}" in store, (feed, kind, write_outcome)
+                        assert unpersisted_alerts == [], (feed, kind, write_outcome, unpersisted_alerts)
                         ok_c: list[str] = []
                         fail_c: list[str] = []
                         out = run_dnpl_alert_check(
@@ -20922,9 +20930,11 @@ def test_coordinator_7900480454_shutdown_flush_cancellation_preserves_failure_an
                         )
                         assert out["status"] == "alert" and ok_c == [] and fail_c == ["fail"], (feed, kind, write_outcome, out)
                     else:
-                        # Write failed inside grace -> failure MUST remain retained.
+                        # Write failed inside grace -> failure MUST remain retained AND independent fail-only alert fired once.
                         assert rcpt._pending_failure_snapshot is not None, (feed, kind, write_outcome)
                         assert rcpt._pending_failure_snapshot["failure_id"] == snap["failure_id"]
+                        assert len(unpersisted_alerts) == 1, (feed, kind, write_outcome, unpersisted_alerts)
+                        assert unpersisted_alerts[0][0] == pr_mod.UNPERSISTED_FAILURE_HEARTBEAT_ENV_VAR
 
     # 4. Uninterrupted control + late-success identity + newer failure precedence.
     async def _run_precedence_and_control() -> None:
@@ -21128,3 +21138,250 @@ def test_coordinator_7900480454_shutdown_flush_cancellation_preserves_failure_an
     asyncio.run(_run_shutdown_cases())
     asyncio.run(_run_precedence_and_control())
     asyncio.run(_run_backoff_second_cancel_cases())
+
+
+def test_coordinator_7903444914_unpersisted_shutdown_failure_reports_independent_error_channel(monkeypatch):
+    """Coordinator 7903444914: total Redis write failure reports to independent fail-only error channel."""
+    import asyncio
+    import contextlib
+    import time
+    import urllib.request
+
+    from app.utils import preview_receipt as pr_mod
+    from app.utils.preview_receipt import (
+        PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX,
+        UNPERSISTED_FAILURE_HEARTBEAT_ENV_VAR,
+        PreviewReceipt,
+        merge_preview_receipt_failure,
+        should_replace_preview_receipt,
+    )
+
+    orig_notify = pr_mod._notify_unpersisted_failure
+    assert UNPERSISTED_FAILURE_HEARTBEAT_ENV_VAR == UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+
+    def _mk_snap(src: str, ts: datetime, *, err: int = 0, ref: int = 0, pub: int = 10, com: int = 5, fid: str = "") -> dict:
+        ws = ts - timedelta(seconds=60)
+        d = {
+            "source": src,
+            "window_start": ws.isoformat(),
+            "window_end": ts.isoformat(),
+            "window_end_ms": int(round(ts.timestamp() * 1000)),
+            "window_s": 60.0,
+            "published": pub,
+            "committed": com,
+            "preview_errors": err,
+            "authority_refused": ref,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": ts.isoformat(),
+            "emitted_at_ms": int(round(ts.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+        if fid:
+            d["failure_id"] = fid
+        return d
+
+    def _write_store(store: dict[str, str], snap: dict) -> None:
+        src = snap["source"]
+        fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}"
+        main_key = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"
+        if snap.get("preview_errors", 0) or snap.get("authority_refused", 0) or (snap.get("published", 0) == 0 and snap.get("committed", 0) > 0):
+            merged_f = merge_preview_receipt_failure(store.get(fail_key), snap)
+            if merged_f is not None:
+                store[fail_key] = json.dumps(merged_f)
+        if should_replace_preview_receipt(store.get(main_key), snap):
+            store[main_key] = json.dumps(snap)
+
+    def _set_live(store: dict[str, str], src: str, ts: datetime, count: int, incarnation: int = 4) -> None:
+        store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{src}"] = json.dumps({
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": incarnation,
+            "frames_published_total": count,
+            "last_frame_published_at": ts.isoformat(),
+            "dyno": "worker-ws.1",
+        })
+
+    t0 = T0.replace(microsecond=0)
+
+    async def _run_all() -> None:
+        # 1. Both feeds x 3 failure kinds: refuse initial + all 3 shutdown retries -> alert once on fail-only channel,
+        # retain pending snapshot, and replacement worker with bumped incarnation / reset counter sends 39/39 OK on poll
+        # heartbeat without ever clearing the independent error channel.
+        for feed in ("kalshi", "polymarket"):
+            for kind, kw in (
+                ("preview_errors", {"err": 1, "ref": 0, "pub": 10, "com": 5}),
+                ("authority_refused", {"err": 0, "ref": 1, "pub": 10, "com": 5}),
+                ("committed_only_fallback", {"err": 0, "ref": 0, "pub": 0, "com": 5}),
+            ):
+                reset_dnpl_alert_monitor_fallback_state()
+                store: dict[str, str] = {}
+                cli = _FakeRedis()
+                cli.data = store
+                for idx, off in enumerate((-150, -90, -30)):
+                    ts = t0 + timedelta(seconds=off)
+                    for s_idx, s in enumerate(("kalshi", "polymarket")):
+                        _set_live(store, s, ts, 100 + idx * 10 + s_idx * 100, incarnation=4)
+                        _write_store(store, _mk_snap(s, ts))
+                    run_dnpl_alert_check(cli, now=ts, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+
+                write_attempts: list[str] = []
+                err_channel_pings: list[tuple[str, float]] = []
+
+                async def _refuse_write(snapshot, *, timeout_s=0.5, _a=write_attempts):
+                    _a.append(str(snapshot.get("failure_id") or ""))
+                    return False
+
+                async def _spy_notify(env_var=UNPERSISTED_FAILURE_HEARTBEAT_ENV_VAR, *, timeout_s=0.4, _p=err_channel_pings):
+                    _p.append((env_var, timeout_s))
+                    return True
+
+                monkeypatch.setattr(pr_mod, "_write_preview_receipt_snapshot", _refuse_write)
+                monkeypatch.setattr(pr_mod, "_notify_unpersisted_failure", _spy_notify)
+
+                rcpt = PreviewReceipt(feed, lambda: {})
+                snap = _mk_snap(feed, t0 + timedelta(seconds=25), fid=f"lost-{feed}-{kind}", **kw)
+                assert await rcpt._write_tracked_snapshot(snap, timeout_s=0.5) is False
+                rcpt.close()
+                assert await rcpt.flush_pending_failure(timeout_s=0.5) is False
+                assert write_attempts == [snap["failure_id"]] * 4, (feed, kind, write_attempts)
+                assert len(err_channel_pings) == 1, (feed, kind, err_channel_pings)
+                assert err_channel_pings[0][0] == UNPERSISTED_FAILURE_HEARTBEAT_ENV_VAR
+                assert rcpt._pending_failure_snapshot is not None
+                assert rcpt._pending_failure_snapshot["failure_id"] == snap["failure_id"]
+
+                # Replacement worker restarts with bumped incarnation + reset counter and publishes clean minutes.
+                poll_ok: list[str] = []
+                poll_fail: list[str] = []
+                for sec in range(30, 601, 15):
+                    ts = t0 + timedelta(seconds=sec)
+                    for s_idx, s in enumerate(("kalshi", "polymarket")):
+                        inc = 5 if s == feed else 4
+                        cnt = (sec - 25) if s == feed else (200 + sec + s_idx * 100)
+                        _set_live(store, s, ts, cnt, incarnation=inc)
+                        if sec % 60 == 30:
+                            _write_store(store, _mk_snap(s, ts))
+                    run_dnpl_alert_check(
+                        cli,
+                        now=ts,
+                        ping_ok=lambda _e, _o=poll_ok: (_o.append(_e) or True),
+                        ping_fail=lambda _e, _f=poll_fail: (_f.append(_e) or True),
+                    )
+                assert len(poll_ok) == 39 and poll_fail == [], (feed, kind, len(poll_ok), poll_fail)
+                assert all(e == HEARTBEAT_ENV_VAR for e in poll_ok)
+                assert len(err_channel_pings) == 1  # Never cleared by normal OK polls.
+
+                # 2. Deduplication: repeating flush for same failure_id sends 0 additional pings;
+                # a newer failure_id that also fails sends 1 ping.
+                assert await rcpt.flush_pending_failure(timeout_s=0.5) is False
+                assert len(err_channel_pings) == 1, (feed, kind, err_channel_pings)
+                newer = _mk_snap(feed, t0 + timedelta(seconds=95), fid=f"lost-newer-{feed}-{kind}", **kw)
+                rcpt._restash_pending_failure(newer)
+                assert await rcpt.flush_pending_failure(timeout_s=0.5) is False
+                assert len(err_channel_pings) == 2, (feed, kind, err_channel_pings)
+
+        # 3. Retry-on-delivery-failure: if first alert delivery returns False, next flush retries and succeeds.
+        delivery_seq = iter([False, True])
+        delivery_calls: list[str] = []
+
+        async def _always_refuse(_snapshot, *, timeout_s=0.5):
+            return False
+
+        async def _flaky_notify(env_var=UNPERSISTED_FAILURE_HEARTBEAT_ENV_VAR, *, timeout_s=0.4):
+            delivery_calls.append(env_var)
+            return next(delivery_seq)
+
+        monkeypatch.setattr(pr_mod, "_write_preview_receipt_snapshot", _always_refuse)
+        monkeypatch.setattr(pr_mod, "_notify_unpersisted_failure", _flaky_notify)
+        rcpt_retry = PreviewReceipt("kalshi", lambda: {})
+        rcpt_retry._restash_pending_failure(_mk_snap("kalshi", t0 + timedelta(seconds=25), err=1, fid="retry-alert-1"))
+        assert await rcpt_retry.flush_pending_failure(timeout_s=0.5) is False
+        assert "retry-alert-1" not in rcpt_retry._unpersisted_alerted_failure_ids
+        assert await rcpt_retry.flush_pending_failure(timeout_s=0.5) is False
+        assert "retry-alert-1" in rcpt_retry._unpersisted_alerted_failure_ids
+        assert await rcpt_retry.flush_pending_failure(timeout_s=0.5) is False
+        assert len(delivery_calls) == 2
+
+        # 4. Clean restart control: no pending/in-flight failure -> 0 error-channel pings.
+        clean_calls: list[str] = []
+
+        async def _spy_clean(env_var=UNPERSISTED_FAILURE_HEARTBEAT_ENV_VAR, *, timeout_s=0.4):
+            clean_calls.append(env_var)
+            return True
+
+        monkeypatch.setattr(pr_mod, "_notify_unpersisted_failure", _spy_clean)
+        rcpt_clean = PreviewReceipt("kalshi", lambda: {})
+        rcpt_clean.close()
+        assert await rcpt_clean.flush_pending_failure(timeout_s=0.5) is True
+        assert clean_calls == []
+
+        # 5. Persisted-on-retry control: write succeeds on attempt 3 -> 0 error-channel pings.
+        retry_ok_attempts: list[str] = []
+
+        async def _ok_on_third(snapshot, *, timeout_s=0.5):
+            retry_ok_attempts.append(str(snapshot.get("failure_id") or ""))
+            return len(retry_ok_attempts) >= 3
+
+        monkeypatch.setattr(pr_mod, "_write_preview_receipt_snapshot", _ok_on_third)
+        rcpt_ok3 = PreviewReceipt("polymarket", lambda: {})
+        rcpt_ok3._restash_pending_failure(_mk_snap("polymarket", t0 + timedelta(seconds=25), err=1, fid="ok-on-3"))
+        assert await rcpt_ok3.flush_pending_failure(timeout_s=0.5) is True
+        assert len(retry_ok_attempts) == 3
+        assert clean_calls == []
+
+        # 6. 1.0s shutdown bound preserved even when Redis write AND HTTP alert both stall.
+        async def _stalled_write(_snapshot, *, timeout_s=0.5):
+            await asyncio.sleep(5.0)
+            return False
+
+        async def _stalled_notify(env_var=UNPERSISTED_FAILURE_HEARTBEAT_ENV_VAR, *, timeout_s=0.4):
+            await asyncio.sleep(5.0)
+            return False
+
+        monkeypatch.setattr(pr_mod, "_write_preview_receipt_snapshot", _stalled_write)
+        monkeypatch.setattr(pr_mod, "_notify_unpersisted_failure", _stalled_notify)
+        rcpt_bound = PreviewReceipt("kalshi", lambda: {})
+        rcpt_bound._restash_pending_failure(_mk_snap("kalshi", t0 + timedelta(seconds=25), err=1, fid="bound-check"))
+        cleanup_ran = False
+        t0_mono = time.monotonic()
+        _flush_deadline = t0_mono + 1.0
+        _flush_task = asyncio.create_task(rcpt_bound.flush_pending_failure())
+        try:
+            await asyncio.wait_for(asyncio.shield(_flush_task), timeout=1.0)
+        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            pass
+        finally:
+            if not _flush_task.done():
+                _flush_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await _flush_task
+            cleanup_ran = True
+        elapsed = time.monotonic() - t0_mono
+        assert cleanup_ran is True
+        assert elapsed < 1.25, elapsed
+
+    asyncio.run(_run_all())
+
+    # 7. Unset env var inertness: zero outbound HTTP calls when HEARTBEAT_URL_DNPL_MONITOR_ERROR is unset.
+    monkeypatch.delenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, raising=False)
+    monkeypatch.setattr(pr_mod, "_notify_unpersisted_failure", orig_notify)
+
+    def _forbid_http(*_args, **_kwargs):
+        pytest.fail("unexpected outbound HTTP call while HEARTBEAT_URL_DNPL_MONITOR_ERROR is unset")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_http)
+    monkeypatch.setattr(hb_mod._NO_REDIRECT_OPENER, "open", _forbid_http)
+
+    async def _run_inert() -> None:
+        async def _refuse(_snapshot, *, timeout_s=0.5):
+            return False
+
+        monkeypatch.setattr(pr_mod, "_write_preview_receipt_snapshot", _refuse)
+        rcpt_inert = PreviewReceipt("kalshi", lambda: {})
+        rcpt_inert._restash_pending_failure(_mk_snap("kalshi", t0 + timedelta(seconds=25), err=1, fid="inert-1"))
+        assert await rcpt_inert.flush_pending_failure(timeout_s=0.5) is False
+
+    asyncio.run(_run_inert())

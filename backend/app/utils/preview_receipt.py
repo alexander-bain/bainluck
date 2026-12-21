@@ -97,6 +97,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
+from app.utils.heartbeat import ping_heartbeat_fail_async
+
 logger = logging.getLogger(__name__)
 
 PREVIEW_RECEIPT_WINDOW_S = 60.0
@@ -120,7 +122,26 @@ PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX = "bainluck:preview_receipt_failure:"
 PREVIEW_RECEIPT_REDIS_TTL_S = 300
 PREVIEW_RECEIPT_FAILURE_REDIS_TTL_S = 1800
 PREVIEW_RECEIPT_WRITE_TIMEOUT_S = 0.5
+UNPERSISTED_FAILURE_HEARTBEAT_ENV_VAR = "HEARTBEAT_URL_DNPL_MONITOR_ERROR"
+UNPERSISTED_FAILURE_ALERT_TIMEOUT_S = 0.4
 _PREVIEW_RECEIPT_DYNO_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}\.\d{1,8}$")
+
+
+async def _notify_unpersisted_failure(
+    env_var: str = UNPERSISTED_FAILURE_HEARTBEAT_ENV_VAR,
+    *,
+    timeout_s: float = UNPERSISTED_FAILURE_ALERT_TIMEOUT_S,
+) -> bool:
+    """Report an unpersisted shutdown failure to the fail-only error heartbeat."""
+    try:
+        return bool(await ping_heartbeat_fail_async(env_var, timeout_s=timeout_s))
+    except Exception as exc:  # noqa: BLE001 — shutdown notification must never raise
+        logger.warning(
+            "preview_receipt unpersisted failure alert raised %s for %s",
+            type(exc).__name__,
+            env_var,
+        )
+        return False
 
 # Atomic compare-and-update so a delayed writer returning after wait_for timeout
 # can never overwrite a newer window or erase an equal-time failure. When KEYS[2]
@@ -598,6 +619,8 @@ class PreviewReceipt:
         self._pending_snapshot: Optional[dict[str, Any]] = None
         self._pending_failure_snapshot: Optional[dict[str, Any]] = None
         self._inflight_failure_done: Optional[asyncio.Event] = None
+        self._inflight_failure_id: Optional[str] = None
+        self._unpersisted_alerted_failure_ids: set[str] = set()
         self._flushing_pending_failure: bool = False
         self._start: Optional[float] = None
         self._from = 0.0
@@ -838,12 +861,14 @@ class PreviewReceipt:
             return await _write_preview_receipt_snapshot(snapshot, timeout_s=timeout_s)
         done_evt = asyncio.Event()
         self._inflight_failure_done = done_evt
+        self._inflight_failure_id = str(snapshot.get("failure_id") or "") or None
         ok = False
         try:
             ok = await _write_preview_receipt_snapshot(snapshot, timeout_s=timeout_s)
         finally:
             if self._inflight_failure_done is done_evt:
                 self._inflight_failure_done = None
+                self._inflight_failure_id = None
             if not ok:
                 self._restash_pending_failure(snapshot)
             done_evt.set()
@@ -854,10 +879,13 @@ class PreviewReceipt:
         timeout_s: float = PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
         *,
         max_attempts: int = 3,
+        notify_on_unpersisted: bool = True,
+        alert_timeout_s: float = UNPERSISTED_FAILURE_ALERT_TIMEOUT_S,
     ) -> bool:
         """Wait for any in-flight failing write and flush pending failures within ``timeout_s``."""
         deadline = time.monotonic() + max(0.0, float(timeout_s))
         attempts = 0
+        persisted = False
         self._flushing_pending_failure = True
         try:
             while True:
@@ -865,31 +893,64 @@ class PreviewReceipt:
                     done_evt = self._inflight_failure_done
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        return False
+                        persisted = False
+                        break
                     try:
                         await asyncio.wait_for(done_evt.wait(), timeout=remaining)
                     except asyncio.TimeoutError:
-                        return False
+                        persisted = False
+                        break
                     continue
                 snap = self._pending_failure_snapshot
                 if snap is None:
-                    return True
+                    persisted = True
+                    break
                 self._pending_failure_snapshot = None
                 if self._pending_snapshot is snap:
                     self._pending_snapshot = None
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     self._restash_pending_failure(snap)
-                    return False
+                    persisted = False
+                    break
                 attempts += 1
                 ok = await self._write_tracked_snapshot(snap, timeout_s=remaining)
                 if not ok:
                     remaining = deadline - time.monotonic()
                     if attempts >= max_attempts or remaining <= 0:
-                        return False
+                        persisted = False
+                        break
                     backoff = min(0.025, remaining * 0.25)
                     if backoff > 0:
                         await asyncio.sleep(backoff)
+            if (
+                not persisted
+                and notify_on_unpersisted
+                and (self._pending_failure_snapshot is not None or self._inflight_failure_done is not None)
+            ):
+                snap_ref = self._pending_failure_snapshot
+                unpersisted_fid = (
+                    str(snap_ref.get("failure_id") or "")
+                    if isinstance(snap_ref, dict)
+                    else (self._inflight_failure_id or "")
+                )
+                if not (unpersisted_fid and unpersisted_fid in self._unpersisted_alerted_failure_ids):
+                    bounded_alert_timeout = max(0.05, min(float(alert_timeout_s), 0.45))
+                    delivered = await _notify_unpersisted_failure(
+                        UNPERSISTED_FAILURE_HEARTBEAT_ENV_VAR,
+                        timeout_s=bounded_alert_timeout,
+                    )
+                    if delivered and unpersisted_fid:
+                        if len(self._unpersisted_alerted_failure_ids) >= 32:
+                            self._unpersisted_alerted_failure_ids.pop()
+                        self._unpersisted_alerted_failure_ids.add(unpersisted_fid)
+                    elif not delivered:
+                        logger.warning(
+                            "preview_receipt unpersisted failure alert not delivered for source=%s failure_id=%s",
+                            self.source,
+                            unpersisted_fid or "-",
+                        )
+            return persisted
         finally:
             self._flushing_pending_failure = False
 
