@@ -2499,6 +2499,8 @@ export default function ChanceGame({
   const [hydratedFromAccount, setHydratedFromAccount] = useState(false);
   const hydratedFromAccountRef = useRef(false);
   hydratedFromAccountRef.current = hydratedFromAccount;
+  const resultOwnerUidRef = useRef<string | null>(null);
+  const inFlightSaveOwnerRef = useRef<string | null>(null);
   const [accountHydrateDone, setAccountHydrateDone] = useState(false);
   const [accountStreak, setAccountStreak] = useState<number>(0);
   const [myStats, setMyStats] = useState<GuessUserStatsResponse | null>(null);
@@ -2980,13 +2982,23 @@ export default function ChanceGame({
           return;
         }
         const currentGame = gameRef.current;
+        const activeMeta = groupEntriesRef.current[code];
+        const currentOwnerUid = latestAuthRef.current?.isAuthenticated
+          ? (latestAuthRef.current.user?.uid || "signed-in")
+          : null;
+        const foreignOrPendingAuthReceipt = Boolean(
+          activeMeta?.ownerUid &&
+            (activeMeta.ownerUid !== currentOwnerUid ||
+              (resultOwnerUidRef.current !== null && activeMeta.ownerUid !== resultOwnerUidRef.current)),
+        );
         if (
+          !foreignOrPendingAuthReceipt &&
           currentGame.phase === "results" &&
           hasGroupBoardDisagreement(
             resp.entries,
             respVersion,
             currentGame.here,
-            groupEntriesRef.current[code],
+            activeMeta,
             boardEntryIdRef.current,
           )
         ) {
@@ -3128,6 +3140,9 @@ export default function ChanceGame({
     joinedGroupsRef.current = priorJoined;
     setGroupEntries(restoredGroupEntries);
     groupEntriesRef.current = restoredGroupEntries;
+    resultOwnerUidRef.current = effectiveLocalGroupCode
+      ? (restoredGroupEntries[effectiveLocalGroupCode]?.ownerUid ?? null)
+      : null;
     setShowStartBoard(false);
     setSendNameAsked(hasAnsweredSendNameAsk());
 
@@ -3274,6 +3289,7 @@ export default function ChanceGame({
         }
       }
     } else {
+      resultOwnerUidRef.current = null;
       playedPackVersionRef.current = normalizePackVersion(packVersion);
       setLinkSenderName(urlSender);
       setLinkSenderEntryId(urlSenderEntryId);
@@ -4069,6 +4085,16 @@ export default function ChanceGame({
       conflictReplacement?: { oldName: string; newName: string },
     ) => {
       if (saveInFlightRef.current || saveStatusRef.current === "pack_changed") return;
+      const startOwnerUid = latestAuthRef.current?.isAuthenticated
+        ? (latestAuthRef.current.user?.uid || "signed-in")
+        : null;
+      const resultOwnerMismatch =
+        resultOwnerUidRef.current !== null &&
+        resultOwnerUidRef.current !== startOwnerUid &&
+        (startOwnerUid !== null || hydratedFromAccountRef.current);
+      if (resultOwnerMismatch) {
+        return;
+      }
       const reqGen = ++submitGenRef.current;
       const complete = herePlayers.filter(
         (p) => p.guesses.length === pack.cards.length && p.guesses.every((g) => typeof g === "number"),
@@ -4249,6 +4275,7 @@ export default function ChanceGame({
       }
 
       saveInFlightRef.current = true;
+      inFlightSaveOwnerRef.current = startOwnerUid;
       setSaveStatus("saving");
       setSaveError(null);
       try {
@@ -4285,7 +4312,15 @@ export default function ChanceGame({
                   step_times: roundedTimes,
                   ...(playedPackVersionRef.current ? { pack_version: playedPackVersionRef.current } : {}),
                 });
-                if (reqGen !== submitGenRef.current) return;
+                const completionOwnerUid = latestAuthRef.current?.isAuthenticated
+                  ? (latestAuthRef.current.user?.uid || "signed-in")
+                  : null;
+                if (
+                  reqGen !== submitGenRef.current ||
+                  (startOwnerUid !== null && completionOwnerUid !== startOwnerUid)
+                ) {
+                  return;
+                }
                 const respVersion = normalizePackVersion(resp.pack_version);
                 const matched =
                   resp.entries.find((e) => typeof resp.entry_id === "number" && e.entry_id === resp.entry_id) ??
@@ -4326,15 +4361,12 @@ export default function ChanceGame({
                     ? boardEntryKeyRef.current
                     : null;
                 const preservedKey = incomingKey ?? sameGroupStoredKey ?? sameActiveGroupKey ?? null;
-                const currentAuthUserKey = latestAuthRef.current?.isAuthenticated
-                  ? (latestAuthRef.current.user?.uid || "signed-in")
-                  : null;
                 const nextGroupMeta: SavedGroupBoardEntry = {
                   entryId: finalId,
                   entryKey: preservedKey,
                   nickname: finalNick,
                   answers,
-                  ...(currentAuthUserKey ? { ownerUid: currentAuthUserKey } : {}),
+                  ...(startOwnerUid ? { ownerUid: startOwnerUid } : {}),
                 };
                 const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, nextGroupMeta);
                 groupEntriesRef.current = nextGroupEntries;
@@ -4393,7 +4425,15 @@ export default function ChanceGame({
                 savedOk = true;
                 break;
               } catch (err) {
-                if (reqGen !== submitGenRef.current) return;
+                const errOwnerUid = latestAuthRef.current?.isAuthenticated
+                  ? (latestAuthRef.current.user?.uid || "signed-in")
+                  : null;
+                if (
+                  reqGen !== submitGenRef.current ||
+                  (startOwnerUid !== null && errOwnerUid !== startOwnerUid)
+                ) {
+                  return;
+                }
                 if (isDailyPackChangedError(err)) {
                   markPackChanged();
                   return;
@@ -4427,7 +4467,15 @@ export default function ChanceGame({
               step_times: roundedTimes,
               ...(playedPackVersionRef.current ? { pack_version: playedPackVersionRef.current } : {}),
             });
-            if (reqGen !== submitGenRef.current) return;
+            const completionOwnerUid = latestAuthRef.current?.isAuthenticated
+              ? (latestAuthRef.current.user?.uid || "signed-in")
+              : null;
+            if (
+              reqGen !== submitGenRef.current ||
+              (startOwnerUid !== null && completionOwnerUid !== startOwnerUid)
+            ) {
+              return;
+            }
             const respVersion = normalizePackVersion(resp.pack_version);
             const matched =
               resp.entries.find((e) => typeof resp.entry_id === "number" && e.entry_id === resp.entry_id) ??
@@ -4480,16 +4528,13 @@ export default function ChanceGame({
                 ...(prevGroupMeta?.playerEntryIds ?? {}),
                 [submittedKey]: savedEntryId,
               };
-              const currentAuthUserKey = latestAuthRef.current?.isAuthenticated
-                ? (latestAuthRef.current.user?.uid || "signed-in")
-                : null;
               const nextGroupMeta: SavedGroupBoardEntry = {
                 entryId: isPrimaryPlayer || !prevGroupMeta?.entryId ? savedEntryId : prevGroupMeta.entryId,
                 entryKey: prevGroupMeta?.entryKey ?? null,
                 nickname: isPrimaryPlayer || !prevGroupMeta?.nickname ? submittedNick : prevGroupMeta.nickname,
                 ...(isPrimaryPlayer ? { answers } : prevGroupMeta?.answers ? { answers: prevGroupMeta.answers } : {}),
                 playerEntryIds: nextPlayerEntryIds,
-                ...(currentAuthUserKey ? { ownerUid: currentAuthUserKey } : {}),
+                ...(startOwnerUid ? { ownerUid: startOwnerUid } : {}),
               };
               const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, nextGroupMeta);
               groupEntriesRef.current = nextGroupEntries;
@@ -4545,7 +4590,15 @@ export default function ChanceGame({
             }
             savedKeysRef.current.add(`${code}:${submittedKey}`);
           } catch (err) {
-            if (reqGen !== submitGenRef.current) return;
+            const errOwnerUid = latestAuthRef.current?.isAuthenticated
+              ? (latestAuthRef.current.user?.uid || "signed-in")
+              : null;
+            if (
+              reqGen !== submitGenRef.current ||
+              (startOwnerUid !== null && errOwnerUid !== startOwnerUid)
+            ) {
+              return;
+            }
             if (isDailyPackChangedError(err)) {
               markPackChanged();
               return;
@@ -4593,7 +4646,10 @@ export default function ChanceGame({
         setSaveStatus("saved");
         setPublicRefreshTick((t) => t + 1);
       } finally {
-        if (reqGen === submitGenRef.current) saveInFlightRef.current = false;
+        if (reqGen === submitGenRef.current) {
+          saveInFlightRef.current = false;
+          inFlightSaveOwnerRef.current = null;
+        }
       }
     },
     [pack, storedEntries, game.link, isLegacyPack, linkSenderName, linkSenderEntryId, applyStoredBoardResponse, storedEntryConflictsWithLocal, rememberOwnEntryIds, markPackChanged],
@@ -4935,6 +4991,12 @@ export default function ChanceGame({
       );
       const needsAddToActiveGroup = Boolean(activeGroupCode && !activeGroupAlreadyJoined);
 
+      if (inFlightSaveOwnerRef.current !== null && inFlightSaveOwnerRef.current !== authUserKey) {
+        submitGenRef.current += 1;
+        saveInFlightRef.current = false;
+        inFlightSaveOwnerRef.current = null;
+      }
+      resultOwnerUidRef.current = authUserKey;
       hydratedFromAccountRef.current = true;
       setHydratedFromAccount(true);
       setSaved(null);
@@ -5097,8 +5159,11 @@ export default function ChanceGame({
         if (resp.daily_played && resp.daily_game) {
           syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${resp.daily_game.board_entry_id ?? 0}`;
           setDailyAccountSyncPending(false);
+          const sameOrGuestSaveInFlight =
+            saveInFlightRef.current &&
+            (inFlightSaveOwnerRef.current === null || inFlightSaveOwnerRef.current === authUserKey);
           if (
-            saveInFlightRef.current ||
+            sameOrGuestSaveInFlight ||
             localInteractionGenRef.current !== startInteractionGen ||
             (startedOnHome && gameRef.current.phase !== "home")
           ) {
