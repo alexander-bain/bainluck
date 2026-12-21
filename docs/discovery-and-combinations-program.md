@@ -239,6 +239,8 @@ For a new full shortlist, reserve plausible study members before diversity cuts.
 
 Read `status` under `tier1.coverage` for counts from the current eligible title set. The durable cache also contains prior scopes. An unconfirmed single-title reservation remains charged against the cap. On resume other independent titles may advance, but the held request stays blocked and publication still requires full coverage. A pilot interruption, a new provider error or a budget stop still pauses the stage.
 
+For new Batch 2 returns, use `structured_by_shape` for prospective ranking among the generated questions. Keep pairs and larger sets separate. `by_shape` retains the full draw for audit, including controls. `matched_pairs` tests the controls against their original partners. The Great versus plain Keep AUC uses frozen utility. Great versus all other grades has separate utility and probability AUCs, with the probability result absent when probabilities are incomplete. Compare only identical judged pools with complete model coverage. Preserve earlier evaluation records as originally written.
+
 ### Offer evidence under 884–886
 
 Run only the research CLI. The old second-wave runner cannot send cards, and the former live importer delegates to the complete-export validator. Original offers, predictions and receipts stay immutable. A new face needs a new study. Keep every input, response and individual forecast outside git.

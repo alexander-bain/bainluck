@@ -1361,3 +1361,49 @@ def test_factorial_requires_independent_visible_treatments(
         )
         with pytest.raises(ValueError, match="related factorial"):
             design(cards)
+
+
+def test_control_success_cannot_improve_structured_ranking_or_coverage():
+    first = card(1, ["1", "2"])
+    second = card(2, ["3", "4"])
+    third = card(3, ["5", "6", "7"])
+    control = {
+        **card(4, ["8", "9"]),
+        "acquisition_arm": "matched_random_control",
+        "generator": "matched_random_control",
+        "match": {"anchor": "key1", "method": "prob"},
+    }
+    for c, utility, probability in (
+        (first, 0.5, 0.9),
+        (second, 0.5, 0.1),
+        (control, 0.1, 0.05),
+    ):
+        c["predictions"]["model"].update(utility_score=utility, p_great=probability)
+    original = [(first, "great"), (second, "keep"), (third, "dull")]
+    before = pro._report(None, 2, original)
+    after = pro._report(None, 2, [*original, (control, "dull")])
+    assert after["by_shape_includes_controls"]
+    assert after["structured_by_shape"] == before["structured_by_shape"]
+    pairs = after["structured_by_shape"]["pair"]
+    whole = after["by_shape"]["pair"]
+    assert pairs["coverage"]["great_rest_comparisons"] == 1
+    assert whole["coverage"]["great_rest_comparisons"] == 2
+    assert pairs["models"]["model"]["great_rest_utility_auc"] == 0.5
+    assert whole["models"]["model"]["great_rest_utility_auc"] == 0.75
+    assert pairs["models"]["model"]["great_keep_auc"] == 0.5
+    assert pairs["models"]["model"]["great_rest_probability_auc"] == 1
+    assert pairs["models"]["model"]["accuracy"] == 0.5
+    assert after["matched_pairs"]["n"] == 1
+    assert after["structured_by_shape"]["set"]["n"] == 1
+    assert (
+        after["structured_by_shape"]["set"]["models"]["model"]["great_rest_utility_auc"]
+        is None
+    )
+
+    del second["predictions"]["model"]["p_great"]
+    control["predictions"] = {}
+    partial = pro._report(None, 2, [*original, (control, "keep")])
+    assert partial["by_shape"]["pair"]["models"] == {}
+    result = partial["structured_by_shape"]["pair"]["models"]["model"]
+    assert result["great_rest_probability_auc"] is None
+    assert result["great_rest_utility_auc"] == 0.5

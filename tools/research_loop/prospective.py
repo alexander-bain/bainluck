@@ -917,6 +917,8 @@ def _measure(rows):
         "great": counts["great"],
         "plain_keep": counts["keep"],
         "great_keep_supported": bool(counts["great"] and counts["keep"]),
+        "great_keep_comparisons": counts["great"] * counts["keep"],
+        "great_rest_comparisons": counts["great"] * (len(rows) - counts["great"]),
     }
     models = [name for name in all_models if not missing[name]]
     great = {k for k, g in labels.items() if g == "great"}
@@ -946,8 +948,17 @@ def _measure(rows):
             ),
             "great_call_recall": len(predicted & great) / len(great) if great else None,
             "great_keep_auc": _roc_auc([int(y) for _, y in gk], [s for s, _ in gk]),
+            "great_rest_utility_auc": _roc_auc(
+                [int(g == "great") for _, g in ordered],
+                [c["predictions"][model]["utility_score"] for c, _ in ordered],
+            ),
         }
         probabilities = [c["predictions"][model].get("p_great") for c, g in ordered]
+        score["great_rest_probability_auc"] = (
+            _roc_auc([int(g == "great") for _, g in ordered], probabilities)
+            if all(p is not None for p in probabilities)
+            else None
+        )
         # Rubric-only methods have no calibrated probability. Never infer
         # one from an ordinal label or from the five binary rubric checks.
         score["great_brier"] = (
@@ -1078,8 +1089,25 @@ def _report(conn, batch, answers):
         # Keep controls for their separate matched test only.
         from .combo_audit import leave_pair_out
 
+        # Preserve the complete draw for auditing. Adding easy controls can
+        # raise its AUC with no change at all in the order of model picks.
+        # Filter before computing denominators, ranks and forecast coverage.
+        result["by_shape_includes_controls"] = True
+        structured = {
+            shape: [
+                (c, g)
+                for c, g in group
+                if not c.get("match")
+                and c["generator"] != "matched_random_control"
+                and c["acquisition_arm"] != "matched_random_control"
+            ]
+            for shape, group in shapes.items()
+        }
+        result["structured_by_shape"] = {
+            shape: _measure(group) for shape, group in structured.items() if group
+        }
         result["retrospective_combo_ranking"] = {
-            shape: leave_pair_out(group) for shape, group in shapes.items()
+            shape: leave_pair_out(group) for shape, group in structured.items() if group
         }
         great = {c["target_key"]: int(g == "great") for c, g in answers}
         paired = [
