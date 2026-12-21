@@ -1,0 +1,433 @@
+/** @jest-environment jsdom */
+/**
+ * #16276 / Checker 7903254878 / Coordinator 7903301874:
+ * Verify identity at the actual write boundary when AdminAuthProvider refreshes
+ * the token before React's displayed uid key remounts and while the background
+ * listing refresh is still pending.
+ */
+
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import LabelPage from "@/app/grade/label/page";
+import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
+import { batchDetailPath } from "@/lib/ranking/unifiedLabelSession";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mockAuth = {
+  mode: "account" as const,
+  accessLevel: "owner" as const,
+  secret: "tok-acct-1",
+  email: null as string | null,
+};
+
+jest.mock("@/components/AuthProvider", () => ({
+  useOptionalAuthContext: () => ({ user: { uid: "acct-1" } }),
+}));
+jest.mock("@/components/admin/AdminAuthProvider", () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+  useAdminAuth: () => mockAuth,
+}));
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+jest.mock("@/components/admin/LabelProgress", () => () => null);
+jest.mock("@/lib/discoverInteractions", () => ({ setDiscoverLearningGate: () => {} }));
+jest.mock("@/lib/adminFetch", () => ({
+  AdminApiError: jest.requireActual("@/lib/adminFetch").AdminApiError,
+  adminFetchJSON: jest.fn(),
+  adminFetch: jest.fn(),
+  isAdminAuthError: () => false,
+}));
+
+const read = adminFetchJSON as jest.Mock;
+const write = adminFetch as jest.Mock;
+
+const RETRO_BATCH_ID = "label-pair-retro-2026-12-20-test";
+const EXTRA_BATCH_ID = "label-guess-ideas-v1-test";
+const SURFACE = "label_triage";
+const TEST_ASSIGNMENT_SHA = "a".repeat(64);
+const SINGLE_ITEM_KEY = `retro:v1:${"1".padStart(16, "0")}:single:${"a".padStart(24, "a")}`;
+const PAIR_ITEM_KEY = `retro:v1:${"101".padStart(16, "0")}:pair:${"b".padStart(24, "b")}`;
+const EXTRA_ITEM_KEY = "ideas-item-01";
+const CHOICES = [
+  { value: "great", label: "Great", hint: "Standout card." },
+  { value: "keep", label: "Keep", hint: "Good as it is." },
+  { value: "fix", label: "Fix", hint: "Needs better words." },
+  { value: "dull", label: "Dull", hint: "Not interesting." },
+  { value: "drop", label: "Drop", hint: "Wrong or broken." },
+];
+const PAIR_CHOICES = [
+  { value: "great", label: "Great", hint: "Standout pair." },
+  { value: "keep", label: "Keep", hint: "Good together." },
+  { value: "fix", label: "Fix", hint: "Needs better words." },
+  { value: "dull", label: "Dull", hint: "Not interesting." },
+  { value: "drop", label: "Drop", hint: "Wrong or broken." },
+];
+
+const flush = async (n = 8) => {
+  for (let i = 0; i < n; i++) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+};
+
+function makeSingleItem() {
+  return {
+    item_key: SINGLE_ITEM_KEY,
+    position: 1,
+    kind: "keep_fix_drop",
+    prompt: "Would this be fun to play?",
+    card: {
+      title: "Will Harbor Club announce a new arena?",
+      category: "sports",
+      date_line: "",
+      layout: "bare",
+      preview_rows: [],
+      what_to_check: [],
+      footer_note: null,
+    },
+  };
+}
+
+function makePairItem() {
+  return {
+    item_key: PAIR_ITEM_KEY,
+    position: 1,
+    kind: "compare_pair",
+    prompt: "Would these be fun together?",
+    card: {
+      layout: "fun_pair",
+      context_line: "",
+      what_to_check: [],
+      card_a: { label: "A", title: "Pair left fixture", layout: "bare", preview_rows: [] },
+      card_b: { label: "B", title: "Pair right fixture", layout: "bare", preview_rows: [] },
+    },
+  };
+}
+
+function makeRetroDetail(kind: "single" | "pair") {
+  return {
+    batch_id: RETRO_BATCH_ID,
+    surface: SURFACE,
+    question_kind: kind === "single" ? "keep_fix_drop" : "compare_pair",
+    title: "Retro test · 1",
+    short_label: "Retro test",
+    total_items: 1,
+    completed_count: 0,
+    already_completed: 0,
+    example_count: 0,
+    used_for: "Test.",
+    start_here: true,
+    grader: "user:101",
+    assignment_sha256: TEST_ASSIGNMENT_SHA,
+    examples: [],
+    instructions: ["Great and Keep stay separate."],
+    choices: kind === "single" ? CHOICES : PAIR_CHOICES,
+    items: [kind === "single" ? makeSingleItem() : makePairItem()],
+  };
+}
+
+function makeExtraDetail() {
+  return {
+    batch_id: EXTRA_BATCH_ID,
+    surface: SURFACE,
+    question_kind: "keep_fix_drop",
+    title: "Extra test · 1",
+    short_label: "Extra test",
+    total_items: 1,
+    completed_count: 0,
+    already_completed: 0,
+    example_count: 0,
+    used_for: "Test.",
+    start_here: true,
+    grader: "user:101",
+    examples: [],
+    instructions: ["Great and Keep stay separate."],
+    choices: CHOICES,
+    items: [
+      {
+        item_key: EXTRA_ITEM_KEY,
+        position: 1,
+        kind: "keep_fix_drop",
+        prompt: "Rate this card.",
+        card: {
+          title: "Will Pine City host the final?",
+          category: "sports",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: null,
+        },
+      },
+    ],
+  };
+}
+
+function clickButton(container: HTMLElement, text: string) {
+  const btn = Array.from(container.querySelectorAll("button")).find((b) =>
+    b.textContent?.trim().startsWith(text),
+  );
+  if (!btn) {
+    throw new Error(
+      `Button not found: ${text}. Screen: ${container.textContent?.slice(0, 300)} | Buttons: ${Array.from(
+        container.querySelectorAll("button"),
+      )
+        .map((b) => JSON.stringify(b.textContent?.trim()))
+        .join(", ")}`,
+    );
+  }
+  btn.click();
+}
+
+async function openBatch(container: HTMLElement, root: Root, batchId: string) {
+  window.history.replaceState({}, "", `/grade/label?batch=${batchId}`);
+  await act(async () => {
+    root.render(React.createElement(LabelPage));
+  });
+  await flush(10);
+  const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+    (b.textContent?.trim() ?? "").startsWith("Start cards"),
+  );
+  if (!openBtn) {
+    throw new Error(
+      `Start cards not found for ${batchId}. Screen: ${container.textContent?.slice(0, 300)}`,
+    );
+  }
+  await act(async () => {
+    openBtn.click();
+  });
+  await flush(10);
+  for (let i = 0; i < 4; i++) {
+    const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+      /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+    );
+    if (!sb) break;
+    await act(async () => {
+      sb.click();
+    });
+    await flush(6);
+  }
+}
+
+function makeListingReader(
+  detailPathMatch: string,
+  detailFactory: () => unknown,
+  batchSummary: Record<string, unknown>,
+) {
+  let holdBackground = false;
+  let heldResolves: Array<() => void> = [];
+  const makeList = (token?: string) => ({
+    grader: token === "tok-acct-2" ? "user:202" : "user:101",
+    batches: [batchSummary],
+  });
+  const impl = async (url: string, token?: string) => {
+    if (url === detailPathMatch || url.includes(`/batch/${batchSummary.batch_id}`)) {
+      return detailFactory();
+    }
+    if (url.includes("/api/admin/ranking/label/batches") && token === "tok-acct-2" && holdBackground) {
+      return new Promise((resolve) => {
+        heldResolves.push(() => resolve(makeList(token)));
+      });
+    }
+    return makeList(token);
+  };
+  return {
+    impl,
+    armPendingBackgroundSwap: () => {
+      holdBackground = true;
+    },
+    resolveLatestHeld: () => {
+      const fn = heldResolves.pop();
+      if (fn) fn();
+    },
+    releaseBackgroundSwaps: () => {
+      holdBackground = false;
+      const pending = heldResolves;
+      heldResolves = [];
+      for (const fn of pending) fn();
+    },
+  };
+}
+
+describe("#16276 write-boundary account verification on token change", () => {
+  let container: HTMLDivElement;
+  let root: Root | null;
+
+  beforeEach(() => {
+    mockAuth.secret = "tok-acct-1";
+    localStorage.clear();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    jest.clearAllMocks();
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root?.unmount();
+    });
+    container.remove();
+  });
+
+  it("blocks Extra card POST with 0 writes when token swaps to account 2 while background listing refresh is pending", async () => {
+    const reader = makeListingReader(batchDetailPath(EXTRA_BATCH_ID), makeExtraDetail, {
+      batch_id: EXTRA_BATCH_ID,
+      surface: SURFACE,
+      question_kind: "keep_fix_drop",
+      title: "Extra test · 1",
+      short_label: "Extra test",
+      total_items: 1,
+      completed_count: 0,
+      example_count: 0,
+      used_for: "Test.",
+      start_here: true,
+    });
+    read.mockImplementation(reader.impl);
+
+    await openBatch(container, root!, EXTRA_BATCH_ID);
+    reader.armPendingBackgroundSwap();
+    mockAuth.secret = "tok-acct-2";
+    await act(async () => {
+      root!.render(React.createElement(LabelPage));
+    });
+    await flush(4);
+    await act(async () => {
+      clickButton(container, "Keep");
+    });
+    await flush(4);
+    expect(write).toHaveBeenCalledTimes(0);
+    await act(async () => {
+      reader.resolveLatestHeld();
+    });
+    await flush(10);
+    expect(write).toHaveBeenCalledTimes(0);
+    expect(container.textContent).toContain("Account changed. Reopen this set from your inbox.");
+    await act(async () => {
+      reader.releaseBackgroundSwaps();
+    });
+    await flush(2);
+  });
+
+  it("blocks retrospective single POST with 0 writes when token swaps to account 2 while listing refresh is pending, and allows same-account token renewal", async () => {
+    const reader = makeListingReader(
+      batchDetailPath(RETRO_BATCH_ID),
+      () => makeRetroDetail("single"),
+      {
+        batch_id: RETRO_BATCH_ID,
+        surface: SURFACE,
+        question_kind: "keep_fix_drop",
+        title: "Retro test · 1",
+        short_label: "Retro test",
+        total_items: 1,
+        completed_count: 0,
+        example_count: 0,
+        used_for: "Test.",
+        start_here: true,
+      },
+    );
+    read.mockImplementation(reader.impl);
+
+    await openBatch(container, root!, RETRO_BATCH_ID);
+    reader.armPendingBackgroundSwap();
+    mockAuth.secret = "tok-acct-2";
+    await act(async () => {
+      root!.render(React.createElement(LabelPage));
+    });
+    await flush(4);
+    await act(async () => {
+      clickButton(container, "Keep");
+    });
+    await flush(4);
+    expect(write).toHaveBeenCalledTimes(0);
+    await act(async () => {
+      reader.resolveLatestHeld();
+    });
+    await flush(10);
+    expect(write).toHaveBeenCalledTimes(0);
+    expect(container.textContent).toContain("Account changed. Reopen this set from your inbox.");
+    await act(async () => {
+      reader.releaseBackgroundSwaps();
+    });
+    await flush(2);
+
+    // Same-account token renewal succeeds and sends exactly 1 POST under the renewed token
+    mockAuth.secret = "tok-acct-1";
+    await openBatch(container, root!, RETRO_BATCH_ID);
+    mockAuth.secret = "tok-acct-1-renewed";
+    await act(async () => {
+      root!.render(React.createElement(LabelPage));
+    });
+    await flush(4);
+    write.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: async () => "",
+      json: async () => ({
+        status: "ok",
+        batch_id: RETRO_BATCH_ID,
+        surface: SURFACE,
+        item_key: SINGLE_ITEM_KEY,
+        position: 1,
+        answer: "keep",
+        grader: "user:101",
+        expert: true,
+      }),
+    } as unknown as Response);
+    await act(async () => {
+      clickButton(container, "Keep");
+    });
+    await flush(10);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write.mock.calls[0][1]).toBe("tok-acct-1-renewed");
+  });
+
+  it("blocks whole pair POST with 0 writes when token swaps to account 2 while background listing refresh is pending", async () => {
+    const reader = makeListingReader(
+      batchDetailPath(RETRO_BATCH_ID),
+      () => makeRetroDetail("pair"),
+      {
+        batch_id: RETRO_BATCH_ID,
+        surface: SURFACE,
+        question_kind: "compare_pair",
+        title: "Retro test · 1",
+        short_label: "Retro test",
+        total_items: 1,
+        completed_count: 0,
+        example_count: 0,
+        used_for: "Test.",
+        start_here: true,
+      },
+    );
+    read.mockImplementation(reader.impl);
+
+    await openBatch(container, root!, RETRO_BATCH_ID);
+    reader.armPendingBackgroundSwap();
+    mockAuth.secret = "tok-acct-2";
+    await act(async () => {
+      root!.render(React.createElement(LabelPage));
+    });
+    await flush(4);
+    await act(async () => {
+      clickButton(container, "Keep");
+    });
+    await flush(4);
+    expect(write).toHaveBeenCalledTimes(0);
+    await act(async () => {
+      reader.resolveLatestHeld();
+    });
+    await flush(10);
+    expect(write).toHaveBeenCalledTimes(0);
+    expect(container.textContent).toContain("Account changed. Reopen this set from your inbox.");
+    await act(async () => {
+      reader.releaseBackgroundSwaps();
+    });
+    await flush(2);
+  });
+});

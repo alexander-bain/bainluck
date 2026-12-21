@@ -968,6 +968,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [privateDraftBlockedChoice, setPrivateDraftBlockedChoice] = useState<string | null>(null);
   const privateDraftRecoveryBlockedRef = useRef(false);
   const privateDraftOwnerRef = useRef<{ batchId: string; grader: string } | null>(null);
+  const openedSecretRef = useRef<string | null>(null);
   const [staleWordingReload, setStaleWordingReload] = useState(false);
   const staleWordingReloadRef = useRef(staleWordingReload);
   staleWordingReloadRef.current = staleWordingReload;
@@ -1310,7 +1311,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const linksReady = otherGradingSettled && searchEvalSettled;
 
   const loadBatches = useCallback(
-    async (graderName: string | null) => {
+    async (graderName: string | null, opts?: { preserveError?: boolean }) => {
       if (activeSecret.current !== secret) return;
       const request = ++listRequest.current;
       setLoading(true);
@@ -1553,7 +1554,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const standard = available.find((b) => b.completed_count < b.total_items);
           return assigned?.batch_id ?? standard?.batch_id ?? available[0]?.batch_id ?? "";
         });
-        if (!activeDetailInvalidated && stageRef.current === "intro") setError(null);
+        if (!activeDetailInvalidated && !opts?.preserveError && stageRef.current === "intro") setError(null);
         setBatchesError(false);
         setBatchesErrorStatus(null);
       } catch (e: unknown) {
@@ -2329,6 +2330,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           ? { batchId: detail.batch_id, grader: openedPrivateDraftOwner }
           : null;
         privateDraftRecoveryBlockedRef.current = false;
+        openedSecretRef.current = secret;
         setBatchDetail(detail);
         if (detail.batch_id.startsWith(PAIR_RETRO_PREFIX)) {
           maxRetroCompletedRef.current = detail.already_completed;
@@ -3162,6 +3164,49 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (local) {
           res = await local.post("answers", payloadBody);
         } else {
+          if (isAccountLabeler && !local && secret !== openedSecretRef.current) {
+            const expectedOwner =
+              privateDraftOwnerRef.current?.batchId === batchDetail.batch_id
+                ? privateDraftOwnerRef.current.grader
+                : activeDetailRef.current?.grader ??
+                  (ideasBatchGraderRef.current?.batchId === batchDetail.batch_id
+                    ? ideasBatchGraderRef.current.grader
+                    : null) ??
+                  listingGraderRef.current ??
+                  sessionGraderRef.current;
+            let verifiedGrader: string | null = null;
+            if (secret) {
+              try {
+                const verifyRes = await read<UnifiedBatchListResponse>(
+                  listPath,
+                  secret,
+                  labelRequestInit(null),
+                );
+                if (thisSave !== saveRequest.current) return;
+                verifiedGrader =
+                  typeof verifyRes?.grader === "string" && verifyRes.grader.trim()
+                    ? verifyRes.grader.trim()
+                    : null;
+              } catch {
+                if (thisSave !== saveRequest.current) return;
+                verifiedGrader = null;
+              }
+            }
+            if (!verifiedGrader || !expectedOwner || verifiedGrader !== expectedOwner) {
+              detailRequest.current += 1;
+              summaryRequest.current += 1;
+              saveRequest.current += 1;
+              inFlightDetailBatchIdRef.current = null;
+              openedSecretRef.current = null;
+              setSaving(false);
+              setBatchDetail(null);
+              setStage("intro");
+              setError("Account changed. Reopen this set from your inbox.");
+              void loadBatches(null, { preserveError: true });
+              return;
+            }
+            openedSecretRef.current = secret;
+          }
           const requestBody =
             batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX) &&
             batchDetail.assignment_sha256
@@ -3916,6 +3961,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   useEffect(() => {
     if (stage === "intro") {
+      openedSecretRef.current = null;
       privateDraftOwnerRef.current = null;
       privateDraftRecoveryBlockedRef.current = false;
       reloadingPrivateDraftIdentityRef.current = false;
