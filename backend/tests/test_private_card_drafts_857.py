@@ -425,7 +425,8 @@ async def test_native_and_web_cu_inbox_parity_and_card_types(setup, monkeypatch)
     for payload in (plain_batch, rows_batch, binary_batch, default_batch):
         assert (await upload(payload)).status_code == 200
 
-    # Invalid layout / source values and binary != 2 rows are rejected without echoing inputs.
+    # Invalid layout / source values, binary != 2 rows, and mixed binary representations
+    # are rejected without echoing inputs.
     for bad_card in (
         {"layout": "carousel", "preview_rows": []},
         {"source": "unknown", "preview_rows": []},
@@ -438,6 +439,20 @@ async def test_native_and_web_cu_inbox_parity_and_card_types(setup, monkeypatch)
                 {"label": "C", "percent": 40},
             ],
         },
+        {
+            "layout": "binary",
+            "preview_rows": [
+                {"label": "Yes", "percent": 60},
+                {"label": "No", "display_value": "40%"},
+            ],
+        },
+        {
+            "layout": "binary",
+            "preview_rows": [
+                {"label": "Yes", "display_value": "60%"},
+                {"label": "No", "percent": 40},
+            ],
+        },
     ):
         bad = invented(1)
         bad["batch_id"] = "label-drafts-bad-shape"
@@ -446,19 +461,77 @@ async def test_native_and_web_cu_inbox_parity_and_card_types(setup, monkeypatch)
         res = await upload(bad)
         assert res.status_code == 422 and "pear tree" not in res.text
 
+    # Consistent text+text and bare+bare binary rows are accepted.
+    for suffix, bin_rows in (
+        (
+            "text",
+            [
+                {"label": "Yes", "display_value": "High"},
+                {"label": "No", "display_value": "Low"},
+            ],
+        ),
+        (
+            "bare",
+            [
+                {"label": "Yes"},
+                {"label": "No"},
+            ],
+        ),
+    ):
+        ok_bin = invented(1)
+        ok_bin["batch_id"] = f"label-drafts-bin-{suffix}"
+        ok_bin["drafts"][0]["draft_id"] = f"ok-bin-{suffix}-0"
+        ok_bin["drafts"][0]["card"].update({"layout": "binary", "source": "discover", "preview_rows": bin_rows})
+        assert (await upload(ok_bin)).status_code == 200
+
+    # Mixed Discover + Guess batch uses neutral wording without game-only intro.
+    mixed_id = "label-drafts-mixed-src"
+    mixed_batch = {
+        "batch_id": mixed_id,
+        "drafts": [
+            {
+                "draft_id": "mix-disc-0",
+                "card": {
+                    "prompt_text": "Will imaginary bridge 0 open?",
+                    "sub_text": "Harbor notice.",
+                    "category": "Transit",
+                    "preview_rows": [{"label": "Yes", "percent": 50}, {"label": "No", "percent": 50}],
+                    "layout": "binary",
+                    "source": "discover",
+                },
+            },
+            {
+                "draft_id": "mix-game-1",
+                "card": {
+                    "prompt_text": "Which imaginary pier 1 opens first?",
+                    "sub_text": "Weekend poll.",
+                    "category": "Culture",
+                    "preview_rows": [{"label": "North", "percent": 55}, {"label": "South", "percent": 45}],
+                    "layout": "rows",
+                    "source": "guess",
+                },
+            },
+        ],
+    }
+    assert (await upload(mixed_batch)).status_code == 200
+
     picks_mock = AsyncMock(wraps=routes.fresh_picks.load)
     choices_mock = AsyncMock(wraps=routes.choice_service.load)
     monkeypatch.setattr(routes.fresh_picks, "load", picks_mock)
     monkeypatch.setattr(routes.choice_service, "load", choices_mock)
 
     native_url = ROOT + "/batches?cu_inbox=1"
-    all_ids = [BATCH, binary_id, rows_id, plain_id]
+    all_ids = [BATCH, "label-drafts-bin-bare", "label-drafts-bin-text", binary_id, mixed_id, rows_id, plain_id]
     async with client("o") as c:
         # Verify returned card types, prompts, sources, and option order in detail payloads.
-        default_detail = (await c.get(DETAIL)).json()["items"][0]
+        default_detail_payload = (await c.get(DETAIL)).json()
+        assert default_detail_payload["title"].startswith("Daily drafts")
+        assert "play this card" in default_detail_payload["intro"]
+        default_detail = default_detail_payload["items"][0]
         assert default_detail["card"]["layout"] == "rows"
         assert default_detail["card"]["source"] == "guess"
         assert default_detail["prompt"] == "Great, keep, fix, dull, or drop this game card?"
+        assert "guess" in default_detail["card"]["what_to_check"][0].lower()
 
         rows_detail = (await c.get(ROOT + "/batch/" + rows_id)).json()["items"]
         assert rows_detail[2]["card"]["layout"] == "rows"
@@ -471,11 +544,24 @@ async def test_native_and_web_cu_inbox_parity_and_card_types(setup, monkeypatch)
             "Color 3",
         ]
 
-        binary_detail = (await c.get(ROOT + "/batch/" + binary_id)).json()["items"][0]
+        binary_payload = (await c.get(ROOT + "/batch/" + binary_id)).json()
+        assert binary_payload["title"].startswith("Discover drafts")
+        assert "play this card" not in binary_payload["intro"].lower()
+        assert "Discover" in binary_payload["intro"]
+        binary_detail = binary_payload["items"][0]
         assert binary_detail["card"]["layout"] == "binary"
         assert binary_detail["card"]["source"] == "discover"
         assert binary_detail["prompt"] == "Great, keep, fix, dull, or drop this card?"
+        assert "guess" not in binary_detail["card"]["what_to_check"][0].lower()
+        assert "reveal line" not in binary_detail["card"]["what_to_check"][0].lower()
+        assert "Discover" in binary_detail["card"]["what_to_check"][0]
         assert [r["label"] for r in binary_detail["card"]["preview_rows"]] == ["Yes", "No"]
+
+        mixed_payload = (await c.get(ROOT + "/batch/" + mixed_id)).json()
+        assert mixed_payload["title"].startswith("Card drafts")
+        assert "see or play this card" in mixed_payload["intro"]
+        assert mixed_payload["items"][0]["card"]["source"] == "discover"
+        assert mixed_payload["items"][1]["card"]["source"] == "guess"
 
         # Parity across 0, partial, and complete progress.
         for step in (0, 1, 2):

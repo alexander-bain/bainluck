@@ -55,8 +55,15 @@ class Card(_Input):
 
     @model_validator(mode="after")
     def check_layout(self):
-        if self.layout == "binary" and len(self.preview_rows) != 2:
-            raise ValueError("Binary cards require exactly two rows.")
+        if self.layout == "binary":
+            if len(self.preview_rows) != 2:
+                raise ValueError("Binary cards require exactly two rows.")
+            first, second = self.preview_rows
+            if (first.percent is not None, first.display_value is not None) != (
+                second.percent is not None,
+                second.display_value is not None,
+            ):
+                raise ValueError("Binary rows must use the same representation.")
         return self
 
 
@@ -150,6 +157,28 @@ async def _load_archive(db: AsyncSession, uid: int) -> tuple[dict[str, dict], in
 
 def _spec(batch: str, items: list[dict]) -> dict:
     spec = game.build_game_cards_triage_spec(items)
+    sources = {(it.get("card") or {}).get("source") or "guess" for it in items}
+    if sources == {"discover"}:
+        title = "Discover drafts"
+        short_label = "Discover drafts"
+        intro = (
+            "Would you want to see this card in Discover? You may see the same market more than once. "
+            "Grade each version on its own."
+        )
+    elif "discover" in sources:
+        title = "Card drafts"
+        short_label = "Card drafts"
+        intro = (
+            "Would you want to see or play this card? You may see the same market more than once. "
+            "Grade each version on its own."
+        )
+    else:
+        title = "Daily drafts"
+        short_label = "Daily drafts"
+        intro = (
+            "Would you want to play this card? You may see the same market more than once. "
+            "Grade each version on its own."
+        )
     spec.update(
         batch_id=batch,
         # The unit here is the draft. Two treatments of the same subject
@@ -158,12 +187,9 @@ def _spec(batch: str, items: list[dict]) -> dict:
         examples=[],
         # The pre-card guide already prints the five choice hints.
         instructions=[],
-        title="Daily drafts",
-        short_label="Daily drafts",
-        intro=(
-            "Would you want to play this card? You may see the same market more than once. "
-            "Grade each version on its own."
-        ),
+        title=title,
+        short_label=short_label,
+        intro=intro,
         used_for="Your grades guide the next drafts. Grading a card never schedules it.",
     )
     return spec
@@ -205,6 +231,9 @@ async def _read_import(request: Request) -> tuple[str, list[dict]]:
                 item["card"]["layout"] = explicit_layout
             if explicit_source == "discover":
                 item["prompt"] = "Great, keep, fix, dull, or drop this card?"
+                item["card"]["what_to_check"] = [
+                    "Would you want to see this card in Discover? Is it clear on one read?"
+                ]
             items.append(item)
         if len(set(d.draft_id for d in batch.drafts)) != len(items):
             raise ValueError
