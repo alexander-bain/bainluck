@@ -147,10 +147,16 @@ public final class TelemetryConsent: @unchecked Sendable {
 
         apply(level)
         if self === Self.shared {
+            #if os(iOS)
+            MessagesShowdownTelemetryBridge15351.syncConsentLevelRaw(level?.rawValue)
+            #endif
             if level == nil {
                 HeldAnalyticsQueue417C.shared.recordFirstOpenIfNeeded()
             } else if Self.isAnalyticsGranted(level) {
                 AnalyticsService.flushHeldEventsIfConsented()
+                #if os(iOS)
+                AnalyticsService.flushMessagesShowdownEventsIfConsented()
+                #endif
             }
         }
         return level
@@ -261,8 +267,16 @@ public final class TelemetryConsent: @unchecked Sendable {
         lock.unlock()
 
         apply(level)
-        if self === Self.shared, Self.isAnalyticsGranted(level) {
-            AnalyticsService.flushHeldEventsIfConsented()
+        if self === Self.shared {
+            #if os(iOS)
+            MessagesShowdownTelemetryBridge15351.syncConsentLevelRaw(level.rawValue)
+            #endif
+            if Self.isAnalyticsGranted(level) {
+                AnalyticsService.flushHeldEventsIfConsented()
+                #if os(iOS)
+                AnalyticsService.flushMessagesShowdownEventsIfConsented()
+                #endif
+            }
         }
         return resolved
     }
@@ -282,6 +296,9 @@ public final class TelemetryConsent: @unchecked Sendable {
             AnalyticsPrivacy.resetSearchHashSecret()
             if self === Self.shared, level == ConsentLevel.none {
                 HeldAnalyticsQueue417C.shared.clear()
+                #if os(iOS)
+                MessagesShowdownTelemetryBridge15351.syncConsentLevelRaw(ConsentLevel.none.rawValue)
+                #endif
             }
         }
     }
@@ -302,6 +319,9 @@ public final class TelemetryConsent: @unchecked Sendable {
         lock.unlock()
         if self === Self.shared {
             HeldAnalyticsQueue417C.shared.resetForTests()
+            #if os(iOS)
+            MessagesShowdownTelemetryBridge15351.resetForTests()
+            #endif
         }
     }
 }

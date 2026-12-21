@@ -109,6 +109,7 @@ from app.utils.live_blend import (
 )
 from app.utils.venue_competition import (
     POLYMARKET_EVENT_SLUG_KEY,
+    POLYMARKET_LEAGUE_CODES,
     polymarket_league_code,
     venue_named_league,
     venue_named_sport_family,
@@ -9399,15 +9400,44 @@ async def _find_matching_event(
     if result:
         return result
 
-    # ── Pass 1b (#8440): the venue's names EXTEND ours ─────────────────
+    # ── Pass 1b (#8440 / #16284): the venue's names EXTEND ours ────────
     extension_candidates = await _venue_name_extension_candidates(
         session, matchup, market, past_cutoff,
     )
     if receipt is not None:
         receipt.detail["venue_name_extension_candidates"] = len(extension_candidates)
-    result = _score_candidates(
-        extension_candidates, matchup, market, now, scoring_ref, receipt=receipt
+    if len(extension_candidates) > VENUE_NAME_EXTENSION_LIMIT:
+        logger.info(
+            "Venue-name-extension refused truncated candidate set for %s '%s' (>%d candidates)",
+            market.source, market.name, VENUE_NAME_EXTENSION_LIMIT,
+        )
+        return None
+    market_meta = getattr(market, "market_metadata", None)
+    ext_slug_code = (
+        polymarket_league_code(market_meta.get(POLYMARKET_EVENT_SLUG_KEY))
+        if isinstance(market_meta, dict) else None
     )
+    if ext_slug_code:
+        slug_known = any(ext_slug_code in codes for codes in POLYMARKET_LEAGUE_CODES.values())
+        extension_candidates = [
+            e for e in extension_candidates
+            if not (
+                e.sport and e.sport.key
+                and (slug_known or e.sport.key in POLYMARKET_LEAGUE_CODES)
+                and venue_refuses_placement(market_meta, e.sport.key) is not None
+            )
+        ]
+    extension_tie: list = []
+    result = _score_candidates(
+        extension_candidates, matchup, market, now, scoring_ref, receipt=receipt,
+        refuse_ties=True, tie_out=extension_tie,
+    )
+    if extension_tie:
+        logger.info(
+            "Venue-name-extension refused ambiguous tie for %s '%s' (%d tied candidates)",
+            market.source, market.name, len(extension_tie),
+        )
+        return None
     if result:
         logger.info(
             "Venue-name-extension matched %s '%s' → event %d (%s vs %s)",
@@ -9541,19 +9571,96 @@ def _folded_name_sqlite(element, compiler, **kw):
     return compiler.process(func.lower(column), **kw)
 
 
+class _ExpandedTrailingSt(FunctionElement):
+    """Expand a trailing ``St.`` / ``St`` token to ``state`` on Postgres (#16284).
+
+    SQLite lacks ``regexp_replace`` and ``translate``; mirror :class:`_FoldedName`
+    so SQLite-backed replays compile cleanly while Postgres runs the exact rewrite.
+    """
+
+    type = String()
+    name = "expanded_trailing_st"
+    inherit_cache = True
+
+
+@compiles(_ExpandedTrailingSt)
+def _expanded_trailing_st_default(element, compiler, **kw):
+    (column,) = element.clauses
+    folded = func.translate(func.lower(column), _FOLD_FROM, _FOLD_TO)
+    return compiler.process(func.regexp_replace(folded, r" st\.?$", " state"), **kw)
+
+
+@compiles(_ExpandedTrailingSt, "sqlite")
+def _expanded_trailing_st_sqlite(element, compiler, **kw):
+    (column,) = element.clauses
+    return compiler.process(func.lower(column), **kw)
+
+
+VENUE_NAME_EXTENSION_LIMIT = 20
+
+
+_EXTENSION_SLUG_TO_SPORT_KEY: dict[str, str] = {
+    "wnba": "basketball_wnba",
+    "nba": "basketball_nba",
+    "nfl": "americanfootball_nfl",
+    "cfb": "americanfootball_ncaaf",
+    "mlb": "baseball_mlb",
+    "nhl": "icehockey_nhl",
+    "nwsl": "soccer_usa_nwsl",
+    "wsl": "soccer_england_wsl",
+    "wwc": "soccer_fifa_world_cup_women",
+}
+
+
+def _extension_required_division(market) -> Optional[str]:
+    """Explicit venue league/division required on Pass 1b (#16284).
+
+    Enforces any unambiguous league named by ``venue_named_league`` (e.g.
+    ``uwcl``, ``cbb``, ``cwbb``) and explicit pro/major slugs such as ``wnba``.
+    Never lets a generic ``(W)`` title marker override an explicit non-college
+    venue slug or a non-basketball sport category.
+    """
+    meta = getattr(market, "market_metadata", None)
+    named = venue_named_league(
+        getattr(market, "source", None),
+        getattr(market, "external_id", None),
+        meta,
+    )
+    if named is not None:
+        return named
+    slug = meta.get(POLYMARKET_EVENT_SLUG_KEY) if isinstance(meta, dict) else None
+    slug_code = polymarket_league_code(slug)
+    if slug_code in _EXTENSION_SLUG_TO_SPORT_KEY:
+        return _EXTENSION_SLUG_TO_SPORT_KEY[slug_code]
+    if slug_code is not None:
+        return None
+    category = str(getattr(market, "llm_sport_category", "") or "").strip().lower()
+    if category and category not in ("basketball", "basketball_wncaab"):
+        return None
+    if _market_is_wbb(market):
+        return "basketball_wncaab"
+    return None
+
+
 def _stored_name_is_word_prefix_of(venue_name: str, column):
     """``column`` is ``venue_name`` or a whole-word prefix of it.
 
     "Lukko" of "Lukko Rauma", "Getafe" of "Getafe CF" — never "Rauma" of it,
     and never "Luk". The trailing space on both sides is the word boundary.
+
+    A trailing ``St.`` / ``St`` token (e.g. "Cleveland St." -> "cleveland
+    state") also matches when the venue spells out "State" (#16284). Leading
+    or internal "St." ("St. Louis", "Mount St. Mary's") is never altered.
     """
-    folded_column = func.translate(func.lower(column), _FOLD_FROM, _FOLD_TO)
+    folded_column = _FoldedName(column)
+    venue_param = bindparam(None, fold_team_name(venue_name) + " ", type_=String)
+    expanded_st = _ExpandedTrailingSt(column)
     return and_(
         func.length(column) >= VENUE_NAME_EXTENSION_MIN_CHARS,
-        func.strpos(
-            bindparam(None, fold_team_name(venue_name) + " ", type_=String),
-            folded_column + " ",
-        ) == 1,
+        or_(
+            func.strpos(venue_param, folded_column + " ") == 1,
+            func.strpos(venue_param, expanded_st + " ") == 1,
+        ),
     )
 
 
@@ -9577,7 +9684,7 @@ async def _venue_name_extension_candidates(session, matchup, market, past_cutoff
     ``_score_candidates`` gate (fuzzy name match on both sides, orientation,
     sport) — this widens what is LOOKED AT, never what is accepted.
     """
-    from app.models.models import Event
+    from app.models.models import Event, Sport
 
     if getattr(market, "source", None) != "polymarket" or not matchup.team_b:
         return []
@@ -9585,32 +9692,49 @@ async def _venue_name_extension_candidates(session, matchup, market, past_cutoff
     if venue_start is None:
         return []
 
-    a, b = matchup.team_a, matchup.team_b
+    filters = [
+        or_(
+            and_(
+                _stored_name_is_word_prefix_of(matchup.team_a, Event.home_team_name),
+                _stored_name_is_word_prefix_of(matchup.team_b, Event.away_team_name),
+            ),
+            and_(
+                _stored_name_is_word_prefix_of(matchup.team_a, Event.away_team_name),
+                _stored_name_is_word_prefix_of(matchup.team_b, Event.home_team_name),
+            ),
+        ),
+        Event.commence_time.between(
+            venue_start - VENUE_NAME_EXTENSION_WINDOW,
+            venue_start + VENUE_NAME_EXTENSION_WINDOW,
+        ),
+        or_(
+            Event.status.in_(["scheduled", "live"]),
+            Event.commence_time >= past_cutoff,
+        ),
+    ]
+    required_division = _extension_required_division(market)
+    if required_division is not None:
+        filters.append(Event.sport.has(Sport.key == required_division))
+    else:
+        market_meta = getattr(market, "market_metadata", None)
+        ext_slug_code = (
+            polymarket_league_code(market_meta.get(POLYMARKET_EVENT_SLUG_KEY))
+            if isinstance(market_meta, dict) else None
+        )
+        if ext_slug_code:
+            excluded_keys = [
+                sk for sk, codes in POLYMARKET_LEAGUE_CODES.items()
+                if ext_slug_code not in codes
+            ]
+            if excluded_keys:
+                filters.append(~Event.sport.has(Sport.key.in_(excluded_keys)))
+
     event_result = await session.execute(
         select(Event)
         .options(joinedload(Event.sport))
-        .where(
-            or_(
-                and_(
-                    _stored_name_is_word_prefix_of(a, Event.home_team_name),
-                    _stored_name_is_word_prefix_of(b, Event.away_team_name),
-                ),
-                and_(
-                    _stored_name_is_word_prefix_of(a, Event.away_team_name),
-                    _stored_name_is_word_prefix_of(b, Event.home_team_name),
-                ),
-            ),
-            Event.commence_time.between(
-                venue_start - VENUE_NAME_EXTENSION_WINDOW,
-                venue_start + VENUE_NAME_EXTENSION_WINDOW,
-            ),
-            or_(
-                Event.status.in_(["scheduled", "live"]),
-                Event.commence_time >= past_cutoff,
-            ),
-        )
+        .where(*filters)
         .order_by(Event.commence_time)
-        .limit(20)
+        .limit(VENUE_NAME_EXTENSION_LIMIT + 1)
     )
     return event_result.scalars().unique().all()
 
@@ -9915,6 +10039,8 @@ def _same_fixture_twin(idless_event, sportsbook_event) -> bool:
 def _score_candidates(
     candidates, matchup, market, now, game_date_override=None, *, receipt=None,
     allow_unclassified_bucket: bool = False,
+    refuse_ties: bool = False,
+    tie_out: list | None = None,
 ):
     """Score candidate events and return the best match (or None).
 
@@ -10212,6 +10338,28 @@ def _score_candidates(
         if receipt is not None:
             receipt.detail["score_floor"] = 21
         return None
+
+    # #16284: on the venue-name-extension lookup path (refuse_ties=True), never
+    # guess between equally-best candidates after the #13142 sportsbook preference.
+    if refuse_ties and best_match is not None and best_event is not None:
+        best_is_sb = _is_sportsbook_row(best_event)
+        tied = [
+            (e, entry)
+            for e, entry in considered_matches
+            if entry["score"] == best_match["score"]
+            and (not best_is_sb or _is_sportsbook_row(e))
+        ]
+        if len(tied) > 1:
+            if tie_out is not None:
+                tie_out.extend(e.id for e, _entry in tied)
+            tied_ids = {e.id for e, _entry in tied}
+            for t in traces:
+                if t.verdict != "considered":
+                    continue
+                t.verdict = (
+                    "ambiguous_tie" if t.event_id in tied_ids else "lower_score"
+                )
+            return None
 
     for t in traces:
         if t.verdict != "considered":

@@ -902,5 +902,275 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
             }
         }
     }
+
+    func testCall474MissingCurveExplanationsAndRetryRecovery() async throws {
+        // Copy hygiene: no long dashes in any Call 474 notice.
+        for message in [
+            DailyGameScoreCurveCopy704A.noScoresCurveMessage,
+            DailyGameScoreCurveCopy704A.missingDataCurveMessage,
+            DailyGameScoreCurveCopy704A.failedLoadCurveMessage,
+        ] {
+            XCTAssertFalse(message.contains("—"), "Unexpected em dash in: \(message)")
+            XCTAssertFalse(message.contains("–"), "Unexpected en dash in: \(message)")
+        }
+
+        let edition = try Self.makeFinishedEdition()
+        let answers: [Int?] = [0, 1, 0, 0, 1, 1, 0, 2, 0, 1, 64, 38, 70, 77, 81]
+        let curve = DailyGamePublicBoardScoreCurve12619(
+            source: "random_games",
+            sampleCount: 10_000,
+            playerCount: 5,
+            playerThreshold: 30,
+            randomGamesCount: 10_000,
+            randomCounts: ["40": 2_500, "70": 5_000, "100": 2_500]
+        )
+        let devonEntry = DailyGamePublicBoardEntry12619(entryId: 901, rank: 2, nickname: "Devon", points: 92)
+        let populated = DailyGamePublicBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "4M",
+            totalCount: 5,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [devonEntry],
+            me: devonEntry,
+            scoreCurve: curve
+        )
+        let emptyNoCurve = DailyGamePublicBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "4M",
+            totalCount: 0,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [],
+            me: nil,
+            scoreCurve: nil
+        )
+        let emptyZeroCurve = DailyGamePublicBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "4M",
+            totalCount: 0,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [],
+            me: nil,
+            scoreCurve: DailyGamePublicBoardScoreCurve12619(
+                source: "players",
+                sampleCount: 0,
+                playerCount: 0,
+                playerThreshold: 30,
+                randomGamesCount: 0,
+                randomCounts: [:]
+            )
+        )
+        let populatedNoCurve = DailyGamePublicBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "4M",
+            totalCount: 5,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [devonEntry],
+            me: devonEntry,
+            scoreCurve: nil
+        )
+
+        func runFinishedScreen(
+            label: String,
+            expanded: Bool,
+            loader: @escaping @Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619,
+            afterInitial: (@MainActor (DailyGamePublicBoardViewModel12619, UIWindow, UIViewController) async throws -> Void)? = nil
+        ) async throws -> [String] {
+            DailyGameAXTreeCall227.ensureAutomationEnabled()
+            let suiteName = "Call474.\(label).\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defaults.removePersistentDomain(forName: suiteName)
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished)
+
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            let groupVM = DailyGameGroupBoardViewModel12619(
+                loader: { _, _ in throw URLError(.cannotLoadFromNetwork) },
+                submitter: { _, _ in throw URLError(.cannotLoadFromNetwork) }
+            )
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: loader)
+
+            let root = NavigationStack {
+                DailyGameView12619(
+                    vm: vm,
+                    isSignedIn: false,
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM,
+                    boardAutoSender: DailyGameBoardAutoSenderCall211(
+                        store: store,
+                        tracker: tracker,
+                        submitter: { _, _ in throw URLError(.cannotLoadFromNetwork) }
+                    ),
+                    initialMoreDetailsExpanded15642: expanded
+                )
+            }
+            .frame(width: 390, height: 844, alignment: .top)
+            .background(DS.surface)
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.colorScheme, .light)
+
+            let host = hostForMeasurement(root, at: .large)
+            host.safeAreaRegions = []
+            host.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
+            host.traitOverrides.horizontalSizeClass = UIUserInterfaceSizeClass.compact
+
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.frame = bounds
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+
+            for _ in 0..<20 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 50_000_000)
+                if case .loaded = pubVM.state { break }
+                if case .failed = pubVM.state { break }
+            }
+            try await Task.sleep(nanoseconds: 120_000_000)
+            host.view.layoutIfNeeded()
+
+            if let afterInitial {
+                try await afterInitial(pubVM, window, host)
+            }
+            return DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+        }
+
+        func saveCall474Capture(window: UIWindow, name: String) throws {
+            guard let outDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_474_DIR"], !outDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
+            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            if let sv = DailyGameAXTreeCall227.firstScrollView(in: window) {
+                let targetY = max(0, sv.contentSize.height - sv.bounds.height)
+                sv.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+                let updatedMaxY = max(0, sv.contentSize.height - sv.bounds.height)
+                sv.setContentOffset(CGPoint(x: 0, y: updatedMaxY), animated: false)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            }
+            window.layoutIfNeeded()
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 2.0
+            let img = UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
+                if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
+                    window.layer.render(in: ctx.cgContext)
+                }
+            }
+            try XCTUnwrap(img.pngData()).write(to: dirURL.appendingPathComponent(name))
+        }
+
+        // 1) Collapsed by default (784: A unchanged).
+        let collapsed = try await runFinishedScreen(label: "collapsed", expanded: false) { _, _, _, _ in populated }
+        XCTAssertTrue(collapsed.contains { $0.contains("Steps, topics, charts, and everyone") })
+        XCTAssertFalse(collapsed.contains { $0.contains("Pure Luck played today's game 10,000 times.") })
+        XCTAssertFalse(collapsed.contains { $0.contains(DailyGameScoreCurveCopy704A.noScoresCurveMessage) })
+        XCTAssertFalse(collapsed.contains { $0.contains(DailyGameScoreCurveCopy704A.failedLoadCurveMessage) })
+
+        // 2) Expanded + populated: charts + curve, no notice.
+        let expandedPop = try await runFinishedScreen(label: "populated", expanded: true) { _, _, _, _ in populated }
+        XCTAssertTrue(expandedPop.contains { $0.contains("Points, card by card") })
+        XCTAssertTrue(expandedPop.contains { $0.contains("Chance of winning, card by card") })
+        XCTAssertTrue(expandedPop.contains { $0.contains("Pure Luck played today's game 10,000 times.") })
+        XCTAssertFalse(expandedPop.contains { $0.contains(DailyGameScoreCurveCopy704A.noScoresCurveMessage) })
+        XCTAssertFalse(expandedPop.contains { $0.contains(DailyGameScoreCurveCopy704A.missingDataCurveMessage) })
+        XCTAssertFalse(expandedPop.contains { $0.contains(DailyGameScoreCurveCopy704A.failedLoadCurveMessage) })
+
+        // 3) Expanded + no scores (scoreCurve == nil): charts + noScoresCurveMessage, no failed message.
+        let expandedEmpty = try await runFinishedScreen(
+            label: "empty",
+            expanded: true,
+            loader: { _, _, _, _ in emptyNoCurve },
+            afterInitial: { _, window, _ in
+                try saveCall474Capture(window: window, name: "16138-call474-no-scores-390.png")
+            }
+        )
+        XCTAssertTrue(expandedEmpty.contains { $0.contains("Points, card by card") })
+        XCTAssertTrue(expandedEmpty.contains { $0.contains(DailyGameScoreCurveCopy704A.noScoresCurveMessage) })
+        XCTAssertFalse(expandedEmpty.contains { $0.contains(DailyGameScoreCurveCopy704A.failedLoadCurveMessage) })
+        XCTAssertTrue(expandedEmpty.contains { $0.contains(DailyGameCopy12619.publicBoardEmpty) })
+
+        // 4) Expanded + zero-count curve: charts + noScoresCurveMessage.
+        let expandedZero = try await runFinishedScreen(label: "zero", expanded: true) { _, _, _, _ in emptyZeroCurve }
+        XCTAssertTrue(expandedZero.contains { $0.contains("Points, card by card") })
+        XCTAssertTrue(expandedZero.contains { $0.contains(DailyGameScoreCurveCopy704A.noScoresCurveMessage) })
+        XCTAssertFalse(expandedZero.contains { $0.contains(DailyGameScoreCurveCopy704A.failedLoadCurveMessage) })
+
+        // 5) Expanded + non-empty board without curve data: missingDataCurveMessage.
+        let expandedNoCurve = try await runFinishedScreen(label: "missing", expanded: true) { _, _, _, _ in populatedNoCurve }
+        XCTAssertTrue(expandedNoCurve.contains { $0.contains(DailyGameScoreCurveCopy704A.missingDataCurveMessage) })
+        XCTAssertFalse(expandedNoCurve.contains { $0.contains(DailyGameScoreCurveCopy704A.noScoresCurveMessage) })
+        XCTAssertFalse(expandedNoCurve.contains { $0.contains(DailyGameScoreCurveCopy704A.failedLoadCurveMessage) })
+
+        // 6) Expanded + failed load -> single existing public-board retry action (no duplicate) -> normal curve after retry.
+        final class AttemptBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int {
+                lock.lock(); defer { lock.unlock() }
+                value += 1
+                return value
+            }
+        }
+        let attempts = AttemptBox()
+        _ = try await runFinishedScreen(
+            label: "failed_then_retry",
+            expanded: true,
+            loader: { _, _, _, _ in
+                if attempts.next() == 1 {
+                    throw URLError(.notConnectedToInternet)
+                }
+                return populated
+            },
+            afterInitial: { pubVM, window, host in
+                let failedStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+                XCTAssertTrue(failedStrings.contains { $0.contains("Points, card by card") })
+                let noticeIdx = try XCTUnwrap(failedStrings.firstIndex(of: DailyGameScoreCurveCopy704A.failedLoadCurveMessage))
+                // Curve notice must NOT place a duplicate Retry button directly next to itself.
+                if noticeIdx + 1 < failedStrings.count {
+                    XCTAssertNotEqual(failedStrings[noticeIdx + 1], DailyGameCopy12619.publicBoardRetry)
+                }
+                XCTAssertFalse(failedStrings.contains { $0.contains(DailyGameScoreCurveCopy704A.noScoresCurveMessage) })
+                // Exactly one public-board Retry button paired directly with publicBoardLoadError.
+                let publicRetryPairs = failedStrings.indices.filter { idx in
+                    failedStrings[idx] == DailyGameCopy12619.publicBoardLoadError
+                        && idx + 1 < failedStrings.count
+                        && failedStrings[idx + 1] == DailyGameCopy12619.publicBoardRetry
+                }
+                XCTAssertEqual(publicRetryPairs.count, 1, "Expected exactly one public-board Retry pair, found \(publicRetryPairs.count) in \(failedStrings)")
+                try saveCall474Capture(window: window, name: "16138-call474-failed-load-390.png")
+
+                // Trigger the same retry load action the existing Everyone today button calls.
+                await pubVM.load(day: "2026-12-07", page: 1, entryId: nil)
+                for _ in 0..<10 {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                    try await Task.sleep(nanoseconds: 30_000_000)
+                }
+                let recoveredStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+                XCTAssertTrue(recoveredStrings.contains { $0.contains("Pure Luck played today's game 10,000 times.") })
+                XCTAssertFalse(recoveredStrings.contains { $0.contains(DailyGameScoreCurveCopy704A.failedLoadCurveMessage) })
+                XCTAssertFalse(recoveredStrings.contains { $0.contains(DailyGameScoreCurveCopy704A.noScoresCurveMessage) })
+                try saveCall474Capture(window: window, name: "16138-call474-after-retry-390.png")
+            }
+        )
+    }
     #endif
 }

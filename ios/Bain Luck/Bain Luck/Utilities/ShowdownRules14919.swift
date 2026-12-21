@@ -24,7 +24,7 @@ nonisolated enum ShowdownRules14919 {
 
     /// Deterministic PRNG for a given Showdown round and card count (Call 284).
     static func seededChanceRandom(roundKey: String, card: Int) -> () -> Double {
-        DailyGameWinChanceA9.seeded(chanceSeed(roundKey: roundKey, card: card))
+        SeededRandom14919.seeded(chanceSeed(roundKey: roundKey, card: card))
     }
 
     private static func defaultStateSeed(
@@ -238,7 +238,7 @@ nonisolated enum ShowdownRules14919 {
         rounds: Int = 4000
     ) -> [Double] {
         guard !seats.isEmpty else { return [] }
-        let rng = random ?? DailyGameWinChanceA9.seeded(
+        let rng = random ?? SeededRandom14919.seeded(
             defaultStateSeed(kind: "win", seats: seats, remaining: remaining, extra: pool)
         )
         var wins = Array(repeating: 0.0, count: seats.count)
@@ -305,7 +305,7 @@ nonisolated enum ShowdownRules14919 {
         guard !seats.isEmpty else {
             return PlaceChances(first: [], second: [])
         }
-        let rng = random ?? DailyGameWinChanceA9.seeded(
+        let rng = random ?? SeededRandom14919.seeded(
             defaultStateSeed(kind: "cards", seats: seats, remaining: remaining, extra: answers)
         )
         var first = Array(repeating: 0.0, count: seats.count)

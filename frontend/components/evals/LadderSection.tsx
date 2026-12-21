@@ -11,6 +11,7 @@ import { LADDER_COPY as COPY } from "@/lib/evals/copy";
 import {
   LADDER_AREAS,
   LADDER_STEP_ORDER,
+  type LadderAreaRow,
   type LadderCell,
   type LadderCount,
   type LadderStatus,
@@ -61,6 +62,46 @@ function CountLine({ count, truth }: { count: LadderCount; truth: FigureTruth })
           className="font-semibold text-text-primary"
         >
           {count.second.toLocaleString("en-US")}
+        </Figure>
+        {sep}
+        {count.after}
+      </span>
+    );
+  }
+  if (count.kind === "comparison") {
+    return (
+      <span>
+        {count.before}{" "}
+        <Figure
+          truth={truth}
+          value={String(count.firstNumerator)}
+          className="font-semibold text-text-primary"
+        >
+          {count.firstNumerator.toLocaleString("en-US")}
+        </Figure>{" "}
+        {COPY.ofWord}{" "}
+        <Figure
+          truth={truth}
+          value={String(count.firstDenominator)}
+          className="font-semibold text-text-primary"
+        >
+          {count.firstDenominator.toLocaleString("en-US")}
+        </Figure>{" "}
+        {count.middle}{" "}
+        <Figure
+          truth={truth}
+          value={String(count.secondNumerator)}
+          className="font-semibold text-text-primary"
+        >
+          {count.secondNumerator.toLocaleString("en-US")}
+        </Figure>{" "}
+        {COPY.ofWord}{" "}
+        <Figure
+          truth={truth}
+          value={String(count.secondDenominator)}
+          className="font-semibold text-text-primary"
+        >
+          {count.secondDenominator.toLocaleString("en-US")}
         </Figure>
         {sep}
         {count.after}
@@ -440,11 +481,13 @@ function SearchHumanGradesCell({
 }
 
 export interface LadderSectionProps {
+  areas?: readonly LadderAreaRow[];
   ladderGradesState?: EvalsLadderGradesState;
   searchEvalState?: EvalsSearchState;
 }
 
 export default function LadderSection({
+  areas = LADDER_AREAS,
   ladderGradesState = { status: "unavailable" },
   searchEvalState = { status: "unavailable" },
 }: LadderSectionProps) {
@@ -499,7 +542,7 @@ export default function LadderSection({
             </tr>
           </thead>
           <tbody className="block md:table-row-group divide-y divide-surface-border">
-            {LADDER_AREAS.map((area) => (
+            {areas.map((area) => (
               <tr
                 key={area.key}
                 data-testid={`evals-ladder-row-${area.key}`}
@@ -512,6 +555,43 @@ export default function LadderSection({
                   <h3 className="text-body font-semibold md:text-title-3 text-text-primary break-words">
                     {area.name}
                   </h3>
+                  {area.note && (
+                    <div
+                      data-testid={`evals-ladder-note-${area.key}`}
+                      data-truth-scope={area.note.truth.kind}
+                      className="mt-2 rounded-lg border border-surface-border bg-surface-deep/40 p-2.5 space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <time
+                          dateTime={area.note.truth.asOf}
+                          className="text-micro text-text-secondary"
+                        >
+                          {pacificDayLabel(area.note.truth.asOf) ?? area.note.truth.asOf}
+                        </time>
+                        <TruthChip truth={area.note.truth} />
+                      </div>
+                      {area.note.items.map((item, idx) => (
+                        <p key={idx} className="text-micro text-text-secondary leading-snug">
+                          <CountLine count={item} truth={area.note!.truth} />
+                        </p>
+                      ))}
+                      {(area.note.footnote || area.note.footnoteSource) && (
+                        <p className="text-micro text-text-muted leading-snug">
+                          {area.note.footnote}{" "}
+                          {area.note.footnoteSource && (
+                            <a
+                              href={area.note.footnoteSource.href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="underline text-text-secondary hover:text-text-primary"
+                            >
+                              {area.note.footnoteSource.label}
+                            </a>
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </th>
                 {LADDER_STEP_ORDER.map((stepKey) => {
                   const step = COPY.steps[stepKey];
