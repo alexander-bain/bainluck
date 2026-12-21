@@ -11,6 +11,7 @@ struct DailyGamePublicBoardCard12619: View {
     let isToday: Bool
     let groupEntryIds: Set<Int>
     let playerScore: Int?
+    let allowServerMeWithoutExplicitId: Bool
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -22,7 +23,8 @@ struct DailyGamePublicBoardCard12619: View {
         reportController: DailyGameBoardReportController15010 = .shared,
         isToday: Bool = true,
         groupEntryIds: Set<Int> = [],
-        playerScore: Int? = nil
+        playerScore: Int? = nil,
+        allowServerMeWithoutExplicitId: Bool = true
     ) {
         self.vm = vm
         self.currentPlayerEntryId = currentPlayerEntryId
@@ -32,6 +34,7 @@ struct DailyGamePublicBoardCard12619: View {
         self.isToday = isToday
         self.groupEntryIds = groupEntryIds
         self.playerScore = playerScore
+        self.allowServerMeWithoutExplicitId = allowServerMeWithoutExplicitId
     }
 
     var body: some View {
@@ -154,7 +157,8 @@ struct DailyGamePublicBoardCard12619: View {
             }
 
         case .loaded(let board):
-            if let me = board.me {
+            let resolvedMe = effectiveMe(for: board)
+            if let me = resolvedMe {
                 Text(DailyGameCopy12619.publicBoardPlaceSummary(rank: me.rank, totalCount: board.totalCount))
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
@@ -183,7 +187,7 @@ struct DailyGamePublicBoardCard12619: View {
             let rows = allRows.filter { row in
                 switch row {
                 case .human(let entry):
-                    let isMine = isCurrentPlayer(entry: entry, me: board.me)
+                    let isMine = isCurrentPlayer(entry: entry, me: resolvedMe)
                     return !reportController.isEntryHidden(
                         entryId: entry.entryId,
                         day: board.day,
@@ -210,8 +214,8 @@ struct DailyGamePublicBoardCard12619: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 let resolvedPlayerScore: Int? = {
-                    if let mePoints = board.me?.points { return mePoints }
-                    if let selfEntry = board.entries.first(where: { isCurrentPlayer(entry: $0, me: board.me) }) {
+                    if let mePoints = resolvedMe?.points { return mePoints }
+                    if let selfEntry = board.entries.first(where: { isCurrentPlayer(entry: $0, me: resolvedMe) }) {
                         return selfEntry.points
                     }
                     return playerScore
@@ -219,7 +223,7 @@ struct DailyGamePublicBoardCard12619: View {
                 let tableRows: [DailyGameStepBoardRowModel15642] = rows.map { row in
                     switch row {
                     case .human(let entry):
-                        let isMine = isCurrentPlayer(entry: entry, me: board.me)
+                        let isMine = isCurrentPlayer(entry: entry, me: resolvedMe)
                         let inGroup = !isMine && groupEntryIds.contains(entry.entryId)
                         let canReport = DailyGameBoardReportPayload15010.isReportableRow(
                             isCurrentPlayer: isMine,
@@ -296,17 +300,27 @@ struct DailyGamePublicBoardCard12619: View {
         }
     }
 
+    private func effectiveMe(
+        for board: DailyGamePublicBoardResponse12619
+    ) -> DailyGamePublicBoardEntry12619? {
+        guard let me = board.me else { return nil }
+        if let currentPlayerEntryId {
+            return me.entryId == currentPlayerEntryId ? me : nil
+        }
+        return allowServerMeWithoutExplicitId ? me : nil
+    }
+
     private func isCurrentPlayer(
         entry: DailyGamePublicBoardEntry12619,
         me: DailyGamePublicBoardEntry12619?
     ) -> Bool {
-        if let currentPlayerEntryId, entry.entryId == currentPlayerEntryId {
-            return true
+        if let currentPlayerEntryId {
+            return entry.entryId == currentPlayerEntryId
         }
-        if let me, entry.entryId == me.entryId {
-            return true
+        guard allowServerMeWithoutExplicitId, let me else {
+            return false
         }
-        return false
+        return entry.entryId == me.entryId
     }
 
     @ViewBuilder

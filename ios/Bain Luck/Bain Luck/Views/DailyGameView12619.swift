@@ -108,6 +108,7 @@ struct DailyGameView12619: View {
     @State private var heldKeptNoteSlotKey: String? = nil
     @State private var deferredLateCrownOfferSlotKey: String? = nil
     @State private var heldUnnamedRenameSlotKey858A: String? = nil
+    @State private var sessionVerifiedBoardEntryIds555: [String: Int] = [:]
 
     private enum SendNameAskOrigin15642: Equatable {
         case hero
@@ -2104,7 +2105,7 @@ struct DailyGameView12619: View {
                     groupCode: activeGroupCode,
                     day: effectiveGroupDay,
                     currentPlayerEntryId: currentPlayerGroupEntryId(for: activeGroupCode, dayPT: effectiveGroupDay),
-                    currentPlayerNickname: activeBoardDisplayNickname(for: activeGroupCode),
+                    currentPlayerNickname: resolvedGroupBoardSelfNickname555(for: activeGroupCode, dayPT: effectiveGroupDay),
                     senderNickname: boardReportController.visibleSenderNickname(
                         groupStore.senderNickname(forGroupCode: activeGroupCode)
                     ),
@@ -2347,12 +2348,13 @@ struct DailyGameView12619: View {
                     case .idle, .loading:
                         DailyGameScoreCurvePlaceholderCard704A()
                     case .loaded(let board):
+                        let verifiedMe = verifiedPublicBoardMe555(in: board)
                         if let scoreCurve = board.scoreCurve,
                            let curveModel = DailyGameScoreCurveModel704A.build(
                                scoreCurve: scoreCurve,
                                playerScore: vm.totalPoints,
                                possibleTopScore: vm.maxPossiblePoints,
-                               excludedOwnScore: board.me?.points
+                               excludedOwnScore: verifiedMe?.points
                            ) {
                             DailyGameScoreCurveCard704A(model: curveModel)
                         } else {
@@ -2393,7 +2395,8 @@ struct DailyGameView12619: View {
                             reportController: boardReportController,
                             isToday: vm.isShowingTodaysDaily,
                             groupEntryIds: groupIds,
-                            playerScore: vm.totalPoints
+                            playerScore: vm.totalPoints,
+                            allowServerMeWithoutExplicitId: vm.restoredAccountGame == nil
                         )
                         .id("dailyGame12619.everyoneTodayAnchor")
                     }
@@ -2471,7 +2474,7 @@ struct DailyGameView12619: View {
                 from: board.entries,
                 day: board.day,
                 currentPlayerEntryId: currentPlayerGroupEntryId(for: board.groupCode, dayPT: board.day, boardEntries: board.entries),
-                currentPlayerNickname: activeBoardDisplayNickname(for: board.groupCode)
+                currentPlayerNickname: resolvedGroupBoardSelfNickname555(for: board.groupCode, dayPT: board.day)
             )
             for entry in visibleEntries where entry.entryId > 0 {
                 ids.insert(entry.entryId)
@@ -2558,7 +2561,7 @@ struct DailyGameView12619: View {
             from: board.entries,
             day: board.day,
             currentPlayerEntryId: selfId,
-            currentPlayerNickname: activeBoardDisplayNickname(for: activeGroupCode),
+            currentPlayerNickname: resolvedGroupBoardSelfNickname555(for: activeGroupCode, dayPT: board.day),
             senderNickname: groupStore.senderNickname(forGroupCode: activeGroupCode)
         )
     }
@@ -2650,21 +2653,22 @@ struct DailyGameView12619: View {
             }
             HStack(alignment: .center) {
                 if case .loaded(let board) = publicBoardVM.state {
-                    if fullDayOverlap, let me = board.me {
+                    let verifiedMe = verifiedPublicBoardMe555(in: board)
+                    if fullDayOverlap, let me = verifiedMe {
                         Text("You are \(DailyGamePublicBoardLogic12619.ordinal(me.rank)) of \(board.totalCount) \(noun).")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DS.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(minHeight: 44, alignment: .leading)
                             .accessibilityIdentifier("dailyGame12619.groupDayRankLine")
-                    } else if board.totalCount == 1 && (board.me != nil || !isPendingJoinBoard(for: activeGroupBoardCode)) {
+                    } else if board.totalCount == 1 && (verifiedMe != nil || !isPendingJoinBoard(for: activeGroupBoardCode)) {
                         Text(DailyGameCopy12619.firstToPlayLine(dayPT: currentBoardDayPT, isToday: vm.isShowingTodaysDaily))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DS.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(minHeight: 44, alignment: .leading)
                             .accessibilityIdentifier("dailyGame12619.firstToPlayToday")
-                    } else if let me = board.me {
+                    } else if let me = verifiedMe {
                         Button {
                             AnalyticsService.trackGuessResultsTap(
                                 guessDay: vm.pack?.id ?? currentBoardDayPT ?? "",
@@ -2912,7 +2916,8 @@ struct DailyGameView12619: View {
             if let restoredId = vm.restoredAccountGame?.boardEntryId, restoredId > 0 {
                 return restoredId
             }
-            if case .loaded(let pubBoard) = publicBoardVM.state,
+            if vm.restoredAccountGame == nil,
+               case .loaded(let pubBoard) = publicBoardVM.state,
                pubBoard.day == day,
                let meId = pubBoard.me?.entryId,
                meId > 0 {
@@ -2938,6 +2943,31 @@ struct DailyGameView12619: View {
         return publicBoardVM.currentPage
     }
 
+    private func resolvedGroupBoardSelfNickname555(
+        for groupCode: String? = nil,
+        dayPT: String? = nil
+    ) -> String? {
+        let targetDay = dayPT ?? currentBoardDayPT ?? effectiveGroupDay
+        if let restored = vm.restoredAccountGame,
+           targetDay == nil || restored.dayPt == targetDay {
+            return nil
+        }
+        return activeBoardDisplayNickname(for: groupCode)
+    }
+
+    private func verifiedPublicBoardMe555(
+        in board: DailyGamePublicBoardResponse12619
+    ) -> DailyGamePublicBoardEntry12619? {
+        guard let me = board.me else { return nil }
+        if let explicitId = currentPlayerPublicBoardEntryId {
+            return me.entryId == explicitId ? me : nil
+        }
+        if vm.restoredAccountGame != nil {
+            return nil
+        }
+        return me
+    }
+
     private func currentPlayerGroupEntryId(
         for groupCode: String? = nil,
         dayPT: String? = nil,
@@ -2945,18 +2975,6 @@ struct DailyGameView12619: View {
     ) -> Int? {
         let code = groupCode ?? activeGroupBoardCode
         let targetDay = dayPT ?? currentBoardDayPT ?? effectiveGroupDay
-        if let code, let targetDay,
-           let storedId = groupStore.submittedEntryId(groupCode: code, dayPT: targetDay) {
-            return storedId
-        }
-        let loadedBoardCode: String? = {
-            if case .loaded(let board) = groupBoardVM.state,
-               code == nil || board.groupCode == code,
-               targetDay == nil || board.day == targetDay {
-                return board.groupCode
-            }
-            return nil
-        }()
         let loadedEntries: [DailyGameGroupBoardEntry12619]? = {
             if let boardEntries { return boardEntries }
             if case .loaded(let board) = groupBoardVM.state,
@@ -2977,21 +2995,20 @@ struct DailyGameView12619: View {
                 }
                 return nil
             }
-            if let resolvedCode = code ?? loadedBoardCode,
-               restored.metaJson?.groupCode == resolvedCode,
-               let loadedEntries, let pack = vm.pack {
-                let ownAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
-                if ownAnswers.count == pack.cards.count {
-                    let answerMatches = loadedEntries.filter { entry in
-                        entry.answers.count == ownAnswers.count
-                            && zip(entry.answers, ownAnswers).allSatisfy { $0 == $1 }
-                    }
-                    if answerMatches.count == 1 {
-                        return answerMatches[0].entryId
-                    }
+            if let uid = resolvedAccountUserId, !uid.isEmpty,
+               let code, let targetDay,
+               let sessionId = sessionVerifiedBoardEntryIds555["\(uid)|\(targetDay)|\(code)"],
+               sessionId > 0 {
+                if let loadedEntries {
+                    return loadedEntries.contains(where: { $0.entryId == sessionId }) ? sessionId : nil
                 }
+                return sessionId
             }
             return nil
+        }
+        if let code, let targetDay,
+           let storedId = groupStore.submittedEntryId(groupCode: code, dayPT: targetDay) {
+            return storedId
         }
         guard case .loaded(let board) = groupBoardVM.state,
               code == nil || board.groupCode == code else {
@@ -3005,8 +3022,20 @@ struct DailyGameView12619: View {
     }
 
     private var currentPlayerPublicBoardEntryId: Int? {
-        if let restoredId = vm.restoredAccountGame?.boardEntryId, restoredId > 0 {
-            return restoredId
+        let targetDay = currentBoardDayPT
+        if let restored = vm.restoredAccountGame,
+           targetDay == nil || restored.dayPt == targetDay {
+            if let restoredId = restored.boardEntryId, restoredId > 0 {
+                return restoredId
+            }
+            if let uid = resolvedAccountUserId, !uid.isEmpty,
+               let code = activeGroupBoardCode,
+               let day = currentBoardDayPT ?? effectiveGroupDay,
+               let sessionId = sessionVerifiedBoardEntryIds555["\(uid)|\(day)|\(code)"],
+               sessionId > 0 {
+                return sessionId
+            }
+            return nil
         }
         if let stored = currentPlayerGroupEntryId() {
             return stored
@@ -3381,9 +3410,10 @@ struct DailyGameView12619: View {
               targetDay == nil || pubBoard.day == targetDay else {
             return nil
         }
+        let verifiedMe = verifiedPublicBoardMe555(in: pubBoard)
         let selfId = currentPlayerPublicBoardEntryId
-        let hasSelfRow = (selfId != nil && (pubBoard.me?.entryId == selfId || pubBoard.entries.contains(where: { $0.entryId == selfId })))
-            || (selfId == nil && pubBoard.me != nil)
+        let hasSelfRow = (selfId != nil && (verifiedMe?.entryId == selfId || pubBoard.entries.contains(where: { $0.entryId == selfId })))
+            || (selfId == nil && verifiedMe != nil)
         return hasSelfRow
             ? DailyGameCopy12619.postResultBoardContext(
                 dayPT: targetDay ?? pubBoard.day,
@@ -3468,11 +3498,18 @@ struct DailyGameView12619: View {
     ) {
         guard isSignedIn, !vm.isPracticeReplay,
               vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
-        let resolvedEntryId = entryId
-            ?? groupStore.submittedEntryId(groupCode: groupCode, dayPT: vm.edition?.day ?? pack.id)
-            ?? currentPlayerPublicBoardEntryId
+        let resolvedEntryId: Int? = {
+            if let entryId, entryId > 0 { return entryId }
+            guard vm.restoredAccountGame == nil else { return nil }
+            return groupStore.submittedEntryId(groupCode: groupCode, dayPT: vm.edition?.day ?? pack.id)
+                ?? currentPlayerPublicBoardEntryId
+        }()
         guard let resolvedEntryId, resolvedEntryId > 0 else { return }
         let uid = resolvedAccountUserId
+        let dayPT = vm.edition?.day ?? pack.id
+        if let uid, !uid.isEmpty {
+            sessionVerifiedBoardEntryIds555["\(uid)|\(dayPT)|\(groupCode)"] = resolvedEntryId
+        }
         accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
         let payload = buildFinishedSyncPayload(
             pack: pack,
@@ -4514,11 +4551,13 @@ struct DailyGameView12619: View {
             await groupBoardVM.load(groupCode: syncedCode, day: dayPT)
         }
         syncWinnerCrownFromLoadedBoard()
-        syncBoardEntryIdToAccountIfNeeded(
-            pack: pack,
-            groupCode: syncedCode,
-            entryId: explicitEntryId
-        )
+        if !wasAlreadySent || vm.restoredAccountGame == nil {
+            syncBoardEntryIdToAccountIfNeeded(
+                pack: pack,
+                groupCode: syncedCode,
+                entryId: explicitEntryId
+            )
+        }
         if wasAlreadySent {
             await publicBoardVM.loadIfNeeded(
                 day: dayPT,
