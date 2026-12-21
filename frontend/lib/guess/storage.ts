@@ -40,6 +40,7 @@ export interface RefusedBoardName {
 
 export interface SavedGame {
   packId: string;
+  packVersion?: string | null;
   groupCode?: string | null;
   joinedGroups?: string[];
   groupEntries?: Record<string, SavedGroupBoardEntry>;
@@ -560,8 +561,13 @@ export function loadGame(pack: GamePack): SavedGame | null {
               : {}),
           }
         : null;
+    const packVersion =
+      typeof raw.packVersion === "string" && raw.packVersion.trim()
+        ? raw.packVersion.trim()
+        : null;
     return {
       packId: pack.id,
+      ...(packVersion ? { packVersion } : {}),
       groupCode,
       joinedGroups,
       ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),
