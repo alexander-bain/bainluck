@@ -25,9 +25,11 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     private var trackedDay: String?
     private var lastLoadedRequestKey: String?
     private let loader: @Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619
+    private let snapshotStore: DailyGameGroupStore12619
 
     init(
-        loader: (@Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619)? = nil
+        loader: (@Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619)? = nil,
+        snapshotStore: DailyGameGroupStore12619 = .shared
     ) {
         self.loader = loader ?? { day, page, pageSize, entryId in
             try await APIClient.shared.fetchDailyGamePublicBoard12619(
@@ -37,6 +39,53 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                 entryId: entryId
             )
         }
+        self.snapshotStore = snapshotStore
+    }
+
+    static func isConflictingPublicBoard545(
+        incoming: DailyGamePublicBoardResponse12619,
+        snapshots: [DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545],
+        entryId: Int?
+    ) -> Bool {
+        let daySnapshots = snapshots.filter { $0.day == incoming.day }
+        guard !daySnapshots.isEmpty else { return false }
+
+        var candidates: [DailyGamePublicBoardEntry12619] = []
+        if let me = incoming.me {
+            candidates.append(me)
+        }
+        let targetIds = Set([entryId, incoming.me?.entryId].compactMap { $0 })
+        if !targetIds.isEmpty {
+            for row in incoming.entries where targetIds.contains(row.entryId) {
+                if !candidates.contains(where: { $0.entryId == row.entryId && $0.points == row.points && $0.stepPoints == row.stepPoints }) {
+                    candidates.append(row)
+                }
+            }
+        }
+        guard !candidates.isEmpty else { return false }
+
+        for row in candidates {
+            let matchingIdSnapshots = daySnapshots.filter { $0.entryId == row.entryId }
+            if !matchingIdSnapshots.isEmpty {
+                for snap in matchingIdSnapshots {
+                    if row.points != snap.points {
+                        return true
+                    }
+                    if !snap.stepPoints.isEmpty && !row.stepPoints.isEmpty && row.stepPoints != snap.stepPoints {
+                        return true
+                    }
+                }
+            } else {
+                let alignsWithAny = daySnapshots.contains { snap in
+                    row.points == snap.points &&
+                        (snap.stepPoints.isEmpty || row.stepPoints.isEmpty || row.stepPoints == snap.stepPoints)
+                }
+                if !alignsWithAny {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     func previousPageLastPoints(for page: Int) -> Int? {
@@ -83,6 +132,17 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         do {
             let response = try await loader(requestedDay, targetPage, Self.defaultPageSize, entryId)
             guard currentRequest == requestNumber else { return }
+            let daySnapshots = snapshotStore.confirmedSelfSnapshots(dayPT: response.day)
+            if Self.isConflictingPublicBoard545(incoming: response, snapshots: daySnapshots, entryId: entryId) {
+                refreshError = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+                if !hasExistingBoard {
+                    state = .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+                }
+                if currentRequest == requestNumber {
+                    isRefreshing = false
+                }
+                return
+            }
             if trackedDay != response.day {
                 trackedDay = response.day
                 lastPointsByPage = [:]

@@ -27,6 +27,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     }
     @Published private(set) var lastSubmitWasNameRefusal: Bool = false
     @Published private(set) var lastSubmitWasPackChanged: Bool = false
+    @Published private(set) var recoveryGeneration: Int = 0
     nonisolated struct ConfirmedSelfBoardSnapshot545: Equatable, Sendable {
         let groupCode: String
         let day: String
@@ -159,7 +160,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
 
     private func submitWithBoard15642(
         groupCode: String,
-        submission: DailyGameGroupEntrySubmission12619
+        submission: DailyGameGroupEntrySubmission12619,
+        targetStore: DailyGameGroupStore12619? = nil
     ) async -> SubmitResult15642 {
         submitGeneration += 1
         let currentSubmit = submitGeneration
@@ -199,7 +201,12 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 lastRefreshedAt = nowProvider()
                 refreshError = nil
             }
-            recordConfirmedSelfSnapshot(board: board, entryId: board.entryId, nickname: submission.nickname)
+            recordConfirmedSelfSnapshot(
+                board: board,
+                entryId: board.entryId,
+                nickname: submission.nickname,
+                targetStore: targetStore
+            )
             return .loaded(board)
         } catch let APIError.httpError(code, body) {
             guard currentSubmit == submitGeneration else { return .staleIgnored }
@@ -339,7 +346,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 answers: answers,
                 stepTimes: stepTimes,
                 packVersion: packVersion
-            )
+            ),
+            targetStore: store
         )
         switch submitResult {
         case .staleIgnored:
@@ -432,7 +440,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 answers: answers,
                 stepTimes: stepTimes,
                 packVersion: packVersion
-            )
+            ),
+            targetStore: store
         )
         if case .staleIgnored = submitResult {
             return (code, store.boardName ?? "", false, false, false, false, true)
@@ -451,7 +460,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                     answers: answers,
                     stepTimes: stepTimes,
                     packVersion: packVersion
-                )
+                ),
+                targetStore: store
             )
             if case .staleIgnored = submitResult {
                 return (code, store.boardName ?? "", false, false, false, false, true)
@@ -638,7 +648,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             let updatedNick = DailyGameChallengeLink639A.cleanNickname(
                 board.entries.first(where: { $0.entryId == entryId })?.nickname
             ) ?? cleanedName
-            recordConfirmedSelfSnapshot(board: board, entryId: entryId, nickname: updatedNick)
+            recordConfirmedSelfSnapshot(board: board, entryId: entryId, nickname: updatedNick, targetStore: store)
             store.saveBoardName(updatedNick)
             store.markSendNameAskAnswered()
             store.recordSubmitted(
@@ -696,6 +706,10 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         lastSubmitWasPackChanged = false
     }
 
+    func recordRecoveredPost() {
+        recoveryGeneration += 1
+    }
+
     func invalidatePendingSubmissions() {
         submitGeneration += 1
         boardRefreshGeneration += 1
@@ -712,7 +726,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     func recordConfirmedSelfSnapshot(
         board: DailyGameGroupBoardResponse12619,
         entryId: Int?,
-        nickname: String
+        nickname: String,
+        targetStore: DailyGameGroupStore12619? = nil
     ) {
         let matched = board.entries.first { entry in
             if let entryId {
@@ -731,7 +746,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             stepPoints: matched.stepPoints
         )
         confirmedSelfSnapshots[Self.snapshotKey(groupCode: board.groupCode, day: board.day)] = snapshot
-        snapshotStore.saveConfirmedSelfSnapshot(snapshot)
+        (targetStore ?? snapshotStore).saveConfirmedSelfSnapshot(snapshot)
         if case .loaded(let existing) = state,
            existing.groupCode == board.groupCode,
            existing.day == board.day,

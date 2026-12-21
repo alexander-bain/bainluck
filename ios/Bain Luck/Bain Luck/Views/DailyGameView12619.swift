@@ -176,7 +176,9 @@ struct DailyGameView12619: View {
         self._groupBoardVM = StateObject(
             wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619(snapshotStore: groupStore)
         )
-        self._publicBoardVM = StateObject(wrappedValue: publicBoardVM ?? DailyGamePublicBoardViewModel12619())
+        self._publicBoardVM = StateObject(
+            wrappedValue: publicBoardVM ?? DailyGamePublicBoardViewModel12619(snapshotStore: groupStore)
+        )
         self._boardReportController = StateObject(wrappedValue: boardReportController ?? .shared)
         self._cardRatingController = StateObject(wrappedValue: cardRatingController ?? DailyGameCardRatingController15018())
         self._accountSyncController = StateObject(wrappedValue: accountSyncController ?? DailyGameAccountSyncController15290())
@@ -2121,6 +2123,7 @@ struct DailyGameView12619: View {
                     selfFallbackSteps: selfStepBreakdown(pack: pack),
                     isSubmittingAutoScore: isPostingFinishedScore,
                     isAutoScoreSubmitFailed: boardPostError != nil,
+                    isPackChanged: boardPostPackChangedMessage != nil,
                     sentScoreReadFailedNote: (hasSentFinishedScoreToBoard && isActiveBoardReadFailed)
                         ? DailyGameCopy12619.boardSentReadFailedNote(
                             isTodaysDaily: vm.isShowingTodaysDaily,
@@ -2410,7 +2413,6 @@ struct DailyGameView12619: View {
                         boardPostError = nil
                         boardAutoSender.invalidatePendingSubmissions()
                         groupBoardVM.clearSubmissionError()
-                        groupStore.clearConfirmedSelfSnapshots(dayPT: vm.edition?.day ?? pack.id)
                         Task { await vm.startFreshAfterPackChange() }
                     }
                     .frame(minHeight: 44, alignment: .leading)
@@ -3178,7 +3180,7 @@ struct DailyGameView12619: View {
                     .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(groupBoardVM.isSubmitting || isPostingFinishedScore || isPreparingChallenge)
+            .disabled(groupBoardVM.isSubmitting || isPostingFinishedScore || isPreparingChallenge || boardPostPackChangedMessage != nil)
             .accessibilityIdentifier("dailyGame12619.groupBoard.addScore")
         }
         .padding(14)
@@ -3199,6 +3201,7 @@ struct DailyGameView12619: View {
               !isPostingFinishedScore,
               !isPreparingChallenge,
               !groupBoardVM.isSubmitting,
+              boardPostPackChangedMessage == nil,
               let pack = vm.pack else { return }
         isPostingFinishedScore = true
         defer { isPostingFinishedScore = false }
@@ -3231,6 +3234,7 @@ struct DailyGameView12619: View {
             if result.posted {
                 boardPostError = nil
                 boardPostPackChangedMessage = nil
+                groupBoardVM.recordRecoveredPost()
                 savedBoardNameState = groupStore.boardName
                 activeBoardNicknameState = groupStore.boardName
                 canReloadExistingBoard = true
@@ -3264,6 +3268,7 @@ struct DailyGameView12619: View {
             if result.posted {
                 boardPostError = nil
                 boardPostPackChangedMessage = nil
+                groupBoardVM.recordRecoveredPost()
                 canReloadExistingBoard = true
                 lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
                 syncWinnerCrownFromLoadedBoard()
@@ -4524,7 +4529,7 @@ struct DailyGameView12619: View {
     @MainActor
     func autoSyncFinishedBoard(pack: DailyGamePack12619, isExplicitRetry: Bool = false) async {
         guard isExplicitRetry || vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
-        guard !vm.isPracticeReplay, !isPostingFinishedScore, !isPreparingChallenge, !groupBoardVM.isSubmitting else { return }
+        guard !vm.isPracticeReplay, !isPostingFinishedScore, !isPreparingChallenge, !groupBoardVM.isSubmitting, boardPostPackChangedMessage == nil else { return }
         isPostingFinishedScore = true
         defer { isPostingFinishedScore = false }
         let dayPT = vm.edition?.day ?? pack.id
@@ -4608,6 +4613,7 @@ struct DailyGameView12619: View {
         boardPostPackChangedMessage = nil
         boardPostError = nil
         groupBoardVM.clearSubmissionErrorIfMatching(errorGeneration: errorGenBeforeAutoSend)
+        groupBoardVM.recordRecoveredPost()
         keptGroupCodeState = syncedCode
         activeBoardNicknameState = syncedNickname
         canReloadExistingBoard = true
@@ -4625,7 +4631,8 @@ struct DailyGameView12619: View {
             groupBoardVM.recordConfirmedSelfSnapshot(
                 board: acceptedBoard,
                 entryId: explicitEntryId,
-                nickname: syncedNickname ?? ""
+                nickname: syncedNickname ?? "",
+                targetStore: groupStore
             )
         }
         if !wasAlreadySent || !hasLoadedGroupBoardForDay {
@@ -4658,6 +4665,9 @@ struct DailyGameView12619: View {
               !isPostingFinishedScore,
               !isPreparingChallenge,
               !groupBoardVM.isSubmitting else { return nil }
+        if let packChanged = boardPostPackChangedMessage {
+            return packChanged
+        }
         guard let parsed = DailyGameGroupBoardLogic12619.parseJoinInput(rawInput) else {
             return DailyGameCopy12619.boardJoinInvalidError
         }
@@ -4693,6 +4703,7 @@ struct DailyGameView12619: View {
         }
         boardPostError = nil
         boardPostPackChangedMessage = nil
+        groupBoardVM.recordRecoveredPost()
         groupStore.saveKeptGroupCode(result.groupCode)
         if let sender = parsed.senderNickname {
             groupStore.saveSenderNickname(sender, forGroupCode: result.groupCode)

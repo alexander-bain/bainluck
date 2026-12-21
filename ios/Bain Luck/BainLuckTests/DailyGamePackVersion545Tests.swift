@@ -506,7 +506,8 @@ final class DailyGamePackVersion545Tests: XCTestCase {
                 try await withCheckedThrowingContinuation { cont in
                     continuation = cont
                 }
-            }
+            },
+            snapshotStore: makeIsolatedStore()
         )
 
         let submitTask = Task {
@@ -550,7 +551,8 @@ final class DailyGamePackVersion545Tests: XCTestCase {
                     }
                 }
                 return nextBoard
-            }
+            },
+            snapshotStore: makeIsolatedStore()
         )
 
         let firstSubmit = Task {
@@ -1210,7 +1212,8 @@ final class DailyGamePackVersion545Tests: XCTestCase {
                     getCont = cont
                 }
             },
-            submitter: { _, _ in submittedBoard }
+            submitter: { _, _ in submittedBoard },
+            snapshotStore: makeIsolatedStore()
         )
         let getTask = Task { await vm1.load(groupCode: "order545gr", day: "2026-12-21") }
         await Task.yield()
@@ -1234,7 +1237,8 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         // Order 2: GET finishes first, POST finishes second -> newer board stays.
         let vm2 = DailyGameGroupBoardViewModel12619(
             loader: { _, _ in olderBoard },
-            submitter: { _, _ in submittedBoard }
+            submitter: { _, _ in submittedBoard },
+            snapshotStore: makeIsolatedStore()
         )
         await vm2.load(groupCode: "order545gr", day: "2026-12-21")
         let posted2 = await vm2.submit(
@@ -2054,7 +2058,8 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         var nextLoad = confirmed
         let vm = DailyGameGroupBoardViewModel12619(
             loader: { _, _ in nextLoad },
-            submitter: { _, _ in confirmed }
+            submitter: { _, _ in confirmed },
+            snapshotStore: makeIsolatedStore()
         )
 
         let posted = await vm.submit(
@@ -2248,7 +2253,8 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         var nextLoad = otherGroup
         let groupVM = DailyGameGroupBoardViewModel12619(
             loader: { _, _ in nextLoad },
-            submitter: { _, _ in accepted }
+            submitter: { _, _ in accepted },
+            snapshotStore: store
         )
         groupVM.recordConfirmedSelfSnapshot(
             board: accepted,
@@ -2356,7 +2362,8 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         )
         let vm = DailyGameGroupBoardViewModel12619(
             loader: { _, _ in renamedConflict },
-            submitter: { _, _ in boardWithTwoEntries }
+            submitter: { _, _ in boardWithTwoEntries },
+            snapshotStore: makeIsolatedStore()
         )
         vm.recordConfirmedSelfSnapshot(board: boardWithTwoEntries, entryId: 202, nickname: "")
         await vm.load(groupCode: "id545match", day: "2026-12-21")
@@ -2671,6 +2678,129 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         XCTAssertEqual(retryOutcome, .staleIgnored)
         XCTAssertFalse(store.hasSubmitted(groupCode: "hold545grp", dayPT: "2026-12-21"))
         XCTAssertNil(sender.lastAcceptedBoard)
+    }
+
+    // MARK: - Checker 7912243702 & 7911994532 regressions
+
+    func testPublicBoardRejectsDriftedSelfRowIncludingEqualTotalSwapAndAliasWhileAllowingAlignedAlias() async {
+        func makePublicBoard(
+            entryId: Int,
+            points: Int,
+            stepPoints: [Int]
+        ) -> DailyGamePublicBoardResponse12619 {
+            let row = DailyGamePublicBoardEntry12619(
+                entryId: entryId,
+                rank: 1,
+                nickname: "Casey",
+                points: points,
+                stepPoints: stepPoints,
+                stepLabels: ["Easy", "Medium", "Hard"],
+                totalTimeSeconds: 36
+            )
+            return DailyGamePublicBoardResponse12619(
+                day: "2026-12-21",
+                editionCode: "2026-12-21",
+                totalCount: 1,
+                page: 1,
+                totalPages: 1,
+                entries: [row],
+                me: row
+            )
+        }
+
+        let store = makeIsolatedStore()
+        store.saveConfirmedSelfSnapshot(
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: "pub545grp1",
+                day: "2026-12-21",
+                packVersion: "pv-v1",
+                entryId: 700,
+                nickname: "Casey",
+                points: 180,
+                stepPoints: [60, 60, 60]
+            )
+        )
+        // Multiple same-day persisted snapshots remain intact for remount verification (AFTER_FRESH_REMOUNT).
+        store.saveConfirmedSelfSnapshot(
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: "pub545grp2",
+                day: "2026-12-21",
+                packVersion: "pv-v1",
+                entryId: 701,
+                nickname: "Casey",
+                points: 180,
+                stepPoints: [60, 60, 60]
+            )
+        )
+        XCTAssertEqual(store.confirmedSelfSnapshots(dayPT: "2026-12-21").count, 2)
+
+        let alignedDirect = makePublicBoard(entryId: 700, points: 180, stepPoints: [60, 60, 60])
+        let alignedAlias = makePublicBoard(entryId: 999, points: 180, stepPoints: [60, 60, 60])
+        let driftedConflicts: [(String, DailyGamePublicBoardResponse12619)] = [
+            ("directEqualTotalStepSwap", makePublicBoard(entryId: 700, points: 180, stepPoints: [50, 70, 60])),
+            ("directHigherTotal", makePublicBoard(entryId: 700, points: 200, stepPoints: [70, 70, 60])),
+            ("directLowerTotal", makePublicBoard(entryId: 700, points: 150, stepPoints: [50, 50, 50])),
+            ("aliasEqualTotalStepSwap", makePublicBoard(entryId: 999, points: 180, stepPoints: [50, 70, 60])),
+            ("aliasDifferentTotal", makePublicBoard(entryId: 999, points: 160, stepPoints: [50, 50, 60])),
+        ]
+
+        // Unloaded state: conflicted public board fails cleanly instead of reaching the table.
+        var nextPublic = driftedConflicts[0].1
+        let unloadedVM = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in nextPublic },
+            snapshotStore: store
+        )
+        for (label, badBoard) in driftedConflicts {
+            nextPublic = badBoard
+            await unloadedVM.load(day: "2026-12-21", page: 1, entryId: 700)
+            XCTAssertEqual(
+                unloadedVM.state,
+                .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage),
+                "[\(label)] drifted public self row must not load into the table"
+            )
+            XCTAssertEqual(unloadedVM.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+        }
+
+        // Aligned direct ID and aligned alias ID (ID difference alone is never a conflict) both load cleanly.
+        nextPublic = alignedDirect
+        await unloadedVM.load(day: "2026-12-21", page: 1, entryId: 700)
+        XCTAssertEqual(unloadedVM.state, .loaded(alignedDirect))
+        XCTAssertNil(unloadedVM.refreshError)
+
+        // Loaded state: later drifted read keeps aligned board and sets refreshError.
+        for (label, badBoard) in driftedConflicts {
+            nextPublic = badBoard
+            await unloadedVM.load(day: "2026-12-21", page: 1, entryId: 700)
+            XCTAssertEqual(unloadedVM.state, .loaded(alignedDirect), "[\(label)] must preserve aligned public board")
+            XCTAssertEqual(unloadedVM.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+        }
+
+        // Aligned alias ID succeeds cleanly.
+        nextPublic = alignedAlias
+        await unloadedVM.load(day: "2026-12-21", page: 1, entryId: 999)
+        XCTAssertEqual(unloadedVM.state, .loaded(alignedAlias))
+        XCTAssertNil(unloadedVM.refreshError)
+    }
+
+    func testRecoveryGenerationIncrementsOnRecoveredPostAndCardAcceptsPackChangedState() {
+        let vm = DailyGameGroupBoardViewModel12619(snapshotStore: makeIsolatedStore())
+        XCTAssertEqual(vm.recoveryGeneration, 0)
+        vm.recordRecoveredPost()
+        XCTAssertEqual(vm.recoveryGeneration, 1)
+        vm.recordRecoveredPost()
+        XCTAssertEqual(vm.recoveryGeneration, 2)
+
+        let hostNormal = hostForMeasurement(
+            DailyGameGroupBoardCard12619(vm: vm, groupCode: "pack545grp", day: "2026-12-21", isPackChanged: false)
+        )
+        hostNormal.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        hostNormal.view.layoutIfNeeded()
+
+        let hostPackChanged = hostForMeasurement(
+            DailyGameGroupBoardCard12619(vm: vm, groupCode: "pack545grp", day: "2026-12-21", isPackChanged: true)
+        )
+        hostPackChanged.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        hostPackChanged.view.layoutIfNeeded()
     }
 }
 

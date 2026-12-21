@@ -25,6 +25,7 @@ struct DailyGameGroupBoardCard12619: View {
     let selfFallbackSteps: ([Int?], [String])?
     let isSubmittingAutoScore: Bool
     let isAutoScoreSubmitFailed: Bool
+    let isPackChanged: Bool
     let sentScoreReadFailedNote: String?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -53,6 +54,7 @@ struct DailyGameGroupBoardCard12619: View {
         selfFallbackSteps: ([Int?], [String])? = nil,
         isSubmittingAutoScore: Bool = false,
         isAutoScoreSubmitFailed: Bool = false,
+        isPackChanged: Bool = false,
         sentScoreReadFailedNote: String? = nil
     ) {
         self.vm = vm
@@ -75,6 +77,7 @@ struct DailyGameGroupBoardCard12619: View {
         self.selfFallbackSteps = selfFallbackSteps
         self.isSubmittingAutoScore = isSubmittingAutoScore
         self.isAutoScoreSubmitFailed = isAutoScoreSubmitFailed
+        self.isPackChanged = isPackChanged
         self.sentScoreReadFailedNote = sentScoreReadFailedNote
     }
 
@@ -181,6 +184,9 @@ struct DailyGameGroupBoardCard12619: View {
                 .stroke(DS.border, lineWidth: 1)
         )
         .accessibilityIdentifier("dailyGame12619.groupBoard")
+        .onChange(of: vm.recoveryGeneration) { _, _ in
+            joinError = nil
+        }
         .onChange(of: reportController.lastReportSuccess15642) { _, event in
             guard let event,
                   case .loaded(let board) = vm.state,
@@ -493,7 +499,7 @@ struct DailyGameGroupBoardCard12619: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(DS.blueReadable)
-        .disabled(isJoiningFriend || isSubmittingAutoScore || isChallengeBusy || vm.isSubmitting)
+        .disabled(isJoiningFriend || isSubmittingAutoScore || isChallengeBusy || vm.isSubmitting || isPackChanged)
         .accessibilityIdentifier("dailyGame12619.groupBoard.joinSubmit")
     }
 }

@@ -377,6 +377,36 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         )
     }
 
+    func confirmedSelfSnapshots(
+        dayPT: String
+    ) -> [DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545] {
+        let trimmedDay = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedDay.isEmpty else { return [] }
+        let prefix = "\(trimmedDay)|"
+        lock.lock()
+        let map = (defaults.dictionary(forKey: DefaultsName.confirmedSelfSnapshots) as? [String: [String: Any]]) ?? [:]
+        let matching = map.filter { $0.key.hasPrefix(prefix) }.values
+        lock.unlock()
+        return matching.compactMap { raw in
+            guard let storedGroup = raw["groupCode"] as? String,
+                  let storedDay = raw["day"] as? String,
+                  let nickname = raw["nickname"] as? String,
+                  let points = raw["points"] as? Int,
+                  let stepPoints = raw["stepPoints"] as? [Int] else {
+                return nil
+            }
+            return DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: storedGroup,
+                day: storedDay,
+                packVersion: raw["packVersion"] as? String,
+                entryId: raw["entryId"] as? Int,
+                nickname: nickname,
+                points: points,
+                stepPoints: stepPoints
+            )
+        }
+    }
+
     func clearConfirmedSelfSnapshot(groupCode: String, dayPT: String) {
         let trimmedDay = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !groupCode.isEmpty, !trimmedDay.isEmpty else { return }
