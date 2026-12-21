@@ -493,16 +493,15 @@ def _inherit_splits(path, uf, positions, as_of):
                 raise StageError(
                     "Predecessor inventory no longer matches its split registry"
                 )
-        # Older registries stored only the full generated noun phrase. Carry
-        # forward the additional conservative aliases without moving a split.
-        for alias, cid in conn.execute(
-            """SELECT alias_subject_id,story_cluster_id FROM market_atoms WHERE alias_subject_id IS NOT NULL
-            UNION SELECT s.primary_entity,m.story_cluster_id
-              FROM atom_semantics s JOIN market_atoms m USING(atom_id)
-              WHERE s.primary_entity IS NOT NULL AND lower(trim(s.primary_entity)) NOT IN ('','unknown')"""
+        # Both semantic roles can change between snapshots. Carry forward
+        # their exclusion aliases even if the old source disappears.
+        for alias, primary, secondary, cid in conn.execute(
+            """SELECT m.alias_subject_id,s.primary_entity,s.secondary_entity,m.story_cluster_id
+               FROM market_atoms m LEFT JOIN atom_semantics s USING(atom_id)"""
         ):
             pos = previous[cid][0]
-            for subject in subject_keys(alias):
+            names = subject_keys(alias) | subject_keys(primary) | subject_keys(secondary)
+            for subject in sorted(names - {"unknown"}):
                 digest = bytes.fromhex(sha256_json(["alias", subject]))
                 uf.union(pos, positions.setdefault(digest, pos))
         from .exposure import snapshot_exposures

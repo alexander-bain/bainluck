@@ -544,10 +544,12 @@ def test_b2_stack_excludes_transitive_alias_and_preference_endpoints(monkeypatch
     items[0].alias_subject_id = "subject-1"
     items[1].alias_subject_id = "Subject 1"
     items[1].twin_equivalence_id = items[2].twin_equivalence_id = "twin"
+    items[2].secondary_entity = "Subject 2"
+    items[3].primary_entity = "subject-2"
     hidden = replace(items[2], atom_id="pair-only", story_cluster_id="elsewhere")
     pairs = [PairwisePair("comparison", hidden, items[6])]
     fold = engine._make_group_folds([*items, hidden])
-    assert fold[0] == fold[1] == fold[2] == fold[-1]
+    assert fold[0] == fold[1] == fold[2] == fold[3] == fold[-1]
     assert engine._make_group_folds(items[:3]) == [0, 0, 0]
     assert set(engine._cross_fit_b2(items[:3], []).values()) == {0.0}
 

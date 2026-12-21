@@ -344,7 +344,9 @@ def test_reserved_bundle_member_never_relies_on_position(ids):
     assert held == 1 and fold is None
 
 
-def test_late_entity_inherits_reserve_and_unanswered_exclusions(tmp_path):
+@pytest.mark.parametrize("old_role", ["primary", "secondary"])
+@pytest.mark.parametrize("new_role", ["primary", "secondary"])
+def test_late_entity_inherits_reserve_and_unanswered_exclusions(tmp_path, old_role, new_role):
     from contextlib import closing
     from tests.test_research_cli import (
         _grow_catalog,
@@ -390,8 +392,9 @@ def test_late_entity_inherits_reserve_and_unanswered_exclusions(tmp_path):
             )
             assert len(members) == len(names)
             # Entities appear only after the source catalog has been atomized.
+            role = (old_role, new_role)[i]
             db.executemany(
-                "INSERT INTO atom_semantics(atom_id,model_version,primary_entity) VALUES(?,'fixture',?)",
+                f"INSERT INTO atom_semantics(atom_id,model_version,{role}_entity) VALUES(?,'fixture',?)",
                 [(m[0], n) for m, n in zip(members, names, strict=True)],
             )
             if not i:

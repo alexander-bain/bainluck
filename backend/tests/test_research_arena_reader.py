@@ -1,10 +1,12 @@
 """Private, in-memory fixtures for the Arena adapter. No real turns or credentials."""
 
 from contextlib import closing
+from copy import deepcopy
 import json
 import sqlite3
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -139,3 +141,125 @@ def test_explicit_private_cli_only(tmp_path, monkeypatch):
     row["served_card"].update(verdict="b_better", revised=True)
     assert grades.main(args + ["--out", str(tmp_path)]) == 0
     assert len(list(tmp_path.glob("*.json"))) == 2
+
+
+def test_multi_turn_cli_replay_with_structured_picks_and_revisions(
+    tmp_path, monkeypatch
+):
+    from tools.research_loop.cli import _sources
+
+    originals = [turn(i, uid=u) for u in (1, 2) for i in range(20)]
+    for row in originals:
+        row["served_card"]["guess_b"] = {"option_index": 1, "option_id": "opt_1"}
+    revisions = deepcopy(originals)
+    for i, row in enumerate(revisions):
+        row["graded_at"] = "2001-02-03T00:02:00Z"
+        row["served_card"].update(revised=True, guess_a=None, surprise_a=None)
+        if i % 4 == 0:
+            row["served_card"].update(actual_b=58, surprise_b=28)
+        elif i % 4 == 1:
+            # Same leader and structured selection, different score.
+            row["served_card"].update(surprise_b=13)
+        elif i % 4 == 2:
+            # A changed selection alone legitimately changes the score.
+            row["served_card"].update(guess_b={"option_id": "opt_0"}, surprise_b=0)
+
+    out = tmp_path / "arena"
+    # Both accounts use the same display name. Reverse the delivery order.
+    data = [*revisions, *originals, originals[0]]
+    monkeypatch.setattr(grades, "_admin_get", lambda url: {"grades": data})
+    args = ["export", "--surface", arena.SURFACE, "--out", str(out)]
+    assert grades.main(args) == 0
+    assert len(list(out.glob("*.json"))) == 80
+    cfg = tmp_path / "sources.json"
+    cfg.write_text(json.dumps({"arena_dir": out.name}))
+
+    def replay():
+        return reconcile_all_grades(
+            tmp_path / "wh", tmp_path / "missing", sources_config=_sources(cfg)
+        )
+
+    for _ in range(2):
+        report = replay()
+        assert report["total_rows_loaded"] == 0
+        assert report["sources_loaded"][arena.SURFACE] == 40
+        assert report["arena_history"] == dict(
+            duels=40, observed_versions=80, changed_basis=20
+        )
+    with closing(sqlite3.connect(tmp_path / "wh")) as db:
+        rows = db.execute("SELECT served_json FROM arena_turns_v1").fetchall()
+        assert {s for (s,) in rows} == {
+            json.dumps(r["served_card"], sort_keys=True) for r in data
+        }
+        assert db.execute("SELECT COUNT(*) FROM unified_judgments").fetchone() == (0,)
+
+    # A changed file must prevent an otherwise valid new turn from committing.
+    data.append(turn(21))
+    assert grades.main(args) == 0
+    path = next(out.glob("*.json"))
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="Changed"):
+        replay()
+    with closing(sqlite3.connect(tmp_path / "wh")) as db:
+        assert db.execute("SELECT COUNT(*) FROM arena_turns_v1").fetchone() == (80,)
+
+
+def test_directory_rejects_unbound_inputs_and_conflicting_turns(tmp_path):
+    with pytest.raises(ValueError, match="No Arena"):
+        list(arena.directory_rows(tmp_path))
+    [doc] = grades.export_documents([turn()])
+    doc["items"][0]["slate_id"] = "elsewhere"
+    with pytest.raises(ValueError, match="Contradictory"):
+        arena.document_rows(doc)
+    changed = turn()
+    changed["served_card"]["verdict"] = "b_better"
+    changed["graded_at"] = "2001-02-02T16:00:00-08:00"
+    with pytest.raises(ValueError, match="same instant"):
+        grades.export_documents([turn(), changed])
+
+
+@pytest.mark.asyncio
+async def test_both_application_envelopes_replay_one_history(tmp_path):
+    from datetime import datetime
+
+    from app.routes.admin_ranking_eval import latest_grades
+    from app.utils.all_grades_export import query_all_grades
+
+    # Exercise the actual application serializers with only the SQL results
+    # replaced. Both accounts have the same display name.
+    rows = []
+    for uid in (1, 2):
+        for i in range(20):
+            saved = turn(i, uid)
+            saved["served_card"]["guess_b"] = {"option_id": "opt_1", "option_index": 1}
+            saved.update(
+                id=len(rows) + 1,
+                note=None,
+                served_card_json=saved.pop("served_card"),
+                graded_at=datetime.fromisoformat(saved["graded_at"]),
+            )
+            rows.append(SimpleNamespace(**saved))
+    latest = latest_grades(rows, include_served_card=True)
+    with pytest.raises(ValueError, match="original served turn"):
+        grades.export_documents(latest_grades(rows, include_served_card=False))
+    assert len(grades.export_documents(latest)) == 40
+    results = iter([[(r.id, r.surface, r.graded_at) for r in rows], [], rows, []])
+
+    class Session:
+        async def execute(self, statement):
+            result = next(results)
+            return SimpleNamespace(
+                all=lambda: result, scalars=lambda: SimpleNamespace(all=lambda: result)
+            )
+
+    mixed = await query_all_grades(Session(), include_shown=True)
+    for source in (mixed, {"grades": latest}):
+        report = save(tmp_path, source)
+        assert report["arena_history"] == dict(
+            duels=40, observed_versions=40, changed_basis=0
+        )
+        assert report["total_rows_loaded"] == 0
+    with closing(sqlite3.connect(tmp_path / "wh")) as db:
+        assert db.execute(
+            "SELECT COUNT(DISTINCT grader_key),COUNT(DISTINCT verdict) FROM arena_turns_v1"
+        ).fetchone() == (2, 4)

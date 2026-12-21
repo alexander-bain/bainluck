@@ -783,6 +783,7 @@ def _default_sources_config() -> dict[str, None]:
             "new_picks_practice",
             "comparisons_861",
             "ranking_grades",
+            "arena_dir",
             "answers_export",
             "exceptional_dir",
             "exports_1213_catalog",
@@ -1381,6 +1382,12 @@ def reconcile_all_grades(
             key, item = arena.read_turn(row)
             turns.append((key, item, row["expert"]))
 
+        if (sources_config or {}).get("arena_dir"):
+            from .checkpoints import outside_git
+
+            for row in arena.directory_rows(outside_git(Path(cfg["arena_dir"]))):
+                add_turn(row)
+
         # Source 6: ranking_grades.json (228 discover slate grades)
         p6 = Path(cfg["ranking_grades"])
         if p6.exists():
@@ -1638,6 +1645,8 @@ def reconcile_all_grades(
                     == "b",
                 },
             }
+            if turns:
+                summary["arena_history"] = arena.replay_counts(conn)
             now_iso = datetime.datetime.now(datetime.UTC).isoformat()
             conn.execute(
                 "INSERT OR REPLACE INTO run_metadata(key, value_json, updated_at) VALUES(?, ?, ?)",

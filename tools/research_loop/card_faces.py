@@ -366,19 +366,18 @@ def _board_percents(spec, contenders):
     if [r["name"] for r in preview] != [label for label, _ in visible]:
         raise ValueError("incomplete normalized preview")
     # A hidden or unpriced third option still changes two-row rounding.
-    percents = _printed_percents(rows)[: len(visible)]
+    percents = _printed_percents(rows, board["exclusive"], spec["raw_title"])[: len(visible)]
     if board["exclusive"] and sum(percents) > 100:
         raise ValueError("inconsistent exclusive display")
     return percents
 
 
-def _printed_percents(rows):
-    """Preserve full-field allocations and only fill unallocated card rows."""
-    fallback = rendered_card_percents([row["probability"] for row in rows])
-    return [
-        row.get("rendered_percent", pct)
-        for row, pct in zip(rows, fallback, strict=True)
-    ]
+def _printed_percents(rows, exclusive, question):
+    """Use the feed's pure rounding step, including its full-board overflow cap."""
+    from app.routes.feed import _apply_card_percents
+
+    _apply_card_percents(rows, mutually_exclusive=exclusive, question=question)
+    return [row["rendered_percent"] for row in rows]
 
 
 def _binary_percents(spec):
@@ -403,7 +402,7 @@ def _binary_percents(spec):
     normalize_display_probs(
         rows, mutually_exclusive=board["exclusive"], question=spec.get("raw_title")
     )
-    percents = _printed_percents(rows)
+    percents = _printed_percents(rows, board["exclusive"], spec.get("raw_title"))
     if sum(percents) != 100:
         raise ValueError("inconsistent binary quotes")
     return percents if rows[0]["name"] == "yes" else percents[::-1]

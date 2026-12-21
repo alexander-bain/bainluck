@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from hashlib import sha256
+from itertools import groupby
 import json
+from pathlib import Path
 import re
 
 SURFACE = "taste_arena_duel"
@@ -87,9 +89,16 @@ def read_turn(row):
 
 
 def document_rows(doc):
+    if not isinstance(doc, dict) or doc.get("surface") != SURFACE:
+        raise ValueError("Expected an Arena document")
     items = doc.get("items")
     if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
         raise ValueError("Expected one response per Arena turn")
+    if any(
+        k in items[0] and items[0][k] != doc.get(k)
+        for k in ("surface", "slate_id", "expert", "grader")
+    ):
+        raise ValueError("Contradictory Arena document")
     row = dict(
         items[0],
         surface=doc["surface"],
@@ -100,6 +109,28 @@ def document_rows(doc):
     if doc.get("grader") != key or item["grade"] != row.get("grade"):
         raise ValueError("Arena document disagrees with saved turn")
     return [row]
+
+
+def export_name(raw: bytes) -> str:
+    return "arena-" + sha256(raw).hexdigest() + ".json"
+
+
+def directory_rows(directory: Path):
+    """Replay one private CLI export directory, including observed revisions."""
+    files = sorted(directory.glob("*.json"))
+    if not files:
+        raise ValueError("No Arena documents found")
+    for path in files:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Expected regular Arena documents")
+        raw = path.read_bytes()
+        if export_name(raw) != path.name:
+            raise ValueError("Changed or unrelated Arena document")
+        yield from document_rows(json.loads(raw))
+
+
+def instant(stamp):
+    return datetime.fromisoformat(stamp).astimezone(UTC).isoformat()
 
 
 def store_turns(conn, turns):
@@ -115,7 +146,7 @@ def store_turns(conn, turns):
         identity = (
             key,
             payload["duel_id"],
-            datetime.fromisoformat(item["graded_at"]).astimezone(UTC).isoformat(),
+            instant(item["graded_at"]),
         )
         evidence = (
             item["grade"],
@@ -132,3 +163,42 @@ def store_turns(conn, turns):
             "INSERT OR IGNORE INTO arena_turns_v1 VALUES (?,?,?,?,?,?)",
             identity + evidence,
         )
+
+
+def replay_counts(conn):
+    """Report observed changes to the scoring basis, never infer an original offer."""
+    # A new guess or verdict is a normal edit. A different gap for the
+    # same pick can expose price drift even when the leader is unchanged.
+    rows = conn.execute(
+        "SELECT grader_key,duel,served_json FROM arena_turns_v1 "
+        "ORDER BY grader_key,duel,graded_at"
+    )
+    duels = versions = changed = 0
+    for _, history in groupby(rows, key=lambda row: (row[0], row[1])):
+        duels += 1
+        bases, gaps = set(), {}
+        drift = False
+        for _, _, saved in history:
+            versions += 1
+            payload = json.loads(saved)
+            bases.add(
+                tuple(
+                    payload[k]
+                    for k in (
+                        "card_a_id",
+                        "card_b_id",
+                        "card_a_title",
+                        "card_b_title",
+                        "actual_a",
+                        "actual_b",
+                        "is_check",
+                    )
+                )
+            )
+            for side in ("a", "b"):
+                pick = side, json.dumps(payload["guess_" + side], sort_keys=True)
+                gap = payload["surprise_" + side]
+                if gaps.setdefault(pick, gap) != gap:
+                    drift = True
+        changed += drift or len(bases) > 1
+    return dict(duels=duels, observed_versions=versions, changed_basis=changed)

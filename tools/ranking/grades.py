@@ -139,7 +139,7 @@ def export_documents(grades: list[dict], *, adults_only: bool = False) -> list[d
             continue
         if g.get("surface") == arena.SURFACE:
             grader, item = arena.read_turn(g)
-            key = (arena.SURFACE, g["slate_id"], grader)
+            key = (arena.SURFACE, g["slate_id"], grader, arena.instant(item["graded_at"]))
             doc = dict(
                 slate_id=g["slate_id"],
                 surface=arena.SURFACE,
@@ -150,7 +150,7 @@ def export_documents(grades: list[dict], *, adults_only: bool = False) -> list[d
                 items=[item],
             )
             if docs.setdefault(key, doc) != doc:
-                raise ValueError("Expected one current Arena response per duel")
+                raise ValueError("Conflicting Arena responses at the same instant")
             continue
         # A kid's typed name never reaches the public repo: it becomes a pseudonym.
         grader = g["grader"] if expert else kid_pseudonym(g["grader"])
@@ -349,7 +349,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 # Keep distinct observed revisions, including same-day changes.
                 # A crash cannot leave a truncated first response.
                 raw = json.dumps(doc, sort_keys=True, allow_nan=False).encode()
-                path = args.out / ("arena-" + hashlib.sha256(raw).hexdigest() + ".json")
+                path = args.out / arena.export_name(raw)
                 with tempfile.NamedTemporaryFile(dir=args.out) as f:
                     f.write(raw)
                     f.flush()

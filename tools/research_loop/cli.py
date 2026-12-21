@@ -75,6 +75,7 @@ def _sources(file: Path) -> dict[str, Path]:
     for key in supplied:
         source = outside_git(file.parent / supplied[key])
         directory = key in (
+            "arena_dir",
             "practice_852_dir",
             "exceptional_dir",
             "exports_1213_catalog",

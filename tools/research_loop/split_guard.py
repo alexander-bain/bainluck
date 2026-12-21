@@ -61,11 +61,10 @@ def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str
     )
     selected = ["m." + k if k in columns else "NULL" for k in keys]
     join = ""
-    if "primary_entity" in semantics and "atom_id" in columns:
+    if "atom_id" in semantics and "atom_id" in columns:
         join = " LEFT JOIN atom_semantics s ON s.atom_id=m.atom_id"
-        selected.append("s.primary_entity")
-    else:
-        selected.append("NULL")
+    for field in ("primary_entity", "secondary_entity"):
+        selected.append("s." + field if join and field in semantics else "NULL")
 
     def root(story):
         while parent[story] != story:
@@ -91,6 +90,7 @@ def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str
         external,
         fold,
         primary,
+        secondary,
     ) in rows:
         parent.setdefault(story, story)
         if (
@@ -107,12 +107,14 @@ def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str
             ("event", event),
             *(
                 ("subject", x)
-                for x in sorted(subject_keys(alias) | subject_keys(primary))
+                for x in sorted(
+                    subject_keys(alias) | subject_keys(primary) | subject_keys(secondary)
+                )
             ),
         ):
             if token and (tag != "subject" or token != "unknown"):
                 parent[root(story)] = root(first.setdefault((tag, token), story))
-    # Primary entities arrive *after* atomization. A venue can disappear
+    # Both semantic entities arrive *after* atomization. A venue can disappear
     # before its replacement is characterized. Connect to the preserved
     # registry even when that earlier story has no current market row.
     if (

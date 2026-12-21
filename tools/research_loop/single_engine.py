@@ -1516,7 +1516,11 @@ def _identity_tokens(item: MarketItem) -> Iterable[tuple[str, str]]:
         value = getattr(item, field)
         if value:
             yield field, str(value)
-    for name in sorted(subject_keys(item.alias_subject_id) | subject_keys(item.primary_entity)):
+    for name in sorted(
+        subject_keys(item.alias_subject_id)
+        | subject_keys(item.primary_entity)
+        | subject_keys(item.secondary_entity)
+    ):
         if name != "unknown":
             yield "alias_subject_id", name
     if item.source and item.external_id:

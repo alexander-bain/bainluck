@@ -39,6 +39,12 @@ def _quote_cases():
             [("Amber", 0.70), ("Cobalt", 0.285), ("Violet", 0.015)],
             [70, 29, 1],
         ),
+        # The independently rounded board totals 101, while the visible
+        # three total exactly 100. The feed adjusts before hiding the tail.
+        "hidden_overflow": (
+            [("Amber", 0.427), ("Cobalt", 0.375), ("Violet", 0.187), ("Tan", 0.01)],
+            [43, 37, 19],
+        ),
     }
     for i, (no, expected) in enumerate(
         ((0.439, [56, 44]), (0.421, [58, 42]), (0.43, [57, 43]))
