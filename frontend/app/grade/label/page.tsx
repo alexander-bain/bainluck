@@ -987,6 +987,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const isPrivateDraft = batchDetail?.batch_id.startsWith("label-drafts-");
   const [privateDraftIdentityMissing, setPrivateDraftIdentityMissing] = useState(false);
   const [reloadingPrivateDraftIdentity, setReloadingPrivateDraftIdentity] = useState(false);
+  const [pendingPrivateDraftSummary, setPendingPrivateDraftSummary] = useState<{
+    batchId: string;
+    grader: string;
+    totalItems: number;
+  } | null>(null);
+  const [retryingPrivateDraftSummary, setRetryingPrivateDraftSummary] = useState(false);
+  const retryingPrivateDraftSummaryRef = useRef(false);
   const reloadingPrivateDraftIdentityRef = useRef(false);
   const [privateDraftBlockedChoice, setPrivateDraftBlockedChoice] = useState<string | null>(null);
   const privateDraftRecoveryBlockedRef = useRef(false);
@@ -1661,6 +1668,87 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   useEffect(() => {
     if (linksReady) void loadBatches(listGrader);
   }, [listGrader, loadBatches, linksReady]);
+
+  const retryPrivateDraftSummary = useCallback(async () => {
+    if (!pendingPrivateDraftSummary || !batchDetail || !secret || retryingPrivateDraftSummaryRef.current) return;
+    if (batchDetail.batch_id !== pendingPrivateDraftSummary.batchId) return;
+    retryingPrivateDraftSummaryRef.current = true;
+    setRetryingPrivateDraftSummary(true);
+    try {
+      const expectedGrader = pendingPrivateDraftSummary.grader;
+      const expectedSecret = secret;
+      if (isAccountLabeler) {
+        const listRes = await read<UnifiedBatchListResponse>(
+          listPath,
+          expectedSecret,
+          labelRequestInit(null),
+        );
+        if (activeSecret.current !== expectedSecret) return;
+        const resolvedGrader =
+          typeof listRes?.grader === "string" && listRes.grader.trim()
+            ? listRes.grader.trim()
+            : null;
+        if (resolvedGrader !== expectedGrader) {
+          setError(
+            resolvedGrader
+              ? "Account changed. Reopen this set from your inbox."
+              : "Could not verify completion. Try again or reload the inbox.",
+          );
+          if (resolvedGrader) {
+            setPendingPrivateDraftSummary(null);
+            setBatchDetail(null);
+            setStage("intro");
+            void loadBatches(null, { preserveError: true });
+          }
+          return;
+        }
+        const entry = (listRes?.batches ?? []).find((b) => b.batch_id === batchDetail.batch_id);
+        if (!entry || entry.total_items !== batchDetail.total_items || entry.completed_count < entry.total_items) {
+          setError("Could not verify completion. Try again or reload the inbox.");
+          return;
+        }
+        openedSecretRef.current = expectedSecret;
+      }
+      const summaryRes = await read<UnifiedLabelSummaryResponse>(
+        batchSummaryPath(batchDetail.batch_id),
+        expectedSecret,
+        labelRequestInit(isAccountLabeler ? null : grader),
+      );
+      if (activeSecret.current !== expectedSecret) return;
+      if (!isValidPrivateDraftSummary(summaryRes, batchDetail, expectedGrader)) {
+        setError("Could not verify completion. Try again or reload the inbox.");
+        return;
+      }
+      setPendingPrivateDraftSummary(null);
+      setPrivateDraftIdentityMissing(false);
+      privateDraftRecoveryBlockedRef.current = false;
+      setError(null);
+      setBatches((prev) =>
+        prev.map((b) =>
+          b.batch_id === batchDetail.batch_id
+            ? { ...b, completed_count: b.total_items }
+            : b,
+        ),
+      );
+      setSummary(summaryRes);
+      if (summaryRes.flagged_changes) setChanges(summaryRes.flagged_changes);
+      if (summaryRes.check_score) setCheckScore(summaryRes.check_score);
+      if (typeof summaryRes.daily_streak === "number") setDailyStreak(summaryRes.daily_streak);
+      if (summaryRes.flagged_resolved_message !== undefined) {
+        setFlaggedResolvedMessage(summaryRes.flagged_resolved_message ?? null);
+      }
+      setStage("summary");
+    } catch (e: unknown) {
+      if (!local && isAdminAuthError(e)) {
+        clearSecret({ rejected: true });
+        return;
+      }
+      setError("Could not verify completion. Try again or reload the inbox.");
+    } finally {
+      retryingPrivateDraftSummaryRef.current = false;
+      setRetryingPrivateDraftSummary(false);
+    }
+  }, [pendingPrivateDraftSummary, batchDetail, secret, isAccountLabeler, read, listPath, grader, local, clearSecret, loadBatches]);
 
   const reloadPrivateDraftListing = useCallback(async () => {
     if (!batchDetail || !secret || reloadingPrivateDraftIdentityRef.current) return;
@@ -3880,12 +3968,27 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               return;
             }
             if (!isValidPrivateDraftSummary(summaryRes, batchDetail, originalExpectedGrader)) {
+              if (originalExpectedGrader) {
+                setPendingPrivateDraftSummary({
+                  batchId: batchDetail.batch_id,
+                  grader: originalExpectedGrader,
+                  totalItems: batchDetail.total_items,
+                });
+              }
               setError("Could not verify completion. Try again or reload the inbox.");
               return;
             }
+            setPendingPrivateDraftSummary(null);
             verifiedPrivateDraftSummary = summaryRes;
           } catch {
             if (thisSave !== saveRequest.current) return;
+            if (originalExpectedGrader) {
+              setPendingPrivateDraftSummary({
+                batchId: batchDetail.batch_id,
+                grader: originalExpectedGrader,
+                totalItems: batchDetail.total_items,
+              });
+            }
             setError("Could not verify completion. Try again or reload the inbox.");
             return;
           }
@@ -4233,6 +4336,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     if (stage === "intro") {
       openedSecretRef.current = null;
       privateDraftOwnerRef.current = null;
+      setPendingPrivateDraftSummary(null);
+      retryingPrivateDraftSummaryRef.current = false;
+      setRetryingPrivateDraftSummary(false);
       privateDraftRecoveryBlockedRef.current = false;
       reloadingPrivateDraftIdentityRef.current = false;
       setReconcilingIdeasSave(false);
@@ -5299,6 +5405,33 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         {error && (
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             <p className="text-sm text-accent-danger">{error}</p>
+            {pendingPrivateDraftSummary && batchDetail && pendingPrivateDraftSummary.batchId === batchDetail.batch_id && (
+              <>
+                <button
+                  type="button"
+                  data-testid="private-draft-retry-summary"
+                  disabled={retryingPrivateDraftSummary}
+                  onClick={() => void retryPrivateDraftSummary()}
+                  className="min-h-11 rounded-lg border border-surface-border bg-surface-elevated px-3 py-1.5 text-sm font-semibold text-text-primary disabled:opacity-50"
+                >
+                  {retryingPrivateDraftSummary ? "Checking…" : "Retry summary"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="private-draft-back-to-inbox"
+                  onClick={() => {
+                    setPendingPrivateDraftSummary(null);
+                    setBatchDetail(null);
+                    setStage("intro");
+                    setError(null);
+                    void loadBatches(null);
+                  }}
+                  className="min-h-11 rounded-lg border border-surface-border bg-surface-elevated px-3 py-1.5 text-sm font-semibold text-text-primary"
+                >
+                  Back to inbox
+                </button>
+              </>
+            )}
             {privateDraftIdentityMissing && batchDetail && (
               <button
                 type="button"

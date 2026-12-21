@@ -1122,9 +1122,20 @@ describe("#16276 write-boundary account verification on token change", () => {
       await flush(10);
 
       if (pos === 50) {
-        // Also simulate a same-account refresh returning 50/50 while final summary is held
+        // Simulate same-account refreshes returning 49/50 and 50/50 while final summary is held
         holdList = true;
         mockAuth.secret = "tok-acct-1-renewed-2";
+        await act(async () => { root!.render(React.createElement(LabelPage)); });
+        await flush(4);
+        await act(async () => {
+          resolveHeldList?.({
+            grader: "user:101",
+            batches: [{ batch_id: PD_BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · inflight", short_label: "Daily drafts", total_items: 50, completed_count: 49, example_count: 0, used_for: "Private test.", start_here: true }],
+          });
+        });
+        await flush(4);
+        holdList = true;
+        mockAuth.secret = "tok-acct-1-renewed-3";
         await act(async () => { root!.render(React.createElement(LabelPage)); });
         await flush(4);
         await act(async () => {
@@ -1141,6 +1152,8 @@ describe("#16276 write-boundary account verification on token change", () => {
             question_kind: "keep_fix_drop",
             title: "Daily drafts · inflight",
             short_label: "Daily drafts",
+            grader: "user:101",
+            grader_expert: true,
             done_count: 50,
             total_items: 50,
             labelers: [{ grader: "user:101", count: 50 }],
@@ -1155,8 +1168,9 @@ describe("#16276 write-boundary account verification on token change", () => {
           });
         });
         await flush(10);
-        expect(container.textContent).toContain("50");
-        expect(container.textContent).not.toContain("Could not verify your account for this set.");
+        expect(container.querySelector('[data-testid="label-summary-saved"]')?.textContent).toContain("Saved.");
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(container.textContent).not.toContain("Could not verify completion.");
       } else {
         expect(container.textContent).toContain(`Will Harbor Club ${pos + 1} host a race?`);
         expect(container.textContent).toContain("1 saved");
@@ -1269,14 +1283,185 @@ describe("#16276 write-boundary account verification on token change", () => {
       expect(container.textContent).not.toContain("Account changed.");
       expect(container.textContent).toContain("Could not verify your account for this set. Reload the inbox before saving.");
 
-      // Finish background list and Reload inbox -> recovers note intact & sends once
+      // Finish background list and Reload inbox -> verify newly mounted note field & next outgoing POST note
       failVerify = false;
       await act(async () => { resolveBg?.({ grader: "user:101", batches: [pdSummary] }); });
       await flush(4);
       const reloadBtn = container.querySelector('[data-testid="private-draft-reload-inbox"]') as HTMLButtonElement;
       await act(async () => { reloadBtn.click(); });
       await flush(10);
-      expect(noteInput.value).toBe("Preserve unsent note");
+      const remountedNote = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+      expect(remountedNote).not.toBeNull();
+      expect(remountedNote.value).toBe("Preserve unsent note");
+      write.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => "",
+        json: async () => ({
+          status: "ok",
+          batch_id: PD_BATCH_ID,
+          surface: SURFACE,
+          item_key: "draft-outage-1",
+          position: 1,
+          answer: "keep",
+          grader: "user:101",
+          expert: true,
+        }),
+      } as unknown as Response);
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(10);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(write.mock.calls[0][2]?.body)).note).toBe("Preserve unsent note");
     }
+  });
+
+  it("refuses summary missing grader/grader_expert and recovers cleanly via Retry summary after transient 503 with session renewal (Coordinator 7906054965, Checker 7906292367)", async () => {
+    const PD_BATCH_ID = "label-drafts-test-summary-retry";
+    const pdSummary = {
+      batch_id: PD_BATCH_ID,
+      surface: SURFACE,
+      question_kind: "keep_fix_drop",
+      title: "Daily drafts · final",
+      short_label: "Daily drafts",
+      total_items: 50,
+      completed_count: 49,
+      example_count: 0,
+      used_for: "Private test.",
+      start_here: true,
+    };
+    const pdDetail = {
+      ...pdSummary,
+      already_completed: 49,
+      grader: "user:101",
+      examples: [],
+      instructions: [],
+      choices: CHOICES,
+      items: [
+        {
+          item_key: "draft-final-50",
+          position: 50,
+          kind: "keep_fix_drop",
+          prompt: "Rate this card.",
+          card: {
+            title: "Will Harbor Club host a final race?",
+            category: "sports",
+            date_line: "",
+            layout: "bare",
+            preview_rows: [],
+            what_to_check: [],
+            footer_note: null,
+          },
+        },
+      ],
+    };
+
+    const validSummary = {
+      batch_id: PD_BATCH_ID,
+      surface: SURFACE,
+      question_kind: "keep_fix_drop",
+      title: "Daily drafts · final",
+      short_label: "Daily drafts",
+      grader: "user:101",
+      grader_expert: true,
+      done_count: 50,
+      total_items: 50,
+      labelers: [{ grader: "user:101", count: 50 }],
+      other_labeler_count: 0,
+      peer_overlap_items: 0,
+      peer_matched_items: 0,
+      peer_agreement_rate: null,
+      great_count: 0,
+      keep_count: 50,
+      answer_counts: { great: 0, keep: 50, fix: 0, dull: 0, drop: 0 },
+      check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_kept: 0, passed: null },
+    };
+
+    let summaryCalls = 0;
+    let listCompleted = 49;
+    let summaryMode: "missing_identity" | "fail_503" | "ok" = "missing_identity";
+    read.mockImplementation(async (url: string) => {
+      if (url === batchDetailPath(PD_BATCH_ID) || url.includes(`/batch/${PD_BATCH_ID}`)) {
+        return pdDetail;
+      }
+      if (url.includes("/summary")) {
+        summaryCalls += 1;
+        if (summaryMode === "missing_identity") {
+          const { grader: _g, grader_expert: _e, ...rest } = validSummary;
+          void _g; void _e;
+          return rest;
+        }
+        if (summaryMode === "fail_503") {
+          throw new Error("503 unavailable");
+        }
+        return validSummary;
+      }
+      return {
+        grader: "user:101",
+        batches: [{ ...pdSummary, completed_count: listCompleted }],
+      };
+    });
+
+    window.history.replaceState({}, "", `/grade/label?batch=${PD_BATCH_ID}`);
+    await act(async () => { root!.render(React.createElement(LabelPage)); });
+    await flush(10);
+    const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+    );
+    await act(async () => { openBtn?.click(); });
+    await flush(10);
+    for (let i = 0; i < 4; i++) {
+      const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+      );
+      if (!sb) break;
+      await act(async () => { sb.click(); });
+      await flush(6);
+    }
+
+    // 1) Final vote returns valid receipt, summary lacks grader/grader_expert -> refused (saved summary absent)
+    write.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: async () => "",
+      json: async () => ({
+        status: "ok",
+        batch_id: PD_BATCH_ID,
+        surface: SURFACE,
+        item_key: "draft-final-50",
+        position: 50,
+        answer: "keep",
+        grader: "user:101",
+        expert: true,
+      }),
+    } as unknown as Response);
+    await act(async () => { clickButton(container, "Keep"); });
+    await flush(10);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Could not verify completion.");
+    expect(container.querySelector('[data-testid="label-summary-saved"]')).toBeNull();
+    expect(container.querySelector('[data-testid="private-draft-retry-summary"]')).not.toBeNull();
+
+    // 2) Renew same account + transient 503 stays recoverable with zero extra vote writes
+    listCompleted = 50;
+    summaryMode = "fail_503";
+    mockAuth.secret = "tok-acct-1-renewed";
+    await act(async () => { root!.render(React.createElement(LabelPage)); });
+    await flush(6);
+    const retryBtn = container.querySelector('[data-testid="private-draft-retry-summary"]') as HTMLButtonElement;
+    await act(async () => { retryBtn.click(); });
+    await flush(10);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Could not verify completion.");
+
+    // 3) Retry summary succeeds -> Saved., still only 1 vote POST
+    summaryMode = "ok";
+    const retryBtn2 = container.querySelector('[data-testid="private-draft-retry-summary"]') as HTMLButtonElement;
+    await act(async () => { retryBtn2.click(); });
+    await flush(10);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(summaryCalls).toBe(3);
+    expect(container.querySelector('[data-testid="label-summary-saved"]')?.textContent).toContain("Saved.");
   });
 });
