@@ -839,7 +839,10 @@ def _build_candidate(
         - 0.18 * odd_member_out_penalty
     )
 
+    from .topic_priors import features
+
     feats = {
+        **features(display_members),
         "fam_floor": round(fam_floor, 3),
         "fam_mean": round(fam_mean, 3),
         "prob_tension": round(prob_tension, 4),
@@ -1477,7 +1480,15 @@ def _cosine(a, b):
     return max(-1.0, min(1.0, score))
 
 
-def _dense_neighbors(atoms, *, contrast=False):
+def _dense_conflicts(row):
+    for field in ("twin_equivalence_id", "entailment_group_id", "parent_group_id"):
+        if row.get(field):
+            yield field, row[field]
+    for token in subject_tokens(row):
+        yield "subject", token
+
+
+def _dense_neighbors(atoms, *, contrast=False, stable=True):
     """Nine exact cross-predicate neighbors per anchor, with bounded memory.
 
     Sparse sign sketches miss nearby candidates and can select duplicates.
@@ -1490,15 +1501,22 @@ def _dense_neighbors(atoms, *, contrast=False):
     if len(atoms) < 2:
         return
     ordered = sorted(atoms, key=lambda a: a["atom_id"])
+    barriers = defaultdict(list)
+    if contrast and stable:
+        for i, row in enumerate(ordered):
+            for token in _dense_conflicts(row):
+                barriers[token].append(i)
     try:
         import numpy as np
     except ImportError:
         # Small offline fixtures can exercise the same selection without NumPy.
         for a in ordered:
+            blocked = {j for key in _dense_conflicts(a) for j in barriers.get(key, ())}
             others = (
                 b
-                for b in ordered
-                if b["predicate_family"] != a["predicate_family"]
+                for j, b in enumerate(ordered)
+                if j not in blocked
+                and b["predicate_family"] != a["predicate_family"]
                 and b["story_cluster_id"] != a["story_cluster_id"]
                 and (
                     not contrast
@@ -1532,6 +1550,9 @@ def _dense_neighbors(atoms, *, contrast=False):
                     np.abs(stakes - stakes[i]) < 1.0
                 )
                 row[lacks_contrast | (price == price[i])] = -np.inf
+                if stable:
+                    for token in _dense_conflicts(ordered[i]):
+                        row[barriers[token]] = -np.inf
             # Partition for speed, then resolve ties by stable atom order.
             cutoff = np.partition(row, -min(len(row), 9))[-min(len(row), 9)]
             possible = np.flatnonzero((row >= cutoff) & np.isfinite(row))
@@ -1695,12 +1716,59 @@ def _conflict_runs(generator, bucket):
     return runs
 
 
-def _price_window(generator, bucket, propose, *, refill):
+def _yardstick_skip(bucket):
+    """Jump over a union of two blockers, even if they alternate.
+
+    An interval is blocked iff its length equals the number sharing the
+    domain plus those sharing the predicate minus the intersection. Three
+    linear posting lists support a binary search without all-pairs storage.
+    """
+    from bisect import bisect_left
+
+    domains, predicates, both = (defaultdict(list) for _ in range(3))
+    for j, b in enumerate(bucket):
+        d, p = b["life_domain"], b["predicate_family"]
+        domains[d].append(j)
+        predicates[p].append(j)
+        both[d, p].append(j)
+
+    def first(anchor, start):
+        d, p = anchor["life_domain"], anchor["predicate_family"]
+        if bucket[start]["life_domain"] != d and bucket[start]["predicate_family"] != p:
+            return start
+
+        def count(end):
+            return (
+                bisect_left(domains[d], end)
+                + bisect_left(predicates[p], end)
+                - bisect_left(both[d, p], end)
+            )
+
+        before = count(start)
+        low, high = start, len(bucket)
+        while low < high:
+            mid = (low + high) // 2
+            if count(mid + 1) - before == mid + 1 - start:
+                low = mid + 1
+            else:
+                high = mid
+        return low
+
+    return first
+
+
+def _price_window(generator, bucket, propose, *, refill, stable=True):
     """Fill at most four local proposals per anchor using the same vetoes."""
     parallel = generator.startswith("G1")
     width = 4
     n = len(bucket)
     runs = _conflict_runs(generator, bucket) if refill and n > width + 1 else []
+
+    skip_union = (
+        _yardstick_skip(bucket)
+        if stable and runs and generator.startswith("G5")
+        else None
+    )
 
     def add(group, j):
         trial = [bucket[k] for k in group] + [bucket[j]]
@@ -1726,6 +1794,10 @@ def _price_window(generator, bucket, propose, *, refill):
         for _ in range(16):
             if j >= n or accepted == width:
                 break
+            if skip_union:
+                j = skip_union(anchor, j)
+                if j == n:
+                    break
             skip = max(
                 (
                     stop[j]
@@ -1749,7 +1821,14 @@ def _lineup_relation(generator, group):
 
 
 def _frame_candidates(
-    atoms, single_scores, g6_proposals, *, hybrid=True, refill=True, contrast=True
+    atoms,
+    single_scores,
+    g6_proposals,
+    *,
+    hybrid=True,
+    refill=True,
+    contrast=True,
+    stable=True,
 ):
     """Slot joins and dense retrieval. Bound both fan-out and retained proposals."""
     by_id = {a["atom_id"]: a for a in atoms}
@@ -1806,6 +1885,7 @@ def _frame_candidates(
             bucket,
             propose,
             refill=hybrid and refill and (contrast or not gen.startswith("G5")),
+            stable=stable,
         )
         if not hybrid or len(bucket) <= 2 or not gen.startswith("G1"):
             continue
@@ -1818,7 +1898,9 @@ def _frame_candidates(
                 relation = _lineup_relation(gen, [*group, b])
                 if propose(relation, group + [b]):
                     group.append(b)
-    for a, b in _dense_neighbors(atoms, contrast=hybrid and refill and contrast):
+    for a, b in _dense_neighbors(
+        atoms, contrast=hybrid and refill and contrast, stable=stable
+    ):
         propose("G6_llm_scout", [a, b])
     for prop in g6_proposals or []:
         ids = prop.get("atom_ids") or []
@@ -2008,12 +2090,17 @@ def _shortlist_atoms(
     lineups=True,
     contrast=True,
     protect=True,
+    stable=True,
 ):
     """Pure Stage 0 selection. No receipts, grades or provider calls."""
     from .stage_batches import _build_matched_random_controls, _select_batch_2_combos
 
     if limit <= 0:
         return []
+    stable = stable and not development_panel and contrast and refill
+    if stable:
+        # Same order for representatives, anchors and both seeded control pools.
+        atoms = sorted(atoms, key=lambda a: a["atom_id"])
     reserved = min(12, limit // 5)
     alternatives = [] if refill and lineups and not development_panel else None
     proposals = _rank_atoms(
@@ -2025,6 +2112,7 @@ def _shortlist_atoms(
         refill=refill,
         alternatives=alternatives,
         contrast=contrast,
+        stable=stable,
     )
 
     if not reserved or not proposals:
@@ -2196,6 +2284,7 @@ def _rank_atoms(
     hybrid=True,
     refill=True,
     contrast=True,
+    stable=True,
     alternatives=None,
     protect_study=False,
 ):
@@ -2216,6 +2305,7 @@ def _rank_atoms(
             hybrid=hybrid,
             refill=refill,
             contrast=contrast,
+            stable=stable,
         )
     else:
         candidates = _legacy_candidates(
@@ -2459,6 +2549,9 @@ def _combo_feature_vector(
     ):
         raw = feats.get(key)
         vec.append(float(raw) / scale if raw is not None else 0.0)
+    from .topic_priors import NAMES
+
+    vec.extend(float(feats.get("lp_" + key, 0.0)) for key in NAMES)
     vec.append(float(w1_score) / 5.0)
     return vec
 

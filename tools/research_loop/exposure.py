@@ -11,7 +11,10 @@ from .split_guard import story_components
 def _grader_key(grader):
     return (
         "*"
-        if not grader or grader.lower() in ("unknown", "grader:unknown")
+        if not isinstance(grader, str)
+        or not grader
+        or grader != grader.strip()
+        or grader.lower() in ("unknown", "grader:unknown")
         else sha256_json(["exposure", grader])
     )
 
@@ -130,7 +133,7 @@ def offer_components(
     applicable = {
         (grader, identity)
         for grader, identity in bindings
-        if grader_id is None or grader in ("*", audience)
+        if audience == "*" or grader in ("*", audience)
     }
     seen.update(
         identity for _, identity in applicable if not identity.startswith("fun:")
@@ -146,61 +149,46 @@ def offer_components(
                 raise ValueError("unresolved prior exposure")
             seen.add(stories[aid])
 
-    # Comparison eligibility is a property of the whole. Prior exposure is
-    # a property of each individual member. Never read a sealed outcome.
+    def applies(grader):
+        # Missing or contradictory attribution is an exposure for everyone.
+        # It never becomes a preference for any named grader.
+        return audience == "*" or _grader_key(grader) in ("*", audience)
+
     if conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name='comparison_exposure' AND type='table'"
     ).fetchone():
-        add_members(
-            [
-                r[0]
-                for r in conn.execute(
-                    """SELECT atom_id FROM comparison_exposure WHERE
-               ? IS NULL OR grader_id=? OR lower(grader_id) IN ('unknown','grader:unknown')""",
-                    (grader_id, grader_id),
-                )
-            ]
-        )
-    # The structural index may be absent for historical comparisons.
-    for left, right in conn.execute(
-        """SELECT atom_ids_json, right_atom_ids_json
-           FROM unified_judgments WHERE surface='label_fun_choice'
-             AND (? IS NULL OR grader_id=? OR lower(grader_id) IN ('unknown','grader:unknown'))""",
-        (grader_id, grader_id),
-    ):
-        for value in (left, right):
-            if value is not None:
-                add_members(json.loads(value))
+        for grader, atom in conn.execute(
+            "SELECT grader_id,atom_id FROM comparison_exposure"
+        ):
+            if applies(grader):
+                add_members([atom])
 
-    # Only the checked parent whole is intentionally revisited in Batch 3.
-    # Every unrelated offer still blocks a child, including a right-side alias.
     if component_parent is not None and (
         current_batch != 3
         or component_parent["batch"] != 2
+        or audience == "*"
         or component_parent["grader_id"] != grader_id
     ):
         raise ValueError("invalid component parent")
-    for story, left, right, slate in conn.execute(
-        """SELECT story_cluster_id,atom_ids_json,right_atom_ids_json,slate_id
-           FROM unified_judgments WHERE is_sealed_eval=0 AND (? IS NULL OR grader_id=?)""",
-        (grader_id, grader_id),
+    # Only structural columns, including the development partner of a
+    # reserved or unusable comparison. Do not read any sealed responses.
+    for grader, story, left, right, slate in conn.execute(
+        """SELECT grader_id,story_cluster_id,atom_ids_json,right_atom_ids_json,slate_id
+           FROM unified_judgments"""
     ):
-        if component_parent and slate == component_parent["assignment_id"]:
+        if not applies(grader):
+            continue
+        if (
+            component_parent
+            and grader == grader_id
+            and slate == component_parent["assignment_id"]
+        ):
             continue
         if story:
             seen.add(story)
-        add_members(json.loads(left))
-        if right is not None:
-            add_members(json.loads(right))
-    # A mixed bundle with a reserved first member must still exclude every
-    # exposed development partner. Read membership only, never the response.
-    for (members,) in conn.execute(
-        """SELECT atom_ids_json FROM unified_judgments
-           WHERE is_sealed_eval=1 AND json_array_length(atom_ids_json)>1
-             AND (? IS NULL OR grader_id=? OR lower(grader_id) IN ('unknown','grader:unknown'))""",
-        (grader_id, grader_id),
-    ):
-        add_members(json.loads(members))
+        for members in (left, right):
+            if members is not None:
+                add_members(json.loads(members))
     # Count an earlier offer even when it has no answers. Do not treat the
     # current frozen assignment as its own previous exposure on an exact retry.
     for i in range(1, 6):
@@ -213,7 +201,7 @@ def offer_components(
             study = json.loads(record[0])
             if i == 2 and component_parent == study:
                 continue
-            if grader_id is not None and study["grader_id"] != grader_id:
+            if not applies(study.get("grader_id")):
                 continue
             for c in study["cards"]:
                 add_members(c["atom_ids"])

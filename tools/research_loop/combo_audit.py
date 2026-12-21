@@ -15,15 +15,18 @@ def _held_scores(rows, i, j):
     if fit["status"] != "ok":
         return None
     return tuple(
-        model._raw(rows[k]["generator"], {}, rows[k]["w1_score"]) for k in (i, j)
+        model._raw(
+            rows[k]["generator"], rows[k].get("feature_dict", {}), rows[k]["w1_score"]
+        )
+        for k in (i, j)
     )
 
 
 def leave_pair_out(group):
     """Compare the frozen prior and fitted ranker on the same Great vs Keep pairs.
 
-    Only operator and the frozen five-button score are available in the
-    assignment. Do not reconstruct other feature values after grading.
+    Earlier studies have only the operator and frozen five-button score.
+    Use additional features only if bound before the first offer.
     """
     rows = []
     ids = set()
@@ -45,6 +48,7 @@ def leave_pair_out(group):
                 "generator": c["generator"],
                 "w1_score": prior["w1_score"],
                 "prior": prior["utility_score"],
+                "feature_dict": c.get("fresh_v1", {}).get("features", {}),
                 "answer": grade,
             }
         )

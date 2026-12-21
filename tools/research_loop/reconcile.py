@@ -1280,10 +1280,21 @@ def reconcile_all_grades(
             _checked_answer(row, _FUN_CHOICE_RAW_TO_CANON)
             # An exposure survives a sealed partner, an unmatched partner or a
             # failed wording check. This index has no answer or holdout label.
-            original = _served_card(row, "compare_pair").get("comparison")
-            for evidence in (row, original):
-                if not isinstance(evidence, dict):
-                    continue
+            # A damaged position or display invalidates a vote but does not
+            # erase its structural keys. Never use these for grade admission.
+            records = (
+                row,
+                row.get("shown"),
+                row.get("served_card"),
+                row.get("served_card_json"),
+            )
+            for evidence in (
+                part
+                for record in records
+                if isinstance(record, dict)
+                for part in (record, record.get("comparison"))
+                if isinstance(part, dict)
+            ):
                 for side in ("left_keys", "right_keys"):
                     keys = evidence.get(side)
                     if isinstance(keys, list):
@@ -1362,12 +1373,28 @@ def reconcile_all_grades(
                 )
             )
 
+        from tools.ranking import arena
+
+        turns = []
+
+        def add_turn(row):
+            key, item = arena.read_turn(row)
+            turns.append((key, item, row["expert"]))
+
         # Source 6: ranking_grades.json (228 discover slate grades)
         p6 = Path(cfg["ranking_grades"])
         if p6.exists():
             doc = json.loads(p6.read_text(encoding="utf-8"))
             n = 0
-            for row in _export_rows(doc, "grades"):
+            rows = (
+                arena.document_rows(doc)
+                if doc.get("surface") == arena.SURFACE
+                else _export_rows(doc, "grades" if "grades" in doc else "rows")
+            )
+            for row in rows:
+                if row.get("surface") == arena.SURFACE:
+                    add_turn(row)
+                    continue
                 special = _add_mixed_or_claim(row, p6)
                 if special is not None:
                     n += special
@@ -1413,6 +1440,9 @@ def reconcile_all_grades(
             doc = json.loads(p7.read_text(encoding="utf-8"))
             n = 0
             for row in _export_rows(doc, "rows"):
+                if row.get("surface") == arena.SURFACE:
+                    add_turn(row)
+                    continue
                 special = _add_mixed_or_claim(row, p7)
                 if special is not None:
                     n += special
@@ -1513,6 +1543,11 @@ def reconcile_all_grades(
         ]
         placeholders = ",".join("?" for _ in cols)
         with conn:
+            if turns:
+                arena.store_turns(conn, turns)
+                sources_loaded[arena.SURFACE] = len(
+                    {(k, turn["served_card"]["duel_id"]) for k, turn, _ in turns}
+                )
             conn.execute("""CREATE TABLE IF NOT EXISTS comparison_keys(
                 grader_key TEXT NOT NULL, identity TEXT NOT NULL,
                 PRIMARY KEY(grader_key,identity)) WITHOUT ROWID""")

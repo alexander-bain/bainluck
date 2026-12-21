@@ -558,7 +558,7 @@ def test_protecting_selected_questions_from_the_control_draw(templates):
     rows = mixed_panel(templates, 472)
 
     def selected(protect):
-        shortlist = engine._shortlist_atoms(rows, 300, 0, protect=protect)
+        shortlist = engine._shortlist_atoms(rows, 300, 0, protect=protect, stable=False)
         ids = [k for c in shortlist for k in c.atom_ids]
         assert len(ids) == len(set(ids)) and len(shortlist) <= 300
         return _select_batch_2_combos(
@@ -574,3 +574,63 @@ def test_protecting_selected_questions_from_the_control_draw(templates):
     assert sum(len(s["candidate"].atom_ids) > 2 for s in early) <= sum(
         len(s["candidate"].atom_ids) > 2 for s in protected
     )
+
+
+def _buried(templates, kind, seed):
+    rows = _contrast_rows(templates, kind, seed)
+    a, b = rows[0], rows[-1]
+    if kind == "G6":
+        a["life_domain"] = b["life_domain"]
+        for i, x in enumerate(rows):
+            lead = b if i >= 13 else a
+            x["life_domain"] = a["life_domain"]
+            x["parent_group_id"] = str(int(i >= 13))
+            if x not in (a, b):
+                x["parent_group_id"] = str(int(i < 13))
+                x["stakes_score"] = 2
+                x["_vector"] = (a if lead is b else b)["_vector"]
+        return rows
+    b["atom_id"] = "z"
+    for i, x in enumerate(sorted(rows[1:-1], key=lambda a: a["atom_id"])):
+        if i % 2:
+            x["predicate_family"] = a["predicate_family"]
+            x["life_domain"] = b["life_domain"]
+    return rows
+
+
+@pytest.mark.parametrize("kind", ["G5a", "G5b", "G6"])
+def test_structural_collisions_are_skipped_before_cutoff(templates, kind):
+    from itertools import combinations
+
+    gen = {
+        "G5a": "G5a_contested_yardstick",
+        "G5b": "G5b_longshot_yardstick",
+        "G6": "G6_llm_scout",
+    }[kind]
+    for seed in range(4):
+        rows = _buried(templates, kind, seed)
+        expected = {
+            frozenset(m["atom_id"] for m in pair)
+            for pair in combinations(rows, 2)
+            if engine._frame_match(gen, pair) and engine._all_pairs_valid(pair)
+        }
+        assert len(expected) == 1
+        for data in (rows, rows[::-1]):
+            assert {
+                frozenset(c.atom_ids)
+                for c in engine._frame_candidates(data, None, [])
+                if c.generator == gen
+            } == expected
+        assert not any(
+            c.generator == gen
+            for c in engine._frame_candidates(rows, None, [], stable=False)
+        )
+
+
+def test_seed_binds_control_and_member_identity(templates):
+    for seed in range(6):
+        rows = _contrast_rows(templates, "G6", seed)
+        before = engine._shortlist_atoms(rows, 50, 0)
+        random.Random(seed).shuffle(rows)
+        after = engine._shortlist_atoms(rows, 50, 0)
+        assert before and before == after

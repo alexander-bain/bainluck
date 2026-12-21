@@ -357,20 +357,31 @@ def _window_comparison(atoms, limit):
         raise ValueError("No available comparison budget")
     seen = {}
     summary = {}
+    controls = {}
     for label, refill, lineups, contrast in (
         ("previous", False, False, False),
         ("refill", True, False, False),
         ("fuller", True, True, False),
         ("contrast", True, True, True),
+        ("stable", True, True, True),
     ):
         candidates = engine._shortlist_atoms(
-            atoms, limit, 0, refill=refill, lineups=lineups, contrast=contrast
+            atoms,
+            limit,
+            0,
+            refill=refill,
+            lineups=lineups,
+            contrast=contrast,
+            stable=label == "stable",
         )
         selected = _select_batch_2_combos(
             candidates, [], atoms, random.Random(472), require_verified=True
         )
         direct = [r["candidate"] for r in selected if not r["match"]]
         seen[label] = {tuple(sorted(c.atom_ids)) for c in direct}
+        controls[label] = {
+            tuple(sorted(r["candidate"].atom_ids)) for r in selected if r["match"]
+        }
         summary[label] = {
             "shortlisted": len(candidates),
             "selected": len(selected),
@@ -386,6 +397,10 @@ def _window_comparison(atoms, limit):
         "refill_only": len(second - first),
         "fuller_vs_refill_added": len(seen["fuller"] - second),
         "fuller_vs_refill_removed": len(second - seen["fuller"]),
+        "stable_retained": len(seen["stable"] & seen["contrast"]),
+        "stable_added": len(seen["stable"] - seen["contrast"]),
+        "stable_removed": len(seen["contrast"] - seen["stable"]),
+        "stable_controls_retained": len(controls["stable"] & controls["contrast"]),
         "contrast_vs_fuller_added": len(seen["contrast"] - seen["fuller"]),
         "contrast_vs_fuller_removed": len(seen["fuller"] - seen["contrast"]),
         "methods": summary,

@@ -51,6 +51,14 @@ def _quote_cases():
         {
             "named_over": ([("Amber", 0.625), ("Cobalt", 0.445)], [58, 42]),
             "named_under": ([("Amber", 0.625), ("Cobalt", 0.355)], [64, 36]),
+            "absent": (
+                [("Amber", 0.625), ("Cobalt", 0.355), ("Violet", None)],
+                [63, 36],
+            ),
+            "one_percent": (
+                [("Amber", 0.57), ("Cobalt", 0.42), ("Violet", 0.01)],
+                [57, 42],
+            ),
             "half": ([("Yes", 0.565), ("No", 0.435)], [56, 44]),
             "half_reverse": ([("No", 0.435), ("Yes", 0.565)], [56, 44]),
         }
@@ -70,7 +78,6 @@ def feed_values(outcomes, labels):
     preview = [
         {"name": r.name, "id": r.id, "probability": r.current_probability}
         for r in full
-        if r.name in labels
     ]
     _normalize_feed_probabilities(preview, full, mutually_exclusive=True)
     _apply_card_percents(preview, mutually_exclusive=True)
@@ -149,7 +156,7 @@ def test_atomized_choices_survive_reader_compilation(tmp_path, venue):
                 labels = (
                     ["Yes", "No"]
                     if atom["atom_kind"] == "binary_market"
-                    else [x for x, _ in sides]
+                    else [x for x, price in sides if (price or 0) >= 0.015]
                 )
                 assert [r["label"] for r in rows] == labels
                 assert (
@@ -264,6 +271,10 @@ def test_invisible_differences_do_not_create_a_treatment(char):
         {"face": dict(face, prompt_text=f"Which{char} garden?")}
     )
 
+    for base in ("Which,", "Which?", "Which!"):
+        assert visible_key({"face": dict(face, prompt_text=base)}) == visible_key(
+            {"face": dict(face, prompt_text=base + char * 3)}
+        )
     for a, b in (("cafe", "café"), ("☀︎", "☀️"), ("न", "ना")):
         assert visible_key({"face": dict(face, prompt_text=a)}) != visible_key(
             {"face": dict(face, prompt_text=b)}

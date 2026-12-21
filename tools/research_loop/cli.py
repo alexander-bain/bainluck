@@ -159,9 +159,12 @@ def prepare(
                 report = reconcile_all_grades(
                     db, catalog, sources_config=cfg, founder_id=grader_id
                 )
-                if not conn.execute(
-                    "SELECT 1 FROM unified_judgments LIMIT 1"
-                ).fetchone():
+                if (
+                    not report.get("sources_loaded", {}).get("taste_arena_duel")
+                    and not conn.execute(
+                        "SELECT 1 FROM unified_judgments LIMIT 1"
+                    ).fetchone()
+                ):
                     return {"status": "pending_grades"}
                 return report
 
@@ -453,6 +456,7 @@ def _propose(
     top_k_combos: int,
     max_combo_candidates: int,
     grader_id: str | None,
+    fresh_evidence: dict | None = None,
 ) -> dict:
     """Keep verified controls together with their candidates. Never stage an offline guess."""
     from tools.research_loop.combo_engine import semantic_shortlist
@@ -473,6 +477,7 @@ def _propose(
         combo_candidates=ranked[: min(max_combo_candidates, top_k_combos)],
         control_combo_candidates=controls,
         require_verified=True,
+        fresh_evidence=fresh_evidence,
     )
     if any(
         result[name].get("count", 0) != 50 and result[name].get("status") != "evaluated"
@@ -548,6 +553,15 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
         p.add_argument("--out-dir", type=Path, required=True)
         return p
 
+    recovery = command(
+        "resume-proposal", "Recover original proposal artifacts without reranking"
+    )
+    recovery.add_argument("--batch", type=int, choices=(1, 2), required=True)
+    fresh = command(
+        "propose-fresh", "Offline shared-inventory ranking trial with verified pairs"
+    )
+    fresh.add_argument("--evidence", type=Path, required=True)
+    fresh.add_argument("--grader-file", type=Path, required=True)
     command("status", "Inspect coverage, ledger counts and stage receipts read-only")
     build = command(
         "prepare",
@@ -649,6 +663,28 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
 
 
 def _dispatch(args: argparse.Namespace) -> dict:
+    if args.cmd == "resume-proposal":
+        from .stage_batches import resume_proposal
+
+        with writer(args.out_dir) as (db, conn):
+            return resume_proposal(conn, db.parent, args.batch)
+    if args.cmd == "propose-fresh":
+        from .prospective import _read
+
+        evidence = _read(_private_file(args.evidence))
+        with writer(args.out_dir) as (db, conn):
+            return stage(
+                conn,
+                args.cmd,
+                lambda: _propose(
+                    db,
+                    conn,
+                    top_k_combos=300,
+                    max_combo_candidates=300,
+                    grader_id=_grader(args.grader_file),
+                    fresh_evidence=evidence,
+                ),
+            )
     if args.cmd == "status":
         return status(args.out_dir)
     if args.cmd == "prepare":

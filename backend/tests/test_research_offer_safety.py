@@ -461,7 +461,12 @@ def test_previously_unresolved_comparisons_block_both_sides_on_return(
                 if reverse:
                     left, right = right, left
                 row["shown"]["comparison"].update(left_keys=[left], right_keys=[right])
-                if j % 2:
+                row["position"] = row["shown"]["position"] = j + 1
+                if j == 0:
+                    row["shown"]["position"] = 2
+                elif j == 2:
+                    row["shown"]["card"] = None
+                elif j % 2:
                     # Even an unusable ballot must not erase a prior exposure.
                     row["shown"]["card"]["card_b"]["titles"] = []
                 rows.append(row)

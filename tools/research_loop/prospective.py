@@ -164,6 +164,7 @@ def record_proposal(conn, proposal, entries, blind, stamp):
                 ),
                 "acquisition_arm": entry["acquisition_arm"],
                 "sampling_propensity": entry["sampling_propensity"],
+                **({"fresh_v1": entry["fresh_v1"]} if "fresh_v1" in entry else {}),
                 "predictions": forecasts[key],
             }
         )
@@ -455,8 +456,13 @@ def _position_balance(cards, batch):
         )
     blocks = defaultdict(list)
     parity = defaultdict(list)
-    for c in ordered:
+    for index, c in enumerate(ordered):
         if c.get("block_id"):
+            if (
+                blocks[c["block_id"]]
+                and ordered[index - 1].get("block_id") != c["block_id"]
+            ):
+                return False  # Complementary chunks can confound style with order.
             blocks[c["block_id"]].append(
                 (c["shown_wording_style"], c["difficulty"], len(c["atom_ids"]) == 2)
             )
@@ -536,6 +542,25 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
             )
     if batch in (1, 2):
         _check_model_ranks(cards, batch)
+        from .fresh_trial import PAIR_QUOTAS, validate
+
+        fresh = validate(cards, batch)
+        if fresh:
+            record = cards[0]["fresh_v1"]
+            _require(
+                record["grader_sha256"] == sha256_json(plan["grader_id"])
+                and record["snapshot_id"] == plan["snapshot_id"],
+                "different trial population",
+            )
+            if batch == 2:
+                first = _get(conn, "proposal:" + BATCH_1_ID) or []
+                _require(
+                    first
+                    and validate(first, 1)
+                    and first[0]["fresh_v1"]["input_sha256"] == record["input_sha256"]
+                    and sum(c["fresh_v1"]["exception"] for c in first + cards) <= 2,
+                    "different inventory or exception budget",
+                )
     if batch == 1:
         for c in cards:
             atom = conn.execute(
@@ -622,16 +647,20 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
         if len(cards) == 50:
             _require(
                 Counter(c["acquisition_arm"] for c in cards)
-                == {
-                    "G1": 6,
-                    "G1b": 4,
-                    "G2": 8,
-                    "G3": 6,
-                    "G4": 6,
-                    "G5": 8,
-                    "G6": 6,
-                    "matched_random_control": 6,
-                },
+                == (
+                    PAIR_QUOTAS
+                    if fresh
+                    else {
+                        "G1": 6,
+                        "G1b": 4,
+                        "G2": 8,
+                        "G3": 6,
+                        "G4": 6,
+                        "G5": 8,
+                        "G6": 6,
+                        "matched_random_control": 6,
+                    }
+                ),
                 "missing combination arm",
             )
         return
@@ -1118,6 +1147,23 @@ def _report(conn, batch, answers):
     result["by_shape"] = {
         shape: _measure(rows) for shape, rows in shapes.items() if batch != 4
     }
+    if batch in (1, 2) and any("fresh_v1" in c for c, g in answers):
+        if batch == 2:
+            from .fresh_trial import report
+
+            result["fresh_trial"] = report(answers)
+        else:
+            result["structured_by_shape"] = {
+                shape: _measure(
+                    [
+                        (c, g)
+                        for c, g in group
+                        if c["acquisition_arm"] != "random_control"
+                    ]
+                )
+                for shape, group in shapes.items()
+            }
+            result["by_shape_includes_controls"] = True
     result["arm_counts_descriptive_only"] = True
     result["arms"] = [
         {"shape": shape, "arm": arm, "counts": dict(hist)}

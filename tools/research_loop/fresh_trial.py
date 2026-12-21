@@ -1,0 +1,336 @@
+"""Same-inventory prospective trial. No network, guesses about freshness or retrospective scores."""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from decimal import Decimal
+
+from .eval_harness import _roc_auc, judged_prefixes, exact_discordant_permutation_test
+from .schema import sha256_json
+from .split_guard import subject_keys
+from .topic_priors import features
+
+# 40 two-way questions, ten matched shuffles. No change to the older study.
+PAIR_QUOTAS = {
+    "G1": 6,
+    "G1b": 4,
+    "G2": 7,
+    "G3": 5,
+    "G4": 6,
+    "G5": 7,
+    "G6": 5,
+    "matched_random_control": 10,
+}
+RUBRIC = ("snap", "humor", "lift", "play")
+METHODS = ("prior", "e2", "standalone_agnostic")
+
+
+def tenths(values):
+    """Four 0–4 slots, each measured to one decimal. Never invent a tie-break."""
+    if not isinstance(values, dict) or values.keys() != set(RUBRIC):
+        raise ValueError("incomplete whole-card rubric")
+    score = 0
+    for value in values.values():
+        if type(value) not in (int, float) or not 0 <= value <= 4:
+            raise ValueError("invalid whole-card rubric")
+        x = Decimal(str(value)) * 10
+        if x != int(x):
+            raise ValueError("expected rubric in tenths")
+        score += int(x)
+    return score
+
+
+def identities(row):
+    """All subject spellings share a namespace. Keep unrelated ID types separate."""
+    for field in ("alias_subject_id", "primary_entity", "secondary_entity", "subject"):
+        for token in subject_keys(row.get(field)) - {"unknown"}:
+            yield "subject", token
+    for field in ("raw_title", "canonical_proposition", "title"):
+        for token in subject_keys(row.get(field)):
+            yield "wording", token
+    for field in (
+        "atom_id",
+        "market_id",
+        "parent_group_id",
+        "twin_equivalence_id",
+        "entailment_group_id",
+        "story_cluster_id",
+    ):
+        if row.get(field) is not None and str(row[field]).strip():
+            yield field, str(row[field])
+    if row.get("source") and row.get("external_id"):
+        yield "venue", (row["source"], row["external_id"])
+
+
+class FreshTrial:
+    """Apply roster and exposure checks before selecting either deck."""
+
+    def __init__(self, conn, evidence, components, excluded, grader, now):
+        from .prospective import _time
+
+        [(snapshot, stamp)] = conn.execute(
+            "SELECT snapshot_id,exported_at FROM catalog_snapshots"
+        ).fetchall()
+        if (
+            not grader
+            or evidence["grader_id"] != grader
+            or snapshot != evidence["snapshot_id"]
+            or not _time("2026-12-20T00:00:00Z") <= _time(stamp) <= now
+            or evidence["public_inventory"] is not True
+            or evidence["complete_history"] is not True
+        ):
+            raise ValueError("missing fresh public inventory or prior-wave evidence")
+        through = evidence["through_wave"]
+        history = evidence["waves"]
+        if (
+            type(through) is not int
+            or through < 7
+            or set(history) != {str(i) for i in range(1, through + 1)}
+        ):
+            raise ValueError("missing earlier wave")
+        deny = set()
+        # Include historical reserve members even when they disappeared
+        # before the new inventory, using structural identities only.
+        for wave in [evidence["reserved"], *history.values()]:
+            if not wave or not isinstance(wave, list):
+                raise ValueError("empty prior wave")
+            for member in wave:
+                keys = set(identities(member))
+                if not keys or not any(
+                    k in {"venue", "market_id", "atom_id"} for k, v in keys
+                ):
+                    raise ValueError("unresolved previous member")
+                deny.update(keys)
+        # Include all current members of blocked components. Secondary
+        # names and exact wordings can bridge otherwise unrelated stories.
+        rows = conn.execute(
+            """SELECT m.atom_id,m.story_cluster_id,m.market_id,m.source,m.external_id,m.parent_group_id,
+            m.twin_equivalence_id,m.entailment_group_id,m.alias_subject_id,m.raw_title,m.canonical_proposition,
+            s.primary_entity,s.secondary_entity FROM market_atoms m LEFT JOIN atom_semantics s ON s.atom_id=m.atom_id"""
+        )
+        links = {}
+        adjacent = {}
+        by_id = {}
+        for row in rows:
+            a = dict(row)
+            component = components[a["story_cluster_id"]]
+            by_id[a["atom_id"]] = component
+            keys = set(identities(a))
+            if a["story_cluster_id"] in excluded:
+                deny.update(keys)
+            links.setdefault(component, set()).update(keys)
+            for key in keys:
+                adjacent.setdefault(key, set()).add(component)
+        # Compute connectivity once, not a catalog-square similarity search.
+        blocked = set()
+        while deny:
+            key = deny.pop()
+            for component in adjacent.pop(key, ()):
+                if component not in blocked:
+                    blocked.add(component)
+                    deny.update(links[component])
+        self.allowed = {
+            k
+            for k, stamp0 in evidence["first_public_at"].items()
+            if k in by_id
+            and by_id[k] not in blocked
+            and _time("2026-12-20T00:00:00Z") <= _time(stamp0) <= _time(stamp)
+        }
+        self.scores = evidence["scores"]
+        self.digest = sha256_json(evidence)
+        self.grader = grader
+        self.snapshot = snapshot
+        self.exceptions = set()
+        self.extra = {}
+
+    def prepare(self, rows, *, combo):
+        mainstream, challengers = [], []
+        for key, members in rows:
+            if not all(a["atom_id"] in self.allowed for a in members):
+                continue
+            if combo and len(members) != 2:
+                continue
+            soft = features(members)
+            rare = any(soft.values())
+            score = self.scores.get(key)
+            if score is None:
+                if combo or rare:
+                    continue
+                total = None
+            else:
+                if score["members"] != [m["atom_id"] for m in members]:
+                    raise ValueError("wrong member order in rubric")
+                total = tenths(score["rubric"])
+                if combo and (
+                    type(score["e2"]) not in (float, int) or not 0 <= score["e2"] <= 1
+                ):
+                    raise ValueError("invalid E2 score")
+            if rare:
+                if total < 135:
+                    continue
+                challengers.append((-total, key))
+            else:
+                mainstream.append(key)
+            self.extra[key] = {
+                "input_sha256": self.digest,
+                "features": {
+                    **soft,
+                    **(
+                        {"tier2_" + k: v for k, v in score["rubric"].items()}
+                        if score
+                        else {}
+                    ),
+                },
+                "exception": rare,
+                "tenths": total,
+            }
+        # Bound the exception pool before sampling. The budget is shared by
+        # both decks. No requirement to use a slot or backfill below the bar.
+        for _, key in sorted(challengers)[: max(0, 2 - len(self.exceptions))]:
+            self.exceptions.add(key)
+            mainstream.append(key)
+        return set(mainstream)
+
+    def interleave(self, pool, offset):
+        """Pool nominations in turn within an operator, before display shuffle."""
+        orders = []
+        for method in METHODS:
+
+            def order(c, name=method):
+                key = c.combo_id
+                value = {
+                    "prior": c.score,
+                    "e2": self.scores[key]["e2"],
+                    "standalone_agnostic": self.extra[key]["tenths"],
+                }[name]
+                return -value, key
+
+            orders.append(iter(sorted(pool, key=order)))
+        seen = set()
+        result = []
+        while len(seen) < len(pool):
+            source = orders[(offset + len(seen)) % len(orders)]
+            c = next((c for c in source if c.combo_id not in seen), None)
+            if c is None:
+                raise ValueError("duplicate trial candidate")
+            seen.add(c.combo_id)
+            result.append(c)
+        return result
+
+    def bind(self, entries, combo):
+        for entry in entries:
+            key = entry["combo_id" if combo else "atom_id"]
+            record = dict(
+                self.extra[key],
+                grader_sha256=sha256_json(self.grader),
+                snapshot_id=self.snapshot,
+            )
+            entry["fresh_v1"] = record
+            if combo:
+                record["scores"] = {
+                    "prior": entry["score"],
+                    "e2": self.scores[key]["e2"],
+                    "standalone_agnostic": record["tenths"] / 10,
+                }
+                record["ranks"] = {}
+        if combo:
+            for name in METHODS:
+                ordered = sorted(
+                    entries,
+                    key=lambda e: (-e["fresh_v1"]["scores"][name], e["combo_id"]),
+                )
+                for i, e in enumerate(ordered, 1):
+                    e["fresh_v1"]["ranks"][name] = i
+
+
+def validate(cards, batch):
+    if not any("fresh_v1" in c for c in cards):
+        return False
+    if not all("fresh_v1" in c for c in cards):
+        raise ValueError("partial trial")
+    data = [c["fresh_v1"] for c in cards]
+    if (
+        len({(d["input_sha256"], d["snapshot_id"], d["grader_sha256"]) for d in data})
+        != 1
+        or sum(x["exception"] for x in data) > 2
+    ):
+        raise ValueError("changed trial or exception budget")
+    for c, d in zip(cards, data, strict=True):
+        if (
+            d["tenths"] is not None
+            and tenths({k: d["features"]["tier2_" + k] for k in RUBRIC}) != d["tenths"]
+        ):
+            raise ValueError("changed rubric")
+        if d["exception"] and not 135 <= d["tenths"] <= 160:
+            raise ValueError("exception below rubric threshold")
+        if batch == 2 and (
+            len(c["atom_ids"]) != 2
+            or set(d["scores"]) != set(METHODS)
+            or d["scores"]["standalone_agnostic"] != d["tenths"] / 10
+            or not all(math.isfinite(v) for v in d["scores"].values())
+        ):
+            raise ValueError("incomplete same-pair trial")
+    if batch == 2:
+        for name in METHODS:
+            ordered = sorted(
+                cards, key=lambda c: (-c["fresh_v1"]["scores"][name], c["target_key"])
+            )
+            if [c["fresh_v1"]["ranks"][name] for c in ordered] != list(
+                range(1, len(cards) + 1)
+            ):
+                raise ValueError("changed trial ranks")
+    return True
+
+
+def report(rows):
+    """Score only after the normal bound grade reader and display checks."""
+    if not validate([c for c, g in rows], 2):
+        raise ValueError("missing trial records")
+
+    def metrics(group):
+        result = {"n": len(group), "counts": dict(Counter(g for c, g in group))}
+        great = {c["target_key"] for c, g in group if g == "great"}
+        picks = {}
+        for name in METHODS:
+            order = sorted(group, key=lambda pair: pair[0]["fresh_v1"]["ranks"][name])
+            ordered = [(g, c["fresh_v1"]["scores"][name]) for c, g in order]
+            gk = [(g, s) for g, s in ordered if g in {"great", "keep"}]
+            result[name] = dict(
+                great_auc=_roc_auc(
+                    [int(g == "great") for g, s in ordered], [s for g, s in ordered]
+                ),
+                playable_auc=_roc_auc(
+                    [int(g in {"great", "keep"}) for g, s in ordered],
+                    [s for g, s in ordered],
+                ),
+                great_keep_auc=_roc_auc(
+                    [int(g == "great") for g, s in gk], [s for g, s in gk]
+                ),
+                distinct_scores=len({s for g, s in ordered}),
+                judged_order=judged_prefixes(ordered),
+            )
+            picks[name] = {c["target_key"] for c, g in order[:20]}
+            if len(group) >= 20:
+                hit = len(picks[name] & great)
+                result[name].update(
+                    top20=dict(Counter(g for g, _ in ordered[:20])),
+                    precision_at_20=hit / 20,
+                    recall_at_20=hit / len(great) if great else None,
+                )
+        result["top20_vs_prior"] = {
+            m: exact_discordant_permutation_test(picks["prior"], picks[m], great)
+            for m in METHODS[1:]
+        }
+        return result
+
+    return {
+        "model_only": metrics(
+            [
+                (c, g)
+                for c, g in rows
+                if not c.get("match") and c["generator"] != "matched_random_control"
+            ]
+        ),
+        "all_including_controls": metrics(rows),
+    }

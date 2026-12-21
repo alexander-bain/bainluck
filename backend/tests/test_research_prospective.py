@@ -415,6 +415,13 @@ def test_factorial_and_same_snapshot_discover(warehouse, tmp_path, graded_compon
     for pos, c in enumerate(cards, 1):
         c["position"] = pos
     assert pro._position_balance(cards, 4)
+    chunks = [cards[i : i + 2] for i in range(0, 16, 2)]
+    interleaved = [
+        c for pair in zip(chunks[:4], chunks[4:]) for chunk in pair for c in chunk
+    ]
+    assert not pro._position_balance(
+        [dict(c, position=i) for i, c in enumerate(interleaved, 1)], 4
+    )
     for i in range(2):
         cards.append(
             {
@@ -1543,3 +1550,37 @@ def test_ranked_yield_counts_and_tie_bounds_are_judged_pool_only():
     assert no_great["great_mean_midrank"] is None
     assert no_great["cutoffs"]["10"]["great_recall"] is None
     assert judged_prefixes([("great", 1)] * 7)["great_mean_midrank"] == 4
+
+
+@pytest.mark.parametrize("grader", ["unknown", "grader:unknown", "fixture-a"])
+def test_uncertain_exposure_blocks_every_grader_without_assigning_a_vote(
+    warehouse, grader
+):
+    from tools.research_loop.exposure import offer_components
+    from tools.research_loop.reconcile import reconcile_all_grades
+
+    p = warehouse.parent / "previous.json"
+    write(
+        p,
+        {
+            "grades": [
+                dict(
+                    slate_id="trial",
+                    position=i + 1,
+                    surface="discover",
+                    grader=grader,
+                    grade="interesting",
+                    item_key=f"fun:toy:{i}",
+                )
+                for i in range(50)
+            ]
+        },
+    )
+    reconcile_all_grades(
+        warehouse, warehouse.parent / "none", sources_config={"ranking_grades": p}
+    )
+    with closing(init_warehouse(warehouse)) as db:
+        assert db.execute("SELECT COUNT(*) FROM unified_judgments").fetchone()[0] == 50
+        seen = set(map(str, range(50)))
+        assert seen <= offer_components(db, "fixture-a")[0]
+        assert (seen <= offer_components(db, "fixture-b")[0]) == (grader != "fixture-a")

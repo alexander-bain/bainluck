@@ -60,7 +60,7 @@ def _visible_text(value):
         if "\ufe00" <= ch <= "\ufe0f" and (
             not chars
             or chars[-1].isspace()
-            or (chars[-1].isascii() and chars[-1].isalpha())
+            or (chars[-1].isascii() and chars[-1] not in "#*0123456789")
         ):
             continue
         chars.append(ch)
@@ -346,13 +346,14 @@ def _board_percents(spec, contenders):
         return rendered_card_percents(prices)
     board = json.loads(raw)
     rows = [
-        {"name": name, "probability": _p(price)}
+        {"name": name, "probability": _p(price) if price is not None else None}
         for name, price in board["rows"]
-        if price is not None
     ]
-    rows.sort(key=lambda r: (-r["probability"], r["name"]))
+    rows.sort(
+        key=lambda r: (r["probability"] is None, -(r["probability"] or 0), r["name"])
+    )
     visible = [(r["label"], p) for r, p in zip(contenders, prices, strict=True)]
-    n = min(5, sum(r["probability"] >= 0.015 for r in rows))
+    n = min(5, sum((r["probability"] or 0) >= 0.015 for r in rows))
     expected = [(r["name"], r["probability"]) for r in rows[:n]]
     if not visible or visible != expected or prices[0] != spec["p_market"]:
         raise ValueError("missing or reordered priced contender")
@@ -364,7 +365,8 @@ def _board_percents(spec, contenders):
     preview = rows[: len(visible)]
     if [r["name"] for r in preview] != [label for label, _ in visible]:
         raise ValueError("incomplete normalized preview")
-    percents = _printed_percents(preview)
+    # A hidden or unpriced third option still changes two-row rounding.
+    percents = _printed_percents(rows)[: len(visible)]
     if board["exclusive"] and sum(percents) > 100:
         raise ValueError("inconsistent exclusive display")
     return percents

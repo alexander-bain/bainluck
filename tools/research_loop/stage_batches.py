@@ -453,6 +453,8 @@ def _select_batch_2_combos(
     rng: random.Random,
     *,
     require_verified: bool = False,
+    fresh_pairs: bool = False,
+    trial=None,
 ) -> list[dict[str, Any]]:
     """No repeated story or ingredient across separately presented combinations."""
     selected = []
@@ -542,13 +544,25 @@ def _select_batch_2_combos(
         ("G5", 8),
     )
 
+    if fresh_pairs:
+        from .fresh_trial import PAIR_QUOTAS
+
+        if not require_verified:
+            raise ValueError("fresh trial needs verified controls")
+        quotas = tuple(
+            (prefix, PAIR_QUOTAS[prefix.rstrip("_")]) for prefix, _ in quotas
+        )
+        combo_candidates = [c for c in combo_candidates if len(c.atom_ids) == 2]
+
     def measurable_pair(c):
         return len(c.atom_ids) == 2 and all(
             k in by_id and by_id[k].get("volume_24h") is not None for k in c.atom_ids
         )
 
-    for prefix, n in quotas:
+    for offset, (prefix, n) in enumerate(quotas):
         candidates = [c for c in combo_candidates if c.generator.startswith(prefix)]
+        if trial is not None:
+            candidates = trial.interleave(candidates, offset)
         if prefix == "G5":
             # Only draw extra anchors from the numerical-coincidence quota.
             # Volume is required by both control matches. Never impute it
@@ -574,7 +588,7 @@ def _select_batch_2_combos(
                 all_atoms, [x["candidate"] for x in selected], seen, rng
             )
         )
-    take(controls, 6, "matched_random_control")
+    take(controls, 10 if fresh_pairs else 6, "matched_random_control")
     return selected
 
 
@@ -664,6 +678,7 @@ def stage_batches_1_and_2(
     require_verified: bool = False,
     fixed_baseline: bool = False,
     grader_id: str | None = None,
+    fresh_evidence: dict | None = None,
 ) -> dict[str, Any]:
     """Stage proposals, never human assignments.
 
@@ -704,7 +719,7 @@ def stage_batches_1_and_2(
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("BEGIN IMMEDIATE")
-        from .prospective import _get, _study, record_proposal
+        from .prospective import _get, _put, _study, record_proposal
 
         evaluated = (
             set()
@@ -716,6 +731,21 @@ def stage_batches_1_and_2(
         from .exposure import offer_components
 
         seen_clusters, components = offer_components(conn, grader_id)
+
+        trial = None
+        if fresh_evidence is not None:
+            from .fresh_trial import FreshTrial
+
+            if fixed_baseline or not require_verified:
+                raise ValueError("fresh trial requires verified members")
+            trial = FreshTrial(
+                conn,
+                fresh_evidence,
+                components,
+                seen_clusters,
+                grader_id,
+                datetime.now(UTC),
+            )
 
         def eligible(a: dict[str, Any]) -> bool:
             return (
@@ -734,7 +764,7 @@ def stage_batches_1_and_2(
             ]
         )
         rows = conn.execute(
-            """SELECT m.*,s.primary_entity,s.macro_domain,s.familiarity_score,s.life_domain
+            """SELECT m.*,s.primary_entity,s.macro_domain,s.familiarity_score,s.life_domain,s.geo_state,s.geo_anchor,s.predicate_family,s.primary_entity_type
           FROM market_atoms m LEFT JOIN atom_semantics s ON s.atom_id=m.atom_id
           WHERE m.book_valid AND m.taste_valid AND NOT m.is_sealed_eval
           AND m.cv_fold BETWEEN 0 AND 4 AND m.event_linked=0
@@ -759,6 +789,12 @@ def stage_batches_1_and_2(
             coverage = {_item_atom_id(r) for r in single_rankings.get(name, [])}
             atom_map = {k: v for k, v in atom_map.items() if k in coverage}
 
+        if trial:
+            allowed = trial.prepare(
+                ((k, [a]) for k, a in atom_map.items()), combo=False
+            )
+            atom_map = {k: v for k, v in atom_map.items() if k in allowed}
+
         rng1 = random.Random(SEED_BATCH_1)
         rng2 = random.Random(SEED_BATCH_2)
 
@@ -777,6 +813,15 @@ def stage_batches_1_and_2(
         ]
         for a in all_atoms:
             a["exposure_component"] = components[a["story_cluster_id"]]
+        if trial:
+            crypto = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT atom_id FROM market_atoms WHERE is_crypto=1"
+                )
+            }
+            for a in all_atoms:
+                a["is_crypto"] = int(a["atom_id"] in crypto)
         by_id = {a["atom_id"]: a for a in all_atoms}
         combo_faces = {}
         for c in [*combo_candidates, *(control_combo_candidates or [])]:
@@ -791,12 +836,23 @@ def stage_batches_1_and_2(
         control_combo_candidates = [
             c for c in (control_combo_candidates or []) if c.combo_id in combo_faces
         ]
+        if trial:
+            pool = [*combo_candidates, *control_combo_candidates]
+            allowed = trial.prepare(
+                ((c.combo_id, [by_id[k] for k in c.atom_ids]) for c in pool), combo=True
+            )
+            combo_candidates = [c for c in combo_candidates if c.combo_id in allowed]
+            control_combo_candidates = [
+                c for c in control_combo_candidates if c.combo_id in allowed
+            ]
         b2_selected = _select_batch_2_combos(
             combo_candidates,
             control_combo_candidates,
             all_atoms,
             rng2,
             require_verified=require_verified,
+            fresh_pairs=trial is not None,
+            trial=trial,
         )
 
         if 2 in evaluated:
@@ -902,6 +958,10 @@ def stage_batches_1_and_2(
                     "w1_predicted_grade": c.w1_predicted_grade,
                 }
             )
+
+        if trial:
+            trial.bind(b1_key_entries, False)
+            trial.bind(b2_key_entries, True)
 
         # An earlier locked proposal always retains its original schema.
         # No shadow predictions are reconstructed after first exposure.
@@ -1034,12 +1094,61 @@ def stage_batches_1_and_2(
                 )
                 logged += len(rows)
             proposal = record_proposal(conn, batch, entries, cards, stamp)
+            if not fixed_baseline and not original:
+                # Transactional recovery after a crash between commit and file publication.
+                # Never retrofit new predictions or rendering fields onto old proposals.
+                _put(
+                    conn,
+                    "first_inputs:" + batch,
+                    {"entries": entries, "cards": cards},
+                    stamp,
+                )
             publish.append((i, batch, entries, cards, arms, stamp, digest, proposal))
         conn.commit()
     finally:
         conn.close()
 
     result = {"predictions_logged": logged, **pending}
+    return _publish(out_dir, result, publish, fixed_baseline)
+
+
+def resume_proposal(conn, out_dir, batch):
+    """Recover committed proposal artifacts without refitting, rescoring or redrawing."""
+    from .prospective import _get, _study, record_proposal
+
+    _ensure_outside_git_repo(out_dir)
+    if batch not in (1, 2) or _get(conn, _study(batch)):
+        raise ValueError("expected a pre-offer proposal")
+    name, seed = (
+        (BATCH_1_ID, SEED_BATCH_1) if batch == 1 else (BATCH_2_ID, SEED_BATCH_2)
+    )
+    original = _get(conn, "first_inputs:" + name)
+    if not original or not _get(conn, "proposal:" + name):
+        raise ValueError("original proposal inputs unavailable")
+    cards, entries = original["cards"], original["entries"]
+    rows = [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT * FROM prospective_predictions WHERE batch_id=? ORDER BY prediction_id",
+            (name,),
+        )
+    ]
+    if len(cards) != 50 or len(entries) != 50 or not rows:
+        raise ValueError("incomplete proposal")
+    stamp = rows[0][3]
+    manifest = sha256_json({"batch_id": name, "seed": seed, "cards": cards})
+    digest = sha256_json(
+        [entries, stamp, [list(r[:3]) + [manifest] + list(r[5:]) for r in rows]]
+    )
+    if any(r[3] != stamp or r[4] != digest for r in rows):
+        raise ValueError("changed first proposal")
+    proposal = record_proposal(conn, name, entries, cards, stamp)
+    arms = dict(Counter(e["acquisition_arm"] for e in entries))
+    restored = (batch, name, entries, cards, arms, stamp, digest, proposal)
+    return _publish(out_dir, {"predictions_logged": 0}, [restored], False)
+
+
+def _publish(out_dir, result, publish, fixed_baseline):
     for i, batch, entries, cards, arms, stamp, digest, proposal in publish:
         name, seed, render = (
             ("singles", SEED_BATCH_1, _render_batch_1_preview_md)

@@ -1655,9 +1655,14 @@ def _category_prior(item: MarketItem) -> float:
 
 
 def extract_low_prior_flags(item: MarketItem) -> dict[str, float]:
-    """Return the 11 founder low-prior standalone category flags (soft features only)."""
+    """Combine source taxonomy and rubric-independent soft model features."""
+    from .topic_priors import flags
+
     hay = f"{item.canonical_proposition} {item.raw_title} {item.category or ''} {item.llm_sport_category or ''}"
-    return {name: (1.0 if pat.search(hay) else 0.0) for name, pat in LOW_PRIOR_PATTERNS}
+    prior = flags(item)
+    for name, pat in LOW_PRIOR_PATTERNS:
+        prior[name] = max(prior.get(name, 0.0), float(bool(pat.search(hay))))
+    return prior
 
 
 def _row_slice(mat: Any, idxs: Sequence[int]) -> Any:
@@ -2002,7 +2007,7 @@ class E1_SingleStack(BaseRanker):
         add("has_year_202x", 1.0 if _YEAR_202X_RE.search(title) else 0.0)
         add("has_numeric_dollar_or_pct", 1.0 if _NUM_DOLLAR_PCT_RE.search(title) else 0.0)
 
-        # 6. 11 Founder Low-Prior Standalone Category Flags (soft regularized features)
+        # 6. Founder Low-Prior Standalone Category Flags (soft regularized features)
         lp_flags = extract_low_prior_flags(item)
         for fname, fval in lp_flags.items():
             add(f"lp_{fname}", fval)
