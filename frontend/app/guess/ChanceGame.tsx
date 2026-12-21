@@ -147,15 +147,16 @@ function boardEntryDisagrees(
   if (typeof row.points === "number" && Number.isFinite(row.points) && row.points !== expectedScore) {
     return true;
   }
-  if (
-    Array.isArray(expectedStepPoints) &&
-    Array.isArray(row.step_points) &&
-    row.step_points.length === pack.steps.length &&
-    row.step_points.some(
-      (val, idx) => typeof val === "number" && Number.isFinite(val) && val !== expectedStepPoints[idx],
-    )
-  ) {
-    return true;
+  if (Array.isArray(expectedStepPoints)) {
+    if (
+      !Array.isArray(row.step_points) ||
+      row.step_points.length !== pack.steps.length ||
+      row.step_points.some(
+        (val, idx) => typeof val !== "number" || !Number.isFinite(val) || val !== expectedStepPoints[idx],
+      )
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -2848,6 +2849,9 @@ export default function ChanceGame({
 
   const markPackChanged = useCallback(
     (options?: { hideScores?: boolean }) => {
+      submitGenRef.current += 1;
+      renameReqGenRef.current += 1;
+      setRenameBusy(false);
       saveStatusRef.current = "pack_changed";
       setSaveStatus("pack_changed");
       setSaveError(DAILY_PACK_CHANGED_COPY);
@@ -2917,7 +2921,8 @@ export default function ChanceGame({
       if (Boolean(playedPackVersionRef.current || meta.packVersion)) {
         if (meta.points !== totalPoints(pack, localPlayer)) return true;
         if (
-          meta.stepPoints &&
+          !meta.stepPoints ||
+          meta.stepPoints.length !== pack.steps.length ||
           meta.stepPoints.some((val, idx) => val !== stepScore(pack, localPlayer, idx).points)
         ) {
           return true;
@@ -5046,7 +5051,7 @@ export default function ChanceGame({
         applyLocalName(nextName, null);
         return true;
       }
-      if (renameBusy) return false;
+      if (renameBusy || packChangedRef.current || restoreVersionMismatchRef.current) return false;
       const startSubmitGen = submitGenRef.current;
       const reqGen = ++renameReqGenRef.current;
       if (options?.optimisticLocal) {
@@ -5058,7 +5063,12 @@ export default function ChanceGame({
           entry_key: targetEntryKey,
           nickname: nextName,
         });
-        if (reqGen !== renameReqGenRef.current || startSubmitGen !== submitGenRef.current) {
+        if (
+          reqGen !== renameReqGenRef.current ||
+          startSubmitGen !== submitGenRef.current ||
+          packChangedRef.current ||
+          restoreVersionMismatchRef.current
+        ) {
           return false;
         }
         const respVersion = normalizePackVersion(resp.pack_version);
