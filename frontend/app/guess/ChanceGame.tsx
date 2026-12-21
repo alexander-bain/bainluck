@@ -4185,6 +4185,11 @@ export default function ChanceGame({
                   markPackChanged({ hideScores: true });
                   return;
                 }
+                lastLoadedGroupBoardRef.current = {
+                  groupCode: code,
+                  entries: resp.entries,
+                  packVersion: respVersion,
+                };
                 applyStoredBoardResponse(resp.entries, resp.pack_version);
                 const finalNick = matched?.nickname ?? candidateNick;
                 const finalId = resp.entry_id ?? matched?.entry_id ?? null;
@@ -6629,7 +6634,10 @@ export default function ChanceGame({
             </p>
             <button
               type="button"
-              onClick={() => void submitFinishedPlayers(groupCode, game.here)}
+              onClick={() => {
+                localInteractionGenRef.current += 1;
+                void submitFinishedPlayers(groupCode, game.here);
+              }}
               disabled={saveStatus === "saving"}
               data-testid="add-my-game-btn"
               className={`${PRIMARY} mt-3`}
