@@ -538,7 +538,9 @@ def _build_preview_rows(
     mode: str,
 ) -> list[dict[str, Any]]:
     if len(raw_options) > _MAX_PREVIEW_ROWS:
-        raw_options = raw_options[:_MAX_PREVIEW_ROWS]
+        raise ValueError(
+            f"Too many options ({len(raw_options)}); maximum allowed is {_MAX_PREVIEW_ROWS}"
+        )
 
     parsed: list[tuple[str, str, Mapping[str, Any]]] = []
     for opt in raw_options:
@@ -616,12 +618,35 @@ def _build_preview_rows(
     return rows
 
 
+def _is_binary_yes_no_rows(rows: Sequence[Mapping[str, Any]]) -> bool:
+    if len(rows) != 2:
+        return False
+    labels = {str(row.get("label") or "").strip().lower() for row in rows}
+    if labels != _YES_NO_SET:
+        return False
+    first, second = rows[0], rows[1]
+    return (
+        first.get("percent") is not None,
+        first.get("display_value") is not None,
+    ) == (
+        second.get("percent") is not None,
+        second.get("display_value") is not None,
+    )
+
+
 def compile_playable_card_draft(
     item: Mapping[str, Any],
     *,
     mode: str = "game_hidden_odds",
+    legacy_v1: bool = False,
 ) -> dict[str, Any]:
-    """Convert a pre-scored market/card mapping into a strict ``private-drafts/v1`` draft."""
+    """Convert a pre-scored market/card mapping into a strict ``private-drafts/v1`` draft.
+
+    When ``mode == "discover"`` and ``legacy_v1`` is ``False`` (default), emits
+    ``source="discover"`` and ``layout="binary"`` / ``"rows"`` matching #16307's
+    extended ``Card`` schema. Pass ``legacy_v1=True`` only when targeting the
+    pre-#16307 ``Card`` schema without ``layout`` or ``source``.
+    """
     if mode not in PLAYABLE_CARD_MODES:
         raise ValueError(
             f"Unsupported mode {mode!r}; expected one of {sorted(PLAYABLE_CARD_MODES)}"
@@ -684,16 +709,21 @@ def compile_playable_card_draft(
             else:
                 footer_note = "At the reveal: Compare your pick with the live market."
 
+    card: dict[str, Any] = {
+        "prompt_text": prompt_text,
+        "sub_text": "",
+        "category": category,
+        "date_line": date_line,
+        "preview_rows": preview_rows,
+        "footer_note": footer_note,
+    }
+    if mode == "discover" and not legacy_v1:
+        card["source"] = "discover"
+        card["layout"] = "binary" if _is_binary_yes_no_rows(preview_rows) else "rows"
+
     draft: dict[str, Any] = {
         "draft_id": draft_id,
-        "card": {
-            "prompt_text": prompt_text,
-            "sub_text": "",
-            "category": category,
-            "date_line": date_line,
-            "preview_rows": preview_rows,
-            "footer_note": footer_note,
-        },
+        "card": card,
     }
     _assert_no_internal_study_labels(draft)
     return draft
@@ -715,10 +745,24 @@ def _deterministic_combo_why_now(
     return f"{count} connected storylines tracked together ({lo}% to {hi}%)."
 
 
+def _normalize_member_identity(raw_val: Any, *, field_name: str) -> str | None:
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, bool):
+        raise ValueError(f"Boolean is not a valid {field_name}")
+    text = _collapse_ws(raw_val)
+    if not text:
+        raise ValueError(f"Empty {field_name} on bundle member")
+    return text
+
+
 def compile_discover_combination_bundle(combo: Mapping[str, Any]) -> dict[str, Any]:
     """Convert a verified multi-market combination into a Discover ``type: 'bundle'`` dict."""
-    if combo.get("tier2_verified") is False:
-        raise ValueError("Refusing to compile unverified combination (tier2_verified=False)")
+    verified = combo.get("tier2_verified")
+    if type(verified) is not bool or verified is not True:
+        raise ValueError(
+            "Refusing to compile unverified combination (tier2_verified must be bool True)"
+        )
 
     source_generator = _collapse_ws(combo.get("source_generator") or combo.get("generator"))
     if source_generator not in ALLOWED_COMBINATION_GENERATORS:
@@ -741,12 +785,30 @@ def compile_discover_combination_bundle(combo: Mapping[str, Any]) -> dict[str, A
     raw_members = combo.get("members") or combo.get("items") or combo.get("markets")
     if not raw_members or not isinstance(raw_members, Sequence) or isinstance(raw_members, (str, bytes)):
         raise ValueError("Combination bundle requires at least 2 unique members")
+    if len(raw_members) > _MAX_PREVIEW_ROWS:
+        raise ValueError(
+            f"Too many combination members ({len(raw_members)}); maximum allowed is {_MAX_PREVIEW_ROWS}"
+        )
 
-    members: list[dict[str, Any]] = []
-    seen_labels: set[str] = set()
+    parsed_members: list[dict[str, Any]] = []
+    seen_market_ids: set[str] = set()
+    seen_atom_ids: set[str] = set()
     for entry in raw_members:
         if not isinstance(entry, Mapping):
-            continue
+            raise ValueError("Each combination bundle member must be a mapping")
+        market_id_key = _normalize_member_identity(entry.get("market_id"), field_name="market_id")
+        atom_id_key = _normalize_member_identity(entry.get("atom_id"), field_name="atom_id")
+        if market_id_key is None and atom_id_key is None:
+            raise ValueError("Bundle member requires a non-empty market_id or atom_id")
+        if market_id_key is not None:
+            if market_id_key in seen_market_ids:
+                raise ValueError(f"Duplicate bundle member market_id: {market_id_key!r}")
+            seen_market_ids.add(market_id_key)
+        if atom_id_key is not None:
+            if atom_id_key in seen_atom_ids:
+                raise ValueError(f"Duplicate bundle member atom_id: {atom_id_key!r}")
+            seen_atom_ids.add(atom_id_key)
+
         raw_label = _collapse_ws(
             entry.get("label")
             or entry.get("title")
@@ -761,22 +823,57 @@ def compile_discover_combination_bundle(combo: Mapping[str, Any]) -> dict[str, A
         marker = _contains_internal_study_marker(label)
         if marker is not None:
             raise ValueError(f"Internal study label {marker!r} forbidden in bundle member")
-        dedupe_key = label.lower()
-        if dedupe_key in seen_labels:
-            continue
         prob = _parse_probability_float(entry)
         if prob is None:
             raise ValueError(f"Bundle member {label!r} is missing probability")
+
+        parsed_members.append(
+            {
+                "label": label,
+                "raw_label": raw_label,
+                "disambiguator": _collapse_ws(
+                    entry.get("disambiguator")
+                    or entry.get("subtitle")
+                    or entry.get("category")
+                ),
+                "probability": prob,
+                "market_id": entry.get("market_id"),
+                "atom_id": entry.get("atom_id"),
+            }
+        )
+
+    label_counts: dict[str, int] = {}
+    for pm in parsed_members:
+        key = pm["label"].lower()
+        label_counts[key] = label_counts.get(key, 0) + 1
+
+    members: list[dict[str, Any]] = []
+    seen_labels: set[str] = set()
+    for pm in parsed_members:
+        label = pm["label"]
+        if label_counts[label.lower()] > 1:
+            disamb = pm["disambiguator"]
+            if not disamb:
+                raise ValueError(f"Duplicate bundle member label: {label!r}")
+            label = _truncate_word_boundary(f"{label} ({disamb})", _MAX_LABEL_LEN)
+            marker = _contains_internal_study_marker(label)
+            if marker is not None:
+                raise ValueError(f"Internal study label {marker!r} forbidden in bundle member")
+        dedupe_key = label.lower()
+        if dedupe_key in seen_labels:
+            raise ValueError(f"Duplicate bundle member label: {label!r}")
         seen_labels.add(dedupe_key)
         member: dict[str, Any] = {
             "label": label,
-            "probability": prob,
+            "probability": pm["probability"],
         }
-        if entry.get("market_id") is not None:
-            member["market_id"] = entry["market_id"]
+        if pm["market_id"] is not None:
+            member["market_id"] = pm["market_id"]
+        if pm["atom_id"] is not None:
+            member["atom_id"] = pm["atom_id"]
         members.append(member)
 
-    if len(members) < 2:
+    if len(members) < 2 or len(members) != len(raw_members):
         raise ValueError("Combination bundle requires at least 2 unique members")
 
     category = _normalize_category(

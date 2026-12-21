@@ -2,15 +2,75 @@
 
 from __future__ import annotations
 
-import pytest
+import itertools
+from typing import Literal
 
-from app.services.private_card_drafts import Draft
+import pytest
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.services.private_card_drafts import Draft, Line
+from app.utils import game_cards_label_batch as game
 from app.utils.exceptional_discover_cards import (
     clean_reader_option_label,
     compile_discover_combination_bundle,
     compile_playable_card_draft,
     select_odd_and_culture_sleepers,
 )
+
+
+class _Pr16307Card(BaseModel):
+    """Mirror of PR #16307's extended Card schema with optional layout/source."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    prompt_text: str = Field(min_length=1, max_length=500)
+    sub_text: str = Field("", max_length=700)
+    category: str = Field("", max_length=60)
+    date_line: str = Field("", max_length=80)
+    preview_rows: list[Line] = Field(default_factory=list, max_length=12)
+    footer_note: str | None = Field(None, max_length=600)
+    layout: Literal["rows", "binary"] | None = None
+    source: Literal["guess", "discover"] | None = None
+
+    @model_validator(mode="after")
+    def check_layout(self):
+        if self.layout == "binary":
+            if len(self.preview_rows) != 2:
+                raise ValueError("Binary cards require exactly two rows.")
+            first, second = self.preview_rows
+            if (first.percent is not None, first.display_value is not None) != (
+                second.percent is not None,
+                second.display_value is not None,
+            ):
+                raise ValueError("Binary rows must use the same representation.")
+        return self
+
+
+class _Pr16307Draft(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=False)
+    draft_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}$")
+    card: _Pr16307Card
+
+
+def _project_pr16307(draft_dict: dict[str, object]) -> dict[str, object]:
+    """Mirror of PR #16307 private_card_drafts._read_import projection."""
+    row = _Pr16307Draft.model_validate(draft_dict)
+    args = row.card.model_dump()
+    explicit_layout = args.pop("layout", None)
+    explicit_source = args.pop("source", None)
+    item = game._game_card_triage_item(
+        item_key=row.draft_id,
+        source=explicit_source or "guess",
+        **args,
+    )
+    if explicit_layout is not None:
+        item["card"]["layout"] = explicit_layout
+    if explicit_source == "discover":
+        item["prompt"] = "Great, keep, fix, dull, or drop this card?"
+        item["card"]["what_to_check"] = [
+            "Would you want to see this card in Discover? Is it clear on one read?"
+        ]
+    return item
 
 FORBIDDEN_INTERNAL_MARKERS = (
     "blind research",
@@ -172,9 +232,12 @@ class TestCompilePlayableCardDraft:
                 {"name": "Beta Studio", "prob": 0.36},
             ],
         }
+        # Default emits #16307 Discover identity (source="discover", layout="rows").
         draft_dict = compile_playable_card_draft(item, mode="discover")
-        draft = Draft.model_validate(draft_dict)
+        draft = _Pr16307Draft.model_validate(draft_dict)
         assert draft.draft_id == "market-7741"
+        assert draft.card.source == "discover"
+        assert draft.card.layout == "rows"
         assert draft.card.category == "Tech & AI"
         assert draft.card.date_line == "Head-to-head"
         assert draft.card.footer_note is None
@@ -184,6 +247,82 @@ class TestCompilePlayableCardDraft:
             ("Beta Studio", 36),
         ]
         _assert_no_forbidden_markers(draft_dict)
+
+        # legacy_v1=True omits layout/source for pre-#16307 Draft schema.
+        legacy_dict = compile_playable_card_draft(item, mode="discover", legacy_v1=True)
+        legacy = Draft.model_validate(legacy_dict)
+        assert "layout" not in legacy_dict["card"]
+        assert "source" not in legacy_dict["card"]
+        assert legacy.card.category == "Tech & AI"
+        _assert_no_forbidden_markers(legacy_dict)
+
+    def test_checker_repro_discover_25_binary_and_25_triple_projection(self) -> None:
+        binary_count = 0
+        triple_count = 0
+        for i in range(25):
+            yn_item = {
+                "draft_id": f"disc-bin-{i}",
+                "prompt_text": f"Will synthetic event {i} resolve Yes?",
+                "category": "culture",
+                "options": [
+                    {"label": "Yes", "probability": 0.55},
+                    {"label": "No", "probability": 0.45},
+                ],
+            }
+            projected = _project_pr16307(compile_playable_card_draft(yn_item, mode="discover"))
+            assert projected["card"]["source"] == "discover"
+            assert projected["card"]["layout"] == "binary"
+            assert projected["prompt"] == "Great, keep, fix, dull, or drop this card?"
+            binary_count += 1
+
+            triple_item = {
+                "draft_id": f"disc-tri-{i}",
+                "prompt_text": f"Who wins synthetic trio race {i}?",
+                "category": "culture",
+                "options": [
+                    {"label": f"Alpha {i}", "probability": 0.50},
+                    {"label": f"Beta {i}", "probability": 0.30},
+                    {"label": f"Gamma {i}", "probability": 0.20},
+                ],
+            }
+            projected_tri = _project_pr16307(
+                compile_playable_card_draft(triple_item, mode="discover")
+            )
+            assert projected_tri["card"]["source"] == "discover"
+            assert projected_tri["card"]["layout"] == "rows"
+            assert projected_tri["prompt"] == "Great, keep, fix, dull, or drop this card?"
+            triple_count += 1
+
+        assert binary_count == 25
+        assert triple_count == 25
+
+    def test_checker_repro_option_counts_2_to_12_kept_and_13_to_15_rejected(self) -> None:
+        for mode in ("game_hidden_odds", "game_with_reveal", "discover"):
+            for n in range(2, 13):
+                item = {
+                    "draft_id": f"opt-{mode}-{n}",
+                    "prompt_text": f"Pick from {n} synthetic options?",
+                    "category": "culture",
+                    "options": [
+                        {"label": f"Choice {idx}", "probability": 0.05}
+                        for idx in range(n)
+                    ],
+                }
+                compiled = compile_playable_card_draft(item, mode=mode)
+                assert len(compiled["card"]["preview_rows"]) == n
+
+            for n in (13, 14, 15):
+                item = {
+                    "draft_id": f"opt-over-{mode}-{n}",
+                    "prompt_text": f"Pick from {n} synthetic options?",
+                    "category": "culture",
+                    "options": [
+                        {"label": f"Choice {idx}", "probability": 0.05}
+                        for idx in range(n)
+                    ],
+                }
+                with pytest.raises(ValueError, match="Too many options"):
+                    compile_playable_card_draft(item, mode=mode)
 
     def test_rejects_placeholder_prompt_and_internal_study_labels(self) -> None:
         base = self._sample_item()
@@ -225,7 +364,9 @@ class TestCompilePlayableCardDraft:
                 {"label": "The Show (Winner: Alpha Category)", "percent": 48, "disambiguator": "Comedy"},
             ],
         }
-        draft = Draft.model_validate(compile_playable_card_draft(item, mode="discover"))
+        draft = _Pr16307Draft.model_validate(compile_playable_card_draft(item, mode="discover"))
+        assert draft.card.source == "discover"
+        assert draft.card.layout == "rows"
         labels = [row.label for row in draft.card.preview_rows]
         assert len(set(labels)) == 2
 
@@ -295,20 +436,21 @@ class TestCompileDiscoverCombinationBundle:
                     "headline": "Valid headline",
                     "tier2_verified": False,
                     "members": [
-                        {"label": "Market A", "probability": 0.2},
-                        {"label": "Market B", "probability": 0.8},
+                        {"label": "Market A", "probability": 0.2, "market_id": 1},
+                        {"label": "Market B", "probability": 0.8, "market_id": 2},
                     ],
                 }
             )
-        with pytest.raises(ValueError, match="at least 2"):
+        with pytest.raises(ValueError, match="Duplicate"):
             compile_discover_combination_bundle(
                 {
                     "source_generator": "G1_parallel_family",
                     "story_key": "story:test",
                     "headline": "Valid headline",
+                    "tier2_verified": True,
                     "members": [
-                        {"label": "Same Market", "probability": 0.2},
-                        {"label": "same market", "probability": 0.2},
+                        {"label": "Same Market", "probability": 0.2, "market_id": 1},
+                        {"label": "same market", "probability": 0.2, "market_id": 2},
                     ],
                 }
             )
@@ -318,9 +460,146 @@ class TestCompileDiscoverCombinationBundle:
                     "source_generator": "G9_unknown",
                     "story_key": "story:test",
                     "headline": "Valid headline",
+                    "tier2_verified": True,
                     "members": [
-                        {"label": "Market A", "probability": 0.2},
-                        {"label": "Market B", "probability": 0.8},
+                        {"label": "Market A", "probability": 0.2, "market_id": 1},
+                        {"label": "Market B", "probability": 0.8, "market_id": 2},
+                    ],
+                }
+            )
+
+    def test_checker_repro_strict_tier2_verified_and_identity_guards(self) -> None:
+        generators = (
+            "G1_parallel_family",
+            "G2_persona_crossroads",
+            "G5b_longshot_yardstick",
+            "G6_llm_scout",
+        )
+        base_members = [
+            {"label": "Alpha Outcome", "probability": 0.15, "market_id": 10},
+            {"label": "Beta Outcome", "probability": 0.30, "market_id": 20},
+            {"label": "Gamma Outcome", "probability": 0.45, "market_id": 30},
+        ]
+        perms = list(itertools.permutations(base_members))
+        assert len(perms) == 6
+
+        # 24/24 pass when tier2_verified is bool True.
+        accepted = 0
+        for gen in generators:
+            for perm in perms:
+                bundle = compile_discover_combination_bundle(
+                    {
+                        "source_generator": gen,
+                        "story_key": "story:synthetic",
+                        "headline": "Three synthetic markets together",
+                        "tier2_verified": True,
+                        "members": list(perm),
+                    }
+                )
+                assert len(bundle["members"]) == 3
+                accepted += 1
+        assert accepted == 24
+
+        # Reject omitted, None, 0, "false" (96/96) plus False, 1, "true".
+        sentinel = object()
+        invalid_flags = (sentinel, None, 0, 1, False, "false", "true")
+        rejected_core = 0
+        for gen in generators:
+            for perm in perms:
+                for flag in invalid_flags:
+                    payload: dict[str, object] = {
+                        "source_generator": gen,
+                        "story_key": "story:synthetic",
+                        "headline": "Three synthetic markets together",
+                        "members": list(perm),
+                    }
+                    if flag is not sentinel:
+                        payload["tier2_verified"] = flag
+                    with pytest.raises(ValueError, match="unverified"):
+                        compile_discover_combination_bundle(payload)
+                    if (
+                        flag is sentinel
+                        or flag is None
+                        or (type(flag) is int and flag == 0)
+                        or flag == "false"
+                    ):
+                        rejected_core += 1
+        assert rejected_core == 96
+
+        # Repeated market_id under 3 distinct labels: 24/24 rejected.
+        dup_mid_rejected = 0
+        for gen in generators:
+            for perm in perms:
+                reused_mid_members = [{**m, "market_id": 999} for m in perm]
+                with pytest.raises(ValueError, match="market_id"):
+                    compile_discover_combination_bundle(
+                        {
+                            "source_generator": gen,
+                            "story_key": "story:synthetic",
+                            "headline": "Three synthetic markets together",
+                            "tier2_verified": True,
+                            "members": reused_mid_members,
+                        }
+                    )
+                dup_mid_rejected += 1
+        assert dup_mid_rejected == 24
+
+        # Repeated label across distinct market_ids: 24/24 rejected (never shrink to 2).
+        dup_lbl_rejected = 0
+        for gen in generators:
+            for perm in perms:
+                m0, m1, m2 = perm
+                repeated_lbl = [m0, {**m1, "label": m0["label"]}, m2]
+                with pytest.raises(ValueError, match="Duplicate"):
+                    compile_discover_combination_bundle(
+                        {
+                            "source_generator": gen,
+                            "story_key": "story:synthetic",
+                            "headline": "Three synthetic markets together",
+                            "tier2_verified": True,
+                            "members": repeated_lbl,
+                        }
+                    )
+                dup_lbl_rejected += 1
+        assert dup_lbl_rejected == 24
+
+        # Repeated atom_id rejected; missing both market_id and atom_id rejected; >12 rejected.
+        with pytest.raises(ValueError, match="atom_id"):
+            compile_discover_combination_bundle(
+                {
+                    "source_generator": "G1_parallel_family",
+                    "story_key": "story:atom_dup",
+                    "headline": "Duplicate atom check",
+                    "tier2_verified": True,
+                    "members": [
+                        {"label": "One", "probability": 0.4, "atom_id": "atom-1"},
+                        {"label": "Two", "probability": 0.6, "atom_id": "atom-1"},
+                    ],
+                }
+            )
+        with pytest.raises(ValueError, match="market_id or atom_id"):
+            compile_discover_combination_bundle(
+                {
+                    "source_generator": "G1_parallel_family",
+                    "story_key": "story:no_id",
+                    "headline": "Missing id check",
+                    "tier2_verified": True,
+                    "members": [
+                        {"label": "One", "probability": 0.4},
+                        {"label": "Two", "probability": 0.6},
+                    ],
+                }
+            )
+        with pytest.raises(ValueError, match="Too many combination members"):
+            compile_discover_combination_bundle(
+                {
+                    "source_generator": "G1_parallel_family",
+                    "story_key": "story:too_many",
+                    "headline": "Too many members check",
+                    "tier2_verified": True,
+                    "members": [
+                        {"label": f"Member {i}", "probability": 0.05, "market_id": i}
+                        for i in range(13)
                     ],
                 }
             )
