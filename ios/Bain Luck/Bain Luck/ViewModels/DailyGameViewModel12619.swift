@@ -85,6 +85,7 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var liveReturnForecastPercent: Int?
     @Published private(set) var postResultAsk: DailyGamePostResultAsk12619 = .challenge
     @Published private(set) var isPracticeReplay: Bool = false
+    @Published private(set) var playedPackVersion: String? = nil
 
     private(set) var restoredAccountGame: DailyGameAccountRead15290.Game?
     @Published private(set) var restoredAccountDaysPlayed: Int?
@@ -671,6 +672,7 @@ final class DailyGameViewModel12619: ObservableObject {
                 return
             }
             edition = loaded
+            playedPackVersion = loaded.packVersion
             let dayPT = loaded.pack.id
             lastAttemptedDayPT = loaded.day ?? dayPT
             if restoreSavedCompletion, await restoreAccountResult(for: loaded.pack) {
@@ -734,6 +736,7 @@ final class DailyGameViewModel12619: ObservableObject {
     private func restore(_ saved: DailyGameReturnPing12619.CompletionSnapshot, pack: DailyGamePack12619) {
         let dayPT = pack.id
         stopClock()
+        playedPackVersion = saved.packVersion
         answers = saved.answers
         cardElapsedSeconds = 0
         let count = max(1, pack.steps.count)
@@ -760,6 +763,18 @@ final class DailyGameViewModel12619: ObservableObject {
         phase = .finished
     }
 
+    /// Clears only the current day's stale local completion/in-progress snapshot and reloads
+    /// today's latest edition without restoring old answers (used after `409 daily_pack_changed`).
+    func startFreshAfterPackChange() async {
+        let staleDay = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT ?? DailyGameBadge625A.pacificDayString()
+        tracker.clearLocalCompletion(for: staleDay)
+        if let packDay = edition?.pack.id, packDay != staleDay {
+            tracker.clearLocalCompletion(for: packDay)
+        }
+        playedPackVersion = nil
+        await load(restoreSavedCompletion: false)
+    }
+
     /// Loads an edition directly (used in deterministic SwiftUI snapshot & unit tests).
     func seedForTesting(
         _ loaded: DailyGameEdition12619,
@@ -779,6 +794,7 @@ final class DailyGameViewModel12619: ObservableObject {
     ) {
         stopClock()
         edition = loaded
+        playedPackVersion = loaded.packVersion
         answers = prefilled
         stepTimes = Array(repeating: 0, count: max(1, loaded.pack.steps.count))
         currentIndex = min(max(0, startAtIndex), max(0, loaded.pack.cards.count - 1))
@@ -1081,7 +1097,8 @@ final class DailyGameViewModel12619: ObservableObject {
                 dayPT: pack.id,
                 answers: answers,
                 timedOutIndices: Array(timedOutIndices).sorted(),
-                stepTimes: submissionStepTimes
+                stepTimes: submissionStepTimes,
+                packVersion: playedPackVersion ?? edition?.packVersion
             )
             if completedCount == pack.cards.count {
                 tracker.saveLocalCompletion(snapshot)

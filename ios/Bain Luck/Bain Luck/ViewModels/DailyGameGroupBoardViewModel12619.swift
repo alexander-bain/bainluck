@@ -11,6 +11,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         case failed(String)
     }
 
+    static let dailyPackChangedMessage = "Today's game was updated. Start a fresh run to post to the board."
+
     @Published private(set) var state: LoadState = .idle
     @Published private(set) var isRefreshing: Bool = false
     @Published private(set) var lastRefreshedAt: Date?
@@ -18,7 +20,9 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     @Published private(set) var isSubmitting: Bool = false
     @Published private(set) var submissionError: String?
     @Published private(set) var lastSubmitWasNameRefusal: Bool = false
+    @Published private(set) var lastSubmitWasPackChanged: Bool = false
     private var lastSubmitHTTPStatusCode: Int?
+    private var submitGeneration: Int = 0
 
     typealias EntryRenamer = @Sendable (String, Int, String, String) async throws -> DailyGameGroupBoardResponse12619
 
@@ -61,6 +65,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     /// reloads and when a background reload fails (`#14763` / Piece 6b).
     func load(groupCode: String, day: String? = nil) async {
         requestNumber += 1
+        submitGeneration += 1
         let currentRequest = requestNumber
         let requestedDay = day ?? DailyGameBadge625A.pacificDayString(for: nowProvider())
         requestedBoard = (groupCode, requestedDay)
@@ -110,7 +115,10 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         groupCode: String,
         submission: DailyGameGroupEntrySubmission12619
     ) async -> DailyGameGroupBoardResponse12619? {
+        submitGeneration += 1
+        let currentSubmit = submitGeneration
         lastSubmitWasNameRefusal = false
+        lastSubmitWasPackChanged = false
         lastSubmitHTTPStatusCode = nil
         guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
             submissionError = "That group link looks invalid."
@@ -118,22 +126,32 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         }
         isSubmitting = true
         submissionError = nil
-        defer { isSubmitting = false }
+        defer {
+            if currentSubmit == submitGeneration {
+                isSubmitting = false
+            }
+        }
         do {
             let requestAtSubmission = requestNumber
             let board = try await submitter(groupCode, submission)
+            guard currentSubmit == submitGeneration else { return nil }
             if requestAtSubmission == requestNumber ||
                 (requestedBoard?.group == board.groupCode && requestedBoard?.day == board.day) {
                 state = .loaded(board)
             }
             return board
         } catch let APIError.httpError(code, body) {
+            guard currentSubmit == submitGeneration else { return nil }
             lastSubmitHTTPStatusCode = code
-            lastSubmitWasNameRefusal = Self.isNicknameRefusalResponse(statusCode: code, body: body)
+            let isPackChanged = Self.isDailyPackChangedResponse(statusCode: code, body: body)
+            lastSubmitWasPackChanged = isPackChanged
+            lastSubmitWasNameRefusal = !isPackChanged && Self.isNicknameRefusalResponse(statusCode: code, body: body)
             submissionError = Self.readerSafeSubmitError(statusCode: code, body: body)
             return nil
         } catch {
+            guard currentSubmit == submitGeneration else { return nil }
             lastSubmitHTTPStatusCode = nil
+            lastSubmitWasPackChanged = false
             submissionError = "Could not add your score right now."
             return nil
         }
@@ -149,7 +167,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         incomingGroupCode: String?,
         boardName: String,
         store: DailyGameGroupStore12619,
-        generator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode
+        generator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode,
+        packVersion: String? = nil
     ) async -> (groupCode: String, posted: Bool, blockedByNameError: Bool) {
         if let incomingGroupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(incomingGroupCode) {
             store.saveKeptGroupCode(incomingGroupCode)
@@ -162,7 +181,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             stepTimes: stepTimes,
             groupCode: code,
             boardName: boardName,
-            store: store
+            store: store,
+            packVersion: packVersion
         )
         return (code, result.posted, result.blockedByNameError)
     }
@@ -174,7 +194,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         stepTimes: [Int],
         groupCode: String,
         boardName: String,
-        store: DailyGameGroupStore12619
+        store: DailyGameGroupStore12619,
+        packVersion: String? = nil
     ) async -> (posted: Bool, blockedByNameError: Bool) {
         guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
             submissionError = "That group link looks invalid."
@@ -206,7 +227,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 day: dayPT,
                 nickname: cleanedName,
                 answers: answers,
-                stepTimes: stepTimes
+                stepTimes: stepTimes,
+                packVersion: packVersion
             )
         )
         if let board {
@@ -222,7 +244,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             return (true, false)
         }
         let rejectedByClientError = lastSubmitHTTPStatusCode.map { (400..<500).contains($0) } ?? false
-        if !lastSubmitWasNameRefusal && !rejectedByClientError {
+        if !lastSubmitWasNameRefusal && !lastSubmitWasPackChanged && !rejectedByClientError {
             store.saveBoardName(cleanedName)
         }
         return (false, lastSubmitWasNameRefusal)
@@ -230,7 +252,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
 
     /// Automatically posts today's finished Daily score with no user tap (`#15024` promise 2).
     /// Call 186: resolves ONLY `explicit boardName -> stable device "Player XXXX"` (never an
-    /// unconfirmed account given name) and retries once with a fresh `"Player XXXX"` on a `409`.
+    /// unconfirmed account given name) and retries once with a fresh `"Player XXXX"` on a `409`
+    /// name conflict (never on `409 daily_pack_changed`).
     @discardableResult
     func autoAddFinishedScore(
         dayPT: String,
@@ -239,7 +262,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         incomingGroupCode: String?,
         store: DailyGameGroupStore12619,
         codeGenerator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode,
-        playerNumberGenerator: () -> Int = { Int.random(in: 1000...9999) }
+        playerNumberGenerator: () -> Int = { Int.random(in: 1000...9999) },
+        packVersion: String? = nil
     ) async -> (groupCode: String, nickname: String, posted: Bool) {
         if let incomingGroupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(incomingGroupCode) {
             store.saveKeptGroupCode(incomingGroupCode)
@@ -267,10 +291,11 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 day: dayPT,
                 nickname: nickname,
                 answers: answers,
-                stepTimes: stepTimes
+                stepTimes: stepTimes,
+                packVersion: packVersion
             )
         )
-        if submittedBoard == nil && lastSubmitWasNameRefusal && usingGeneratedDefault {
+        if submittedBoard == nil && lastSubmitWasNameRefusal && !lastSubmitWasPackChanged && usingGeneratedDefault {
             nickname = store.regenerateDefaultPlayerName(
                 excluding: nickname,
                 generator: playerNumberGenerator
@@ -281,7 +306,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                     day: dayPT,
                     nickname: nickname,
                     answers: answers,
-                    stepTimes: stepTimes
+                    stepTimes: stepTimes,
+                    packVersion: packVersion
                 )
             )
         }
@@ -309,7 +335,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         incomingGroupCode: String?,
         rawName: String,
         store: DailyGameGroupStore12619,
-        generator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode
+        generator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode,
+        packVersion: String? = nil
     ) async -> (groupCode: String, nickname: String, posted: Bool, blockedByNameError: Bool) {
         guard DailyGameChallengeLink639A.isAllowedNicknameChars(rawName),
               let cleanedName = DailyGameChallengeLink639A.cleanNickname(rawName),
@@ -332,9 +359,10 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 incomingGroupCode: code,
                 boardName: cleanedName,
                 store: store,
-                generator: generator
+                generator: generator,
+                packVersion: packVersion
             )
-            if !res.blockedByNameError {
+            if !res.blockedByNameError && !lastSubmitWasPackChanged {
                 store.markSendNameAskAnswered()
             }
             return (res.groupCode, store.boardName ?? cleanedName, res.posted, res.blockedByNameError)
@@ -402,13 +430,23 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         cleanedName: String,
         store: DailyGameGroupStore12619
     ) async -> (groupCode: String, nickname: String, posted: Bool, blockedByNameError: Bool) {
+        submitGeneration += 1
+        let currentSubmit = submitGeneration
         lastSubmitWasNameRefusal = false
+        lastSubmitWasPackChanged = false
         isSubmitting = true
         submissionError = nil
-        defer { isSubmitting = false }
+        defer {
+            if currentSubmit == submitGeneration {
+                isSubmitting = false
+            }
+        }
         do {
             let requestAtSubmission = requestNumber
             let board = try await renamer(code, entryId, entryKey, cleanedName)
+            guard currentSubmit == submitGeneration else {
+                return (code, cleanedName, false, false)
+            }
             if requestAtSubmission == requestNumber ||
                 (requestedBoard?.group == board.groupCode && requestedBoard?.day == board.day) {
                 state = .loaded(board)
@@ -427,7 +465,12 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             )
             return (code, updatedNick, true, false)
         } catch let APIError.httpError(statusCode, body) {
-            lastSubmitWasNameRefusal = Self.isNicknameRefusalResponse(statusCode: statusCode, body: body)
+            guard currentSubmit == submitGeneration else {
+                return (code, cleanedName, false, false)
+            }
+            let isPackChanged = Self.isDailyPackChangedResponse(statusCode: statusCode, body: body)
+            lastSubmitWasPackChanged = isPackChanged
+            lastSubmitWasNameRefusal = !isPackChanged && Self.isNicknameRefusalResponse(statusCode: statusCode, body: body)
             submissionError = Self.readerSafeSubmitError(
                 statusCode: statusCode,
                 body: body,
@@ -435,6 +478,10 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             )
             return (code, cleanedName, false, lastSubmitWasNameRefusal)
         } catch {
+            guard currentSubmit == submitGeneration else {
+                return (code, cleanedName, false, false)
+            }
+            lastSubmitWasPackChanged = false
             submissionError = "Could not update your name right now."
             return (code, cleanedName, false, false)
         }
@@ -448,27 +495,67 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     }
 
     func clearSubmissionError() {
+        submitGeneration += 1
+        isSubmitting = false
         submissionError = nil
         lastSubmitWasNameRefusal = false
+        lastSubmitWasPackChanged = false
+    }
+
+    func invalidatePendingSubmissions() {
+        submitGeneration += 1
+        isSubmitting = false
+        submissionError = nil
+        lastSubmitWasNameRefusal = false
+        lastSubmitWasPackChanged = false
+    }
+
+    /// Recognizes a `409 daily_pack_changed` response with either top-level `{"reason": ...}`
+    /// or nested `{"detail": {"reason": ...}}`.
+    static func isDailyPackChangedResponse(statusCode: Int, body: String?) -> Bool {
+        guard statusCode == 409,
+              let data = body?.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        return jsonReason(from: json) == "daily_pack_changed"
+    }
+
+    private static func jsonReason(from json: [String: Any]) -> String? {
+        if let reason = json["reason"] as? String {
+            return reason
+        }
+        if let detail = json["detail"] as? [String: Any],
+           let reason = detail["reason"] as? String {
+            return reason
+        }
+        return nil
     }
 
     private static func isNicknameRefusalResponse(statusCode: Int, body: String?) -> Bool {
+        if isDailyPackChangedResponse(statusCode: statusCode, body: body) {
+            return false
+        }
         guard statusCode == 409 || statusCode == 422,
               let data = body?.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return statusCode == 409
         }
-        let reason = json["reason"] as? String
+        let reason = jsonReason(from: json)
         return statusCode == 409 || reason == "nickname_refused"
     }
 
     /// Preserves only clean server validation messages (`409` duplicate name / `422` nickname refusal);
-    /// all other server/network failures fall back to a plain reader-safe line (`api.ts:readerSafeBoardError`).
+    /// `409 daily_pack_changed` maps to `dailyPackChangedMessage`; all other server/network failures
+    /// fall back to a plain reader-safe line (`api.ts:readerSafeBoardError`).
     static func readerSafeSubmitError(
         statusCode: Int,
         body: String?,
         fallback: String = "Could not add your score right now."
     ) -> String {
+        if isDailyPackChangedResponse(statusCode: statusCode, body: body) {
+            return dailyPackChangedMessage
+        }
         guard isNicknameRefusalResponse(statusCode: statusCode, body: body),
               let data = body?.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

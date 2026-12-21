@@ -1,0 +1,724 @@
+import Foundation
+import XCTest
+@testable import Bain_Luck
+
+@MainActor
+final class DailyGamePackVersion545Tests: XCTestCase {
+    private var createdSuiteNames: [String] = []
+
+    override func tearDown() {
+        for suite in createdSuiteNames {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+        createdSuiteNames.removeAll()
+        super.tearDown()
+    }
+
+    private func makeIsolatedStore() -> DailyGameGroupStore12619 {
+        let suite = "Call545Group.\(UUID().uuidString)"
+        createdSuiteNames.append(suite)
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return DailyGameGroupStore12619(defaults: defaults)
+    }
+
+    private func makeIsolatedTracker() -> DailyGameReturnPing12619 {
+        let suite = "Call545Tracker.\(UUID().uuidString)"
+        createdSuiteNames.append(suite)
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+    }
+
+    private nonisolated func makeThreeCardPack(day: String = "2026-12-21") -> DailyGamePack12619 {
+        DailyGamePack12619(
+            id: day,
+            code: day,
+            asOf: "\(day)T08:00:00Z",
+            perRound: 1,
+            steps: [
+                DailyGameStepInfo12619(name: "Easy", how: "Pick"),
+                DailyGameStepInfo12619(name: "Medium", how: "Pick"),
+                DailyGameStepInfo12619(name: "Hard", how: "Slide"),
+            ],
+            coinTaps: [1, 0, nil],
+            topics: ["Sports", "News", "Tech"],
+            cards: [
+                DailyGameCard12619(
+                    id: "inv-c1",
+                    kind: .side,
+                    topic: "Sports",
+                    emoji: "🏀",
+                    prompt: "Invented side card one",
+                    short: "Inv1",
+                    context: "Invented context",
+                    answer: 0,
+                    tapOptions: [
+                        DailyGameTapOption12619(label: "Team Alpha", short: "Alpha", emoji: nil, percent: 62),
+                        DailyGameTapOption12619(label: "Team Beta", short: "Beta", emoji: nil, percent: 38),
+                    ]
+                ),
+                DailyGameCard12619(
+                    id: "inv-c2",
+                    kind: .side,
+                    topic: "News",
+                    emoji: "🗞️",
+                    prompt: "Invented side card two",
+                    short: "Inv2",
+                    context: "Invented context",
+                    answer: 1,
+                    tapOptions: [
+                        DailyGameTapOption12619(label: "Yes", short: "Yes", emoji: nil, percent: 55),
+                        DailyGameTapOption12619(label: "No", short: "No", emoji: nil, percent: 45),
+                    ]
+                ),
+                DailyGameCard12619(
+                    id: "inv-c3",
+                    kind: .chance,
+                    topic: "Tech",
+                    emoji: "💻",
+                    prompt: "Invented slider card three",
+                    short: "Inv3",
+                    context: "Invented context",
+                    answer: 64
+                ),
+            ]
+        )
+    }
+
+    private nonisolated func makeEdition(day: String = "2026-12-21", packVersion: String?) -> DailyGameEdition12619 {
+        DailyGameEdition12619(
+            day: day,
+            todayDay: day,
+            isToday: true,
+            editionCode: day,
+            frozenAt: "\(day)T08:00:00Z",
+            pack: makeThreeCardPack(day: day),
+            packVersion: packVersion
+        )
+    }
+
+    private nonisolated func makeBoardResponse(
+        day: String = "2026-12-21",
+        groupCode: String,
+        nickname: String,
+        entryId: Int = 701,
+        entryKey: String? = "key-701",
+        packVersion: String? = "v1"
+    ) -> DailyGameGroupBoardResponse12619 {
+        DailyGameGroupBoardResponse12619(
+            day: day,
+            editionCode: day,
+            groupCode: groupCode,
+            entries: [
+                DailyGameGroupBoardEntry12619(
+                    entryId: entryId,
+                    nickname: nickname,
+                    answers: [0, 1, 64],
+                    stepTimes: [10, 12, 14],
+                    points: 180,
+                    totalTimeSeconds: 36
+                )
+            ],
+            entryId: entryId,
+            entryKey: entryKey,
+            packVersion: packVersion
+        )
+    }
+
+    private final class SendRecorder: @unchecked Sendable {
+        var calls: [(groupCode: String, submission: DailyGameGroupEntrySubmission12619)] = []
+    }
+
+    private static let topLevelPackChangedBody =
+        #"{"reason":"daily_pack_changed","detail":"Today's game was updated."}"#
+    private static let nestedPackChangedBody =
+        #"{"detail":{"reason":"daily_pack_changed","message":"Today's game was updated."}}"#
+    private static let duplicateName409Body =
+        #"{"reason":"nickname_taken","detail":"That name is already on this board."}"#
+    private static let nicknameRefused422Body =
+        #"{"reason":"nickname_refused","detail":"Pick a different name."}"#
+
+    // MARK: - Codable model serialization
+
+    func testPackVersionDecodesAndEncodesAcrossEditionResponseAndSubmission() throws {
+        let editionJSON = """
+        {
+          "day": "2026-12-21",
+          "today_day": "2026-12-21",
+          "is_today": true,
+          "edition_code": "2026-12-21",
+          "pack_version": "pv-alpha-1",
+          "frozen_at": "2026-12-21T08:00:00Z",
+          "pack": {
+            "id": "2026-12-21",
+            "code": "2026-12-21",
+            "asOf": "2026-12-21T08:00:00Z",
+            "perRound": 1,
+            "steps": [{"name": "Easy", "how": "Pick"}],
+            "topics": ["Sports"],
+            "cards": []
+          }
+        }
+        """
+        let edition = try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(editionJSON.utf8))
+        XCTAssertEqual(edition.packVersion, "pv-alpha-1")
+
+        let legacyEditionJSON = editionJSON.replacingOccurrences(of: #"  "pack_version": "pv-alpha-1","#, with: "")
+        let legacyEdition = try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(legacyEditionJSON.utf8))
+        XCTAssertNil(legacyEdition.packVersion)
+
+        let boardJSON = """
+        {
+          "day": "2026-12-21",
+          "edition_code": "2026-12-21",
+          "pack_version": "pv-alpha-1",
+          "group_code": "board545ab",
+          "entries": []
+        }
+        """
+        let board = try JSONDecoder().decode(DailyGameGroupBoardResponse12619.self, from: Data(boardJSON.utf8))
+        XCTAssertEqual(board.packVersion, "pv-alpha-1")
+
+        let legacyBoard = try JSONDecoder().decode(
+            DailyGameGroupBoardResponse12619.self,
+            from: Data(boardJSON.replacingOccurrences(of: #"  "pack_version": "pv-alpha-1","#, with: "").utf8)
+        )
+        XCTAssertNil(legacyBoard.packVersion)
+
+        let versioned = DailyGameGroupEntrySubmission12619(
+            day: "2026-12-21",
+            nickname: "Casey",
+            answers: [0, 1, 60],
+            stepTimes: [10, 12, 14],
+            packVersion: "pv-alpha-1"
+        )
+        let versionedDict = try JSONSerialization.jsonObject(with: JSONEncoder().encode(versioned)) as? [String: Any]
+        XCTAssertEqual(versionedDict?["pack_version"] as? String, "pv-alpha-1")
+
+        let unversioned = DailyGameGroupEntrySubmission12619(
+            day: "2026-12-21",
+            nickname: "Casey",
+            answers: [0, 1, 60],
+            stepTimes: [10, 12, 14]
+        )
+        let unversionedDict = try JSONSerialization.jsonObject(with: JSONEncoder().encode(unversioned)) as? [String: Any]
+        XCTAssertNil(unversionedDict?["pack_version"])
+    }
+
+    // MARK: - Auto-sender (`DailyGameBoardAutoSenderCall211`)
+
+    func testAutoSenderStopsAfterOneSendOnTopLevel409DailyPackChanged() async {
+        let store = makeIsolatedStore()
+        let tracker = makeIsolatedTracker()
+        let recorder = SendRecorder()
+        store.recordSubmitted(groupCode: "prior545gr", dayPT: "2026-12-20", nickname: "Casey", entryId: 11, entryKey: "k11")
+        var nextNumber = 4000
+
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: { groupCode, submission in
+                recorder.calls.append((groupCode, submission))
+                throw APIError.httpError(statusCode: 409, body: Self.topLevelPackChangedBody)
+            },
+            codeGenerator: { "pack545grp" },
+            playerNumberGenerator: {
+                nextNumber += 1
+                return nextNumber
+            }
+        )
+
+        let outcome = await sender.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 60],
+            stepTimes: [10, 12, 14],
+            packVersion: "pv-old"
+        )
+
+        XCTAssertEqual(recorder.calls.count, 1, "409 daily_pack_changed must not retry generated player names")
+        XCTAssertEqual(recorder.calls.first?.submission.packVersion, "pv-old")
+        XCTAssertEqual(outcome, .packChanged(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage))
+        XCTAssertNil(store.boardName)
+        XCTAssertFalse(store.hasSubmitted(groupCode: "pack545grp", dayPT: "2026-12-21"))
+        XCTAssertTrue(store.hasSubmitted(groupCode: "prior545gr", dayPT: "2026-12-20"), "Prior entries must stay intact")
+    }
+
+    func testAutoSenderStopsAfterOneSendOnNested409DailyPackChanged() async {
+        let store = makeIsolatedStore()
+        let tracker = makeIsolatedTracker()
+        let recorder = SendRecorder()
+        var nextNumber = 5000
+
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: { groupCode, submission in
+                recorder.calls.append((groupCode, submission))
+                throw APIError.httpError(statusCode: 409, body: Self.nestedPackChangedBody)
+            },
+            codeGenerator: { "pack545nst" },
+            playerNumberGenerator: {
+                nextNumber += 1
+                return nextNumber
+            }
+        )
+
+        let outcome = await sender.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 60],
+            stepTimes: [10, 12, 14],
+            packVersion: "pv-old"
+        )
+
+        XCTAssertEqual(recorder.calls.count, 1, "Nested 409 daily_pack_changed must not retry generated player names")
+        XCTAssertEqual(outcome, .packChanged(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage))
+        XCTAssertFalse(store.hasSubmitted(groupCode: "pack545nst", dayPT: "2026-12-21"))
+    }
+
+    func testAutoSenderPreservesGenuine409NameRetryAnd422And502Controls() async {
+        // Genuine 409 name conflict retries with a fresh generated name and succeeds.
+        let store409 = makeIsolatedStore()
+        let recorder409 = SendRecorder()
+        var num = 7000
+        let sender409 = DailyGameBoardAutoSenderCall211(
+            store: store409,
+            tracker: makeIsolatedTracker(),
+            submitter: { groupCode, submission in
+                recorder409.calls.append((groupCode, submission))
+                if recorder409.calls.count == 1 {
+                    throw APIError.httpError(statusCode: 409, body: Self.duplicateName409Body)
+                }
+                return self.makeBoardResponse(groupCode: groupCode, nickname: submission.nickname, packVersion: submission.packVersion)
+            },
+            codeGenerator: { "ctrl409grp" },
+            playerNumberGenerator: {
+                num += 1
+                return num
+            }
+        )
+        let outcome409 = await sender409.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 60],
+            stepTimes: [10, 12, 14],
+            packVersion: "pv-1"
+        )
+        XCTAssertEqual(recorder409.calls.count, 2)
+        XCTAssertNotEqual(recorder409.calls[0].submission.nickname, recorder409.calls[1].submission.nickname)
+        if case .sent(_, _, _) = outcome409 {} else {
+            XCTFail("Expected .sent after genuine 409 name conflict retry, got \(outcome409)")
+        }
+
+        // Genuine 422 nickname_refused fails without retrying and preserves refusal copy.
+        let recorder422 = SendRecorder()
+        let sender422 = DailyGameBoardAutoSenderCall211(
+            store: makeIsolatedStore(),
+            tracker: makeIsolatedTracker(),
+            submitter: { groupCode, submission in
+                recorder422.calls.append((groupCode, submission))
+                throw APIError.httpError(statusCode: 422, body: Self.nicknameRefused422Body)
+            },
+            codeGenerator: { "ctrl422grp" },
+            playerNumberGenerator: { 7101 }
+        )
+        let outcome422 = await sender422.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 60],
+            stepTimes: [10, 12, 14],
+            preferredNickname: "BadName",
+            packVersion: "pv-1"
+        )
+        XCTAssertEqual(recorder422.calls.count, 1)
+        XCTAssertEqual(outcome422, .failed("Pick a different name."))
+
+        // Transient 502 fails with retryable fallback message and 1 send.
+        let recorder502 = SendRecorder()
+        let sender502 = DailyGameBoardAutoSenderCall211(
+            store: makeIsolatedStore(),
+            tracker: makeIsolatedTracker(),
+            submitter: { groupCode, submission in
+                recorder502.calls.append((groupCode, submission))
+                throw APIError.httpError(statusCode: 502, body: "Bad Gateway")
+            },
+            codeGenerator: { "ctrl502grp" },
+            playerNumberGenerator: { 7102 }
+        )
+        let outcome502 = await sender502.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 60],
+            stepTimes: [10, 12, 14],
+            packVersion: "pv-1"
+        )
+        XCTAssertEqual(recorder502.calls.count, 1)
+        XCTAssertEqual(outcome502, .failed("Could not add your score right now."))
+    }
+
+    // MARK: - GroupBoardViewModel (`DailyGameGroupBoardViewModel12619`)
+
+    func testManualAddScoreDoesNotClassify409DailyPackChangedAsNameRefusal() async {
+        let store = makeIsolatedStore()
+        store.saveBoardName("Casey")
+        store.recordSubmitted(groupCode: "prior545gr", dayPT: "2026-12-20", nickname: "Casey", entryId: 12, entryKey: "k12")
+        let recorder = SendRecorder()
+
+        let vm = DailyGameGroupBoardViewModel12619(
+            submitter: { groupCode, submission in
+                recorder.calls.append((groupCode, submission))
+                throw APIError.httpError(statusCode: 409, body: Self.topLevelPackChangedBody)
+            }
+        )
+
+        let result = await vm.addScoreToBoard(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 60],
+            stepTimes: [10, 12, 14],
+            groupCode: "manual545a",
+            boardName: "Casey",
+            store: store,
+            packVersion: "pv-v1"
+        )
+
+        XCTAssertEqual(recorder.calls.count, 1)
+        XCTAssertEqual(recorder.calls.first?.submission.packVersion, "pv-v1")
+        XCTAssertFalse(result.posted)
+        XCTAssertFalse(result.blockedByNameError, "409 daily_pack_changed must not be treated as a name refusal")
+        XCTAssertFalse(vm.lastSubmitWasNameRefusal, "lastSubmitWasNameRefusal must stay false on daily_pack_changed")
+        XCTAssertTrue(vm.lastSubmitWasPackChanged)
+        XCTAssertEqual(vm.submissionError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+        XCTAssertEqual(store.boardName, "Casey")
+        XCTAssertFalse(store.hasSubmitted(groupCode: "manual545a", dayPT: "2026-12-21"))
+        XCTAssertTrue(store.hasSubmitted(groupCode: "prior545gr", dayPT: "2026-12-20"))
+    }
+
+    func testAutoAddFinishedScoreDoesNotRetryOrClassify409DailyPackChangedAsNameRefusal() async {
+        let store = makeIsolatedStore()
+        let recorder = SendRecorder()
+        var nextNumber = 6000
+
+        let vm = DailyGameGroupBoardViewModel12619(
+            submitter: { groupCode, submission in
+                recorder.calls.append((groupCode, submission))
+                throw APIError.httpError(statusCode: 409, body: Self.nestedPackChangedBody)
+            }
+        )
+
+        let result = await vm.autoAddFinishedScore(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 60],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "auto545grp",
+            store: store,
+            playerNumberGenerator: {
+                nextNumber += 1
+                return nextNumber
+            },
+            packVersion: "pv-v1"
+        )
+
+        XCTAssertEqual(recorder.calls.count, 1, "autoAddFinishedScore must not retry with a regenerated name on daily_pack_changed")
+        XCTAssertEqual(recorder.calls.first?.submission.packVersion, "pv-v1")
+        XCTAssertFalse(result.posted)
+        XCTAssertFalse(vm.lastSubmitWasNameRefusal)
+        XCTAssertTrue(vm.lastSubmitWasPackChanged)
+        XCTAssertFalse(store.hasSubmitted(groupCode: "auto545grp", dayPT: "2026-12-21"))
+    }
+
+    func testCommitSendNameDoesNotMarkAskAnsweredOrRefuseNameOnPackChanged() async {
+        let store = makeIsolatedStore()
+        store.saveBoardName("Jordan")
+        let recorder = SendRecorder()
+
+        let vm = DailyGameGroupBoardViewModel12619(
+            submitter: { groupCode, submission in
+                recorder.calls.append((groupCode, submission))
+                throw APIError.httpError(statusCode: 409, body: Self.topLevelPackChangedBody)
+            }
+        )
+
+        let result = await vm.commitSendName15642(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 60],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "send545grp",
+            rawName: "Morgan",
+            store: store,
+            packVersion: "pv-v1"
+        )
+
+        XCTAssertEqual(recorder.calls.count, 1)
+        XCTAssertEqual(recorder.calls.first?.submission.packVersion, "pv-v1")
+        XCTAssertFalse(result.posted)
+        XCTAssertFalse(result.blockedByNameError)
+        XCTAssertTrue(vm.lastSubmitWasPackChanged)
+        XCTAssertFalse(vm.lastSubmitWasNameRefusal)
+        XCTAssertEqual(store.boardName, "Jordan", "Saved board name must not be cleared or overwritten on daily_pack_changed")
+        XCTAssertFalse(store.hasAnsweredSendNameAsk, "Send-name ask must not be marked answered on daily_pack_changed")
+    }
+
+    func testViewModelPreservesGenuine409NameConflictAnd422NicknameRefusal() async {
+        let store = makeIsolatedStore()
+        let vm409 = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in throw APIError.httpError(statusCode: 409, body: Self.duplicateName409Body) }
+        )
+        let res409 = await vm409.addScoreToBoard(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 60],
+            stepTimes: [10, 12, 14],
+            groupCode: "name409grp",
+            boardName: "Casey",
+            store: store,
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(res409.posted)
+        XCTAssertTrue(res409.blockedByNameError)
+        XCTAssertTrue(vm409.lastSubmitWasNameRefusal)
+        XCTAssertFalse(vm409.lastSubmitWasPackChanged)
+        XCTAssertEqual(vm409.submissionError, "That name is already on this board.")
+
+        let vm422 = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in throw APIError.httpError(statusCode: 422, body: Self.nicknameRefused422Body) }
+        )
+        let res422 = await vm422.addScoreToBoard(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 60],
+            stepTimes: [10, 12, 14],
+            groupCode: "name422grp",
+            boardName: "Casey",
+            store: store,
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(res422.posted)
+        XCTAssertTrue(res422.blockedByNameError)
+        XCTAssertTrue(vm422.lastSubmitWasNameRefusal)
+        XCTAssertFalse(vm422.lastSubmitWasPackChanged)
+        XCTAssertEqual(vm422.submissionError, "Pick a different name.")
+    }
+
+    func testDelayedStaleSubmitResponseIsIgnoredAfterInvalidateOrFreshLoad() async {
+        var continuation: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
+        let freshBoard = makeBoardResponse(groupCode: "stale545gr", nickname: "FreshPlayer", packVersion: "pv-v2")
+
+        let vm = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in freshBoard },
+            submitter: { _, _ in
+                try await withCheckedThrowingContinuation { cont in
+                    continuation = cont
+                }
+            }
+        )
+
+        let submitTask = Task {
+            await vm.submit(
+                groupCode: "stale545gr",
+                submission: DailyGameGroupEntrySubmission12619(
+                    day: "2026-12-21",
+                    nickname: "OldPlayer",
+                    answers: [0, 1, 60],
+                    stepTimes: [10, 12, 14],
+                    packVersion: "pv-v1"
+                )
+            )
+        }
+        await Task.yield()
+        await vm.load(groupCode: "stale545gr", day: "2026-12-21")
+        continuation?.resume(throwing: APIError.httpError(statusCode: 409, body: Self.topLevelPackChangedBody))
+        let submitResult = await submitTask.value
+
+        XCTAssertFalse(submitResult)
+        XCTAssertFalse(vm.lastSubmitWasPackChanged, "Delayed 409 after fresh load must be ignored")
+        XCTAssertFalse(vm.lastSubmitWasNameRefusal)
+        XCTAssertNil(vm.submissionError)
+        XCTAssertEqual(vm.state, .loaded(freshBoard))
+    }
+
+    // MARK: - Queued catch-up retries (`DailyGameAppOpenCatchUpCall211` + `DailyGameViewModel12619`)
+
+    func testCatchUpRefusesVersionMismatchWithZeroPosts() async {
+        let store = makeIsolatedStore()
+        let tracker = makeIsolatedTracker()
+        let recorder = SendRecorder()
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: "2026-12-21",
+                answers: [0, 1, 64],
+                timedOutIndices: [],
+                stepTimes: [10, 12, 14],
+                packVersion: "pv-v1"
+            )
+        )
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: { groupCode, submission in
+                recorder.calls.append((groupCode, submission))
+                return self.makeBoardResponse(groupCode: groupCode, nickname: submission.nickname, packVersion: submission.packVersion)
+            },
+            codeGenerator: { "catch545no" },
+            playerNumberGenerator: { 8101 }
+        )
+
+        let outcome = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+            dayPT: "2026-12-21",
+            store: store,
+            tracker: tracker,
+            sender: sender,
+            packLoader: { _ in self.makeEdition(day: "2026-12-21", packVersion: "pv-v2") }
+        )
+
+        XCTAssertEqual(recorder.calls.count, 0, "Catch-up must never attach pv-v2 or POST mismatched v1 answers")
+        XCTAssertEqual(outcome, .packChanged(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage))
+    }
+
+    func testCatchUpSendsSavedVersionWhenMatchingAndNeverAttachesNewerVersionForLegacySnapshot() async {
+        // Matching version sends saved pack_version and matches readback.
+        let storeMatch = makeIsolatedStore()
+        let trackerMatch = makeIsolatedTracker()
+        let recorderMatch = SendRecorder()
+        trackerMatch.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: "2026-12-21",
+                answers: [0, 1, 64],
+                timedOutIndices: [],
+                stepTimes: [10, 12, 14],
+                packVersion: "pv-v1"
+            )
+        )
+        let senderMatch = DailyGameBoardAutoSenderCall211(
+            store: storeMatch,
+            tracker: trackerMatch,
+            submitter: { groupCode, submission in
+                recorderMatch.calls.append((groupCode, submission))
+                return self.makeBoardResponse(groupCode: groupCode, nickname: submission.nickname, packVersion: "pv-v1")
+            },
+            codeGenerator: { "catch545ok" },
+            playerNumberGenerator: { 8201 }
+        )
+        let matchOutcome = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+            dayPT: "2026-12-21",
+            store: storeMatch,
+            tracker: trackerMatch,
+            sender: senderMatch,
+            packLoader: { _ in self.makeEdition(day: "2026-12-21", packVersion: "pv-v1") }
+        )
+        XCTAssertEqual(recorderMatch.calls.count, 1)
+        XCTAssertEqual(recorderMatch.calls.first?.submission.packVersion, "pv-v1")
+        if case .sent(_, _, _) = matchOutcome {} else {
+            XCTFail("Expected .sent for matching pack version, got \(matchOutcome)")
+        }
+
+        // Legacy snapshot (packVersion == nil) MUST NOT adopt freshly fetched pv-v2.
+        let storeLegacy = makeIsolatedStore()
+        let trackerLegacy = makeIsolatedTracker()
+        let recorderLegacy = SendRecorder()
+        trackerLegacy.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: "2026-12-21",
+                answers: [0, 1, 64],
+                timedOutIndices: [],
+                stepTimes: [10, 12, 14],
+                packVersion: nil
+            )
+        )
+        let senderLegacy = DailyGameBoardAutoSenderCall211(
+            store: storeLegacy,
+            tracker: trackerLegacy,
+            submitter: { groupCode, submission in
+                recorderLegacy.calls.append((groupCode, submission))
+                return self.makeBoardResponse(groupCode: groupCode, nickname: submission.nickname, packVersion: nil)
+            },
+            codeGenerator: { "catch545lg" },
+            playerNumberGenerator: { 8202 }
+        )
+        _ = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+            dayPT: "2026-12-21",
+            store: storeLegacy,
+            tracker: trackerLegacy,
+            sender: senderLegacy,
+            packLoader: { _ in self.makeEdition(day: "2026-12-21", packVersion: "pv-v2") }
+        )
+        XCTAssertEqual(recorderLegacy.calls.count, 1)
+        XCTAssertNil(recorderLegacy.calls.first?.submission.packVersion, "Legacy answers must never receive a newer fetched pack_version")
+    }
+
+    func testViewModelRestoreKeepsSavedPackVersionAndStartFreshClearsOnlyCurrentDay() async {
+        let tracker = makeIsolatedTracker()
+        // Prior day played history must remain untouched when starting fresh on today.
+        _ = tracker.recordPlayedToday(dayPT: "2026-12-20")
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: "2026-12-21",
+                answers: [0, 1, 64],
+                timedOutIndices: [],
+                stepTimes: [10, 12, 14],
+                packVersion: "pv-v1"
+            )
+        )
+
+        let vm = DailyGameViewModel12619(
+            loader: { self.makeEdition(day: "2026-12-21", packVersion: "pv-v2") },
+            tracker: tracker,
+            runClockLoop: false
+        )
+        await vm.load(restoreSavedCompletion: true, expectedDayPT: "2026-12-21")
+        XCTAssertEqual(vm.playedPackVersion, "pv-v1", "Restored old answers must stay bound to saved pack_version, never pv-v2")
+        XCTAssertEqual(vm.phase, .finished)
+
+        await vm.startFreshAfterPackChange()
+        XCTAssertNil(tracker.loadLocalCompletion(for: "2026-12-21"))
+        XCTAssertEqual(vm.playedPackVersion, "pv-v2")
+        XCTAssertTrue(tracker.isPlayedToday(dayPT: "2026-12-20") || tracker.currentStreak(on: "2026-12-20") >= 1)
+        if case .finished = vm.phase {
+            XCTFail("startFreshAfterPackChange must reload a fresh run instead of staying finished")
+        }
+    }
+
+    func testMixed422NameRefusalPreservesDisplayedPackVersionThroughCorrectionThenStopsOn409() async {
+        // Daily 543 MIXED_ERROR: server returns 422 before 409 when both name is invalid and version is stale.
+        let store = makeIsolatedStore()
+        let recorder = SendRecorder()
+        let vm = DailyGameGroupBoardViewModel12619(
+            submitter: { groupCode, submission in
+                recorder.calls.append((groupCode, submission))
+                if recorder.calls.count == 1 {
+                    throw APIError.httpError(statusCode: 422, body: Self.nicknameRefused422Body)
+                }
+                throw APIError.httpError(
+                    statusCode: 409,
+                    body: #"{"detail":{"reason":"daily_pack_changed","day":"2026-12-21","message":"Today's game was updated."}}"#
+                )
+            }
+        )
+
+        let first = await vm.addScoreToBoard(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            groupCode: "mixed545gr",
+            boardName: "BadName",
+            store: store,
+            packVersion: "pv-displayed"
+        )
+        XCTAssertFalse(first.posted)
+        XCTAssertTrue(first.blockedByNameError)
+        XCTAssertTrue(vm.lastSubmitWasNameRefusal)
+        XCTAssertFalse(vm.lastSubmitWasPackChanged)
+        XCTAssertEqual(recorder.calls[0].submission.packVersion, "pv-displayed")
+
+        let second = await vm.addScoreToBoard(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            groupCode: "mixed545gr",
+            boardName: "Casey",
+            store: store,
+            packVersion: "pv-displayed"
+        )
+        XCTAssertFalse(second.posted)
+        XCTAssertFalse(second.blockedByNameError)
+        XCTAssertFalse(vm.lastSubmitWasNameRefusal)
+        XCTAssertTrue(vm.lastSubmitWasPackChanged)
+        XCTAssertEqual(recorder.calls.count, 2)
+        XCTAssertEqual(recorder.calls[1].submission.packVersion, "pv-displayed")
+        XCTAssertFalse(store.hasSubmitted(groupCode: "mixed545gr", dayPT: "2026-12-21"))
+    }
+}

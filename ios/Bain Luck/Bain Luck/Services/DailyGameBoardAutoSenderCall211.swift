@@ -29,6 +29,7 @@ nonisolated enum DailyGameBoardSendOutcomeCall211: Equatable, Sendable {
     case alreadySent(groupCode: String, nickname: String)
     case skippedIncomplete
     case skippedNoSavedGame
+    case packChanged(String)
     case failed(String)
 }
 
@@ -75,7 +76,8 @@ final class DailyGameBoardAutoSenderCall211 {
         answers: [Int],
         stepTimes: [Int],
         preferredNickname: String? = nil,
-        incomingGroupCode: String? = nil
+        incomingGroupCode: String? = nil,
+        packVersion: String? = nil
     ) async -> DailyGameBoardSendOutcomeCall211 {
         let trimmedDay = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedDay.isEmpty, !answers.isEmpty else {
@@ -123,7 +125,8 @@ final class DailyGameBoardAutoSenderCall211 {
                 day: trimmedDay,
                 nickname: candidateNickname,
                 answers: answers.map { Optional($0) },
-                stepTimes: stepTimes
+                stepTimes: stepTimes,
+                packVersion: packVersion
             )
             do {
                 let board = try await submitter(code, submission)
@@ -149,6 +152,12 @@ final class DailyGameBoardAutoSenderCall211 {
                     entryId: resolvedEntryId
                 )
             } catch let APIError.httpError(statusCode, body) {
+                if DailyGameGroupBoardViewModel12619.isDailyPackChangedResponse(
+                    statusCode: statusCode,
+                    body: body
+                ) {
+                    return .packChanged(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+                }
                 if usingGeneratedDefault && statusCode == 409 && attempt + 1 < maxAttempts {
                     candidateNickname = store.regenerateDefaultPlayerName(
                         excluding: candidateNickname,
@@ -174,7 +183,8 @@ final class DailyGameBoardAutoSenderCall211 {
         pack: DailyGamePack12619,
         dayPT: String? = nil,
         preferredNickname: String? = nil,
-        incomingGroupCode: String? = nil
+        incomingGroupCode: String? = nil,
+        expectedPackVersion: String? = nil
     ) async -> DailyGameBoardSendOutcomeCall211 {
         let targetDay = dayPT ?? pack.id
         guard let saved = tracker.loadLocalCompletion(for: targetDay) else {
@@ -188,6 +198,11 @@ final class DailyGameBoardAutoSenderCall211 {
             if saved.answers[index] == nil && !timedOutSet.contains(index) {
                 return .skippedIncomplete
             }
+        }
+        if let savedVersion = saved.packVersion,
+           let expectedPackVersion,
+           savedVersion != expectedPackVersion {
+            return .packChanged(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
         }
 
         let normalizedAnswers = DailyGameScoring12619.submissionAnswers(
@@ -207,7 +222,8 @@ final class DailyGameBoardAutoSenderCall211 {
             answers: normalizedAnswers,
             stepTimes: normalizedStepTimes,
             preferredNickname: preferredNickname,
-            incomingGroupCode: incomingGroupCode
+            incomingGroupCode: incomingGroupCode,
+            packVersion: saved.packVersion
         )
     }
 }

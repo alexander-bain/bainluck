@@ -84,6 +84,7 @@ struct DailyGameView12619: View {
     @State private var savedBoardNameState: String?
     @State private var activeBoardNicknameState: String?
     @State private var boardPostError: String?
+    @State private var boardPostPackChangedMessage: String?
     @State private var isPostingFinishedScore = false
     @State private var unnamedRenameDraft858A = ""
     @State private var unnamedRenameError858A: String?
@@ -2396,7 +2397,22 @@ struct DailyGameView12619: View {
                 winnerCrownOfferCard640A
             }
 
-            if let boardPostError {
+            if let boardPostPackChangedMessage {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(boardPostPackChangedMessage)
+                        .font(.footnote)
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Start fresh") {
+                        self.boardPostPackChangedMessage = nil
+                        boardPostError = nil
+                        groupBoardVM.clearSubmissionError()
+                        Task { await vm.startFreshAfterPackChange() }
+                    }
+                    .frame(minHeight: 44, alignment: .leading)
+                }
+                .accessibilityIdentifier("dailyGame12619.boardPostPackChangedSection")
+            } else if let boardPostError {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(boardPostError)
                         .font(.footnote)
@@ -3186,8 +3202,15 @@ struct DailyGameView12619: View {
                 stepTimes: vm.submissionStepTimes,
                 groupCode: targetCode,
                 boardName: explicit,
-                store: groupStore
+                store: groupStore,
+                packVersion: vm.playedPackVersion
             )
+            if groupBoardVM.lastSubmitWasPackChanged {
+                boardPostPackChangedMessage = groupBoardVM.submissionError
+                    ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+                boardPostError = nil
+                return
+            }
             keptGroupCodeState = targetCode
             if result.blockedByNameError {
                 draftBoardName = explicit
@@ -3213,8 +3236,15 @@ struct DailyGameView12619: View {
                 answers: cleanAnswers,
                 stepTimes: vm.submissionStepTimes,
                 incomingGroupCode: targetCode,
-                store: groupStore
+                store: groupStore,
+                packVersion: vm.playedPackVersion
             )
+            if groupBoardVM.lastSubmitWasPackChanged {
+                boardPostPackChangedMessage = groupBoardVM.submissionError
+                    ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+                boardPostError = nil
+                return
+            }
             keptGroupCodeState = result.groupCode
             activeBoardNicknameState = result.nickname
             if result.posted {
@@ -4143,8 +4173,16 @@ struct DailyGameView12619: View {
             stepTimes: vm.submissionStepTimes,
             incomingGroupCode: incoming,
             rawName: sendNameDraft15642,
-            store: groupStore
+            store: groupStore,
+            packVersion: vm.playedPackVersion
         )
+        if groupBoardVM.lastSubmitWasPackChanged {
+            boardPostPackChangedMessage = groupBoardVM.submissionError
+                ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+            boardPostError = nil
+            sendNameError15642 = boardPostPackChangedMessage
+            return
+        }
         if result.blockedByNameError {
             sendNameError15642 = groupBoardVM.submissionError ?? DailyGameCopy12619.sendNameInvalidError
             return
@@ -4458,7 +4496,8 @@ struct DailyGameView12619: View {
             dayPT: dayPT,
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
-            incomingGroupCode: incoming
+            incomingGroupCode: incoming,
+            packVersion: vm.playedPackVersion
         )
 
         let syncedCode: String
@@ -4476,6 +4515,10 @@ struct DailyGameView12619: View {
             syncedNickname = nickname
             explicitEntryId = nil
             wasAlreadySent = true
+        case .packChanged(let message):
+            boardPostPackChangedMessage = message
+            boardPostError = nil
+            return
         case .failed(let message):
             boardPostError = message
             return
@@ -4483,6 +4526,7 @@ struct DailyGameView12619: View {
             return
         }
 
+        boardPostPackChangedMessage = nil
         boardPostError = nil
         keptGroupCodeState = syncedCode
         activeBoardNicknameState = syncedNickname
@@ -4541,8 +4585,15 @@ struct DailyGameView12619: View {
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
             incomingGroupCode: parsed.groupCode,
-            store: groupStore
+            store: groupStore,
+            packVersion: vm.playedPackVersion
         )
+        if groupBoardVM.lastSubmitWasPackChanged {
+            boardPostPackChangedMessage = groupBoardVM.submissionError
+                ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+            boardPostError = nil
+            return nil
+        }
         activeBoardNicknameState = result.nickname
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
@@ -4582,8 +4633,16 @@ struct DailyGameView12619: View {
                 stepTimes: vm.submissionStepTimes,
                 incomingGroupCode: incoming,
                 boardName: rawName,
-                store: groupStore
+                store: groupStore,
+                packVersion: vm.playedPackVersion
             )
+            if groupBoardVM.lastSubmitWasPackChanged {
+                boardPostPackChangedMessage = groupBoardVM.submissionError
+                    ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+                boardPostError = nil
+                boardNamePromptPurpose = nil
+                return
+            }
             keptGroupCodeState = result.groupCode
             if result.blockedByNameError {
                 boardNamePromptPurpose = .challenge
@@ -4598,8 +4657,16 @@ struct DailyGameView12619: View {
                 answers: cleanAnswers,
                 stepTimes: vm.submissionStepTimes,
                 incomingGroupCode: incoming,
-                store: groupStore
+                store: groupStore,
+                packVersion: vm.playedPackVersion
             )
+            if groupBoardVM.lastSubmitWasPackChanged {
+                boardPostPackChangedMessage = groupBoardVM.submissionError
+                    ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+                boardPostError = nil
+                boardNamePromptPurpose = nil
+                return
+            }
             keptGroupCodeState = result.groupCode
             shareCode = result.groupCode
             shareNickname = result.nickname
@@ -4643,8 +4710,16 @@ struct DailyGameView12619: View {
             stepTimes: vm.submissionStepTimes,
             groupCode: targetGroupCode,
             boardName: rawName,
-            store: groupStore
+            store: groupStore,
+            packVersion: vm.playedPackVersion
         )
+        if groupBoardVM.lastSubmitWasPackChanged {
+            boardPostPackChangedMessage = groupBoardVM.submissionError
+                ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+            boardPostError = nil
+            boardNamePromptPurpose = nil
+            return
+        }
         keptGroupCodeState = targetGroupCode
         if result.blockedByNameError {
             boardNamePromptPurpose = .joinBoard

@@ -51,7 +51,8 @@ enum DailyGameAppOpenCatchUpCall211 {
         let resolvedSender = sender ?? DailyGameBoardAutoSenderCall211(store: store, tracker: tracker)
         return await resolvedSender.catchUpTodayIfNeeded(
             pack: edition.pack,
-            dayPT: edition.day ?? edition.pack.id
+            dayPT: edition.day ?? edition.pack.id,
+            expectedPackVersion: edition.packVersion
         )
     }
 }
