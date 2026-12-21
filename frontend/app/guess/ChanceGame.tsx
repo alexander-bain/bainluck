@@ -3222,12 +3222,18 @@ export default function ChanceGame({
 
   useEffect(() => {
     if (game.phase !== "home") {
+      const unconfirmedResultsGroup =
+        game.phase === "results" &&
+        Boolean(groupCode) &&
+        !joinedGroups.includes(groupCode as string) &&
+        !groupEntries[groupCode as string]?.entryId &&
+        refusedBoardName?.groupCode !== groupCode;
       setBrowserSaved(
         saveGame({
           packId: pack.id,
           ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
           ...(packChanged ? { packChanged: true } : {}),
-          groupCode: pendingJoinBoard ? (joinedGroups[0] ?? null) : groupCode,
+          groupCode: pendingJoinBoard || unconfirmedResultsGroup ? (joinedGroups[0] ?? null) : groupCode,
           joinedGroups,
           groupEntries,
           ...(refusedBoardName ? { refusedBoardName } : {}),
@@ -4829,9 +4835,11 @@ export default function ChanceGame({
 
       if (accountGroupCode && !initialGroupCodeRef.current && !groupCodeRef.current) {
         setGroupCode(accountGroupCode);
-        setJoinedGroups((prev) =>
-          prev.includes(accountGroupCode) ? prev : [...prev, accountGroupCode],
-        );
+        if (accountEntryId !== null) {
+          setJoinedGroups((prev) =>
+            prev.includes(accountGroupCode) ? prev : [...prev, accountGroupCode],
+          );
+        }
         replaceGroupShareAddress(accountGroupCode, pack.id, !isTodayRef.current);
         void loadBoard(accountGroupCode);
       }
