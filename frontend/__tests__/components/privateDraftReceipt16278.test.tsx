@@ -1607,4 +1607,156 @@ describe("#16278 private draft receipt verification", () => {
     expect(write).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain("Will Harbor Club 2 announce");
   });
+
+  it("blocks stale private draft after ordinary listing update, enforces 6-field reload detail match, and refuses stale delayed open (Coordinator 7903255703, Checker 7903306467)", async () => {
+    const CHANGED_ERR = "This set changed or is no longer open for this account. Return to Labeling to reload.";
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    // 1) Ordinary delayed listing update removing/finishing/changing total/advancing count blocks save (0 writes) & preserves note
+    for (const badBatches of [
+      [],
+      [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: 50, example_count: 0, used_for: "Private test.", start_here: true }],
+      [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 49, completed_count: 0, example_count: 0, used_for: "Private test.", start_here: true }],
+      [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: 1, example_count: 0, used_for: "Private test.", start_here: true }],
+    ]) {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      let deferList = false;
+      let deferDetail = false;
+      let resolvePendingList: ((v: unknown) => void) | null = null;
+      let resolvePendingDetail: ((v: unknown) => void) | null = null;
+      read.mockImplementation(async (url: string) => {
+        if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+          if (deferDetail) { deferDetail = false; return new Promise((r) => { resolvePendingDetail = r; }); }
+          return makeDetail(1);
+        }
+        if (deferList) { deferList = false; return new Promise((r) => { resolvePendingList = r; }); }
+        return {
+          grader: "user:101",
+          batches: [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: 0, example_count: 0, used_for: "Private test.", start_here: true }],
+        };
+      });
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      deferDetail = true;
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) => (b.textContent?.trim() ?? "").startsWith("Start cards"));
+      await act(async () => { openBtn?.click(); });
+      deferList = true;
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await act(async () => { resolvePendingDetail?.(makeDetail(1)); });
+      await flush(10);
+      for (let i = 0; i < 4; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) => /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""));
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(6);
+      }
+      const addLink = container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement | null;
+      if (addLink) { await act(async () => { addLink.click(); }); await flush(4); }
+      const noteInput = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+      await act(async () => { setInputValue(noteInput, "Ordinary update note"); });
+      await act(async () => { resolvePendingList?.({ grader: "user:101", batches: badBatches }); });
+      await flush(10);
+      expect(container.textContent).toContain(CHANGED_ERR);
+      expect(noteInput.value).toBe("Ordinary update note");
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(6);
+      expect(write).toHaveBeenCalledTimes(0);
+    }
+
+    // 2) Reload inbox where freshDetail mismatches batch_id, position, total_items, or already_completed stays blocked (0 writes)
+    for (const mutateDetail of [
+      (d: ReturnType<typeof makeDetail>) => ({ ...d, batch_id: "label-drafts-other" }),
+      (d: ReturnType<typeof makeDetail>) => ({ ...d, items: [{ ...d.items[0], position: 2 }, ...d.items.slice(1)] }),
+      (d: ReturnType<typeof makeDetail>) => ({ ...d, total_items: 49 }),
+      (d: ReturnType<typeof makeDetail>) => ({ ...d, already_completed: 1 }),
+    ]) {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      let phase: "initial" | "reload" = "initial";
+      read.mockImplementation(async (url: string) => {
+        if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+          const base = makeDetail(1);
+          return phase === "reload" ? mutateDetail(base) : base;
+        }
+        return {
+          grader: phase === "initial" ? null : "user:101",
+          batches: [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: 0, example_count: 0, used_for: "Private test.", start_here: true }],
+        };
+      });
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) => (b.textContent?.trim() ?? "").startsWith("Start cards"));
+      await act(async () => { openBtn?.click(); });
+      await flush(10);
+      for (let i = 0; i < 4; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) => /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""));
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(6);
+      }
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(6);
+      expect(write).toHaveBeenCalledTimes(0);
+      phase = "reload";
+      const reloadBtn = container.querySelector('[data-testid="private-draft-reload-inbox"]') as HTMLButtonElement;
+      await act(async () => { reloadBtn.click(); });
+      await flush(8);
+      expect(container.textContent).toContain(CHANGED_ERR);
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(6);
+      expect(write).toHaveBeenCalledTimes(0);
+    }
+
+    // 3) Stale delayed open arriving after newer completed listing refuses to render the old card (Checker 7903306467)
+    await act(async () => { root?.unmount(); });
+    root = createRoot(container);
+    jest.clearAllMocks();
+    let deferList3 = false;
+    let deferDetail3 = false;
+    let resolveList3: ((v: unknown) => void) | null = null;
+    let resolveDetail3: ((v: unknown) => void) | null = null;
+    read.mockImplementation(async (url: string) => {
+      if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+        if (deferDetail3) { deferDetail3 = false; return new Promise((r) => { resolveDetail3 = r; }); }
+        return makeDetail(1);
+      }
+      if (deferList3) { deferList3 = false; return new Promise((r) => { resolveList3 = r; }); }
+      return {
+        grader: "user:101",
+        batches: [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: 0, example_count: 0, used_for: "Private test.", start_here: true }],
+      };
+    });
+    window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+    await act(async () => { root!.render(React.createElement(LabelPage)); });
+    await flush(10);
+    deferDetail3 = true;
+    const openBtn3 = Array.from(container.querySelectorAll("button")).find((b) => (b.textContent?.trim() ?? "").startsWith("Start cards"));
+    await act(async () => { openBtn3?.click(); });
+    deferList3 = true;
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    // Newer complete listing arrives BEFORE delayed detail
+    await act(async () => {
+      resolveList3?.({
+        grader: "user:101",
+        batches: [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: 50, example_count: 0, used_for: "Private test.", start_here: true }],
+      });
+    });
+    await flush(8);
+    await act(async () => { resolveDetail3?.(makeDetail(1)); });
+    await flush(10);
+    expect(container.textContent).not.toContain("Will Harbor Club 1 announce");
+    expect(container.textContent).toContain("This set changed. Reopen it from the inbox.");
+    expect(write).toHaveBeenCalledTimes(0);
+  });
 });
