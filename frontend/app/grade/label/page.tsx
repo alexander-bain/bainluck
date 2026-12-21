@@ -989,6 +989,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const reloadingPrivateDraftIdentityRef = useRef(false);
   const [privateDraftBlockedChoice, setPrivateDraftBlockedChoice] = useState<string | null>(null);
   const privateDraftRecoveryBlockedRef = useRef(false);
+  const privateDraftBlockGenRef = useRef(0);
   const privateDraftOwnerRef = useRef<{ batchId: string; grader: string } | null>(null);
   const openedSecretRef = useRef<string | null>(null);
   const [staleWordingReload, setStaleWordingReload] = useState(false);
@@ -1525,6 +1526,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             refreshedEntry.completed_count > activeDetail.knownCompleted;
           if (!refreshedEntry || pdGraderBad || pdTotalChanged || pdFinished || pdAhead) {
             privateDraftRecoveryBlockedRef.current = true;
+            privateDraftBlockGenRef.current += 1;
             setPrivateDraftIdentityMissing(true);
             setError("This set changed or is no longer open for this account. Return to Labeling to reload.");
           }
@@ -1638,6 +1640,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     if (!batchDetail || !secret || reloadingPrivateDraftIdentityRef.current) return;
     reloadingPrivateDraftIdentityRef.current = true;
     privateDraftRecoveryBlockedRef.current = true;
+    const blockGenAtStart = privateDraftBlockGenRef.current;
     setReloadingPrivateDraftIdentity(true);
     try {
       const res = await read<UnifiedBatchListResponse>(
@@ -1692,10 +1695,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         !currentItemKey
       ) {
         privateDraftRecoveryBlockedRef.current = true;
+        privateDraftBlockGenRef.current += 1;
         setPrivateDraftIdentityMissing(true);
         setError("This set changed or is no longer open for this account. Return to Labeling to reload.");
         return;
       }
+      listedProgressGraderRef.current = nextExpected;
+      listedProgressByBatchRef.current.set(batchDetail.batch_id, {
+        completed_count: Math.max(highestSeen, entry.completed_count),
+        raw_completed_count: entry.completed_count,
+        total_items: entry.total_items,
+      });
       const freshDetail = await read<UnifiedBatchDetailResponse>(
         batchDetailPath(batchDetail.batch_id),
         secret,
@@ -1727,7 +1737,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           freshDetail.total_items,
         );
       }
+      const latestListedAfterDetail = listedProgressByBatchRef.current.get(batchDetail.batch_id);
+      const latestGraderAfterDetail = listedProgressGraderRef.current;
+      const intervenedDuringDetail =
+        privateDraftBlockGenRef.current !== blockGenAtStart ||
+        !latestListedAfterDetail ||
+        (latestGraderAfterDetail !== null && latestGraderAfterDetail !== nextExpected) ||
+        latestListedAfterDetail.total_items !== batchDetail.total_items ||
+        latestListedAfterDetail.completed_count >= latestListedAfterDetail.total_items ||
+        latestListedAfterDetail.completed_count !== expectedCompleted ||
+        latestListedAfterDetail.completed_count < highestSeen;
       if (
+        intervenedDuringDetail ||
         !freshMatchesBatch ||
         !freshMatchesTotal ||
         !freshMatchesCompleted ||
@@ -1737,6 +1758,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         (existingOwner !== null && freshExpected !== existingOwner)
       ) {
         privateDraftRecoveryBlockedRef.current = true;
+        privateDraftBlockGenRef.current += 1;
         setPrivateDraftIdentityMissing(true);
         setError("This set changed or is no longer open for this account. Return to Labeling to reload.");
         return;
@@ -3091,6 +3113,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
       const blockPrivateDraft = (msg = "Could not verify your account for this set. Reload the inbox before saving.") => {
         privateDraftRecoveryBlockedRef.current = true;
+        privateDraftBlockGenRef.current += 1;
         setPrivateDraftIdentityMissing(true);
         setPrivateDraftBlockedChoice(answer);
         setError(msg);

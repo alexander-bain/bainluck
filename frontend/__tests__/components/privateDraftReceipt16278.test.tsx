@@ -13,13 +13,15 @@ import { batchesPath, batchDetailPath, batchSummaryPath } from "@/lib/ranking/un
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const mockAuth = { mode: "account" as const, accessLevel: "owner" as const, secret: "tok-owner", email: null as string | null };
+
 jest.mock("@/components/AuthProvider", () => ({
   useOptionalAuthContext: () => ({ user: { uid: "acct-owner" } }),
 }));
 jest.mock("@/components/admin/AdminAuthProvider", () => ({
   __esModule: true,
   default: ({ children }: { children: React.ReactNode }) => children,
-  useAdminAuth: () => ({ mode: "account", accessLevel: "owner", secret: "tok-owner", email: null }),
+  useAdminAuth: () => mockAuth,
 }));
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
@@ -1893,6 +1895,122 @@ describe("#16278 private draft receipt verification", () => {
       await flush(10);
       expect(container.textContent).toContain("This set changed. Reopen it from the inbox.");
       expect(write).toHaveBeenCalledTimes(0);
+    }
+  });
+
+  it("keeps reload blocked when an ordinary refresh omits or resizes the set while reload detail is in flight (Coordinator 7904517608)", async () => {
+    const CHANGED_ERR = "This set changed or is no longer open for this account. Return to Labeling to reload.";
+    const makeDetailAt = (completed: number) => ({
+      ...makeDetail(1),
+      completed_count: completed,
+      already_completed: completed,
+      grader: "user:101",
+      items: Array.from({ length: 50 - completed }, (_, i) => ({
+        item_key: `draft-item-${completed + i + 1}`,
+        position: completed + i + 1,
+        kind: "keep_fix_drop",
+        prompt: "Rate this card.",
+        card: {
+          title: `Will Harbor Club ${completed + i + 1} announce a new arena?`,
+          category: "sports",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: null,
+        },
+      })),
+    });
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    for (const startPos of [1, 25, 50]) {
+      const completed = startPos - 1;
+      for (const badBatches of [
+        [],
+        [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 51, completed_count: completed, example_count: 0, used_for: "Private test.", start_here: true }],
+      ]) {
+        await act(async () => { root?.unmount(); });
+        root = createRoot(container);
+        jest.clearAllMocks();
+        mockAuth.secret = "tok-owner";
+        let holdToken = "";
+        let deferReloadDetail = false;
+        let resolveBgList: ((v: unknown) => void) | null = null;
+        let resolveReloadDetail: ((v: unknown) => void) | null = null;
+        read.mockImplementation(async (url: string, token?: string) => {
+          if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+            if (deferReloadDetail) {
+              deferReloadDetail = false;
+              return new Promise((r) => { resolveReloadDetail = r; });
+            }
+            return makeDetailAt(completed);
+          }
+          if (holdToken && token === holdToken && url.includes("/api/admin/ranking/label/batches")) {
+            return new Promise((r) => { resolveBgList = r; });
+          }
+          return {
+            grader: "user:101",
+            batches: [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: completed, example_count: 0, used_for: "Private test.", start_here: true }],
+          };
+        });
+        window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+        await act(async () => { root!.render(React.createElement(LabelPage)); });
+        await flush(10);
+        const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+        );
+        await act(async () => { openBtn?.click(); });
+        await flush(10);
+        for (let i = 0; i < 4; i++) {
+          const sb = Array.from(container.querySelectorAll("button")).find((b) => /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""));
+          if (!sb) break;
+          await act(async () => { sb.click(); });
+          await flush(6);
+        }
+        const addLink = container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement | null;
+        if (addLink) { await act(async () => { addLink.click(); }); await flush(4); }
+        const noteInput = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+        await act(async () => { setInputValue(noteInput, "Preserve note across race"); });
+
+        // First renewal omits the set to block and show Reload inbox
+        holdToken = "tok-owner-r1";
+        resolveBgList = null;
+        mockAuth.secret = "tok-owner-r1";
+        await act(async () => { root!.render(React.createElement(LabelPage)); });
+        await flush(4);
+        expect(resolveBgList).not.toBeNull();
+        await act(async () => { (resolveBgList as ((v: unknown) => void) | null)?.({ grader: "user:101", batches: [] }); });
+        await flush(8);
+        expect(container.textContent).toContain(CHANGED_ERR);
+
+        // Second renewal keeps ordinary refresh pending while Reload inbox holds freshDetail
+        holdToken = "tok-owner-r2";
+        resolveBgList = null;
+        mockAuth.secret = "tok-owner-r2";
+        await act(async () => { root!.render(React.createElement(LabelPage)); });
+        await flush(4);
+        expect(resolveBgList).not.toBeNull();
+        holdToken = "";
+        deferReloadDetail = true;
+        const reloadBtn = container.querySelector('[data-testid="private-draft-reload-inbox"]') as HTMLButtonElement;
+        await act(async () => { reloadBtn.click(); });
+        await flush(6);
+        // Ordinary refresh finishes with badBatches BEFORE reload detail resolves
+        await act(async () => { (resolveBgList as ((v: unknown) => void) | null)?.({ grader: "user:101", batches: badBatches }); });
+        await flush(6);
+        // Delayed original detail resolves -> block MUST stay active, note preserved, 0 writes
+        await act(async () => { resolveReloadDetail?.(makeDetailAt(completed)); });
+        await flush(8);
+        expect(container.textContent).toContain(CHANGED_ERR);
+        expect(noteInput.value).toBe("Preserve note across race");
+        await act(async () => { clickButton(container, "Keep"); });
+        await flush(6);
+        expect(write).toHaveBeenCalledTimes(0);
+      }
     }
   });
 });
