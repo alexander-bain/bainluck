@@ -620,7 +620,11 @@ test("withdrawal summary (6/9, withdrawn_triples=1) renders Not finished and wit
   });
 
   await renderPage();
-  await clickButton("Continue");
+  expect(host.textContent).toContain("0 left");
+  expect(host.textContent).not.toContain("3 left");
+  expect(host.textContent).not.toContain("Done");
+  expect(host.textContent).not.toContain("Finished");
+  await clickButton("View summary");
 
   expect(host.textContent).toContain("Not finished");
   expect(host.querySelector('[data-testid="label-withdrawn-notice"]')?.textContent).toContain(
@@ -662,7 +666,11 @@ test("reopen at 12/15 with withdrawn triple and rejected summary GET never shows
   });
 
   await renderPage();
-  await clickButton("Continue");
+  expect(host.textContent).toContain("0 left");
+  expect(host.textContent).not.toContain("3 left");
+  expect(host.textContent).not.toContain("Done");
+  expect(host.textContent).not.toContain("Finished");
+  await clickButton("View summary");
 
   expect(host.textContent).toContain("Not finished");
   expect(host.textContent).toContain("Could not verify completion.");
@@ -2736,7 +2744,10 @@ test("empty detail with withdrawn triples rejects stale 15/15 summary with zero 
   });
 
   await renderPage();
-  await clickButton("Continue");
+  expect(host.textContent).toContain("0 left");
+  expect(host.textContent).not.toContain("Done");
+  expect(host.textContent).not.toContain("Finished");
+  await clickButton("View summary");
 
   expect(host.textContent).toContain("Could not verify completion.");
   expect(host.textContent).not.toContain("Finished");

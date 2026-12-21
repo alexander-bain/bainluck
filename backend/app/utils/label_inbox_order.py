@@ -33,6 +33,14 @@ ADMIN_LINKS = (
 )
 
 
+def _remaining_items(batch: dict[str, Any]) -> int:
+    total = max(0, int(batch.get("total_items") or 0))
+    completed = max(0, int(batch.get("completed_count") or 0))
+    withdrawn = max(0, int(batch.get("withdrawn_triples") or 0))
+    active_total = max(0, total - withdrawn * 3)
+    return max(0, active_total - completed)
+
+
 def inbox_list(
     batches: list[dict[str, Any]],
     access: str | None,
@@ -87,7 +95,7 @@ def inbox_list(
     for place, key in enumerate(sorted(ids, key=priority), 1):
         batch = rows.get(key)
         left = (
-            batch["total_items"] > batch["completed_count"] if batch else key in waiting
+            _remaining_items(batch) > 0 if batch else key in waiting
         )
         if key == DISCOVER:
             left = not discover_finished

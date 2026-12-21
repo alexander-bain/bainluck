@@ -137,3 +137,35 @@ def test_discover_slot_is_server_only_and_stays_openable(done):
 def test_pacific_day_can_be_short_or_long(day, hours):
     start, end = slate_date_bounds(day)
     assert (end - start).total_seconds() == hours * 3600
+
+
+@pytest.mark.parametrize(
+    "completed,withdrawn,expected_first",
+    [
+        (9, 2, "open-two"),
+        (12, 1, "open-two"),
+        (8, 2, "label-pair-retro-1"),
+        (14, 0, "label-pair-retro-1"),
+        (15, 0, "open-two"),
+    ],
+)
+def test_withdrawn_triples_reduce_actionable_remaining(completed, withdrawn, expected_first):
+    rows = [
+        {
+            "batch_id": "label-pair-retro-1",
+            "total_items": 15,
+            "completed_count": completed,
+            "withdrawn_triples": withdrawn,
+        },
+        {
+            "batch_id": "open-two",
+            "total_items": 2,
+            "completed_count": 0,
+        },
+    ]
+    data = inbox_list(rows, "owner")
+    check(data, ["label-pair-retro-1", "open-two"], expected_first)
+    retro = next(b for b in data["batches"] if b["batch_id"] == "label-pair-retro-1")
+    assert retro["total_items"] == 15
+    assert retro["completed_count"] == completed
+    assert retro["withdrawn_triples"] == withdrawn

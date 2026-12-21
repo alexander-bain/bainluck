@@ -46,7 +46,7 @@ jest.mock("@/lib/adminFetch", () => ({
 const read = adminFetchJSON as jest.Mock;
 const write = adminFetch as jest.Mock;
 
-const RETRO_BATCH_ID = "label-pair-retro-2026-12-20-test";
+const RETRO_BATCH_ID = "label-pair-retro-2020-01-15-test";
 const EXTRA_BATCH_ID = "label-guess-ideas-v1-test";
 const SURFACE = "label_triage";
 const TEST_ASSIGNMENT_SHA = "a".repeat(64);
@@ -1463,5 +1463,378 @@ describe("#16276 write-boundary account verification on token change", () => {
     expect(write).toHaveBeenCalledTimes(1);
     expect(summaryCalls).toBe(3);
     expect(container.querySelector('[data-testid="label-summary-saved"]')?.textContent).toContain("Saved.");
+  });
+
+  test("stale Retry summary from set A does not displace set B, wipe B's note, or leak A's error (7906475338)", async () => {
+    const PD_A = "label-drafts-retry-race-a";
+    const PD_B = "label-drafts-retry-race-b";
+    const makeCard = (key: string, title: string, pos: number) => ({
+      item_key: key,
+      position: pos,
+      kind: "keep_fix_drop",
+      prompt: "Rate this card.",
+      card: {
+        title,
+        category: "sports",
+        date_line: "",
+        layout: "bare",
+        preview_rows: [],
+        what_to_check: [],
+        footer_note: null,
+      },
+    });
+    const detailA = {
+      batch_id: PD_A,
+      surface: SURFACE,
+      question_kind: "keep_fix_drop",
+      title: "Draft set A",
+      short_label: "Set A",
+      intro: "Rate A",
+      total_items: 2,
+      already_completed: 1,
+      grader: "user:101",
+      examples: [],
+      instructions: [],
+      choices: CHOICES,
+      items: [makeCard("a-card-2", "Harbor row A2", 2)],
+    };
+    const detailB = {
+      batch_id: PD_B,
+      surface: SURFACE,
+      question_kind: "keep_fix_drop",
+      title: "Draft set B",
+      short_label: "Set B",
+      intro: "Rate B",
+      total_items: 2,
+      already_completed: 0,
+      grader: "user:101",
+      examples: [],
+      instructions: [],
+      choices: CHOICES,
+      items: [
+        makeCard("b-card-1", "Harbor row B1", 1),
+        makeCard("b-card-2", "Harbor row B2", 2),
+      ],
+    };
+    const summaryA = {
+      batch_id: PD_A,
+      surface: SURFACE,
+      question_kind: "keep_fix_drop",
+      title: "Draft set A",
+      short_label: "Set A",
+      grader: "user:101",
+      grader_expert: true,
+      done_count: 2,
+      total_items: 2,
+      labelers: [{ grader: "user:101", count: 2 }],
+      other_labeler_count: 0,
+      peer_overlap_items: 0,
+      peer_matched_items: 0,
+      peer_agreement_rate: null,
+      great_count: 0,
+      keep_count: 2,
+      answer_counts: { great: 0, keep: 2, fix: 0, dull: 0, drop: 0 },
+      check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_kept: 0, passed: null },
+    };
+
+    for (const mode of ["late_success_list", "late_success_summary", "late_wrong_grader_summary"] as const) {
+      await act(async () => { root?.unmount(); });
+      container.remove();
+      localStorage.clear();
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      mockAuth.secret = "tok-acct-1";
+      mockAuth.mode = "account";
+      mockAuth.accessLevel = "owner";
+      mockAuth.email = "owner@example.com";
+      read.mockReset();
+      write.mockReset();
+
+      let listCompletedA = 1;
+      let aSummaryCalls = 0;
+      let holdNextAList = false;
+      let holdNextASummary = false;
+      let resolveHeld: ((val: unknown) => void) | null = null;
+
+      read.mockImplementation((url: string) => {
+        if (url === batchDetailPath(PD_A) || url.includes(`/batch/${PD_A}`)) {
+          return Promise.resolve(detailA);
+        }
+        if (url === batchDetailPath(PD_B) || url.includes(`/batch/${PD_B}`)) {
+          return Promise.resolve(detailB);
+        }
+        if (url.includes(`/summary?batch_id=${PD_A}`)) {
+          aSummaryCalls += 1;
+          if (aSummaryCalls === 1) {
+            return Promise.reject(Object.assign(new Error("503 unavailable"), { status: 503 }));
+          }
+          if (holdNextASummary) {
+            holdNextASummary = false;
+            return new Promise((res) => { resolveHeld = res; });
+          }
+          return Promise.resolve(
+            mode === "late_wrong_grader_summary"
+              ? { ...summaryA, grader: "user:999" }
+              : summaryA,
+          );
+        }
+        if (holdNextAList) {
+          holdNextAList = false;
+          return new Promise((res) => { resolveHeld = res; });
+        }
+        return Promise.resolve({
+          grader: "user:101",
+          batches: [
+            {
+              batch_id: PD_A,
+              surface: SURFACE,
+              question_kind: "keep_fix_drop",
+              title: "Draft set A",
+              short_label: "Set A",
+              completed_count: listCompletedA,
+              total_items: 2,
+              example_count: 0,
+            },
+            {
+              batch_id: PD_B,
+              surface: SURFACE,
+              question_kind: "keep_fix_drop",
+              title: "Draft set B",
+              short_label: "Set B",
+              completed_count: 0,
+              total_items: 2,
+              example_count: 0,
+            },
+          ],
+        });
+      });
+
+      write.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => "",
+        json: async () => ({
+          status: "ok",
+          batch_id: PD_A,
+          surface: SURFACE,
+          item_key: "a-card-2",
+          position: 2,
+          answer: "keep",
+          grader: "user:101",
+          expert: true,
+        }),
+      } as unknown as Response);
+
+      window.history.replaceState({}, "", `/grade/label?batch=${PD_A}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      const openA = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+      );
+      await act(async () => { openA?.click(); });
+      await flush(8);
+      for (let i = 0; i < 3; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+        );
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(4);
+      }
+
+      // Final vote on set A succeeds, summary 503s -> Retry summary & Back to inbox shown.
+      listCompletedA = 2;
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(10);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('[data-testid="private-draft-retry-summary"]')).not.toBeNull();
+
+      // Hold the retry's listing or summary read, click Retry summary, then Back to inbox.
+      if (mode === "late_success_list") {
+        holdNextAList = true;
+      } else {
+        holdNextASummary = true;
+      }
+      const retryBtn = container.querySelector('[data-testid="private-draft-retry-summary"]') as HTMLButtonElement;
+      await act(async () => { retryBtn.click(); });
+      await flush(6);
+      expect(resolveHeld).not.toBeNull();
+
+      const backBtn = container.querySelector('[data-testid="private-draft-back-to-inbox"]') as HTMLButtonElement;
+      await act(async () => { backBtn.click(); });
+      await flush(8);
+
+      // Open set B and type a note.
+      const rowB = Array.from(container.querySelectorAll("button")).find((b) =>
+        (b.textContent ?? "").includes("Draft set B"),
+      );
+      await act(async () => { rowB?.click(); });
+      await flush(4);
+      const openB = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+      );
+      await act(async () => { openB?.click(); });
+      await flush(8);
+      for (let i = 0; i < 3; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+        );
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(4);
+      }
+      expect(container.textContent).toContain("Harbor row B1");
+
+      const noteToggle = container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement | null;
+      if (noteToggle) {
+        await act(async () => { noteToggle.click(); });
+        await flush(2);
+      }
+      const noteInput = container.querySelector("input") as HTMLInputElement | null;
+      expect(noteInput).not.toBeNull();
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+        setter.call(noteInput, "Keep B note intact");
+        noteInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await flush(2);
+      expect(noteInput!.value).toBe("Keep B note intact");
+
+      // Release A's stale read.
+      await act(async () => {
+        if (mode === "late_success_list") {
+          resolveHeld!({
+            grader: "user:101",
+            batches: [
+              {
+                batch_id: PD_A,
+                surface: SURFACE,
+                question_kind: "keep_fix_drop",
+                title: "Draft set A",
+                short_label: "Set A",
+                completed_count: 2,
+                total_items: 2,
+                example_count: 0,
+              },
+            ],
+          });
+        } else if (mode === "late_wrong_grader_summary") {
+          resolveHeld!({ ...summaryA, grader: "user:999" });
+        } else {
+          resolveHeld!(summaryA);
+        }
+      });
+      await flush(10);
+
+      // Set B must remain mounted with its note and no error/summary leak from A.
+      expect(container.textContent).toContain("Harbor row B1");
+      expect(container.querySelector('[data-testid="label-summary-saved"]')).toBeNull();
+      expect(container.textContent).not.toContain("Could not verify completion.");
+      expect(container.textContent).not.toContain("Account changed.");
+      const noteAfter = container.querySelector("input") as HTMLInputElement | null;
+      expect(noteAfter?.value).toBe("Keep B note intact");
+      expect(write).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  test("withdrawn triples reduce actionable remaining count and Start here priority (7906646101)", async () => {
+    const cases: Array<{
+      completed: number;
+      withdrawn: number;
+      badge: string;
+      startBatch: "retro" | "open";
+      withOrder: boolean;
+    }> = [
+      { completed: 9, withdrawn: 2, badge: "0 left", startBatch: "open", withOrder: true },
+      { completed: 9, withdrawn: 2, badge: "0 left", startBatch: "open", withOrder: false },
+      { completed: 12, withdrawn: 1, badge: "0 left", startBatch: "open", withOrder: true },
+      { completed: 8, withdrawn: 2, badge: "1 left", startBatch: "retro", withOrder: true },
+      { completed: 14, withdrawn: 0, badge: "1 left", startBatch: "retro", withOrder: true },
+      { completed: 15, withdrawn: 0, badge: "Done", startBatch: "open", withOrder: true },
+    ];
+
+    for (const c of cases) {
+      await act(async () => { root?.unmount(); });
+      container.remove();
+      localStorage.clear();
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      mockAuth.secret = "tok-acct-1";
+      mockAuth.mode = "account";
+      mockAuth.accessLevel = "owner";
+      mockAuth.email = "owner@example.com";
+      read.mockReset();
+
+      const retroId = "label-pair-retro-w-check";
+      const openId = "label-open-two-check";
+      read.mockImplementation(async (url: string) => {
+        if (url.includes("/batches")) {
+          const retro = {
+            batch_id: retroId,
+            surface: "pair_retro",
+            question_kind: "compare_pair",
+            title: "Retro withdrawn check",
+            short_label: "Retro",
+            completed_count: c.completed,
+            total_items: 15,
+            withdrawn_triples: c.withdrawn,
+            example_count: 0,
+            ...(c.withOrder ? { start_here: c.startBatch === "retro", record_only: false, place: 1 } : {}),
+          };
+          const open = {
+            batch_id: openId,
+            surface: "open_two",
+            question_kind: "keep_fix_drop",
+            title: "Open two set",
+            short_label: "Open two",
+            completed_count: 0,
+            total_items: 2,
+            example_count: 0,
+            ...(c.withOrder ? { start_here: c.startBatch === "open", record_only: false, place: 2 } : {}),
+          };
+          return {
+            grader: "user:101",
+            batches: [retro, open],
+            ...(c.withOrder
+              ? {
+                  inbox_order: [
+                    { id: retroId, place: 1, start_here: c.startBatch === "retro", record_only: false },
+                    { id: openId, place: 2, start_here: c.startBatch === "open", record_only: false },
+                  ],
+                }
+              : {}),
+          };
+        }
+        return { grader: "user:101", batches: [] };
+      });
+
+      window.history.replaceState({}, "", "/grade/label");
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+
+      const retroBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        (b.textContent ?? "").includes("Retro withdrawn check"),
+      );
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        (b.textContent ?? "").includes("Open two set"),
+      );
+      expect(retroBtn?.textContent).toContain(c.badge);
+      expect(retroBtn?.textContent).not.toContain("6 left");
+      expect(retroBtn?.textContent).not.toContain("3 left");
+      expect(retroBtn?.textContent).not.toContain("7 left");
+
+      if (c.startBatch === "retro") {
+        expect(retroBtn?.textContent).toContain("Start here");
+        expect(openBtn?.textContent).not.toContain("Start here");
+      } else {
+        expect(retroBtn?.textContent).not.toContain("Start here");
+        if (c.withOrder) {
+          expect(openBtn?.textContent).toContain("Start here");
+        }
+      }
+    }
   });
 });

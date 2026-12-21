@@ -90,6 +90,18 @@ function isNonNegSafeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function remainingItemsForBatch(b: {
+  total_items: number;
+  completed_count: number;
+  withdrawn_triples?: number;
+}): number {
+  const withdrawn =
+    typeof b.withdrawn_triples === "number" && b.withdrawn_triples > 0
+      ? b.withdrawn_triples
+      : 0;
+  return Math.max(0, Math.max(0, b.total_items - withdrawn * 3) - b.completed_count);
+}
+
 function sumCountMap(value: unknown): number | null {
   if (!isPlainRecord(value)) return null;
   let total = 0;
@@ -921,6 +933,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     };
   }, [secret]);
   const clearSecret = useCallback<typeof clearAccess>((opts) => {
+    retrySummaryRequestRef.current += 1;
+    retryingPrivateDraftSummaryRef.current = false;
+    setRetryingPrivateDraftSummary(false);
     if (activeSecret.current === secret) clearAccess(opts);
   }, [clearAccess, secret]);
   const read = local ? local.read : adminFetchJSON;
@@ -959,7 +974,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const sessionGraderRef = useRef<string | null>(null);
   // Returning to the inbox or opening another set invalidates late totals and errors.
   const summaryRequest = useRef(0);
-  useEffect(() => () => { summaryRequest.current += 1; detailRequest.current += 1; saveRequest.current += 1; inFlightDetailBatchIdRef.current = null; listedProgressByBatchRef.current.clear(); listedProgressGraderRef.current = null; verifiedIdeasProgressRef.current.clear(); maxPrivateDraftProgressRef.current.clear(); }, []);
+  useEffect(() => () => { summaryRequest.current += 1; detailRequest.current += 1; saveRequest.current += 1; retrySummaryRequestRef.current += 1; inFlightDetailBatchIdRef.current = null; listedProgressByBatchRef.current.clear(); listedProgressGraderRef.current = null; verifiedIdeasProgressRef.current.clear(); maxPrivateDraftProgressRef.current.clear(); }, []);
   const [nameInput, setNameInput] = useState("");
   const [expert, setExpert] = useState(false);
   const effectiveExpert = isAccountLabeler
@@ -994,6 +1009,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   } | null>(null);
   const [retryingPrivateDraftSummary, setRetryingPrivateDraftSummary] = useState(false);
   const retryingPrivateDraftSummaryRef = useRef(false);
+  const retrySummaryRequestRef = useRef(0);
   const reloadingPrivateDraftIdentityRef = useRef(false);
   const [privateDraftBlockedChoice, setPrivateDraftBlockedChoice] = useState<string | null>(null);
   const privateDraftRecoveryBlockedRef = useRef(false);
@@ -1622,13 +1638,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               (!res.inbox_order || selected === explicitSelection.current)) return selected;
           if (res.inbox_order) {
             return available.find(b => b.start_here)?.batch_id
-              ?? available.find(b => !b.record_only && b.completed_count < b.total_items)?.batch_id
+              ?? available.find(b => !b.record_only && remainingItemsForBatch(b) > 0)?.batch_id
               ?? available[0]?.batch_id ?? "";
           }
           const assigned = available.find((b) =>
-            b.batch_id.startsWith("label-cu-") && b.completed_count < b.total_items,
+            b.batch_id.startsWith("label-cu-") && remainingItemsForBatch(b) > 0,
           );
-          const standard = available.find((b) => b.completed_count < b.total_items);
+          const standard = available.find((b) => remainingItemsForBatch(b) > 0);
           return assigned?.batch_id ?? standard?.batch_id ?? available[0]?.batch_id ?? "";
         });
         if (!activeDetailInvalidated && !opts?.preserveError && stageRef.current === "intro") setError(null);
@@ -1672,6 +1688,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const retryPrivateDraftSummary = useCallback(async () => {
     if (!pendingPrivateDraftSummary || !batchDetail || !secret || retryingPrivateDraftSummaryRef.current) return;
     if (batchDetail.batch_id !== pendingPrivateDraftSummary.batchId) return;
+    const reqId = ++retrySummaryRequestRef.current;
     retryingPrivateDraftSummaryRef.current = true;
     setRetryingPrivateDraftSummary(true);
     try {
@@ -1683,7 +1700,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           expectedSecret,
           labelRequestInit(null),
         );
-        if (activeSecret.current !== expectedSecret) return;
+        if (reqId !== retrySummaryRequestRef.current || activeSecret.current !== expectedSecret) return;
         const resolvedGrader =
           typeof listRes?.grader === "string" && listRes.grader.trim()
             ? listRes.grader.trim()
@@ -1714,7 +1731,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         expectedSecret,
         labelRequestInit(isAccountLabeler ? null : grader),
       );
-      if (activeSecret.current !== expectedSecret) return;
+      if (reqId !== retrySummaryRequestRef.current || activeSecret.current !== expectedSecret) return;
       if (!isValidPrivateDraftSummary(summaryRes, batchDetail, expectedGrader)) {
         setError("Could not verify completion. Try again or reload the inbox.");
         return;
@@ -1739,14 +1756,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       }
       setStage("summary");
     } catch (e: unknown) {
+      if (reqId !== retrySummaryRequestRef.current) return;
       if (!local && isAdminAuthError(e)) {
         clearSecret({ rejected: true });
         return;
       }
       setError("Could not verify completion. Try again or reload the inbox.");
     } finally {
-      retryingPrivateDraftSummaryRef.current = false;
-      setRetryingPrivateDraftSummary(false);
+      if (reqId === retrySummaryRequestRef.current) {
+        retryingPrivateDraftSummaryRef.current = false;
+        setRetryingPrivateDraftSummary(false);
+      }
     }
   }, [pendingPrivateDraftSummary, batchDetail, secret, isAccountLabeler, read, listPath, grader, local, clearSecret, loadBatches]);
 
@@ -2220,6 +2240,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         ? accountDisplayName
         : normalizeLabelerName(nameInput);
       if (!cleanName) return;
+      retrySummaryRequestRef.current += 1;
+      retryingPrivateDraftSummaryRef.current = false;
+      setRetryingPrivateDraftSummary(false);
+      setPendingPrivateDraftSummary(null);
       const targetBatchId = overrideBatchId ?? selectedBatchId;
       const isComparison = targetBatchId === FUN_CHOICE;
       if (isComparison && !canCompare) return;
@@ -4336,6 +4360,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     if (stage === "intro") {
       openedSecretRef.current = null;
       privateDraftOwnerRef.current = null;
+      retrySummaryRequestRef.current += 1;
       setPendingPrivateDraftSummary(null);
       retryingPrivateDraftSummaryRef.current = false;
       setRetryingPrivateDraftSummary(false);
@@ -4436,7 +4461,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const byId = new Map(batches.map(b => [b.batch_id, b]));
     const otherById = new Map(otherGradingRows.map(row => [row.id, row]));
     const remaining = new Map(links.map(row => [row.id, row.remaining]));
-    for (const b of batches) remaining.set(b.batch_id, Math.max(0, b.total_items - b.completed_count));
+    for (const b of batches) remaining.set(b.batch_id, remainingItemsForBatch(b));
 
     const discoverSlot = canReviewDiscover ? inboxOrder?.find(slot => slot.id === "discover") : undefined;
     if (discoverSlot?.title && typeof discoverSlot.finished === "boolean") {
@@ -4454,7 +4479,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const waitingRows = unfinished.filter(slot => !secondary(slot.id));
     const optionalRows = unfinished.filter(slot => secondary(slot.id));
     const recordRows = visible.filter(slot => slot.record_only);
-    const finishedRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) === 0);
+    const isWithdrawnClosed = (slot: { id: string }) => {
+      const b = byId.get(slot.id);
+      return Boolean(b && b.withdrawn_triples && b.withdrawn_triples > 0);
+    };
+    const closedRows = visible.filter(slot => !slot.record_only && remaining.get(slot.id) === 0);
+    const withdrawnClosedRows = closedRows.filter(isWithdrawnClosed);
+    const finishedRows = closedRows.filter(slot => !isWithdrawnClosed(slot));
     const first = waitingRows[0];
     // The server may have marked a row now folded into Optional grading.
     // Use the first remaining row in its order for both the mark and the action.
@@ -4481,10 +4512,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const renderBatchButton = (b: UnifiedBatchSummaryOption) => {
       const active = !missingPickedBatch && !linkedStart && !optionalSelection
         && b.batch_id === (selectedBatchMeta?.batch_id || selectedBatchId);
-      const remaining = Math.max(0, b.total_items - b.completed_count);
+      const remaining = remainingItemsForBatch(b);
       const breakdown = inboxBreakdown(b);
       const progressBadge =
-        b.total_items > 0 && remaining === 0 ? "Done" : `${remaining} left`;
+        b.total_items > 0 && remaining === 0
+          ? b.withdrawn_triples && b.withdrawn_triples > 0
+            ? "0 left"
+            : "Done"
+          : `${remaining} left`;
       return (
         <button
           key={b.batch_id}
@@ -4776,7 +4811,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             if (optionalSelection) return null;
             if (!selectedBatchMeta) return local ? <p role="status">No local assignments.</p> : null;
             const remainingCount = selectedBatchMeta
-              ? Math.max(0, selectedBatchMeta.total_items - selectedBatchMeta.completed_count)
+              ? remainingItemsForBatch(selectedBatchMeta)
               : 0;
             const batchIsDone = Boolean(
               selectedBatchMeta && selectedBatchMeta.total_items > 0 && remainingCount === 0,
@@ -4832,10 +4867,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             );
           })()}
 
-          {(recordRows.length > 0 || finishedRows.length > 0) && (
+          {(recordRows.length > 0 || withdrawnClosedRows.length > 0 || finishedRows.length > 0) && (
             <details className="mt-4 border-t border-surface-border" data-testid="label-inbox-archive">
               <summary className="cursor-pointer py-3 text-sm font-semibold text-text-secondary-strong">
-                Past sets ({recordRows.length + finishedRows.length})
+                Past sets ({recordRows.length + withdrawnClosedRows.length + finishedRows.length})
               </summary>
               {recordRows.length > 0 && (
                 <>
@@ -4844,6 +4879,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   </p>
                   <div className="mt-2 space-y-2" data-testid="label-inbox-record-only">
                     {recordRows.map(renderSlot)}
+                  </div>
+                </>
+              )}
+
+              {withdrawnClosedRows.length > 0 && (
+                <>
+                  <p className="mt-5 text-xs font-semibold uppercase tracking-wide text-text-secondary-strong">
+                    No cards left
+                  </p>
+                  <div className="mt-2 space-y-2" data-testid="label-inbox-withdrawn-closed">
+                    {withdrawnClosedRows.map(renderSlot)}
                   </div>
                 </>
               )}
@@ -4877,7 +4923,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     const answeredCount = batchDetail.already_completed + itemIdx;
     const isPairRetroBatch = batchDetail.batch_id.startsWith(PAIR_RETRO_PREFIX);
     const remainingCount = isPairRetroBatch
-      ? Math.max(0, batchDetail.total_items - answeredCount)
+      ? remainingItemsForBatch({
+          total_items: batchDetail.total_items,
+          completed_count: answeredCount,
+          withdrawn_triples: batchDetail.withdrawn_triples,
+        })
       : batchDetail.items.length > 0
         ? Math.max(0, batchDetail.items.length - itemIdx)
         : batchDetail.total_items;
@@ -4965,6 +5015,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   onClick={() => {
                     detailRequest.current += 1;
                     saveRequest.current += 1;
+                    retrySummaryRequestRef.current += 1;
+                    retryingPrivateDraftSummaryRef.current = false;
+                    setRetryingPrivateDraftSummary(false);
                     inFlightDetailBatchIdRef.current = null;
                     setSaving(false);
                     setStage("intro");
@@ -5132,6 +5185,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               summaryRequest.current += 1;
               detailRequest.current += 1;
               saveRequest.current += 1;
+              retrySummaryRequestRef.current += 1;
+              retryingPrivateDraftSummaryRef.current = false;
+              setRetryingPrivateDraftSummary(false);
               inFlightDetailBatchIdRef.current = null;
               setSaving(false);
               setBatchDetail(null);
@@ -5420,6 +5476,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   type="button"
                   data-testid="private-draft-back-to-inbox"
                   onClick={() => {
+                    retrySummaryRequestRef.current += 1;
+                    retryingPrivateDraftSummaryRef.current = false;
+                    setRetryingPrivateDraftSummary(false);
                     setPendingPrivateDraftSummary(null);
                     setBatchDetail(null);
                     setStage("intro");
@@ -5498,7 +5557,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     batches.find(
       (b) =>
         !b.record_only && !b.unavailable_reason && !secondary(b.batch_id) && b.batch_id !== finishedBatchId &&
-        b.total_items > b.completed_count,
+        remainingItemsForBatch(b) > 0,
     ) ?? null;
   const wording = inInbox && (batchDetail?.title ?? currentBatch?.title) === "Search wording";
   const cleanPurpose = (value: unknown) => (typeof value === "string" ? value.trim() : "");
@@ -5769,6 +5828,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               summaryRequest.current += 1;
               detailRequest.current += 1;
               saveRequest.current += 1;
+              retrySummaryRequestRef.current += 1;
+              retryingPrivateDraftSummaryRef.current = false;
+              setRetryingPrivateDraftSummary(false);
               inFlightDetailBatchIdRef.current = null;
               setSaving(false);
               // A deliberate choice still opens its summary from Past sets.
