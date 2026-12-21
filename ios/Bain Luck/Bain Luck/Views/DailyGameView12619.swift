@@ -2355,9 +2355,17 @@ struct DailyGameView12619: View {
                                excludedOwnScore: board.me?.points
                            ) {
                             DailyGameScoreCurveCard704A(model: curveModel)
+                        } else {
+                            DailyGameScoreCurveNoticeCard704A(
+                                message: board.totalCount == 0
+                                    ? DailyGameScoreCurveCopy704A.noScoresCurveMessage
+                                    : DailyGameScoreCurveCopy704A.missingDataCurveMessage
+                            )
                         }
                     case .failed:
-                        EmptyView()
+                        DailyGameScoreCurveNoticeCard704A(
+                            message: DailyGameScoreCurveCopy704A.failedLoadCurveMessage
+                        )
                     }
 
                     if !fullOverlap {
