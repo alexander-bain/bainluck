@@ -669,7 +669,7 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
         sync1.seedForTesting(state: .saved)
         let view1 = DailyGameView12619(
             vm: vm1, isSignedIn: true, accountUserId: "user-548-fresh", playerName: "Sora",
-            groupCode: "pair548a", groupBoardVM: grpVM1, groupStore: store1, publicBoardVM: pubVM1,
+            groupCode: nil, groupBoardVM: grpVM1, groupStore: store1, publicBoardVM: pubVM1,
             accountSyncController: sync1, boardAutoSender: sender1, initialMoreDetailsExpanded15642: true
         )
         let ax1 = renderAndCollect(view1).joined(separator: " | ")
@@ -678,20 +678,80 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
         XCTAssertFalse(ax1.contains("You, Sora, Mina"), "Graphs must not double-count self as You + Sora: \(ax1)")
         XCTAssertTrue(ax1.contains("Pure Luck"), "Graphs must keep Pure Luck visible once self is deduplicated: \(ax1)")
 
-        // Case 2: Prior-account exclusion — retained groupStore entryId=99 (without fresh submit) stays excluded (nil -> You).
+        // Case 2: Prior-account row PRESENT on board (entryId 99, "Prior") alongside peer (201, "Mina").
+        // Cached same-group rejoin AND cached share preparation (0 new board submissions) must NEVER
+        // promote retained entryId 99 to self or sync it to the new account.
+        let priorAnswers: [Int?] = [0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 50, 52, 48, 55, 45]
+        let priorSteps = Self.stepTotals(pack: pack, answers: priorAnswers.map { $0 ?? 0 })
+        let priorEntry = DailyGameGroupBoardEntry12619(
+            entryId: 99, nickname: "Prior", answers: priorAnswers,
+            points: priorSteps.total, stepPoints: priorSteps.points, stepLabels: priorSteps.labels, totalTimeSeconds: 41
+        )
+        let retainedBoard = DailyGameGroupBoardResponse12619(
+            day: edition.day, editionCode: edition.editionCode, groupCode: "pair548a",
+            entries: [priorEntry, minaEntry]
+        )
         let store2 = DailyGameGroupStore12619(defaults: UserDefaults(suiteName: "Call548S2.\(UUID().uuidString)")!)
         store2.recordSubmitted(groupCode: "pair548a", dayPT: edition.day, nickname: "Prior", entryId: 99, entryKey: "prior-k")
+        store2.saveKeptGroupCode("pair548a")
+        store2.saveBoardName("Prior")
         let vm2 = try await makeVM(boardEntryId: nil)
-        let grpVM2 = DailyGameGroupBoardViewModel12619(loader: { _, _ in pairBoard })
+        var cachedPostCalls = 0
+        let grpVM2 = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in retainedBoard },
+            submitter: { _, _ in
+                cachedPostCalls += 1
+                return retainedBoard
+            }
+        )
         await grpVM2.load(groupCode: "pair548a", day: edition.day)
+        final class SyncCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func inc() { lock.lock(); value += 1; lock.unlock() }
+            var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let accountSyncPosts = SyncCounter()
+        let dayForSync = edition.day
+        let syncStore2 = DailyGameAccountSyncStore15290(defaults: UserDefaults(suiteName: "Call548Sync2.\(UUID().uuidString)")!)
+        let sync2 = DailyGameAccountSyncController15290(
+            store: syncStore2,
+            saveHandler: { payload in
+                accountSyncPosts.inc()
+                return DailyGameSyncSaveResponse15290(
+                    status: "saved",
+                    game: DailyGameSyncedGame15290(
+                        id: 777, gameKind: "daily", dayPt: dayForSync,
+                        clientGameId: payload.clientGameId, editionCode: payload.editionCode,
+                        boardEntryId: payload.boardEntryId, score: payload.score,
+                        correctCount: payload.correctCount, cardsCount: payload.cardsCount,
+                        avgMiss: payload.avgMiss, stepTimes: payload.stepTimes, completedAt: nil
+                    )
+                )
+            }
+        )
+        sync2.seedForTesting(state: .saved)
         let view2 = DailyGameView12619(
             vm: vm2, isSignedIn: true, accountUserId: "user-548-fresh", playerName: nil,
             groupCode: "pair548a", groupBoardVM: grpVM2, groupStore: store2,
             publicBoardVM: DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
                 DailyGamePublicBoardResponse12619(day: edition.day, editionCode: edition.editionCode, totalCount: 0, page: 1, totalPages: 1, entries: [])
-            })
+            }),
+            accountSyncController: sync2, initialMoreDetailsExpanded15642: true
         )
+        // Rejoin same group via cached path (0 new board submissions).
+        let joinErr = await view2.joinFriendBoard(rawInput: "pair548a", pack: pack)
+        XCTAssertNil(joinErr)
+        // Share preparation with retained explicit name via cached path (0 new board submissions).
+        await view2.runChallengeSend(usingName: "Prior", persistExplicitName: true)
+        XCTAssertEqual(cachedPostCalls, 0, "Cached rejoin and share preparation must make zero new board submissions")
+        XCTAssertEqual(accountSyncPosts.count, 0, "Cached rejoin and share preparation must never sync retained prior-account entryId 99")
+        XCTAssertTrue(syncStore2.loadPending(userId: "user-548-fresh").isEmpty, "Retained prior-account entryId 99 must not be queued for account sync")
         XCTAssertNil(view2.resolvedResultGraphSelfEntryId15797(forPackId: edition.day), "Prior-account retained local ID 99 must stay excluded on graphs")
+        let ax2 = renderAndCollect(view2).joined(separator: " | ")
+        XCTAssertTrue(ax2.contains("Prior"), "Prior row must remain a distinct player, not replaced by You: \(ax2)")
+        XCTAssertTrue(ax2.contains("Mina"), "Peer row Mina must remain visible: \(ax2)")
+        XCTAssertTrue(ax2.contains("You"), "New account must stay labeled You separately from Prior: \(ax2)")
     }
 }
 
