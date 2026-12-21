@@ -41,6 +41,7 @@ export interface RefusedBoardName {
 export interface SavedGame {
   packId: string;
   packVersion?: string | null;
+  packChanged?: boolean;
   groupCode?: string | null;
   joinedGroups?: string[];
   groupEntries?: Record<string, SavedGroupBoardEntry>;
@@ -565,9 +566,11 @@ export function loadGame(pack: GamePack): SavedGame | null {
       typeof raw.packVersion === "string" && raw.packVersion.trim()
         ? raw.packVersion.trim()
         : null;
+    const packChanged = raw.packChanged === true;
     return {
       packId: pack.id,
       ...(packVersion ? { packVersion } : {}),
+      ...(packChanged ? { packChanged: true } : {}),
       groupCode,
       joinedGroups,
       ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),
@@ -815,10 +818,17 @@ export interface SavedDailySubmissionRecord {
   groupCode: string | null;
   entryId: number | null;
   nickname: string | null;
+  packVersion?: string | null;
 }
 
-export function buildDailySubmissionFingerprint(answers: readonly number[], stepTimes: readonly number[]): string {
-  return `${answers.join(",")}|${stepTimes.join(",")}`;
+export function buildDailySubmissionFingerprint(
+  answers: readonly number[],
+  stepTimes: readonly number[],
+  packVersion?: string | null,
+): string {
+  const version = typeof packVersion === "string" && packVersion.trim() ? packVersion.trim() : null;
+  const body = `${answers.join(",")}|${stepTimes.join(",")}`;
+  return version ? `v:${version}|${body}` : body;
 }
 
 export function loadSavedDailySubmission(day: string, fingerprint: string): SavedDailySubmissionRecord | null {
@@ -837,12 +847,16 @@ export function loadSavedDailySubmission(day: string, fingerprint: string): Save
           groupCode?: unknown;
           entryId?: unknown;
           nickname?: unknown;
+          packVersion?: unknown;
         };
+        const packVersion =
+          typeof rec.packVersion === "string" && rec.packVersion.trim() ? rec.packVersion.trim() : null;
         return {
           fingerprint: rec.fingerprint,
           groupCode: typeof rec.groupCode === "string" && rec.groupCode.trim() ? rec.groupCode.trim() : null,
           entryId: typeof rec.entryId === "number" && rec.entryId > 0 ? rec.entryId : null,
           nickname: typeof rec.nickname === "string" && rec.nickname.trim() ? rec.nickname.trim() : null,
+          ...(packVersion ? { packVersion } : {}),
         };
       }
     }
@@ -867,11 +881,19 @@ export function saveSavedDailySubmission(day: string, record: SavedDailySubmissi
         )
       : [];
     const idx = existing.findIndex((r) => r.fingerprint === record.fingerprint);
+    const incomingVersion =
+      typeof record.packVersion === "string" && record.packVersion.trim() ? record.packVersion.trim() : null;
+    const prevVersion =
+      idx >= 0 && typeof existing[idx].packVersion === "string" && existing[idx].packVersion?.trim()
+        ? existing[idx].packVersion!.trim()
+        : null;
+    const resolvedVersion = incomingVersion ?? prevVersion;
     const merged: SavedDailySubmissionRecord = {
       fingerprint: record.fingerprint,
       groupCode: record.groupCode ?? (idx >= 0 ? existing[idx].groupCode : null),
       entryId: record.entryId ?? (idx >= 0 ? existing[idx].entryId : null),
       nickname: record.nickname ?? (idx >= 0 ? existing[idx].nickname : null),
+      ...(resolvedVersion ? { packVersion: resolvedVersion } : {}),
     };
     const next = idx >= 0 ? existing.map((r, i) => (i === idx ? merged : r)) : [...existing, merged];
     window.localStorage.setItem(key, JSON.stringify(next));
