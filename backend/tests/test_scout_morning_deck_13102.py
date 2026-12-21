@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -400,3 +401,240 @@ async def test_public_producer_pins_graded_member_ids_and_gates_rule_additions(m
     )
     res_gated = await producer_add.produce(_InspectDB())
     assert [m["id"] for m in res_gated.members] == [41, 42, 43, 88]
+
+
+async def test_scout_morning_deck_sealed_key_route_reads_without_writing_and_verifies_hash(
+    monkeypatch,
+) -> None:
+    """855: A — sealed key endpoint reads Redis only, enforces allow_readonly, and verifies hash."""
+    import importlib.util
+    from pathlib import Path
+    from httpx import ASGITransport, AsyncClient
+    from app.main import app
+    import app.tasks.redis_state as redis_state
+    import app.utils.scout_morning_deck as deck_mod
+
+    readonly_tok = "-".join(["readonly", "token", "for", "test", "855", "scout", "key"])
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", readonly_tok)
+
+    rc = _MemoryRedis()
+    rc.kv["bainluck:fun_scout:run:2024-06-10"] = json.dumps(
+        {
+            "run_date": "2024-06-10",
+            "staged_sets": [
+                {
+                    "slug": "scout-test-slug-1",
+                    "name": "Scout Candidate One",
+                    "category": "culture",
+                    "look": "bars",
+                    "description": "blind candidate description",
+                    "market_ids": [101, 102],
+                    "rule_definition": {"type": "manual_list", "market_ids": [101, 102]},
+                }
+            ],
+        }
+    )
+    deck = await build_scout_morning_deck(
+        _FakeDB(),
+        deck_date="2024-06-10",
+        redis_client=rc,
+        public_override=[
+            {
+                "slug": "public-decoy-1",
+                "name": "Public Decoy One",
+                "category": "sports",
+                "look": "bars",
+                "description": "decoy description",
+                "members": [{"id": 201, "title": "Team A vs Team B?", "prob": 0.55}],
+            }
+        ],
+        now=datetime(2024, 6, 10, 15, 0, tzinfo=timezone.utc),
+    )
+    assert deck["status"] == "ready"
+    expected_sha = deck["sealed_key_sha256"]
+    assert expected_sha
+
+    writes: list[str] = []
+
+    class _SpyRedis:
+        def get(self, key: str):
+            return rc.get(key)
+
+        def set(self, key: str, val: str, ex: int | None = None):
+            writes.append(key)
+            raise AssertionError("Sealed-key read route must never write to Redis")
+
+    monkeypatch.setattr(redis_state, "get_redis_client", lambda fast_fail=True: _SpyRedis())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Refuses unauthenticated and ?secret= query parameter
+        assert (await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10")).status_code == 403
+        assert (
+            await client.get(f"/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10&secret={readonly_tok}")
+        ).status_code == 403
+
+        headers = {"Authorization": f"Bearer {readonly_tok}"}
+        # Invalid date rejected cleanly
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=bad-date", headers=headers)
+        ).status_code == 422
+
+        # Missing key date returns clean empty state
+        r_empty = await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-09", headers=headers)
+        assert r_empty.status_code == 200
+        assert r_empty.headers.get("cache-control") == "private, no-store"
+        assert r_empty.json()["status"] == "empty"
+        assert r_empty.json()["entries"] == {}
+
+        # Existing sealed key verifies hash, origin counts, and zero writes
+        r_ok = await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        assert r_ok.status_code == 200
+        body = r_ok.json()
+        assert body["status"] == "ready"
+        assert body["deck_date"] == "2024-06-10"
+        assert body["sealed_key_sha256"] == expected_sha
+        assert body["hash_verified"] is True
+        assert body["total_entries"] == 2
+        assert body["counts_by_origin"] == {"public": 1, "scout": 1}
+        assert sorted(body["entries"]) == ["s01", "s02"]
+        assert writes == []
+
+        # Tampered stored hash surfaces hash_verified == False
+        stored_doc = json.loads(rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"])
+        stored_doc["sealed_key_sha256"] = "0" * 64
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(stored_doc)
+        r_tamper = await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        assert r_tamper.status_code == 200
+        assert r_tamper.json()["status"] == "ready"
+        assert r_tamper.json()["hash_verified"] is False
+
+        # Empty object, missing/empty entries, mismatched deck_date, and malformed member_ids -> controlled 503
+        valid_doc = json.loads(rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"])
+        valid_doc["sealed_key_sha256"] = expected_sha
+
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps({})
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps({"deck_date": "2024-06-10"})
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(
+            {"deck_date": "2024-06-10", "entries": {}}
+        )
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        mismatched = json.loads(json.dumps(valid_doc))
+        mismatched["deck_date"] = "2024-06-11"
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(mismatched)
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        bad_member = json.loads(json.dumps(valid_doc))
+        first_id = next(iter(bad_member["entries"]))
+        bad_member["entries"][first_id]["member_ids"] = ["not-an-int"]
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(bad_member)
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        bool_member = json.loads(json.dumps(valid_doc))
+        bool_member["entries"][first_id]["member_ids"] = [True]
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(bool_member)
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        # Float, negative, zero, and numeric-string member_ids must never be silently coerced
+        for bad_mids in ([678.75], [-5], [0], ["678"]):
+            bad_doc = json.loads(json.dumps(valid_doc))
+            bad_doc["entries"][first_id]["member_ids"] = bad_mids
+            bad_canon = json.dumps(bad_doc["entries"], separators=(",", ":"), sort_keys=True)
+            bad_doc["sealed_key_sha256"] = hashlib.sha256(bad_canon.encode("utf-8")).hexdigest()
+            rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(bad_doc)
+            assert (
+                await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+            ).status_code == 503
+
+        # Valid positive integer member_ids round-trip unchanged with hash_verified=True
+        good_mids = json.loads(json.dumps(valid_doc))
+        good_mids["entries"][first_id]["member_ids"] = [101, 202, 678]
+        good_canon = json.dumps(good_mids["entries"], separators=(",", ":"), sort_keys=True)
+        good_mids["sealed_key_sha256"] = hashlib.sha256(good_canon.encode("utf-8")).hexdigest()
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(good_mids)
+        r_good_mids = await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        assert r_good_mids.status_code == 200
+        assert r_good_mids.json()["hash_verified"] is True
+        assert r_good_mids.json()["entries"][first_id]["member_ids"] == [101, 202, 678]
+
+        # Entry checks: missing origin and non-object entry each return 503
+        no_origin = json.loads(json.dumps(valid_doc))
+        del no_origin["entries"][first_id]["origin"]
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(no_origin)
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        non_obj_entry = json.loads(json.dumps(valid_doc))
+        non_obj_entry["entries"][first_id] = "not-an-object"
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(non_obj_entry)
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        # Default date (no ?date=) resolves to Pacific calendar day, not UTC
+        # 2024-06-11 01:30 UTC == 2024-06-10 18:30 PDT
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-10"] = json.dumps(valid_doc)
+        rc.kv[f"{SCOUT_DECK_KEY_REDIS_PREFIX}:2024-06-11"] = json.dumps(mismatched)
+        orig_dt = deck_mod.datetime
+
+        class _PacEveningDT(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                base = orig_dt(2024, 6, 11, 1, 30, tzinfo=timezone.utc)
+                return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+        monkeypatch.setattr(deck_mod, "datetime", _PacEveningDT)
+        r_default = await client.get("/api/admin/ranking/scout-deck/sealed-key", headers=headers)
+        assert r_default.status_code == 200
+        assert r_default.json()["status"] == "ready"
+        assert r_default.json()["deck_date"] == "2024-06-10"
+        monkeypatch.setattr(deck_mod, "datetime", orig_dt)
+
+        # Redis client raising on .get() stays a controlled 503
+        class _RaisingRedis:
+            def get(self, key: str):
+                raise RuntimeError("redis connection dropped")
+
+        monkeypatch.setattr(redis_state, "get_redis_client", lambda fast_fail=True: _RaisingRedis())
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+        # Redis unavailable returns 503
+        monkeypatch.setattr(redis_state, "get_redis_client", lambda fast_fail=True: None)
+        assert (
+            await client.get("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10", headers=headers)
+        ).status_code == 503
+
+    # Verify allowlist & readonly_read.py permit GET only
+    repo_root = Path(__file__).resolve().parents[2]
+    rr_path = repo_root / "tools" / "admin" / "readonly_read.py"
+    spec = importlib.util.spec_from_file_location("bainluck_readonly_read_855a", rr_path)
+    assert spec is not None and spec.loader is not None
+    rr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rr)
+    path, query = rr.validate_request("/api/admin/ranking/scout-deck/sealed-key?date=2024-06-10")
+    assert path == "/api/admin/ranking/scout-deck/sealed-key"
+    assert query == "date=2024-06-10"
+    import pytest as _pytest
+
+    with _pytest.raises(rr.ReadOnlyRefusedError):
+        rr.validate_request("/api/admin/ranking/scout-deck/sealed-key", method="POST")
+    assert hasattr(deck_mod, "read_scout_morning_deck_sealed_key")

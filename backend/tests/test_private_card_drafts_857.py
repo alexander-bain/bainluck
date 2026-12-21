@@ -328,3 +328,390 @@ async def test_explicit_owner_account_and_independent_batch_history(setup, monke
         assert (await c.post(WRITE, json=vote(1))).status_code == 403
     assert (await upload(invented(2))).status_code == 503
     assert db.query(RankingGrade).count() == 1
+
+
+def _fifty_drafts(batch_id: str, prefix: str, *, layout=None, source=None, rows=None):
+    return {
+        "batch_id": batch_id,
+        "drafts": [
+            {
+                "draft_id": f"{prefix}-{i}",
+                "card": {
+                    "prompt_text": f"Will imaginary lantern {prefix}-{i} glow tonight?",
+                    "sub_text": "In the quiet courtyard.",
+                    "category": "Garden",
+                    "preview_rows": (
+                        list(rows)
+                        if rows is not None
+                        else [
+                            {"label": "Yes", "percent": 55},
+                            {"label": "No", "percent": 45},
+                        ]
+                    ),
+                    **({"layout": layout} if layout is not None else {}),
+                    **({"source": source} if source is not None else {}),
+                },
+            }
+            for i in range(50)
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_native_and_web_cu_inbox_parity_and_card_types(setup, monkeypatch):
+    """Call 556 / Rulings 885-886: designated owner sees identical plain, rows, and binary
+    private-drafts/v1 batches on ?cu_inbox=1 and ?cu_inbox=1&fun_compare=1 while keeping
+    fresh_picks/fun_choices gated behind fun_compare=1 and supporting narrow layout/source."""
+    db, _, other = setup
+    plain_id = "label-drafts-plain-singles"
+    rows_id = "label-drafts-multi-rows"
+    binary_id = "label-drafts-binary-discover"
+    plain_batch = {
+        "batch_id": plain_id,
+        "drafts": [
+            {
+                "draft_id": f"plain-{i}",
+                "card": {
+                    "prompt_text": f"Will Harbor City open pier {i} this spring?",
+                    "sub_text": "",
+                    "category": "culture",
+                    "preview_rows": [],
+                },
+            }
+            for i in range(3)
+        ],
+    }
+    rows_batch = {
+        "batch_id": rows_id,
+        "drafts": [
+            {
+                "draft_id": f"rows-{i}",
+                "card": {
+                    "prompt_text": f"Which lantern color leads round {i}?",
+                    "sub_text": "Courtyard poll.",
+                    "category": "Garden",
+                    "preview_rows": [
+                        {"label": f"Color {j}", "percent": 20 + j}
+                        for j in range(2 + (i % 4))
+                    ],
+                    "layout": "rows",
+                    "source": "guess",
+                },
+            }
+            for i in range(4)
+        ],
+    }
+    binary_batch = {
+        "batch_id": binary_id,
+        "drafts": [
+            {
+                "draft_id": f"bin-{i}",
+                "card": {
+                    "prompt_text": f"Will imaginary ferry {i} depart on time?",
+                    "sub_text": "Morning crossing.",
+                    "category": "Transit",
+                    "preview_rows": [
+                        {"label": "Yes", "percent": 62},
+                        {"label": "No", "percent": 38},
+                    ],
+                    "layout": "binary",
+                    "source": "discover",
+                },
+            }
+            for i in range(2)
+        ],
+    }
+    default_batch = invented(2)
+    for payload in (plain_batch, rows_batch, binary_batch, default_batch):
+        assert (await upload(payload)).status_code == 200
+
+    # Invalid layout / source values, binary != 2 rows, and mixed binary representations
+    # are rejected without echoing inputs.
+    for bad_card in (
+        {"layout": "carousel", "preview_rows": []},
+        {"source": "unknown", "preview_rows": []},
+        {"layout": "binary", "preview_rows": [{"label": "Only", "percent": 50}]},
+        {
+            "layout": "binary",
+            "preview_rows": [
+                {"label": "A", "percent": 30},
+                {"label": "B", "percent": 30},
+                {"label": "C", "percent": 40},
+            ],
+        },
+        {
+            "layout": "binary",
+            "preview_rows": [
+                {"label": "Yes", "percent": 60},
+                {"label": "No", "display_value": "40%"},
+            ],
+        },
+        {
+            "layout": "binary",
+            "preview_rows": [
+                {"label": "Yes", "display_value": "60%"},
+                {"label": "No", "percent": 40},
+            ],
+        },
+    ):
+        bad = invented(1)
+        bad["batch_id"] = "label-drafts-bad-shape"
+        bad["drafts"][0]["draft_id"] = "bad-shape-0"
+        bad["drafts"][0]["card"].update(bad_card)
+        res = await upload(bad)
+        assert res.status_code == 422 and "pear tree" not in res.text
+
+    # Consistent text+text and bare+bare binary rows are accepted.
+    for suffix, bin_rows in (
+        (
+            "text",
+            [
+                {"label": "Yes", "display_value": "High"},
+                {"label": "No", "display_value": "Low"},
+            ],
+        ),
+        (
+            "bare",
+            [
+                {"label": "Yes"},
+                {"label": "No"},
+            ],
+        ),
+    ):
+        ok_bin = invented(1)
+        ok_bin["batch_id"] = f"label-drafts-bin-{suffix}"
+        ok_bin["drafts"][0]["draft_id"] = f"ok-bin-{suffix}-0"
+        ok_bin["drafts"][0]["card"].update({"layout": "binary", "source": "discover", "preview_rows": bin_rows})
+        assert (await upload(ok_bin)).status_code == 200
+
+    # Mixed Discover + Guess batch uses neutral wording without game-only intro.
+    mixed_id = "label-drafts-mixed-src"
+    mixed_batch = {
+        "batch_id": mixed_id,
+        "drafts": [
+            {
+                "draft_id": "mix-disc-0",
+                "card": {
+                    "prompt_text": "Will imaginary bridge 0 open?",
+                    "sub_text": "Harbor notice.",
+                    "category": "Transit",
+                    "preview_rows": [{"label": "Yes", "percent": 50}, {"label": "No", "percent": 50}],
+                    "layout": "binary",
+                    "source": "discover",
+                },
+            },
+            {
+                "draft_id": "mix-game-1",
+                "card": {
+                    "prompt_text": "Which imaginary pier 1 opens first?",
+                    "sub_text": "Weekend poll.",
+                    "category": "Culture",
+                    "preview_rows": [{"label": "North", "percent": 55}, {"label": "South", "percent": 45}],
+                    "layout": "rows",
+                    "source": "guess",
+                },
+            },
+        ],
+    }
+    assert (await upload(mixed_batch)).status_code == 200
+
+    picks_mock = AsyncMock(wraps=routes.fresh_picks.load)
+    choices_mock = AsyncMock(wraps=routes.choice_service.load)
+    monkeypatch.setattr(routes.fresh_picks, "load", picks_mock)
+    monkeypatch.setattr(routes.choice_service, "load", choices_mock)
+
+    native_url = ROOT + "/batches?cu_inbox=1"
+    all_ids = [BATCH, "label-drafts-bin-bare", "label-drafts-bin-text", binary_id, mixed_id, rows_id, plain_id]
+    async with client("o") as c:
+        # Verify returned card types, prompts, sources, and option order in detail payloads.
+        default_detail_payload = (await c.get(DETAIL)).json()
+        assert default_detail_payload["title"].startswith("Daily drafts")
+        assert "play this card" in default_detail_payload["intro"]
+        default_detail = default_detail_payload["items"][0]
+        assert default_detail["card"]["layout"] == "rows"
+        assert default_detail["card"]["source"] == "guess"
+        assert default_detail["prompt"] == "Great, keep, fix, dull, or drop this game card?"
+        assert "guess" in default_detail["card"]["what_to_check"][0].lower()
+
+        rows_detail = (await c.get(ROOT + "/batch/" + rows_id)).json()["items"]
+        assert rows_detail[2]["card"]["layout"] == "rows"
+        assert rows_detail[2]["card"]["source"] == "guess"
+        assert rows_detail[2]["prompt"] == "Great, keep, fix, dull, or drop this game card?"
+        assert [r["label"] for r in rows_detail[2]["card"]["preview_rows"]] == [
+            "Color 0",
+            "Color 1",
+            "Color 2",
+            "Color 3",
+        ]
+
+        binary_payload = (await c.get(ROOT + "/batch/" + binary_id)).json()
+        assert binary_payload["title"].startswith("Discover drafts")
+        assert "play this card" not in binary_payload["intro"].lower()
+        assert "Discover" in binary_payload["intro"]
+        binary_detail = binary_payload["items"][0]
+        assert binary_detail["card"]["layout"] == "binary"
+        assert binary_detail["card"]["source"] == "discover"
+        assert binary_detail["prompt"] == "Great, keep, fix, dull, or drop this card?"
+        assert "guess" not in binary_detail["card"]["what_to_check"][0].lower()
+        assert "reveal line" not in binary_detail["card"]["what_to_check"][0].lower()
+        assert "Discover" in binary_detail["card"]["what_to_check"][0]
+        assert [r["label"] for r in binary_detail["card"]["preview_rows"]] == ["Yes", "No"]
+
+        mixed_payload = (await c.get(ROOT + "/batch/" + mixed_id)).json()
+        assert mixed_payload["title"].startswith("Card drafts")
+        assert "see or play this card" in mixed_payload["intro"]
+        assert mixed_payload["items"][0]["card"]["source"] == "discover"
+        assert mixed_payload["items"][1]["card"]["source"] == "guess"
+
+        # Parity across 0, partial, and complete progress.
+        for step in (0, 1, 2):
+            if step == 1:
+                assert (
+                    await c.post(
+                        WRITE,
+                        json={"batch_id": rows_id, "item_key": "rows-0", "position": 1, "answer": "keep"},
+                    )
+                ).status_code == 200
+            elif step == 2:
+                for i in range(2):
+                    assert (
+                        await c.post(
+                            WRITE,
+                            json={"batch_id": binary_id, "item_key": f"bin-{i}", "position": i + 1, "answer": "great"},
+                        )
+                    ).status_code == 200
+
+            picks_mock.reset_mock()
+            choices_mock.reset_mock()
+            native_res = await c.get(native_url)
+            assert native_res.status_code == 200
+            assert picks_mock.call_count == 0
+            assert choices_mock.call_count == 0
+
+            web_res = await c.get(LIST)
+            assert web_res.status_code == 200
+            assert picks_mock.call_count == 1
+            assert choices_mock.call_count == 1
+
+            native_drafts = [b for b in native_res.json()["batches"] if b["batch_id"].startswith(drafts.PREFIX)]
+            web_drafts = [b for b in web_res.json()["batches"] if b["batch_id"].startswith(drafts.PREFIX)]
+            assert [b["batch_id"] for b in native_drafts] == sorted(all_ids)
+            assert [b["batch_id"] for b in web_drafts] == sorted(all_ids)
+            assert [
+                (b["batch_id"], b["title"], b["completed_count"], b["total_items"])
+                for b in native_drafts
+            ] == [
+                (b["batch_id"], b["title"], b["completed_count"], b["total_items"])
+                for b in web_drafts
+            ]
+            native_order = [o["id"] for o in native_res.json()["inbox_order"] if o["id"].startswith(drafts.PREFIX)]
+            web_order = [o["id"] for o in web_res.json()["inbox_order"] if o["id"].startswith(drafts.PREFIX)]
+            assert native_order == web_order == sorted(all_ids)
+
+    # Non-owner roles (including another owner) still see zero drafts on both queries.
+    other.access_level = "owner"
+    db.commit()
+    for role in ("h", "a"):
+        async with client(role) as c:
+            for url in (native_url, LIST):
+                res = await c.get(url)
+                ids = [b["batch_id"] for b in res.json().get("batches", [])] if res.status_code == 200 else []
+                for bid in all_ids:
+                    assert bid not in ids
+    assert db.query(RankingGrade).count() == 3
+
+
+@pytest.mark.asyncio
+async def test_owner_archive_unanswered_50_draft_batch_and_guards(setup, monkeypatch):
+    """Owner-only archive hides superseded unanswered 0/50 batches while preserving records,
+    preventing stale submits, and refusing non-50 or answered batches."""
+    db, state, other = setup
+    batch_a = "label-drafts-superseded-50"
+    batch_b = "label-drafts-answered-50"
+    batch_47 = "label-drafts-open-47"
+    data_a = _fifty_drafts(batch_a, "sup", layout="rows", source="guess")
+    data_b = _fifty_drafts(batch_b, "ans", layout="binary", source="discover")
+    data_47 = invented(47)
+    data_47["batch_id"] = batch_47
+    for payload in (data_a, data_b, data_47):
+        assert (await upload(payload)).status_code == 200
+
+    archive_a = f"{ROOT}/drafts/{batch_a}/archive"
+    archive_b = f"{ROOT}/drafts/{batch_b}/archive"
+    archive_47 = f"{ROOT}/drafts/{batch_47}/archive"
+
+    # Non-owners and machine tokens are rejected.
+    other.access_level = "owner"
+    db.commit()
+    for role in ("h", "a", ADMIN, READ, "unknown"):
+        async with client(role) as c:
+            assert (await c.post(archive_a)).status_code == 403
+
+    async with client("o") as c:
+        # Unknown batch or wrong prefix -> 404.
+        assert (await c.post(f"{ROOT}/drafts/label-drafts-missing/archive")).status_code == 404
+        assert (await c.post(f"{ROOT}/drafts/label-game-cards-v1/archive")).status_code == 404
+        # Non-50 batch -> 409.
+        assert (await c.post(archive_47)).status_code == 409
+
+        # CAS miss / error do not record archive.
+        for result, status in (("cas-miss", 409), ("error", 503)):
+            orig_save = drafts.inbox.publish_cas_snapshot_in_txn
+            monkeypatch.setattr(
+                drafts.inbox,
+                "publish_cas_snapshot_in_txn",
+                AsyncMock(return_value={"status": result}),
+            )
+            assert (await c.post(archive_a)).status_code == status
+            monkeypatch.setattr(drafts.inbox, "publish_cas_snapshot_in_txn", orig_save)
+
+        # Order 1: archive first -> succeeds, removed from both listings, submit refused 409.
+        res = await c.post(archive_a)
+        assert res.status_code == 200
+        assert "no-store" in res.headers["cache-control"]
+        assert res.json() == {
+            "batch_id": batch_a,
+            "archived": True,
+            "count": 50,
+            "saved_answers": 0,
+        }
+        # Idempotent archive retry.
+        retry = await c.post(archive_a)
+        assert retry.status_code == 200 and retry.json()["already_archived"] is True
+
+        for list_url in (ROOT + "/batches?cu_inbox=1", LIST):
+            listed = (await c.get(list_url)).json()
+            assert batch_a not in [b["batch_id"] for b in listed["batches"]]
+            assert batch_a not in [o["id"] for o in listed["inbox_order"]]
+            assert batch_b in [b["batch_id"] for b in listed["batches"]]
+            assert batch_47 in [b["batch_id"] for b in listed["batches"]]
+
+        # Detail marks archived; export stays 0; stale submit refused 409.
+        assert (await c.get(f"{ROOT}/batch/{batch_a}")).json()["archived"] is True
+        assert (await c.get(f"{ROOT}/answers-export?batch_id={batch_a}")).json()["count"] == 0
+        assert (
+            await c.post(
+                WRITE,
+                json={"batch_id": batch_a, "item_key": "sup-0", "position": 1, "answer": "keep"},
+            )
+        ).status_code == 409
+
+        # Original records and draft_ids remain preserved for duplicate/exclusion checks.
+        assert batch_a in state["label-drafts:1"].payload
+        assert (await upload(data_a)).status_code == 200
+        dup = _fifty_drafts("label-drafts-reuses-sup", "unused")
+        dup["drafts"][0]["draft_id"] = "sup-0"
+        assert (await upload(dup)).status_code == 409
+
+        # Order 2: first answer committed first -> archive refused 409, batch stays listed.
+        assert (
+            await c.post(
+                WRITE,
+                json={"batch_id": batch_b, "item_key": "ans-0", "position": 1, "answer": "great"},
+            )
+        ).status_code == 200
+        assert (await c.post(archive_b)).status_code == 409
+        for list_url in (ROOT + "/batches?cu_inbox=1", LIST):
+            assert batch_b in [b["batch_id"] for b in (await c.get(list_url)).json()["batches"]]
+
+    assert db.query(RankingGrade).count() == 1

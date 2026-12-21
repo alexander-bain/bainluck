@@ -2292,7 +2292,12 @@ def free_background_slots(
 #: `background`, read-only builder check of tomorrow's 22 market pages + Call 116 stock
 #: fallback + one deduped `alert-intake` issue update).
 #: Census over assembled `beat_schedule`: `explicit 128 implicit 37 total 165`.
-BACKGROUND_BEAT_COUNT = 165
+#: RE-DERIVED at speed/860a-daily-ranking-scorer (#14083, Call 447):
+#: 165 -> 166, explicit 128 -> 129, fall-through UNMOVED at 37
+#: (`score-fun-night`, daily 08:20 UTC = 00:20 PST / 01:20 PDT on `background`,
+#: read + 2 slate writes for the closed Pacific day).
+#: Census over assembled `beat_schedule`: `explicit 129 implicit 37 total 166`.
+BACKGROUND_BEAT_COUNT = 166
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

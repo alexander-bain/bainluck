@@ -113,6 +113,7 @@ from app.utils.unified_labeling import (
     summarize_batch_rows,
 )
 from app.services import private_card_drafts as drafts
+from app.services import fun_night
 from app.utils import fresh_picks
 from app.utils.fun_label_batch import (
     FRESH_PREFIX,
@@ -205,6 +206,8 @@ def slate_date_bounds(ref: str) -> tuple[datetime, datetime] | None:
 
 
 async def _slate_row(db: AsyncSession, ref: str, surface: str):
+    if surface in fun_night.SURFACES:
+        raise HTTPException(404, "No such slate")
     stmt = select(RankingSlateSnapshot).where(RankingSlateSnapshot.surface == surface)
     bounds = slate_date_bounds(ref)
     if bounds is not None:
@@ -233,6 +236,8 @@ async def list_ranking_slates(
     secret: str = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    if surface in fun_night.SURFACES:
+        raise HTTPException(404, "No such slate")
     if surface == "label_search":
         _check_admin_secret(secret, request=request, min_level="owner")
     else:
@@ -3248,6 +3253,30 @@ async def get_scout_morning_deck(
     return await build_scout_morning_deck(db, deck_date=clean_date)
 
 
+@router.get("/scout-deck/sealed-key")
+async def get_scout_morning_deck_sealed_key(
+    request: Request,
+    response: Response,
+    date: str | None = Query(None, max_length=10),
+) -> dict[str, Any]:
+    """Read-only sealed key for scoring Scout Morning Deck origins without writing (855: A)."""
+    from app.utils.scout_morning_deck import (
+        DATE_PARAM_RE,
+        ScoutDeckKeyUnavailableError,
+        read_scout_morning_deck_sealed_key,
+    )
+
+    _check_admin_secret(None, request=request, allow_readonly=True)
+    response.headers["Cache-Control"] = "private, no-store"
+    if date is not None and not DATE_PARAM_RE.match(date.strip()):
+        raise HTTPException(status_code=422, detail="date must match YYYY-MM-DD")
+    clean_date = date.strip() if date is not None else None
+    try:
+        return read_scout_morning_deck_sealed_key(deck_date=clean_date)
+    except ScoutDeckKeyUnavailableError as bad_key_read:
+        raise HTTPException(status_code=503, detail=str(bad_key_read)) from bad_key_read
+
+
 @router.get("/size-report")
 async def get_ranking_size_report(
     request: Request,
@@ -4165,6 +4194,18 @@ async def import_private_drafts(
     return await drafts.import_batch(db, request)
 
 
+@router.post("/label/drafts/{batch_id}/archive")
+async def archive_private_drafts(
+    batch_id: str,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict:
+    """Owner-only archive for a superseded unanswered 0/50 draft batch."""
+    response.headers.update(drafts.PRIVATE)
+    return await drafts.archive_batch(db, _label_owner(request), batch_id)
+
+
 @router.post("/label/guess-ideas")
 async def assign_guess_ideas(
     request: Request,
@@ -4452,12 +4493,21 @@ async def list_unified_label_batches(
     extra_specs: list[dict[str, Any]] = []
     daily_status = [STALE_SLATE_REFUSAL_MESSAGE] if refused_stale else []
     if cu_inbox is True and await guess_ideas.assigned(db, request):
+        try:
+            trial = await fun_night.blind_spec(db, today_day, allowed_categories)
+        except fresh_picks.Incomplete:
+            daily_status.append("New picks is unavailable. Your saved answers are safe.")
+        else:
+            if trial:
+                extra_specs.append(trial)
         extra_specs.extend(await guess_ideas.specs(db, allowed_categories))
     access = account_access_level(request)
     if access == "owner":
-        if cu_inbox is True and fun_compare is True:
+        if cu_inbox is True:
             uid = _label_owner(request)
             extra_specs.extend(await drafts.listing(db, uid, completed))
+        if cu_inbox is True and fun_compare is True:
+            uid = _label_owner(request)
             try:
                 picks = await fresh_picks.load(db)
             except fresh_picks.Incomplete:
@@ -4502,7 +4552,7 @@ async def list_unified_label_batches(
         allowed_categories=allowed_categories,
         completed_order_by_surface_slate=completed_orders,
     )
-    batches = guess_ideas.window(batches)
+    batches = guess_ideas.window(batches, owner=access == "owner")
     dynamic_specs = {spec["batch_id"]: spec for spec in extra_specs}
     if daily_spec is not None:
         dynamic_specs[daily_spec["batch_id"]] = daily_spec

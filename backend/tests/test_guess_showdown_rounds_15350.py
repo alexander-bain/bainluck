@@ -414,8 +414,10 @@ async def test_showdown_seat_cap_expiry_retention_and_daily_cap_15350(monkeypatc
 @pytest.mark.asyncio
 async def test_showdown_rate_limits_15350(monkeypatch):
     import asyncio
+    from types import SimpleNamespace
 
     engine, _sync_sess, async_db = _make_sqlite_async_session()
+    monkeypatch.setattr(showdown_routes, "time", SimpleNamespace(time=lambda: 1_766_076_315.0))
     monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: None)
     monkeypatch.setattr(guess_routes, "_MEM_BUCKETS", {})
     monkeypatch.setattr(
@@ -478,6 +480,83 @@ async def test_showdown_rate_limits_15350(monkeypatch):
             )
             assert r_ent6.status_code == 429
             assert "retry-after" in r_ent6.headers
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_showdown_entry_rate_limit_minute_bucket_rollover_16240(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    clock = {"now": 1_766_076_299.0}  # bucket 29434604, second 59
+    engine, _sync_sess, async_db = _make_sqlite_async_session()
+    monkeypatch.setattr(showdown_routes, "time", SimpleNamespace(time=lambda: clock["now"]))
+    monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: None)
+    monkeypatch.setattr(guess_routes, "_MEM_BUCKETS", {})
+    monkeypatch.setattr(
+        showdown_routes,
+        "_consume_daily_round_budget",
+        lambda now: asyncio.sleep(0),
+    )
+
+    async def fake_load_served(db, *, now_utc=None, limit=120, include_all=False):
+        return _sample_rodeo_cards(15)
+
+    monkeypatch.setattr(showdown_routes, "load_served_rodeo_cards", fake_load_served)
+
+    async def override_db():
+        yield async_db
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_db_rw] = override_db
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await client.post(
+                "/api/guess/showdown/rounds",
+                json={},
+                headers={"X-Forwarded-For": "198.51.100.10"},
+            )
+            assert r.status_code == 201
+            code = r.json()["round_code"]
+
+            for idx in range(5):
+                r_ent = await client.post(
+                    f"/api/guess/showdown/rounds/{code}/entries",
+                    json={
+                        "nickname": f"Player{idx}",
+                        "guesses": [50] * 10,
+                        "seat_token": f"token-seat-{idx}-padding-12345",
+                    },
+                    headers={"X-Forwarded-For": f"198.51.100.{30 + idx}"},
+                )
+                assert r_ent.status_code == 200
+
+            sixth_payload = {
+                "nickname": "PlayerSix",
+                "guesses": [50] * 10,
+                "seat_token": "token-seat-6-padding-12345",
+            }
+            r_refused = await client.post(
+                f"/api/guess/showdown/rounds/{code}/entries",
+                json=sixth_payload,
+                headers={"X-Forwarded-For": "198.51.100.99"},
+            )
+            assert r_refused.status_code == 429
+            assert r_refused.headers.get("retry-after") == "1"
+
+            clock["now"] = 1_766_076_300.0  # bucket 29434605, second 0
+            r_next_minute = await client.post(
+                f"/api/guess/showdown/rounds/{code}/entries",
+                json=sixth_payload,
+                headers={"X-Forwarded-For": "198.51.100.99"},
+            )
+            assert r_next_minute.status_code == 200
+            assert f"guess_rl:sd_e_round:{code}:29434604" in guess_routes._MEM_BUCKETS
+            assert f"guess_rl:sd_e_round:{code}:29434605" in guess_routes._MEM_BUCKETS
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

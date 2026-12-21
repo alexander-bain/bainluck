@@ -388,7 +388,7 @@ nonisolated enum KitAccessibilitySpeech366B {
                    let days = KitCountdownClock366B.daysLeft(from: deadline, now: now) {
                     numbers.append(days <= 0 ? "Today" : "\(days)")
                 } else {
-                    let expanded = expandPercent(n.display)
+                    let expanded = expandPercent(n.safeDisplayText)
                     if !expanded.isEmpty { numbers.append(expanded) }
                 }
             case .tile(let t):

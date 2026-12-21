@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 if TYPE_CHECKING:
     from app.utils.roundup_containers import RoundupMembers, RoundupRefusal
 
+from app.utils.draw_priced_winner import sport_prices_a_draw
 from app.utils.team_short_name import is_college_sport, school_label
 from app.utils.container_presentation import MEMBER_EVENT, event_destination
 from app.utils.field_band import _validate_narrative_copy
@@ -141,6 +142,55 @@ def _matches_league_filter(sport_value: Any, league_filter: Optional[str]) -> bo
     return False
 
 
+def _extract_event_or_card_sport_key(item: Any) -> str:
+    if isinstance(item, Mapping):
+        sport = item.get("sport")
+        if isinstance(sport, Mapping):
+            raw = sport.get("key") or sport.get("sport_key")
+        else:
+            raw = sport if isinstance(sport, str) else item.get("sport_key")
+        return raw.strip() if isinstance(raw, str) else ""
+    sport_obj = getattr(item, "sport", None)
+    sport_obj_key = getattr(sport_obj, "key", None) if sport_obj is not None else None
+    if isinstance(sport_obj_key, str) and sport_obj_key.strip():
+        return sport_obj_key.strip()
+    raw = getattr(item, "sport_key", None)
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def _prices_a_draw(item: Any) -> bool:
+    """Ruling 758: C: two-outcome games only; draw-priced sports and 3-way markets stay out."""
+    sport_key = _extract_event_or_card_sport_key(item)
+    if sport_key and sport_prices_a_draw(sport_key):
+        return True
+    if isinstance(item, Mapping):
+        draw_prob = item.get("draw_probability")
+        current_odds = item.get("current_odds")
+        if draw_prob is None and isinstance(current_odds, Mapping):
+            draw_prob = current_odds.get("draw_probability")
+        outcome_count = item.get("outcome_count")
+        winner_draw = item.get("winner_market_prices_a_draw")
+    else:
+        draw_prob = getattr(item, "draw_probability", None)
+        outcome_count = getattr(item, "outcome_count", None)
+        winner_draw = getattr(item, "winner_market_prices_a_draw", None)
+    if isinstance(winner_draw, bool) and winner_draw:
+        return True
+    if (
+        isinstance(draw_prob, (int, float))
+        and not isinstance(draw_prob, bool)
+        and math.isfinite(float(draw_prob))
+    ):
+        return True
+    if (
+        isinstance(outcome_count, int)
+        and not isinstance(outcome_count, bool)
+        and outcome_count != 2
+    ):
+        return True
+    return False
+
+
 def is_event_eligible_for_window(
     card: Mapping[str, Any],
     now: datetime,
@@ -149,8 +199,10 @@ def is_event_eligible_for_window(
     *,
     league: Optional[str] = None,
 ) -> bool:
-    """Whether a serialized event card is eligible for the window under ``tonights_games._is_eligible``."""
+    """Whether a two-outcome event card is eligible for the window under ``tonights_games._is_eligible``."""
     if not isinstance(card, Mapping):
+        return False
+    if _prices_a_draw(card):
         return False
     if not _matches_league_filter(card.get("sport"), league):
         return False
@@ -358,13 +410,14 @@ def select_closest_window_events(
 ) -> RoundupMembers | RoundupRefusal:
     """Pure selector for ``window_events_closest``.
 
-    Filters ``event_cards`` to games in ``[window_start, window_end)`` passing
-    ``tonights_games._is_eligible`` and carrying a two-sided blended win
+    Filters ``event_cards`` to two-outcome games (Ruling 758: C, excluding
+    draw-priced sports and three-outcome cards) in ``[window_start, window_end)``
+    passing ``tonights_games._is_eligible`` and carrying a two-sided blended win
     probability at or below ``max_leader_probability`` (65%). Requires at
     least ``minimum`` close games (refusing with ``RoundupRefusal``
     otherwise), selects the ``count`` games with the lowest blended leader
     probability, orders them closest first, and formats ``{n}`` in the footer
-    with all otherwise-eligible games in the window.
+    with all otherwise-eligible two-outcome games in the window.
     """
     if footer_template:
         _validate_narrative_copy(footer_template)
@@ -584,8 +637,9 @@ def _precheck_event_window_eligibility(
     from app.routes.events import _team_for_event
     from app.utils.league_classification import get_league_class
 
-    sport_obj = getattr(ev, "sport", None)
-    sport_key = str(getattr(sport_obj, "key", None) or "").strip()
+    sport_key = _extract_event_or_card_sport_key(ev)
+    if _prices_a_draw(ev):
+        return None
     if sport_key:
         if not _matches_league_filter(sport_key, league):
             return None
@@ -727,7 +781,6 @@ async def produce_window_events_closest(
         from sqlalchemy.orm import joinedload
         from app.models import Event
         from app.routes.events import _build_team_lookup
-        from app.utils.draw_priced_winner import sport_prices_a_draw
         from app.utils.hero_probability import resolve_hero
         from app.utils.proven_duplicates import (
             FoldedBlendView,
@@ -830,8 +883,7 @@ async def produce_window_events_closest(
             folded_map = await folded_card_numbers_batch(
                 db, [ev for _id, ev, _sk, _ci in pre_eligible]
             )
-            non_draw_ranked: list[tuple[float, str, int]] = []
-            draw_ids: list[int] = []
+            ranked_eligible: list[tuple[float, str, int]] = []
             total_blended_eligible = 0
             skipped_above_cap_by_league: dict[str, int] = {}
             sport_key_by_id: dict[int, str] = {}
@@ -867,35 +919,32 @@ async def produce_window_events_closest(
                             skipped_above_cap_by_league.get(norm_sk, 0) + 1
                         )
                     continue
-                if sport_key and sport_prices_a_draw(sport_key):
-                    draw_ids.append(ev_id)
-                else:
-                    non_draw_ranked.append((leader_prob, commence_iso, ev_id))
+                ranked_eligible.append((leader_prob, commence_iso, ev_id))
 
-            if (len(non_draw_ranked) + len(draw_ids)) < required:
+            if len(ranked_eligible) < required:
                 return _rc().RoundupRefusal(
                     (
                         (
                             "window",
-                            f"eligible_{len(non_draw_ranked) + len(draw_ids)}_below_minimum_{required}",
+                            f"eligible_{len(ranked_eligible)}_below_minimum_{required}",
                         ),
                     )
                 )
 
-            non_draw_ranked.sort()
+            ranked_eligible.sort()
             shortlist_cap = max(count * 3, 12)
-            shortlisted_non_draw = [
-                ev_id for _p, _ci, ev_id in non_draw_ranked[:shortlist_cap]
+            shortlisted_ids = [
+                ev_id for _p, _ci, ev_id in ranked_eligible[:shortlist_cap]
             ]
             backup_non_draw_ids = [
-                ev_id for _p, _ci, ev_id in non_draw_ranked[shortlist_cap:]
+                ev_id for _p, _ci, ev_id in ranked_eligible[shortlist_cap:]
             ]
-            selected_set = set(shortlisted_non_draw) | set(draw_ids)
+            selected_set = set(shortlisted_ids)
             ids_to_hydrate = [
                 ev_id for ev_id in candidate_ids if ev_id in selected_set
             ]
             skipped_above_cap = max(
-                0, total_blended_eligible - len(non_draw_ranked) - len(draw_ids)
+                0, total_blended_eligible - len(ranked_eligible)
             )
             extra_eligible_count = len(backup_non_draw_ids)
             extra_window_eligible_count = len(backup_non_draw_ids) + skipped_above_cap

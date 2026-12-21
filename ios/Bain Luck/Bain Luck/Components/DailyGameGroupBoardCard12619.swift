@@ -228,7 +228,7 @@ struct DailyGameGroupBoardCard12619: View {
                 : entry.stepLabels
             return DailyGameStepBoardRowModel15642(
                 id: "group-\(row.id)",
-                displayName: isSelf ? DailyGameCopy12619.selfRowLabel : entry.nickname,
+                displayName: DailyGameCopy12619.boardDisplayName(forEntryNickname: entry.nickname, isSelf: isSelf),
                 subtitle: row.isSender ? DailyGameCopy12619.boardSenderBadge : nil,
                 pillBadge: nil,
                 dotColor: isSelf ? DS.blueReadable : dotPalette[index % dotPalette.count],

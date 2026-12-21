@@ -74,7 +74,7 @@ nonisolated enum ShowdownCopy14973 {
     static let columnChance1st = "CHANCE\n1ST"
     static let columnChance2nd = "CHANCE\n2ND"
     static let noAverageYet = "none"
-    static let standingsMissRule = "Smaller miss is better: closest wins each card, and lower total miss breaks ties."
+    static let standingsMissRule = "Smaller miss is better: closest wins each card (tied closest players each earn a card), and lower total miss breaks ties."
     static func cardsWonLabel(_ count: Int) -> String {
         "\(count) won"
     }
@@ -94,6 +94,38 @@ nonisolated enum ShowdownCopy14973 {
         let verb = winners.count > 1 ? "tie" : "wins"
         let cardsWon = winners.first?.cardsWon ?? 0
         return "\(names) \(verb) with \(cardsWon) of \(ShowdownRules14919.cardsPerRound) cards"
+    }
+
+    /// Explains a human-vs-human win decided on lower total miss when card counts tied (`#16138`, Call 481).
+    /// Returns `nil` for clear wins, exact ties, and Pure Luck wins (covered by `pureLuckTookMostCardsNote`).
+    static func finalTiebreakNote(
+        standings: [ShowdownRules14919.CardStanding],
+        winners: [ShowdownRules14919.CardStanding]
+    ) -> String? {
+        guard let top = winners.first,
+              winners.allSatisfy({ !$0.isLuck }) else {
+            return nil
+        }
+        let tiedLowerHumans = standings.filter {
+            !$0.isLuck && $0.cardsWon == top.cardsWon && $0.totalMiss > top.totalMiss
+        }
+        guard !tiedLowerHumans.isEmpty else { return nil }
+        let winnerNames = winners.map(\.name).joined(separator: " and ")
+        let otherNames = tiedLowerHumans.map(\.name).joined(separator: " and ")
+        let loserMisses = Set(tiedLowerHumans.map(\.totalMiss))
+        if loserMisses.count == 1, let otherMiss = loserMisses.first {
+            return "\(winnerNames) won the tiebreak on total miss (\(top.totalMiss) vs \(otherMiss) for \(otherNames))."
+        }
+        return "\(winnerNames) won the tiebreak on lower total miss (\(top.totalMiss))."
+    }
+
+    /// Explains why total cards won across seats can exceed ten when tied closest players each earn a card (`#16138`, Call 481).
+    static func sharedCardNote(
+        standings: [ShowdownRules14919.CardStanding]
+    ) -> String? {
+        let totalAwarded = standings.reduce(0) { $0 + $1.cardsWon }
+        guard totalAwarded > ShowdownRules14919.cardsPerRound else { return nil }
+        return "Cards won add up to \(totalAwarded) because tied closest guesses each earn a card."
     }
 
     static func pureLuckTookMostCardsNote(winners: [ShowdownRules14919.CardStanding]) -> String {

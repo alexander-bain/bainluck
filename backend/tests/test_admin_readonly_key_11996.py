@@ -67,6 +67,7 @@ PINNED_READONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/admin/ranking/label/flagged"),
         ("GET", "/api/guess/admin/why-not-card"),
         ("GET", "/api/admin/ranking/scout-deck"),
+        ("GET", "/api/admin/ranking/scout-deck/sealed-key"),
         ("GET", "/api/admin/ranking/size-report"),
         ("GET", "/api/admin/ranking/slates"),
         ("GET", "/api/admin/ranking/slates/{ref}"),

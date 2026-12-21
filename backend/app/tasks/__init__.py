@@ -3189,6 +3189,20 @@ def snapshot_discover_candidate_pool(
     return _tracked_run("discover_candidate_snapshot", _snapshot())
 
 
+@celery_app.task(bind=True, name="app.tasks.score_fun_night")
+def score_fun_night(self):
+    """Close the last Pacific day before the next blind deal."""
+    from app.services.database import async_session_maker
+    from app.services.fun_night import nightly
+    from app.utils.daily_label_set import utc_now
+
+    async def run():
+        async with async_session_maker() as db:
+            return await nightly(db, utc_now())
+
+    return _tracked_run("score_fun_night", run())
+
+
 @celery_app.task(bind=True, name="app.tasks.snapshot_ranking_slate")
 def snapshot_ranking_slate(self):
     """#12095: one nightly Discover slate for the ranking eval harness.
@@ -9871,6 +9885,12 @@ celery_app.conf.beat_schedule = {
     # #12095 (Decide 37-B): the served Discover slate for the ranking eval
     # harness. 15:15 UTC = 7:15 AM PST (8:15 AM PDT): the opening ten Alex sees
     # in the morning, not a 4 AM deck. Inert unless RANKING_SNAPSHOTS is on.
+    "score-fun-night": {
+        # 00:20 or 01:20 Pacific. Never before the day being scored has closed.
+        "task": "app.tasks.score_fun_night",
+        "schedule": crontab(minute=20, hour=8),
+        "options": {"queue": "background"},
+    },
     "snapshot-ranking-slate-daily": {
         "task": "app.tasks.snapshot_ranking_slate",
         "schedule": crontab(minute=15, hour=15),

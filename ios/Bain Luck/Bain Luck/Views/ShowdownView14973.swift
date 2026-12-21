@@ -591,6 +591,22 @@ struct ShowdownView14973: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("showdown14973.finalRuleLine")
 
+            if let tiebreakNote = ShowdownCopy14973.finalTiebreakNote(standings: vm.cardStandings, winners: vm.cardWinners) {
+                Text(tiebreakNote)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.finalTiebreakNote")
+            }
+
+            if let sharedNote = ShowdownCopy14973.sharedCardNote(standings: vm.cardStandings) {
+                Text(sharedNote)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.sharedCardNote")
+            }
+
             if vm.pureLuckTookMostCards {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(ShowdownCopy14973.pureLuckTookMostCardsNote(winners: vm.cardWinners))

@@ -23,9 +23,9 @@ Use `cycle.py` from the checkout root when choosing the next set across all nine
 
 ```sh
 export PYTHONPATH="$PWD/backend"
-python3.12 tools/exceptional/cycle.py prepare PRIVATE_ROOT FIRST_INPUT --reference REFERENCE
+python3.12 tools/exceptional/cycle.py prepare PRIVATE_ROOT FIRST_INPUT --reference REFERENCE --single-screen PRIVATE_RULES
 python3.12 tools/exceptional/cycle.py score DAY_DIRECTORY PRACTICE_EXPORT --pin HASH
-python3.12 tools/exceptional/cycle.py prepare PRIVATE_ROOT NEXT_INPUT
+python3.12 tools/exceptional/cycle.py prepare PRIVATE_ROOT NEXT_INPUT --single-screen PRIVATE_RULES
 ```
 
 1. Start with a development reference from `nightly.py`. Use a new `batch_id`, the same private `owner` on each night and the original `training` markets and `answers`. Give each answer its `item_key`, `answer`, `grader`, `set` and timezone-aware `time`. Only practice records belong here. Include the current single-owner `comparisons` export and an optional `topics` map for the offline comparison rehearsal. The original three comparison sources retain their existing eligibility. The rehearsal counts actual cards and swapped repeats, not proposed pairs.
@@ -44,8 +44,61 @@ Missing or different wording stops both scoring and reuse on later nights.
 Keep the digest in private history only. Never fill gaps from the current
 catalog or use an older export without this evidence.
 
+### Prior groups with ungraded members
+
+The comparisons export records votes. It cannot prove who appeared in
+a group that the owner skipped. Keep the complete offline deal in the
+night's private `lineups.json`. Treat every member as exposed, even when
+there are no votes. A frozen proposal does not prove anyone opened it.
+
+The deal has three inputs before the freeze.
+
+- `offers` contains all 50 original receipts from `format_trial.offers`,
+  including the five swapped repeats. Capture them with the plan before
+  the Pacific grading day begins.
+- `members` contains each distinct presentation member once, including
+  previously graded markets. Supply the practice `key`, exact displayed
+  `title`, verified `subject` and `topic`. Use the optional `family` only
+  for a verified event ID. Never fill missing fields from the next catalog.
+- `filename` identifies the reviewed dated manifest.
+
+The `lineups` field of `cycle.json` commits to these three inputs with
+the cycle's canonical hash. The separate deal file adds `cycle`, the hash
+of the finished `cycle.json`. The score command checks both hashes before
+reading grades. Every later prepare rechecks them, replays presentation
+item IDs and matches each vote from that day to the exact offer. Earlier
+nights without either file or field retain their original behavior.
+
+Keep supplying the cumulative chronological comparisons export. Each
+freeze after the first locked deal saves the row count and a digest of
+those rows. Later exports may append votes. Dropping, changing or reordering
+an earlier vote stops preparation.
+
+The reader derives exposure from the locked decks. It excludes matching
+IDs, titles, subjects and known events from all nine queues. It compares
+titles both with and without invisible separators. Candidate events come
+from `features[key].event`, separate from the finder theme.
+
+Once a locked deal has any presentation members, later draws also exclude
+unverified candidate subjects from every queue. A blank, invisible or
+placeholder subject (`unknown`, `unverified`, `n/a` or `none`, ignoring
+case and outer spaces) cannot rule out a repeat. Before then, the usual
+finder rules apply. Only direct comparisons of individually graded markets
+can affect the individual model. No reserved answers are needed.
+
 ### Comparing the full rankings
 
 A victory on the subset chosen by yesterday's model can reverse when the two complete top twenties are graded. The command freezes both orders over the full eligible practice pool. The inbox covers their union within its existing size. A separate deterministic draw samples practice picks for replacement without looking at either rank. A leader drawn for replacement returns as an evaluation item without finder credit. Continue until all the missing leaders fit. It preserves the random sample, every reserved item and each finder's last practice pick. If there is no room, preparation stops before grading.
 
 An added pick is attributed privately to `evaluation`. Its grade counts in the model test and the next training set. It earns no finder credit. Only the nine finder rows feed next night's allocation. At scoring and on each replay, both lists must match their frozen rankings through position twenty. Every grade must fall on the intended Pacific day, from midnight inclusive to the following midnight exclusive.
+
+
+## Blind nightly ranking
+
+Use a private JSON file outside the checkout with owner-only permissions. Each entry is a list of patterns. A match requires every pattern in that entry. For example, the fictional rule `[["orchard", "violet"]]` leaves every single without both words in the common pool. Rules apply before both rankings and the random draw. They create no grades. Paired practice keeps its original inventory.
+
+The dated output of `cycle.py prepare` contains only source, external ID and internal ID. Its filename binds the day, identities and exact displayed titles. Review only that file for `backend/data/labeling/fresh_picks_852/screened/`. Keep working files, ranks and attributions local. Never supply a legacy file for the same day. The server checks the full list, status, title and deadline again before opening it.
+
+The server compares two orders of this same pool. The initial champion is the title model. The challenger trains through the previous Pacific day and gives the first slot for each grounded subject priority over repeats. A shared pick appears once. The first complete review sets the baseline. A challenger needs at least two additional Greats, no loss of Great or Keep or distinct subjects, at least sixteen grounded subjects, and the exact test described above. Each market counts once per side. Each account's first vote counts once. A strict majority is needed separately for each grade threshold. Incomplete days can show a fully judged top twenty but cannot promote.
+
+The morning job calls `app.services.fun_night.nightly(db, now)` at a UTC instant after Pacific midnight. Each method uses an existing ranking slate. The shared slate ID binds the two orders and both versions to the common pool. Grade reading is restricted to practice keys and the exact dated batch. The job returns totals and prepares the new deal if a screened list is present. Page reads call no ranking model.

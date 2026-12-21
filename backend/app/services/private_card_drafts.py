@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -21,6 +21,8 @@ from app.utils.ranking_grade_card import build_ranking_grade
 
 SURFACE = "label_private_draft"
 VERSION = "private-drafts/v1"
+ARCHIVE_VERSION = "private-drafts-archive/v1"
+ARCHIVE_BATCH_SIZE = 50
 PRIVATE = {"Cache-Control": "private, no-store"}
 MAX_BYTES = 1024 * 1024
 
@@ -48,6 +50,21 @@ class Card(_Input):
     date_line: str = Field("", max_length=80)
     preview_rows: list[Line] = Field(default_factory=list, max_length=12)
     footer_note: str | None = Field(None, max_length=600)
+    layout: Literal["rows", "binary"] | None = None
+    source: Literal["guess", "discover"] | None = None
+
+    @model_validator(mode="after")
+    def check_layout(self):
+        if self.layout == "binary":
+            if len(self.preview_rows) != 2:
+                raise ValueError("Binary cards require exactly two rows.")
+            first, second = self.preview_rows
+            if (first.percent is not None, first.display_value is not None) != (
+                second.percent is not None,
+                second.display_value is not None,
+            ):
+                raise ValueError("Binary rows must use the same representation.")
+        return self
 
 
 class Draft(_Input):
@@ -83,6 +100,10 @@ def _identity(uid: int) -> str:
     return f"label-drafts:{uid}"
 
 
+def _archive_identity(uid: int) -> str:
+    return f"label-drafts-archive:{uid}"
+
+
 async def _lock(db: AsyncSession, uid: int) -> None:
     row = (
         await db.execute(
@@ -114,8 +135,50 @@ async def _load(db: AsyncSession, uid: int) -> tuple[dict, int | None]:
     return env.payload, result.generation
 
 
+async def _load_archive(db: AsyncSession, uid: int) -> tuple[dict[str, dict], int | None]:
+    _require(uid)
+    identity = _archive_identity(uid)
+    result = await inbox.read_snapshot(
+        db, identity, expected_version=ARCHIVE_VERSION, max_age_s=float("inf")
+    )
+    if result.missing:
+        return {}, None
+    env = result.envelope
+    if (
+        not result.ok
+        or env is None
+        or env.identity != identity
+        or not isinstance(env.payload, dict)
+        or not isinstance(env.payload.get("archived"), dict)
+    ):
+        raise HTTPException(503, "Private inbox unavailable.", headers=PRIVATE)
+    return env.payload["archived"], result.generation
+
+
 def _spec(batch: str, items: list[dict]) -> dict:
     spec = game.build_game_cards_triage_spec(items)
+    sources = {(it.get("card") or {}).get("source") or "guess" for it in items}
+    if sources == {"discover"}:
+        title = "Discover drafts"
+        short_label = "Discover drafts"
+        intro = (
+            "Would you want to see this card in Discover? You may see the same market more than once. "
+            "Grade each version on its own."
+        )
+    elif "discover" in sources:
+        title = "Card drafts"
+        short_label = "Card drafts"
+        intro = (
+            "Would you want to see or play this card? You may see the same market more than once. "
+            "Grade each version on its own."
+        )
+    else:
+        title = "Daily drafts"
+        short_label = "Daily drafts"
+        intro = (
+            "Would you want to play this card? You may see the same market more than once. "
+            "Grade each version on its own."
+        )
     spec.update(
         batch_id=batch,
         # The unit here is the draft. Two treatments of the same subject
@@ -124,12 +187,9 @@ def _spec(batch: str, items: list[dict]) -> dict:
         examples=[],
         # The pre-card guide already prints the five choice hints.
         instructions=[],
-        title="Daily drafts",
-        short_label="Daily drafts",
-        intro=(
-            "Would you want to play this card? You may see the same market more than once. "
-            "Grade each version on its own."
-        ),
+        title=title,
+        short_label=short_label,
+        intro=intro,
         used_for="Your grades guide the next drafts. Grading a card never schedules it.",
     )
     return spec
@@ -154,13 +214,26 @@ async def _read_import(request: Request) -> tuple[str, list[dict]]:
         items = []
         for row in batch.drafts:
             args = row.card.model_dump()
+            explicit_layout = args.pop("layout", None)
+            explicit_source = args.pop("source", None)
             if len({line.label for line in row.card.preview_rows}) != len(
                 row.card.preview_rows
             ):
                 raise ValueError
             if game.is_placeholder_card_text(row.card.prompt_text):
                 raise ValueError
-            item = game._game_card_triage_item(item_key=row.draft_id, **args)
+            item = game._game_card_triage_item(
+                item_key=row.draft_id,
+                source=explicit_source or "guess",
+                **args,
+            )
+            if explicit_layout is not None:
+                item["card"]["layout"] = explicit_layout
+            if explicit_source == "discover":
+                item["prompt"] = "Great, keep, fix, dull, or drop this card?"
+                item["card"]["what_to_check"] = [
+                    "Would you want to see this card in Discover? Is it clear on one read?"
+                ]
             items.append(item)
         if len(set(d.draft_id for d in batch.drafts)) != len(items):
             raise ValueError
@@ -244,19 +317,109 @@ async def _grades(db: AsyncSession, uid: int, batches: dict) -> dict[str, dict]:
     return out
 
 
-async def listing(db: AsyncSession, uid: int, completed: dict) -> list[dict]:
+def _is_plain_singles_batch(items: list[dict]) -> bool:
+    """Plain singles carry no preview_rows; multi-option group cards stay web-only."""
+    return bool(items) and all(
+        not ((it.get("card") or {}).get("preview_rows"))
+        for it in items
+    )
+
+
+async def listing(
+    db: AsyncSession,
+    uid: int,
+    completed: dict,
+    *,
+    plain_singles_only: bool = False,
+) -> list[dict]:
     if not designated(uid):
         return []
     batches, _ = await _load(db, uid)
+    archived, _ = await _load_archive(db, uid)
     grades = await _grades(db, uid, batches)
     specs = []
     for batch in sorted(batches):
-        spec = _spec(batch, batches[batch])
+        if batch in archived:
+            continue
+        items = batches[batch]
+        if plain_singles_only and not _is_plain_singles_batch(items):
+            continue
+        spec = _spec(batch, items)
         if len(batches) > 1:
             spec["title"] += " · " + batch.removeprefix(PREFIX)
         completed[game.GAME_CARDS_SURFACE, batch] = set(grades[batch])
         specs.append(spec)
     return specs
+
+
+async def _any_saved_grade_count(db: AsyncSession, batch: str) -> int:
+    rows = (
+        await db.execute(
+            select(RankingGrade.id).where(
+                RankingGrade.surface == SURFACE,
+                RankingGrade.slate_id == batch,
+            )
+        )
+    ).all()
+    return len(rows)
+
+
+async def archive_batch(db: AsyncSession, uid: int, batch: str) -> dict:
+    """Owner-only archive for a superseded unanswered 0/50 draft batch."""
+    _require(uid)
+    await _lock(db, uid)
+    batches, _ = await _load(db, uid)
+    if not batch.startswith(PREFIX) or batch not in batches:
+        raise HTTPException(404, "No such batch.", headers=PRIVATE)
+    items = batches[batch]
+    archived, version = await _load_archive(db, uid)
+    if batch in archived:
+        return {
+            "batch_id": batch,
+            "archived": True,
+            "already_archived": True,
+            "count": len(items),
+            "saved_answers": 0,
+        }
+    if len(items) != ARCHIVE_BATCH_SIZE:
+        raise HTTPException(
+            409,
+            "Only unanswered 50-card draft batches can be archived.",
+            headers=PRIVATE,
+        )
+    saved_count = await _any_saved_grade_count(db, batch)
+    if saved_count > 0:
+        raise HTTPException(
+            409,
+            "Cannot archive a batch with saved answers.",
+            headers=PRIVATE,
+        )
+    now = inbox.utc_now()
+    entry = {"archived_at": now.isoformat(), "archived_by": f"user:{uid}"}
+    env = DurableEnvelope.build(
+        identity=_archive_identity(uid),
+        schema_version=ARCHIVE_VERSION,
+        source="labeling",
+        generation=max((version or 0) + 1, generation_for(now)),
+        generated_at=now,
+        payload={"archived": {**archived, batch: entry}},
+    )
+    saved = await inbox.publish_cas_snapshot_in_txn(
+        db, env, expected_generation=version
+    )
+    if saved["status"] != "ok":
+        raise HTTPException(
+            409 if saved["status"] == "cas-miss" else 503,
+            "Archive not saved.",
+            headers=PRIVATE,
+        )
+    await inbox.commit_answer(db)
+    return {
+        "batch_id": batch,
+        "archived": True,
+        "count": len(items),
+        "saved_answers": 0,
+    }
 
 
 async def _batch(db: AsyncSession, uid: int, batch: str):
@@ -278,20 +441,25 @@ async def detail(
     summary: bool = False,
 ):
     spec, grades = await _batch(db, uid, batch)
+    archived, _ = await _load_archive(db, uid)
     if summary:
-        return labels.summarize_batch_rows(
+        payload = labels.summarize_batch_rows(
             batch,
             list(grades.values()),
             grader=f"user:{uid}",
             include_all_labelers=False,
             spec_override=spec,
         )
-    return labels.build_batch_payload(
-        batch,
-        completed_keys=set(grades),
-        include_completed=include_completed,
-        spec_override=spec,
-    )
+    else:
+        payload = labels.build_batch_payload(
+            batch,
+            completed_keys=set(grades),
+            include_completed=include_completed,
+            spec_override=spec,
+        )
+    if batch in archived:
+        payload["archived"] = True
+    return payload
 
 
 async def submit(db: AsyncSession, uid: int, body: Any) -> dict:
@@ -305,6 +473,9 @@ async def submit(db: AsyncSession, uid: int, body: Any) -> dict:
     if code is None or body.answer not in {c["value"] for c in game.GAME_CARDS_CHOICES}:
         raise HTTPException(422, "Choose a card grade.", headers=PRIVATE)
     await _lock(db, uid)
+    archived, _ = await _load_archive(db, uid)
+    if body.batch_id in archived:
+        raise HTTPException(409, "Batch archived.", headers=PRIVATE)
     spec, grades = await _batch(db, uid, body.batch_id)
     items = labels.get_mixed_batch_items(body.batch_id, spec_override=spec)
     if (
