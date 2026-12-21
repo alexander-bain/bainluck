@@ -25,6 +25,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     private var requestNumber = 0
     private var trackedDay: String?
     private var lastLoadedRequestKey: String?
+    private var lastLoadedRequestEntryId545: Int?
     private var conflictedDayGroups545: Set<String> = []
     private(set) var activeGroupCode545: String?
     private var activeEntryId545: Int?
@@ -51,9 +52,12 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
 
     private static func responseForActiveGroupCheck545(
         _ response: DailyGamePublicBoardResponse12619,
+        requestEntryId: Int?,
         activeEntryId: Int?
     ) -> DailyGamePublicBoardResponse12619 {
-        guard let activeEntryId, let me = response.me, me.entryId != activeEntryId else {
+        guard let me = response.me else { return response }
+        guard requestEntryId != activeEntryId else { return response }
+        if let activeEntryId, me.entryId == activeEntryId {
             return response
         }
         return DailyGamePublicBoardResponse12619(
@@ -211,18 +215,27 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         groupCode: String? = nil
     ) {
         guard case .loaded(let existing) = state, existing.day == day else { return }
+        let sanitized = Self.responseForActiveGroupCheck545(
+            existing,
+            requestEntryId: lastLoadedRequestEntryId545,
+            activeEntryId: entryId
+        )
         let snapshots = snapshotStore.confirmedSelfSnapshots(dayPT: day)
         if Self.isConflictingPublicBoard545(
-            incoming: existing,
+            incoming: sanitized,
             snapshots: snapshots,
             entryId: entryId,
             groupCode: groupCode
         ) {
             state = .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+            lastLoadedRequestEntryId545 = nil
             refreshError = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
             conflictedDayGroups545.insert("\(day)|\(groupCode ?? "")")
             lastLoadDetectedConflict545 = true
             isRefreshing = false
+        } else if sanitized != existing {
+            state = .loaded(sanitized)
+            lastLoadedRequestEntryId545 = entryId
         }
     }
 
@@ -258,6 +271,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             refreshError = nil
         } else {
             state = .loading
+            lastLoadedRequestEntryId545 = nil
             isRefreshing = false
             currentPage = 1
             lastPointsByPage.removeAll()
@@ -284,7 +298,11 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             }
             guard currentRequest == requestNumber else { return }
             let currentActiveEntryId: Int? = hasExplicitActiveGroup545 ? activeEntryId545 : entryId
-            let activeResponse = Self.responseForActiveGroupCheck545(response, activeEntryId: currentActiveEntryId)
+            let activeResponse = Self.responseForActiveGroupCheck545(
+                response,
+                requestEntryId: entryId,
+                activeEntryId: currentActiveEntryId
+            )
             let detectedActiveConflict: Bool = {
                 guard currentActiveGroup != groupCode else { return false }
                 return Self.isConflictingPublicBoard545(
@@ -303,6 +321,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                 refreshError = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
                 if !hasExistingBoard {
                     state = .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+                    lastLoadedRequestEntryId545 = nil
                 }
                 if currentRequest == requestNumber {
                     isRefreshing = false
@@ -319,8 +338,11 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                 lastPointsByPage.removeValue(forKey: response.page)
             }
             currentPage = max(1, response.page)
-            state = .loaded(response)
+            state = .loaded(activeResponse)
             lastLoadedRequestKey = requestKey
+            lastLoadedRequestEntryId545 = (activeResponse.me == nil && response.me != nil)
+                ? currentActiveEntryId
+                : entryId
             let alignedForRequest = Self.hasAlignedSelfRow545(
                 incoming: response,
                 snapshots: daySnapshots,
@@ -364,6 +386,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                 refreshError = DailyGameCopy12619.publicBoardRefreshError
             } else {
                 state = .failed(DailyGameCopy12619.publicBoardLoadError)
+                lastLoadedRequestEntryId545 = nil
             }
         }
         if currentRequest == requestNumber {

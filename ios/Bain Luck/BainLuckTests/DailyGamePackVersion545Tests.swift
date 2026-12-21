@@ -4262,6 +4262,178 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             }
         }
     }
+
+    func testSameIdAliasLoadedSwitchAndBeforeBStart7921183898_545() async {
+        let dayPT = "2026-12-21"
+        func makeEntry(id: Int, rank: Int, nickname: String, points: Int, steps: [Int]) -> DailyGamePublicBoardEntry12619 {
+            DailyGamePublicBoardEntry12619(
+                entryId: id, rank: rank, nickname: nickname, points: points,
+                stepPoints: steps, stepLabels: ["Easy", "Med", "Hard"], totalTimeSeconds: 25
+            )
+        }
+
+        // 1. SAME_ID_ALIAS: same restored request ID (950), canonical duplicate alias me.entryId = 900.
+        for onPage in [true, false] {
+            let aliasDrifted = makeEntry(id: 900, rank: 1, nickname: "Sora", points: 170, steps: [50, 60, 60])
+            let aliasAligned = makeEntry(id: 900, rank: 1, nickname: "Sora", points: 180, steps: [60, 60, 60])
+            let peer = makeEntry(id: 999, rank: 2, nickname: "Riley", points: 120, steps: [40, 40, 40])
+            let driftBoard = DailyGamePublicBoardResponse12619(
+                day: dayPT, editionCode: dayPT, totalCount: 2, page: 1, totalPages: 1,
+                entries: onPage ? [aliasDrifted, peer] : [peer], me: aliasDrifted
+            )
+            let alignedBoard = DailyGamePublicBoardResponse12619(
+                day: dayPT, editionCode: dayPT, totalCount: 2, page: 1, totalPages: 1,
+                entries: onPage ? [aliasAligned, peer] : [peer], me: aliasAligned
+            )
+
+            let storeDrift = makeIsolatedStore()
+            storeDrift.saveConfirmedSelfSnapshot(
+                DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                    groupCode: "grpb545a", day: dayPT, packVersion: "pv-v1",
+                    entryId: 900, nickname: "Sora", points: 180, stepPoints: [60, 60, 60]
+                )
+            )
+            var contDrift: CheckedContinuation<DailyGamePublicBoardResponse12619, Never>?
+            var enteredDriftCont: AsyncStream<Void>.Continuation?
+            var enteredDriftIter = AsyncStream<Void> { enteredDriftCont = $0 }.makeAsyncIterator()
+            let vmDrift = DailyGamePublicBoardViewModel12619(
+                loader: { _, _, _, _ in
+                    enteredDriftCont?.yield(())
+                    return await withCheckedContinuation { contDrift = $0 }
+                },
+                snapshotStore: storeDrift
+            )
+            let taskDrift = Task { await vmDrift.load(day: dayPT, page: 1, entryId: 950, groupCode: "grpa545a") }
+            _ = await enteredDriftIter.next()
+            // Switch to B with the SAME restored request ID (950), no replacement read.
+            vmDrift.setActiveGroupCode545("grpb545a", day: dayPT, entryId: 950)
+            contDrift?.resume(returning: driftBoard)
+            await taskDrift.value
+            XCTAssertEqual(vmDrift.state, .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage), "onPage=\(onPage): SAME_ID_ALIAS drift must be detected")
+            XCTAssertTrue(vmDrift.hasConflict545(day: dayPT, groupCode: "grpb545a"), "onPage=\(onPage): B conflict must be latched")
+
+            // Aligned alias clears cleanly without false conflict.
+            var contAlign: CheckedContinuation<DailyGamePublicBoardResponse12619, Never>?
+            var enteredAlignCont: AsyncStream<Void>.Continuation?
+            var enteredAlignIter = AsyncStream<Void> { enteredAlignCont = $0 }.makeAsyncIterator()
+            let vmAlign = DailyGamePublicBoardViewModel12619(
+                loader: { _, _, _, _ in
+                    enteredAlignCont?.yield(())
+                    return await withCheckedContinuation { contAlign = $0 }
+                },
+                snapshotStore: storeDrift
+            )
+            let taskAlign = Task { await vmAlign.load(day: dayPT, page: 1, entryId: 950, groupCode: "grpa545a") }
+            _ = await enteredAlignIter.next()
+            vmAlign.setActiveGroupCode545("grpb545a", day: dayPT, entryId: 950)
+            contAlign?.resume(returning: alignedBoard)
+            await taskAlign.value
+            XCTAssertEqual(vmAlign.state, .loaded(alignedBoard), "onPage=\(onPage): SAME_ID_ALIAS aligned board must load cleanly")
+            XCTAssertFalse(vmAlign.hasConflict545(day: dayPT, groupCode: "grpb545a"))
+        }
+
+        // 2. LOADED_SWITCH: distinct IDs (901, 902), COMPLETE_A(901) -> SWITCH_B(902) drops foreign A me with no false conflict.
+        let store2 = makeIsolatedStore()
+        store2.saveConfirmedSelfSnapshot(
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: "grpa545l", day: dayPT, packVersion: "pv-v1",
+                entryId: 901, nickname: "Sora", points: 180, stepPoints: [60, 60, 60]
+            )
+        )
+        store2.saveConfirmedSelfSnapshot(
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: "grpb545l", day: dayPT, packVersion: "pv-v1",
+                entryId: 902, nickname: "Mina", points: 150, stepPoints: [50, 50, 50]
+            )
+        )
+        let rowA = makeEntry(id: 901, rank: 1, nickname: "Sora", points: 180, steps: [60, 60, 60])
+        let rowB = makeEntry(id: 902, rank: 2, nickname: "Mina", points: 150, steps: [50, 50, 50])
+        let boardA = DailyGamePublicBoardResponse12619(
+            day: dayPT, editionCode: dayPT, totalCount: 2, page: 1, totalPages: 1,
+            entries: [rowA, rowB], me: rowA
+        )
+        let noSelfBoard = DailyGamePublicBoardResponse12619(
+            day: dayPT, editionCode: dayPT, totalCount: 2, page: 1, totalPages: 1,
+            entries: [rowA, rowB], me: nil
+        )
+        var mode2 = "a"
+        let vm2 = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in
+                if mode2 == "fail" { throw APIError.httpError(statusCode: 500, body: "offline") }
+                if mode2 == "noself" { return noSelfBoard }
+                return boardA
+            },
+            snapshotStore: store2
+        )
+        await vm2.load(day: dayPT, page: 1, entryId: 901, groupCode: "grpa545l")
+        XCTAssertEqual(vm2.state, .loaded(boardA))
+        vm2.setActiveGroupCode545("grpb545l", day: dayPT, entryId: 902)
+        XCTAssertFalse(vm2.hasConflict545(day: dayPT, groupCode: "grpb545l"), "LOADED_SWITCH must not flag distinct B against A's me")
+        XCTAssertEqual(vm2.state, .loaded(noSelfBoard), "LOADED_SWITCH must clear foreign A me from loaded board")
+        mode2 = "fail"
+        await vm2.load(day: dayPT, page: 1, entryId: 902, groupCode: "grpb545l")
+        XCTAssertFalse(vm2.hasConflict545(day: dayPT, groupCode: "grpb545l"))
+        XCTAssertEqual(vm2.refreshError, DailyGameCopy12619.publicBoardRefreshError)
+        mode2 = "noself"
+        await vm2.load(day: dayPT, page: 1, entryId: 902, groupCode: "grpb545l")
+        XCTAssertFalse(vm2.hasConflict545(day: dayPT, groupCode: "grpb545l"))
+        XCTAssertNil(vm2.refreshError)
+
+        // 3. BEFORE_B_START: HOLD_A(901) -> SWITCH_B(902) -> RELEASE_A -> START_B(902) -> NETWORK_ERROR keeps me == nil (no double-self).
+        var cont3: CheckedContinuation<DailyGamePublicBoardResponse12619, Error>?
+        var entered3Cont: AsyncStream<Void>.Continuation?
+        var entered3Iter = AsyncStream<Void> { entered3Cont = $0 }.makeAsyncIterator()
+        var failB = false
+        let vm3 = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in
+                if failB { throw APIError.httpError(statusCode: 500, body: "offline") }
+                entered3Cont?.yield(())
+                return try await withCheckedThrowingContinuation { cont3 = $0 }
+            },
+            snapshotStore: store2
+        )
+        let task3 = Task { await vm3.load(day: dayPT, page: 1, entryId: 901, groupCode: "grpa545l") }
+        _ = await entered3Iter.next()
+        vm3.setActiveGroupCode545("grpb545l", day: dayPT, entryId: 902)
+        cont3?.resume(returning: boardA)
+        await task3.value
+        XCTAssertEqual(vm3.state, .loaded(noSelfBoard), "BEFORE_B_START must store board with foreign A me stripped")
+        failB = true
+        await vm3.load(day: dayPT, page: 1, entryId: 902, groupCode: "grpb545l")
+        XCTAssertEqual(vm3.state, .loaded(noSelfBoard), "Network error on B must keep me == nil")
+
+        let card = DailyGamePublicBoardCard12619(
+            vm: vm3,
+            currentPlayerEntryId: 902,
+            onPageChange: { _ in },
+            onRetry: {},
+            reportController: DailyGameBoardReportController15010(
+                store: DailyGameBoardReportedStore15010(defaults: UserDefaults(suiteName: "Call545R7921.\(UUID().uuidString)")!),
+                blockedStore: DailyGameBoardBlockedNamesStore15642(defaults: UserDefaults(suiteName: "Call545B7921.\(UUID().uuidString)")!)
+            ),
+            isToday: true
+        )
+        let host = hostForMeasurement(NavigationStack { card.padding(16) }.environment(\.colorScheme, .light), at: .large)
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 700)
+        host.view.frame = bounds
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        for _ in 0..<6 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+        let flat = strings.joined(separator: " | ")
+        XCTAssertFalse(flat.contains("You finished 1st of 2"), "BEFORE_B_START must not show A's rank banner under B: \(flat)")
+        XCTAssertEqual(strings.filter { $0 == "More row actions" }.count, 1, "Only A (901) may be reportable — zero double-self: \(strings)")
+        XCTAssertTrue(flat.contains("Sora"), "Foreign row A (Sora) must keep its own name: \(flat)")
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {
