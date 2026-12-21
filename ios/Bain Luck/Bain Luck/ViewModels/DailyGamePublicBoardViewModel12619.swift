@@ -20,11 +20,27 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     @Published private(set) var refreshError: String?
     @Published private(set) var currentPage: Int = 1
     @Published private(set) var lastPointsByPage: [Int: Int] = [:]
+    @Published private(set) var lastLoadedRequestEntryId555: Int?
 
     private var requestNumber = 0
     private var trackedDay: String?
     private var lastLoadedRequestKey: String?
     private let loader: @Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619
+
+    func verifiedMe555(
+        for board: DailyGamePublicBoardResponse12619,
+        expectedEntryId: Int?,
+        allowWithoutExplicitId: Bool
+    ) -> DailyGamePublicBoardEntry12619? {
+        guard let me = board.me else { return nil }
+        if let expectedEntryId {
+            if me.entryId == expectedEntryId || lastLoadedRequestEntryId555 == expectedEntryId {
+                return me
+            }
+            return nil
+        }
+        return allowWithoutExplicitId ? me : nil
+    }
 
     init(
         loader: (@Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619)? = nil
@@ -74,6 +90,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             refreshError = nil
         } else {
             state = .loading
+            lastLoadedRequestEntryId555 = nil
             isRefreshing = false
             currentPage = 1
             lastPointsByPage.removeAll()
@@ -95,6 +112,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             currentPage = max(1, response.page)
             state = .loaded(response)
             lastLoadedRequestKey = requestKey
+            lastLoadedRequestEntryId555 = entryId
             refreshError = nil
         } catch {
             guard currentRequest == requestNumber else { return }
@@ -102,6 +120,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                 refreshError = DailyGameCopy12619.publicBoardRefreshError
             } else {
                 state = .failed(DailyGameCopy12619.publicBoardLoadError)
+                lastLoadedRequestEntryId555 = nil
             }
         }
         if currentRequest == requestNumber {

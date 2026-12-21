@@ -555,6 +555,116 @@ final class DailyGameBoardIdentity555Tests: XCTestCase {
         XCTAssertTrue(flat.contains("You"), "Anonymous local submission must still mark self as You: \(flat)")
         XCTAssertEqual(strings.filter { $0 == "More row actions" }.count, 3, "Only peer Devon (1 per board) plus Amber (public-only) should have report menu in anonymous mode: \(strings)")
     }
+
+    // MARK: - 8. FRESH_REQUEST_CANONICAL_ALIAS (OWN_SCORE_DENOMINATOR, ties, stale, absent)
+
+    func testFreshCanonicalAliasExcludesOwnScoreWithoutPromotingStaleMeOrBreakingTies555() async throws {
+        // Strict top score = 200 across 30 unique games; peer scores sit below 200.
+        let aliasMe = makePublicEntry(id: 900, rank: 1, nickname: "Sora", points: 200, seconds: 20)
+        let peerLow = makePublicEntry(id: 910, rank: 2, nickname: "Devon", points: 140, seconds: 30)
+        var countsStrict: [String: Int] = ["200": 1, "140": 29]
+        let curveStrict = DailyGamePublicBoardScoreCurve12619(
+            source: "players",
+            sampleCount: 30,
+            playerCount: 30,
+            playerThreshold: 30,
+            randomGamesCount: 10_000,
+            randomCounts: [:],
+            playerCounts: countsStrict
+        )
+        let aliasBoard = DailyGamePublicBoardResponse12619(
+            day: dayPT, editionCode: "555M", totalCount: 30, page: 1, totalPages: 1,
+            entries: [aliasMe, peerLow], me: aliasMe, scoreCurve: curveStrict
+        )
+
+        var nextBoard = aliasBoard
+        var failRefresh = false
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+            if failRefresh { throw APIError.httpError(statusCode: 500, body: "offline") }
+            return nextBoard
+        })
+
+        // Fresh request for explicit ID 950 collapsed server-side into canonical me.entryId 900.
+        await pubVM.load(day: dayPT, page: 1, entryId: 950)
+        let verifiedAlias = pubVM.verifiedMe555(for: aliasBoard, expectedEntryId: 950, allowWithoutExplicitId: false)
+        XCTAssertEqual(verifiedAlias?.entryId, 900, "Fresh canonical alias must be accepted for current request 950")
+        let curveModelStrict = try XCTUnwrap(
+            DailyGameScoreCurveModel704A.build(
+                scoreCurve: curveStrict,
+                playerScore: 200,
+                possibleTopScore: 200,
+                excludedOwnScore: verifiedAlias?.points
+            )
+        )
+        XCTAssertEqual(curveModelStrict.beatPercent, 100, "Strict top after excluding canonical alias own score must be 100% (not 96%)")
+
+        // Without exclusion (control), denominator includes self -> 96%.
+        let curveModelUnexcluded = try XCTUnwrap(
+            DailyGameScoreCurveModel704A.build(
+                scoreCurve: curveStrict,
+                playerScore: 200,
+                possibleTopScore: 200,
+                excludedOwnScore: nil
+            )
+        )
+        XCTAssertEqual(curveModelUnexcluded.beatPercent, 96)
+
+        // Genuine tied top score: excluding 1 own score leaves tied peer in denominator.
+        countsStrict["200"] = 2
+        countsStrict["140"] = 28
+        let curveTied = DailyGamePublicBoardScoreCurve12619(
+            source: "players",
+            sampleCount: 30,
+            playerCount: 30,
+            playerThreshold: 30,
+            randomGamesCount: 10_000,
+            randomCounts: [:],
+            playerCounts: countsStrict
+        )
+        let curveModelTied = try XCTUnwrap(
+            DailyGameScoreCurveModel704A.build(
+                scoreCurve: curveTied,
+                playerScore: 200,
+                possibleTopScore: 200,
+                excludedOwnScore: verifiedAlias?.points
+            )
+        )
+        XCTAssertLessThan(curveModelTied.beatPercent, 100, "Genuine tied peer at 200 must keep denominator < 100%")
+
+        // Absent ID on restored game must never accept alias or server me.
+        XCTAssertNil(pubVM.verifiedMe555(for: aliasBoard, expectedEntryId: nil, allowWithoutExplicitId: false))
+
+        // Stale response control: failed refresh for 902 leaves lastLoadedRequestEntryId555 == 950.
+        failRefresh = true
+        await pubVM.load(day: dayPT, page: 1, entryId: 902)
+        XCTAssertNil(pubVM.verifiedMe555(for: aliasBoard, expectedEntryId: 902, allowWithoutExplicitId: false), "Stale me from 950 must not satisfy expected ID 902")
+        XCTAssertNotNil(pubVM.refreshError)
+
+        // Direct ID match succeeds cleanly on card rendering (single self, no duplicate).
+        failRefresh = false
+        let directBoard = DailyGamePublicBoardResponse12619(
+            day: dayPT, editionCode: "555M", totalCount: 30, page: 1, totalPages: 1,
+            entries: [aliasMe, peerLow], me: aliasMe, scoreCurve: curveStrict
+        )
+        nextBoard = directBoard
+        await pubVM.load(day: dayPT, page: 1, entryId: 950)
+        let card = DailyGamePublicBoardCard12619(
+            vm: pubVM,
+            currentPlayerEntryId: 950,
+            onPageChange: { _ in },
+            onRetry: {},
+            reportController: DailyGameBoardReportController15010(
+                store: DailyGameBoardReportedStore15010(defaults: makeDefaults("Call555AliasR")),
+                blockedStore: DailyGameBoardBlockedNamesStore15642(defaults: makeDefaults("Call555AliasB"))
+            ),
+            isToday: true,
+            allowServerMeWithoutExplicitId: false
+        )
+        let strings = renderStrings(card.padding(16), height: 700)
+        let flat = strings.joined(separator: " | ")
+        XCTAssertTrue(flat.contains("You finished 1st of 30"), "Fresh alias must display place banner: \(flat)")
+        XCTAssertEqual(strings.filter { $0 == "More row actions" }.count, 1, "Only rival Devon (910) should be reportable — canonical alias 900 is self: \(strings)")
+    }
 }
 
 private nonisolated final class Call555AccountOrigin: URLProtocol, @unchecked Sendable {

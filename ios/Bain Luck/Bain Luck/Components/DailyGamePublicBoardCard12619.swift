@@ -303,24 +303,24 @@ struct DailyGamePublicBoardCard12619: View {
     private func effectiveMe(
         for board: DailyGamePublicBoardResponse12619
     ) -> DailyGamePublicBoardEntry12619? {
-        guard let me = board.me else { return nil }
-        if let currentPlayerEntryId {
-            return me.entryId == currentPlayerEntryId ? me : nil
-        }
-        return allowServerMeWithoutExplicitId ? me : nil
+        vm.verifiedMe555(
+            for: board,
+            expectedEntryId: currentPlayerEntryId,
+            allowWithoutExplicitId: allowServerMeWithoutExplicitId
+        )
     }
 
     private func isCurrentPlayer(
         entry: DailyGamePublicBoardEntry12619,
         me: DailyGamePublicBoardEntry12619?
     ) -> Bool {
-        if let currentPlayerEntryId {
-            return entry.entryId == currentPlayerEntryId
+        if let me, entry.entryId == me.entryId {
+            return true
         }
-        guard allowServerMeWithoutExplicitId, let me else {
-            return false
+        if let currentPlayerEntryId, entry.entryId == currentPlayerEntryId {
+            return true
         }
-        return entry.entryId == me.entryId
+        return false
     }
 
     @ViewBuilder

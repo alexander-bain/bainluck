@@ -2958,14 +2958,11 @@ struct DailyGameView12619: View {
     private func verifiedPublicBoardMe555(
         in board: DailyGamePublicBoardResponse12619
     ) -> DailyGamePublicBoardEntry12619? {
-        guard let me = board.me else { return nil }
-        if let explicitId = currentPlayerPublicBoardEntryId {
-            return me.entryId == explicitId ? me : nil
-        }
-        if vm.restoredAccountGame != nil {
-            return nil
-        }
-        return me
+        publicBoardVM.verifiedMe555(
+            for: board,
+            expectedEntryId: currentPlayerPublicBoardEntryId,
+            allowWithoutExplicitId: vm.restoredAccountGame == nil
+        )
     }
 
     private func currentPlayerGroupEntryId(
