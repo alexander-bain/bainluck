@@ -11316,12 +11316,12 @@ class LiveBlendRefresher:
                                 self._refetch_all_graphs()
                             return retired
                         return await preview.prepare(items, call, self.preview_stats)
-                    except BaseException as exc:
+                    except (Exception, asyncio.CancelledError) as exc:
                         first_error = exc
                         self._redis = None
                         try:
                             await connection.disconnect()
-                        except BaseException as cleanup_error:
+                        except (Exception, asyncio.CancelledError) as cleanup_error:
                             # A shutdown may arrive while cleaning up an ordinary
                             # transport failure. Preserve the first cancellation.
                             if (isinstance(cleanup_error, asyncio.CancelledError)
@@ -11332,7 +11332,9 @@ class LiveBlendRefresher:
                         self._note_claim_hold("led_idle" if idle else "led_settle", held_from, items)
                         try:
                             await pool.release(connection)
-                        except BaseException as cleanup_error:
+                        except (Exception, asyncio.CancelledError) as cleanup_error:
+                            if isinstance(first_error, asyncio.CancelledError):
+                                raise first_error
                             if (isinstance(cleanup_error, asyncio.CancelledError)
                                     and not isinstance(first_error, asyncio.CancelledError)):
                                 first_error = cleanup_error
@@ -11436,6 +11438,7 @@ class LiveBlendRefresher:
                                   else "pub_prep" if prepare_frames is not None else "pub_frames")
                     pool = self._client().connection_pool
                     connection = await _checkout(pool)
+                    first_error = None
                     try:
                         if preview.unclaimed(self.source):
                             await self._claim_preview_epoch(connection, preview)
@@ -11485,13 +11488,31 @@ class LiveBlendRefresher:
                             "EVAL", FENCE_PUBLISH_SCRIPT, 1, owner_key, *argv,
                         )
                         published, fenced, owner = await connection.read_response()
-                    except BaseException:
+                    except (Exception, asyncio.CancelledError) as exc:
+                        first_error = exc
                         self._redis = None
-                        await connection.disconnect()
-                        raise
+                        try:
+                            await connection.disconnect()
+                        except (Exception, asyncio.CancelledError) as cleanup_error:
+                            # A shutdown may arrive while cleaning up an ordinary
+                            # transport failure. Preserve the first cancellation.
+                            if (isinstance(cleanup_error, asyncio.CancelledError)
+                                    and not isinstance(first_error, asyncio.CancelledError)):
+                                first_error = cleanup_error
+                        raise first_error
                     finally:
                         self._note_claim_hold(hold_label, held_from, frames)
-                        await pool.release(connection)
+                        try:
+                            await pool.release(connection)
+                        except (Exception, asyncio.CancelledError) as cleanup_error:
+                            if isinstance(first_error, asyncio.CancelledError):
+                                raise first_error
+                            if (isinstance(cleanup_error, asyncio.CancelledError)
+                                    and not isinstance(first_error, asyncio.CancelledError)):
+                                first_error = cleanup_error
+                            if first_error is not None:
+                                raise first_error
+                            raise
             revokes = sum(1 for f in frames if f["preview"]["kind"] == "revoke")
             self.preview_stats["revoked"] += revokes
             self.preview_stats["published"] += int(published) - revokes
