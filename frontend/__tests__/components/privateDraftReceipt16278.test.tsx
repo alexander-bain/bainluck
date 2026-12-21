@@ -1759,4 +1759,140 @@ describe("#16278 private draft receipt verification", () => {
     expect(container.textContent).toContain("This set changed. Reopen it from the inbox.");
     expect(write).toHaveBeenCalledTimes(0);
   });
+
+  it("retains highest confirmed progress across backward Reload inbox and regressing delayed open (Checker 7903892914)", async () => {
+    const CHANGED_ERR = "This set changed or is no longer open for this account. Return to Labeling to reload.";
+    const makeDetailAt = (completed: number) => ({
+      ...makeDetail(1),
+      completed_count: completed,
+      already_completed: completed,
+      grader: "user:101",
+      items: Array.from({ length: 50 - completed }, (_, i) => ({
+        item_key: `draft-item-${completed + i + 1}`,
+        position: completed + i + 1,
+        kind: "keep_fix_drop",
+        prompt: "Rate this card.",
+        card: {
+          title: `Will Harbor Club ${completed + i + 1} announce a new arena?`,
+          category: "sports",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: null,
+        },
+      })),
+    });
+
+    // 1) Reload inbox returning an older count after the page already saw a higher count stays blocked (0 writes)
+    for (const { startPos, seenHigher } of [
+      { startPos: 1, seenHigher: 50 },
+      { startPos: 25, seenHigher: 50 },
+      { startPos: 50, seenHigher: 50 },
+      { startPos: 1, seenHigher: 1 },
+      { startPos: 25, seenHigher: 25 },
+    ]) {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      const startCompleted = startPos - 1;
+      let deferList = false;
+      let deferDetail = false;
+      let resolveList: ((v: unknown) => void) | null = null;
+      let resolveDetail: ((v: unknown) => void) | null = null;
+      read.mockImplementation(async (url: string) => {
+        if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+          if (deferDetail) { deferDetail = false; return new Promise((r) => { resolveDetail = r; }); }
+          return makeDetailAt(startCompleted);
+        }
+        if (deferList) { deferList = false; return new Promise((r) => { resolveList = r; }); }
+        return {
+          grader: "user:101",
+          batches: [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: startCompleted, example_count: 0, used_for: "Private test.", start_here: true }],
+        };
+      });
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      deferDetail = true;
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+      );
+      await act(async () => { openBtn?.click(); });
+      deferList = true;
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await act(async () => { resolveDetail?.(makeDetailAt(startCompleted)); });
+      await flush(10);
+      for (let i = 0; i < 4; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) => /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""));
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(6);
+      }
+      // Higher count arrives first -> blocks
+      await act(async () => {
+        resolveList?.({
+          grader: "user:101",
+          batches: [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: seenHigher, example_count: 0, used_for: "Private test.", start_here: true }],
+        });
+      });
+      await flush(8);
+      expect(container.textContent).toContain(CHANGED_ERR);
+
+      // Reload inbox returns OLDER count agreeing with displayed card -> MUST STILL BLOCK
+      const reloadBtn = container.querySelector('[data-testid="private-draft-reload-inbox"]') as HTMLButtonElement;
+      await act(async () => { reloadBtn.click(); });
+      await flush(10);
+      expect(container.textContent).toContain(CHANGED_ERR);
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(6);
+      expect(write).toHaveBeenCalledTimes(0);
+    }
+
+    // 2) Initial open: start with 2, 24, or 49 recorded, then regressing listing + agreeing delayed detail -> MUST BLOCK (0 writes)
+    for (const initialCount of [2, 24, 49]) {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      let deferList2 = false;
+      let deferDetail2 = false;
+      let resolveList2: ((v: unknown) => void) | null = null;
+      let resolveDetail2: ((v: unknown) => void) | null = null;
+      read.mockImplementation(async (url: string) => {
+        if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+          if (deferDetail2) { deferDetail2 = false; return new Promise((r) => { resolveDetail2 = r; }); }
+          return makeDetailAt(initialCount);
+        }
+        if (deferList2) { deferList2 = false; return new Promise((r) => { resolveList2 = r; }); }
+        return {
+          grader: "user:101",
+          batches: [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: initialCount, example_count: 0, used_for: "Private test.", start_here: true }],
+        };
+      });
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      deferDetail2 = true;
+      const openBtn2 = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+      );
+      await act(async () => { openBtn2?.click(); });
+      deferList2 = true;
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      // Regressing listing arrives (initialCount - 1) before delayed detail
+      await act(async () => {
+        resolveList2?.({
+          grader: "user:101",
+          batches: [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: initialCount - 1, example_count: 0, used_for: "Private test.", start_here: true }],
+        });
+      });
+      await flush(8);
+      await act(async () => { resolveDetail2?.(makeDetailAt(initialCount - 1)); });
+      await flush(10);
+      expect(container.textContent).toContain("This set changed. Reopen it from the inbox.");
+      expect(write).toHaveBeenCalledTimes(0);
+    }
+  });
 });
