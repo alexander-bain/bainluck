@@ -16,5 +16,59 @@
   "singles_rounds": {
     "round_one": { "total": 50, "great": 8, "keep": 15, "dull": 27 },
     "round_two": { "total": 50, "great": 13, "keep": 22, "dull": 15 }
+  },
+  "wave_three_prospective": {
+    "cumulative_cards": 350,
+    "discover": {
+      "overall": { "total": 50, "great": 10, "keep": 19, "fix": 0, "dull": 21, "drop": 0 },
+      "groups": {
+        "top_ranked": { "total": 18, "great": 8, "keep": 9, "dull": 1 },
+        "overlooked": { "total": 8, "great": 0, "keep": 8, "dull": 0 },
+        "live_top": { "total": 18, "great": 2, "keep": 2, "dull": 14 },
+        "random_control": { "total": 6, "great": 0, "keep": 0, "dull": 6 }
+      },
+      "fisher_p": {
+        "top_vs_live_great": 0.03,
+        "top_vs_live_playable": 0.00001,
+        "overlooked_vs_random_playable": 0.00033
+      },
+      "ranking": {
+        "auc_great": 0.89,
+        "auc_playable": 0.974,
+        "auc_great_vs_keep": 0.779,
+        "brier_great": 0.183,
+        "exact_correct": 30,
+        "exact_total": 50,
+        "top_twenty": { "total": 20, "great": 8, "keep": 11, "dull": 1 },
+        "great_outside_old_screen": 8,
+        "old_screen_size": 1450
+      },
+      "minutes_before_card_update": 12
+    },
+    "combinations": {
+      "overall": { "total": 50, "great": 12, "keep": 16, "fix": 0, "dull": 22, "drop": 0 },
+      "groups": {
+        "verified_model": { "total": 40, "great": 12, "keep": 16, "dull": 12 },
+        "matched_control": { "total": 10, "great": 0, "keep": 0, "dull": 10 }
+      },
+      "fisher_p": {
+        "model_vs_control_great": 0.046,
+        "model_vs_control_playable": 0.000063
+      },
+      "ranking": {
+        "auc_great_all": 0.792,
+        "auc_great_model": 0.717,
+        "auc_playable_all": 0.734,
+        "exact_correct": 19,
+        "exact_total": 50
+      },
+      "families": {
+        "civic_collisions": { "total": 3, "great": 2, "playable": 3 },
+        "longshot_comparisons": { "total": 9, "great": 4, "playable": 7 },
+        "open_ended_scout": { "total": 21, "great": 6, "playable": 14 },
+        "parallel_families": { "total": 3, "great": 0, "playable": 2 },
+        "single_subject_crossroads": { "total": 4, "great": 0, "playable": 2 }
+      }
+    }
   }
 }

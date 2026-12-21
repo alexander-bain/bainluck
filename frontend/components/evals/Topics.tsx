@@ -314,6 +314,45 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
           {n(c.matched_or_beat_best_part, "text-text-primary")} {C.synergyMatchedAfter}
         </p>
       </div>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1.5" data-combining-wave-three="">
+        <h4 className="text-caption-strong text-text-primary">{C.waveThreeHeading}</h4>
+        <p className="text-caption text-text-secondary">
+          {C.waveThreeLeadBefore} {n(study.wave_three_prospective.cumulative_cards, "text-text-primary")}{" "}
+          {C.waveThreeLeadAfter}
+        </p>
+        <ul className="space-y-1 text-caption text-text-secondary">
+          <li>
+            <span className="font-medium text-text-primary">{C.waveThreeDiscoverLabel}</span>{" "}
+            {n(study.wave_three_prospective.discover.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n(greatOrKeepCount(study.wave_three_prospective.discover.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n(study.wave_three_prospective.discover.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
+            {C.waveThreeTopVsLiveBefore}{" "}
+            {n(greatOrKeepCount(study.wave_three_prospective.discover.groups.top_ranked), "text-text-primary")}{" "}
+            {C.waveThreeOf} {n(study.wave_three_prospective.discover.groups.top_ranked.total)}{" "}
+            {C.waveThreeTopVsLiveMiddle}{" "}
+            {n(greatOrKeepCount(study.wave_three_prospective.discover.groups.live_top), "text-text-primary")}{" "}
+            {C.waveThreeOf} {n(study.wave_three_prospective.discover.groups.live_top.total)}{" "}
+            {C.waveThreeTopVsLiveAfter}
+          </li>
+          <li>
+            <span className="font-medium text-text-primary">{C.waveThreeComboLabel}</span>{" "}
+            {n(study.wave_three_prospective.combinations.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n(greatOrKeepCount(study.wave_three_prospective.combinations.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n(study.wave_three_prospective.combinations.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
+            {C.waveThreeModelVsControlBefore}{" "}
+            {n(greatOrKeepCount(study.wave_three_prospective.combinations.groups.verified_model), "text-text-primary")}{" "}
+            {C.waveThreeOf} {n(study.wave_three_prospective.combinations.groups.verified_model.total)}{" "}
+            {C.waveThreeModelVsControlMiddle}{" "}
+            {n(greatOrKeepCount(study.wave_three_prospective.combinations.groups.matched_control), "text-text-primary")}{" "}
+            {C.waveThreeOf} {n(study.wave_three_prospective.combinations.groups.matched_control.total)}{" "}
+            {C.waveThreeModelVsControlAfter}
+          </li>
+        </ul>
+        <p className="text-micro text-text-secondary">
+          {C.waveThreeCaveatBefore} {n(study.wave_three_prospective.discover.minutes_before_card_update)}{" "}
+          {C.waveThreeCaveatAfter}
+        </p>
+      </div>
     </PictureCard>
   );
 }

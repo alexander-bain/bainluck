@@ -17,6 +17,29 @@ export type CombinationRoundId = (typeof COMBINATION_ROUND_ORDER)[number];
 export const SINGLES_ROUND_ORDER = ["round_one", "round_two"] as const;
 export type SinglesRoundId = (typeof SINGLES_ROUND_ORDER)[number];
 
+export const WAVE_THREE_DISCOVER_GROUP_ORDER = [
+  "top_ranked",
+  "overlooked",
+  "live_top",
+  "random_control",
+] as const;
+export type WaveThreeDiscoverGroupId = (typeof WAVE_THREE_DISCOVER_GROUP_ORDER)[number];
+
+export const WAVE_THREE_COMBO_GROUP_ORDER = [
+  "verified_model",
+  "matched_control",
+] as const;
+export type WaveThreeComboGroupId = (typeof WAVE_THREE_COMBO_GROUP_ORDER)[number];
+
+export const WAVE_THREE_FAMILY_ORDER = [
+  "civic_collisions",
+  "longshot_comparisons",
+  "open_ended_scout",
+  "parallel_families",
+  "single_subject_crossroads",
+] as const;
+export type WaveThreeFamilyId = (typeof WAVE_THREE_FAMILY_ORDER)[number];
+
 export interface BaseCombinationRound {
   total: number;
   great: number;
@@ -48,6 +71,57 @@ export interface SinglesRoundCounts {
   dull: number;
 }
 
+export interface WaveThreeFamilyCounts {
+  total: number;
+  great: number;
+  playable: number;
+}
+
+export interface WaveThreeDiscoverProspective {
+  overall: BaseCombinationRound;
+  groups: Record<WaveThreeDiscoverGroupId, SinglesRoundCounts>;
+  fisher_p: {
+    top_vs_live_great: number;
+    top_vs_live_playable: number;
+    overlooked_vs_random_playable: number;
+  };
+  ranking: {
+    auc_great: number;
+    auc_playable: number;
+    auc_great_vs_keep: number;
+    brier_great: number;
+    exact_correct: number;
+    exact_total: number;
+    top_twenty: SinglesRoundCounts;
+    great_outside_old_screen: number;
+    old_screen_size: number;
+  };
+  minutes_before_card_update: number;
+}
+
+export interface WaveThreeComboProspective {
+  overall: BaseCombinationRound;
+  groups: Record<WaveThreeComboGroupId, SinglesRoundCounts>;
+  fisher_p: {
+    model_vs_control_great: number;
+    model_vs_control_playable: number;
+  };
+  ranking: {
+    auc_great_all: number;
+    auc_great_model: number;
+    auc_playable_all: number;
+    exact_correct: number;
+    exact_total: number;
+  };
+  families: Record<WaveThreeFamilyId, WaveThreeFamilyCounts>;
+}
+
+export interface WaveThreeProspective {
+  cumulative_cards: number;
+  discover: WaveThreeDiscoverProspective;
+  combinations: WaveThreeComboProspective;
+}
+
 export interface CombinationsStudy {
   as_of: string;
   rounds: {
@@ -60,6 +134,7 @@ export interface CombinationsStudy {
     round_one: SinglesRoundCounts;
     round_two: SinglesRoundCounts;
   };
+  wave_three_prospective: WaveThreeProspective;
 }
 
 const BASE_ROUND_KEYS = ["total", "great", "keep", "fix", "dull", "drop"];
@@ -78,6 +153,15 @@ const COMPONENT_CHECK_KEYS = [
   "matched_or_beat_best_part",
 ];
 const SINGLES_ROUND_KEYS = ["total", "great", "keep", "dull"];
+const FAMILY_COUNT_KEYS = ["total", "great", "playable"];
+
+function isUnitFloat(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function isPositiveUnitFloat(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 1;
+}
 
 function isValidBaseCounts(row: Record<string, unknown>): boolean {
   if (!count(row.total) || row.total === 0) return false;
@@ -145,12 +229,183 @@ function isSinglesRound(row: unknown): row is SinglesRoundCounts {
   return row.great + row.keep + row.dull === row.total;
 }
 
+function isFamilyCount(row: unknown): row is WaveThreeFamilyCounts {
+  if (!exactFields(row, FAMILY_COUNT_KEYS)) return false;
+  if (!count(row.total) || row.total === 0) return false;
+  if (!count(row.great, row.total)) return false;
+  if (!count(row.playable, row.total)) return false;
+  return row.great <= row.playable;
+}
+
+function sumGroupField(groups: SinglesRoundCounts[], field: keyof SinglesRoundCounts): number {
+  return groups.reduce((acc, row) => acc + row[field], 0);
+}
+
+function isWaveThreeDiscover(row: unknown): row is WaveThreeDiscoverProspective {
+  if (
+    !exactFields(row, ["overall", "groups", "fisher_p", "ranking", "minutes_before_card_update"])
+  ) {
+    return false;
+  }
+  if (!isBaseRound(row.overall)) return false;
+  if (row.overall.fix !== 0 || row.overall.drop !== 0) return false;
+  if (!exactFields(row.groups, [...WAVE_THREE_DISCOVER_GROUP_ORDER])) return false;
+  const groups = WAVE_THREE_DISCOVER_GROUP_ORDER.map((id) => (row.groups as Record<string, unknown>)[id]);
+  if (!groups.every(isSinglesRound)) return false;
+  const typedGroups = groups as SinglesRoundCounts[];
+  if (
+    sumGroupField(typedGroups, "total") !== row.overall.total ||
+    sumGroupField(typedGroups, "great") !== row.overall.great ||
+    sumGroupField(typedGroups, "keep") !== row.overall.keep ||
+    sumGroupField(typedGroups, "dull") !== row.overall.dull
+  ) {
+    return false;
+  }
+
+  if (
+    !exactFields(row.fisher_p, [
+      "top_vs_live_great",
+      "top_vs_live_playable",
+      "overlooked_vs_random_playable",
+    ])
+  ) {
+    return false;
+  }
+  if (
+    !isPositiveUnitFloat(row.fisher_p.top_vs_live_great) ||
+    !isPositiveUnitFloat(row.fisher_p.top_vs_live_playable) ||
+    !isPositiveUnitFloat(row.fisher_p.overlooked_vs_random_playable)
+  ) {
+    return false;
+  }
+
+  if (
+    !exactFields(row.ranking, [
+      "auc_great",
+      "auc_playable",
+      "auc_great_vs_keep",
+      "brier_great",
+      "exact_correct",
+      "exact_total",
+      "top_twenty",
+      "great_outside_old_screen",
+      "old_screen_size",
+    ])
+  ) {
+    return false;
+  }
+  if (
+    !isUnitFloat(row.ranking.auc_great) ||
+    !isUnitFloat(row.ranking.auc_playable) ||
+    !isUnitFloat(row.ranking.auc_great_vs_keep) ||
+    !isUnitFloat(row.ranking.brier_great)
+  ) {
+    return false;
+  }
+  if (row.ranking.exact_total !== row.overall.total) return false;
+  if (!count(row.ranking.exact_correct, row.ranking.exact_total)) return false;
+  if (!isSinglesRound(row.ranking.top_twenty)) return false;
+  if (
+    row.ranking.top_twenty.total > row.overall.total ||
+    row.ranking.top_twenty.great > row.overall.great ||
+    row.ranking.top_twenty.keep > row.overall.keep ||
+    row.ranking.top_twenty.dull > row.overall.dull
+  ) {
+    return false;
+  }
+  if (!count(row.ranking.great_outside_old_screen, row.overall.great)) return false;
+  if (!count(row.ranking.old_screen_size) || row.ranking.old_screen_size === 0) return false;
+  if (!count(row.minutes_before_card_update)) return false;
+  return true;
+}
+
+function isWaveThreeCombos(row: unknown): row is WaveThreeComboProspective {
+  if (!exactFields(row, ["overall", "groups", "fisher_p", "ranking", "families"])) return false;
+  if (!isBaseRound(row.overall)) return false;
+  if (row.overall.fix !== 0 || row.overall.drop !== 0) return false;
+  if (!exactFields(row.groups, [...WAVE_THREE_COMBO_GROUP_ORDER])) return false;
+  const groups = WAVE_THREE_COMBO_GROUP_ORDER.map((id) => (row.groups as Record<string, unknown>)[id]);
+  if (!groups.every(isSinglesRound)) return false;
+  const typedGroups = groups as SinglesRoundCounts[];
+  if (
+    sumGroupField(typedGroups, "total") !== row.overall.total ||
+    sumGroupField(typedGroups, "great") !== row.overall.great ||
+    sumGroupField(typedGroups, "keep") !== row.overall.keep ||
+    sumGroupField(typedGroups, "dull") !== row.overall.dull
+  ) {
+    return false;
+  }
+
+  if (!exactFields(row.fisher_p, ["model_vs_control_great", "model_vs_control_playable"])) {
+    return false;
+  }
+  if (
+    !isPositiveUnitFloat(row.fisher_p.model_vs_control_great) ||
+    !isPositiveUnitFloat(row.fisher_p.model_vs_control_playable)
+  ) {
+    return false;
+  }
+
+  if (
+    !exactFields(row.ranking, [
+      "auc_great_all",
+      "auc_great_model",
+      "auc_playable_all",
+      "exact_correct",
+      "exact_total",
+    ])
+  ) {
+    return false;
+  }
+  if (
+    !isUnitFloat(row.ranking.auc_great_all) ||
+    !isUnitFloat(row.ranking.auc_great_model) ||
+    !isUnitFloat(row.ranking.auc_playable_all)
+  ) {
+    return false;
+  }
+  if (row.ranking.exact_total !== row.overall.total) return false;
+  if (!count(row.ranking.exact_correct, row.ranking.exact_total)) return false;
+
+  if (!exactFields(row.families, [...WAVE_THREE_FAMILY_ORDER])) return false;
+  const familyRows = WAVE_THREE_FAMILY_ORDER.map((id) => (row.families as Record<string, unknown>)[id]);
+  if (!familyRows.every(isFamilyCount)) return false;
+  const typedFamilies = familyRows as WaveThreeFamilyCounts[];
+  const verified = (row.groups as Record<WaveThreeComboGroupId, SinglesRoundCounts>).verified_model;
+  if (
+    typedFamilies.reduce((a, f) => a + f.total, 0) !== verified.total ||
+    typedFamilies.reduce((a, f) => a + f.great, 0) !== verified.great ||
+    typedFamilies.reduce((a, f) => a + f.playable, 0) !== verified.great + verified.keep
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isWaveThreeProspective(row: unknown): row is WaveThreeProspective {
+  if (!exactFields(row, ["cumulative_cards", "discover", "combinations"])) return false;
+  if (!count(row.cumulative_cards) || row.cumulative_cards === 0) return false;
+  if (!isWaveThreeDiscover(row.discover)) return false;
+  if (!isWaveThreeCombos(row.combinations)) return false;
+  return row.cumulative_cards >= row.discover.overall.total + row.combinations.overall.total;
+}
+
 /** Validate and load the committed combinations study record. Returns null if corrupt or incomplete. */
 export function loadCombinationsStudy(raw: unknown = COMBINATIONS_RAW): CombinationsStudy | null {
-  if (!exactFields(raw, ["as_of", "rounds", "component_check", "singles_rounds"])) return null;
+  if (
+    !exactFields(raw, [
+      "as_of",
+      "rounds",
+      "component_check",
+      "singles_rounds",
+      "wave_three_prospective",
+    ])
+  ) {
+    return null;
+  }
   if (!calendarDay(raw.as_of)) return null;
 
-  const { rounds, component_check, singles_rounds } = raw;
+  const { rounds, component_check, singles_rounds, wave_three_prospective } = raw;
   if (!exactFields(rounds, ["first_try", "round_one", "round_two"])) return null;
   if (!isBaseRound(rounds.first_try)) return null;
   if (!isUnreservedRound(rounds.round_one)) return null;
@@ -161,6 +416,8 @@ export function loadCombinationsStudy(raw: unknown = COMBINATIONS_RAW): Combinat
   if (!exactFields(singles_rounds, ["round_one", "round_two"])) return null;
   if (!isSinglesRound(singles_rounds.round_one)) return null;
   if (!isSinglesRound(singles_rounds.round_two)) return null;
+
+  if (!isWaveThreeProspective(wave_three_prospective)) return null;
 
   return {
     as_of: raw.as_of,
@@ -173,6 +430,40 @@ export function loadCombinationsStudy(raw: unknown = COMBINATIONS_RAW): Combinat
     singles_rounds: {
       round_one: { ...singles_rounds.round_one },
       round_two: { ...singles_rounds.round_two },
+    },
+    wave_three_prospective: {
+      cumulative_cards: wave_three_prospective.cumulative_cards,
+      discover: {
+        overall: { ...wave_three_prospective.discover.overall },
+        groups: {
+          top_ranked: { ...wave_three_prospective.discover.groups.top_ranked },
+          overlooked: { ...wave_three_prospective.discover.groups.overlooked },
+          live_top: { ...wave_three_prospective.discover.groups.live_top },
+          random_control: { ...wave_three_prospective.discover.groups.random_control },
+        },
+        fisher_p: { ...wave_three_prospective.discover.fisher_p },
+        ranking: {
+          ...wave_three_prospective.discover.ranking,
+          top_twenty: { ...wave_three_prospective.discover.ranking.top_twenty },
+        },
+        minutes_before_card_update: wave_three_prospective.discover.minutes_before_card_update,
+      },
+      combinations: {
+        overall: { ...wave_three_prospective.combinations.overall },
+        groups: {
+          verified_model: { ...wave_three_prospective.combinations.groups.verified_model },
+          matched_control: { ...wave_three_prospective.combinations.groups.matched_control },
+        },
+        fisher_p: { ...wave_three_prospective.combinations.fisher_p },
+        ranking: { ...wave_three_prospective.combinations.ranking },
+        families: {
+          civic_collisions: { ...wave_three_prospective.combinations.families.civic_collisions },
+          longshot_comparisons: { ...wave_three_prospective.combinations.families.longshot_comparisons },
+          open_ended_scout: { ...wave_three_prospective.combinations.families.open_ended_scout },
+          parallel_families: { ...wave_three_prospective.combinations.families.parallel_families },
+          single_subject_crossroads: { ...wave_three_prospective.combinations.families.single_subject_crossroads },
+        },
+      },
     },
   };
 }
@@ -193,10 +484,26 @@ export function singlesStudyTruth(study: CombinationsStudy): FigureTruth {
   };
 }
 
-export function greatOrKeepCount(round: BaseCombinationRound): number {
+export function greatOrKeepCount(round: { great: number; keep: number }): number {
   return round.great + round.keep;
 }
 
 export function otherCount(round: BaseCombinationRound): number {
   return round.fix + round.dull + round.drop;
+}
+
+export function formatPercent(numerator: number, denominator: number): string {
+  if (denominator <= 0) return "0.0%";
+  return `${((100 * numerator) / denominator).toFixed(1)}%`;
+}
+
+export function formatWholePercent(numerator: number, denominator: number): string {
+  if (denominator <= 0) return "0%";
+  return `${Math.round((100 * numerator) / denominator)}%`;
+}
+
+export function formatPValue(p: number): string {
+  if (p < 0.0001) return p.toFixed(6).replace(/0+$/, "");
+  if (p < 0.001) return p.toFixed(5).replace(/0+$/, "");
+  return p.toFixed(3);
 }
