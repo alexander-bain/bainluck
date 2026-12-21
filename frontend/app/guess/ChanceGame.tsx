@@ -4730,31 +4730,31 @@ export default function ChanceGame({
       const activeGroupAlreadyJoined = Boolean(
         activeGroupCode &&
           (joinedGroupsRef.current.includes(activeGroupCode) ||
-            Boolean(groupEntriesRef.current[activeGroupCode]) ||
-            (accountGroupCode !== null && accountGroupCode === activeGroupCode)),
+            Boolean(groupEntriesRef.current[activeGroupCode]?.entryId) ||
+            (accountGroupCode !== null &&
+              accountGroupCode === activeGroupCode &&
+              accountEntryId !== null)),
       );
       const needsAddToActiveGroup = Boolean(activeGroupCode && !activeGroupAlreadyJoined);
 
       setHydratedFromAccount(true);
       setSaved(null);
-      if (accountGroupCode) {
+      if (accountGroupCode && accountEntryId !== null) {
         savedKeysRef.current.add(`${accountGroupCode}:you`);
         if (!joinedGroupsRef.current.includes(accountGroupCode)) {
           const nextJoined = [...joinedGroupsRef.current, accountGroupCode];
           joinedGroupsRef.current = nextJoined;
           setJoinedGroups(nextJoined);
         }
-        if (accountEntryId) {
-          const prevMeta = groupEntriesRef.current[accountGroupCode];
-          const nextMeta: SavedGroupBoardEntry = {
-            entryId: accountEntryId,
-            entryKey: prevMeta?.entryKey ?? null,
-            nickname: prevMeta?.nickname ?? null,
-            ...(prevMeta?.answers ? { answers: prevMeta.answers } : {}),
-          };
-          groupEntriesRef.current = { ...groupEntriesRef.current, [accountGroupCode]: nextMeta };
-          setGroupEntries((prev) => ({ ...prev, [accountGroupCode]: nextMeta }));
-        }
+        const prevMeta = groupEntriesRef.current[accountGroupCode];
+        const nextMeta: SavedGroupBoardEntry = {
+          entryId: accountEntryId,
+          entryKey: prevMeta?.entryKey ?? null,
+          nickname: prevMeta?.nickname ?? null,
+          ...(prevMeta?.answers ? { answers: prevMeta.answers } : {}),
+        };
+        groupEntriesRef.current = { ...groupEntriesRef.current, [accountGroupCode]: nextMeta };
+        setGroupEntries((prev) => ({ ...prev, [accountGroupCode]: nextMeta }));
       }
       if (accountEntryId) {
         rememberOwnEntryIds([accountEntryId]);
@@ -4892,11 +4892,20 @@ export default function ChanceGame({
           !restoreVersionMismatchRef.current &&
           !hasCarriedInDay(authUserKey, pack.id)
         ) {
+          const candidateCarryGroup = pendingJoinBoardRef.current
+            ? (joinedGroupsRef.current[0] ?? null)
+            : groupCodeRef.current;
+          const confirmedCarryGroup =
+            candidateCarryGroup &&
+            (groupEntriesRef.current[candidateCarryGroup]?.entryId ||
+              (!pendingJoinBoardRef.current && boardEntryIdRef.current))
+              ? candidateCarryGroup
+              : null;
           const payload = buildDailySyncPayload(pack, primary, {
             editionCode: pack.code,
             packVersion: playedPackVersionRef.current,
             boardEntryId: boardEntryIdRef.current,
-            groupCode: pendingJoinBoardRef.current ? (joinedGroupsRef.current[0] ?? null) : groupCodeRef.current,
+            groupCode: confirmedCarryGroup,
             source: "device",
           });
           const carryResp = await carryInMyGuessGames([payload], { getToken: auth.getToken });
@@ -4999,11 +5008,17 @@ export default function ChanceGame({
     const syncKey = `${authUserKey}:${pack.id}:${boardEntryId ?? 0}`;
     if (syncedDailyKeyRef.current === syncKey) return;
     syncedDailyKeyRef.current = syncKey;
+    const candidateSyncGroup = pendingJoinBoard ? (joinedGroups[0] ?? null) : groupCode;
+    const confirmedSyncGroup =
+      candidateSyncGroup &&
+      (groupEntries[candidateSyncGroup]?.entryId || (!pendingJoinBoard && boardEntryId))
+        ? candidateSyncGroup
+        : null;
     const payload = buildDailySyncPayload(pack, primary, {
       editionCode: pack.code,
       packVersion: playedPackVersionRef.current,
       boardEntryId,
-      groupCode: pendingJoinBoard ? (joinedGroups[0] ?? null) : groupCode,
+      groupCode: confirmedSyncGroup,
       source: "live",
     });
     void saveOrQueueGuessGame(authUserKey, payload, { getToken: auth.getToken }).then((res) => {
@@ -5029,6 +5044,7 @@ export default function ChanceGame({
     game.here,
     pendingJoinBoard,
     joinedGroups,
+    groupEntries,
     saveStatus,
     pack,
     boardEntryId,
