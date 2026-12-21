@@ -134,12 +134,13 @@ def export_documents(grades: list[dict], *, adults_only: bool = False) -> list[d
     kid's row out entirely (#9937)."""
     docs: dict[tuple, dict] = {}
     for g in grades:
+        is_turn = arena.is_turn(g)
         expert = g.get("expert") is True
         if adults_only and not expert:
             continue
-        if g.get("surface") == arena.SURFACE:
+        if is_turn:
             grader, item = arena.read_turn(g)
-            key = (arena.SURFACE, g["slate_id"], grader, arena.instant(item["graded_at"]))
+            key = (arena.SURFACE, g["slate_id"], grader, item["graded_at"])
             doc = dict(
                 slate_id=g["slate_id"],
                 surface=arena.SURFACE,
@@ -342,7 +343,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         grades = [
             g
             for g in grades
-            if (g.get("surface") == arena.SURFACE) == (args.surface == arena.SURFACE)
+            if arena.is_turn(g) == (args.surface == arena.SURFACE)
         ]
         for doc in export_documents(grades, adults_only=args.adults_only):
             if args.surface == arena.SURFACE:

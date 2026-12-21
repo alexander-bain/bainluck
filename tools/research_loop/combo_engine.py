@@ -184,6 +184,9 @@ _PREDICATE_G1_BLOCKLIST = frozenset({
 # ---------------------------------------------------------------------------
 
 
+_LEXICAL_LIMIT = 0.48
+
+
 def _tokens(text: str) -> set[str]:
     if not text:
         return set()
@@ -192,8 +195,10 @@ def _tokens(text: str) -> set[str]:
 
 
 def _token_jaccard(t1: str, t2: str) -> float:
-    s1 = _tokens(t1)
-    s2 = _tokens(t2)
+    return _set_jaccard(_tokens(t1), _tokens(t2))
+
+
+def _set_jaccard(s1, s2):
     if not s1 or not s2:
         return 0.0
     return len(s1 & s2) / len(s1 | s2)
@@ -503,7 +508,7 @@ def forbidden_pair(
 
     # High lexical overlap guard for heterogeneous pairs (relaxed for parallel G1 / G1b frames)
     jacc = _token_jaccard(title_a, title_b)
-    if jacc > 0.48:
+    if jacc > _LEXICAL_LIMIT:
         is_parallel_g1 = (
             allow_parallel_same_predicate and pe_a and pe_b and not same_subject and pred_a == pred_b
         )
@@ -1488,7 +1493,7 @@ def _dense_conflicts(row):
         yield "subject", token
 
 
-def _dense_neighbors(atoms, *, contrast=False, stable=True):
+def _dense_neighbors(atoms, *, contrast=False, stable=True, lexical=True):
     """Nine exact cross-predicate neighbors per anchor, with bounded memory.
 
     Sparse sign sketches miss nearby candidates and can select duplicates.
@@ -1501,6 +1506,7 @@ def _dense_neighbors(atoms, *, contrast=False, stable=True):
     if len(atoms) < 2:
         return
     ordered = sorted(atoms, key=lambda a: a["atom_id"])
+    words = [_tokens(_display_title(a)) for a in ordered] if contrast and stable and lexical else []
     barriers = defaultdict(list)
     if contrast and stable:
         for i, row in enumerate(ordered):
@@ -1512,12 +1518,14 @@ def _dense_neighbors(atoms, *, contrast=False, stable=True):
         # Small offline fixtures can exercise the same selection without NumPy.
         for a in ordered:
             blocked = {j for key in _dense_conflicts(a) for j in barriers.get(key, ())}
+            anchor_words = _tokens(_display_title(a)) if words else None
             others = (
                 b
                 for j, b in enumerate(ordered)
                 if j not in blocked
                 and b["predicate_family"] != a["predicate_family"]
                 and b["story_cluster_id"] != a["story_cluster_id"]
+                and (not words or _set_jaccard(anchor_words, words[j]) <= _LEXICAL_LIMIT)
                 and (
                     not contrast
                     or (
@@ -1553,11 +1561,24 @@ def _dense_neighbors(atoms, *, contrast=False, stable=True):
                 if stable:
                     for token in _dense_conflicts(ordered[i]):
                         row[barriers[token]] = -np.inf
-            # Partition for speed, then resolve ties by stable atom order.
-            cutoff = np.partition(row, -min(len(row), 9))[-min(len(row), 9)]
-            possible = np.flatnonzero((row >= cutoff) & np.isfinite(row))
-            for j in possible[np.argsort(-row[possible], kind="stable")[:9]]:
-                yield ordered[i], ordered[j]
+            # Refill from the same cosine order if paraphrases took a slot.
+            # Widen geometrically only on a shortfall. Preserve exact ties.
+            size = min(len(row), 9)
+            consumed = kept = 0
+            while True:
+                cutoff = np.partition(row, -size)[-size]
+                possible = np.flatnonzero((row >= cutoff) & np.isfinite(row))
+                for j in possible[np.argsort(-row[possible], kind="stable")[consumed:]]:
+                    if words and _set_jaccard(words[i], words[j]) > _LEXICAL_LIMIT:
+                        continue
+                    yield ordered[i], ordered[j]
+                    kept += 1
+                    if kept == 9:
+                        break
+                consumed = len(possible)
+                if kept == 9 or consumed == len(row) or not np.isfinite(cutoff):
+                    break
+                size = min(len(row), 2 * consumed)
 
 
 def _number_key(a):
@@ -1757,7 +1778,7 @@ def _yardstick_skip(bucket):
     return first
 
 
-def _price_window(generator, bucket, propose, *, refill, stable=True):
+def _price_window(generator, bucket, propose, *, refill, stable=True, lexical=True):
     """Fill at most four local proposals per anchor using the same vetoes."""
     parallel = generator.startswith("G1")
     width = 4
@@ -1769,6 +1790,9 @@ def _price_window(generator, bucket, propose, *, refill, stable=True):
         if stable and runs and generator.startswith("G5")
         else None
     )
+
+    words = [_tokens(_display_title(b)) for b in bucket] if skip_union and lexical else []
+    margin = 0.035 if generator.startswith("G5a") else 0.030
 
     def add(group, j):
         trial = [bucket[k] for k in group] + [bucket[j]]
@@ -1791,13 +1815,14 @@ def _price_window(generator, bucket, propose, *, refill, stable=True):
         # For independent pairs only the anchor is shared. Cap probes even
         # if several different kinds of conflict alternate.
         j = i + width + 1
-        for _ in range(16):
-            if j >= n or accepted == width:
-                break
+        probes = 0
+        while probes < 16 and j < n and accepted < width:
             if skip_union:
                 j = skip_union(anchor, j)
                 if j == n:
                     break
+                if words and not _within_margin(_atom_prob(anchor), _atom_prob(bucket[j]), margin):
+                    break  # All later prices are farther away.
             skip = max(
                 (
                     stop[j]
@@ -1809,9 +1834,15 @@ def _price_window(generator, bucket, propose, *, refill, stable=True):
             )
             if skip > j:
                 j = skip
+            elif words and _set_jaccard(words[i], words[j]) > _LEXICAL_LIMIT:
+                # The heterogeneous-pair veto is unconditional for G5.
+                # A known rejection cannot consume a search probe.
+                j += 1
+                continue
             else:
                 accepted += add(group, j)
                 j += 1
+            probes += 1
 
 
 def _lineup_relation(generator, group):
@@ -1829,6 +1860,7 @@ def _frame_candidates(
     refill=True,
     contrast=True,
     stable=True,
+    lexical=True,
 ):
     """Slot joins and dense retrieval. Bound both fan-out and retained proposals."""
     by_id = {a["atom_id"]: a for a in atoms}
@@ -1886,6 +1918,7 @@ def _frame_candidates(
             propose,
             refill=hybrid and refill and (contrast or not gen.startswith("G5")),
             stable=stable,
+            lexical=lexical,
         )
         if not hybrid or len(bucket) <= 2 or not gen.startswith("G1"):
             continue
@@ -1899,7 +1932,7 @@ def _frame_candidates(
                 if propose(relation, group + [b]):
                     group.append(b)
     for a, b in _dense_neighbors(
-        atoms, contrast=hybrid and refill and contrast, stable=stable
+        atoms, contrast=hybrid and refill and contrast, stable=stable, lexical=lexical
     ):
         propose("G6_llm_scout", [a, b])
     for prop in g6_proposals or []:
@@ -2091,6 +2124,7 @@ def _shortlist_atoms(
     contrast=True,
     protect=True,
     stable=True,
+    lexical=True,
 ):
     """Pure Stage 0 selection. No receipts, grades or provider calls."""
     from .stage_batches import _build_matched_random_controls, _select_batch_2_combos
@@ -2113,6 +2147,7 @@ def _shortlist_atoms(
         alternatives=alternatives,
         contrast=contrast,
         stable=stable,
+        lexical=lexical,
     )
 
     if not reserved or not proposals:
@@ -2285,6 +2320,7 @@ def _rank_atoms(
     refill=True,
     contrast=True,
     stable=True,
+    lexical=True,
     alternatives=None,
     protect_study=False,
 ):
@@ -2306,6 +2342,7 @@ def _rank_atoms(
             refill=refill,
             contrast=contrast,
             stable=stable,
+            lexical=lexical,
         )
     else:
         candidates = _legacy_candidates(

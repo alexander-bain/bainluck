@@ -627,6 +627,51 @@ def test_structural_collisions_are_skipped_before_cutoff(templates, kind):
         )
 
 
+def _lexical_crowd(templates, kind, seed):
+    rows = _contrast_rows(templates, kind, seed)
+    a, b = rows[0], rows[-1]
+    b["atom_id"] = "z"
+    for i, row in enumerate(rows[1:-1], 1):
+        source = a
+        if kind == "G6":
+            source = a if i >= 13 else b
+            row.update(stakes_score=2, _vector=source["_vector"])
+        else:
+            row["life_domain"] = b["life_domain"]
+        text = source["raw_title"] + f" edition {i}"
+        row.update(raw_title=text, canonical_proposition=text)
+    return rows
+
+
+@pytest.mark.parametrize("kind", ["G5a", "G5b", "G6"])
+def test_paraphrases_cannot_consume_the_neighbor_budget(templates, kind):
+    from itertools import combinations
+
+    gen = {
+        "G5a": "G5a_contested_yardstick",
+        "G5b": "G5b_longshot_yardstick",
+        "G6": "G6_llm_scout",
+    }[kind]
+    for seed in range(4):
+        rows = _lexical_crowd(templates, kind, seed)
+        expected = {
+            frozenset(m["atom_id"] for m in pair)
+            for pair in combinations(rows, 2)
+            if engine._frame_match(gen, pair) and engine._all_pairs_valid(pair)
+        }
+        assert len(expected) == 1
+        for data in (rows, rows[::-1]):
+            assert {
+                frozenset(c.atom_ids)
+                for c in engine._frame_candidates(data, None, [])
+                if c.generator == gen
+            } == expected
+        assert not any(
+            c.generator == gen
+            for c in engine._frame_candidates(rows, None, [], lexical=False)
+        )
+
+
 def test_seed_binds_control_and_member_identity(templates):
     for seed in range(6):
         rows = _contrast_rows(templates, "G6", seed)

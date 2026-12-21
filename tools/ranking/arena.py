@@ -18,6 +18,21 @@ SLOTS = {
 }
 
 
+def is_turn(row):
+    """Refuse a duel with a lost or contradictory surface before any fallback."""
+    if row.get("surface") == SURFACE:
+        return True
+    for field in ("served_card", "shown", "served_card_json"):
+        saved = row.get(field)
+        if isinstance(saved, dict) and (
+            saved.get("surface") == SURFACE
+            or ("duel_id" in saved and ("card_a_id" in saved or "card_b_id" in saved))
+            or {"guess_a", "guess_b", "verdict"} <= saved.keys()
+        ):
+            raise ValueError("Arena evidence requires an explicit Arena surface")
+    return False
+
+
 def read_turn(row):
     """Validate both API envelopes and the exported document against the saved turn."""
     envelopes = [
@@ -84,7 +99,7 @@ def read_turn(row):
         grade=verdict,
         raw_grade=SLOTS[verdict],
         served_card=original,
-        graded_at=stamp,
+        graded_at=instant(stamp),
     )
 
 
@@ -165,6 +180,21 @@ def store_turns(conn, turns):
         )
 
 
+def _pick(value):
+    """Compare saved references without guessing an index from an ID or label."""
+    if isinstance(value, dict):
+        # The scorer gives an explicit option index priority over its ID.
+        index = value.get("option_index")
+        if type(index) is int and index >= 0:
+            return "index", index
+        oid = value.get("option_id")
+        if isinstance(oid, str) and oid.strip():
+            return "reference", oid.strip()
+    if isinstance(value, str) and value.strip():
+        return "reference", value.strip()
+    return "raw", json.dumps(value, sort_keys=True)
+
+
 def replay_counts(conn):
     """Report observed changes to the scoring basis, never infer an original offer."""
     # A new guess or verdict is a normal edit. A different gap for the
@@ -173,10 +203,11 @@ def replay_counts(conn):
         "SELECT grader_key,duel,served_json FROM arena_turns_v1 "
         "ORDER BY grader_key,duel,graded_at"
     )
-    duels = versions = changed = 0
+    duels = versions = changed = unresolved = 0
     for _, history in groupby(rows, key=lambda row: (row[0], row[1])):
         duels += 1
         bases, gaps = set(), {}
+        kinds = {"a": set(), "b": set()}
         drift = False
         for _, _, saved in history:
             versions += 1
@@ -196,9 +227,18 @@ def replay_counts(conn):
                 )
             )
             for side in ("a", "b"):
-                pick = side, json.dumps(payload["guess_" + side], sort_keys=True)
+                guess = payload["guess_" + side]
+                pick = side, _pick(guess)
+                if guess is not None:
+                    kinds[side].add(pick[1][0])
                 gap = payload["surprise_" + side]
                 if gaps.setdefault(pick, gap) != gap:
                     drift = True
         changed += drift or len(bases) > 1
-    return dict(duels=duels, observed_versions=versions, changed_basis=changed)
+        unresolved += any(len(k) > 1 for k in kinds.values())
+    return dict(
+        duels=duels,
+        observed_versions=versions,
+        changed_basis=changed,
+        unresolved_pick_mapping=unresolved,
+    )

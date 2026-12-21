@@ -318,10 +318,22 @@ def report(rows):
                     precision_at_20=hit / 20,
                     recall_at_20=hit / len(great) if great else None,
                 )
-        result["top20_vs_prior"] = {
-            m: exact_discordant_permutation_test(picks["prior"], picks[m], great)
-            for m in METHODS[1:]
-        }
+        result["top20_vs_prior"] = {}
+        for method in METHODS[1:]:
+            # Preserve the original A/B ordering for earlier readers. Explicit
+            # challenger numbers prevent a negative A-minus-B being read as a loss.
+            comparison = exact_discordant_permutation_test(
+                picks["prior"], picks[method], great
+            )
+            comparison.update(
+                method_a="prior",
+                method_b=method,
+                delta_direction="prior_minus_challenger",
+                challenger_minus_prior=-comparison["delta_great"],
+                p_prior_greater=comparison["p_value_one_sided"],
+                p_challenger_greater=comparison["p_value_lower_tail"],
+            )
+            result["top20_vs_prior"][method] = comparison
         return result
 
     return {

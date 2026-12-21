@@ -184,7 +184,7 @@ def test_multi_turn_cli_replay_with_structured_picks_and_revisions(
         assert report["total_rows_loaded"] == 0
         assert report["sources_loaded"][arena.SURFACE] == 40
         assert report["arena_history"] == dict(
-            duels=40, observed_versions=80, changed_basis=20
+            duels=40, observed_versions=80, changed_basis=20, unresolved_pick_mapping=10
         )
     with closing(sqlite3.connect(tmp_path / "wh")) as db:
         rows = db.execute("SELECT served_json FROM arena_turns_v1").fetchall()
@@ -216,6 +216,64 @@ def test_directory_rejects_unbound_inputs_and_conflicting_turns(tmp_path):
     changed["graded_at"] = "2001-02-02T16:00:00-08:00"
     with pytest.raises(ValueError, match="same instant"):
         grades.export_documents([turn(), changed])
+
+
+@pytest.mark.parametrize("envelope", ["shown", "served_card", "served_card_json"])
+@pytest.mark.parametrize(
+    "surface", [None, "", "discover", "label_triage", "label_private_draft", "absent"]
+)
+def test_mistagged_duels_never_reach_an_ordinal_reader(tmp_path, envelope, surface):
+    row = turn()
+    row[envelope] = row.pop("served_card")
+    if surface == "absent":
+        del row["surface"]
+    else:
+        row["surface"] = surface
+    with pytest.raises(ValueError, match="explicit Arena"):
+        grades.export_documents([row])
+    with pytest.raises(ValueError, match="explicit Arena"):
+        save(tmp_path, {"grades": [row]})
+    with closing(sqlite3.connect(tmp_path / "wh")) as db:
+        assert db.execute("SELECT COUNT(*) FROM unified_judgments").fetchone() == (0,)
+
+
+def test_same_instant_utc_and_offset_export_once():
+    rows = [turn(i) for i in range(40)]
+    other = deepcopy(rows)
+    for row in other:
+        row["shown"] = row.pop("served_card")
+        row["graded_at"] = "2001-02-02T16:00:00-08:00"
+    assert grades.export_documents(rows + other) == grades.export_documents(
+        other + rows
+    )
+    assert len(grades.export_documents(rows + other)) == 40
+
+
+@pytest.mark.parametrize(
+    "old,new,changed",
+    [
+        ({"option_index": 1}, {"option_index": 1, "option_id": "choice"}, True),
+        ("choice", {"option_id": "choice"}, True),
+        ({"option_id": "choice"}, "choice", True),
+        ({"option_index": 1}, {"option_index": 2}, False),
+        ("choice", {"option_id": "other"}, False),
+        # No ordered offer. An apparent numeric suffix cannot bind an ID to a position.
+        ({"option_index": 1}, {"option_id": "opt_1"}, False),
+    ],
+)
+def test_retained_pick_across_request_shapes(tmp_path, old, new, changed):
+    first = turn()
+    first["served_card"].update(guess_b=old, surprise_b=22)
+    second = deepcopy(first)
+    second["served_card"].update(guess_b=new, surprise_b=15, revised=True)
+    second["graded_at"] = "2001-02-03T00:02:00Z"
+    history = save(tmp_path, {"grades": [first, second]})["arena_history"]
+    assert history == dict(
+        duels=1,
+        observed_versions=2,
+        changed_basis=int(changed),
+        unresolved_pick_mapping=int(new == {"option_id": "opt_1"}),
+    )
 
 
 @pytest.mark.asyncio
@@ -256,7 +314,7 @@ async def test_both_application_envelopes_replay_one_history(tmp_path):
     for source in (mixed, {"grades": latest}):
         report = save(tmp_path, source)
         assert report["arena_history"] == dict(
-            duels=40, observed_versions=40, changed_basis=0
+            duels=40, observed_versions=40, changed_basis=0, unresolved_pick_mapping=0
         )
         assert report["total_rows_loaded"] == 0
     with closing(sqlite3.connect(tmp_path / "wh")) as db:

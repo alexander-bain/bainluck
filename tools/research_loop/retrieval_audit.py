@@ -364,6 +364,7 @@ def _window_comparison(atoms, limit):
         ("fuller", True, True, False),
         ("contrast", True, True, True),
         ("stable", True, True, True),
+        ("lexical", True, True, True),
     ):
         candidates = engine._shortlist_atoms(
             atoms,
@@ -372,7 +373,8 @@ def _window_comparison(atoms, limit):
             refill=refill,
             lineups=lineups,
             contrast=contrast,
-            stable=label == "stable",
+            stable=label in ("stable", "lexical"),
+            lexical=label == "lexical",
         )
         selected = _select_batch_2_combos(
             candidates, [], atoms, random.Random(472), require_verified=True
@@ -401,6 +403,10 @@ def _window_comparison(atoms, limit):
         "stable_added": len(seen["stable"] - seen["contrast"]),
         "stable_removed": len(seen["contrast"] - seen["stable"]),
         "stable_controls_retained": len(controls["stable"] & controls["contrast"]),
+        "lexical_retained": len(seen["lexical"] & seen["stable"]),
+        "lexical_added": len(seen["lexical"] - seen["stable"]),
+        "lexical_removed": len(seen["stable"] - seen["lexical"]),
+        "lexical_controls_retained": len(controls["lexical"] & controls["stable"]),
         "contrast_vs_fuller_added": len(seen["contrast"] - seen["fuller"]),
         "contrast_vs_fuller_removed": len(seen["fuller"] - seen["contrast"]),
         "methods": summary,

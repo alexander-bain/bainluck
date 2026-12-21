@@ -97,6 +97,39 @@ def receipt(conn: sqlite3.Connection, name: str) -> dict[str, Any]:
     return json.loads(row[0]) if row else {}
 
 
+def bind_publication(conn, name, manifests, pending):
+    """Commit the recovery scope in the same transaction as the first forecasts."""
+    rec = receipt(conn, name)
+    if rec.get("state") != "running" or not manifests:
+        return
+    rec["publication"] = {"expected": manifests, "recovered": {}, "pending": pending}
+    conn.execute(
+        "UPDATE run_metadata SET value_json=? WHERE key=?",
+        (json.dumps(rec, sort_keys=True), _PREFIX + name),
+    )
+
+
+def recover_publication(conn, name, batch, result):
+    """Finish only the interrupted attempt whose artifacts were actually restored."""
+    rec = receipt(conn, name)
+    scope = rec.get("publication")
+    if not scope or rec.get("state") not in ("running", "interrupted"):
+        return
+    key = f"batch_{batch}"
+    if scope["expected"].get(key) != result[key]["manifest_sha256"]:
+        return
+    scope["recovered"][key] = result[key]
+    if scope["expected"].keys() == scope["recovered"].keys():
+        restored = {**scope["pending"], **scope["recovered"], "predictions_logged": 0}
+        partial = any(r["status"] == "underfilled" for r in scope["pending"].values())
+        if partial:
+            restored["status"] = "partial_proposal"
+        rec.update(state=restored.get("status", "complete"), result=restored)
+        rec.pop("error", None)
+        rec.pop("publication")
+    _save(conn, name, rec)
+
+
 def stage(
     conn: sqlite3.Connection,
     name: str,
@@ -136,7 +169,9 @@ def stage(
         return result
     except BaseException as exc:
         conn.rollback()
-        _save(conn, name, {**rec, "state": "interrupted", "error": type(exc).__name__})
+        # Publication scope may have committed on the proposal writer connection.
+        failed = receipt(conn, name)
+        _save(conn, name, {**failed, "state": "interrupted", "error": type(exc).__name__})
         raise
 
 

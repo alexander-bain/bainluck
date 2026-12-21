@@ -1104,6 +1104,13 @@ def stage_batches_1_and_2(
                     stamp,
                 )
             publish.append((i, batch, entries, cards, arms, stamp, digest, proposal))
+        if not fixed_baseline:
+            from .checkpoints import bind_publication
+
+            bind_publication(
+                conn, "propose-fresh" if trial is not None else "propose",
+                {f"batch_{item[0]}": item[6] for item in publish}, pending
+            )
         conn.commit()
     finally:
         conn.close()
@@ -1114,6 +1121,7 @@ def stage_batches_1_and_2(
 
 def resume_proposal(conn, out_dir, batch):
     """Recover committed proposal artifacts without refitting, rescoring or redrawing."""
+    from .checkpoints import recover_publication
     from .prospective import _get, _study, record_proposal
 
     _ensure_outside_git_repo(out_dir)
@@ -1145,7 +1153,10 @@ def resume_proposal(conn, out_dir, batch):
     proposal = record_proposal(conn, name, entries, cards, stamp)
     arms = dict(Counter(e["acquisition_arm"] for e in entries))
     restored = (batch, name, entries, cards, arms, stamp, digest, proposal)
-    return _publish(out_dir, {"predictions_logged": 0}, [restored], False)
+    result = _publish(out_dir, {"predictions_logged": 0}, [restored], False)
+    stage_name = "propose-fresh" if "fresh_v1" in entries[0] else "propose"
+    recover_publication(conn, stage_name, batch, result)
+    return result
 
 
 def _publish(out_dir, result, publish, fixed_baseline):

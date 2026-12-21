@@ -1399,7 +1399,7 @@ def reconcile_all_grades(
                 else _export_rows(doc, "grades" if "grades" in doc else "rows")
             )
             for row in rows:
-                if row.get("surface") == arena.SURFACE:
+                if arena.is_turn(row):
                     add_turn(row)
                     continue
                 special = _add_mixed_or_claim(row, p6)
@@ -1447,7 +1447,7 @@ def reconcile_all_grades(
             doc = json.loads(p7.read_text(encoding="utf-8"))
             n = 0
             for row in _export_rows(doc, "rows"):
-                if row.get("surface") == arena.SURFACE:
+                if arena.is_turn(row):
                     add_turn(row)
                     continue
                 special = _add_mixed_or_claim(row, p7)

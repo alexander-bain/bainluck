@@ -210,6 +210,15 @@ def test_fresh_precommitted_model_only_comparison(warehouse):
     assert result["model_only"]["prior"]["playable_auc"] is None
     assert result["all_including_controls"]["prior"]["playable_auc"] == 0
     assert result["model_only"]["standalone_agnostic"]["distinct_scores"] == 5
+    best = [
+        (c, "great" if c["fresh_v1"]["ranks"]["e2"] <= 20 else "keep") for c in cards
+    ]
+    compared = trial.report(best)["model_only"]["top20_vs_prior"]["e2"]
+    assert compared["method_a"] == "prior" and compared["method_b"] == "e2"
+    assert compared["delta_great"] == -20
+    assert compared["challenger_minus_prior"] == 20
+    assert compared["p_prior_greater"] == 1
+    assert compared["p_challenger_greater"] == pytest.approx(1 / 137846528820)
     cards[0]["fresh_v1"]["ranks"]["e2"] = 0
     with pytest.raises(ValueError, match="ranks"):
         trial.report(answers)
@@ -266,7 +275,10 @@ def test_fresh_singles_freeze_replay_and_grade_join(warehouse, tmp_path):
     assert sum(report["by_shape"]["single"]["counts"].values()) == 50
 
 
-def test_frozen_pairs_through_both_study_joins(warehouse, tmp_path, monkeypatch):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_frozen_pairs_through_both_study_joins(
+    warehouse, tmp_path, monkeypatch, interrupted
+):
     """Exercise the real two-study protocol, with fixture-only Tier 2 receipts."""
     from tools.research_loop import combo_verification as verifier
 
@@ -347,17 +359,44 @@ def test_frozen_pairs_through_both_study_joins(warehouse, tmp_path, monkeypatch)
         ]
         for name in (*stages.FIXED_MODELS, "B2_FunRank_Hashed", "E1_SingleStack")
     }
-    result = stages.stage_batches_1_and_2(
-        warehouse,
-        tmp_path,
-        single_rankings=ranks,
-        combo_candidates=candidates[:40],
-        control_combo_candidates=candidates[40:],
-        require_verified=True,
-        grader_id="test-grader",
-        fresh_evidence=e,
-    )
-    assert result["predictions_logged"] == 250
+
+    def propose():
+        return stages.stage_batches_1_and_2(
+            warehouse,
+            tmp_path,
+            single_rankings=ranks,
+            combo_candidates=candidates[:40],
+            control_combo_candidates=candidates[40:],
+            require_verified=True,
+            grader_id="test-grader",
+            fresh_evidence=e,
+        )
+
+    from tools.research_loop import checkpoints
+
+    with closing(init_warehouse(warehouse)) as conn:
+        if interrupted:
+
+            def interrupt(*args):
+                raise OSError("interrupted publication")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(stages, "_publish", interrupt)
+                with pytest.raises(OSError, match="interrupted publication"):
+                    checkpoints.stage(conn, "propose-fresh", propose)
+            for n in (2, 2, 1):
+                stages.resume_proposal(conn, tmp_path, n)
+                receipt = checkpoints.receipt(conn, "propose-fresh")
+                assert receipt["state"] == ("complete" if n == 1 else "interrupted")
+            result = receipt["result"]
+            assert result["predictions_logged"] == 0
+        else:
+            result = checkpoints.stage(conn, "propose-fresh", propose)
+            assert result["predictions_logged"] == 250
+        assert (
+            conn.execute("SELECT count(*) FROM prospective_predictions").fetchone()[0]
+            == 250
+        )
     for n in (1, 2):
         key = json.loads(Path(result[f"batch_{n}"]["private_key_path"]).read_text())
         plan = make_plan(n, proposal=key["proposal_sha256"])

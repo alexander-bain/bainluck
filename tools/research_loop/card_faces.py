@@ -57,12 +57,19 @@ def _visible_text(value):
     for ch in normalize("NFKC", value):
         if unicode_category(ch) == "Cf" or ch == "\u034f":
             continue
-        if "\ufe00" <= ch <= "\ufe0f" and (
-            not chars
-            or chars[-1].isspace()
-            or (chars[-1].isascii() and chars[-1] not in "#*0123456789")
-        ):
-            continue
+        if "\ufe00" <= ch <= "\ufe0f":
+            if not chars:
+                continue
+            base = chars[-1]
+            # Preserve emoji punctuation, keycap bases, symbols and CJK
+            # variants. A selector on ordinary punctuation adds no treatment.
+            if base not in "#*0123456789‼⁉〰〽" and (
+                base.isascii()
+                or base.isspace()
+                or unicode_category(base).startswith("P")
+                or "\ufe00" <= base <= "\ufe0f"
+            ):
+                continue
         chars.append(ch)
     cleaned = normalize("NFKC", "".join(chars))
     return " ".join(cleaned.casefold().split())

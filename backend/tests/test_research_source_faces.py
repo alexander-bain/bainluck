@@ -82,8 +82,7 @@ def feed_values(outcomes, labels):
     ]
     full.sort(key=lambda side: -(side.current_probability or 0))
     preview = [
-        {"name": r.name, "id": r.id, "probability": r.current_probability}
-        for r in full
+        {"name": r.name, "id": r.id, "probability": r.current_probability} for r in full
     ]
     _normalize_feed_probabilities(preview, full, mutually_exclusive=True)
     _apply_card_percents(preview, mutually_exclusive=True)
@@ -277,9 +276,17 @@ def test_invisible_differences_do_not_create_a_treatment(char):
         {"face": dict(face, prompt_text=f"Which{char} garden?")}
     )
 
-    for base in ("Which,", "Which?", "Which!"):
-        assert visible_key({"face": dict(face, prompt_text=base)}) == visible_key(
-            {"face": dict(face, prompt_text=base + char * 3)}
+    for base in ("Which,", "Which?", "Which!", "Which—", "Which’", "Which…", "Which–"):
+        assert (
+            len(
+                {
+                    visible_key(
+                        {"face": dict(face, prompt_text=base + char * n + " one?")}
+                    )
+                    for n in range(4)
+                }
+            )
+            == 1
         )
     for a, b in (("cafe", "café"), ("☀︎", "☀️"), ("न", "ना")):
         assert visible_key({"face": dict(face, prompt_text=a)}) != visible_key(
