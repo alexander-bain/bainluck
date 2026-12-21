@@ -1519,6 +1519,7 @@ class E1_SingleStack(BaseRanker):
         mode: str = "two_head_bt",
         use_pairwise: bool = True,
         use_cached_traits: bool = False,
+        use_b2_oof_stack: bool = True,
         l2_sem: float = 0.8,
         l2_head: float = 1.5,
         pairwise_weight: float = 0.7,
@@ -1530,6 +1531,7 @@ class E1_SingleStack(BaseRanker):
         self.mode = mode
         self.use_pairwise = use_pairwise
         self.use_cached_traits = use_cached_traits
+        self.use_b2_oof_stack = use_b2_oof_stack
         self.l2_sem = l2_sem
         self.l2_head = l2_head
         self.pairwise_weight = pairwise_weight
@@ -1543,6 +1545,7 @@ class E1_SingleStack(BaseRanker):
         self._use_dense_embeddings: bool = False
         self._dense_dim: int = 0
         self._tfidf = _TfidfSvdEncoder(n_components=svd_components)
+        self._b2_model: B2_FunRank_Hashed | None = None
         self._sem_playable_w: Any = None
         self._sem_playable_b: float = 0.0
         self._sem_great_w: Any = None
@@ -1726,6 +1729,8 @@ class E1_SingleStack(BaseRanker):
         sem_play: float,
         sem_great: float,
         svd_dims: Sequence[float],
+        b2_play_logit: float = 0.0,
+        b2_great_logit: float = 0.0,
     ) -> list[float]:
         names: list[str] = []
         vals: list[float] = []
@@ -1734,9 +1739,12 @@ class E1_SingleStack(BaseRanker):
             names.append(name)
             vals.append(float(val) if math.isfinite(val) else 0.0)
 
-        # 1. Semantic OOF features + top SVD/embedding dims
+        # 1. Semantic OOF features + stacked B2_FunRank_Hashed OOF logits + top SVD/embedding dims
         add("oof_sem_playable", sem_play)
         add("oof_sem_great", sem_great)
+        if self.use_b2_oof_stack:
+            add("oof_b2_playable_logit", b2_play_logit)
+            add("oof_b2_great_logit", b2_great_logit)
         for j in range(self.keep_svd_dims):
             add(f"sem_dim_{j}", svd_dims[j] if j < len(svd_dims) else 0.0)
 
@@ -1886,8 +1894,41 @@ class E1_SingleStack(BaseRanker):
             self._discover_max = max(1.0, disc_vals[int(0.95 * (len(disc_vals) - 1))])
 
         oof_play, oof_great, svd_dims = self._fit_semantic_representation(train_items)
+
+        # Leak-free inner-fold OOF stacking of B2_FunRank_Hashed (8192-bucket word/bigram/char-4gram)
+        folds = _make_group_folds(train_items, n_folds=5)
+        n_folds = max(folds) + 1 if folds else 1
+        oof_b2_play = [0.0] * len(train_items)
+        oof_b2_great = [0.0] * len(train_items)
+        if self.use_b2_oof_stack:
+            if n_folds >= 2:
+                for f in range(n_folds):
+                    tr_b2 = [train_items[i] for i in range(len(train_items)) if folds[i] != f]
+                    va_idxs = [i for i in range(len(train_items)) if folds[i] == f]
+                    va_b2 = [train_items[i] for i in va_idxs]
+                    if not va_b2 or len(tr_b2) < 6:
+                        continue
+                    va_clusters = {it.story_cluster_id for it in va_b2 if it.story_cluster_id}
+                    tr_pairs_b2 = [
+                        p for p in (pairwise_pairs or [])
+                        if p.winner.story_cluster_id not in va_clusters
+                        and p.loser.story_cluster_id not in va_clusters
+                    ]
+                    m_b2 = B2_FunRank_Hashed()
+                    m_b2.fit(tr_b2, tr_pairs_b2)
+                    for idx, sc in zip(va_idxs, m_b2.predict(va_b2)):
+                        oof_b2_play[idx] = _logit_scalar(sc.p_playable)
+                        oof_b2_great[idx] = _logit_scalar(sc.p_great_given_playable)
+            full_b2 = B2_FunRank_Hashed()
+            full_b2.fit(train_items, pairwise_pairs)
+            self._b2_model = full_b2
+        else:
+            self._b2_model = None
+
         raw_rows = [
-            self._build_feature_row(it, oof_play[i], oof_great[i], svd_dims[i])
+            self._build_feature_row(
+                it, oof_play[i], oof_great[i], svd_dims[i], oof_b2_play[i], oof_b2_great[i]
+            )
             for i, it in enumerate(train_items)
         ]
         self._fit_scaler(raw_rows)
@@ -1909,8 +1950,15 @@ class E1_SingleStack(BaseRanker):
             unseen_scaled: Any = []
             if unseen_pair_items:
                 u_sp, u_sg, u_svd = self._transform_semantic(unseen_pair_items)
+                if self.use_b2_oof_stack and self._b2_model is not None:
+                    u_b2 = self._b2_model.predict(unseen_pair_items)
+                    u_b2p = [_logit_scalar(sc.p_playable) for sc in u_b2]
+                    u_b2g = [_logit_scalar(sc.p_great_given_playable) for sc in u_b2]
+                else:
+                    u_b2p = [0.0] * len(unseen_pair_items)
+                    u_b2g = [0.0] * len(unseen_pair_items)
                 u_raw = [
-                    self._build_feature_row(ep, u_sp[i], u_sg[i], u_svd[i])
+                    self._build_feature_row(ep, u_sp[i], u_sg[i], u_svd[i], u_b2p[i], u_b2g[i])
                     for i, ep in enumerate(unseen_pair_items)
                 ]
                 unseen_scaled = self._scale_matrix(u_raw)
@@ -1926,9 +1974,6 @@ class E1_SingleStack(BaseRanker):
                 pair_weights.append(float(pair.weight))
             if diff_rows:
                 X_pair_diff = np.asarray(diff_rows, dtype=np.float64) if _HAS_NUMPY else diff_rows
-
-        folds = _make_group_folds(train_items, n_folds=5)
-        n_folds = max(folds) + 1 if folds else 1
 
         # ---- Head 1A: P_playable (great/keep=1 vs dull=0; mask fix/drop) ----
         play_idx = [i for i, it in enumerate(train_items) if it.ordinal_target in (0, 1, 2)]
@@ -2020,8 +2065,15 @@ class E1_SingleStack(BaseRanker):
         if not items:
             return []
         sp, sg, svd_dims = self._transform_semantic(items)
+        if self.use_b2_oof_stack and self._b2_model is not None:
+            b2_preds = self._b2_model.predict(items)
+            b2_p = [_logit_scalar(sc.p_playable) for sc in b2_preds]
+            b2_g = [_logit_scalar(sc.p_great_given_playable) for sc in b2_preds]
+        else:
+            b2_p = [0.0] * len(items)
+            b2_g = [0.0] * len(items)
         raw_rows = [
-            self._build_feature_row(it, sp[i], sg[i], svd_dims[i])
+            self._build_feature_row(it, sp[i], sg[i], svd_dims[i], b2_p[i], b2_g[i])
             for i, it in enumerate(items)
         ]
         X = self._scale_matrix(raw_rows)

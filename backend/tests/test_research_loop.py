@@ -501,3 +501,73 @@ def test_single_engine_no_cached_trait_missingness_leakage() -> None:
     for a, b in zip(p_clean, p_leaky):
         assert a.utility_score == pytest.approx(b.utility_score, abs=1e-10)
         assert a.p_great == pytest.approx(b.p_great, abs=1e-10)
+
+
+def test_e1_b2_oof_stack_and_push_to_grade_schema() -> None:
+    from tools.research_loop.push_to_grade import (
+        build_combos_payload,
+        build_singles_payload,
+    )
+
+    items = [
+        MarketItem(
+            atom_id=f"st-{i}",
+            raw_title=(
+                f"Will Celebrity {i} surprise album drop before 2028?"
+                if i % 4 == 0
+                else f"Will corporate EBITDA metric {i} pass 4.12B?"
+            ),
+            canonical_proposition=(
+                f"Celebrity {i} surprise album before 2028"
+                if i % 4 == 0
+                else f"Corporate EBITDA metric {i} passes 4.12B"
+            ),
+            p_market=0.33 if i % 4 == 0 else 0.72,
+            story_cluster_id=f"scl-{i}",
+            familiarity_score=3.2 if i % 4 == 0 else 1.2,
+            stakes_score=2.6 if i % 4 == 0 else 1.1,
+            macro_domain="entertainment_celebrity" if i % 4 == 0 else "economy_weather",
+            canonical_grade=("great" if i % 4 == 0 else ("keep" if i % 4 == 1 else "dull")),
+            ordinal_target=(2 if i % 4 == 0 else (1 if i % 4 == 1 else 0)),
+        )
+        for i in range(40)
+    ]
+    m_stacked = E1_SingleStack(mode="two_head_bt", use_pairwise=False, use_b2_oof_stack=True)
+    m_stacked.fit(items)
+    assert "oof_b2_playable_logit" in m_stacked.feature_names
+    assert "oof_b2_great_logit" in m_stacked.feature_names
+    assert m_stacked._b2_model is not None
+    preds = m_stacked.predict(items[:5])
+    assert len(preds) == 5
+
+    b1 = {
+        "cards": [
+            {
+                "card_id": "B1-01",
+                "prompt": "Will Apple acquire an AI lab before 2028? (22%)",
+                "context_line": "Tech & AI",
+            }
+        ]
+    }
+    b2 = {
+        "cards": [
+            {
+                "card_id": "B2-01",
+                "prompt": "More likely for Apple: AI lab deal — or monopoly ruling?",
+                "headline": "Apple at a crossroads",
+                "member_titles": [
+                    "Will Apple acquire an AI lab before 2028? (22%)",
+                    "Courts consider Apple a monopoly? (22%)",
+                ],
+            }
+        ]
+    }
+    p1 = build_singles_payload(b1)
+    p2 = build_combos_payload(b2)
+    assert p1["drafts"][0]["card"]["preview_rows"] == []
+    assert "%" not in p1["drafts"][0]["card"]["prompt_text"]
+    assert p2["drafts"][0]["card"]["preview_rows"] == []
+    assert "A)" in p2["drafts"][0]["card"]["sub_text"]
+    assert "B)" in p2["drafts"][0]["card"]["sub_text"]
+    assert "%" not in p2["drafts"][0]["card"]["prompt_text"]
+    assert "%" not in p2["drafts"][0]["card"]["sub_text"]

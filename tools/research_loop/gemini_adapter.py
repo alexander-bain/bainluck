@@ -39,6 +39,9 @@ _MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "text-embedding-004": (0.15, 0.0),
     "gemini-decision-2": (0.50, 2.00),
     "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-3.5-flash": (0.30, 2.50),
+    "gemini-3.5-flash-lite": (0.15, 0.60),
+    "gemini-3.1-flash-lite": (0.15, 0.60),
     "gemini-2.5-pro": (1.25, 10.00),
     "default": (1.00, 4.00),
 }
@@ -626,9 +629,11 @@ class GeminiAdapter:
                 try:
                     resp = await client.post(
                         url,
-                        params={"key": api_key},
                         json=payload,
-                        headers={"Content-Type": "application/json"},
+                        headers={
+                            "Content-Type": "application/json",
+                            "x-goog-api-key": api_key,
+                        },
                     )
                     if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
                         await asyncio.sleep(0.25 * (2**attempt))
