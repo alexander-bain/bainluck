@@ -135,6 +135,7 @@ function boardEntryDisagrees(
   row: GroupBoardEntry,
   expectedAnswers: number[],
   expectedScore: number,
+  expectedStepPoints?: number[],
 ): boolean {
   if (
     !Array.isArray(row.answers) ||
@@ -144,6 +145,16 @@ function boardEntryDisagrees(
     return true;
   }
   if (typeof row.points === "number" && Number.isFinite(row.points) && row.points !== expectedScore) {
+    return true;
+  }
+  if (
+    Array.isArray(expectedStepPoints) &&
+    Array.isArray(row.step_points) &&
+    row.step_points.length === pack.steps.length &&
+    row.step_points.some(
+      (val, idx) => typeof val === "number" && Number.isFinite(val) && val !== expectedStepPoints[idx],
+    )
+  ) {
     return true;
   }
   return false;
@@ -2312,7 +2323,9 @@ export default function ChanceGame({
   const [groupEntries, setGroupEntries] = useState<Record<string, SavedGroupBoardEntry>>({});
   const [pendingJoinBoard, setPendingJoinBoard] = useState<boolean>(false);
   const [storedEntries, setStoredEntries] = useState<PlayerEntry[]>([]);
-  const storedServerRowsRef = useRef<Map<number, { points: number; packVersion: string | null }>>(new Map());
+  const storedServerRowsRef = useRef<
+    Map<number, { points: number; stepPoints: number[] | null; packVersion: string | null }>
+  >(new Map());
   const [savedEntryIds, setSavedEntryIds] = useState<Record<string, number>>({});
   const [boardLoading, setBoardLoading] = useState<boolean>(Boolean(initialGroupCode && !isLegacyPack));
   const [boardError, setBoardError] = useState<BoardErrorState | null>(() => toInitialBoardError(initialGroupError));
@@ -2325,10 +2338,12 @@ export default function ChanceGame({
   const restoreVersionMismatchRef = useRef(false);
   const playedPackVersionRef = useRef<string | null>(normalizePackVersion(packVersion));
   const submitGenRef = useRef(0);
+  const renameReqGenRef = useRef(0);
   const boardReqGenRef = useRef(0);
   const localInteractionGenRef = useRef(0);
   useEffect(() => () => {
     submitGenRef.current += 1;
+    renameReqGenRef.current += 1;
     boardReqGenRef.current += 1;
     localInteractionGenRef.current += 1;
   }, []);
@@ -2866,10 +2881,24 @@ export default function ChanceGame({
   const applyStoredBoardResponse = useCallback(
     (entries: GroupBoardEntry[], respPackVersion?: string | null) => {
       const normalizedVersion = normalizePackVersion(respPackVersion);
-      const nextMeta = new Map<number, { points: number; packVersion: string | null }>();
+      const nextMeta = new Map<
+        number,
+        { points: number; stepPoints: number[] | null; packVersion: string | null }
+      >();
       for (const entry of entries) {
-        if (typeof entry.entry_id === "number" && entry.entry_id > 0 && typeof entry.points === "number" && Number.isFinite(entry.points)) {
-          nextMeta.set(entry.entry_id, { points: entry.points, packVersion: normalizedVersion });
+        if (
+          typeof entry.entry_id === "number" &&
+          entry.entry_id > 0 &&
+          typeof entry.points === "number" &&
+          Number.isFinite(entry.points)
+        ) {
+          const stepPoints =
+            Array.isArray(entry.step_points) &&
+            entry.step_points.length === pack.steps.length &&
+            entry.step_points.every((v) => typeof v === "number" && Number.isFinite(v))
+              ? entry.step_points.slice()
+              : null;
+          nextMeta.set(entry.entry_id, { points: entry.points, stepPoints, packVersion: normalizedVersion });
         }
       }
       storedServerRowsRef.current = nextMeta;
@@ -2882,13 +2911,17 @@ export default function ChanceGame({
   const storedEntryConflictsWithLocal = useCallback(
     (entry: PlayerEntry, localPlayer: PlayerEntry): boolean => {
       const meta = typeof entry.entryId === "number" && entry.entryId > 0 ? storedServerRowsRef.current.get(entry.entryId) : undefined;
-      if (!meta) return false;
+      if (!meta) return Boolean(playedPackVersionRef.current);
       if (packVersionsConflict(playedPackVersionRef.current, meta.packVersion)) return true;
-      if (
-        Boolean(playedPackVersionRef.current || meta.packVersion) &&
-        meta.points !== totalPoints(pack, localPlayer)
-      ) {
-        return true;
+      if (playedPackVersionRef.current && !meta.packVersion) return true;
+      if (Boolean(playedPackVersionRef.current || meta.packVersion)) {
+        if (meta.points !== totalPoints(pack, localPlayer)) return true;
+        if (
+          meta.stepPoints &&
+          meta.stepPoints.some((val, idx) => val !== stepScore(pack, localPlayer, idx).points)
+        ) {
+          return true;
+        }
       }
       return false;
     },
@@ -2927,7 +2960,8 @@ export default function ChanceGame({
             if (!ownRow) continue;
             const pAnswers = player.guesses.map((g) => (typeof g === "number" ? g : 0));
             const pScore = totalPoints(pack, player);
-            if (boardEntryDisagrees(pack, ownRow, pAnswers, pScore)) {
+            const pStepPoints = pack.steps.map((_, s) => stepScore(pack, player, s).points);
+            if (boardEntryDisagrees(pack, ownRow, pAnswers, pScore, pStepPoints)) {
               markPackChanged({ hideScores: true });
               return;
             }
@@ -3601,6 +3635,7 @@ export default function ChanceGame({
 
   const startOver = useCallback(() => {
     submitGenRef.current += 1;
+    renameReqGenRef.current += 1;
     boardReqGenRef.current += 1;
     localInteractionGenRef.current += 1;
     saveInFlightRef.current = false;
@@ -3624,6 +3659,7 @@ export default function ChanceGame({
     setPendingJoinBoard(false);
     savedKeysRef.current.clear();
     storedServerRowsRef.current.clear();
+    setStoredEntries([]);
     autoSubmittedRef.current = null;
     setBoardNickname(null);
     setBoardEntryId(null);
@@ -3647,6 +3683,7 @@ export default function ChanceGame({
   const playAgain = useCallback(() => {
     if (!isToday && !isLegacyPack) return;
     submitGenRef.current += 1;
+    renameReqGenRef.current += 1;
     boardReqGenRef.current += 1;
     localInteractionGenRef.current += 1;
     saveInFlightRef.current = false;
@@ -3673,6 +3710,7 @@ export default function ChanceGame({
     setPendingJoinBoard(false);
     savedKeysRef.current.clear();
     storedServerRowsRef.current.clear();
+    setStoredEntries([]);
     autoSubmittedRef.current = null;
     setBoardNickname(null);
     setBoardEntryId(null);
@@ -4074,7 +4112,13 @@ export default function ChanceGame({
                   packVersionsConflict(playedPackVersionRef.current, respVersion) ||
                   (Boolean(playedPackVersionRef.current || respVersion) &&
                     matched &&
-                    boardEntryDisagrees(pack, matched, answers, totalPoints(pack, player)))
+                    boardEntryDisagrees(
+                      pack,
+                      matched,
+                      answers,
+                      totalPoints(pack, player),
+                      pack.steps.map((_, s) => stepScore(pack, player, s).points),
+                    ))
                 ) {
                   markPackChanged({ hideScores: true });
                   return;
@@ -4196,7 +4240,13 @@ export default function ChanceGame({
               packVersionsConflict(playedPackVersionRef.current, respVersion) ||
               (Boolean(playedPackVersionRef.current || respVersion) &&
                 matched &&
-                boardEntryDisagrees(pack, matched, answers, totalPoints(pack, player)))
+                boardEntryDisagrees(
+                  pack,
+                  matched,
+                  answers,
+                  totalPoints(pack, player),
+                  pack.steps.map((_, s) => stepScore(pack, player, s).points),
+                ))
             ) {
               markPackChanged({ hideScores: true });
               return;
@@ -4997,6 +5047,8 @@ export default function ChanceGame({
         return true;
       }
       if (renameBusy) return false;
+      const startSubmitGen = submitGenRef.current;
+      const reqGen = ++renameReqGenRef.current;
       if (options?.optimisticLocal) {
         applyLocalName(nextName, targetEntryId);
       }
@@ -5006,8 +5058,34 @@ export default function ChanceGame({
           entry_key: targetEntryKey,
           nickname: nextName,
         });
-        const updatedNick =
-          resp.entries.find((e) => e.entry_id === targetEntryId)?.nickname ?? nextName;
+        if (reqGen !== renameReqGenRef.current || startSubmitGen !== submitGenRef.current) {
+          return false;
+        }
+        const respVersion = normalizePackVersion(resp.pack_version);
+        if (packVersionsConflict(playedPackVersionRef.current, respVersion)) {
+          markPackChanged({ hideScores: true });
+          return false;
+        }
+        const matchedRow = resp.entries.find((e) => e.entry_id === targetEntryId);
+        const primaryLocal = gameRef.current.here[0];
+        if (
+          Boolean(playedPackVersionRef.current || respVersion) &&
+          matchedRow &&
+          primaryLocal &&
+          primaryLocal.guesses.length === pack.cards.length &&
+          primaryLocal.guesses.every((g) => typeof g === "number") &&
+          boardEntryDisagrees(
+            pack,
+            matchedRow,
+            primaryLocal.guesses.map((g) => (typeof g === "number" ? g : 0)),
+            totalPoints(pack, primaryLocal),
+            pack.steps.map((_, s) => stepScore(pack, primaryLocal, s).points),
+          )
+        ) {
+          markPackChanged({ hideScores: true });
+          return false;
+        }
+        const updatedNick = matchedRow?.nickname ?? nextName;
         savedKeysRef.current.delete(`${targetGroup}:you`);
         savedKeysRef.current.add(`${targetGroup}:${updatedNick.toLowerCase()}`);
         autoSubmittedRef.current = `${targetGroup}:${updatedNick}`;
@@ -5031,13 +5109,22 @@ export default function ChanceGame({
         setPublicRefreshTick((t) => t + 1);
         return true;
       } catch (err) {
+        if (reqGen !== renameReqGenRef.current || startSubmitGen !== submitGenRef.current) {
+          return false;
+        }
+        if (isDailyPackChangedError(err)) {
+          markPackChanged();
+          return false;
+        }
         options?.onError?.(readerSafeBoardError(err, "Could not update your name right now."));
         return false;
       } finally {
-        setRenameBusy(false);
+        if (reqGen === renameReqGenRef.current && startSubmitGen === submitGenRef.current) {
+          setRenameBusy(false);
+        }
       }
     },
-    [boardEntryId, boardEntryKey, cleanDraftName, groupCode, isLegacyPack, pack, recordSavedEntryIds, renameBusy],
+    [boardEntryId, boardEntryKey, cleanDraftName, groupCode, isLegacyPack, pack, applyStoredBoardResponse, markPackChanged, renameBusy],
   );
 
   const renameUnnamedBoardEntry = useCallback(async () => {
@@ -6237,7 +6324,7 @@ export default function ChanceGame({
         <div className="mx-auto max-w-md space-y-4" data-testid="results">
           <Header pack={pack} right="" />
           <EditionNotices
-            earlierDayNotice={isToday || isLegacyPack ? earlierDayNotice : null}
+            earlierDayNotice={isToday ? earlierDayNotice : null}
             expiredDayNotice={expiredDayNotice}
           />
           <section className={PANEL} data-testid="save-error" role="alert">
@@ -6514,10 +6601,18 @@ export default function ChanceGame({
                   setSendNameError("Letters, numbers, spaces, periods, apostrophes, and hyphens only.");
                   return;
                 }
+                const startSubmitGen = submitGenRef.current;
                 const saved = await commitUnnamedPlayerName(nextName, {
                   onError: (msg) => setSendNameError(msg),
                 });
-                if (!saved) return;
+                if (
+                  !saved ||
+                  startSubmitGen !== submitGenRef.current ||
+                  packChangedRef.current ||
+                  restoreVersionMismatchRef.current
+                ) {
+                  return;
+                }
                 const nextUrl = buildChallengeShareUrl(nextName);
                 const nextText = buildChallengeShareText();
                 setSendNamePromptOpen(false);
