@@ -92,6 +92,19 @@ _NEGATIVE_SUBJECT = re.compile(
     r"|few(?:er|est)?|little|less|least|hardly|barely|scarcely|rarely|seldom)\b",
     re.I,
 )
+# A role alone is already a complete subject. Do not let the free-form
+# two-word name alternative swallow the next word in that case.
+_ACTOR = re.compile(
+    r"ai|anyone|someone|teams?|labs?|models?|groups?|computers?|scientists?|researchers?|mathematicians?",
+    re.I,
+)
+_MODIFIED_ACTION = re.compile(
+    r"\b(?:incomplete(?:ly)?|unfinished|(?:part|half)-?way|somewhat|fractionally|"
+    r"partial(?:ly)?|partly|almost|near(?:ly)?|half|mostly|virtually|approximately|"
+    r"roughly|essentially|potentially|possibly|maybe|reportedly|purportedly|allegedly|"
+    r"supposedly|seemingly|apparently|ostensibly|hypothetically|probably|likely)\b",
+    re.I,
+)
 _SOLVER = re.compile(
     r"(?:(?:a|an|the|any) )?(?:"
     r"anyone|someone|(?:team|group) of (?:scientists|researchers|mathematicians)|"
@@ -139,6 +152,13 @@ def _milestone(title: str) -> bool:
     # name. Match whole words so real names beginning with No still work.
     if _NEGATIVE_SUBJECT.search(" ".join(subject)):
         return False
+    # Apply the predicate boundary to every achievement, including charts
+    # and audience counts. A hyphen can introduce a different verb (re-,
+    # half-), and a trailing modifier is not part of the subject's name.
+    if match.start() and not text[match.start() - 1].isspace():
+        return False
+    if subject and _MODIFIED_ACTION.search(subject[-1]):
+        return False
     if verb == 1 and not _named_problem(subject):
         return False
     if verb == 2:
@@ -146,6 +166,32 @@ def _milestone(title: str) -> bool:
             return False
         # Require a single solver. A role followed by another actor could
         # be asking whether the first one observed the second at work.
+        actor = (
+            subject[1:]
+            if subject and subject[0].casefold() in {"a", "an", "the", "any"}
+            else subject
+        )
+        if not actor:
+            return False
+        # An initial role may only expand into a typed organization or
+        # collective, never a second unconstrained capitalized name.
+        collective = re.fullmatch(
+            r"(?:team|group) of (?:scientists|researchers|mathematicians)",
+            " ".join(actor),
+            re.I,
+        )
+        if len(actor) > 1 and _ACTOR.fullmatch(actor[0]) and not collective:
+            # This grammar validates the entire organization, including its
+            # descriptor. Applying the generic proper-name check again would
+            # reject the same descriptor when it is written in lowercase.
+            return bool(
+                re.fullmatch(
+                    r"(?:(?:research|science|engineering|development) )?"
+                    r"(?:team|lab|model|group|computer|scientists?|researchers?|mathematicians?)",
+                    " ".join(actor[1:]),
+                    re.I,
+                )
+            )
         if not _SOLVER.fullmatch(" ".join(subject)):
             return False
     if not subject:
