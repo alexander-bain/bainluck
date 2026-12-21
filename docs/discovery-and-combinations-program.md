@@ -287,3 +287,7 @@ For a previously imported set, E and Checker can run `projection_audit.compare_p
 ### Reproducible offline checks
 
 Run `python -m pytest tests/test_research_offer_safety.py tests/test_research_source_faces.py tests/test_research_projection_audit.py tests/test_research_prospective.py` from the backend directory. The fixtures exercise reserve and comparison exclusions, visible contrasts, ties and constrained matching. Family retrieval uses expected first-hit credit and reciprocal rank across uniform ties. A dense shortlist that cuts through a tie keeps the dense scores and reports the ambiguous boundary. Control matching may reassign an earlier anchor within the existing screens. Filled slots are not a maximum-capacity estimate. Only measured zero activity counts toward the zero-volume quota.
+
+### Archive practice replay
+
+Run `python -m pytest tests/test_research_practice_replay.py` from the backend directory. This is an isolated test of historical comparison supply. The replay requires a separately reviewed inventory with original versions, including unanswered and superseded displays. A save export alone cannot prove completeness. Keep prior exposure separate from the approved revision used for preference training. Check the original sides, wording, grader and raw save order before fitting. Both nomination and fallback must use the same exclusions. The replay returns counts and a ranking digest and cannot deliver a deck.
