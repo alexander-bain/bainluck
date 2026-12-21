@@ -2323,10 +2323,17 @@ export default function ChanceGame({
   const [joinedGroups, setJoinedGroups] = useState<string[]>([]);
   const [groupEntries, setGroupEntries] = useState<Record<string, SavedGroupBoardEntry>>({});
   const [pendingJoinBoard, setPendingJoinBoard] = useState<boolean>(false);
+  const pendingJoinBoardRef = useRef<boolean>(false);
+  pendingJoinBoardRef.current = pendingJoinBoard;
   const [storedEntries, setStoredEntries] = useState<PlayerEntry[]>([]);
   const storedServerRowsRef = useRef<
     Map<number, { points: number; stepPoints: number[] | null; packVersion: string | null }>
   >(new Map());
+  const lastLoadedGroupBoardRef = useRef<{
+    groupCode: string;
+    entries: GroupBoardEntry[];
+    packVersion: string | null;
+  } | null>(null);
   const [savedEntryIds, setSavedEntryIds] = useState<Record<string, number>>({});
   const [boardLoading, setBoardLoading] = useState<boolean>(Boolean(initialGroupCode && !isLegacyPack));
   const [boardError, setBoardError] = useState<BoardErrorState | null>(() => toInitialBoardError(initialGroupError));
@@ -2355,6 +2362,7 @@ export default function ChanceGame({
   const [boardNameDraft, setBoardNameDraft] = useState("");
   const [boardNickname, setBoardNickname] = useState<string | null>(null);
   const [boardEntryId, setBoardEntryId] = useState<number | null>(null);
+  const [accountPublicEntryId, setAccountPublicEntryId] = useState<number | null>(null);
   const [boardEntryKey, setBoardEntryKey] = useState<string | null>(null);
   const [linkSenderName, setLinkSenderName] = useState<string | null>(null);
   const linkSenderNameRef = useRef<string | null>(null);
@@ -2913,6 +2921,43 @@ export default function ChanceGame({
     [pack],
   );
 
+  const hasGroupBoardDisagreement = useCallback(
+    (
+      entries: GroupBoardEntry[],
+      respVersion: string | null,
+      herePlayers: PlayerEntry[],
+      codeMeta: SavedGroupBoardEntry | undefined,
+      fallbackEntryId: number | null,
+    ): boolean => {
+      if (packVersionsConflict(playedPackVersionRef.current, respVersion)) {
+        return true;
+      }
+      const checkEntryDisagreement = Boolean(playedPackVersionRef.current || respVersion);
+      if (!checkEntryDisagreement || herePlayers.length === 0) return false;
+      for (const player of herePlayers) {
+        const pComplete =
+          player.guesses.length === pack.cards.length &&
+          player.guesses.every((g) => typeof g === "number");
+        if (!pComplete) continue;
+        const isUnnamed = player.name.trim().toLowerCase() === "you";
+        const targetEntryId =
+          player.entryId ??
+          (isUnnamed ? (codeMeta?.entryId ?? fallbackEntryId) : null);
+        if (!targetEntryId) continue;
+        const ownRow = entries.find((e) => e.entry_id === targetEntryId);
+        if (!ownRow) continue;
+        const pAnswers = player.guesses.map((g) => (typeof g === "number" ? g : 0));
+        const pScore = totalPoints(pack, player);
+        const pStepPoints = pack.steps.map((_, s) => stepScore(pack, player, s).points);
+        if (boardEntryDisagrees(pack, ownRow, pAnswers, pScore, pStepPoints)) {
+          return true;
+        }
+      }
+      return false;
+    },
+    [pack],
+  );
+
   const loadBoard = useCallback(
     async (code: string) => {
       if (isLegacyPack) return;
@@ -2923,34 +2968,28 @@ export default function ChanceGame({
         const resp = await fetchGroupBoard(code, pack.id);
         if (reqGen !== boardReqGenRef.current) return;
         const respVersion = normalizePackVersion(resp.pack_version);
+        lastLoadedGroupBoardRef.current = {
+          groupCode: code,
+          entries: resp.entries,
+          packVersion: respVersion,
+        };
         if (packVersionsConflict(playedPackVersionRef.current, respVersion)) {
           markPackChanged({ hideScores: true });
           return;
         }
-        const checkEntryDisagreement = Boolean(playedPackVersionRef.current || respVersion);
         const currentGame = gameRef.current;
-        if (checkEntryDisagreement && currentGame.phase === "results" && currentGame.here.length > 0) {
-          const codeMeta = groupEntriesRef.current[code];
-          for (const player of currentGame.here) {
-            const pComplete =
-              player.guesses.length === pack.cards.length &&
-              player.guesses.every((g) => typeof g === "number");
-            if (!pComplete) continue;
-            const isUnnamed = player.name.trim().toLowerCase() === "you";
-            const targetEntryId =
-              player.entryId ??
-              (isUnnamed ? (codeMeta?.entryId ?? boardEntryIdRef.current) : null);
-            if (!targetEntryId) continue;
-            const ownRow = resp.entries.find((e) => e.entry_id === targetEntryId);
-            if (!ownRow) continue;
-            const pAnswers = player.guesses.map((g) => (typeof g === "number" ? g : 0));
-            const pScore = totalPoints(pack, player);
-            const pStepPoints = pack.steps.map((_, s) => stepScore(pack, player, s).points);
-            if (boardEntryDisagrees(pack, ownRow, pAnswers, pScore, pStepPoints)) {
-              markPackChanged({ hideScores: true });
-              return;
-            }
-          }
+        if (
+          currentGame.phase === "results" &&
+          hasGroupBoardDisagreement(
+            resp.entries,
+            respVersion,
+            currentGame.here,
+            groupEntriesRef.current[code],
+            boardEntryIdRef.current,
+          )
+        ) {
+          markPackChanged({ hideScores: true });
+          return;
         }
         applyStoredBoardResponse(resp.entries, resp.pack_version);
       } catch (err) {
@@ -2960,7 +2999,7 @@ export default function ChanceGame({
         if (reqGen === boardReqGenRef.current) setBoardLoading(false);
       }
     },
-    [pack, isLegacyPack, applyStoredBoardResponse, markPackChanged],
+    [pack, isLegacyPack, applyStoredBoardResponse, markPackChanged, hasGroupBoardDisagreement],
   );
 
   const leaveFailedGroup = useCallback(() => {
@@ -2976,6 +3015,7 @@ export default function ChanceGame({
     setGroupCode(null);
     setPendingJoinBoard(false);
     storedServerRowsRef.current.clear();
+    lastLoadedGroupBoardRef.current = null;
     setStoredEntries([]);
     setBoardError(null);
     setBoardLoading(false);
@@ -3075,16 +3115,28 @@ export default function ChanceGame({
           const targetGroupCode = initialGroupCode ?? effectiveLocalGroupCode ?? null;
           const targetGroupMeta = targetGroupCode ? restoredGroupEntries[targetGroupCode] : undefined;
           const matchesSingleGroupFallback =
-            Boolean(targetGroupCode) && (!effectiveLocalGroupCode || effectiveLocalGroupCode === targetGroupCode);
+            !visit.needsAddTap &&
+            Boolean(targetGroupCode) &&
+            (!effectiveLocalGroupCode || effectiveLocalGroupCode === targetGroupCode);
           const restoredNick =
             targetGroupMeta?.nickname ?? (matchesSingleGroupFallback ? (effectiveLocal.boardNickname ?? null) : null);
           const restoredEntryId =
             targetGroupMeta?.entryId ?? (matchesSingleGroupFallback ? (effectiveLocal.boardEntryId ?? null) : null);
           const restoredEntryKey =
             targetGroupMeta?.entryKey ?? (matchesSingleGroupFallback ? (effectiveLocal.boardEntryKey ?? null) : null);
-          setGame({ phase: "results", index: effectiveLocal.index, turn: effectiveLocal.turn, here: effectiveLocal.here, link: localLinks });
+          const restoredResultsGame: Game = {
+            phase: "results",
+            index: effectiveLocal.index,
+            turn: effectiveLocal.turn,
+            here: effectiveLocal.here,
+            link: localLinks,
+          };
+          gameRef.current = restoredResultsGame;
+          setGame(restoredResultsGame);
           setRefusedBoardName(effectiveLocal.refusedBoardName ?? null);
-          setPendingJoinBoard(versionMismatch || effectiveLocal.packChanged ? false : visit.needsAddTap);
+          const nextPendingJoin = versionMismatch || effectiveLocal.packChanged ? false : visit.needsAddTap;
+          pendingJoinBoardRef.current = nextPendingJoin;
+          setPendingJoinBoard(nextPendingJoin);
           setBoardNickname(restoredNick);
           boardNicknameRef.current = restoredNick;
           setBoardEntryId(restoredEntryId);
@@ -3653,10 +3705,12 @@ export default function ChanceGame({
     setPendingJoinBoard(false);
     savedKeysRef.current.clear();
     storedServerRowsRef.current.clear();
+    lastLoadedGroupBoardRef.current = null;
     setStoredEntries([]);
     autoSubmittedRef.current = null;
     setBoardNickname(null);
     setBoardEntryId(null);
+    setAccountPublicEntryId(null);
     setBoardEntryKey(null);
     setRenameBusy(false);
     setRenameError(null);
@@ -3708,10 +3762,12 @@ export default function ChanceGame({
     setPendingJoinBoard(false);
     savedKeysRef.current.clear();
     storedServerRowsRef.current.clear();
+    lastLoadedGroupBoardRef.current = null;
     setStoredEntries([]);
     autoSubmittedRef.current = null;
     setBoardNickname(null);
     setBoardEntryId(null);
+    setAccountPublicEntryId(null);
     setBoardEntryKey(null);
     setRenameBusy(false);
     setRenameError(null);
@@ -4370,7 +4426,8 @@ export default function ChanceGame({
 
   const myEntryIds = ownEntryIdSet;
 
-  const publicBoardRequestEntryId = game.phase === "results" ? primaryEntryId : null;
+  const publicBoardRequestEntryId =
+    game.phase === "results" ? (primaryEntryId ?? accountPublicEntryId) : null;
 
   useEffect(() => {
     if (isLegacyPack || packChanged || restoreVersionMismatch || (game.phase !== "results" && !(game.phase === "home" && showStartBoard))) return;
@@ -4667,34 +4724,116 @@ export default function ChanceGame({
         }
       }
       playedPackVersionRef.current = syncedVersion;
+      const activeGroupCode = groupCodeRef.current || initialGroupCodeRef.current || null;
+      const accountGroupCode = hydratedDaily.groupCode;
+      const accountEntryId = hydratedDaily.boardEntryId;
+      const activeGroupAlreadyJoined = Boolean(
+        activeGroupCode &&
+          (joinedGroupsRef.current.includes(activeGroupCode) ||
+            Boolean(groupEntriesRef.current[activeGroupCode]) ||
+            (accountGroupCode !== null && accountGroupCode === activeGroupCode)),
+      );
+      const needsAddToActiveGroup = Boolean(activeGroupCode && !activeGroupAlreadyJoined);
+
       setHydratedFromAccount(true);
       setSaved(null);
-      setPendingJoinBoard(false);
-      setSaveStatus("saved");
-      if (hydratedDaily.groupCode) {
-        savedKeysRef.current.add(`${hydratedDaily.groupCode}:you`);
+      if (accountGroupCode) {
+        savedKeysRef.current.add(`${accountGroupCode}:you`);
+        if (!joinedGroupsRef.current.includes(accountGroupCode)) {
+          const nextJoined = [...joinedGroupsRef.current, accountGroupCode];
+          joinedGroupsRef.current = nextJoined;
+          setJoinedGroups(nextJoined);
+        }
+        if (accountEntryId) {
+          const prevMeta = groupEntriesRef.current[accountGroupCode];
+          const nextMeta: SavedGroupBoardEntry = {
+            entryId: accountEntryId,
+            entryKey: prevMeta?.entryKey ?? null,
+            nickname: prevMeta?.nickname ?? null,
+            ...(prevMeta?.answers ? { answers: prevMeta.answers } : {}),
+          };
+          groupEntriesRef.current = { ...groupEntriesRef.current, [accountGroupCode]: nextMeta };
+          setGroupEntries((prev) => ({ ...prev, [accountGroupCode]: nextMeta }));
+        }
       }
-      setBoardNickname(null);
-      setBoardEntryKey(null);
-      setBoardEntryId(hydratedDaily.boardEntryId);
-      if (hydratedDaily.boardEntryId) {
-        rememberOwnEntryIds([hydratedDaily.boardEntryId]);
-        setSavedEntryIds((prev) => ({ ...prev, you: hydratedDaily.boardEntryId as number }));
+      if (accountEntryId) {
+        rememberOwnEntryIds([accountEntryId]);
+        setAccountPublicEntryId(accountEntryId);
       }
-      setGame((g) => ({
+
+      let hydratedEntry: PlayerEntry;
+      let activeGroupEntryId: number | null = null;
+      if (needsAddToActiveGroup) {
+        setPendingJoinBoard(true);
+        setSaveStatus("idle");
+        setBoardNickname(null);
+        boardNicknameRef.current = null;
+        setBoardEntryKey(null);
+        boardEntryKeyRef.current = null;
+        setBoardEntryId(null);
+        boardEntryIdRef.current = null;
+        setSavedEntryIds((prev) => {
+          if (!("you" in prev)) return prev;
+          const next = { ...prev };
+          delete next.you;
+          return next;
+        });
+        hydratedEntry = { ...hydratedDaily.entry, entryId: undefined };
+      } else {
+        const targetCode = activeGroupCode ?? accountGroupCode;
+        const existingMeta = targetCode ? groupEntriesRef.current[targetCode] : undefined;
+        activeGroupEntryId =
+          existingMeta?.entryId ??
+          (!activeGroupCode || accountGroupCode === activeGroupCode ? accountEntryId : null) ??
+          boardEntryIdRef.current ??
+          null;
+        setPendingJoinBoard(false);
+        setSaveStatus("saved");
+        setBoardNickname(existingMeta?.nickname ?? null);
+        boardNicknameRef.current = existingMeta?.nickname ?? null;
+        setBoardEntryKey(existingMeta?.entryKey ?? null);
+        boardEntryKeyRef.current = existingMeta?.entryKey ?? null;
+        setBoardEntryId(activeGroupEntryId);
+        boardEntryIdRef.current = activeGroupEntryId;
+        if (activeGroupEntryId) {
+          setSavedEntryIds((prev) => ({ ...prev, you: activeGroupEntryId as number }));
+        }
+        hydratedEntry = { ...hydratedDaily.entry, entryId: activeGroupEntryId ?? undefined };
+      }
+
+      const nextGame: Game = {
         phase: "results",
         index: Math.max(0, pack.cards.length - 1),
         turn: 0,
-        here: [hydratedDaily.entry],
-        link: g.link,
-      }));
-      if (hydratedDaily.groupCode && !initialGroupCodeRef.current && !groupCodeRef.current) {
-        setGroupCode(hydratedDaily.groupCode);
+        here: [hydratedEntry],
+        link: gameRef.current.link,
+      };
+      gameRef.current = nextGame;
+      setGame(nextGame);
+
+      if (
+        activeGroupCode &&
+        !needsAddToActiveGroup &&
+        lastLoadedGroupBoardRef.current?.groupCode === activeGroupCode &&
+        hasGroupBoardDisagreement(
+          lastLoadedGroupBoardRef.current.entries,
+          lastLoadedGroupBoardRef.current.packVersion,
+          [hydratedEntry],
+          groupEntriesRef.current[activeGroupCode],
+          activeGroupEntryId,
+        )
+      ) {
+        markPackChanged({ hideScores: true });
+        return;
+      }
+
+      if (accountGroupCode && !initialGroupCodeRef.current && !groupCodeRef.current) {
+        setGroupCode(accountGroupCode);
         setJoinedGroups((prev) =>
-          prev.includes(hydratedDaily.groupCode as string) ? prev : [...prev, hydratedDaily.groupCode as string],
+          prev.includes(accountGroupCode) ? prev : [...prev, accountGroupCode],
         );
-        replaceGroupShareAddress(hydratedDaily.groupCode, pack.id, !isTodayRef.current);
-        void loadBoard(hydratedDaily.groupCode);
+        replaceGroupShareAddress(accountGroupCode, pack.id, !isTodayRef.current);
+        void loadBoard(accountGroupCode);
       }
       setPublicRefreshTick((t) => t + 1);
     };
@@ -4757,7 +4896,7 @@ export default function ChanceGame({
             editionCode: pack.code,
             packVersion: playedPackVersionRef.current,
             boardEntryId: boardEntryIdRef.current,
-            groupCode: groupCodeRef.current,
+            groupCode: pendingJoinBoardRef.current ? (joinedGroupsRef.current[0] ?? null) : groupCodeRef.current,
             source: "device",
           });
           const carryResp = await carryInMyGuessGames([payload], { getToken: auth.getToken });
@@ -4794,7 +4933,7 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [hydrated, isLegacyPack, auth, authUserKey, pack, packVersion, loadBoard, refreshAccountStreak, refreshMyStats, rememberOwnEntryIds]);
+  }, [hydrated, isLegacyPack, auth, authUserKey, pack, packVersion, loadBoard, refreshAccountStreak, refreshMyStats, rememberOwnEntryIds, hasGroupBoardDisagreement, markPackChanged]);
 
   useEffect(() => {
     if (isLegacyPack || !auth?.isAuthenticated || !authUserKey) {
@@ -4864,7 +5003,7 @@ export default function ChanceGame({
       editionCode: pack.code,
       packVersion: playedPackVersionRef.current,
       boardEntryId,
-      groupCode,
+      groupCode: pendingJoinBoard ? (joinedGroups[0] ?? null) : groupCode,
       source: "live",
     });
     void saveOrQueueGuessGame(authUserKey, payload, { getToken: auth.getToken }).then((res) => {
@@ -4889,6 +5028,7 @@ export default function ChanceGame({
     game.phase,
     game.here,
     pendingJoinBoard,
+    joinedGroups,
     saveStatus,
     pack,
     boardEntryId,
@@ -5286,13 +5426,15 @@ export default function ChanceGame({
       ? boardNickname
       : undefined;
   const shareSenderScorePlayer = finishedNamedPlayer ?? (shareSenderName ? game.here[0] : null);
-  const shareSenderEntryId = finishedNamedPlayer
-    ? (finishedNamedPlayer.entryId ??
-      savedEntryIds[cleanDraftName(finishedNamedPlayer.name).toLowerCase()] ??
-      null)
-    : !isLegacyPack && game.phase === "results" && isUnnamedSolo
-      ? boardEntryId
-      : null;
+  const shareSenderEntryId = pendingJoinBoard
+    ? null
+    : finishedNamedPlayer
+      ? (finishedNamedPlayer.entryId ??
+        savedEntryIds[cleanDraftName(finishedNamedPlayer.name).toLowerCase()] ??
+        null)
+      : !isLegacyPack && game.phase === "results" && isUnnamedSolo
+        ? boardEntryId
+        : null;
   const buildChallengeShareUrl = (senderNameOverride?: string) => {
     if (typeof window === "undefined") return "";
     const overrideClean = senderNameOverride ? cleanDraftName(senderNameOverride) : "";
