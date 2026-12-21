@@ -3670,6 +3670,336 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         XCTAssertEqual(recorder.calls.count, 1)
         XCTAssertEqual(recorder.calls.first?.groupCode, "restoredx5", "Restored account groupCode must override prior-day kept groupCode on auto-sync")
     }
+
+    func testRenameRejectsChangedVersionTotalOrEqualTotalStepsAndPreservesConfirmedSnapshot545() async {
+        let dayPT = "2026-12-21"
+        let confirmedEntry = DailyGameGroupBoardEntry12619(
+            entryId: 980,
+            nickname: "Player 4800",
+            answers: [0, 1, 64],
+            stepTimes: [5, 5, 5],
+            points: 180,
+            stepPoints: [60, 60, 60],
+            totalTimeSeconds: 15
+        )
+        let originalConfirmed = DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+            groupCode: "rencon545g",
+            day: dayPT,
+            packVersion: "pv-v1",
+            entryId: 980,
+            nickname: "Player 4800",
+            points: 180,
+            stepPoints: [60, 60, 60]
+        )
+
+        func makeRenameBoard(version: String?, points: Int, stepPoints: [Int]) -> DailyGameGroupBoardResponse12619 {
+            let entry = DailyGameGroupBoardEntry12619(
+                entryId: 980,
+                nickname: "Riley",
+                answers: [0, 1, 64],
+                stepTimes: [5, 5, 5],
+                points: points,
+                stepPoints: stepPoints,
+                totalTimeSeconds: 15
+            )
+            return DailyGameGroupBoardResponse12619(
+                day: dayPT,
+                editionCode: dayPT,
+                groupCode: "rencon545g",
+                entries: [entry],
+                entryId: 980,
+                packVersion: version
+            )
+        }
+
+        // Inline and prompted renames must reject version drift, total drift, and equal-total step drift.
+        let badCases: [(String, DailyGameGroupBoardResponse12619)] = [
+            ("version_drift", makeRenameBoard(version: "pv-v2", points: 180, stepPoints: [60, 60, 60])),
+            ("total_drift", makeRenameBoard(version: "pv-v1", points: 170, stepPoints: [50, 60, 60])),
+            ("equal_total_step_drift", makeRenameBoard(version: "pv-v1", points: 180, stepPoints: [50, 70, 60])),
+        ]
+        for (label, badBoard) in badCases {
+            for mode in ["inline", "prompted"] {
+                let store = makeIsolatedStore()
+                store.saveKeptGroupCode("rencon545g")
+                store.recordSubmitted(
+                    groupCode: "rencon545g", dayPT: dayPT, nickname: "Player 4800",
+                    entryId: 980, entryKey: "key-980", packVersion: "pv-v1"
+                )
+                store.saveConfirmedSelfSnapshot(originalConfirmed)
+                let vm = DailyGameGroupBoardViewModel12619(
+                    renamer: { _, _, _, _ in badBoard },
+                    snapshotStore: store
+                )
+                if mode == "inline" {
+                    let res = await vm.renameBoardEntry(groupCode: "rencon545g", dayPT: dayPT, rawName: "Riley", store: store)
+                    XCTAssertFalse(res.renamed, "\(mode)/\(label) must reject conflicting rename")
+                } else {
+                    let res = await vm.commitSendName15642Detailed(
+                        dayPT: dayPT, answers: [0, 1, 64], stepTimes: [5, 5, 5],
+                        incomingGroupCode: "rencon545g", rawName: "Riley", store: store, packVersion: "pv-v1"
+                    )
+                    XCTAssertFalse(res.posted, "\(mode)/\(label) must reject conflicting rename")
+                    XCTAssertTrue(res.packChanged, "\(mode)/\(label) must flag packChanged")
+                }
+                XCTAssertEqual(store.confirmedSelfSnapshot(groupCode: "rencon545g", dayPT: dayPT), originalConfirmed, "\(mode)/\(label) must keep original confirmed snapshot")
+                XCTAssertTrue(vm.isPackVersionRejected545(packVersion: "pv-v1", dayPT: dayPT))
+                // Defense-in-depth: direct recordConfirmedSelfSnapshot also refuses to overwrite same entryId on conflict.
+                vm.recordConfirmedSelfSnapshot(board: badBoard, entryId: 980, nickname: "Riley", targetStore: store)
+                XCTAssertEqual(store.confirmedSelfSnapshot(groupCode: "rencon545g", dayPT: dayPT), originalConfirmed)
+            }
+        }
+
+        // Aligned rename control succeeds and keeps snapshot aligned.
+        let alignedStore = makeIsolatedStore()
+        alignedStore.saveKeptGroupCode("rencon545g")
+        alignedStore.recordSubmitted(
+            groupCode: "rencon545g", dayPT: dayPT, nickname: "Player 4800",
+            entryId: 980, entryKey: "key-980", packVersion: "pv-v1"
+        )
+        alignedStore.saveConfirmedSelfSnapshot(originalConfirmed)
+        let alignedBoard = makeRenameBoard(version: "pv-v1", points: 180, stepPoints: [60, 60, 60])
+        let alignedVM = DailyGameGroupBoardViewModel12619(
+            renamer: { _, _, _, _ in alignedBoard },
+            snapshotStore: alignedStore
+        )
+        let alignedRes = await alignedVM.renameBoardEntry(groupCode: "rencon545g", dayPT: dayPT, rawName: "Riley", store: alignedStore)
+        XCTAssertTrue(alignedRes.renamed)
+        XCTAssertEqual(alignedStore.confirmedSelfSnapshot(groupCode: "rencon545g", dayPT: dayPT)?.nickname, "Riley")
+        XCTAssertEqual(alignedStore.confirmedSelfSnapshot(groupCode: "rencon545g", dayPT: dayPT)?.points, confirmedEntry.points)
+        XCTAssertFalse(alignedVM.isPackVersionRejected545(packVersion: "pv-v1", dayPT: dayPT))
+    }
+
+    func testShouldQueueShareAfterPublicReadBlocksLateRenameRejection545() {
+        XCTAssertFalse(
+            DailyGameView12619.shouldQueueShareAfterPublicRead545(
+                isFinished: true,
+                currentDayPT: "2026-12-21",
+                expectedDayPT: "2026-12-21",
+                currentPackVersion: "pv-v1",
+                expectedPackVersion: "pv-v1",
+                hasPackChangedMessage: false,
+                currentSubmitGeneration: 2,
+                expectedSubmitGeneration: 2,
+                currentRefreshGeneration: 1,
+                expectedRefreshGeneration: 1,
+                isPackVersionRejected: true
+            ),
+            "Late rename 409 rejection recorded while public GET was in flight must block invite queuing"
+        )
+        XCTAssertTrue(
+            DailyGameView12619.shouldQueueShareAfterPublicRead545(
+                isFinished: true,
+                currentDayPT: "2026-12-21",
+                expectedDayPT: "2026-12-21",
+                currentPackVersion: "pv-v1",
+                expectedPackVersion: "pv-v1",
+                hasPackChangedMessage: false,
+                currentSubmitGeneration: 2,
+                expectedSubmitGeneration: 2,
+                currentRefreshGeneration: 1,
+                expectedRefreshGeneration: 1,
+                isPackVersionRejected: false
+            )
+        )
+    }
+
+    func testStartFreshClearsStaleReceiptFromFirstAccountPayloadAndSentNote545() async throws {
+        let dayPT = "2026-12-21"
+        let edition = makeEdition(day: dayPT, packVersion: "pv-v1")
+        let store = makeIsolatedStore()
+        store.saveKeptGroupCode("freshac545")
+        store.recordSubmitted(
+            groupCode: "freshac545",
+            dayPT: dayPT,
+            nickname: "Player 4900",
+            entryId: 990,
+            entryKey: "key-990",
+            packVersion: "pv-v1"
+        )
+        let vm = DailyGameViewModel12619(
+            loader: { edition },
+            tracker: makeIsolatedTracker(),
+            anonymousBackTomorrowRecorder: { _ in },
+            runClockLoop: false
+        )
+        await vm.load(restoreSavedCompletion: false, expectedDayPT: dayPT)
+
+        let syncSuite = "Call545StaleAcc.\(UUID().uuidString)"
+        createdSuiteNames.append(syncSuite)
+        let syncDefaults = UserDefaults(suiteName: syncSuite)!
+        syncDefaults.removePersistentDomain(forName: syncSuite)
+        let accountSync = DailyGameAccountSyncController15290(
+            store: DailyGameAccountSyncStore15290(defaults: syncDefaults),
+            saveHandler: { payload in
+                DailyGameSyncSaveResponse15290(
+                    status: "saved",
+                    game: DailyGameSyncedGame15290(
+                        id: 1, gameKind: payload.gameKind, dayPt: payload.dayPt,
+                        clientGameId: payload.clientGameId, editionCode: payload.editionCode,
+                        boardEntryId: payload.boardEntryId, score: payload.score,
+                        correctCount: payload.correctCount, cardsCount: payload.cardsCount,
+                        avgMiss: payload.avgMiss, stepTimes: payload.stepTimes, completedAt: nil
+                    )
+                )
+            },
+            carryInHandler: { _ in
+                DailyGameSyncCarryInResponse15290(savedCount: 0, alreadySavedCount: 0, keptExistingDailyCount: 0, results: [])
+            }
+        )
+        let view = DailyGameView12619(
+            vm: vm,
+            isSignedIn: true,
+            accountUserId: "user-545-fresh",
+            playerName: nil,
+            groupBoardVM: DailyGameGroupBoardViewModel12619(snapshotStore: store),
+            groupStore: store,
+            publicBoardVM: DailyGamePublicBoardViewModel12619(snapshotStore: store),
+            accountSyncController: accountSync
+        )
+
+        // Before Start fresh, current-run receipt is valid.
+        XCTAssertTrue(view.hasSentFinishedScoreToBoard)
+        XCTAssertEqual(view.buildFinishedSyncPayload(pack: edition.pack, source: "live").boardEntryId, 990)
+
+        // After Start fresh (same packVersion!), history stays intact, but neither sent note nor first account payload uses old entry 990.
+        store.bumpFreshRunGeneration(dayPT: dayPT)
+        XCTAssertEqual(store.submittedEntryId(groupCode: "freshac545", dayPT: dayPT), 990)
+        XCTAssertFalse(view.hasSentFinishedScoreToBoard)
+        let freshPayload = view.buildFinishedSyncPayload(pack: edition.pack, source: "live")
+        XCTAssertNil(freshPayload.boardEntryId, "First account save after Start fresh must not carry prior run's board_entry_id")
+        XCTAssertNil(freshPayload.metaJson.groupCode)
+    }
+
+    func testRestoredGroupCodePersistsAfterAutoSyncPackChanged545() async throws {
+        let dayPT = "2026-12-21"
+        let edition = makeEdition(day: dayPT, packVersion: "pv-v1")
+        let accountJSON = Data(#"""
+        {
+          "day_pt": "2026-12-21",
+          "daily_played": true,
+          "daily_days_played": 2,
+          "daily_streak": 2,
+          "daily_game": {
+            "day_pt": "2026-12-21",
+            "client_game_id": "web-daily-2026-12-21",
+            "edition_code": "2026-12-21",
+            "board_entry_id": null,
+            "step_times": [5, 5, 5],
+            "meta_json": { "pack_version": "pv-v1", "group_code": "restoredx6" },
+            "answers": [
+              {"card_index": 0, "card_id": "inv-c1", "guess_value": 0},
+              {"card_index": 1, "card_id": "inv-c2", "guess_value": 1},
+              {"card_index": 2, "card_id": "inv-c3", "guess_value": 64}
+            ]
+          }
+        }
+        """#.utf8)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Call545AccountOrigin.self]
+        Call545AccountOrigin.handler = { req in
+            if req.url?.path == "/api/guess/me/stats" {
+                return (200, Data(#"{"available":false,"days_played":0,"current_streak":0,"best_streak":0,"accuracy_by_topic":{},"recent_plays":[]}"#.utf8))
+            }
+            return (200, accountJSON)
+        }
+        let api = APIClient(session: URLSession(configuration: config))
+        let formatter = ISO8601DateFormatter()
+        let packDate = try XCTUnwrap(formatter.date(from: "\(dayPT)T18:00:00Z"))
+        let vm = DailyGameViewModel12619(
+            loader: { edition },
+            tracker: makeIsolatedTracker(),
+            anonymousBackTomorrowRecorder: { _ in },
+            runClockLoop: false
+        )
+        await vm.load(restoreSavedCompletion: false, expectedDayPT: dayPT)
+        await vm.refreshForPlayDoor(accountUserID: "user-545-fresh-tgt", date: packDate, api: api)
+
+        let store = makeIsolatedStore()
+        store.saveKeptGroupCode("priory545k")
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: makeIsolatedTracker(),
+            submitter: { _, _ in
+                throw APIError.httpError(statusCode: 409, body: #"{"detail":{"reason":"daily_pack_changed"}}"#)
+            },
+            codeGenerator: { "fallback546" },
+            playerNumberGenerator: { 5460 }
+        )
+        let syncSuite = "Call545FreshTgt.\(UUID().uuidString)"
+        createdSuiteNames.append(syncSuite)
+        let syncDefaults = UserDefaults(suiteName: syncSuite)!
+        syncDefaults.removePersistentDomain(forName: syncSuite)
+        let accountSync = DailyGameAccountSyncController15290(
+            store: DailyGameAccountSyncStore15290(defaults: syncDefaults),
+            saveHandler: { payload in
+                DailyGameSyncSaveResponse15290(
+                    status: "saved",
+                    game: DailyGameSyncedGame15290(
+                        id: 1, gameKind: payload.gameKind, dayPt: payload.dayPt,
+                        clientGameId: payload.clientGameId, editionCode: payload.editionCode,
+                        boardEntryId: payload.boardEntryId, score: payload.score,
+                        correctCount: payload.correctCount, cardsCount: payload.cardsCount,
+                        avgMiss: payload.avgMiss, stepTimes: payload.stepTimes, completedAt: nil
+                    )
+                )
+            },
+            carryInHandler: { _ in
+                DailyGameSyncCarryInResponse15290(savedCount: 0, alreadySavedCount: 0, keptExistingDailyCount: 0, results: [])
+            }
+        )
+        let view = DailyGameView12619(
+            vm: vm,
+            isSignedIn: true,
+            accountUserId: "user-545-fresh-tgt",
+            playerName: nil,
+            groupBoardVM: DailyGameGroupBoardViewModel12619(snapshotStore: store),
+            groupStore: store,
+            publicBoardVM: DailyGamePublicBoardViewModel12619(snapshotStore: store),
+            accountSyncController: accountSync,
+            boardAutoSender: sender
+        )
+        await view.autoSyncFinishedBoard(pack: edition.pack)
+        XCTAssertEqual(store.keptGroupCode, "restoredx6", "Pack-changed auto-sync on restored X must preserve X over prior-day Y")
+    }
+
+    func testEmptyStepPointsPublicSelfReadDoesNotClearPriorConflict545() async {
+        func makePublicBoard(stepPoints: [Int]) -> DailyGamePublicBoardResponse12619 {
+            let row = DailyGamePublicBoardEntry12619(
+                entryId: 995, rank: 1, nickname: "Casey", points: 180,
+                stepPoints: stepPoints, stepLabels: ["Easy", "Medium", "Hard"], totalTimeSeconds: 30
+            )
+            return DailyGamePublicBoardResponse12619(
+                day: "2026-12-21", editionCode: "2026-12-21",
+                totalCount: 1, page: 1, totalPages: 1, entries: [row], me: row
+            )
+        }
+        let store = makeIsolatedStore()
+        store.saveConfirmedSelfSnapshot(
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: "empty545gr", day: "2026-12-21", packVersion: "pv-v1",
+                entryId: 995, nickname: "Casey", points: 180, stepPoints: [60, 60, 60]
+            )
+        )
+        var nextBoard = makePublicBoard(stepPoints: [50, 70, 60])
+        let pubVM = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in nextBoard },
+            snapshotStore: store
+        )
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 995, groupCode: "empty545gr")
+        XCTAssertTrue(pubVM.hasConflict545(day: "2026-12-21", groupCode: "empty545gr"))
+
+        // Empty stepPoints array with matching total must NOT clear prior step drift conflict.
+        nextBoard = makePublicBoard(stepPoints: [])
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 995, groupCode: "empty545gr")
+        XCTAssertTrue(pubVM.hasConflict545(day: "2026-12-21", groupCode: "empty545gr"))
+        XCTAssertEqual(pubVM.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+
+        // Exact matching stepPoints clears cleanly.
+        nextBoard = makePublicBoard(stepPoints: [60, 60, 60])
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 995, groupCode: "empty545gr")
+        XCTAssertFalse(pubVM.hasConflict545(day: "2026-12-21", groupCode: "empty545gr"))
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {

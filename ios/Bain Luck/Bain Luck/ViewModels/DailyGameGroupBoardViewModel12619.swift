@@ -679,6 +679,28 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         do {
             let requestAtSubmission = requestNumber
             let board = try await renamer(code, entryId, entryKey, cleanedName)
+            let confirmed = confirmedSelfSnapshots[Self.snapshotKey(groupCode: code, day: dayPT)]
+                ?? store.confirmedSelfSnapshot(groupCode: code, dayPT: dayPT)
+                ?? snapshotStore.confirmedSelfSnapshot(groupCode: code, dayPT: dayPT)
+            let expectedPackVersion = packVersion ?? confirmed?.packVersion ?? store.submittedPackVersion(groupCode: code, dayPT: dayPT)
+            if Self.isConflictingRenameResponse545(
+                board: board,
+                entryId: entryId,
+                expectedPackVersion: expectedPackVersion,
+                confirmed: confirmed
+            ) {
+                recordRejectedPackVersion545(packVersion: expectedPackVersion, dayPT: dayPT)
+                if let confirmedVersion = confirmed?.packVersion {
+                    recordRejectedPackVersion545(packVersion: confirmedVersion, dayPT: dayPT)
+                }
+                guard currentSubmit == submitGeneration else {
+                    return (code, cleanedName, false, false, true, true, true)
+                }
+                lastSubmitWasPackChanged = true
+                lastSubmitWasNameRefusal = false
+                submissionError = Self.dailyPackChangedMessage
+                return (code, cleanedName, false, false, true, true, false)
+            }
             guard currentSubmit == submitGeneration else {
                 return (code, cleanedName, false, false, false, false, true)
             }
@@ -784,6 +806,31 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         confirmedSelfSnapshots.removeAll()
     }
 
+    static func isConflictingRenameResponse545(
+        board: DailyGameGroupBoardResponse12619,
+        entryId: Int,
+        expectedPackVersion: String?,
+        confirmed: ConfirmedSelfBoardSnapshot545?
+    ) -> Bool {
+        if !responseMatchesSubmittedPackVersion(submitted: expectedPackVersion, returned: board.packVersion) {
+            return true
+        }
+        guard let confirmed else { return false }
+        if !responseMatchesSubmittedPackVersion(submitted: confirmed.packVersion, returned: board.packVersion) {
+            return true
+        }
+        guard let matched = board.entries.first(where: { $0.entryId == entryId }) else {
+            return false
+        }
+        if matched.points != confirmed.points {
+            return true
+        }
+        if !confirmed.stepPoints.isEmpty && matched.stepPoints != confirmed.stepPoints {
+            return true
+        }
+        return false
+    }
+
     func recordConfirmedSelfSnapshot(
         board: DailyGameGroupBoardResponse12619,
         entryId: Int?,
@@ -797,6 +844,20 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             return entry.nickname.caseInsensitiveCompare(nickname) == .orderedSame
         }
         guard let matched else { return }
+        let key = Self.snapshotKey(groupCode: board.groupCode, day: board.day)
+        let resolvedStore = targetStore ?? snapshotStore
+        if let existing = confirmedSelfSnapshots[key] ?? resolvedStore.confirmedSelfSnapshot(groupCode: board.groupCode, dayPT: board.day),
+           existing.entryId == matched.entryId {
+            if !Self.responseMatchesSubmittedPackVersion(submitted: existing.packVersion, returned: board.packVersion) {
+                return
+            }
+            if existing.points != matched.points {
+                return
+            }
+            if !existing.stepPoints.isEmpty && matched.stepPoints != existing.stepPoints {
+                return
+            }
+        }
         let snapshot = ConfirmedSelfBoardSnapshot545(
             groupCode: board.groupCode,
             day: board.day,
@@ -806,8 +867,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             points: matched.points,
             stepPoints: matched.stepPoints
         )
-        confirmedSelfSnapshots[Self.snapshotKey(groupCode: board.groupCode, day: board.day)] = snapshot
-        (targetStore ?? snapshotStore).saveConfirmedSelfSnapshot(snapshot)
+        confirmedSelfSnapshots[key] = snapshot
+        resolvedStore.saveConfirmedSelfSnapshot(snapshot)
         if case .loaded(let existing) = state,
            existing.groupCode == board.groupCode,
            existing.day == board.day,

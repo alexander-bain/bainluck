@@ -2413,6 +2413,11 @@ struct DailyGameView12619: View {
                         .foregroundStyle(DS.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Start fresh") {
+                        let preservedGroupCode = activeGroupBoardCode
+                        if let preservedGroupCode {
+                            keptGroupCodeState = preservedGroupCode
+                            groupStore.saveKeptGroupCode(preservedGroupCode)
+                        }
                         self.boardPostPackChangedMessage = nil
                         boardPostError = nil
                         boardAutoSender.invalidatePendingSubmissions()
@@ -2968,6 +2973,7 @@ struct DailyGameView12619: View {
         let code = groupCode ?? activeGroupBoardCode
         let targetDay = dayPT ?? currentBoardDayPT ?? effectiveGroupDay
         if let code, let targetDay,
+           groupStore.hasSubmitted(groupCode: code, dayPT: targetDay, packVersion: vm.playedPackVersion),
            let storedId = groupStore.submittedEntryId(groupCode: code, dayPT: targetDay) {
             return storedId
         }
@@ -3026,6 +3032,10 @@ struct DailyGameView12619: View {
               code == nil || board.groupCode == code else {
             return nil
         }
+        let boardDay = targetDay ?? board.day
+        guard groupStore.hasSubmitted(groupCode: board.groupCode, dayPT: boardDay, packVersion: vm.playedPackVersion) else {
+            return nil
+        }
         let boardNickname = activeBoardDisplayNickname(for: board.groupCode)
         return DailyGamePublicBoardLogic12619.currentPlayerEntryId(
             from: board,
@@ -3043,7 +3053,13 @@ struct DailyGameView12619: View {
         if case .loaded(let pubBoard) = publicBoardVM.state,
            let meEntryId = pubBoard.me?.entryId,
            meEntryId > 0 {
-            return meEntryId
+            if groupStore.freshRunGeneration(dayPT: pubBoard.day) == 0 {
+                return meEntryId
+            }
+            if let code = activeGroupBoardCode,
+               groupStore.hasSubmitted(groupCode: code, dayPT: pubBoard.day, packVersion: vm.playedPackVersion) {
+                return meEntryId
+            }
         }
         return nil
     }
@@ -3399,11 +3415,11 @@ struct DailyGameView12619: View {
         }
     }
 
-    private var hasSentFinishedScoreToBoard: Bool {
+    var hasSentFinishedScoreToBoard: Bool {
         if vm.restoredAccountGame != nil { return true }
         if let code = activeGroupBoardCode,
            let dayPT = currentBoardDayPT,
-           groupStore.hasSubmitted(groupCode: code, dayPT: dayPT) {
+           groupStore.hasSubmitted(groupCode: code, dayPT: dayPT, packVersion: vm.playedPackVersion) {
             return true
         }
         return false
@@ -3527,7 +3543,7 @@ struct DailyGameView12619: View {
         return (trimmed?.isEmpty == false) ? trimmed : "signed-in"
     }
 
-    private func buildFinishedSyncPayload(
+    func buildFinishedSyncPayload(
         pack: DailyGamePack12619,
         source: String,
         overrideBoardEntryId: Int? = nil,
@@ -4351,7 +4367,8 @@ struct DailyGameView12619: View {
             entryId: currentPlayerPublicBoardEntryId,
             groupCode: result.groupCode
         )
-        if publicBoardVM.hasConflict545(day: dayPT, groupCode: result.groupCode) {
+        if publicBoardVM.hasConflict545(day: dayPT, groupCode: result.groupCode)
+            || groupBoardVM.isPackVersionRejected545(packVersion: vm.playedPackVersion, dayPT: dayPT) {
             boardPostPackChangedMessage = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
             boardPostError = nil
             boardNamePromptPurpose = nil
@@ -4367,7 +4384,8 @@ struct DailyGameView12619: View {
             currentSubmitGeneration: groupBoardVM.submitGeneration,
             expectedSubmitGeneration: expectedSubmitGenBeforePublicRead,
             currentRefreshGeneration: groupBoardVM.boardRefreshGeneration,
-            expectedRefreshGeneration: expectedRefreshGenBeforePublicRead
+            expectedRefreshGeneration: expectedRefreshGenBeforePublicRead,
+            isPackVersionRejected: groupBoardVM.isPackVersionRejected545(packVersion: vm.playedPackVersion, dayPT: dayPT)
         ) else { return }
 
         let shareText = DailyGameCopy12619.challengeShareText(
@@ -4699,6 +4717,10 @@ struct DailyGameView12619: View {
         case .staleIgnored:
             return
         case .packChanged(let message):
+            if let incoming {
+                keptGroupCodeState = incoming
+                groupStore.saveKeptGroupCode(incoming)
+            }
             boardPostPackChangedMessage = message
             boardPostError = nil
             return
@@ -4933,10 +4955,12 @@ struct DailyGameView12619: View {
         currentSubmitGeneration: Int,
         expectedSubmitGeneration: Int,
         currentRefreshGeneration: Int,
-        expectedRefreshGeneration: Int
+        expectedRefreshGeneration: Int,
+        isPackVersionRejected: Bool = false
     ) -> Bool {
         guard isFinished,
               !hasPackChangedMessage,
+              !isPackVersionRejected,
               currentDayPT == expectedDayPT,
               currentPackVersion == expectedPackVersion,
               currentSubmitGeneration == expectedSubmitGeneration,
@@ -5082,7 +5106,8 @@ struct DailyGameView12619: View {
             entryId: currentPlayerPublicBoardEntryId,
             groupCode: shareCode
         )
-        if publicBoardVM.hasConflict545(day: dayPT, groupCode: shareCode) {
+        if publicBoardVM.hasConflict545(day: dayPT, groupCode: shareCode)
+            || groupBoardVM.isPackVersionRejected545(packVersion: vm.playedPackVersion, dayPT: dayPT) {
             boardPostPackChangedMessage = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
             boardPostError = nil
             boardNamePromptPurpose = nil
@@ -5098,7 +5123,8 @@ struct DailyGameView12619: View {
             currentSubmitGeneration: groupBoardVM.submitGeneration,
             expectedSubmitGeneration: expectedSubmitGenBeforePublicRead,
             currentRefreshGeneration: groupBoardVM.boardRefreshGeneration,
-            expectedRefreshGeneration: expectedRefreshGenBeforePublicRead
+            expectedRefreshGeneration: expectedRefreshGenBeforePublicRead,
+            isPackVersionRejected: groupBoardVM.isPackVersionRejected545(packVersion: vm.playedPackVersion, dayPT: dayPT)
         ) else { return }
 
         let shareText = DailyGameCopy12619.challengeShareText(

@@ -83,6 +83,20 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             }
         }
         guard !candidates.isEmpty else { return false }
+        for row in candidates {
+            let matchingIdSnapshots = daySnapshots.filter { $0.entryId == row.entryId }
+            let relevantSnapshots = matchingIdSnapshots.isEmpty ? daySnapshots : matchingIdSnapshots
+            let alignedWithAtLeastOne = relevantSnapshots.contains { snap in
+                guard row.points == snap.points else { return false }
+                if !snap.stepPoints.isEmpty {
+                    return row.stepPoints == snap.stepPoints
+                }
+                return true
+            }
+            if !alignedWithAtLeastOne {
+                return false
+            }
+        }
         return !isConflictingPublicBoard545(
             incoming: incoming,
             snapshots: snapshots,
