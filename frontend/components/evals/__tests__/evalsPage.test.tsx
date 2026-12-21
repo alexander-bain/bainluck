@@ -369,18 +369,30 @@ describe("/evals S1 renders the shell", () => {
       expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927062938");
     }
 
-    const w6FreshnessNodes = Array.from(
-      page.querySelectorAll('[data-testid="evals-wave-six-combos-freshness"] [data-evals-figure]')
-    );
-    expect(w6FreshnessNodes.length).toBeGreaterThan(8);
-    for (const fig of w6FreshnessNodes) {
+    const w6FreshnessTable = page.querySelector('[data-testid="evals-wave-six-combos-freshness"]')!;
+    const w6SizeNodes = Array.from(w6FreshnessTable.querySelectorAll('[data-w6-cohort-size] [data-evals-figure]'));
+    expect(w6SizeNodes).toHaveLength(4);
+    for (const fig of w6SizeNodes) {
       expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7928311647");
     }
+    const w6OutcomeNodes = Array.from(w6FreshnessTable.querySelectorAll('[data-w6-cohort-outcome] [data-evals-figure]'));
+    expect(w6OutcomeNodes).toHaveLength(12);
+    for (const fig of w6OutcomeNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927740810");
+    }
+    const freshCtrlRow = w6FreshnessTable.querySelector('[data-w6-combo-cohort="control-fresh"]')!;
+    expect(freshCtrlRow.querySelector('[data-w6-cohort-size]')?.textContent?.trim()).toBe("0");
+    expect(freshCtrlRow.textContent).toContain("No observations");
+    expect(freshCtrlRow.textContent).not.toContain("0 of 10");
+    const archivedCtrlRow = w6FreshnessTable.querySelector('[data-w6-combo-cohort="control-archived"]')!;
+    expect(archivedCtrlRow.querySelector('[data-w6-cohort-size]')?.textContent?.trim()).toBe("10");
+    expect(archivedCtrlRow.textContent).toContain("0 of 10");
+    expect(archivedCtrlRow.textContent).not.toContain("10 of 10");
 
     const w6Nodes = [
       ...Array.from(page.querySelectorAll('[data-combining-wave-six] [data-evals-figure]')),
       ...Array.from(page.querySelectorAll('[data-testid="evals-wave-six"] [data-evals-figure]')),
-    ].filter((fig) => !fig.closest('[data-testid="evals-wave-six-combos-freshness"]'));
+    ].filter((fig) => !fig.closest('[data-w6-cohort-size]'));
     expect(w6Nodes.length).toBeGreaterThan(50);
     for (const fig of w6Nodes) {
       expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927740810");

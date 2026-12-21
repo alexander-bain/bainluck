@@ -1469,6 +1469,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
                   <thead>
                     <tr className="border-b border-surface-border text-micro text-text-secondary">
                       <th scope="col" className="py-1.5 pr-3 font-medium">{W6.colCohort}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{W6.colCohortSize}</th>
                       <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colGreat}</th>
                       <th scope="col" className="px-2 py-1.5 font-medium">{W3.colPlayable}</th>
                     </tr>
@@ -1484,11 +1485,14 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
                         <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
                           {label}
                         </th>
-                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
-                          {f6f.num(row.great)} {W3.ofWord} {f6f.num(row.total)}
+                        <td data-w6-cohort-size="" className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f6f.num(row.total)}
                         </td>
-                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
-                          {f6f.num(greatOrKeepCount(row))} {W3.ofWord} {f6f.num(row.total)}
+                        <td data-w6-cohort-outcome="" className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f6.num(row.great)} {W3.ofWord} {f6.num(row.total)}
+                        </td>
+                        <td data-w6-cohort-outcome="" className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f6.num(greatOrKeepCount(row))} {W3.ofWord} {f6.num(row.total)}
                         </td>
                       </tr>
                     ))}
@@ -1496,22 +1500,28 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
                       <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
                         {W6.freshLabelControls}
                       </th>
-                      <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-secondary whitespace-nowrap">
-                        {COPY.none}
+                      <td data-w6-cohort-size="" className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                        {f6f.num(w6c.fresh_vs_archived_control.fresh)}
                       </td>
-                      <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
-                        {f6f.num(w6c.fresh_vs_archived_control.fresh)} {W3.ofWord} {f6f.num(w6c.groups.matched_control.total)}
+                      <td data-w6-cohort-outcome="" className="border-b border-surface-border px-2 py-1.5 text-caption text-text-secondary whitespace-nowrap">
+                        {W6.noObservations}
+                      </td>
+                      <td data-w6-cohort-outcome="" className="border-b border-surface-border px-2 py-1.5 text-caption text-text-secondary whitespace-nowrap">
+                        {W6.noObservations}
                       </td>
                     </tr>
                     <tr data-w6-combo-cohort="control-archived">
                       <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
                         {W6.archivedLabelControls}
                       </th>
-                      <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-secondary whitespace-nowrap">
-                        {COPY.none}
+                      <td data-w6-cohort-size="" className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                        {f6f.num(w6c.fresh_vs_archived_control.archived)}
                       </td>
-                      <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
-                        {f6f.num(w6c.fresh_vs_archived_control.archived)} {W3.ofWord} {f6f.num(w6c.groups.matched_control.total)}
+                      <td data-w6-cohort-outcome="" className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                        {f6.num(w6c.groups.matched_control.great)} {W3.ofWord} {f6.num(w6c.fresh_vs_archived_control.archived)}
+                      </td>
+                      <td data-w6-cohort-outcome="" className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                        {f6.num(greatOrKeepCount(w6c.groups.matched_control))} {W3.ofWord} {f6.num(w6c.fresh_vs_archived_control.archived)}
                       </td>
                     </tr>
                   </tbody>

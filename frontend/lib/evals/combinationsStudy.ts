@@ -1159,13 +1159,18 @@ function isWaveSixCombos(row: unknown): row is WaveSixComboProspective {
   ) {
     return false;
   }
+  // All reported Wave 6 Great combinations came from the fresh cohort (archived.great === 0).
+  if (
+    row.fresh_vs_archived_model.fresh.great !== g.model_candidates.great ||
+    row.fresh_vs_archived_model.archived.great !== 0
+  ) {
+    return false;
+  }
 
   if (!exactFields(row.fresh_vs_archived_control, ["fresh", "archived"])) return false;
   if (
-    !count(row.fresh_vs_archived_control.fresh, g.matched_control.total) ||
-    !count(row.fresh_vs_archived_control.archived, g.matched_control.total) ||
-    row.fresh_vs_archived_control.fresh + row.fresh_vs_archived_control.archived !==
-      g.matched_control.total
+    row.fresh_vs_archived_control.fresh !== 0 ||
+    row.fresh_vs_archived_control.archived !== g.matched_control.total
   ) {
     return false;
   }

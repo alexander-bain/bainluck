@@ -936,6 +936,8 @@ export const COMBINATIONS_COPY = {
     freshVsArchivedCombosHeading: "Fresh versus archived (model and matched controls)",
     freshLabelControls: "Fresh post-archive (matched controls)",
     archivedLabelControls: "Archived (matched controls)",
+    colCohortSize: "Cohort size",
+    noObservations: "No observations",
     freshnessAddendumLabel: "Wave six freshness addendum",
     freshnessPendingNote:
       "Prior-prediction wording for wave six is a reported claim pending independent verification of the original forecast and first display.",

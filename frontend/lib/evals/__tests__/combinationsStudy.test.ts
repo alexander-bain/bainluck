@@ -300,9 +300,17 @@ describe("loadCombinationsStudy", () => {
     badSwap.wave_six_prospective.discover.fresh_vs_archived.archived.dull -= 1;
     expect(loadCombinationsStudy(badSwap)).toBeNull();
 
-    // Control freshness counts must sum to matched_control.total.
+    // Control freshness counts must be exactly { fresh: 0, archived: 10 }.
     const badCtrlFresh = cloneRaw();
-    badCtrlFresh.wave_six_prospective.combinations.fresh_vs_archived_control.fresh = 1;
+    badCtrlFresh.wave_six_prospective.combinations.fresh_vs_archived_control = { fresh: 1, archived: 9 };
     expect(loadCombinationsStudy(badCtrlFresh)).toBeNull();
+
+    // Swapping 1 fresh Great for 1 archived Keep must fail (all 4 Great combos were fresh).
+    const badGreatKeepSwap = cloneRaw();
+    badGreatKeepSwap.wave_six_prospective.combinations.fresh_vs_archived_model.fresh.great -= 1;
+    badGreatKeepSwap.wave_six_prospective.combinations.fresh_vs_archived_model.fresh.keep += 1;
+    badGreatKeepSwap.wave_six_prospective.combinations.fresh_vs_archived_model.archived.great += 1;
+    badGreatKeepSwap.wave_six_prospective.combinations.fresh_vs_archived_model.archived.keep -= 1;
+    expect(loadCombinationsStudy(badGreatKeepSwap)).toBeNull();
   });
 });
