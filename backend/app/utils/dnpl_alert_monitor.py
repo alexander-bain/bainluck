@@ -119,12 +119,19 @@ end
 if type(cur.later_warning) == 'table' then
   local lw_id = tostring(cur.later_warning.failure_id or '')
   if lw_id ~= '' and lw_id ~= expected_lw_id then
-    local rem_ttl = redis.call('TTL', KEYS[1])
-    if rem_ttl == nil or rem_ttl <= 0 then
-      rem_ttl = 900
+    local rem_pttl = redis.call('PTTL', KEYS[1])
+    if rem_pttl == -2 then
+      return 0
+    elseif rem_pttl == -1 then
+      redis.call('SET', KEYS[1], cjson.encode(cur.later_warning), 'EX', 900)
+      return 2
+    elseif rem_pttl ~= nil and rem_pttl > 0 then
+      redis.call('SET', KEYS[1], cjson.encode(cur.later_warning), 'PX', rem_pttl)
+      return 2
+    else
+      redis.call('DEL', KEYS[1])
+      return 1
     end
-    redis.call('SET', KEYS[1], cjson.encode(cur.later_warning), 'EX', rem_ttl)
-    return 2
   end
 end
 redis.call('DEL', KEYS[1])

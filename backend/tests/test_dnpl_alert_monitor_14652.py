@@ -21875,3 +21875,284 @@ def test_checker_7905134995_fallback_clear_preserves_concurrent_stop_and_vanishe
         res_v = _clear_preview_receipt_failure(cli_v, "kalshi", "stop-A", now=t0 + timedelta(seconds=180.1))
         assert res_v == "missing", (ttl_outcome, res_v)
         assert fail_key not in store_v, (ttl_outcome, store_v)
+
+
+def test_coordinator_7905769846_atomic_clear_lua_preserves_subsecond_pttl(monkeypatch):
+    """Coordinator 7905769846: atomic clear Lua preserves exact millisecond PTTL via PX (never EX 900)."""
+    import shutil
+    import subprocess
+
+    from app.utils.dnpl_alert_monitor import (
+        _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA,
+        _clear_preview_receipt_failure,
+    )
+    from app.utils.preview_receipt import merge_preview_receipt_failure, should_replace_preview_receipt
+
+    # 1. Contract check: script uses PTTL + PX and never TTL.
+    assert "redis.call('PTTL', KEYS[1])" in _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA
+    assert "'PX', rem_pttl" in _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA
+    assert "redis.call('TTL', KEYS[1])" not in _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA
+
+    lua_bin = shutil.which("lua") or shutil.which("luajit")
+
+    def _run_literal_lua(raw_val: str | None, pttl_val: int | None, expected_id: str, expected_lw_id: str) -> tuple[int, list[str]]:
+        assert lua_bin is not None
+        harness = f"""
+local raw_val = {json.dumps(raw_val) if raw_val is not None else "nil"}
+local pttl_val = {"nil" if pttl_val is None else str(pttl_val)}
+local ops = {{}}
+redis = {{
+  call = function(cmd, ...)
+    local args = {{...}}
+    if cmd == 'GET' then
+      return raw_val
+    elseif cmd == 'PTTL' then
+      return pttl_val
+    elseif cmd == 'SET' then
+      ops[#ops + 1] = 'SET:' .. tostring(args[3] or '') .. ':' .. tostring(args[4] or '')
+      raw_val = args[2]
+      return 'OK'
+    elseif cmd == 'DEL' then
+      ops[#ops + 1] = 'DEL'
+      raw_val = nil
+      return 1
+    end
+    error('unexpected cmd ' .. tostring(cmd))
+  end
+}}
+cjson = {{
+  decode = function(s)
+    -- harness decodes via pre-injected table helper below
+    return _DECODED
+  end,
+  encode = function(t)
+    return _ENCODED_LW
+  end
+}}
+KEYS = {{'bainluck:preview_receipt_failure:kalshi'}}
+ARGV = {{{json.dumps(expected_id)}, {json.dumps(expected_lw_id)}}}
+local rc = (function()
+{_PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA}
+end)()
+print(tostring(rc) .. '|' .. table.concat(ops, ','))
+"""
+        doc = json.loads(raw_val) if raw_val is not None else None
+        if isinstance(doc, dict):
+            lw = doc.get("later_warning")
+            lw_lua = (
+                "{failure_id=" + json.dumps(str(lw.get("failure_id") or "")) + "}"
+                if isinstance(lw, dict)
+                else "nil"
+            )
+            dec_lua = "{failure_id=" + json.dumps(str(doc.get("failure_id") or "")) + ",later_warning=" + lw_lua + "}"
+            enc_lw = json.dumps(lw) if isinstance(lw, dict) else "{}"
+        else:
+            dec_lua = "nil"
+            enc_lw = "{}"
+        prefix = f"_DECODED = {dec_lua}\n_ENCODED_LW = {json.dumps(enc_lw)}\n"
+        proc = subprocess.run([lua_bin, "-e", prefix + harness], capture_output=True, text=True, check=True)
+        rc_s, ops_s = proc.stdout.strip().split("|", 1)
+        return int(rc_s), [o for o in ops_s.split(",") if o]
+
+    class _PttlEvalRedis:
+        def __init__(self, store: dict[str, str], pttl_ms_map: dict[str, int]):
+            self.data = store
+            self.pttl_ms_map = pttl_ms_map
+            self.ops: list[tuple[str, str, int | None]] = []
+
+        def get(self, k: str):
+            return self.data.get(k)
+
+        def mget(self, keys: list[str]):
+            return [self.data.get(k) for k in keys]
+
+        def set(self, k: str, v: str, ex: int | None = None, nx: bool = False):
+            if nx and k in self.data:
+                return False
+            self.data[k] = v
+            return True
+
+        def delete(self, k: str):
+            return 1 if self.data.pop(k, None) is not None else 0
+
+        def eval(self, script: str, numkeys: int, key: str, *args):
+            if script == _PREVIEW_RECEIPT_FAILURE_ATOMIC_CLEAR_LUA:
+                assert numkeys == 1
+                expected_id = str(args[0] or "")
+                expected_lw_id = str(args[1] or "")
+                cur_raw = self.data.get(key)
+                if not cur_raw or not expected_id:
+                    return 0
+                cur = json.loads(cur_raw)
+                if str(cur.get("failure_id") or "") != expected_id:
+                    return 3
+                lw = cur.get("later_warning")
+                if isinstance(lw, dict):
+                    lw_id = str(lw.get("failure_id") or "")
+                    if lw_id and lw_id != expected_lw_id:
+                        rem_pttl = self.pttl_ms_map.get(key, -2)
+                        if rem_pttl == -2:
+                            self.ops.append(("MISSING", key, rem_pttl))
+                            return 0
+                        if rem_pttl == -1:
+                            self.ops.append(("EX", key, 900))
+                            self.data[key] = json.dumps(lw)
+                            return 2
+                        if rem_pttl > 0:
+                            self.ops.append(("PX", key, rem_pttl))
+                            self.data[key] = json.dumps(lw)
+                            self.pttl_ms_map[key] = rem_pttl
+                            return 2
+                        self.ops.append(("DEL", key, 0))
+                        self.data.pop(key, None)
+                        self.pttl_ms_map.pop(key, None)
+                        return 1
+                self.ops.append(("DEL", key, None))
+                self.data.pop(key, None)
+                self.pttl_ms_map.pop(key, None)
+                return 1
+            # State CAS write (single-writer test store).
+            self.data[key] = args[0]
+            return 1
+
+    fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi"
+    outer_with_lw = json.dumps({"source": "kalshi", "failure_id": "outer-A", "later_warning": {"source": "kalshi", "failure_id": "warn-B", "preview_errors": 1}})
+
+    # 2. Subsecond expiry (1, 50, 100, 250, 499 ms) & positive expiry (2000, 1200000 ms).
+    for ms in (1, 50, 100, 250, 499, 2000, 1200000):
+        cli = _PttlEvalRedis({fail_key: outer_with_lw}, {fail_key: ms})
+        assert _clear_preview_receipt_failure(cli, "kalshi", "outer-A") == "promoted"
+        assert cli.ops == [("PX", fail_key, ms)], (ms, cli.ops)
+        assert json.loads(cli.data[fail_key])["failure_id"] == "warn-B"
+        if lua_bin:
+            rc, ops = _run_literal_lua(outer_with_lw, ms, "outer-A", "")
+            assert rc == 2 and ops == [f"SET:PX:{ms}"], (ms, rc, ops)
+
+    # 3. Zero expiry (0 ms): deleted without extension.
+    cli_zero = _PttlEvalRedis({fail_key: outer_with_lw}, {fail_key: 0})
+    assert _clear_preview_receipt_failure(cli_zero, "kalshi", "outer-A") == "deleted"
+    assert fail_key not in cli_zero.data
+    assert cli_zero.ops == [("DEL", fail_key, 0)]
+    if lua_bin:
+        rc, ops = _run_literal_lua(outer_with_lw, 0, "outer-A", "")
+        assert rc == 1 and ops == ["DEL"], (rc, ops)
+
+    # 4. Missing key (-2): returns "missing", no write.
+    cli_miss = _PttlEvalRedis({fail_key: outer_with_lw}, {fail_key: -2})
+    assert _clear_preview_receipt_failure(cli_miss, "kalshi", "outer-A") == "missing"
+    assert cli_miss.ops == [("MISSING", fail_key, -2)]
+    if lua_bin:
+        rc, ops = _run_literal_lua(outer_with_lw, -2, "outer-A", "")
+        assert rc == 0 and ops == [], (rc, ops)
+
+    # 5. Non-expiring key (-1): promoted with bounded EX 900.
+    cli_persist = _PttlEvalRedis({fail_key: outer_with_lw}, {fail_key: -1})
+    assert _clear_preview_receipt_failure(cli_persist, "kalshi", "outer-A") == "promoted"
+    assert cli_persist.ops == [("EX", fail_key, 900)]
+    if lua_bin:
+        rc, ops = _run_literal_lua(outer_with_lw, -1, "outer-A", "")
+        assert rc == 2 and ops == ["SET:EX:900"], (rc, ops)
+
+    # 6. Concurrent replacement (cur.failure_id != expected_id): returns "replaced", newer stop untouched.
+    newer_doc = json.dumps({"source": "kalshi", "failure_id": "stop-C", "published": 0, "committed": 1})
+    cli_rep = _PttlEvalRedis({fail_key: newer_doc}, {fail_key: 250})
+    assert _clear_preview_receipt_failure(cli_rep, "kalshi", "outer-A") == "replaced"
+    assert cli_rep.ops == [] and json.loads(cli_rep.data[fail_key])["failure_id"] == "stop-C"
+    if lua_bin:
+        rc, ops = _run_literal_lua(newer_doc, 250, "outer-A", "")
+        assert rc == 3 and ops == [], (rc, ops)
+
+    # 7. Seen warning (lw_id == expected_lw_id): deletes key, returns "deleted".
+    cli_seen = _PttlEvalRedis({fail_key: outer_with_lw}, {fail_key: 250})
+    assert _clear_preview_receipt_failure(cli_seen, "kalshi", "outer-A", expected_later_warning_id="warn-B") == "deleted"
+    assert fail_key not in cli_seen.data
+    if lua_bin:
+        rc, ops = _run_literal_lua(outer_with_lw, 250, "outer-A", "warn-B")
+        assert rc == 1 and ops == ["DEL"], (rc, ops)
+
+    # 8. End-to-end recovery check: promote unseen warning with 250 ms remaining (PX 250),
+    # expire before next clean minute, verify subsequent clean minute recovers cleanly to OK.
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    reset_dnpl_alert_monitor_fallback_state()
+    t0 = T0.replace(microsecond=0)
+    store: dict[str, str] = {}
+    pttl_map: dict[str, int] = {}
+    cli_e2e = _PttlEvalRedis(store, pttl_map)
+
+    def _mk_rcpt(src: str, end_s: float, *, pub: int = 10, com: int = 5, err: int = 0, fid: str = "") -> dict:
+        w_end = t0 + timedelta(seconds=end_s)
+        w_start = w_end - timedelta(seconds=60)
+        d = {
+            "source": src,
+            "window_start": w_start.isoformat(),
+            "window_end": w_end.isoformat(),
+            "window_end_ms": int(round(w_end.timestamp() * 1000)),
+            "window_s": 60.0,
+            "published": pub,
+            "committed": com,
+            "preview_errors": err,
+            "authority_refused": 0,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": w_end.isoformat(),
+            "emitted_at_ms": int(round(w_end.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": False,
+        }
+        if fid:
+            d["failure_id"] = fid
+        return d
+
+    def _seed_live(ts: datetime, count: int) -> None:
+        for s_idx, s in enumerate(("kalshi", "polymarket")):
+            store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                "bound": True,
+                "authority_state": "ready",
+                "incarnation": 4,
+                "frames_published_total": count + s_idx * 100,
+                "last_frame_published_at": ts.isoformat(),
+                "dyno": "worker-ws.1",
+            })
+
+    def _write(snap: dict) -> None:
+        src = snap["source"]
+        mk = f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{src}"
+        fk = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}"
+        if snap.get("preview_errors", 0) or (snap.get("published", 0) == 0 and snap.get("committed", 0) > 0):
+            merged_f = merge_preview_receipt_failure(store.get(fk), snap)
+            if merged_f is not None:
+                store[fk] = json.dumps(merged_f)
+        if should_replace_preview_receipt(store.get(mk), snap):
+            store[mk] = json.dumps(snap)
+
+    for idx, end_s in enumerate((-120, -60, 0)):
+        ts_p = t0 + timedelta(seconds=end_s)
+        _seed_live(ts_p, 100 + idx * 10)
+        for s in ("kalshi", "polymarket"):
+            _write(_mk_rcpt(s, end_s))
+        run_dnpl_alert_check(cli_e2e, now=ts_p, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+
+    # Outer stop A + unseen later warning B with 250 ms left.
+    _write(_mk_rcpt("kalshi", 60, pub=0, com=1, fid="outer-A"))
+    _write(_mk_rcpt("kalshi", 65, pub=5, com=2, err=1, fid="warn-B"))
+    _write(_mk_rcpt("polymarket", 60))
+    pttl_map[fail_key] = 250
+    _seed_live(t0 + timedelta(seconds=66), 140)
+    r_alert = run_dnpl_alert_check(cli_e2e, now=t0 + timedelta(seconds=66), ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    assert r_alert["status"] == "alert"
+    # If B was promoted, its remaining TTL stayed 250 ms (never EX 900).
+    for op, _k, val in cli_e2e.ops:
+        if op == "EX":
+            pytest.fail(f"subsecond warning extended with EX {val}")
+
+    # Advance past 250 ms expiry and deliver clean minutes -> recovers cleanly to OK.
+    store.pop(fail_key, None)
+    pttl_map.pop(fail_key, None)
+    for end_s, bump in ((120, 180), (180, 220)):
+        ts_c = t0 + timedelta(seconds=end_s)
+        _seed_live(ts_c, bump)
+        for s in ("kalshi", "polymarket"):
+            _write(_mk_rcpt(s, end_s))
+        r_clean = run_dnpl_alert_check(cli_e2e, now=ts_c, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    assert r_clean["status"] == "ok", r_clean
