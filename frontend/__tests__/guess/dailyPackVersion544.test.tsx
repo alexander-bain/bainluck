@@ -6831,4 +6831,219 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
     expect(host.querySelector('[data-testid="start-button"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="unnamed-board-rename"]')).toBeNull();
   });
+
+  it("IN_FLIGHT_RENAME_INVALIDATED_ON_OWNER_SWITCH: drops delayed resolve/reject across switch and switch-back while preserving same-owner rename", async () => {
+    const groupR = "GRPRN1";
+    const e1 = makeCompletedEntry(PACK_DAY, "MayaOne");
+    const row1 = {
+      entry_id: 911,
+      nickname: "Player 1111",
+      answers: e1.guesses as number[],
+      step_times: e1.times.map((t) => Math.round(t)),
+      points: totalPoints(PACK_DAY, e1),
+      step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, e1, s).points),
+      total_time_seconds: 15,
+    };
+    const e2 = {
+      ...e1,
+      name: "DevonTwo",
+      guesses: (e1.guesses as number[]).map((g) => (g === 0 ? 1 : 0)),
+      times: e1.times.map((t) => t + 1),
+    };
+    const row2 = {
+      entry_id: 922,
+      nickname: "DevonTwo",
+      answers: e2.guesses as number[],
+      step_times: e2.times.map((t) => Math.round(t)),
+      points: totalPoints(PACK_DAY, e2),
+      step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, e2, s).points),
+      total_time_seconds: 25,
+    };
+
+    const runScenario = async (mode: "resolve" | "reject" | "switch_back" | "same_owner") => {
+      window.localStorage.clear();
+      saveGame({
+        packId: PACK_DAY.id,
+        packVersion: "pv-a",
+        groupCode: groupR,
+        joinedGroups: [groupR],
+        groupEntries: {
+          [groupR]: { entryId: 911, entryKey: "k-rn-911", nickname: "Player 1111", answers: e1.guesses as number[], ownerUid: "acct-rn-1" },
+        },
+        groupEntriesByOwner: {
+          "acct-rn-1": {
+            [groupR]: { entryId: 911, entryKey: "k-rn-911", nickname: "Player 1111", answers: e1.guesses as number[], ownerUid: "acct-rn-1" },
+          },
+        },
+        resultOwnerUid: "acct-rn-1",
+        boardEntryId: 911,
+        boardEntryKey: "k-rn-911",
+        boardNickname: "Player 1111",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [{ ...e1, name: "You", entryId: 911 }],
+        link: [],
+      });
+
+      let currentAcct = 1;
+      let releaseRename: (() => void) | null = null;
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: true,
+        isLoading: false,
+        user: { uid: "acct-rn-1", email: "rn1@example.com" },
+        getToken: jest.fn(async () => "tok-rn-1"),
+      };
+      global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(url);
+        if (u.includes(`/api/guess/groups/${groupR}/entries/911`) && init?.method === "PATCH") {
+          return new Promise<Response>((resolve) => {
+            releaseRename = () => {
+              if (mode === "reject") {
+                resolve(mockJsonResponse(500, { detail: "boom" }));
+              } else {
+                const updated = { ...row1, nickname: "Maya" };
+                resolve(
+                  mockJsonResponse(200, {
+                    day: PACK_DAY.id,
+                    edition_code: PACK_DAY.code,
+                    group_code: groupR,
+                    pack_version: "pv-a",
+                    entry_id: 911,
+                    me: updated,
+                    entries: [updated, row2],
+                  }),
+                );
+              }
+            };
+          });
+        }
+        if (u.includes("/api/guess/me/games")) {
+          const targetEntry = currentAcct === 2 ? e2 : e1;
+          const targetRow = currentAcct === 2 ? row2 : row1;
+          const targetSync = buildDailySyncPayload(PACK_DAY, targetEntry, {
+            editionCode: PACK_DAY.code,
+            packVersion: "pv-a",
+            boardEntryId: targetRow.entry_id,
+            groupCode: groupR,
+            source: "device",
+          });
+          return mockJsonResponse(200, {
+            day_pt: PACK_DAY.id,
+            daily_played: true,
+            daily_streak: 1,
+            daily_game: {
+              id: currentAcct === 2 ? 2 : 1,
+              game_kind: "daily",
+              day_pt: PACK_DAY.id,
+              client_game_id: `web-daily-${PACK_DAY.id}`,
+              edition_code: PACK_DAY.code,
+              board_entry_id: targetRow.entry_id,
+              group_code: groupR,
+              score: targetSync.score,
+              correct_count: targetSync.correct_count,
+              cards_count: targetSync.cards_count,
+              avg_miss: targetSync.avg_miss,
+              step_times: targetRow.step_times,
+              meta_json: { source: "device", pack_version: "pv-a", group_code: groupR },
+              answers: targetSync.answers,
+              completed_at: "2026-12-21T12:00:00Z",
+            },
+            games: [],
+          });
+        }
+        if (u.includes(`/api/guess/groups/${groupR}`)) {
+          return mockJsonResponse(200, {
+            day: PACK_DAY.id,
+            edition_code: PACK_DAY.code,
+            group_code: groupR,
+            pack_version: "pv-a",
+            entries: [row1, row2],
+          });
+        }
+        return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+      }) as unknown as typeof global.fetch;
+
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupR} />);
+      });
+      await flushUi(8);
+
+      const input = host.querySelector('[data-testid="board-name-input"]') as HTMLInputElement | null;
+      expect(input).not.toBeNull();
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+        setter.call(input!, "Maya");
+        input!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const saveBtn = host.querySelector('[data-testid="board-save-button"]') as HTMLButtonElement | null;
+      expect(saveBtn).not.toBeNull();
+      await act(async () => {
+        saveBtn!.click();
+      });
+      await flushUi(3);
+      expect(releaseRename).not.toBeNull();
+
+      if (mode !== "same_owner") {
+        // Switch directly to account 2 while Rename is in flight.
+        currentAcct = 2;
+        mockAuthState = {
+          ...mockAuthState,
+          isAuthenticated: true,
+          isLoading: false,
+          user: { uid: "acct-rn-2", email: "rn2@example.com" },
+          getToken: jest.fn(async () => "tok-rn-2"),
+        };
+        await act(async () => {
+          root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupR} />);
+        });
+        await flushUi(8);
+        if (mode === "switch_back") {
+          currentAcct = 1;
+          mockAuthState = {
+            ...mockAuthState,
+            isAuthenticated: true,
+            isLoading: false,
+            user: { uid: "acct-rn-1", email: "rn1@example.com" },
+            getToken: jest.fn(async () => "tok-rn-1"),
+          };
+          await act(async () => {
+            root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupR} />);
+          });
+          await flushUi(8);
+        }
+      }
+
+      // Release held Rename reply/error.
+      await act(async () => {
+        releaseRename?.();
+      });
+      await flushUi(8);
+
+      const saved = loadGame(PACK_DAY);
+      if (mode === "same_owner") {
+        expect(saved?.groupEntries?.[groupR]).toMatchObject({ entryId: 911, nickname: "Maya", ownerUid: "acct-rn-1" });
+        expect(host.querySelector('[data-testid="board-rename-error"]')).toBeNull();
+      } else if (mode === "switch_back") {
+        // Stale reply dropped even after switching back; Rename button is no longer busy.
+        expect(saved?.groupEntries?.[groupR]?.nickname).not.toBe("Maya");
+        expect(host.querySelector('[data-testid="save-pack-changed-restart"]')).toBeNull();
+        expect(host.querySelector('[data-testid="board-save-button"]')?.textContent).toBe("Save");
+      } else {
+        // resolve or reject while on account 2: no false conflict, no error banner, account 2's receipt untouched.
+        expect(host.querySelector('[data-testid="save-pack-changed-restart"]')).toBeNull();
+        expect(host.querySelector('[data-testid="board-rename-error"]')).toBeNull();
+        expect(saved?.groupEntries?.[groupR]).toMatchObject({ entryId: 922, ownerUid: "acct-rn-2" });
+      }
+    };
+
+    for (const mode of ["resolve", "reject", "switch_back", "same_owner"] as const) {
+      await runScenario(mode);
+      await act(async () => {
+        root.unmount();
+      });
+      root = createRoot(host);
+    }
+  });
 });

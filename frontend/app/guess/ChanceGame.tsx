@@ -2347,6 +2347,7 @@ export default function ChanceGame({
   const playedPackVersionRef = useRef<string | null>(normalizePackVersion(packVersion));
   const submitGenRef = useRef(0);
   const renameReqGenRef = useRef(0);
+  const inFlightRenameOwnerRef = useRef<string | null>(null);
   const boardReqGenRef = useRef(0);
   const localInteractionGenRef = useRef(0);
   useEffect(() => () => {
@@ -2565,6 +2566,14 @@ export default function ChanceGame({
       }
     }
   }, [auth, authUserKey, isLegacyPack]);
+  useEffect(() => {
+    if (inFlightRenameOwnerRef.current !== null && inFlightRenameOwnerRef.current !== authUserKey) {
+      renameReqGenRef.current += 1;
+      inFlightRenameOwnerRef.current = null;
+      setRenameBusy(false);
+      setRenameError(null);
+    }
+  }, [authUserKey]);
   const [dailyAccountSyncPending, setDailyAccountSyncPending] = useState(false);
   const [returnForecastSyncPending, setReturnForecastSyncPending] = useState(false);
   const syncedDailyKeyRef = useRef<string | null>(null);
@@ -5221,6 +5230,15 @@ export default function ChanceGame({
         saveInFlightRef.current = false;
         inFlightSaveOwnerRef.current = null;
       }
+      if (
+        (resultOwnerUidRef.current !== null && resultOwnerUidRef.current !== authUserKey) ||
+        (inFlightRenameOwnerRef.current !== null && inFlightRenameOwnerRef.current !== authUserKey)
+      ) {
+        renameReqGenRef.current += 1;
+        inFlightRenameOwnerRef.current = null;
+        setRenameBusy(false);
+        setRenameError(null);
+      }
       resultOwnerUidRef.current = authUserKey;
       setResultOwnerUid(authUserKey);
       setAccountSyncError(null);
@@ -5461,6 +5479,10 @@ export default function ChanceGame({
           boardEntryKeyRef.current = null;
           setBoardNickname(null);
           boardNicknameRef.current = null;
+          renameReqGenRef.current += 1;
+          inFlightRenameOwnerRef.current = null;
+          setRenameBusy(false);
+          setRenameError(null);
           setSaveStatus("idle");
           setSaveError(null);
           setAccountSyncError(null);
@@ -5869,7 +5891,11 @@ export default function ChanceGame({
       }
       if (renameBusy || packChangedRef.current || restoreVersionMismatchRef.current) return false;
       const startSubmitGen = submitGenRef.current;
+      const startOwnerUid = latestAuthRef.current?.isAuthenticated
+        ? (latestAuthRef.current.user?.uid || "signed-in")
+        : null;
       const reqGen = ++renameReqGenRef.current;
+      inFlightRenameOwnerRef.current = startOwnerUid;
       if (options?.optimisticLocal) {
         applyLocalName(nextName, targetEntryId);
       }
@@ -5879,9 +5905,14 @@ export default function ChanceGame({
           entry_key: targetEntryKey,
           nickname: nextName,
         });
+        const completionOwnerUid = latestAuthRef.current?.isAuthenticated
+          ? (latestAuthRef.current.user?.uid || "signed-in")
+          : null;
         if (
           reqGen !== renameReqGenRef.current ||
           startSubmitGen !== submitGenRef.current ||
+          completionOwnerUid !== startOwnerUid ||
+          (resultOwnerUidRef.current !== null && resultOwnerUidRef.current !== startOwnerUid) ||
           packChangedRef.current ||
           restoreVersionMismatchRef.current
         ) {
@@ -5920,6 +5951,7 @@ export default function ChanceGame({
           entryId: targetEntryId,
           entryKey: null,
           nickname: updatedNick,
+          ...(startOwnerUid ? { ownerUid: startOwnerUid } : {}),
         });
         groupEntriesRef.current = nextGroupEntries;
         setGroupEntries(nextGroupEntries);
@@ -5935,7 +5967,15 @@ export default function ChanceGame({
         setPublicRefreshTick((t) => t + 1);
         return true;
       } catch (err) {
-        if (reqGen !== renameReqGenRef.current || startSubmitGen !== submitGenRef.current) {
+        const completionOwnerUid = latestAuthRef.current?.isAuthenticated
+          ? (latestAuthRef.current.user?.uid || "signed-in")
+          : null;
+        if (
+          reqGen !== renameReqGenRef.current ||
+          startSubmitGen !== submitGenRef.current ||
+          completionOwnerUid !== startOwnerUid ||
+          (resultOwnerUidRef.current !== null && resultOwnerUidRef.current !== startOwnerUid)
+        ) {
           return false;
         }
         if (isDailyPackChangedError(err)) {
@@ -5946,6 +5986,7 @@ export default function ChanceGame({
         return false;
       } finally {
         if (reqGen === renameReqGenRef.current && startSubmitGen === submitGenRef.current) {
+          inFlightRenameOwnerRef.current = null;
           setRenameBusy(false);
         }
       }
