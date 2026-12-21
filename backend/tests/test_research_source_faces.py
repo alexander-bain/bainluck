@@ -208,3 +208,17 @@ def test_visible_key_matches_reader_across_pacific_calendar():
     assert visible("2000-01-16T16:00:00-08:00") == visible("Jan 16, 2000")
     assert visible("2000-01-17T14:00:00Z") == visible("Jan 17, 2000")
     assert visible("2000-01-17T01:00:00Z") != visible("Jan 17, 2000")
+
+
+@pytest.mark.parametrize("char", ["\u200b", "\u00ad"])
+def test_invisible_differences_do_not_create_a_treatment(char):
+    face = dict(
+        category="Science",
+        date_line="",
+        prompt_text="Which garden?",
+        footer_note=None,
+        preview_rows=[],
+    )
+    assert visible_key({"face": face}) == visible_key(
+        {"face": dict(face, prompt_text=f"Which{char} garden?")}
+    )

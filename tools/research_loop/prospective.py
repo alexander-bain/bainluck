@@ -438,6 +438,30 @@ def _check_challenger_combos(path, cards):
         _require(required <= approved, "unverified challenger combination")
 
 
+def _position_balance(cards, batch):
+    """Check frozen order, without assuming a balanced order proves randomization."""
+    ordered = sorted(cards, key=lambda c: c["position"])
+    if batch == 5:
+        # Equal overall totals cannot identify a side effect correlated with time.
+        return all(
+            a["discover_side"] != b["discover_side"]
+            for a, b in zip(ordered[::2], ordered[1::2], strict=False)
+        )
+    blocks = defaultdict(list)
+    for c in ordered:
+        if c.get("block_id"):
+            blocks[c["block_id"]].append(
+                (c["shown_wording_style"], c["difficulty"], len(c["atom_ids"]) == 2)
+            )
+    if len(blocks) < 2:
+        return False
+    for position in zip(*blocks.values(), strict=True):
+        for levels in zip(*position, strict=True):
+            if 2 * max(Counter(levels).values()) > len(blocks) + 1:
+                return False
+    return True
+
+
 def _design(conn, path, plan, cards, batch, *, as_of=None):
     snapshot = plan["snapshot_id"]
     now = as_of or datetime.now(UTC)
@@ -738,11 +762,18 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
                 all(len(s) == 1 for s in subsets)
                 and set(next(iter(subsets[0]))) < set(next(iter(subsets[1])))
             )
+        if len(blocks) > 1:
+            _require(_position_balance(cards, 4), "unbalanced factorial positions")
     else:
         from .discover_observation import verify
 
         verify(conn, plan, cards, now)
         _check_challenger_combos(path, cards)
+        for c in cards:
+            ids = c["atom_ids" if c["discover_side"] == "right" else "right_atom_ids"]
+            model = "E1_SingleStack" if len(ids) == 1 else "M_combo_prior_v1"
+            _require(model in c["predictions"], "missing challenger forecast")
+        _require(_position_balance(cards, 5), "unbalanced duel positions")
         sides = Counter(c["discover_side"] for c in cards)
         _require(
             set(sides) <= {"left", "right"} and abs(sides["left"] - sides["right"]) <= 1
@@ -1075,7 +1106,14 @@ def _report(conn, batch, answers):
         {"shape": shape, "arm": arm, "counts": dict(hist)}
         for (shape, arm), hist in arms.items()
     ]
+    if batch in (4, 5):
+        result["assignment_design"] = {
+            "position_balance": _position_balance([c for c, g in answers], batch),
+            "randomization": "requires_independent_verification",
+            "interpretation": "descriptive_only",
+        }
     if votes:
+        result["sign_test_weighting"] = "unweighted_decisive_votes"
         n = votes["challenger"] + votes["baseline"]
         p = sum(math.comb(n, i) for i in range(votes["challenger"], n + 1)) / 2**n
         result["whole_vs_part" if batch == 3 else "model_vs_discover"] = {

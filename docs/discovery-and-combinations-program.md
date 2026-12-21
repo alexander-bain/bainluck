@@ -282,6 +282,11 @@ In a Discover comparison, verify the challenger against the original standalone 
 
 ### Checks before a new offer
 
+Carry forward every earlier offer, including unanswered and temporarily absent stories, by grader through the predecessor registry. A successor lacking its pinned history cannot supply new work. The review must also reconcile offers made outside this registry or after the successor was built. Compare both visible grading instructions and all ordered row and footer fields from the saved projection.
+
+Counterbalance the three factors across blocks at each position in Batch 4. For Batch 5 alternate the Discover side within each consecutive pair of duels while preserving the registered page order. Require the challenger's own frozen forecast on each duel. Verify randomization separately before attribution. The sign test is unweighted and the Hájek estimate uses inclusion probabilities.
+
+
 Use the original outcome labels for market type and side. Two named outcomes remain named. When only No is priced, derive Yes from it. When both sides are priced, keep both source quotes for the card. For exclusive fields allocate whole percentages before slicing. A named favorite over the individual leg ceiling stays on its parent display only, subject to the same identity and exposure checks. Withhold an incomplete set of leading contenders. Withhold ambiguous labels and fields with fewer than two priced contenders. Recompile earlier materialized catalogs in a fresh warehouse with the predecessor split registry and the existing budget history intact. The reader requires the `source_quotes_v2` receipt. Keep the original assignments and their forecasts unchanged.
 
 All new handoffs require explicit source and layout on every side. Compare rendered fields using the Pacific calendar convention for this owner study. An ISO calendar day or a declared UTC midnight retains its date. Other instants use the Pacific day. Different hidden context does not create different treatments. For the wording experiment, bind ordered labels to members and isolate each block and reference by connected story. Use the standalone challenger arm `exploit_e1` for a single, or the verified generator and matching acquisition arm for a combination.

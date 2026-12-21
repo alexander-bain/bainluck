@@ -1983,7 +1983,7 @@ class E1_SingleStack(BaseRanker):
         # 5. Market structure & dynamics
         vol24 = max(0.0, float(item.volume_24h or 0.0))
         add("log1p_volume_24h", math.log1p(vol24))
-        add("zero_vol24h_sleeper", 1.0 if vol24 == 0.0 else 0.0)
+        add("zero_vol24h_sleeper", float(item.volume_24h == 0.0))
         is_field = 1.0 if (item.atom_kind in ("field_market", "field_outcome_leg") or item.outcome_count > 2) else 0.0
         add("is_field_market", is_field)
         add("field_top2_closeness", float(item.field_top2_closeness or 0.0))

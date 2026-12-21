@@ -24,7 +24,9 @@ from tools.research_loop.single_engine import MarketItem
 from tools.research_loop.split_guard import excluded_stories, subject_keys
 
 
-@pytest.mark.parametrize("prefix", ["Will", "Does", "Can", "Will the", ""])
+@pytest.mark.parametrize(
+    "prefix", ["Will", "Does", "Can", "Will the", "Will The", "Could", ""]
+)
 def test_alias_across_generated_and_semantic_fields(prefix):
     rng = random.Random(48706)
     conn = sqlite3.connect(":memory:")
@@ -34,7 +36,8 @@ def test_alias_across_generated_and_semantic_fields(prefix):
     conn.execute("CREATE TABLE atom_semantics(atom_id,primary_entity)")
     for idx in range(256):
         name = " ".join(
-            "".join(rng.choices(string.ascii_lowercase, k=8)).title() for _ in range(2)
+            "".join(rng.choices(string.ascii_lowercase, k=8)).title()
+            for _ in range(2 + idx % 2)
         )
         alias = atomize._make_alias_subject_id(f"{prefix} {name} open a workshop?")
         assert name.lower().replace(" ", "") in subject_keys(alias)
@@ -60,6 +63,7 @@ def test_event_copies_follow_twin_equivalence():
             original.lower(),
             original[:-1],
             original.replace(" ", "  "),
+            original[:-1] + "？",
             "Separate?",
         ]
     ):
@@ -67,7 +71,7 @@ def test_event_copies_follow_twin_equivalence():
             "INSERT INTO market_atoms VALUES(?,0,?,?,1,1,?)",
             (str(i), int(i == 0), title, atomize._make_twin_equivalence_id(title)),
         )
-    assert excluded_stories(conn) == {"0", "1", "2", "3"}
+    assert excluded_stories(conn) == {"0", "1", "2", "3", "4"}
     conn.close()
 
 
@@ -267,3 +271,74 @@ def test_missing_activity_never_counts_as_zero(fixed):
         assert [
             item["atom_id"] for item in selected if item["sub_tag"] == "zero_vol24h"
         ] == ids[lead + 3 : lead + 6]
+
+
+def test_unanswered_offers_survive_inventory_refresh(tmp_path):
+    from contextlib import closing
+    from tests.test_research_cli import (
+        _grow_catalog,
+        _build_fixture_catalog,
+        _FIXTURE_AS_OF,
+    )
+    from tools.research_loop.exposure import offer_components
+
+    catalog = _build_fixture_catalog(tmp_path / "original.sqlite")
+    _grow_catalog(catalog, "sample", 256)
+    first = tmp_path / "first"
+    atomize.atomize_catalog(catalog, first, as_of_iso=_FIXTURE_AS_OF)
+    with closing(init_warehouse(first)) as conn, conn:
+        blocked, _ = offer_components(conn, "other")
+        members = [
+            aid
+            for aid, story in conn.execute(
+                "SELECT atom_id,story_cluster_id FROM market_atoms WHERE source='fixture' AND book_valid AND taste_valid "
+                "AND atom_kind='binary_market' AND cv_fold BETWEEN 0 AND 4 ORDER BY atom_id"
+            )
+            if story not in blocked
+        ][:50]
+        assert len(members) == 50
+        study = {
+            "grader_id": "grader1",
+            "cards": [{"atom_ids": [a], "right_atom_ids": []} for a in members],
+        }
+        conn.execute(
+            "INSERT INTO run_metadata VALUES('prospective_v1_1',?,'t')",
+            (json.dumps(study),),
+        )
+    absent = _build_fixture_catalog(tmp_path / "without.sqlite")
+    prior = tmp_path / "prior"
+    atomize.atomize_catalog(
+        absent, prior, as_of_iso=_FIXTURE_AS_OF, prior_warehouse=first
+    )
+    _grow_catalog(catalog, "extra", 1, offset=400)
+    child = tmp_path / "child"
+    atomize.atomize_catalog(
+        catalog, child, as_of_iso=_FIXTURE_AS_OF, prior_warehouse=prior
+    )
+    with closing(init_warehouse(child)) as conn, conn:
+        ids = dict(conn.execute("SELECT atom_id,story_cluster_id FROM market_atoms"))
+        seen, _ = offer_components(conn, "grader1", current_batch=1)
+        other, _ = offer_components(conn, "other")
+        assert sum(ids[a] in seen for a in members) == 50
+        assert sum(ids[a] in other for a in members) == 0
+        conn.execute("DELETE FROM run_metadata WHERE key='prior_offers_v1'")
+        with pytest.raises(ValueError, match="predecessor exposures"):
+            offer_components(conn, "grader1")
+
+
+@pytest.mark.parametrize("ids", [[1, 2], [2, 1]])
+def test_reserved_bundle_member_never_relies_on_position(ids):
+    from tools.research_loop.reconcile import _resolve_item_to_cluster
+
+    atoms = {1: ("reserve", "x", None, 1), 2: ("dev", "y", 2, 0)}
+    members, _, _, fold, held = _resolve_item_to_cluster(
+        "bundle:fixture",
+        ids,
+        [],
+        {},
+        atoms,
+        {},
+        dict(key_to_id={}, norm_title_to_id={}),
+    )
+    assert set(members) == {"dev", "reserve"}
+    assert held == 1 and fold is None

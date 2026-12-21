@@ -73,6 +73,16 @@ async def test_compare_import_and_saved_by_position(combo):
         == (0 if combo else 50)
     )
 
+    for key in ("what_to_check", "footer"):
+        changed = deepcopy(saved)
+        for item in changed["items"]:
+            if key == "what_to_check":
+                item["card"]["what_to_check"][0] = "Changed instruction"
+            else:
+                item["card"]["footer_note"] = "Changed note"
+        test = compare_projection(**pinned(reviewed, frozen, changed))
+        assert test["mismatches"]["import_to_saved"][key] == 50
+
     draft = items[0]["card"]
     draft["preview_rows"].reverse()
     items[1]["card"]["title"] = "Changed title"

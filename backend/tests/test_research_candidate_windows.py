@@ -367,3 +367,37 @@ def test_tied_quota_cannot_displace_a_selected_pair(templates):
     )
     assert engine._final_lineups(pairs[:6], [triple], rows, 0) == [triple, *pairs[1:6]]
     assert engine._final_lineups(pairs, [triple], rows, 0) == pairs
+
+
+def test_inclusive_margin_without_extending_the_quoted_band(templates):
+    from tools.research_loop.stage_batches import _matches_leg
+
+    for kind, width, start, stop in [
+        ("G5a_contested_yardstick", 35, 220, 745),
+        ("G5b_longshot_yardstick", 30, 8, 90),
+    ]:
+        for i in range(start, stop):
+            a = dict(templates[0], p_market=i / 1000)
+            for delta in (-1, 0, 1):
+                b = dict(templates[1], p_market=(i + width + delta) / 1000)
+                assert engine._frame_match(kind, [a, b]) == (delta <= 0)
+    for i in range(1, 83):
+        a = dict(p_market=i / 100, volume_24h=8)
+        for delta in (-1, 0, 1):
+            b = dict(p_market=(i + 5 + delta) / 100, volume_24h=8)
+            assert _matches_leg(a, b, "prob") == (delta <= 0)
+
+
+def test_missing_volume_is_not_observed_zero():
+    from tools.research_loop.single_engine import E1_SingleStack, MarketItem
+
+    model = E1_SingleStack()
+    for i in range(100):
+        for volume, expected in ((None, 0), (0.0, 1), (1.0, 0)):
+            item = MarketItem(
+                "a", "title", "title", volume_24h=volume, p_market=(i + 0.5) / 100
+            )
+            features = model._build_feature_row(item, 0, 0, [])
+            assert (
+                features[model.feature_names.index("zero_vol24h_sleeper")] == expected
+            )

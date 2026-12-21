@@ -92,7 +92,13 @@ def compare_projection(*, reviewed, frozen, saved, pins):
                     "guess": "Great, keep, fix, dull, or drop this game card?",
                     "discover": "Great, keep, fix, dull, or drop this card?",
                 }.get(face["source"])
+                face["what_to_check"] = [
+                    "Would you want to see this card in Discover? Is it clear on one read?"
+                    if face["source"] == "discover"
+                    else "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
+                ]
             stored["instruction"] = item["prompt"]
+            stored["what_to_check"] = item["card"].get("what_to_check")
             changed = False
             for stage, left, right in (
                 ("review_to_import", expected, submitted),

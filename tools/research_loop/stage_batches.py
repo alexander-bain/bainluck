@@ -24,6 +24,7 @@ from .combo_engine import (
     _atom_prob,
     _build_candidate,
     _load_valid_atoms,
+    _within_margin,
     forbidden_pair,
     subject_tokens,
 )
@@ -301,7 +302,7 @@ def _matches_leg(a, b, method):
     volume = (float(a.get("volume_24h") or 0) + 1) / (
         float(b.get("volume_24h") or 0) + 1
     )
-    return 0.25 <= volume <= 4 and abs(score(a) - score(b)) <= margin
+    return 0.25 <= volume <= 4 and _within_margin(score(a), score(b), margin)
 
 
 def _build_matched_random_controls(

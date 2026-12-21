@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
+from unicodedata import category as unicode_category
 from unicodedata import normalize
 from zoneinfo import ZoneInfo
 
@@ -49,6 +50,11 @@ _META = (
 )
 
 
+def _visible_text(value):
+    cleaned = "".join(ch for ch in normalize("NFKC", value) if unicode_category(ch) != "Cf")
+    return " ".join(cleaned.casefold().split())
+
+
 def line(text, max_len=500, *, frozen=False):
     if (
         not isinstance(text, str)
@@ -75,7 +81,7 @@ def line(text, max_len=500, *, frozen=False):
         raise ValueError("placeholder display")
     if len(text) > max_len or text.endswith(("…", "...")):
         raise ValueError("overflow or clipped display")
-    folded = " ".join(normalize("NFKC", text).casefold().split())
+    folded = _visible_text(text)
     if any(tag in folded for tag in _META):
         raise ValueError("internal instructions in reader copy")
     return text
@@ -530,7 +536,7 @@ def visible_key(display):
     face = display["face"]
 
     def text(value):
-        return " ".join(normalize("NFKC", value or "").casefold().split())
+        return _visible_text(value or "")
 
     return (
         text(face["category"]),

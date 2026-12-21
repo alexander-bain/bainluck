@@ -23,6 +23,7 @@ import math
 import re
 import sqlite3
 import sys
+import unicodedata
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -293,7 +294,7 @@ def _has_past_date_in_title(title: str, as_of_dt: datetime.datetime) -> bool:
 
 
 def _norm_basic(text: str) -> str:
-    t = (text or "").lower().strip()
+    t = unicodedata.normalize("NFKC", text or "").casefold().strip()
     t = t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
     t = re.sub(r"[®™?.,!:;\"'()\[\]]+", " ", t)
     return re.sub(r"\s+", " ", t).strip()
@@ -309,6 +310,9 @@ def _make_alias_subject_id(text: str) -> str | None:
             continue
         if pat.search(t):
             return canon
+    # Avoid clipping a multi-word subject by spending the name budget
+    # on a leading question auxiliary or article.
+    t = _QUESTION_START_RE.sub("", t.strip(), count=1)
     # Fallback: first capitalized 2-word entity phrase if present
     m = re.search(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\b", t)
     if m:
@@ -492,21 +496,26 @@ def _inherit_splits(path, uf, positions, as_of):
         # Older registries stored only the full generated noun phrase. Carry
         # forward the additional conservative aliases without moving a split.
         for alias, cid in conn.execute(
-            "SELECT DISTINCT alias_subject_id,story_cluster_id FROM market_atoms WHERE alias_subject_id IS NOT NULL"
+            """SELECT alias_subject_id,story_cluster_id FROM market_atoms WHERE alias_subject_id IS NOT NULL
+            UNION SELECT s.primary_entity,m.story_cluster_id
+              FROM atom_semantics s JOIN market_atoms m USING(atom_id)
+              WHERE s.primary_entity IS NOT NULL AND lower(trim(s.primary_entity)) NOT IN ('','unknown')"""
         ):
             pos = previous[cid][0]
             for subject in subject_keys(alias):
                 digest = bytes.fromhex(sha256_json(["alias", subject]))
                 uf.union(pos, positions.setdefault(digest, pos))
-        return snapshot[0][0], previous
+        from .exposure import snapshot_exposures
+
+        return snapshot[0][0], previous, snapshot_exposures(conn)
 
 
 def _assign_stories(atoms, mkt_indices, uf, prior_warehouse, as_of):
     """Keep historical components connected even if their old bridge disappears."""
     positions = {}
-    predecessor, previous = None, {}
+    predecessor, previous, history = None, {}, set()
     if prior_warehouse is not None:
-        predecessor, previous = _inherit_splits(prior_warehouse, uf, positions, as_of)
+        predecessor, previous, history = _inherit_splits(prior_warehouse, uf, positions, as_of)
 
     market_position = {
         atoms[idx]["market_id"]: pos for pos, idx in enumerate(mkt_indices)
@@ -540,7 +549,10 @@ def _assign_stories(atoms, mkt_indices, uf, prior_warehouse, as_of):
 
     # The full historical map survives absences and later reappearances.
     rows = ((key, *splits[uf.find(pos)]) for key, pos in positions.items())
-    return predecessor, rows
+    if any(cid not in previous for _, cid in history):
+        raise StageError("Exposure missing from predecessor registry")
+    carried = sorted({(g, splits[uf.find(previous[cid][0])][0]) for g, cid in history})
+    return predecessor, rows, carried
 
 
 def atomize_catalog(
@@ -553,7 +565,7 @@ def atomize_catalog(
 ) -> dict[str, Any]:
     """Create one immutable inventory. Supply its predecessor to carry earlier splits.
 
-    The only transitive state carried over is opaque identity membership. The
+    Only opaque identity membership and grader-specific exclusions carry over. The
     predecessor is never mutated or used to initialize a new spend allowance.
     """
     warehouse_db_path = warehouse_path(warehouse_db_path)
@@ -910,7 +922,7 @@ def atomize_catalog(
 
     if not mkt_indices:
         raise StageError("Cannot commit an empty inventory")
-    predecessor, membership = _assign_stories(
+    predecessor, membership, carried = _assign_stories(
         atoms, mkt_indices, uf, prior_warehouse, as_of_dt
     )
     distinct_clusters = {a["story_cluster_id"] for a in atoms}
@@ -1048,6 +1060,9 @@ def atomize_catalog(
             }
             now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
             if predecessor is not None:
+                summary["prior_offers_digest"] = sha256_json(carried)
+                conn.execute("INSERT INTO run_metadata VALUES(?,?,?)",
+                             ("prior_offers_v1", json.dumps(carried), now_iso))
                 conn.execute(
                     "INSERT INTO run_metadata VALUES(?,?,?)",
                     ("prior_snapshot_id", json.dumps(predecessor), now_iso),

@@ -7,7 +7,7 @@ import sqlite3
 import unicodedata
 
 QUESTION_START_RE = re.compile(
-    r"^(?:will|does|do|is|can|has|are|would|have)\s", re.IGNORECASE
+    r"^(?:will|does|do|is|can|has|are|would|have|could|should|might|may)\s+(?:the\s+)?", re.IGNORECASE
 )
 
 

@@ -618,10 +618,12 @@ def _resolve_item_to_cluster(
     """Resolve an item to (atom_ids, market_ids, story_cluster_id, cv_fold, is_sealed_eval)."""
     resolved_atoms: list[str] = []
     resolved_mids = list(market_ids)
+    reserved = False
     cluster_info: tuple[str, str, int | None, int] | None = None
 
     if item_key in atom_by_key:
         info = atom_by_key[item_key]
+        reserved |= bool(info[3])
         resolved_atoms.append(info[0])
         cluster_info = info
         if not resolved_mids and item_key in hist["key_to_id"]:
@@ -635,6 +637,7 @@ def _resolve_item_to_cluster(
     for mid in resolved_mids:
         if mid in atom_by_mid:
             info = atom_by_mid[mid]
+            reserved |= bool(info[3])
             if info[0] not in resolved_atoms:
                 resolved_atoms.append(info[0])
             if cluster_info is None:
@@ -644,6 +647,7 @@ def _resolve_item_to_cluster(
         nt = _norm_title(t)
         if nt in atom_by_title:
             info = atom_by_title[nt]
+            reserved |= bool(info[3])
             if info[0] not in resolved_atoms:
                 resolved_atoms.append(info[0])
             if cluster_info is None:
@@ -658,8 +662,8 @@ def _resolve_item_to_cluster(
             resolved_atoms,
             resolved_mids,
             cluster_info[1],
-            cluster_info[2],
-            cluster_info[3],
+            None if reserved else cluster_info[2],
+            int(reserved),
         )
 
     # Deterministic fallback cluster for historical/unmatched items.

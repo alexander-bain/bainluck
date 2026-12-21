@@ -390,6 +390,16 @@ def _format_salient_num(unit: str | None, val: float | None) -> str:
     return f"{label_num}{u}" if u == "%" else f"{label_num} {u}".strip()
 
 
+def _within_margin(a, b, margin):
+    """Compare the quoted decimal endpoints, including the exact boundary."""
+    from decimal import Decimal
+
+    gap = abs(a - b)
+    if abs(gap - margin) > 1e-14:
+        return gap < margin
+    return abs(Decimal(str(a)) - Decimal(str(b))) <= Decimal(str(margin))
+
+
 def _atom_prob(m: dict[str, Any]) -> float:
     p = m.get("p_market")
     if p is None:
@@ -1302,7 +1312,7 @@ def _gen_g5_orthogonal_yardstick(
         tried = 0
         for j in range(i + 1, len(contested)):
             b = contested[j]
-            if _atom_prob(b) - pa > 0.035:
+            if not _within_margin(_atom_prob(b), pa, 0.035):
                 break
             if b.get("macro_domain") == da:
                 continue
@@ -1342,7 +1352,7 @@ def _gen_g5_orthogonal_yardstick(
         tried = 0
         for j in range(i + 1, len(longshots)):
             b = longshots[j]
-            if _atom_prob(b) - pa > 0.03:
+            if not _within_margin(_atom_prob(b), pa, 0.03):
                 break
             if b.get("macro_domain") == da:
                 continue
@@ -1584,7 +1594,7 @@ def _frame_match(generator, members):
         if generator.startswith("G5"):
             width = 0.035 if generator.startswith("G5a") else 0.030
             return (
-                probs[0] - probs[1] <= width
+                _within_margin(_atom_prob(a), _atom_prob(b), width)
                 and len(domains) == 2
                 and len(predicates) == 2
                 and all(gen.startswith("G5") for gen, _ in shared)

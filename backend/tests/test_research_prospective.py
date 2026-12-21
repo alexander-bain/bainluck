@@ -409,6 +409,12 @@ def test_factorial_and_same_snapshot_discover(warehouse, tmp_path, graded_compon
                     c["display"]["prompt"] = f"item {style} {level} {n}"
                     _face(c["display"])
                     cards.append(c)
+    assert not pro._position_balance(cards, 4)
+    for start in range(8, len(cards), 16):
+        cards[start:start+8] = reversed(cards[start:start+8])
+    for pos, c in enumerate(cards, 1):
+        c["position"] = pos
+    assert pro._position_balance(cards, 4)
     for i in range(2):
         cards.append(
             {
@@ -456,6 +462,7 @@ def test_factorial_and_same_snapshot_discover(warehouse, tmp_path, graded_compon
             discover_snapshot_id="fixture",
             discover_display_sha256=sha256_json(c["display"][side]),
         )
+        c["predictions"]["E1_SingleStack"] = c["predictions"].pop("model")
         duels.append(c)
     from tools.research_loop import discover_observation as observed
 
@@ -472,6 +479,15 @@ def test_factorial_and_same_snapshot_discover(warehouse, tmp_path, graded_compon
     assert observed.observe(warehouse, tmp_path / "page") == result
     assert result["observed"] == 3 and result["eligible"] == 2
     assert result["excluded"] == {"game": 1}
+    from copy import deepcopy
+
+    wrong_model = deepcopy(duels)
+    wrong_model[0]["predictions"] = {"B1_Discover_Incumbent": wrong_model[0]["predictions"]["E1_SingleStack"]}
+    with pytest.raises(ValueError, match="missing challenger forecast"):
+        pro.freeze_batch(
+            warehouse, tmp_path, batch=5, size=2,
+            plan_path=write(tmp_path / "unattributed", make_plan(5, cards=wrong_model, observation=digest)),
+        )
     invalid = [duels[0], {**duels[1], "discover_snapshot_id": "other"}]
     with pytest.raises(ValueError):
         pro.freeze_batch(
@@ -1335,6 +1351,12 @@ def test_factorial_requires_independent_visible_treatments(
         def design(rows):
             pro._design(conn, warehouse, make_plan(4, cards=rows), rows, 4)
 
+        with pytest.raises(ValueError, match="unbalanced factorial positions"):
+            design(cards)
+        for start in range(8, len(cards), 16):
+            cards[start:start+8] = reversed(cards[start:start+8])
+        for pos, row in enumerate(cards, 1):
+            row["position"] = pos
         design(cards)
         hidden = deepcopy(cards)
         for row in hidden:
@@ -1407,3 +1429,14 @@ def test_control_success_cannot_improve_structured_ranking_or_coverage():
     result = partial["structured_by_shape"]["pair"]["models"]["model"]
     assert result["great_rest_probability_auc"] is None
     assert result["great_rest_utility_auc"] == 0.5
+
+
+def test_balanced_totals_do_not_prove_balanced_duel_order():
+    cards = [
+        dict(position=i, discover_side="right" if i <= 10 else "left")
+        for i in range(1, 21)
+    ]
+    assert not pro._position_balance(cards, 5)
+    for i, c in enumerate(cards):
+        c["discover_side"] = "right" if i % 2 else "left"
+    assert pro._position_balance(cards[::-1], 5)
