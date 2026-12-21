@@ -760,21 +760,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
-        const hasMismatch =
-          answerPayload?.status !== "ok" ||
-          (answerPayload.batch_id !== undefined && answerPayload.batch_id !== batchDetail.batch_id) ||
-          (answerPayload.item_key !== undefined && answerPayload.item_key !== item.item_key) ||
-          (answerPayload.position !== undefined && answerPayload.position !== item.position) ||
-          (answerPayload.answer !== undefined && answerPayload.answer !== answer);
-        const missingEchoFields =
-          answerPayload?.batch_id !== batchDetail.batch_id ||
-          answerPayload?.item_key !== item.item_key ||
-          answerPayload?.position !== item.position ||
-          answerPayload?.answer !== answer;
         if (
-          hasMismatch ||
-          ((inInbox || comparing || isRevision) && missingEchoFields) ||
-          (comparing && (answerPayload?.surface !== FUN_SURFACE || (answerPayload?.comparison_omit ?? null) !== comparisonOmit))
+          (inInbox || comparing || isRevision) &&
+          (answerPayload?.status !== "ok" ||
+            answerPayload.batch_id !== batchDetail.batch_id ||
+            (comparing &&
+              (answerPayload.surface !== FUN_SURFACE ||
+                (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
+            answerPayload.item_key !== item.item_key ||
+            answerPayload.position !== item.position ||
+            answerPayload.answer !== answer)
         ) {
           setError("Could not verify this answer. Try again or reload the inbox.");
           return;

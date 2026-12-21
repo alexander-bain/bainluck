@@ -551,7 +551,18 @@ describe("#16314 Back / Undo on /grade/label", () => {
             : {}),
         });
       }
-      return jsonRes({ batch_id: INVENTED_BATCH_ID, total_items: items.length, done_count: items.length, answer_counts: {} });
+      return jsonRes({
+        batch_id: INVENTED_BATCH_ID,
+        total_items: items.length,
+        done_count: items.length,
+        answer_counts: {},
+        check_performance: {
+          planted_seen: 0,
+          planted_caught: 0,
+          known_clean_seen: 0,
+          known_clean_right: 0,
+        },
+      });
     }) as typeof fetch;
 
     const container = document.createElement("div");
@@ -587,14 +598,23 @@ describe("#16314 Back / Undo on /grade/label", () => {
       expect(container.textContent).toContain("Orchard Festival Attendance");
       expect(submitted).toHaveLength(1);
 
-      // Mismatched 200 echo on card 2 must NOT advance and must show error
-      mismatchEcho = true;
+      // Initial save on card 2 succeeds; then step back and test mismatched 200 echo on revision (revise=true)
       await act(async () => {
         findChoiceButton(container, "Keep").click();
       });
       await flushEffects();
+      await act(async () => {
+        (container.querySelector('[data-testid="label-summary-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      mismatchEcho = true;
+      await act(async () => {
+        findChoiceButton(container, "Drop").click();
+      });
+      await flushEffects();
       expect(container.textContent).toContain("Orchard Festival Attendance");
       expect(container.textContent).toContain("Could not verify this answer");
+      expect(findChoiceButton(container, "Keep").getAttribute("aria-pressed")).toBe("true");
     } finally {
       await act(async () => {
         root.unmount();

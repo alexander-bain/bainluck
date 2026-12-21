@@ -4817,9 +4817,10 @@ async def post_unified_label_answer(
 
     note = (body.note or "").strip() or None
     credit: dict[str, Any] = {}
-    if body.revise and (
+    is_check_item = bool(
         item.get("is_check") or item.get("check_kind") in ("planted", "known_clean")
-    ):
+    )
+    if body.revise and is_check_item:
         raise HTTPException(status_code=422, detail="Check cards cannot be revised.")
     existing_rows = (
         await db.execute(
@@ -4846,7 +4847,9 @@ async def post_unified_label_answer(
             await cu_inbox_service.commit_answer(db)
     elif existing_rows:
         latest = existing_rows[0]
-        if latest.grade != encoded_grade or latest.note != note:
+        if latest.grade == encoded_grade and latest.note == note:
+            credit = await cu_inbox_service.ordinary_credit(db, request, body, item, latest)
+        elif not is_check_item:
             raise HTTPException(status_code=409, detail="Card already graded.")
     else:
         grade = build_ranking_grade(
@@ -5980,12 +5983,15 @@ async def export_unified_label_answers_with_keys(
         game_meta = _parse_game_card_answer_meta(sid, ikey)
         if game_meta is not None:
             entry.update(game_meta)
-        dedupe_key = (str(r.surface or ""), sid, str(r.grader or "").lower(), ikey)
-        prev_idx = deduped_indices.get(dedupe_key)
-        if prev_idx is not None:
-            exported[prev_idx] = entry
+        if clean_batch is not None and r.surface != SURFACE_LABEL_OUTSIDE_100:
+            dedupe_key = (str(r.surface or ""), sid, str(r.grader or "").lower(), ikey)
+            prev_idx = deduped_indices.get(dedupe_key)
+            if prev_idx is not None:
+                exported[prev_idx] = entry
+            else:
+                deduped_indices[dedupe_key] = len(exported)
+                exported.append(entry)
         else:
-            deduped_indices[dedupe_key] = len(exported)
             exported.append(entry)
 
     return {
