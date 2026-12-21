@@ -9,6 +9,9 @@ import {
   WAVE_FIVE_COMBO_GROUP_ORDER,
   WAVE_FIVE_DISCOVER_GROUP_ORDER,
   WAVE_FIVE_FAMILY_ORDER,
+  WAVE_SIX_COMBO_GROUP_ORDER,
+  WAVE_SIX_DISCOVER_GROUP_ORDER,
+  WAVE_SIX_STRATA_ORDER,
   WAVE_FOUR_COMBO_GROUP_ORDER,
   WAVE_FOUR_DISCOVER_GROUP_ORDER,
   WAVE_FOUR_FAMILY_ORDER,
@@ -24,6 +27,7 @@ import {
   singlesStudyTruth,
   waveFiveStudyTruth,
   waveFourStudyTruth,
+  waveSixStudyTruth,
   waveThreeStudyTruth,
   type CombinationsStudy,
   type UnreservedCombinationRound,
@@ -102,6 +106,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
   const w3Truth = waveThreeStudyTruth(study);
   const w4Truth = waveFourStudyTruth(study);
   const w5Truth = waveFiveStudyTruth(study);
+  const w6Truth = waveSixStudyTruth(study);
   const c = study.component_check;
   const w3 = study.wave_three_prospective;
   const w3d = w3.discover;
@@ -112,12 +117,17 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
   const w5 = study.wave_five_prospective;
   const w5d = w5.discover;
   const w5c = w5.combinations;
+  const w6 = study.wave_six_prospective;
+  const w6d = w6.discover;
+  const w6c = w6.combinations;
   const W3 = COPY.waveThree;
   const W4 = COPY.waveFour;
   const W5 = COPY.waveFive;
+  const W6 = COPY.waveSix;
   const f3 = makeFormatters(w3Truth);
   const f4 = makeFormatters(w4Truth);
   const f5 = makeFormatters(w5Truth);
+  const f6 = makeFormatters(w6Truth);
   const legacyMissedTotal =
     w3d.ranking.great_outside_old_screen +
     w4d.ranking.great_outside_old_screen +
@@ -1146,6 +1156,430 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
           </div>
         </div>
 
+        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-six">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="text-caption-strong text-text-primary">{W6.heading}</h3>
+            <a
+              href={w6Truth.source.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-micro text-accent-brand hover:underline"
+            >
+              {W6.sourceLinkLabel}
+            </a>
+          </div>
+          <p className="text-caption text-text-secondary">
+            {W6.leadBefore} {f6.num(w6d.overall.total)} {W6.leadMiddle} {f6.num(w6c.overall.total)}{" "}
+            {W6.leadAfter} {f6.num(w6.cumulative_cards)} {W6.leadEnd}
+          </p>
+
+          <div className="space-y-2">
+            <h4 className="text-caption-strong text-text-primary">{W6.discoverHeading}</h4>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left" data-testid="evals-wave-six-discover">
+                <thead>
+                  <tr className="border-b border-surface-border text-micro text-text-secondary">
+                    <th scope="col" className="py-2 pr-3 font-medium">{W3.colGroup}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colTotal}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colGreat}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colKeep}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colDull}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{W3.colPlayable}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{W3.colGreatShare}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr data-w6-discover-row="overall">
+                    <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-medium text-text-primary whitespace-nowrap">
+                      {W3.overallRow}
+                    </th>
+                    <CountCell value={w6d.overall.total} truth={w6Truth} />
+                    <CountCell value={w6d.overall.great} truth={w6Truth} />
+                    <CountCell value={w6d.overall.keep} truth={w6Truth} />
+                    <CountCell value={w6d.overall.dull} truth={w6Truth} />
+                    <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                      {f6.num(greatOrKeepCount(w6d.overall))} ({f6.pct(greatOrKeepCount(w6d.overall), w6d.overall.total)})
+                    </td>
+                    <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                      {f6.pct(w6d.overall.great, w6d.overall.total)}
+                    </td>
+                  </tr>
+                  {WAVE_SIX_DISCOVER_GROUP_ORDER.map((groupId) => {
+                    const row = w6d.groups[groupId];
+                    const playable = greatOrKeepCount(row);
+                    return (
+                      <tr key={groupId} data-w6-discover-row={groupId}>
+                        <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                          {W6.discoverGroupLabels[groupId]}
+                        </th>
+                        <CountCell value={row.total} truth={w6Truth} />
+                        <CountCell value={row.great} truth={w6Truth} />
+                        <CountCell value={row.keep} truth={w6Truth} />
+                        <CountCell value={row.dull} truth={w6Truth} />
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f6.num(playable)} ({f6.pct(playable, row.total)})
+                        </td>
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f6.pct(row.great, row.total)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="space-y-1.5">
+              <h5 className="text-micro font-medium text-text-secondary">{W4.layoutsHeading}</h5>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left" data-testid="evals-wave-six-layouts">
+                  <thead>
+                    <tr className="border-b border-surface-border text-micro text-text-secondary">
+                      <th scope="col" className="py-1.5 pr-3 font-medium">{W4.colLayout}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colTotal}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colGreat}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colKeep}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colDull}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{W3.colPlayable}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{W3.colGreatShare}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {WAVE_FOUR_LAYOUT_ORDER.map((layoutId) => {
+                      const row = w6d.layouts[layoutId];
+                      const playable = greatOrKeepCount(row);
+                      return (
+                        <tr key={layoutId} data-w6-layout-row={layoutId}>
+                          <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                            {W4.layoutLabels[layoutId]}
+                          </th>
+                          <CountCell value={row.total} truth={w6Truth} />
+                          <CountCell value={row.great} truth={w6Truth} />
+                          <CountCell value={row.keep} truth={w6Truth} />
+                          <CountCell value={row.dull} truth={w6Truth} />
+                          <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                            {f6.num(playable)} ({f6.pct(playable, row.total)})
+                          </td>
+                          <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                            {f6.pct(row.great, row.total)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <h5 className="text-micro font-medium text-text-secondary">{W6.freshVsArchivedHeading}</h5>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left" data-testid="evals-wave-six-discover-freshness">
+                  <thead>
+                    <tr className="border-b border-surface-border text-micro text-text-secondary">
+                      <th scope="col" className="py-1.5 pr-3 font-medium">{W6.colCohort}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colGreat}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{W3.colPlayable}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(
+                      [
+                        ["fresh", W6.freshLabel, w6d.fresh_vs_archived.fresh],
+                        ["archived", W6.archivedLabel, w6d.fresh_vs_archived.archived],
+                      ] as const
+                    ).map(([id, label, row]) => (
+                      <tr key={id} data-w6-discover-cohort={id}>
+                        <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                          {label}
+                        </th>
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f6.num(row.great)} {W3.ofWord} {f6.num(row.total)}
+                        </td>
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f6.num(greatOrKeepCount(row))} {W3.ofWord} {f6.num(row.total)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-caption">
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statFreshVsRandomGreat}</dt>
+                <dd className="text-text-primary font-medium">{f6.pVal(w6d.fisher_p.fresh_vs_random_great)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statFreshVsRandomPlayable}</dt>
+                <dd className="text-text-primary font-medium">{f6.pVal(w6d.fisher_p.fresh_vs_random_playable)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statTopVsRandomPlayable}</dt>
+                <dd className="text-text-primary font-medium">{f6.pVal(w6d.fisher_p.top_vs_random_playable)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W4.statModelAucGreat}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6d.ranking.auc_great_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W4.statModelAucPlayable}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6d.ranking.auc_playable_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W5.statBrierGreatModel}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6d.ranking.brier_great_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W4.statAllAucGreat}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6d.ranking.auc_great_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W4.statAllAucPlayable}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6d.ranking.auc_playable_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W5.statBrierGreatAll}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6d.ranking.brier_great_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5 sm:col-span-2 lg:col-span-3">
+                <dt className="text-micro text-text-secondary">{W3.statExactGrade}</dt>
+                <dd className="text-text-primary font-medium">
+                  {f6.num(w6d.ranking.exact_correct)} {W3.ofWord} {f6.num(w6d.ranking.exact_total)} ({f6.wholePct(w6d.ranking.exact_correct, w6d.ranking.exact_total)})
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          <div className="space-y-2">
+            <h4 className="text-caption-strong text-text-primary">{W6.combosHeading}</h4>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left" data-testid="evals-wave-six-combos">
+                <thead>
+                  <tr className="border-b border-surface-border text-micro text-text-secondary">
+                    <th scope="col" className="py-2 pr-3 font-medium">{W3.colGroup}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colTotal}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colGreat}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colKeep}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colDull}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{W3.colPlayable}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{W3.colGreatShare}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr data-w6-combo-row="overall">
+                    <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-medium text-text-primary whitespace-nowrap">
+                      {W3.overallRow}
+                    </th>
+                    <CountCell value={w6c.overall.total} truth={w6Truth} />
+                    <CountCell value={w6c.overall.great} truth={w6Truth} />
+                    <CountCell value={w6c.overall.keep} truth={w6Truth} />
+                    <CountCell value={w6c.overall.dull} truth={w6Truth} />
+                    <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                      {f6.num(greatOrKeepCount(w6c.overall))} ({f6.pct(greatOrKeepCount(w6c.overall), w6c.overall.total)})
+                    </td>
+                    <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                      {f6.pct(w6c.overall.great, w6c.overall.total)}
+                    </td>
+                  </tr>
+                  {WAVE_SIX_COMBO_GROUP_ORDER.map((groupId) => {
+                    const row = w6c.groups[groupId];
+                    const playable = greatOrKeepCount(row);
+                    return (
+                      <tr key={groupId} data-w6-combo-row={groupId}>
+                        <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                          {W6.comboGroupLabels[groupId]}
+                        </th>
+                        <CountCell value={row.total} truth={w6Truth} />
+                        <CountCell value={row.great} truth={w6Truth} />
+                        <CountCell value={row.keep} truth={w6Truth} />
+                        <CountCell value={row.dull} truth={w6Truth} />
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f6.num(playable)} ({f6.pct(playable, row.total)})
+                        </td>
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f6.pct(row.great, row.total)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="space-y-1.5">
+              <h5 className="text-micro font-medium text-text-secondary">{W6.strataHeading}</h5>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left" data-testid="evals-wave-six-strata">
+                  <thead>
+                    <tr className="border-b border-surface-border text-micro text-text-secondary">
+                      <th scope="col" className="py-1.5 pr-3 font-medium">{W6.colStratum}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colGreat}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colKeep}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colDull}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{W6.colModelPlayable}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{W6.colControlPlayable}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {WAVE_SIX_STRATA_ORDER.map((stratumId) => {
+                      const s = w6c.option_strata[stratumId];
+                      const modelPlayable = greatOrKeepCount(s.model);
+                      const controlPlayable = greatOrKeepCount(s.control);
+                      return (
+                        <tr key={stratumId} data-w6-stratum-row={stratumId}>
+                          <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                            {W6.strataLabels[stratumId]}
+                          </th>
+                          <CountCell value={s.model.great} truth={w6Truth} />
+                          <CountCell value={s.model.keep} truth={w6Truth} />
+                          <CountCell value={s.model.dull} truth={w6Truth} />
+                          <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                            {f6.num(modelPlayable)} {W3.ofWord} {f6.num(s.model.total)} ({f6.pct(modelPlayable, s.model.total)})
+                          </td>
+                          <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                            {f6.num(controlPlayable)} {W3.ofWord} {f6.num(s.control.total)} ({f6.pct(controlPlayable, s.control.total)})
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <h5 className="text-micro font-medium text-text-secondary">{W6.freshVsArchivedHeading}</h5>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left" data-testid="evals-wave-six-combos-freshness">
+                  <thead>
+                    <tr className="border-b border-surface-border text-micro text-text-secondary">
+                      <th scope="col" className="py-1.5 pr-3 font-medium">{W6.colCohort}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colGreat}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{W3.colPlayable}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(
+                      [
+                        ["fresh", W6.freshLabel, w6c.fresh_vs_archived_model.fresh],
+                        ["archived", W6.archivedLabel, w6c.fresh_vs_archived_model.archived],
+                      ] as const
+                    ).map(([id, label, row]) => (
+                      <tr key={id} data-w6-combo-cohort={id}>
+                        <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                          {label}
+                        </th>
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f6.num(row.great)} {W3.ofWord} {f6.num(row.total)}
+                        </td>
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f6.num(greatOrKeepCount(row))} {W3.ofWord} {f6.num(row.total)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <p className="text-micro text-text-secondary">{W6.rankingNote}</p>
+            <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-caption">
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statModelVsControlPlayable}</dt>
+                <dd className="text-text-primary font-medium">{f6.pVal(w6c.fisher_p.model_vs_control_playable)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statPairsVsControlPlayable}</dt>
+                <dd className="text-text-primary font-medium">{f6.pVal(w6c.fisher_p.pairs_model_vs_control_playable)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W3.statExactGrade}</dt>
+                <dd className="text-text-primary font-medium">
+                  {f6.num(w6c.ranking.exact_correct)} {W3.ofWord} {f6.num(w6c.ranking.exact_total)} ({f6.wholePct(w6c.ranking.exact_correct, w6c.ranking.exact_total)})
+                </dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statRubricGreatModel}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6c.ranking.rubric_auc_great_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statRubricPlayableModel}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6c.ranking.rubric_auc_playable_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statModelGreatModel}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6c.ranking.model_auc_great_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statModelPlayableModel}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6c.ranking.model_auc_playable_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statRubricGreatAll}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6c.ranking.rubric_auc_great_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statRubricPlayableAll}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6c.ranking.rubric_auc_playable_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statModelGreatAll}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6c.ranking.model_auc_great_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W6.statModelPlayableAll}</dt>
+                <dd className="text-text-primary font-medium">{f6.dec(w6c.ranking.model_auc_playable_all)}</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div className="space-y-1.5">
+            <h4 className="text-caption-strong text-text-primary">{W6.topicHeading}</h4>
+            <p className="text-micro text-text-secondary">{W6.topicNote}</p>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left" data-testid="evals-wave-six-topics">
+                <thead>
+                  <tr className="border-b border-surface-border text-micro text-text-secondary">
+                    <th scope="col" className="py-1.5 pr-3 font-medium">{W6.colTopicGroup}</th>
+                    <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colTotal}</th>
+                    <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colGreat}</th>
+                    <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colKeep}</th>
+                    <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colDull}</th>
+                    <th scope="col" className="px-2 py-1.5 font-medium">{W6.colDullShare}</th>
+                    <th scope="col" className="px-2 py-1.5 font-medium">{W3.colPlayable}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(
+                    [
+                      ["low_interest", W6.lowInterestLabel, w6.topic_diagnostic.low_interest],
+                      ["mainstream", W6.mainstreamLabel, w6.topic_diagnostic.mainstream],
+                    ] as const
+                  ).map(([id, label, row]) => (
+                    <tr key={id} data-w6-topic-row={id}>
+                      <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                        {label}
+                      </th>
+                      <CountCell value={row.total} truth={w6Truth} />
+                      <CountCell value={row.great} truth={w6Truth} />
+                      <CountCell value={row.keep} truth={w6Truth} />
+                      <CountCell value={row.dull} truth={w6Truth} />
+                      <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                        {f6.pct(row.dull, row.total)}
+                      </td>
+                      <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                        {f6.num(greatOrKeepCount(row))} {W3.ofWord} {f6.num(row.total)} ({f6.pct(greatOrKeepCount(row), row.total)})
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
         <div className="space-y-2 rounded-lg border border-surface-border bg-surface-elevated p-4" data-testid="evals-three-wave-summary">
           <h3 className="text-caption-strong text-text-primary">{W5.trajectoryHeading}</h3>
           <p className="text-caption text-text-primary">
@@ -1203,6 +1637,14 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
             className="text-accent-brand hover:underline"
           >
             {W5.sourceLinkLabel}
+          </a>
+          <a
+            href={w6Truth.source.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent-brand hover:underline"
+          >
+            {W6.sourceLinkLabel}
           </a>
         </p>
       </div>

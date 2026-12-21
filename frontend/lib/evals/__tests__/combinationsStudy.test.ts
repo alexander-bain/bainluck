@@ -10,6 +10,7 @@ import {
   singlesStudyTruth,
   waveFiveStudyTruth,
   waveFourStudyTruth,
+  waveSixStudyTruth,
   waveThreeStudyTruth,
 } from "@/lib/evals/combinationsStudy";
 
@@ -97,6 +98,18 @@ describe("loadCombinationsStudy", () => {
     expect(w5Truth.kind).toBe("last_run");
     expect(w5Truth.asOf).toBe(COMBINATIONS_RAW.as_of);
     expect(w5Truth.source.href).toContain("/issues/14083#issuecomment-7927062938");
+
+    const w6 = study!.wave_six_prospective;
+    expect(w6.cumulative_cards).toBe(650);
+    expect(w6.discover.overall).toEqual({ total: 50, great: 16, keep: 22, fix: 0, dull: 12, drop: 0 });
+    expect(w6.combinations.overall).toEqual({ total: 50, great: 4, keep: 13, fix: 0, dull: 33, drop: 0 });
+    expect(w6.topic_diagnostic.low_interest).toEqual({ total: 13, great: 0, keep: 2, dull: 11 });
+    expect(w6.topic_diagnostic.mainstream).toEqual({ total: 87, great: 20, keep: 33, dull: 34 });
+
+    const w6Truth = waveSixStudyTruth(study!);
+    expect(w6Truth.kind).toBe("last_run");
+    expect(w6Truth.asOf).toBe(COMBINATIONS_RAW.as_of);
+    expect(w6Truth.source.href).toContain("/issues/14083#issuecomment-7927740810");
   });
 
   it("formats aggregate percentages and small p-values accurately", () => {
@@ -108,6 +121,10 @@ describe("loadCombinationsStudy", () => {
     expect(formatPValue(0.00001)).toBe("0.00001");
     expect(formatPValue(0.00033)).toBe("0.00033");
     expect(formatPValue(0.046)).toBe("0.046");
+    expect(formatPValue(0.009)).toBe("0.0090");
+    expect(formatPValue(0.0084)).toBe("0.0084");
+    expect(formatPValue(0.0022)).toBe("0.0022");
+    expect(formatPValue(0.000047)).toBe("0.000047");
     expect(formatPValue(0.000063)).toBe("0.000063");
   });
 
@@ -253,5 +270,19 @@ describe("loadCombinationsStudy", () => {
       badW4.wave_four_prospective.discover.ranking.top_twenty = block;
       expect(loadCombinationsStudy(badW4)).toBeNull();
     }
+  });
+
+  it("rejects inconsistent Wave 6 strata ratio, topics, and cumulative totals", () => {
+    const badRatio = cloneRaw();
+    badRatio.wave_six_prospective.combinations.option_strata.pairs.control.total = 5;
+    expect(loadCombinationsStudy(badRatio)).toBeNull();
+
+    const badTopic = cloneRaw();
+    badTopic.wave_six_prospective.topic_diagnostic.low_interest.dull = 10;
+    expect(loadCombinationsStudy(badTopic)).toBeNull();
+
+    const badCum = cloneRaw();
+    badCum.wave_six_prospective.cumulative_cards = 600;
+    expect(loadCombinationsStudy(badCum)).toBeNull();
   });
 });

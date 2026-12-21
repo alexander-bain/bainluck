@@ -15,6 +15,7 @@ import {
   otherCount,
   waveFiveStudyTruth,
   waveFourStudyTruth,
+  waveSixStudyTruth,
   waveThreeStudyTruth,
   type CombinationsStudy,
 } from "@/lib/evals/combinationsStudy";
@@ -245,11 +246,13 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
   const w3Truth = waveThreeStudyTruth(study);
   const w4Truth = waveFourStudyTruth(study);
   const w5Truth = waveFiveStudyTruth(study);
+  const w6Truth = waveSixStudyTruth(study);
   const C = TOPIC_COPY.combining;
   const c = study.component_check;
   const w3 = study.wave_three_prospective;
   const w4 = study.wave_four_prospective;
   const w5 = study.wave_five_prospective;
+  const w6 = study.wave_six_prospective;
   const renderNum = (figTruth: FigureTruth, value: number, className = "") => (
     <Figure truth={figTruth} value={String(value)} className={className}>
       {value.toLocaleString("en-US")}
@@ -259,6 +262,7 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
   const n3 = (value: number, className = "") => renderNum(w3Truth, value, className);
   const n4 = (value: number, className = "") => renderNum(w4Truth, value, className);
   const n5 = (value: number, className = "") => renderNum(w5Truth, value, className);
+  const n6 = (value: number, className = "") => renderNum(w6Truth, value, className);
   const renderDec = (figTruth: FigureTruth, value: number, className = "") => (
     <Figure truth={figTruth} value={String(value)} className={className}>
       {value.toFixed(3)}
@@ -424,6 +428,39 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
           </li>
         </ul>
         <p className="text-micro text-text-secondary">{C.waveFiveExhaustionNote}</p>
+      </div>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1.5" data-combining-wave-six="">
+        <h4 className="text-caption-strong text-text-primary">{C.waveSixHeading}</h4>
+        <p className="text-caption text-text-secondary">
+          {C.waveSixLeadBefore} {n6(w6.cumulative_cards, "text-text-primary")}{" "}
+          {C.waveSixLeadAfter}
+        </p>
+        <ul className="space-y-1 text-caption text-text-secondary">
+          <li>
+            <span className="font-medium text-text-primary">{C.waveSixDiscoverLabel}</span>{" "}
+            {n6(w6.discover.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n6(greatOrKeepCount(w6.discover.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n6(w6.discover.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
+            {C.waveSixFreshNoteBefore}{" "}
+            {n6(w6.discover.groups.fresh_post_archive.great, "text-text-primary")} {C.waveThreeOf}{" "}
+            {n6(w6.discover.groups.fresh_post_archive.total)} {C.waveSixFreshNoteMiddle}{" "}
+            {n6(greatOrKeepCount(w6.discover.groups.fresh_post_archive), "text-text-primary")} {C.waveThreeOf}{" "}
+            {n6(w6.discover.groups.fresh_post_archive.total)} {C.waveSixFreshNoteAfter}
+          </li>
+          <li>
+            <span className="font-medium text-text-primary">{C.waveSixComboLabel}</span>{" "}
+            {n6(w6.combinations.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n6(greatOrKeepCount(w6.combinations.groups.model_candidates), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n6(w6.combinations.groups.model_candidates.total)} {C.waveThreeKeepOrGreat}.
+          </li>
+        </ul>
+        <p className="text-micro text-text-secondary">
+          {C.waveSixTopicNoteBefore}{" "}
+          {n6(w6.topic_diagnostic.low_interest.dull, "text-text-primary")} {C.waveThreeOf}{" "}
+          {n6(w6.topic_diagnostic.low_interest.total)} {C.waveSixTopicNoteMiddle}{" "}
+          {n6(greatOrKeepCount(w6.topic_diagnostic.mainstream), "text-text-primary")} {C.waveThreeOf}{" "}
+          {n6(w6.topic_diagnostic.mainstream.total)} {C.waveSixTopicNoteAfter}
+        </p>
       </div>
       <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1" data-combining-trajectory="">
         <h4 className="text-caption-strong text-text-primary">{C.waveFiveTrajectoryHeading}</h4>
