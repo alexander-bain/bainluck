@@ -587,6 +587,7 @@ nonisolated struct UnifiedLabelAnswerRequest14562: Codable, Sendable, Equatable 
     var elapsedMs: Int? = nil
     var previewReceipt: String? = nil
     var playedReason: String? = nil
+    var displayedTitleSha256: String? = nil
 }
 
 nonisolated struct UnifiedLabelAnswerResponse14562: Codable, Sendable, Equatable {

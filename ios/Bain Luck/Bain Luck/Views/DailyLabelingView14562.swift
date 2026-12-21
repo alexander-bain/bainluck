@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import SwiftUI
 
 @MainActor
@@ -547,6 +548,14 @@ final class DailyLabelingViewModel14562: ObservableObject {
                 maxScalars: DailyLabelFixReasons14562.maxNoteLength
             )
         }()
+        let displayedTitleSha256: String? = {
+            guard submittedBatchId.hasPrefix("label-guess-ideas-v1-"),
+                  let trimmed = item.card.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty else {
+                return nil
+            }
+            return SHA256.hash(data: Data(trimmed.utf8)).map { String(format: "%02x", $0) }.joined()
+        }()
         let req = UnifiedLabelAnswerRequest14562(
             batchId: submittedBatchId,
             grader: nil,
@@ -557,7 +566,8 @@ final class DailyLabelingViewModel14562: ObservableObject {
             note: isInbox || choice.value == "skip" || outgoingNote.isEmpty ? nil : outgoingNote,
             elapsedMs: answerClock.milliseconds(at: uptime()),
             previewReceipt: isSearch && choice.value != "skip" ? searchPreview?.receipt : nil,
-            playedReason: playedReason
+            playedReason: playedReason,
+            displayedTitleSha256: displayedTitleSha256
         )
 
         do {

@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UIKit
 import Vision
@@ -1657,6 +1658,130 @@ final class DailyLabeling14562Tests: XCTestCase {
             try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
             try XCTUnwrap(image.pngData()).write(to: URL(fileURLWithPath: "\(exportDir)/after-end-screen-390.png"))
         }
+    }
+
+    // MARK: - Call 475 Wording Digest
+
+    func testIdeasBatchesSendDisplayedTitleSha256AndOrdinaryBatchesOmitIt() async throws {
+        let trimmedTitle = "Will it snow at Paperport Extra 1?"
+        let expectedSha = SHA256.hash(data: Data(trimmedTitle.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+
+        for batchId in ["label-guess-ideas-v1-daily-2026-12-19", "label-guess-ideas-v1-extra-01"] {
+            let item = UnifiedLabelItem14562(
+                itemKey: "fun:kalshi:extra-1",
+                position: 1,
+                kind: "keep_fix_drop",
+                prompt: "Should this card be in the game?",
+                card: UnifiedCardPayload14562(
+                    marketId: nil,
+                    title: "  \(trimmedTitle)  ",
+                    headline: nil,
+                    source: "kalshi",
+                    category: "Weather",
+                    dateLine: nil,
+                    layout: nil,
+                    previewRows: nil,
+                    footerNote: nil,
+                    probabilityText: nil,
+                    outcomes: nil,
+                    rulesNote: nil,
+                    claimText: nil,
+                    issueContext: nil,
+                    contextLine: nil,
+                    cardA: nil,
+                    cardB: nil,
+                    whatToCheck: nil
+                ),
+                choices: [LabelChoiceSpec14562(value: "keep", label: "Keep", hint: "")]
+            )
+            let detail = UnifiedBatchDetailResponse14562(
+                batchId: batchId,
+                surface: "label_triage",
+                questionKind: "keep_fix_drop",
+                title: "Extra set",
+                shortLabel: "Extra",
+                intro: "Check each card.",
+                instructions: ["Pick one."],
+                choices: [LabelChoiceSpec14562(value: "keep", label: "Keep", hint: "")],
+                examples: [],
+                totalItems: 1,
+                alreadyCompleted: 0,
+                checkScore: nil,
+                dailyStreak: 0,
+                flaggedResolvedCount: 0,
+                flaggedResolvedMessage: nil,
+                items: [item],
+                usedFor: nil
+            )
+            var captured: UnifiedLabelAnswerRequest14562?
+            let vm = DailyLabelingViewModel14562(
+                fetchBatchesHandler: { Self.sampleBatchList(remaining: 1) },
+                fetchBatchDetailHandler: { _ in detail },
+                submitAnswerHandler: { req in
+                    captured = req
+                    return UnifiedLabelAnswerResponse14562(
+                        status: "ok",
+                        batchId: req.batchId,
+                        surface: detail.surface,
+                        itemKey: req.itemKey,
+                        position: req.position,
+                        answer: req.answer,
+                        grader: "helper",
+                        expert: false,
+                        checkFeedback: nil,
+                        checkScore: nil,
+                        dailyStreak: 0
+                    )
+                }
+            )
+            try await vm.selectBatch(batchId)
+            await vm.submit(choice: LabelChoiceSpec14562(value: "keep", label: "Keep", hint: ""))
+
+            let req = try XCTUnwrap(captured)
+            XCTAssertEqual(req.displayedTitleSha256, expectedSha)
+            let encoded = try JSONSerialization.jsonObject(with: encoder.encode(req)) as? [String: Any]
+            XCTAssertEqual(encoded?["displayed_title_sha256"] as? String, expectedSha)
+        }
+
+        let ordinaryDetail = Self.sampleBatchDetail(itemCount: 1, batchId: "label-triage-daily-2026-12-04")
+        var ordinaryCaptured: UnifiedLabelAnswerRequest14562?
+        let ordinaryVM = DailyLabelingViewModel14562(
+            fetchBatchesHandler: { Self.sampleBatchList(remaining: 1) },
+            fetchBatchDetailHandler: { _ in ordinaryDetail },
+            submitAnswerHandler: { req in
+                ordinaryCaptured = req
+                return UnifiedLabelAnswerResponse14562(
+                    status: "ok",
+                    batchId: req.batchId,
+                    surface: ordinaryDetail.surface,
+                    itemKey: req.itemKey,
+                    position: req.position,
+                    answer: req.answer,
+                    grader: "helper",
+                    expert: false,
+                    checkFeedback: nil,
+                    checkScore: nil,
+                    dailyStreak: 0
+                )
+            }
+        )
+        try await ordinaryVM.selectBatch("label-triage-daily-2026-12-04")
+        await ordinaryVM.submit(choice: ordinaryDetail.choices[0])
+
+        let ordinaryReq = try XCTUnwrap(ordinaryCaptured)
+        XCTAssertNil(ordinaryReq.displayedTitleSha256)
+        let ordinaryJSON = try JSONSerialization.jsonObject(with: encoder.encode(ordinaryReq)) as? [String: Any]
+        XCTAssertNil(ordinaryJSON?["displayed_title_sha256"])
+
+        let listQuery = APIClient.unifiedLabelBatchesQuery14562()
+        XCTAssertEqual(listQuery["cu_inbox"], "1")
+        XCTAssertEqual(listQuery["ideas_wording_digest"], "1")
+        XCTAssertNil(listQuery["retro_assignment_digest"])
     }
 
 
