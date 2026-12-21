@@ -4565,4 +4565,281 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
     expect(host.querySelector('[data-testid="add-my-game-btn"]')).toBeNull();
     expect(postCount).toBe(0);
   });
+
+  it("NAMED_RETURN_A_B_A: preserves per-group named player receipts across A -> B -> A reopen without repeat Add or POST", async () => {
+    const groupA = "grp_named_a";
+    const groupB = "grp_named_b";
+    const p1 = makeCompletedEntry(PACK_DAY, "Maya");
+    const p2 = { ...makeCompletedEntry(PACK_DAY, "Devon"), times: PACK_DAY.steps.map(() => 6) };
+    const mkRow = (id: number, p: ReturnType<typeof makeCompletedEntry>) => ({
+      entry_id: id,
+      nickname: p.name,
+      answers: p.guesses as number[],
+      step_times: p.times,
+      points: totalPoints(PACK_DAY, p),
+      step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p, s).points),
+      total_time_seconds: p.times.reduce((a, b) => a + b, 0),
+    });
+
+    const boardA: Array<ReturnType<typeof mkRow>> = [];
+    const boardB: Array<ReturnType<typeof mkRow>> = [];
+    let postCountA = 0;
+    let postCountB = 0;
+    let nextIdA = 101;
+    let nextIdB = 201;
+
+    saveGame({
+      packId: PACK_DAY.id,
+      packVersion: "pv-a",
+      phase: "results",
+      index: PACK_DAY.cards.length - 1,
+      turn: 0,
+      here: [p1, p2],
+      link: [],
+    });
+
+    global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes(`/api/guess/groups/${groupA}/entries`) && init?.method === "POST") {
+        postCountA += 1;
+        const body = JSON.parse(String(init.body)) as { nickname: string };
+        const p = body.nickname === "Maya" ? p1 : p2;
+        const row = mkRow(nextIdA++, p);
+        boardA.push(row);
+        return mockJsonResponse(201, { day: PACK_DAY.id, edition_code: PACK_DAY.code, group_code: groupA, pack_version: "pv-a", entry_id: row.entry_id, me: row, entries: [...boardA] });
+      }
+      if (u.includes(`/api/guess/groups/${groupB}/entries`) && init?.method === "POST") {
+        postCountB += 1;
+        const body = JSON.parse(String(init.body)) as { nickname: string };
+        const p = body.nickname === "Maya" ? p1 : p2;
+        const row = mkRow(nextIdB++, p);
+        boardB.push(row);
+        return mockJsonResponse(201, { day: PACK_DAY.id, edition_code: PACK_DAY.code, group_code: groupB, pack_version: "pv-a", entry_id: row.entry_id, me: row, entries: [...boardB] });
+      }
+      if (u.includes(`/api/guess/groups/${groupA}`)) {
+        return mockJsonResponse(200, { day: PACK_DAY.id, edition_code: PACK_DAY.code, group_code: groupA, pack_version: "pv-a", entries: [...boardA] });
+      }
+      if (u.includes(`/api/guess/groups/${groupB}`)) {
+        return mockJsonResponse(200, { day: PACK_DAY.id, edition_code: PACK_DAY.code, group_code: groupB, pack_version: "pv-a", entries: [...boardB] });
+      }
+      return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+    }) as unknown as typeof global.fetch;
+
+    const remount = async (gCode: string) => {
+      await act(async () => { root.unmount(); });
+      host.remove();
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={gCode} />);
+      });
+      await flushUi(10);
+    };
+
+    // Open A -> Add
+    await act(async () => {
+      root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupA} />);
+    });
+    await flushUi(8);
+    await act(async () => {
+      (host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement).click();
+    });
+    await flushUi(10);
+    expect(postCountA).toBe(2);
+
+    // Open B -> Add
+    await remount(groupB);
+    await act(async () => {
+      (host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement).click();
+    });
+    await flushUi(10);
+    expect(postCountB).toBe(2);
+
+    const savedAfterB = loadGame(PACK_DAY);
+    expect(savedAfterB?.groupEntries?.[groupA]?.playerEntryIds).toEqual({ maya: 101, devon: 102 });
+    expect(savedAfterB?.groupEntries?.[groupB]?.playerEntryIds).toEqual({ maya: 201, devon: 202 });
+
+    // Reopen A -> stays joined, NO Add button, ZERO redundant POSTs, A's IDs rebound.
+    postCountA = 0;
+    await remount(groupA);
+    expect(host.querySelector('[data-testid="add-my-game-btn"]')).toBeNull();
+    expect(postCountA).toBe(0);
+    expect(loadGame(PACK_DAY)?.here.map((p) => p.entryId)).toEqual([101, 102]);
+  });
+
+  it("ACCOUNT_CHANGE_A_TO_B: drops prior account A receipt when switching to account 2 confirmed only in B", async () => {
+    const groupA = "grp_acct_a";
+    const groupB = "grp_acct_b";
+    const e1 = makeCompletedEntry(PACK_DAY, "You");
+    const e2 = {
+      ...makeCompletedEntry(PACK_DAY, "You"),
+      guesses: PACK_DAY.cards.map((c, idx) => (idx === 0 && c.kind === "side" ? (fullGuess(c) === 0 ? 1 : 0) : fullGuess(c))),
+    };
+    const mkAcctDaily = (entry: ReturnType<typeof makeCompletedEntry>, gCode: string, eId: number) => {
+      const built = buildDailySyncPayload(PACK_DAY, entry, {
+        editionCode: PACK_DAY.code,
+        packVersion: "pv-a",
+        boardEntryId: eId,
+        groupCode: gCode,
+        source: "live",
+      });
+      return {
+        id: eId,
+        game_kind: "daily",
+        day_pt: PACK_DAY.id,
+        client_game_id: `web-daily-${PACK_DAY.id}`,
+        edition_code: PACK_DAY.code,
+        board_entry_id: eId,
+        score: built.score,
+        correct_count: built.correct_count,
+        cards_count: built.cards_count,
+        avg_miss: built.avg_miss,
+        step_times: entry.times,
+        meta_json: { source: "live", group_code: gCode, pack_version: "pv-a" },
+        completed_at: "2020-05-12T12:00:00Z",
+        answers: built.answers,
+      };
+    };
+
+    const publicBoardEntryIds: string[] = [];
+    let currentAcct = 1;
+    mockAuthState = {
+      ...mockAuthState,
+      isAuthenticated: true,
+      user: { uid: "acct-1", email: "one@example.com" },
+      getToken: jest.fn(async () => "tok-1"),
+    };
+
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (u.includes("/api/guess/me/games")) {
+        return mockJsonResponse(200, {
+          daily_played: true,
+          daily_streak: 1,
+          daily_game: currentAcct === 1 ? mkAcctDaily(e1, groupA, 301) : mkAcctDaily(e2, groupB, 402),
+        });
+      }
+      if (u.includes("/api/guess/board")) {
+        const m = u.match(/entry_id=(\d+)/);
+        if (m) publicBoardEntryIds.push(m[1]);
+        return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+      }
+      if (u.includes(`/api/guess/groups/${groupA}`)) {
+        return mockJsonResponse(200, {
+          day: PACK_DAY.id,
+          edition_code: PACK_DAY.code,
+          group_code: groupA,
+          pack_version: "pv-a",
+          entries: [
+            {
+              entry_id: 301,
+              nickname: "Player 301",
+              answers: e1.guesses as number[],
+              step_times: e1.times,
+              points: totalPoints(PACK_DAY, e1),
+              step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, e1, s).points),
+              total_time_seconds: 15,
+            },
+          ],
+        });
+      }
+      return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+    }) as unknown as typeof global.fetch;
+
+    await act(async () => {
+      root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupA} />);
+    });
+    await flushUi(10);
+    expect(host.querySelector('[data-testid="add-my-game-btn"]')).toBeNull();
+
+    // Sign out, then switch to account 2 (confirmed only in B) while A remains open.
+    publicBoardEntryIds.length = 0;
+    currentAcct = 2;
+    mockAuthState = {
+      ...mockAuthState,
+      isAuthenticated: true,
+      user: { uid: "acct-2", email: "two@example.com" },
+      getToken: jest.fn(async () => "tok-2"),
+    };
+    await act(async () => {
+      root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupA} />);
+    });
+    await flushUi(10);
+
+    expect(host.querySelector('[data-testid="add-my-game-btn"]')).not.toBeNull();
+    expect(publicBoardEntryIds).not.toContain("301");
+    expect(host.querySelector('[data-testid="save-pack-changed-restart"]')).toBeNull();
+  });
+
+  it("NAMED_CARRY_SIGNED_IN: includes group_code when carrying a confirmed named game into a new account", async () => {
+    const groupCode = "grp_carry_named";
+    const maya = makeCompletedEntry(PACK_DAY, "Maya");
+    const mayaScore = totalPoints(PACK_DAY, maya);
+    const mayaSteps = PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, maya, s).points);
+    const carryPayloads: Array<Record<string, unknown>> = [];
+
+    saveGame({
+      packId: PACK_DAY.id,
+      packVersion: "pv-a",
+      phase: "results",
+      index: PACK_DAY.cards.length - 1,
+      turn: 0,
+      here: [maya],
+      link: [],
+    });
+
+    global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes(`/api/guess/groups/${groupCode}/entries`) && init?.method === "POST") {
+        const row = {
+          entry_id: 505,
+          nickname: "Maya",
+          answers: maya.guesses as number[],
+          step_times: maya.times,
+          points: mayaScore,
+          step_points: mayaSteps,
+          total_time_seconds: 15,
+        };
+        return mockJsonResponse(201, { day: PACK_DAY.id, edition_code: PACK_DAY.code, group_code: groupCode, pack_version: "pv-a", entry_id: 505, me: row, entries: [row] });
+      }
+      if (u.includes("/api/guess/me/games") && init?.method === "POST") {
+        const parsed = JSON.parse(String(init.body)) as { games?: Array<Record<string, unknown>> };
+        carryPayloads.push(...(parsed.games ?? []));
+        return mockJsonResponse(200, { results: [{ status: "saved" }] });
+      }
+      if (u.includes("/api/guess/me/games")) {
+        return mockJsonResponse(200, { daily_played: false, daily_streak: 0, daily_game: null });
+      }
+      if (u.includes(`/api/guess/groups/${groupCode}`)) {
+        return mockJsonResponse(200, { day: PACK_DAY.id, edition_code: PACK_DAY.code, group_code: groupCode, pack_version: "pv-a", entries: [] });
+      }
+      return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+    }) as unknown as typeof global.fetch;
+
+    await act(async () => {
+      root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+    });
+    await flushUi(8);
+    await act(async () => {
+      (host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement).click();
+    });
+    await flushUi(10);
+
+    mockAuthState = {
+      ...mockAuthState,
+      isAuthenticated: true,
+      user: { uid: "acct-carry", email: "carry@example.com" },
+      getToken: jest.fn(async () => "tok-carry"),
+    };
+    await act(async () => {
+      root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+    });
+    await flushUi(10);
+
+    expect(carryPayloads.length).toBeGreaterThanOrEqual(1);
+    const meta = carryPayloads[0]?.meta_json as Record<string, unknown> | undefined;
+    expect(meta?.group_code).toBe(groupCode);
+    expect(carryPayloads[0]?.board_entry_id).toBe(505);
+  });
 });

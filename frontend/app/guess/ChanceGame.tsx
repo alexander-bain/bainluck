@@ -3073,8 +3073,19 @@ export default function ChanceGame({
     const hasConfirmedHereEntryId = Boolean(
       effectiveLocal?.here.some((p) => typeof p.entryId === "number" && Number.isInteger(p.entryId) && p.entryId > 0),
     );
+    const entryHasConfirmedReceipt = (entry: SavedGroupBoardEntry | undefined): boolean => {
+      if (!entry) return false;
+      if (typeof entry.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0) return true;
+      if (
+        entry.playerEntryIds &&
+        Object.values(entry.playerEntryIds).some((id) => typeof id === "number" && Number.isInteger(id) && id > 0)
+      ) {
+        return true;
+      }
+      return false;
+    };
     for (const [code, entry] of Object.entries(restoredGroupEntries)) {
-      if (typeof entry?.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0) {
+      if (entryHasConfirmedReceipt(entry)) {
         confirmedGroupCodes.add(code);
         confirmedGroupEntries[code] = entry;
       }
@@ -3099,7 +3110,10 @@ export default function ChanceGame({
     if (effectiveLocal) {
       rememberOwnEntryIdsRef.current([
         effectiveLocal.boardEntryId,
-        ...Object.values(restoredGroupEntries).map((e) => e.entryId),
+        ...Object.values(restoredGroupEntries).flatMap((e) => [
+          e.entryId,
+          ...Object.values(e.playerEntryIds ?? {}),
+        ]),
         ...effectiveLocal.here.map((p) => p.entryId),
         ...effectiveLocal.link.map((p) => p.entryId),
       ]);
@@ -3162,11 +3176,24 @@ export default function ChanceGame({
             targetGroupMeta?.entryId ?? (matchesSingleGroupFallback ? (effectiveLocal.boardEntryId ?? null) : null);
           const restoredEntryKey =
             targetGroupMeta?.entryKey ?? (matchesSingleGroupFallback ? (effectiveLocal.boardEntryKey ?? null) : null);
-          const restoredHere = effectiveLocal.here.map((p, idx) =>
-            idx === 0 && p.name.trim().toLowerCase() === "you"
-              ? { ...p, entryId: restoredEntryId ?? undefined }
-              : p,
-          );
+          const restoredHere = effectiveLocal.here.map((p, idx) => {
+            const pKey = p.name.trim().toLowerCase();
+            if (idx === 0 && pKey === "you") {
+              return { ...p, entryId: restoredEntryId ?? undefined };
+            }
+            const groupPlayerId = targetGroupMeta?.playerEntryIds?.[pKey];
+            if (typeof groupPlayerId === "number" && Number.isInteger(groupPlayerId) && groupPlayerId > 0) {
+              return { ...p, entryId: groupPlayerId };
+            }
+            if (
+              idx === 0 &&
+              targetGroupMeta?.entryId &&
+              targetGroupMeta.nickname?.trim().toLowerCase() === pKey
+            ) {
+              return { ...p, entryId: targetGroupMeta.entryId };
+            }
+            return matchesSingleGroupFallback ? p : { ...p, entryId: undefined };
+          });
           const restoredResultsGame: Game = {
             phase: "results",
             index: effectiveLocal.index,
@@ -4390,6 +4417,31 @@ export default function ChanceGame({
               setSavedEntryIds((prev) =>
                 prev[submittedKey] === savedEntryId ? prev : { ...prev, [submittedKey]: savedEntryId },
               );
+              const prevGroupMeta = groupEntriesRef.current[code];
+              const primaryNameKey = gameRef.current.here[0]?.name.trim().toLowerCase() ?? "";
+              const isPrimaryPlayer =
+                player === gameRef.current.here[0] ||
+                (primaryNameKey.length > 0 && player.name.trim().toLowerCase() === primaryNameKey);
+              const nextPlayerEntryIds: Record<string, number> = {
+                ...(prevGroupMeta?.playerEntryIds ?? {}),
+                [submittedKey]: savedEntryId,
+              };
+              const nextGroupMeta: SavedGroupBoardEntry = {
+                entryId: isPrimaryPlayer || !prevGroupMeta?.entryId ? savedEntryId : prevGroupMeta.entryId,
+                entryKey: prevGroupMeta?.entryKey ?? null,
+                nickname: isPrimaryPlayer || !prevGroupMeta?.nickname ? submittedNick : prevGroupMeta.nickname,
+                ...(isPrimaryPlayer ? { answers } : prevGroupMeta?.answers ? { answers: prevGroupMeta.answers } : {}),
+                playerEntryIds: nextPlayerEntryIds,
+              };
+              const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, nextGroupMeta);
+              groupEntriesRef.current = nextGroupEntries;
+              setGroupEntries(nextGroupEntries);
+              if (isPrimaryPlayer) {
+                setBoardEntryId(savedEntryId);
+                boardEntryIdRef.current = savedEntryId;
+                setBoardNickname(submittedNick);
+                boardNicknameRef.current = submittedNick;
+              }
             }
             if (isReplacementTarget) {
               saveLastPlayerName(submittedNick);
@@ -4727,6 +4779,7 @@ export default function ChanceGame({
     if (!auth.isAuthenticated || !authUserKey) {
       setAccountHydrateDone(false);
       setAccountStreak(0);
+      setAccountPublicEntryId(null);
       return;
     }
     let cancelled = false;
@@ -4788,11 +4841,9 @@ export default function ChanceGame({
       const accountEntryId = hydratedDaily.boardEntryId;
       const activeGroupAlreadyJoined = Boolean(
         activeGroupCode &&
-          (joinedGroupsRef.current.includes(activeGroupCode) ||
-            Boolean(groupEntriesRef.current[activeGroupCode]?.entryId) ||
-            (accountGroupCode !== null &&
-              accountGroupCode === activeGroupCode &&
-              accountEntryId !== null)),
+          accountGroupCode !== null &&
+          accountGroupCode === activeGroupCode &&
+          accountEntryId !== null,
       );
       const needsAddToActiveGroup = Boolean(activeGroupCode && !activeGroupAlreadyJoined);
 
@@ -4819,11 +4870,28 @@ export default function ChanceGame({
       if (accountEntryId) {
         rememberOwnEntryIds([accountEntryId]);
         setAccountPublicEntryId(accountEntryId);
+      } else {
+        setAccountPublicEntryId(null);
       }
 
       let hydratedEntry: PlayerEntry;
       let activeGroupEntryId: number | null = null;
       if (needsAddToActiveGroup) {
+        if (activeGroupCode) {
+          savedKeysRef.current.delete(`${activeGroupCode}:you`);
+          if (joinedGroupsRef.current.includes(activeGroupCode)) {
+            const prunedJoined = joinedGroupsRef.current.filter((g) => g !== activeGroupCode);
+            joinedGroupsRef.current = prunedJoined;
+            setJoinedGroups(prunedJoined);
+          }
+          if (activeGroupCode in groupEntriesRef.current) {
+            const prunedEntries = { ...groupEntriesRef.current };
+            delete prunedEntries[activeGroupCode];
+            groupEntriesRef.current = prunedEntries;
+            setGroupEntries(prunedEntries);
+          }
+        }
+        pendingJoinBoardRef.current = true;
         setPendingJoinBoard(true);
         setSaveStatus("idle");
         setBoardNickname(null);
@@ -4843,10 +4911,10 @@ export default function ChanceGame({
         const targetCode = activeGroupCode ?? accountGroupCode;
         const existingMeta = targetCode ? groupEntriesRef.current[targetCode] : undefined;
         activeGroupEntryId =
-          existingMeta?.entryId ??
           (!activeGroupCode || accountGroupCode === activeGroupCode ? accountEntryId : null) ??
-          boardEntryIdRef.current ??
+          existingMeta?.entryId ??
           null;
+        pendingJoinBoardRef.current = false;
         setPendingJoinBoard(false);
         setSaveStatus("saved");
         setBoardNickname(existingMeta?.nickname ?? null);

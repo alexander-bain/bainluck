@@ -14,6 +14,7 @@ export interface SavedGroupBoardEntry {
   entryKey: string | null;
   nickname: string | null;
   answers?: number[];
+  playerEntryIds?: Record<string, number>;
 }
 
 const UNSAFE_GROUP_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -513,11 +514,23 @@ export function loadGame(pack: GamePack): SavedGame | null {
         const answers = Array.isArray(entry.answers)
           ? entry.answers.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
           : undefined;
+        let playerEntryIds: Record<string, number> | undefined;
+        if (entry.playerEntryIds && typeof entry.playerEntryIds === "object" && !Array.isArray(entry.playerEntryIds)) {
+          const map = new Map<string, number>();
+          for (const [pk, pv] of Object.entries(entry.playerEntryIds as Record<string, unknown>)) {
+            if (!pk || UNSAFE_GROUP_RECORD_KEYS.has(pk)) continue;
+            if (typeof pv === "number" && Number.isInteger(pv) && pv > 0) {
+              map.set(pk, pv);
+            }
+          }
+          if (map.size > 0) playerEntryIds = Object.fromEntries(map);
+        }
         groupEntryMap.set(gCode, {
           entryId,
           entryKey,
           nickname,
           ...(answers && answers.length > 0 ? { answers } : {}),
+          ...(playerEntryIds ? { playerEntryIds } : {}),
         });
       }
     }
