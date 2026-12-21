@@ -70,7 +70,7 @@ def build_combos_payload(blind_deck, *, batch_id=COMBOS_BATCH_ID):
 
 
 def verify_handoff(conn, batch, blind_deck):
-    """Validate identity, sequence, manifest and every original forecast at handoff."""
+    """Validate identity, sequence, manifest, presentation and original forecasts."""
     from pathlib import Path
     from .prospective import (
         _get,
@@ -121,6 +121,10 @@ def verify_handoff(conn, batch, blind_deck):
     _design(conn, path, plan, cards, batch)
     if batch <= 2:
         _project(cards, plan["assignment_id"], combo=batch == 2, frozen=True)
+        _require(
+            all({"source", "layout"} <= c["display"]["face"].keys() for c in cards),
+            "delivery requires explicit reader presentation",
+        )
     receipt = _handoff(conn, study, create=True)
     return {**lock, "checked_at": receipt["checked_at"]}
 

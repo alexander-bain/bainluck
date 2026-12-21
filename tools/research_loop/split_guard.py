@@ -87,6 +87,26 @@ def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str
         ):
             if token and (tag != "subject" or token != "unknown"):
                 parent[root(story)] = root(first.setdefault((tag, token), story))
+    # An unlinked copy can share exact wording with an event on another
+    # venue. Compare inside SQLite and return only the affected story keys.
+    if {
+        "event_linked",
+        "canonical_proposition",
+        "taste_valid",
+        "book_valid",
+    } <= columns:
+        held.update(
+            row[0]
+            for row in conn.execute(
+                """SELECT DISTINCT story_cluster_id FROM market_atoms
+                   WHERE event_linked=0 AND is_sealed_eval=0
+                     AND book_valid=1 AND taste_valid=1
+                     AND canonical_proposition IN (
+                       SELECT canonical_proposition FROM market_atoms
+                       WHERE event_linked<>0 AND trim(canonical_proposition)<>''
+                     )"""
+            )
+        )
     blocked = {root(story) for story in held}
     roots = {story: root(story) for story in parent}
     return frozenset(story for story, group in roots.items() if group in blocked), roots

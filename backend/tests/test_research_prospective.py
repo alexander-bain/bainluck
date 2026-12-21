@@ -110,7 +110,14 @@ def export(path, batch, grades):
             pro._handoff(conn, study, create=True)
         else:
             blind = pro._read(path.parent / f"study_{batch}_blind.json")
-            verify_handoff(conn, batch, blind)
+            if batch <= 2 and "source" not in blind["cards"][0]["display"]["face"]:
+                # The old adapter can replay past exports, but cannot issue
+                # a new offer. Supply a synthetic historical receipt here.
+                with pytest.raises(ValueError, match="explicit reader presentation"):
+                    verify_handoff(conn, batch, blind)
+                pro._handoff(conn, study, create=True)
+            else:
+                verify_handoff(conn, batch, blind)
 
     def instant():
         return datetime.now(UTC).isoformat()
@@ -617,11 +624,19 @@ def test_handoff_requires_original_study_and_order(warehouse, tmp_path):
     pro.freeze_batch(warehouse, tmp_path, **args)
     blind = json.loads((tmp_path / "study_1_blind.json").read_text())
     with closing(pro._connect(warehouse, 1)) as conn:
-        drafts = bound_payload(conn, 1, blind)["drafts"]
-        assert len(drafts) == 50
-        assert [d["card"]["prompt_text"] for d in drafts] == [
-            c["display"]["prompt"] for c in blind["cards"]
-        ]
+        from app.services.private_card_drafts import Card
+
+        if {"source", "layout"} <= Card.model_fields.keys():
+            drafts = bound_payload(conn, 1, blind)["drafts"]
+            assert len(drafts) == 50
+            assert [d["card"]["prompt_text"] for d in drafts] == [
+                c["display"]["prompt"] for c in blind["cards"]
+            ]
+            assert all(d["card"]["source"] == "discover" for d in drafts)
+        else:
+            with pytest.raises(ValueError, match="explicit reader presentation"):
+                bound_payload(conn, 1, blind)
+            assert pro._get(conn, pro._study(1) + ":handoff") is None
         for changed in [
             {**blind, "manifest_sha256": "stale"},
             {**blind, "cards": blind["cards"][1:]},
@@ -1245,3 +1260,29 @@ def test_sampled_ordinary_controls_have_their_own_denominator(monkeypatch):
         "votes": {"part": 1},
         "whole_given_ordinary_parts": {"pair": {"keep": 1}},
     }
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_multi_challenger_requires_ordered_verified_question(monkeypatch, side):
+    from tools.research_loop import combo_verification as cv
+
+    shown = {"prompt": "Fixture?", "member_titles": ["A", "B"]}
+    challenger = "right" if side == "left" else "left"
+    duel = {
+        "discover_side": side,
+        "atom_ids" if side == "right" else "right_atom_ids": ["a", "b"],
+        "display": {challenger: shown},
+    }
+    key = ("test", ("a", "b"))
+    digest = sha256_json(shown)
+    monkeypatch.setattr(cv, "verified_display_sha", lambda _: {key: digest})
+    for verdict in ("verified", "coincidence"):
+        monkeypatch.setattr(cv, "verified_bindings", lambda _, v=verdict: {key: v})
+        pro._check_challenger_combos(None, [duel])
+    shown["prompt"] = "Other?"
+    with pytest.raises(ValueError, match="unverified challenger"):
+        pro._check_challenger_combos(None, [duel])
+    shown["prompt"] = "Fixture?"
+    monkeypatch.setattr(cv, "verified_bindings", lambda _: {key: "control"})
+    with pytest.raises(ValueError, match="unverified challenger"):
+        pro._check_challenger_combos(None, [duel])

@@ -615,3 +615,17 @@ async def test_scope_coverage_never_counts_titles_from_earlier_splits(catalog):
     assert after["coverage"] == before["coverage"]
     assert after["coverage"]["traits"] == 200
     assert after["coverage"]["complete"] == 0
+
+
+@pytest.mark.asyncio
+async def test_development_denominator_independent_of_vector_availability(catalog):
+    from tools.research_loop.retrieval_audit import study_supply
+
+    adapter = _Offline()
+    await extract_semantics(catalog, adapter, pilot_only=True)
+    before = study_supply(catalog)
+    await extract_semantics(catalog, adapter, resume=True, embeddings_only=True)
+    after = study_supply(catalog)
+    assert before["development"] == after["development"] == 70
+    assert before["with_embedding"] == 0 and after["with_embedding"] == 70
+    assert before["usable"] == after["usable"] == 0

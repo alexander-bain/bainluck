@@ -183,14 +183,6 @@ def validate(face):
             line(value, 18, frozen=True)
         elif value is not None or type(pct) is not int or not 0 <= pct <= 100:
             raise ValueError("invalid preview row")
-    # Apply the private input schema even to the two sides of a comparison,
-    # which are never flattened into separate draft assignments.
-    from app.services.private_card_drafts import Card
-
-    try:
-        parsed = Card.model_validate(face)
-    except ValueError:
-        raise ValueError("invalid private card face") from None
     if "layout" in face or "source" in face:
         actual = {k: face.get(k) for k in ("source", "layout")}
         if actual != _presentation(face["category"], rows):
@@ -200,6 +192,14 @@ def validate(face):
             or sum(r["percent"] for r in rows) != 100
         ):
             raise ValueError("binary display needs two complementary percentages")
+    # Apply the private input schema even to the two sides of a comparison,
+    # which are never flattened into separate draft assignments.
+    from app.services.private_card_drafts import Card
+
+    try:
+        parsed = Card.model_validate(face)
+    except ValueError:
+        raise ValueError("invalid private card face") from None
     # Optional fields added by a newer importer are not part of an older
     # frozen payload. Never materialize their defaults on replay.
     if parsed.model_dump(exclude_unset=True) != face:

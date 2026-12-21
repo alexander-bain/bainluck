@@ -400,6 +400,28 @@ def component_sample(cards, budget=50):
     }
 
 
+def _check_challenger_combos(path, cards):
+    """A challenger whole needs its own verified wording and ordered options."""
+    from .combo_verification import verified_bindings, verified_display_sha
+
+    required = set()
+    for card in cards:
+        left = card["discover_side"] == "right"
+        members = card["atom_ids" if left else "right_atom_ids"]
+        if len(members) > 1:
+            shown = card["display"]["left" if left else "right"]
+            digest = sha256_json({k: v for k, v in shown.items() if k != "face"})
+            required.add((tuple(members), digest))
+    if required:
+        statuses = verified_bindings(path)
+        approved = {
+            (key[1], digest)
+            for key, digest in verified_display_sha(path).items()
+            if statuses.get(key) in {"verified", "coincidence"}
+        }
+        _require(required <= approved, "unverified challenger combination")
+
+
 def _design(conn, path, plan, cards, batch, *, as_of=None):
     snapshot = plan["snapshot_id"]
     now = as_of or datetime.now(UTC)
@@ -673,6 +695,7 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
         from .discover_observation import verify
 
         verify(conn, plan, cards, now)
+        _check_challenger_combos(path, cards)
         sides = Counter(c["discover_side"] for c in cards)
         _require(
             set(sides) <= {"left", "right"} and abs(sides["left"] - sides["right"]) <= 1

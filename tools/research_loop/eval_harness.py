@@ -1169,21 +1169,41 @@ def _dedup_entailment_groups(items: Sequence[MarketItem]) -> list[MarketItem]:
 def _summarize_haystack_ranks(
     needle_ranks: Sequence[int],
     haystack_sizes: Sequence[int],
+    last_ranks: Sequence[int] | None = None,
 ) -> dict[str, Any]:
+    """Tie intervals are inclusive. Integrate over uniform within-score order."""
+    if last_ranks is None:
+        last_ranks = needle_ranks
+    if len(last_ranks) != len(needle_ranks) or any(
+        low > high or high > size
+        for low, high, size in zip(needle_ranks, last_ranks, haystack_sizes)
+    ):
+        raise ValueError("invalid tied rank interval")
     if len(needle_ranks) != len(haystack_sizes) or any(
         not 1 <= r <= sz for r, sz in zip(needle_ranks, haystack_sizes)
     ):
         raise ValueError("invalid rank or missing retrieval denominator")
+    spans = list(zip(needle_ranks, last_ranks, strict=True))
+    mid = [(lo + hi) / 2 for lo, hi in spans]
     summary: dict[str, Any] = {
+        "tie_policy": "midrank_and_uniform_expected_hits",
+        "tied_targets": sum(lo != hi for lo, hi in spans),
         "n_needles": len(needle_ranks),
         "mean_haystack_size": _mean_ignore_none(haystack_sizes),
-        "median_rank": _median(needle_ranks),
+        "median_rank": _median(mid),
         "median_percentile_rank": _median(
-            [r / sz for r, sz in zip(needle_ranks, haystack_sizes)]
+            [r / sz for r, sz in zip(mid, haystack_sizes)]
         ),
     }
     for k in (100, 500, 1000):
-        hits = sum(r <= k for r in needle_ranks)
+        guaranteed = sum(hi <= k for _, hi in spans)
+        crossing = [(lo, hi) for lo, hi in spans if lo <= k < hi]
+        hits = guaranteed + math.fsum(
+            (k - lo + 1) / (hi - lo + 1) for lo, hi in crossing
+        )
+        summary[f"cutoff_tied_targets_at_{k}"] = len(crossing)
+        summary[f"guaranteed_hits_at_{k}"] = guaranteed
+        summary[f"expected_hits_at_{k}"] = hits
         expected = sum(min(1.0, k / sz) for sz in haystack_sizes)
         summary[f"random_recall_at_{k}"] = (
             expected / len(needle_ranks) if needle_ranks else None
@@ -1249,6 +1269,35 @@ def run_losco_89_great_benchmark(
             return result
 
         models_to_eval = _model_factories(tier1=tier1, retrieval=True)
+        # Do not silently drop a hard fold or let an unfitted prior win on ties.
+        unsupported = []
+        for f in range(n_folds):
+            held_great = sum(
+                it.canonical_grade == "great" and fold == f
+                for it, fold in zip(items, folds, strict=True)
+            )
+            training = Counter(
+                it.canonical_grade
+                for it, fold in zip(items, folds, strict=True)
+                if fold != f
+            )
+            if held_great and not (
+                training["great"] and training.total() > training["great"]
+            ):
+                unsupported.append(
+                    {"fold": f, "train": dict(training), "targets": held_great}
+                )
+        if unsupported:
+            result = {
+                "status": "insufficient_class_support",
+                "unsupported_target_folds": unsupported,
+                "n_needles_evaluated": 0,
+                "models": {},
+            }
+            if save_to_db:
+                _save_run_metadata(conn, "losco_89_great_benchmark", result)
+            return result
+        last_by_model: dict[str, list[int]] = {m: [] for m, _ in models_to_eval}
         ranks_by_model: dict[str, list[int]] = {m: [] for m, _ in models_to_eval}
         sizes_by_model: dict[str, list[int]] = {m: [] for m, _ in models_to_eval}
         old_1450_needle_eligible: list[int] = []
@@ -1310,12 +1359,17 @@ def run_losco_89_great_benchmark(
                 _validate_scores(combined, preds)
                 audit["fit_modes"][name] = _fit_mode(model)
                 audit["common_predictions"] = len(preds)
-                order = sorted(
-                    preds, key=lambda sc: (-sc.utility_score, _sha256_hex(sc.atom_id))
-                )
-                ranks = {sc.atom_id: rank for rank, sc in enumerate(order, start=1)}
+                scores = {sc.atom_id: sc.utility_score for sc in preds}
+                counts = Counter(scores.values())
+                intervals = {}
+                offset = 0
+                for value, count in sorted(counts.items(), reverse=True):
+                    intervals[value] = (offset + 1, offset + count)
+                    offset += count
                 for it in needles:
-                    ranks_by_model[name].append(ranks[it.atom_id])
+                    lo, hi = intervals[scores[it.atom_id]]
+                    ranks_by_model[name].append(lo)
+                    last_by_model[name].append(hi)
                     sizes_by_model[name].append(len(combined))
 
         n_needles = len(old_1450_needle_eligible)
@@ -1349,7 +1403,7 @@ def run_losco_89_great_benchmark(
             },
             "models": {
                 name: _summarize_haystack_ranks(
-                    ranks_by_model[name], sizes_by_model[name]
+                    ranks_by_model[name], sizes_by_model[name], last_by_model[name]
                 )
                 for name, _ in models_to_eval
             },

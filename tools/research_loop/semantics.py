@@ -660,7 +660,7 @@ def _panel_state(conn):
     return state, by_title
 
 
-def _panel_pool(conn, by_title):
+def _panel_pool(conn, by_title, *, require_embedding=True):
     excluded = excluded_stories(conn)
     ready = {
         r[0]
@@ -678,7 +678,7 @@ def _panel_pool(conn, by_title):
         if (
             story in excluded
             or atom not in by_title.get(title, ())
-            or sha256_text(title) not in ready
+            or (require_embedding and sha256_text(title) not in ready)
         ):
             continue
         keys = {

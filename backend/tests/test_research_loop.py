@@ -632,7 +632,8 @@ def test_source_family_retrieval_has_equal_denominators(monkeypatch):
     for i, row in enumerate(rows):
         row.parent_group_id = f"family-{i // 2}"
         row.cv_fold = i // 2
-        row.embedding_f32 = pack_embedding_f32([float(j == i // 2) for j in range(5)])
+        row.model_version = "embedding-only:embedding001-v1"
+        row.embedding_f32 = pack_embedding_f32([float(j == i // 2) for j in range(768)])
     monkeypatch.setattr(audit, "fetch_catalog_atoms", lambda _: rows)
     summary = audit.family_retrieval(None, k=1)
     assert summary["families"] == 5
@@ -655,6 +656,11 @@ def test_source_family_retrieval_has_equal_denominators(monkeypatch):
         audit.family_retrieval(None, dev_partition=2)
     rows.reverse()
     assert audit.family_retrieval(None, k=1) == summary
+    rows[-1].model_version = "another-model"
+    assert audit.family_retrieval(None, k=1)["status"] == "pending_embeddings"
+    rows[-1].model_version = rows[0].model_version
+    rows[-1].embedding_f32 = pack_embedding_f32([0.0, 1.0])
+    assert audit.family_retrieval(None, k=1)["status"] == "pending_embeddings"
     rows[-1].embedding_f32 = None
     assert audit.family_retrieval(None, k=1)["status"] == "pending_embeddings"
 
@@ -835,3 +841,22 @@ def test_generated_alias_and_plain_semantic_subject_quarantined():
     items[0].alias_subject_id = "ent_quartz_harbor"
     items[1].primary_entity = "Quartz Harbor"
     assert engine._make_group_folds(items)[0] == engine._make_group_folds(items)[1]
+
+
+def test_cross_venue_copy_of_linked_event_excludes_connected_story():
+    from tools.research_loop.split_guard import excluded_stories
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("""CREATE TABLE market_atoms(story_cluster_id, is_sealed_eval,
+        event_linked, canonical_proposition, taste_valid, book_valid, alias_subject_id)""")
+    conn.executemany(
+        "INSERT INTO market_atoms VALUES(?,0,?,?,1,1,?)",
+        [
+            ("linked", 1, "fixture 1", None),
+            ("mirror", 0, "fixture 1", "subject"),
+            ("other", 0, "fixture 2", "ent_subject"),
+            ("clean", 0, "fixture 3", None),
+        ],
+    )
+    assert excluded_stories(conn) == {"mirror", "other"}
+    conn.close()

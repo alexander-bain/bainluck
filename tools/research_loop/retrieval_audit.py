@@ -48,21 +48,42 @@ def family_retrieval(
         ),
         key=lambda x: _sha256_hex("family-audit-v1/" + x.atom_id),
     )
-    # A full *development* slice is useful even before the last field legs
-    # are ready. Never silently drop a missing vector or mix embedding models.
-    if candidates and not any(x.embedding_f32 for x in candidates):
-        if conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tier1_work'"
-        ).fetchone():
-            for item in candidates:
-                record = conn.execute(
-                    "SELECT embedding FROM tier1_work WHERE key=?",
-                    (sha256_text(item.canonical_proposition),),
-                ).fetchone()
-                if record and record[0] and len(record[0]) == 768 * 4:
-                    item.embedding_f32 = record[0]
-    if any(not x.embedding_f32 for x in candidates):
-        return {"status": "pending_embeddings", "pool": len(candidates)}
+    from .gemini_adapter import SLOT_MODEL
+    from .semantics import _VERSION, _panel_state
+
+    pending = {"status": "pending_embeddings", "pool": len(candidates)}
+    if not candidates:
+        return {"status": "insufficient_data", "families": 0, "pool": 0}
+    versions = {x.model_version for x in candidates}
+    if len(versions) != 1:
+        return pending
+    version = versions.pop()
+    if version == "det_frame_v1" or not any(x.embedding_f32 for x in candidates):
+        # Sparse publication may have retained a non-vector model tag on
+        # preexisting frames. Establish provenance against a single versioned
+        # checkpoint, never by trusting the length of a cached blob.
+        if (
+            conn is None
+            or not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tier1_work'"
+            ).fetchone()
+        ):
+            return pending
+        _, by_title = _panel_state(conn)
+        for item in candidates:
+            title = item.canonical_proposition
+            if item.atom_id not in by_title.get(title, ()):
+                return pending
+            record = conn.execute(
+                "SELECT embedding FROM tier1_work WHERE key=?", (sha256_text(title),)
+            ).fetchone()
+            if not record or (item.embedding_f32 and item.embedding_f32 != record[0]):
+                return pending
+            item.embedding_f32 = record[0]
+    elif version not in {"embedding-only:embedding001-v1", _VERSION + ":" + SLOT_MODEL}:
+        return pending
+    if any(len(x.embedding_f32 or b"") != 768 * 4 for x in candidates):
+        return pending
     rows, twins, ladders, titles = [], set(), set(), set()
     for x in candidates:
         twin, ladder, title = (
@@ -194,7 +215,16 @@ def _covered_inputs(conn):
     from .semantics import _panel_pool, _panel_rows, _panel_state
 
     state, by_title = _panel_state(conn)
-    pool = _panel_pool(conn, by_title)
+    pool = _panel_pool(conn, by_title, require_embedding=False)
+    vector_keys = {
+        row[0]
+        for row in conn.execute(
+            "SELECT key FROM tier1_work WHERE length(embedding)=3072"
+        )
+    }
+    with_embedding = {
+        a for a, (title, *_) in pool.items() if sha256_text(title) in vector_keys
+    }
     ready = {
         key
         for (key,) in conn.execute(
@@ -203,14 +233,15 @@ def _covered_inputs(conn):
         )
     }
     keys = sorted(
-        (a for a, (title, *_) in pool.items() if sha256_text(title) in ready),
+        (a for a in with_embedding if sha256_text(pool[a][0]) in ready),
         key=sha256_text,
     )
-    rows = _panel_rows(conn, keys, set(state["admitted_fields"]))
+    rows = _panel_rows(conn, keys, set(state["admitted_fields"])) if keys else []
     atoms = engine._pick_representative_per_twin(engine._frame_pool(rows))
     return atoms, {
         "evidence": "stage0_supply_only",
         "development": len(pool),
+        "with_embedding": len(with_embedding),
         "covered": len(keys),
         "usable": len(atoms),
     }

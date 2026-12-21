@@ -624,3 +624,45 @@ def test_uniform_source_same_atom_and_complete_roles():
             x.embedding_f32 is None and x.novelty_score is None
             for x in judged + catalog
         )
+
+
+def test_losco_refuses_classless_fits_and_integrates_tied_ranks(tmp_path, monkeypatch):
+    rows = [
+        replace(
+            _item(i),
+            cv_fold=i // 6,
+            canonical_grade="great" if i < 6 else "keep",
+            ordinal_target=2 if i < 6 else 1,
+        )
+        for i in range(30)
+    ]
+    path = _fixture(tmp_path, monkeypatch, rows)
+    catalog = [
+        replace(_item(i), item_key=None, ordinal_target=None, canonical_grade=None)
+        for i in range(30, 230)
+    ]
+    monkeypatch.setattr(ev, "fetch_catalog_atoms", lambda conn, **kwargs: catalog)
+    result = ev.run_losco_89_great_benchmark(path, save_to_db=False)
+    assert result["status"] == "insufficient_class_support"
+    assert result["unsupported_target_folds"] == [
+        {"fold": 0, "train": {"keep": 24}, "targets": 6}
+    ]
+    assert not result["models"] and result["n_needles_evaluated"] == 0
+
+    class Constant(engine.B0_Random):
+        def predict(self, items):
+            return [replace(p, utility_score=0.5) for p in super().predict(items)]
+
+    monkeypatch.setattr(ev, "_model_factories", lambda **kw: [("tie", Constant)])
+    for i, row in enumerate(rows):
+        row.cv_fold = i % 5
+    for seed in (63, 122):
+        for i, row in enumerate(rows[:6]):
+            row.atom_id = f"n{seed}-{i}"
+        result = ev.run_losco_89_great_benchmark(path, save_to_db=False)
+        summary = result["models"]["tie"]
+        assert summary["cutoff_tied_targets_at_100"] == 6
+        assert summary["guaranteed_hits_at_100"] == 0
+        assert summary["expected_hits_at_100"] == pytest.approx(200 / 202 + 400 / 201)
+        assert summary["enrichment_at_100"] == pytest.approx(1.0)
+        assert summary["median_rank"] == 101
