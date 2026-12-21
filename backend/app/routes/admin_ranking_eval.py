@@ -4194,6 +4194,18 @@ async def import_private_drafts(
     return await drafts.import_batch(db, request)
 
 
+@router.post("/label/drafts/{batch_id}/archive")
+async def archive_private_drafts(
+    batch_id: str,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict:
+    """Owner-only archive for a superseded unanswered 0/50 draft batch."""
+    response.headers.update(drafts.PRIVATE)
+    return await drafts.archive_batch(db, _label_owner(request), batch_id)
+
+
 @router.post("/label/guess-ideas")
 async def assign_guess_ideas(
     request: Request,
@@ -4493,11 +4505,7 @@ async def list_unified_label_batches(
     if access == "owner":
         if cu_inbox is True:
             uid = _label_owner(request)
-            extra_specs.extend(
-                await drafts.listing(
-                    db, uid, completed, plain_singles_only=fun_compare is not True
-                )
-            )
+            extra_specs.extend(await drafts.listing(db, uid, completed))
         if cu_inbox is True and fun_compare is True:
             uid = _label_owner(request)
             try:
