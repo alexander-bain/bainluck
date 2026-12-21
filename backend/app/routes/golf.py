@@ -4528,7 +4528,14 @@ def _assemble_completed_winner_field(
                 # set the membership corpus grades against.
                 if is_prop_outcome(name) or is_foreign_domain(name):
                     continue
-                if dg_drop_unpriced and outcome.current_probability is None:
+                if (
+                    dg_drop_unpriced
+                    and outcome.current_probability is None
+                    and futures_outcome_source_mark(
+                        market, outcome, {}, served_settled=True
+                    )["state"]
+                    != "settled"
+                ):
                     continue
                 prob = _settled_outcome_signal(outcome)
                 if not winner_only and prob is None:

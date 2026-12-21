@@ -19,7 +19,9 @@ All names and tournaments here are invented; zero wall-clock dates are used.
 
 from __future__ import annotations
 
-from app.routes.golf import _assemble_completed_winner_field
+from datetime import datetime, timezone
+
+from app.routes.golf import _assemble_completed_winner_field, _build_graded_tournament
 
 
 class _Outcome:
@@ -31,7 +33,8 @@ class _Outcome:
         cur: float | None = None,
         opening: float | None = None,
         cal: float | None = None,
-        is_winner: bool = False,
+        is_winner: bool | None = False,
+        resolution_source: str | None = None,
         american: int | None = None,
     ) -> None:
         self.name = name
@@ -40,16 +43,38 @@ class _Outcome:
         self.opening_probability = opening
         self.calibration_probability = cal
         self.is_winner = is_winner
+        self.resolution_source = resolution_source
         self.current_american_odds = american
 
 
 class _Market:
-    def __init__(self, mid: int, name: str, source: str, outcomes: list[_Outcome]) -> None:
+    def __init__(
+        self,
+        mid: int,
+        name: str,
+        source: str,
+        outcomes: list[_Outcome],
+        *,
+        status: str = "resolved",
+        mutually_exclusive: bool = True,
+        market_type: str | None = "field",
+        commence_time: datetime | None = None,
+        resolution_date: datetime | None = None,
+        settled_at: datetime | None = None,
+        market_metadata: dict | None = None,
+    ) -> None:
         self.id = mid
         self.name = name
         self.source = source
         self.outcomes = outcomes
         self.external_id = f"{source}:{mid}"
+        self.status = status
+        self.mutually_exclusive = mutually_exclusive
+        self.market_type = market_type
+        self.commence_time = commence_time
+        self.resolution_date = resolution_date
+        self.settled_at = settled_at
+        self.market_metadata = market_metadata or {}
 
 
 def _simulate_datagolf_field_transition(
@@ -199,3 +224,79 @@ def test_non_datagolf_all_or_mixed_none_market_unchanged():
     names = {g["name"] for g in golfers}
     assert "Unpriced Entrant" in names
     assert len(golfers) == 21
+
+
+def test_officially_graded_finishers_with_cleared_price_remain_in_graded_tournament():
+    """Checker 7929845974: confirmed grades survive cleared current_probability."""
+    start_dt = datetime(2020, 1, 15, tzinfo=timezone.utc)
+    end_dt = datetime(2020, 1, 18, tzinfo=timezone.utc)
+    schedule = {"start_date": "2020-01-15", "end_date": "2020-01-18"}
+
+    for auth_src in ("datagolf_settlement", "leaderboard", "api_settlement"):
+        for clear_target in ("winner", "non_winner"):
+            outcomes = []
+            for i in range(120):
+                is_win = i == 0
+                cur = 1.0 if is_win else 0.0
+                if (clear_target == "winner" and i == 0) or (clear_target == "non_winner" and i == 1):
+                    cur = None
+                outcomes.append(
+                    _Outcome(
+                        f"Finisher {i:03d}",
+                        external_id=f"dg_fin_{i:03d}",
+                        cur=cur,
+                        opening=0.05 if i == 0 else 0.008,
+                        is_winner=is_win,
+                        resolution_source=auth_src,
+                    )
+                )
+            # Stale prior-field rows must still be excluded (both ungraded and unauthoritative).
+            outcomes.append(
+                _Outcome(
+                    "Stale Ungraded",
+                    external_id="dg_stale_1",
+                    cur=None,
+                    opening=0.12,
+                    is_winner=None,
+                    resolution_source=None,
+                )
+            )
+            outcomes.append(
+                _Outcome(
+                    "Stale Unauthoritative",
+                    external_id="dg_stale_2",
+                    cur=None,
+                    opening=0.11,
+                    is_winner=False,
+                    resolution_source=None,
+                )
+            )
+            dg_mkt = _Market(
+                9010,
+                "Harbor Classic - Winner",
+                "datagolf",
+                outcomes,
+                status="resolved",
+                mutually_exclusive=True,
+                market_type="field",
+                commence_time=start_dt,
+                resolution_date=end_dt,
+                settled_at=end_dt,
+            )
+
+            built = _build_graded_tournament("harbor-classic", [dg_mkt], schedule)
+            assert built is not None, (auth_src, clear_target)
+            all_golfers = built["_all_golfers"]
+            all_names = {g["name"] for g in all_golfers}
+            key = (auth_src, clear_target)
+            assert len(all_golfers) == 120, key
+            assert built["champion"] == "Finisher 000", key
+            assert built["champion"] in all_names, key
+            assert built["golfers"][0]["name"] == "Finisher 000", key
+            assert built["golfers"][0]["won"] is True, key
+            assert built["golfers"][0]["is_winner"] is True, key
+            assert built["golfers"][0]["probability"] == 1.0, key
+            assert "Finisher 001" in all_names, key
+            assert "Stale Ungraded" not in all_names, key
+            assert "Stale Unauthoritative" not in all_names, key
+
