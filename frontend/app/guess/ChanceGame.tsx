@@ -4292,12 +4292,29 @@ export default function ChanceGame({
           !effectiveNickname &&
           !hydratedFromAccountRef.current
         ) {
-          const sameGameStored = storedEntries.find(
-            (s) =>
-              answersMatch(p.guesses, s.guesses) &&
-              timesMatch(s, pTimes) &&
-              !storedEntryConflictsWithLocal(s, p),
+          const explicitOwnSub = loadSavedDailySubmission(
+            pack.id,
+            buildDailySubmissionFingerprint(pAnswers, pTimes, playedPackVersionRef.current),
+            startOwnerUid ?? null,
           );
+          const sameGameStored =
+            startOwnerUid !== null
+              ? explicitOwnSub?.groupCode === code
+                ? storedEntries.find(
+                    (s) =>
+                      (explicitOwnSub.entryId ? s.entryId === explicitOwnSub.entryId : true) &&
+                      answersMatch(p.guesses, s.guesses) &&
+                      timesMatch(s, pTimes) &&
+                      !storedEntryConflictsWithLocal(s, p),
+                  )
+                : undefined
+              : storedEntries.find(
+                  (s) =>
+                    (!explicitOwnSub?.entryId || s.entryId === explicitOwnSub.entryId) &&
+                    answersMatch(p.guesses, s.guesses) &&
+                    timesMatch(s, pTimes) &&
+                    !storedEntryConflictsWithLocal(s, p),
+                );
           if (sameGameStored) {
             adoptedUnnamed = { entry: sameGameStored, answers: pAnswers, roundedTimes: pTimes };
             savedKeysRef.current.add(perGroupKey);
@@ -4725,6 +4742,9 @@ export default function ChanceGame({
             }
             if (isDailyPackChangedError(err)) {
               markPackChanged();
+              return;
+            }
+            if (joinedGroupsRef.current.includes(code) || Boolean(groupEntriesRef.current[code])) {
               return;
             }
             if (err instanceof GuessApiError && (err.status === 409 || (err.status < 500 && err.reason === "nickname_refused"))) {

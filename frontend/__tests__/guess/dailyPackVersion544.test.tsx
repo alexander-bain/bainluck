@@ -7832,11 +7832,16 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
               const addBtn = Array.from(host.querySelectorAll("button")).find((b) =>
                 /add.*score|join/i.test(b.textContent || ""),
               ) as HTMLButtonElement | undefined;
-              if (addBtn && !addBtn.disabled) {
+              if (addBtn) {
+                expect(addBtn.disabled).toBe(false);
                 await act(async () => {
                   addBtn.click();
                 });
                 await flushUi(6);
+                expect(postedGroups).toHaveLength(1);
+              } else {
+                // Automatic recovery already restored without exposing an Add button.
+                expect(postedGroups).toHaveLength(0);
               }
             }
 
@@ -7859,6 +7864,105 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
           }
         }
       }
+
+      // Cross-account replay with retained link and identical play/timings: account B must NOT adopt account A's row.
+      const linkGroup = "GRP-CROSSLINK";
+      let acctAAnswers: number[] = [];
+      let acctATimes: number[] = [];
+      postedGroups.length = 0;
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: true,
+        isLoading: false,
+        user: { uid: "acct-alpha", email: "alpha@example.com" },
+        getToken: jest.fn(async () => "tok-alpha"),
+      };
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/guess/groups/") && init?.method === "POST") {
+          const body = JSON.parse(String(init.body || "{}")) as { answers: number[]; step_times: number[]; nickname?: string };
+          postedGroups.push(url);
+          acctAAnswers = body.answers;
+          acctATimes = body.step_times;
+          return mockJsonResponse(201, {
+            entry_id: 711,
+            entry_key: "key-711",
+            nickname: "AlphaName",
+            group_code: linkGroup,
+            entries: [],
+          });
+        }
+        return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+      }) as unknown as typeof global.fetch;
+
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${linkGroup}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={linkGroup} />);
+      });
+      await flushUi(6);
+      await playTapZeroRun();
+      expect(acctAAnswers.length).toBe(PACK_DAY.cards.length);
+      await act(async () => {
+        root.unmount();
+      });
+      root = createRoot(host);
+
+      // Reopen as account B with empty local state, retained link, and account A's row present on board.
+      postedGroups.length = 0;
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: true,
+        isLoading: false,
+        user: { uid: "acct-beta", email: "beta@example.com" },
+        getToken: jest.fn(async () => "tok-beta"),
+      };
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/guess/groups/") && init?.method === "POST") {
+          postedGroups.push(url);
+          return mockJsonResponse(201, {
+            entry_id: 722,
+            entry_key: "key-722",
+            nickname: "BetaName",
+            group_code: linkGroup,
+            entries: [],
+          });
+        }
+        return mockJsonResponse(200, {
+          group_code: linkGroup,
+          day: PACK_DAY.id,
+          entries: [
+            {
+              entry_id: 711,
+              nickname: "AlphaName",
+              answers: acctAAnswers,
+              step_times: acctATimes,
+              points: 100,
+              step_points: acctAAnswers.map(() => 10),
+              rank: 1,
+            },
+          ],
+          total_count: 1,
+          page: 1,
+          total_pages: 1,
+          me: null,
+        });
+      }) as unknown as typeof global.fetch;
+
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${linkGroup}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={linkGroup} />);
+      });
+      await flushUi(6);
+      await playTapZeroRun();
+      expect(postedGroups).toHaveLength(1);
+      const betaGame = loadGame(PACK_DAY);
+      expect(betaGame?.boardEntryId).not.toBe(711);
+      expect(betaGame?.boardNickname).not.toBe("AlphaName");
     } finally {
       nowSpy.mockRestore();
     }
