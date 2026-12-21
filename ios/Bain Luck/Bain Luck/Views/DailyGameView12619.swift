@@ -2324,10 +2324,7 @@ struct DailyGameView12619: View {
                     DailyGameResultGraphsViewCall213(
                         pack: pack,
                         playerAnswers: vm.answers,
-                        playerName: activeGroupBoardCode.flatMap { activeBoardDisplayNickname(for: $0) }
-                            ?? savedBoardNameState
-                            ?? groupStore.boardName
-                            ?? "You",
+                        playerName: resolvedResultGraphPlayerName548(),
                         coinSliders: pack.coinSliders,
                         groupEntries: activeResultGraphEntries15797(forPackId: pack.id),
                         selfGroupEntryId: resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
@@ -2498,6 +2495,19 @@ struct DailyGameView12619: View {
         }
     }
 
+    func resolvedResultGraphPlayerName548() -> String {
+        // On a restored account game, derive the graph self label strictly from the verified
+        // restored entry row on the active group board so a prior account's local store name
+        // cannot leak onto the graphs (`Call 548`).
+        if vm.restoredAccountGame != nil {
+            return "You"
+        }
+        return activeGroupBoardCode.flatMap { activeBoardDisplayNickname(for: $0) }
+            ?? savedBoardNameState
+            ?? groupStore.boardName
+            ?? "You"
+    }
+
     func activeResultGraphEntries15797(forPackId packId: String) -> [DailyGameGroupBoardEntry12619] {
         guard let activeGroupCode = activeGroupBoardCode,
               case .loaded(let board) = groupBoardVM.state,
@@ -2505,15 +2515,13 @@ struct DailyGameView12619: View {
               board.day == packId else {
             return []
         }
-        let selfId = currentPlayerGroupEntryId(
-            for: board.groupCode,
-            dayPT: board.day,
-            boardEntries: board.entries
-        )
-        let selfName = activeBoardDisplayNickname(for: board.groupCode)
-            ?? savedBoardNameState
-            ?? groupStore.boardName
-            ?? playerName
+        let selfId = resolvedResultGraphSelfEntryId15797(forPackId: packId)
+        let selfName = vm.restoredAccountGame != nil
+            ? nil
+            : (activeBoardDisplayNickname(for: board.groupCode)
+                ?? savedBoardNameState
+                ?? groupStore.boardName
+                ?? playerName)
         return boardReportController.visibleGroupEntries(
             from: board.entries,
             day: board.day,
@@ -2522,20 +2530,36 @@ struct DailyGameView12619: View {
         )
     }
 
+    /// Returns a verified self entry ID strictly for the active group and day (`Call 548`).
+    /// Never infers self by matching equal answers when `restoredAccountGame.boardEntryId == nil`,
+    /// and never lets a retained local `groupStore.submittedEntryId` override a restored account game.
     func resolvedResultGraphSelfEntryId15797(forPackId packId: String) -> Int? {
-        guard let activeGroupCode = activeGroupBoardCode else {
-            return nil
-        }
-        guard case .loaded(let board) = groupBoardVM.state,
+        guard let activeGroupCode = activeGroupBoardCode,
+              case .loaded(let board) = groupBoardVM.state,
               board.groupCode == activeGroupCode,
               board.day == packId else {
-            return currentPlayerGroupEntryId(for: activeGroupCode, dayPT: packId)
+            return nil
         }
-        return currentPlayerGroupEntryId(
-            for: board.groupCode,
-            dayPT: board.day,
-            boardEntries: board.entries
-        )
+        if let restored = vm.restoredAccountGame {
+            guard restored.dayPt == packId,
+                  let restoredId = restored.boardEntryId,
+                  restoredId > 0,
+                  board.entries.contains(where: { $0.entryId == restoredId }) else {
+                return nil
+            }
+            if let metaGroup = restored.metaJson?.groupCode,
+               !metaGroup.isEmpty,
+               metaGroup != activeGroupCode {
+                return nil
+            }
+            return restoredId
+        }
+        if let storedId = groupStore.submittedEntryId(groupCode: activeGroupCode, dayPT: packId),
+           storedId > 0,
+           board.entries.contains(where: { $0.entryId == storedId }) {
+            return storedId
+        }
+        return nil
     }
 
     private func activeGroupAnnotatedRows() -> [DailyGameGroupBoardLogic12619.AnnotatedRow15024] {

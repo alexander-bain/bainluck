@@ -149,12 +149,23 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
         selfGroupEntryId: Int?,
         blockedNicknames: Set<String>
     ) -> String {
+        let blockedKeys = Set(
+            blockedNicknames
+                .map { DailyGameBoardBlockedNamesStore15642.normalizedKey(for: $0) }
+                .filter { !$0.isEmpty }
+        )
         let trimmedName = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedName.isEmpty && isGeneratedPlayerName(trimmedName) {
             return "You"
         }
         if !trimmedName.isEmpty && trimmedName.caseInsensitiveCompare("you") != .orderedSame {
-            return DailyGameChallengeLink639A.cleanNickname(trimmedName) ?? trimmedName
+            let cleanedLocal = DailyGameChallengeLink639A.cleanNickname(trimmedName) ?? trimmedName
+            let rawLocalKey = DailyGameBoardBlockedNamesStore15642.normalizedKey(for: trimmedName)
+            let cleanLocalKey = DailyGameBoardBlockedNamesStore15642.normalizedKey(for: cleanedLocal)
+            if blockedKeys.contains(rawLocalKey) || blockedKeys.contains(cleanLocalKey) {
+                return "You"
+            }
+            return cleanedLocal
         }
         guard groupBoardStatus == .loaded,
               let selfId = selfGroupEntryId,
@@ -170,11 +181,6 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
               !isGeneratedPlayerName(rawNick) else {
             return "You"
         }
-        let blockedKeys = Set(
-            blockedNicknames
-                .map { DailyGameBoardBlockedNamesStore15642.normalizedKey(for: $0) }
-                .filter { !$0.isEmpty }
-        )
         let rawBlockedKey = DailyGameBoardBlockedNamesStore15642.normalizedKey(for: rawNick)
         let cleanBlockedKey = DailyGameBoardBlockedNamesStore15642.normalizedKey(for: cleanNick)
         if blockedKeys.contains(rawBlockedKey) || blockedKeys.contains(cleanBlockedKey) {

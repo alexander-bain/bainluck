@@ -211,6 +211,121 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
         XCTAssertEqual(changedAcctModel.playerName, "You")
     }
 
+    func testRestoredWithoutIdNeverPromotesEqualAnswerPeerAndIgnoresRetainedLocalReceipt548() async throws {
+        let edition = try Self.makeFixtureEdition()
+        let pack = edition.pack
+        let answers = [1, 0, 1, 1, 0, 1, 2, 1, 0, 2, 55, 42, 68, 71, 60]
+        let steps = Self.stepTotals(pack: pack, answers: answers)
+
+        let peerWithEqualAnswers = DailyGameGroupBoardEntry12619(
+            entryId: 201, nickname: "Mina", answers: answers.map { Optional($0) },
+            points: steps.total, stepPoints: steps.points, stepLabels: steps.labels, totalTimeSeconds: 38
+        )
+        let priorAcctEntry = DailyGameGroupBoardEntry12619(
+            entryId: 101, nickname: "PriorAcct", answers: answers.map { Optional($0) },
+            points: steps.total, stepPoints: steps.points, stepLabels: steps.labels, totalTimeSeconds: 42
+        )
+        let board = DailyGameGroupBoardResponse12619(
+            day: edition.day, editionCode: edition.editionCode, groupCode: "pair548a",
+            entries: [priorAcctEntry, peerWithEqualAnswers]
+        )
+        let boardVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in board })
+        await boardVM.load(groupCode: "pair548a", day: edition.day)
+
+        // Subcase A: restored account game with boardEntryId == nil + peer with equal answers
+        // + retained local submittedEntryId=101 and boardName="PriorAcct" from a previous account.
+        let suiteA = "Call548.NoId.\(UUID().uuidString)"
+        let defaultsA = UserDefaults(suiteName: suiteA)!
+        defaultsA.removePersistentDomain(forName: suiteA)
+        defer { defaultsA.removePersistentDomain(forName: suiteA) }
+        let storeA = DailyGameGroupStore12619(defaults: defaultsA)
+        storeA.saveBoardName("PriorAcct")
+        storeA.saveKeptGroupCode("pair548a")
+        storeA.recordSubmitted(groupCode: "pair548a", dayPT: edition.day, nickname: "PriorAcct", entryId: 101)
+        let trackerA = DailyGameReturnPing12619(defaults: defaultsA, deliveryAllowed: { false })
+        let answersJSON = answers.enumerated().map { idx, val in
+            "{\"card_index\":\(idx),\"card_id\":\"\(pack.cards[idx].id)\",\"guess_value\":\(val)}"
+        }.joined(separator: ",")
+        let makeAccountJSON: (String) -> Data = { entryIdLiteral in
+            Data("""
+            {
+              "day_pt": "\(edition.day)",
+              "daily_played": true,
+              "daily_days_played": 2,
+              "daily_streak": 2,
+              "daily_game": {
+                "day_pt": "\(edition.day)",
+                "client_game_id": "web-daily-\(edition.day)",
+                "edition_code": "\(edition.editionCode)",
+                "board_entry_id": \(entryIdLiteral),
+                "step_times": [10, 12, 14],
+                "meta_json": { "group_code": "pair548a" },
+                "answers": [\(answersJSON)]
+              }
+            }
+            """.utf8)
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [Call548AccountStub.self]
+        let api = APIClient(session: URLSession(configuration: cfg))
+        let fmt = ISO8601DateFormatter()
+        let packDate = try XCTUnwrap(fmt.date(from: "\(edition.day)T18:00:00Z"))
+
+        Call548AccountStub.payload = makeAccountJSON("null")
+        let vmNoId = DailyGameViewModel12619(loader: { edition }, tracker: trackerA, anonymousBackTomorrowRecorder: { _ in }, runClockLoop: false)
+        await vmNoId.load(restoreSavedCompletion: false, expectedDayPT: edition.day)
+        await vmNoId.refreshForPlayDoor(accountUserID: "user-548-b", date: packDate, api: api)
+        XCTAssertNotNil(vmNoId.restoredAccountGame)
+        XCTAssertNil(vmNoId.restoredAccountGame?.boardEntryId)
+
+        let viewNoId = DailyGameView12619(
+            vm: vmNoId, isSignedIn: true, accountUserId: "user-548-b", playerName: nil, groupCode: "pair548a",
+            groupBoardVM: boardVM, groupStore: storeA, publicBoardVM: DailyGamePublicBoardViewModel12619()
+        )
+        XCTAssertNil(viewNoId.resolvedResultGraphSelfEntryId15797(forPackId: pack.id), "Must NOT infer peer by equal answers or reuse retained prior-account entryId")
+        XCTAssertEqual(viewNoId.resolvedResultGraphPlayerName548(), "You")
+        let modelNoId = DailyGameResultGraphsModelCall213.build(
+            pack: pack, playerAnswers: answers,
+            playerName: viewNoId.resolvedResultGraphPlayerName548(),
+            coinSliders: pack.coinSliders,
+            groupEntries: viewNoId.activeResultGraphEntries15797(forPackId: pack.id),
+            selfGroupEntryId: viewNoId.resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
+            groupBoardStatus: viewNoId.resultGraphBoardStatus15797(forPackId: pack.id)
+        )
+        XCTAssertEqual(modelNoId.playerName, "You")
+
+        // Subcase B: account B restores verified entryId=201 ("Mina") while local store still holds account A's 101 ("PriorAcct").
+        Call548AccountStub.payload = makeAccountJSON("201")
+        let vmB = DailyGameViewModel12619(loader: { edition }, tracker: trackerA, anonymousBackTomorrowRecorder: { _ in }, runClockLoop: false)
+        await vmB.load(restoreSavedCompletion: false, expectedDayPT: edition.day)
+        await vmB.refreshForPlayDoor(accountUserID: "user-548-b", date: packDate, api: api)
+        XCTAssertEqual(vmB.restoredAccountGame?.boardEntryId, 201)
+
+        let viewB = DailyGameView12619(
+            vm: vmB, isSignedIn: true, accountUserId: "user-548-b", playerName: nil, groupCode: "pair548a",
+            groupBoardVM: boardVM, groupStore: storeA, publicBoardVM: DailyGamePublicBoardViewModel12619()
+        )
+        XCTAssertEqual(viewB.resolvedResultGraphSelfEntryId15797(forPackId: pack.id), 201)
+        let modelB = DailyGameResultGraphsModelCall213.build(
+            pack: pack, playerAnswers: answers,
+            playerName: viewB.resolvedResultGraphPlayerName548(),
+            coinSliders: pack.coinSliders,
+            groupEntries: viewB.activeResultGraphEntries15797(forPackId: pack.id),
+            selfGroupEntryId: viewB.resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
+            groupBoardStatus: viewB.resultGraphBoardStatus15797(forPackId: pack.id)
+        )
+        XCTAssertEqual(modelB.playerName, "Mina")
+
+        // Subcase C: blocked local nickname never displays on graphs.
+        let blockedLocal = DailyGameResultGraphsModelCall213.build(
+            pack: pack, playerAnswers: answers, playerName: "Sora", coinSliders: pack.coinSliders,
+            groupEntries: [peerWithEqualAnswers], selfGroupEntryId: nil,
+            blockedNicknames: ["sora"], groupBoardStatus: .loaded
+        )
+        XCTAssertEqual(blockedLocal.playerName, "You")
+    }
+
     func testConsentAnonymousBlockedNoMatchAndNonLoadedFallbacksStayYou() throws {
         let edition = try Self.makeFixtureEdition()
         let pack = edition.pack
@@ -458,4 +573,17 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
         let data = try XCTUnwrap(json.data(using: .utf8))
         return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
     }
+}
+
+private nonisolated final class Call548AccountStub: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var payload = Data()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.payload)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
