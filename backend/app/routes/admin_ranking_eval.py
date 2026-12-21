@@ -4817,6 +4817,7 @@ async def post_unified_label_answer(
 
     note = (body.note or "").strip() or None
     credit: dict[str, Any] = {}
+    stored_answer = answer
     is_check_item = bool(
         item.get("is_check") or item.get("check_kind") in ("planted", "known_clean")
     )
@@ -4849,7 +4850,9 @@ async def post_unified_label_answer(
         latest = existing_rows[0]
         if latest.grade == encoded_grade and latest.note == note:
             credit = await cu_inbox_service.ordinary_credit(db, request, body, item, latest)
-        elif not is_check_item:
+        elif is_check_item:
+            stored_answer = decode_label_grade(surface, latest.grade, item_kind=item_kind)
+        else:
             raise HTTPException(status_code=409, detail="Card already graded.")
     else:
         grade = build_ranking_grade(
@@ -4908,7 +4911,7 @@ async def post_unified_label_answer(
         "surface": surface,
         "item_key": body.item_key,
         "position": body.position,
-        "answer": answer,
+        "answer": stored_answer,
         "grader": grader,
         "expert": is_expert,
         "check_feedback": check_feedback,

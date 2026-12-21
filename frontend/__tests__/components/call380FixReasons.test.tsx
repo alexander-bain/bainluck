@@ -163,7 +163,13 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
       if (url.includes("/api/admin/ranking/label/answers")) {
         const body = JSON.parse(String(init?.body || "{}"));
         submitted.push({ item_key: body.item_key, answer: body.answer, note: body.note });
-        return jsonRes({ status: "ok" });
+        return jsonRes({
+          status: "ok",
+          batch_id: body.batch_id,
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        });
       }
       return jsonRes({
         batch_id: "call380-fix-reasons",
@@ -394,7 +400,13 @@ describe("Call 380 item 3 (#15876, revised): three one-tap Fix reasons store sho
         await new Promise<void>((resolve) => {
           resolveAnswer = resolve;
         });
-        return jsonRes({ status: "ok" });
+        return jsonRes({
+          status: "ok",
+          batch_id: body.batch_id,
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        });
       }
       return jsonRes({
         batch_id: "b-slow",

@@ -148,7 +148,13 @@ describe("Call 375 (#14562): Fix asks for its note when tapped", () => {
       if (url.includes("/api/admin/ranking/label/answers")) {
         const body = JSON.parse(String(init?.body || "{}"));
         submitted.push({ item_key: body.item_key, answer: body.answer, note: body.note });
-        return jsonRes({ status: "ok" });
+        return jsonRes({
+          status: "ok",
+          batch_id: body.batch_id,
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        });
       }
       return jsonRes({
         batch_id: "call375-rodeo",

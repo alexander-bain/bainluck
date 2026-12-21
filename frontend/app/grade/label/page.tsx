@@ -485,7 +485,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       try {
         const res = await read<UnifiedLabelSummaryResponse>(
           batchSummaryPath(batchId),
-          secret,
+          activeSecret.current ?? secret,
           batchId === FUN_CHOICE ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : graderName),
         );
         if (request !== summaryRequest.current) return;
@@ -761,15 +761,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
         if (
-          (inInbox || comparing || isRevision) &&
-          (answerPayload?.status !== "ok" ||
-            answerPayload.batch_id !== batchDetail.batch_id ||
-            (comparing &&
-              (answerPayload.surface !== FUN_SURFACE ||
-                (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
-            answerPayload.item_key !== item.item_key ||
-            answerPayload.position !== item.position ||
-            answerPayload.answer !== answer)
+          answerPayload?.status !== "ok" ||
+          answerPayload.batch_id !== batchDetail.batch_id ||
+          (comparing &&
+            (answerPayload.surface !== FUN_SURFACE ||
+              (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
+          answerPayload.item_key !== item.item_key ||
+          answerPayload.position !== item.position ||
+          answerPayload.answer !== answer
         ) {
           setError("Could not verify this answer. Try again or reload the inbox.");
           return;
