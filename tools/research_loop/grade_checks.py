@@ -63,6 +63,7 @@ def _check_atom(item: MarketItem, atom_id: str, snapshot: str, at: datetime) -> 
         item.atom_id == atom_id
         and item.atom_kind in ("binary_market", "field_market")
         and item.book_valid == item.taste_valid == 1
+        and item.event_linked == 0
         and item.is_sealed_eval == 0
         and type(item.cv_fold) is int
         and 0 <= item.cv_fold < 5
@@ -248,7 +249,14 @@ def _admit(
         if (
             row["item_key"] != first.atom_id
             or shown.get("prompt") != first.raw_title
-            or set(shown) - {"prompt", "context_line"}
+            or set(shown) - {"prompt", "context_line", "face"}
+            or (
+                "face" in shown
+                and (
+                    not isinstance(shown["face"], dict)
+                    or shown["face"].get("prompt_text") != shown.get("prompt")
+                )
+            )
         ):
             raise _Reject("unverified_refit")
     elif (

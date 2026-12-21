@@ -359,7 +359,9 @@ def _rank(
     )
     # Also exclude field_outcome_leg from standalone singles ranking (used for combos!)
     catalog_items = [
-        it for it in catalog if it.atom_kind in ("binary_market", "field_market")
+        it
+        for it in catalog
+        if not it.event_linked and it.atom_kind in ("binary_market", "field_market")
     ]
     populate_discover_rank_pcts(catalog_items)
     if not catalog_items:
@@ -605,6 +607,14 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
         "propose-baseline",
         "Stage only a fixed Discover and random baseline without grade training",
     )
+    for name in ("register-discover", "observe-discover"):
+        op = command(name, "Bind E's private first-page evidence offline")
+        op.add_argument("--evidence", type=Path, required=True)
+    handoff = command(
+        "check-handoff", "Recheck eligibility and display before E offers"
+    )
+    handoff.add_argument("--batch", type=int, choices=range(1, 6), required=True)
+    handoff.add_argument("--blind", type=Path, required=True)
     freeze = command(
         "freeze-batch", "Freeze an approved prospective plan for E without publication"
     )
@@ -664,6 +674,20 @@ def _dispatch(args: argparse.Namespace) -> dict:
             grader_id=_grader(args.grader_file),
             top_k_combos=args.top_k_combos,
         )
+    if args.cmd == "check-handoff":
+        from .prospective import _read
+        from .push_to_grade import verify_handoff
+
+        with writer(args.out_dir) as (db, conn), conn:
+            conn.execute("BEGIN")
+            return verify_handoff(conn, args.batch, _read(_private_file(args.blind)))
+    if args.cmd in ("register-discover", "observe-discover"):
+        from .discover_observation import register, observe
+
+        operation = register if args.cmd == "register-discover" else observe
+        file = _private_file(args.evidence)
+        with writer(args.out_dir) as (db, conn):
+            return stage(conn, args.cmd, lambda: operation(db, file))
     if args.cmd == "propose-baseline":
         with writer(args.out_dir) as (db, conn):
             return stage(conn, args.cmd, lambda: _fixed_baseline(db, conn))

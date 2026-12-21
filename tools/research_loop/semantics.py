@@ -1,8 +1,7 @@
 """Checkpointed blind, text-only Tier 1 extraction.
 
-The repeatability sample comes exclusively from development clusters. The final
-frozen transforms are label-independent and applied uniformly, including to
-vault text. Nothing from the vault informs gates, tuning or diagnostics.
+Only development clusters enter the pilot, backfill and publication. Preserve
+prior checkpoints and ledger entries even when their scope was broader.
 """
 
 from __future__ import annotations
@@ -41,7 +40,7 @@ _MACRO = {
 }
 _SCOPE = """
     SELECT atom_id, snapshot_id, source, atom_kind, canonical_proposition,
-           category, story_cluster_id, is_sealed_eval, cv_fold
+           category, story_cluster_id, is_sealed_eval, cv_fold, event_linked
     FROM market_atoms
     WHERE book_valid=1 AND taste_valid=1 AND (
       atom_kind IN ('binary_market','field_market')
@@ -58,9 +57,20 @@ def _catalog(conn: sqlite3.Connection) -> tuple[dict, dict, str]:
     strata = defaultdict(list)
     splits = {}
     source_digest = []
-    for atom, snap, source, kind, title, category, story, sealed, fold in conn.execute(
-        _SCOPE
-    ):
+    blocked_titles = set()
+    eligible = []
+    for (
+        atom,
+        snap,
+        source,
+        kind,
+        title,
+        category,
+        story,
+        sealed,
+        fold,
+        event,
+    ) in conn.execute(_SCOPE):
         if (
             not story
             or not title.strip()
@@ -84,8 +94,15 @@ def _catalog(conn: sqlite3.Connection) -> tuple[dict, dict, str]:
                 category,
             )
         )
-        by_title[title].append(atom)
-        if not sealed and story not in excluded:
+        if sealed or story in excluded or event != 0:
+            blocked_titles.add(title)
+        else:
+            eligible.append((title, atom, story, source, kind, category))
+    # Legacy snapshots can have identical wording under different identities.
+    # Exclude every copy before sampling, grouping requests or touching caches.
+    for title, atom, story, source, kind, category in eligible:
+        if title not in blocked_titles:
+            by_title[title].append(atom)
             strata[(source, kind, category or "")].append(
                 (sha256_text(atom), story, title)
             )
@@ -109,6 +126,10 @@ def _catalog(conn: sqlite3.Connection) -> tuple[dict, dict, str]:
     if len(pilot) != _PILOT_SIZE:
         raise ValueError("Insufficient distinct development stories for repeatability")
     return by_title, pilot, sha256_json([_VERSION, source_digest])
+
+
+def _scope_digest(by_title):
+    return sha256_json(sorted(a for atoms in by_title.values() for a in atoms))
 
 
 def _pilot_digest(pilot):
@@ -139,7 +160,9 @@ def semantic_status(conn: sqlite3.Connection) -> dict[str, Any]:
     if not state:
         return {"status": "not_started", "admitted_fields": []}
     result = {
-        k: v for k, v in state.items() if k not in ("catalog_hash", "pilot_digest")
+        k: v
+        for k, v in state.items()
+        if k not in ("catalog_hash", "pilot_digest", "scope_digest")
     }
     if not state.get("pilot_digest"):
         result = {"status": "pilot_required", "admitted_fields": []}
@@ -201,13 +224,17 @@ async def extract_semantics(
         raise ValueError("Need a clean transaction and positive limits")
     by_title, pilot, digest = _catalog(conn)
     pilot_digest = _pilot_digest(pilot)
+    scope = _scope_digest(by_title)
     state = _meta(conn)
     if state:
         if state["catalog_hash"] != digest:
             raise ValueError("Tier 1 catalog or extraction version changed")
         if not resume:
             raise ValueError("Existing checkpoint requires --resume")
-        if state.get("pilot_digest") != pilot_digest:
+        if (
+            state.get("pilot_digest") != pilot_digest
+            or state.get("scope_digest") != scope
+        ):
             # Preserve the earlier measurement, including its original timestamp.
             # Reuse only text transforms, never reuse the old admission decision.
             conn.execute(
@@ -217,7 +244,15 @@ async def extract_semantics(
             )
             for key in ("thresholds", "fields", "n_shared", "rejected_fields"):
                 state.pop(key, None)
-            state.update(status="pilot", pilot_digest=pilot_digest, admitted_fields=[])
+            state.update(
+                status="pilot",
+                pilot_digest=pilot_digest,
+                admitted_fields=[],
+                scope_digest=scope,
+                embeddings_complete=False,
+                unique_titles=len(by_title),
+                scope_atoms=sum(map(len, by_title.values())),
+            )
             _checkpoint(conn, state)
         elif state["status"] in ("complete", "gate_failed"):
             if state["status"] == "complete":
@@ -228,6 +263,7 @@ async def extract_semantics(
             key TEXT PRIMARY KEY, traits TEXT, replica TEXT, frame TEXT, embedding BLOB)""")
         state = {
             "catalog_hash": digest,
+            "scope_digest": scope,
             "pilot_digest": pilot_digest,
             "status": "pilot",
             "admitted_fields": [],
@@ -411,19 +447,12 @@ async def _backfill(
         r[0]
         for r in conn.execute("SELECT key FROM tier1_work WHERE embedding IS NOT NULL")
     }
-    if len(ready) == len(by_title) and not state.get("embeddings_complete"):
+    keys = {sha256_text(t) for t in by_title}
+    if keys <= ready and not state.get("embeddings_complete"):
         _publish_embeddings(conn, by_title, state)
     if embeddings_only:
         return
     _check_slot_model(conn, bind=True)
-    # Batch embeddings are evaluated independently by the provider. Frame
-    # extraction shares a prompt, so vault-linked stories need a separate batch.
-    excluded = excluded_stories(conn)
-    for title, story in conn.execute(
-        "SELECT canonical_proposition,story_cluster_id FROM market_atoms"
-    ):
-        if title in groups and story in excluded:
-            groups[title] = (groups[title][0], 6)
     eligible = [t for t in pending(1) if sha256_text(t) in ready]
     await _waves(
         _plan_batches(conn, "slots", eligible, groups, state["batch_size"], max_atoms),
@@ -435,11 +464,12 @@ async def _backfill(
         traits,
         concurrency,
     )
-    n = conn.execute("""SELECT count(*) FROM tier1_work
-                        WHERE frame IS NOT NULL AND traits IS NOT NULL AND embedding IS NOT NULL""").fetchone()[
-        0
-    ]
-    if n == len(by_title):
+    complete = {
+        r[0]
+        for r in conn.execute("""SELECT key FROM tier1_work
+                 WHERE frame IS NOT NULL AND traits IS NOT NULL AND embedding IS NOT NULL""")
+    }
+    if keys <= complete:
         _publish(conn, by_title, state)
 
 
@@ -447,7 +477,11 @@ def _publish_embeddings(conn, by_title, state):
     """A complete dense vector column can be evaluated without partial traits."""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if _catalog(conn)[2] != state["catalog_hash"]:
+        current, _, digest = _catalog(conn)
+        if (
+            digest != state["catalog_hash"]
+            or _scope_digest(current) != state["scope_digest"]
+        ):
             raise ValueError("Catalog changed during extraction")
         for title, atoms in by_title.items():
             embedding = conn.execute(
@@ -533,9 +567,10 @@ def _publish(conn, by_title, state):
     statement = None
     conn.execute("BEGIN IMMEDIATE")
     try:
-        _, pilot, digest = _catalog(conn)
+        current, pilot, digest = _catalog(conn)
         if (
             digest != state["catalog_hash"]
+            or _scope_digest(current) != state["scope_digest"]
             or _pilot_digest(pilot) != state["pilot_digest"]
         ):
             raise ValueError("Catalog or development pilot changed during extraction")
@@ -569,8 +604,10 @@ def _panel_state(conn):
     if state.get("status") not in {"pilot_complete", "partial", "complete"}:
         raise ValueError("A completed repeatability gate is required")
     by_title, pilot, digest = _catalog(conn)
-    if digest != state["catalog_hash"] or _pilot_digest(pilot) != state.get(
-        "pilot_digest"
+    if (
+        digest != state["catalog_hash"]
+        or _scope_digest(by_title) != state.get("scope_digest")
+        or _pilot_digest(pilot) != state.get("pilot_digest")
     ):
         raise ValueError("Revalidate the development pilot first")
     if not state["admitted_fields"] or state.get("n_shared") != _PILOT_SIZE:

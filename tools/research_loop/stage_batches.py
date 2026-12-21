@@ -9,6 +9,7 @@ separate private answer-key JSONs and unblinded markdown previews into an
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import sqlite3
@@ -75,6 +76,21 @@ def _utc_now_iso() -> str:
 
 def _item_atom_id(item: dict[str, Any]) -> str:
     return str(item.get("atom_id") or "")
+
+
+def _forecast_order(rows):
+    """Sort a full arm before selecting or shuffling any displays."""
+    ids = {_item_atom_id(r) for r in rows}
+    if not all(ids) or len(ids) != len(rows):
+        raise ValueError("missing or duplicate forecast identity")
+
+    def order(row):
+        score = row.get("utility_score", row.get("score"))
+        if type(score) not in (int, float) or not math.isfinite(score):
+            raise ValueError("missing or invalid forecast score")
+        return -score, _item_atom_id(row)
+
+    return sorted(rows, key=order)
 
 
 def _build_ranking_index(
@@ -453,6 +469,8 @@ def _select_batch_2_combos(
             )
             count += 1
 
+    # Apply quotas to the original score order, never the incoming display order.
+    combo_candidates = sorted(combo_candidates, key=lambda c: (-c.score, c.combo_id))
     # Keep rarer mechanisms first. Honor the control quota, even on short supply.
     quotas = (
         ("G4", 6),
@@ -593,6 +611,9 @@ def stage_batches_1_and_2(
         raise ValueError("Cold preview accepts only B1 and B0")
     _ensure_outside_git_repo(out_dir)
     _ensure_outside_git_repo(warehouse_db_path)
+    single_rankings = {
+        name: _forecast_order(rows) for name, rows in single_rankings.items()
+    }
     if require_verified:
         from .combo_verification import verified_combinations
 
@@ -637,7 +658,7 @@ def stage_batches_1_and_2(
             ]
         )
         rows = conn.execute(
-            """SELECT m.*,s.primary_entity,s.macro_domain,s.familiarity_score
+            """SELECT m.*,s.primary_entity,s.macro_domain,s.familiarity_score,s.life_domain
           FROM market_atoms m LEFT JOIN atom_semantics s ON s.atom_id=m.atom_id
           WHERE m.book_valid AND m.taste_valid AND NOT m.is_sealed_eval
           AND m.cv_fold BETWEEN 0 AND 4 AND m.event_linked=0
@@ -650,6 +671,14 @@ def stage_batches_1_and_2(
             for a in rows
             if a["story_cluster_id"] not in seen_clusters
         }
+        from .card_faces import from_market, leg_index, combo_face
+
+        legs = leg_index(conn, seen_clusters)
+        for aid, source in list(atom_map.items()):
+            try:
+                source["face"] = from_market(source, legs)
+            except ValueError:
+                del atom_map[aid]
         for name in single_models:
             coverage = {_item_atom_id(r) for r in single_rankings.get(name, [])}
             atom_map = {k: v for k, v in atom_map.items() if k in coverage}
@@ -672,6 +701,20 @@ def stage_batches_1_and_2(
         ]
         for a in all_atoms:
             a["exposure_component"] = components[a["story_cluster_id"]]
+        by_id = {a["atom_id"]: a for a in all_atoms}
+        combo_faces = {}
+        for c in [*combo_candidates, *(control_combo_candidates or [])]:
+            if all(k in by_id for k in c.atom_ids):
+                try:
+                    combo_faces[c.combo_id] = combo_face(
+                        c.prompt, c.titles, [by_id[k] for k in c.atom_ids]
+                    )
+                except ValueError:
+                    continue
+        combo_candidates = [c for c in combo_candidates if c.combo_id in combo_faces]
+        control_combo_candidates = [
+            c for c in (control_combo_candidates or []) if c.combo_id in combo_faces
+        ]
         b2_selected = _select_batch_2_combos(
             combo_candidates,
             control_combo_candidates,
@@ -696,7 +739,7 @@ def stage_batches_1_and_2(
             a = item["atom"]
             card_id = f"B1-{pos:02d}"
             title_safe = str(a.get("raw_title") or "")
-            context_safe = str(a.get("macro_domain") or "").replace("_", " ").title()
+            context_safe = a["face"]["category"]
             if "%" in context_safe:
                 raise ValueError("unexpected quote in category")
             b1_blind_cards.append(
@@ -706,6 +749,7 @@ def stage_batches_1_and_2(
                     "target_kind": "single_atom",
                     "prompt": title_safe,
                     "context_line": context_safe,
+                    "face": a["face"],
                     "grade_buttons": ["great", "keep", "dull", "fix", "drop"],
                 }
             )
@@ -743,6 +787,9 @@ def stage_batches_1_and_2(
         for pos, item in enumerate(b2_selected, start=1):
             c: ComboCandidate = item["candidate"]
             card_id = f"B2-{pos:02d}"
+            face = combo_faces.get(c.combo_id) or combo_face(
+                c.prompt, c.titles, [by_id[k] for k in c.atom_ids]
+            )
             b2_blind_cards.append(
                 {
                     "card_id": card_id,
@@ -750,6 +797,7 @@ def stage_batches_1_and_2(
                     "target_kind": "combination",
                     "prompt": c.prompt,
                     "member_titles": list(c.titles),
+                    "face": face,
                     "grade_buttons": ["great", "keep", "dull", "fix", "drop"],
                 }
             )
@@ -793,7 +841,7 @@ def stage_batches_1_and_2(
             for entry in b1_key_entries:
                 aid = entry["atom_id"]
                 rank_val, row = m_map[aid]
-                util = float(row.get("utility_score") or row.get("score") or 0.0)
+                util = float(row.get("utility_score", row.get("score")))
                 p_play = row.get("p_playable")
                 p_great = row.get("p_great")
                 pred_grade = row.get("predicted_grade")

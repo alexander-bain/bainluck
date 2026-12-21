@@ -1597,10 +1597,22 @@ def complete_cached_traits(item: MarketItem) -> bool:
 
 
 def _tier_fields(item):
-    fields = _parse_json_dict(item.extra_json).get("tier1_admitted_fields")
-    if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
+    from .gemini_adapter import ORDINAL_0_4_FIELDS, SLOT_MODEL
+    from .semantics import _VERSION
+
+    extra = _parse_json_dict(item.extra_json)
+    fields = extra.get("tier1_admitted_fields")
+    if (
+        item.model_version != _VERSION + ":" + SLOT_MODEL
+        or extra.get("tier1_slot_model") != SLOT_MODEL
+        or type(extra.get("tier1_slots_abstained")) is not bool
+        or not isinstance(fields, list)
+        or not all(isinstance(f, str) for f in fields)
+        or len(fields) != len(set(fields))
+        or not set(fields) <= {*ORDINAL_0_4_FIELDS, "unaided_prior_pct"}
+    ):
         return ()
-    return tuple(sorted(set(fields)))
+    return tuple(sorted(fields))
 
 
 def _tier_column(field):
@@ -1616,7 +1628,7 @@ def complete_tier1(items: Sequence[MarketItem]) -> bool:
     fields = _tier_fields(items[0])
     dim = len(items[0].embedding_f32 or b"")
     allowed = {*UNIFORM_PSYCH_FIELDS, *PARTIAL_CACHED_TRAIT_FIELDS, "unaided_prior_p"}
-    if not fields or not dim or any(_tier_column(f) not in allowed for f in fields):
+    if not fields or dim != 768 * 4 or any(_tier_column(f) not in allowed for f in fields):
         return False
     for item in items:
         if item.model_version != items[0].model_version or _tier_fields(item) != fields:
@@ -1958,10 +1970,10 @@ class E1_SingleStack(BaseRanker):
         if traits or cached:
             add("ix_surprise_gap_x_familiarity", surprise_gap * fam_norm)
 
-        md = (item.macro_domain or "").strip().lower()
+        md = (item.macro_domain or "").strip().lower() if self.use_tier1 else ""
         for dom_name in _MACRO_DOMAINS:
             add(f"dom_{dom_name}", 1.0 if md == dom_name else 0.0)
-        pred_f = (item.predicate_family or "").strip().lower()
+        pred_f = (item.predicate_family or "").strip().lower() if self.use_tier1 else ""
         add("is_founder_12_predicate", 1.0 if pred_f in _FOUNDER_12_PREDICATES else 0.0)
         add("is_sports_general_pred", 1.0 if pred_f == "sports_general" else 0.0)
 

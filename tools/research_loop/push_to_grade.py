@@ -1,8 +1,8 @@
 """Offline projection of a frozen study for E. No credentials, network or publication.
 
 The two legacy build_* functions are pure rendering previews, never assignments.
-Only bound_payload binds a checked forecast to an E handoff. For this schema the
-choices are ordered secondary text, not interactive Play buttons.
+Only bound_payload binds a checked forecast to an E handoff.
+The import service supplies the rows layout on both reader surfaces.
 """
 
 from __future__ import annotations
@@ -10,39 +10,12 @@ from __future__ import annotations
 import json
 import re
 
-from app.utils.daily_label_set import is_placeholder_card_text
+from .card_faces import compile_face, validate
 
 from .schema import sha256_json
 
 SINGLES_BATCH_ID = "label-drafts-research-singles-01"
 COMBOS_BATCH_ID = "label-drafts-research-combos-01"
-
-
-def _line(text, max_len=500, *, frozen=False):
-    if (
-        not isinstance(text, str)
-        or not text.strip()
-        or text != text.strip()
-        or len(text.splitlines()) != 1
-    ):
-        raise ValueError("invalid display line")
-    # Legacy previews appended a quote AFTER the question. Never strip a
-    # percentage inside a proposition or silently change a frozen display.
-    prefix, sep, suffix = text.rpartition(" (")
-    if (
-        sep
-        and prefix.endswith("?")
-        and suffix.endswith("%)")
-        and suffix[:-2].replace(".", "", 1).isdigit()
-    ):
-        if frozen:
-            raise ValueError("quote in frozen display")
-        text = prefix
-    if is_placeholder_card_text(text):
-        raise ValueError("placeholder display")
-    if len(text) > max_len or text.endswith(("…", "...")):
-        raise ValueError("overflow or clipped display")
-    return text
 
 
 def _project(cards, batch_id, *, combo, frozen):
@@ -61,42 +34,25 @@ def _project(cards, batch_id, *, combo, frozen):
             raise ValueError("invalid or repeated card")
         seen.add(cid)
         display = item["display"] if frozen else item
-        prompt = _line(display["prompt"], frozen=frozen)
-        category = display.get(
-            "context_line", "" if frozen else display.get("headline", "")
-        )
-        if category != "":
-            category = _line(category, 60, frozen=True)
-            if "%" in category:
-                raise ValueError("quote in category")
-        sub = ""
-        if combo:
-            members = display.get("member_titles")
-            if not isinstance(members, list) or not 2 <= len(members) <= 5:
-                raise ValueError("need two through five complete options")
-            choices = [_line(m, 700, frozen=frozen) for m in members]
-            if len(set(" ".join(m.casefold().split()) for m in choices)) != len(
-                choices
-            ):
-                raise ValueError("duplicate option")
-            sub = "\n".join(f"{letter}) {m}" for letter, m in zip("ABCDE", choices))
-            if len(sub) > 700:
-                raise ValueError("options exceed reader limit")
-        elif "member_titles" in display:
-            raise ValueError("unexpected choices")
-        drafts.append(
-            {
-                "draft_id": ("rc1:" if combo else "rs1:") + cid,
-                "card": {
-                    "prompt_text": prompt,
-                    "sub_text": sub,
-                    "category": category,
-                    "preview_rows": [],
-                },
-            }
-        )
+        if frozen and "face" in display:
+            face = validate(display["face"])
+            if face["prompt_text"] != display["prompt"]:
+                raise ValueError("changed question")
+        else:
+            face = compile_face(display, combo=combo, frozen=frozen)
+            if frozen:
+                raise ValueError("missing frozen face")
+        drafts.append({"draft_id": ("rc1:" if combo else "rs1:") + cid, "card": face})
     payload = {"batch_id": batch_id, "drafts": drafts}
-    if len(json.dumps(payload).encode()) > 1024 * 1024:
+    from app.services.private_card_drafts import Batch, MAX_BYTES
+
+    try:
+        parsed = Batch.model_validate(payload)
+    except ValueError:
+        raise ValueError("invalid private draft") from None
+    if parsed.model_dump() != payload:
+        raise ValueError("draft import would alter frozen rows")
+    if len(json.dumps(payload).encode()) > MAX_BYTES:
         raise ValueError("payload exceeds reader limit")
     return payload
 
@@ -113,7 +69,7 @@ def build_combos_payload(blind_deck, *, batch_id=COMBOS_BATCH_ID):
     return _project(blind_deck["cards"], batch_id, combo=True, frozen=False)
 
 
-def bound_payload(conn, batch, blind_deck):
+def verify_handoff(conn, batch, blind_deck):
     """Validate identity, sequence, manifest and every original forecast at handoff."""
     from pathlib import Path
     from .prospective import (
@@ -126,7 +82,7 @@ def bound_payload(conn, batch, blind_deck):
         _design,
     )
 
-    _require(batch in (1, 2))
+    _require(batch in range(1, 6))
     study = _get(conn, _study(batch))
     _require(
         study and study["batch"] == batch and not _get(conn, _study(batch) + ":result"),
@@ -137,9 +93,9 @@ def bound_payload(conn, batch, blind_deck):
     plan = {
         k: v
         for k, v in study.items()
-        if k not in ("cards", "frozen_at", "component_sample")
+        if k not in ("frozen_at", "component_sample") and (k != "cards" or batch > 2)
     }
-    cards = _cards(conn, plan, batch, 50)
+    cards = _cards(conn, plan, batch, 50 if batch <= 2 else len(study["cards"]))
     expected = {
         "manifest_sha256": lock["manifest_sha256"],
         "cards": [
@@ -162,7 +118,20 @@ def bound_payload(conn, batch, blind_deck):
         next(row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main")
     )
     _design(conn, path, plan, cards, batch)
-    return _project(cards, study["assignment_id"], combo=batch == 2, frozen=True)
+    return lock
+
+
+def bound_payload(conn, batch, blind_deck):
+    """Only the first two studies use E's existing private draft projection."""
+    if batch not in (1, 2):
+        raise ValueError("unsupported private draft projection")
+    from .prospective import _get, _study
+
+    verify_handoff(conn, batch, blind_deck)
+    study = _get(conn, _study(batch))
+    return _project(
+        study["cards"], study["assignment_id"], combo=batch == 2, frozen=True
+    )
 
 
 if __name__ == "__main__":

@@ -139,11 +139,11 @@ This is a planned curriculum. The command line validates proposals and receipts 
 
 | Batch | Size | Name | Composition & Decision Unlocked |
 |---|---|---|---|
-| **1** | 50 cards | **Standalone Multi-Arm Calibration** | Stratified mix of (a) exploitation picks, (b) Discover blind-spot sleepers (including longshots), (c) live Discover incumbent picks, (d) model-disagreement pairs, and (e) uniform random baseline with logged `sampling_propensity`. Unlocks Hajek-IPW standalone evaluation and Two-Head calibration. |
+| **1** | 50 cards | **Standalone Multi-Arm Calibration** | Stratified mix of (a) exploitation picks, (b) Discover blind-spot sleepers (including longshots), (c) Discover replay picks, (d) model-disagreement pairs, and (e) uniform random baseline with logged `sampling_propensity`. Unlocks Hajek-IPW standalone evaluation and Two-Head calibration. |
 | **2** | 50 cards | **Combination Archetype Tournament** | Balanced draw across operators `G1`, `G1b`, `G2`, `G3`, `G4`, `G5`, and `G6` plus a popularity-matched random-pair control under Stage 0 anti-redundancy filtering. Identifies which relational families actually earn reader interest before investing in heavy synergy tuning. |
-| **3** | 50 cards | **Component Singles + Synergy Duel** | Separate blind judgments of component singles paired with blind whole-vs-strongest-part duels (order-balanced, ties allowed). Directly measures *Great pairs where neither part was Great* and isolates true synergy from "one star carried a bystander." |
+| **3** | Up to 50 cards | **Component singles and comparisons** | Before the first whole grade, select complete groups that fit the budget. Grade every part separately and compare each whole with the strongest predicted part. Report Great wholes with ordinary parts and the preference votes separately. |
 | **4** | 50 cards | **Wording, Difficulty & Cardinality Factorial** | Holds underlying atoms fixed while varying copy style (`shown_wording_style`), intuition-inversion difficulty framing, and card cardinality (pair vs compact set). Isolates presentation lift from retrieval and ranking lift. |
-| **5** | 50 cards | **Prospective "Beat the Product" Dress Rehearsal** | End-to-end blind showdown of frozen model slate (`prospective_predictions` SHA-256 locked before display) against live Discover incumbent cards, with optional 1-tap post-grade combo failure chips (e.g., *redundant*, *unproven link*, *unfamiliar*, *unclear contrast*, *not surprising*) and post-vote odds flash for intuition calibration. |
+| **5** | Up to 20 duels | **Discover comparison** | Pair each eligible observed first-page item in order with a challenger. Report the actual page, exclusions, eligible count and decisive votes separately. |
 
 *Note:* Any repeat or left/right order-swap card sets `is_repeat_swap = 1` so self-consistency is measured cleanly without double-counting independent observations.
 
@@ -228,3 +228,30 @@ Finish and evaluate study 1 before study 2. Each study 2 reviewer must bind a fr
 Run `retrieval_audit.family_retrieval(conn)` on the read-only Cloud warehouse. The fourth arm reranks the nearest five dense results by the sum of dense and signed text similarities. Set `alternate=True` to query from the second member in each family. These are correlated checks on the same families. Members sharing a mutually exclusive event cannot form a playable pair even if retrieval succeeds.
 
 The parallel group generator also searches within the structured event cohort, retains the nearby-probability window and checks every ingredient against the same redundancy rules. `retrieval_audit.parallel_supply(conn)` compares the original window to this extension on identical development items with complete inputs. It counts retained proposals before diversity selection and verification. These proposals may overlap. They cannot count as distinct assignments or as evidence of appeal.
+
+### Offer evidence under 884–886
+
+Run only the research CLI. The old second-wave runner cannot send cards, and the former live importer delegates to the complete-export validator. Original offers, predictions and receipts stay immutable. A new face needs a new study. Keep every input, response and individual forecast outside git.
+
+Before extraction or selection, quarantine connected stories by venue, internal market, twin, parent, ladder and normalized subject across both alias and primary fields. A name alone can be ambiguous. Treat the collision as unresolved and withhold it pending independent identification. Exclude both sides of past offers regardless of the vote. The only planned component repeats are from the verified parent assignment. Before exposure run
+
+```bash
+"${loop[@]}" check-handoff --batch "$NUMBER" --out-dir "$STATE" --blind "$BLIND"
+```
+
+For the first two studies E uses `bound_payload` on the exact frozen display, in one database snapshot. This checks every option and forecast again. The supported input contains a topic, a prompt, an empty subtitle and unique preview rows. The service supplies the rows layout. Discover singles use the recorded resolution date with Yes and No or named field contenders. Blind comparisons use ordered options with neutral values. A full-answer review can include true percentages and a supplied reveal. The clients print footers immediately, so never send a reveal in a pre-guess task. Do not add layout or source fields to the v1 input. Check both listing modes independently of import, along with detail order and unanswered status. E owns all delivery and archive operations.
+
+For the Discover comparison register before candidate selection. Use the following commands on private files, in order, before freeze and handoff.
+
+```bash
+"${loop[@]}" register-discover --out-dir "$STATE" --evidence "$SPEC"
+"${loop[@]}" observe-discover --out-dir "$STATE" --evidence "$CAPTURE"
+```
+
+The registration binds the assignment, snapshot, grader, web request context digest and observation window in seconds. Use the web first page with GET /api/feed, limit 20, offset 0 and event_pct 0.15. The window is a design parameter capped at five minutes. E supplies the original response privately with request and receipt times, context, status, registration digest and a position-by-position mapping. Every position carries its original item digest and either an exclusion reason or ordered identities and display digest. The stored receipt preserves the response digest, edition when present, eligible order and exclusion counts. The plan and both independent reviews bind the observation digest. E and Checker must confirm authenticity and that the display and members correspond to the source item. Local validation alone cannot prove a live observation occurred. Reject a stale observation at handoff or first offer, a replacement page, omitted rows, an altered mapping or reordered display. Preserve the original even after a failed delivery.
+
+### Interpreting the comparisons
+
+Use one feature version across all fitted and scored rows, including preference endpoints and retrieval backgrounds. A missing or inconsistent transform disables the dense arm across folds. Inspect coverage and actual fit modes by fold. Report within-fold Great versus plain Keep concordance and support separately from pooled scores. No pooled result proves a gain from folds that lack comparable classes. Compare equal original prefixes, credit overlap to both methods and leave missing prefixes unavailable. Rank by the original utility with stable ties before shuffling. Report coverage and estimated rates only for the sampling frame actually used.
+
+The experimental combination refit holds both compared questions out together. It uses only precommitted operator and rubric inputs from disjoint, complete, verified returns. It excludes controls and keeps pairs separate from larger sets. This is a retrospective diagnostic. Only a new, comparable blind human test can establish improved selection.

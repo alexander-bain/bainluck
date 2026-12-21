@@ -1,0 +1,306 @@
+"""Compile the exact private-draft face before a forecast or display is locked."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from unicodedata import normalize
+
+from app.utils.daily_label_set import is_placeholder_card_text
+from app.utils.graded_card import rendered_card_percents, rendered_percent
+
+_TOPICS = {
+    "Sports": "sports football nfl basketball nba baseball mlb hockey nhl soccer tennis golf mma boxing racing motorsports ncaa ncaaf ncaab wnba cricket olympics esports",
+    "Culture": "culture entertainment entertainment_celebrity celebrity celebrities people music film movies movie tv television awards arts pop_culture media",
+    "Politics": "politics politics_law elections government us_politics law",
+    "World": "world international geopolitics global_affairs foreign_policy",
+    "Business": "economy economics business finance companies financials markets stocks crypto cryptocurrency commodities",
+    "Technology": "tech technology tech_ai ai",
+    "Weather": "weather climate environment",
+    "Science": "science space science_weird_religion health",
+    "Society": "society religion social",
+}
+_TOPICS = {
+    alias: name for name, aliases in _TOPICS.items() for alias in aliases.split()
+}
+
+# Reader vocabulary, independent of the predicate extractor. Only an exact
+# recognized category is shortened. Dates, comparators and quantities survive.
+_HONORS = {
+    "best score soundtrack for visual media (includes film and television)": "Best Score",
+    "best score soundtrack for visual media": "Best Score",
+}
+_META = (
+    "research batch",
+    "wave 2",
+    "grade the pairing",
+    "grade the combination",
+    "grade the card",
+    "as a whole",
+    "combinations ·",
+    "singles ·",
+    "matched_random_control",
+    "acquisition_arm",
+    "blind research",
+    "label-drafts-",
+    "unresolved option",
+)
+
+
+def line(text, max_len=500, *, frozen=False):
+    if (
+        not isinstance(text, str)
+        or not text.strip()
+        or text != text.strip()
+        or len(text.splitlines()) != 1
+        or "\x00" in text
+    ):
+        raise ValueError("invalid display line")
+    prefix, sep, suffix = text.rpartition(" (")
+    if (
+        sep
+        and prefix.endswith("?")
+        and suffix.endswith("%)")
+        and suffix[:-2].replace(".", "", 1).isdigit()
+    ):
+        if frozen:
+            raise ValueError("quote in frozen display")
+        text = prefix
+    if is_placeholder_card_text(text) or text.casefold().strip("[] ") in {
+        "unknown",
+        "placeholder",
+    }:
+        raise ValueError("placeholder display")
+    if len(text) > max_len or text.endswith(("…", "...")):
+        raise ValueError("overflow or clipped display")
+    folded = " ".join(normalize("NFKC", text).casefold().split())
+    if any(tag in folded for tag in _META):
+        raise ValueError("internal instructions in reader copy")
+    return text
+
+
+def option_label(text, *, frozen=True):
+    raw = line(text, 700, frozen=frozen)
+    # Split the outer balanced parenthesis only. Inner award qualifiers remain
+    # attached to the correct choice. Never delete a free-form condition.
+    if raw.endswith(")"):
+        depth = 0
+        for i in range(len(raw) - 1, -1, -1):
+            depth += (raw[i] == ")") - (raw[i] == "(")
+            if depth == 0:
+                subject = raw[:i].strip()
+                award, sep, category = raw[i + 1 : -1].partition(": ")
+                if subject and sep and award.endswith(" Winner"):
+                    award = award.removesuffix(" Winner")
+                    category = _HONORS.get(category.casefold(), category)
+                    raw = f"{subject} — {award} ({category})"
+                break
+    return line(raw, 120, frozen=True)
+
+
+def topic(record):
+    for k in (
+        "life_domain",
+        "llm_sport_category",
+        "category",
+        "macro_domain",
+        "context_line",
+        "topic",
+    ):
+        key = "_".join(
+            str(record.get(k) or "").strip().casefold().replace("-", " ").split()
+        )
+        if key in _TOPICS:
+            return _TOPICS[key]
+    raise ValueError("missing reader category")
+
+
+def horizon(record):
+    value = record.get("resolution_date")
+    if not isinstance(value, str):
+        raise ValueError("missing resolution horizon")
+    try:
+        instant = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError("invalid resolution horizon") from None
+    if instant.tzinfo:
+        instant = instant.astimezone(timezone.utc)
+    return f"{instant:%b} {instant.day}, {instant.year}"
+
+
+def _p(p):
+    if type(p) not in (float, int) or not 0 <= p <= 1:
+        raise ValueError("missing or invalid price")
+    return p
+
+
+def _row(label, pct=None, value=None):
+    return {"label": label, "percent": pct, "display_value": value}
+
+
+def validate(face):
+    if face["sub_text"] != "":
+        raise ValueError("subtitle must be empty")
+    line(face["prompt_text"], frozen=True)
+    line(face["category"], 60, frozen=True)
+    if face["date_line"]:
+        line(face["date_line"], 80, frozen=True)
+    if face["footer_note"] is not None:
+        note = line(face["footer_note"], 600, frozen=True)
+        if not note.startswith("At the reveal: ") or is_placeholder_card_text(
+            note.removeprefix("At the reveal: ")
+        ):
+            raise ValueError("missing reveal")
+    rows = face["preview_rows"]
+    if not 2 <= len(rows) <= 12:
+        raise ValueError("missing answer rows")
+    seen = set()
+    for row in rows:
+        label = line(row["label"], 120, frozen=True)
+        key = "".join(
+            x
+            for x in normalize("NFKC", label).casefold()
+            if x.isalnum() or x in "+-<>$%"
+        )
+        if not key or key in seen:
+            raise ValueError("duplicate option")
+        seen.add(key)
+        pct, value = row["percent"], row["display_value"]
+        if pct is None:
+            line(value, 18, frozen=True)
+        elif value is not None or type(pct) is not int or not 0 <= pct <= 100:
+            raise ValueError("invalid preview row")
+    return face
+
+
+def compile_face(display, *, combo, frozen=True):
+    """Use source facts only. The import route creates the rows layout itself."""
+    prompt = line(display["prompt"], frozen=frozen)
+    if combo:
+        members = display.get("member_titles")
+        if not isinstance(members, list) or not 2 <= len(members) <= 5:
+            raise ValueError("need two through five complete options")
+        labels = [option_label(m, frozen=frozen) for m in members]
+    elif "member_titles" in display:
+        raise ValueError("unexpected choices")
+    if "%" in (display.get("headline") or ""):
+        raise ValueError("quote in category")
+    name = "Mixed" if combo and display.get("topic") == "Mixed" else topic(display)
+    footer = None
+    date = ""
+    if combo or display.get("play"):
+        name = "Daily · " + name
+        reveal = display.get("reveal")
+        if reveal is not None:
+            footer = "At the reveal: " + line(
+                reveal.removeprefix("At the reveal: "), 585, frozen=True
+            )
+        if combo:
+            if footer:
+                prices = display.get("probabilities", [])
+                if len(prices) != len(labels):
+                    raise ValueError("missing ordered prices")
+                rows = [
+                    _row(label, rendered_percent(_p(p)))
+                    for label, p in zip(labels, prices, strict=True)
+                ]
+            else:
+                rows = [
+                    _row(label, value="Option " + letter)
+                    for label, letter in zip(labels, "ABCDE")
+                ]
+        else:
+            style = display["play"]
+            if style not in ("Higher or lower", "Slide 0–100%") or not footer:
+                raise ValueError("incomplete single game")
+            rows = [
+                _row("What the player does", value=style),
+                _row("The answer", rendered_percent(_p(display.get("p_market")))),
+            ]
+    else:
+        date = horizon(display)
+        if "contenders" in display:
+            rows = [
+                _row(option_label(r["label"]), rendered_percent(_p(r["p_market"])))
+                for r in display["contenders"]
+            ]
+        else:
+            p = _p(display.get("p_market"))
+            pct = rendered_card_percents([p, 1 - p])
+            rows = [_row("Yes", pct[0]), _row("No", pct[1])]
+    return validate(
+        {
+            "prompt_text": prompt,
+            "category": name,
+            "sub_text": "",
+            "date_line": date,
+            "preview_rows": rows,
+            "footer_note": footer,
+        }
+    )
+
+
+def single_face(atom, contenders):
+    spec = {**atom, "prompt": atom["raw_title"]}
+    if atom["atom_kind"] == "field_market":
+        spec["contenders"] = contenders
+    return compile_face(spec, combo=False)
+
+
+def combo_face(prompt, titles, atoms):
+    names = {topic(a) for a in atoms}
+    return compile_face(
+        {
+            "prompt": prompt,
+            "member_titles": list(titles),
+            "topic": next(iter(names)) if len(names) == 1 else "Mixed",
+        },
+        combo=True,
+    )
+
+
+def leg_index(conn, excluded):
+    """Only named, priced, unexposed legs of the exact same source field."""
+    from collections import defaultdict
+
+    by_market = defaultdict(list)
+    for snapshot, source, market, title, price, story in conn.execute(
+        """SELECT snapshot_id,source,market_id,raw_title,p_market,story_cluster_id
+        FROM market_atoms WHERE atom_kind='field_outcome_leg' AND market_id IS NOT NULL
+        AND book_valid=1 AND taste_valid=1 AND cv_fold BETWEEN 0 AND 4
+        AND event_linked=0 AND is_sealed_eval=0 AND p_market BETWEEN 0 AND 1
+        ORDER BY p_market DESC, atom_id"""
+    ):
+        key = (snapshot, source, market)
+        if story and story not in excluded and len(by_market[key]) < 5:
+            by_market[key].append({"label": title, "p_market": price})
+    return by_market
+
+
+def from_market(atom, legs):
+    key = (atom["snapshot_id"], atom["source"], atom["market_id"])
+    return single_face(atom, legs.get(key, []))
+
+
+def check_frozen_faces(conn, cards, excluded, batch):
+    """Rebuild from the same snapshot at handoff to detect row or metadata drift."""
+    legs = leg_index(conn, excluded) if batch == 1 else {}
+    for row in cards:
+        items = [
+            dict(
+                conn.execute(
+                    """SELECT m.*,s.life_domain,s.macro_domain
+                   FROM market_atoms m LEFT JOIN atom_semantics s USING(atom_id)
+                   WHERE m.atom_id=?""",
+                    (key,),
+                ).fetchone()
+            )
+            for key in row["atom_ids"]
+        ]
+        display = row["display"]
+        expected = (
+            from_market(items[0], legs)
+            if batch == 1
+            else combo_face(display["prompt"], display["member_titles"], items)
+        )
+        if display.get("face") != expected:
+            raise ValueError("frozen card face changed")

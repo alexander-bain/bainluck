@@ -4,46 +4,21 @@ from __future__ import annotations
 
 import json
 
-from .split_guard import subject_key
+from .split_guard import story_components
 
 
-def offer_components(conn, grader_id=None, *, current_batch=None):
+def offer_components(
+    conn, grader_id=None, *, current_batch=None, component_parent=None
+):
     """Map each story to an exposure component and identify blocked stories.
 
     Unlike a model feature or a preference, an exposure includes both members
     regardless of the answer. Resolve all identities transitively, including
     display names that bridge two different aliases. No vault answers are read.
     """
-    parent = {}
-    first = {}
-    stories = {}
-    seen = set()
-
-    def root(story):
-        while parent[story] != story:
-            parent[story] = parent[parent[story]]
-            story = parent[story]
-        return story
-
-    for aid, story, sealed, twin, ladder, event, alias, entity in conn.execute(
-        """SELECT m.atom_id, m.story_cluster_id, m.is_sealed_eval,
-                  m.twin_equivalence_id,m.entailment_group_id,m.parent_group_id,
-                  m.alias_subject_id,s.primary_entity FROM market_atoms m
-           LEFT JOIN atom_semantics s ON s.atom_id=m.atom_id"""
-    ):
-        parent.setdefault(story, story)
-        stories[aid] = story
-        if sealed or not story:
-            seen.add(story)
-        for tag, key in (
-            ("twin", twin),
-            ("ladder", ladder),
-            ("event", event),
-            ("subject", subject_key(alias)),
-            ("subject", subject_key(entity)),
-        ):
-            if key and (tag != "subject" or key != "unknown"):
-                parent[root(story)] = root(first.setdefault((tag, key), story))
+    held, components = story_components(conn)
+    seen = set(held)
+    stories = dict(conn.execute("SELECT atom_id,story_cluster_id FROM market_atoms"))
 
     def add_members(members):
         if not isinstance(members, list):
@@ -53,11 +28,21 @@ def offer_components(conn, grader_id=None, *, current_batch=None):
                 raise ValueError("unresolved prior exposure")
             seen.add(stories[aid])
 
-    for story, left, right in conn.execute(
-        """SELECT story_cluster_id,atom_ids_json,right_atom_ids_json
+    # Only the checked parent whole is intentionally revisited in Batch 3.
+    # Every unrelated offer still blocks a child, including a right-side alias.
+    if component_parent is not None and (
+        current_batch != 3
+        or component_parent["batch"] != 2
+        or component_parent["grader_id"] != grader_id
+    ):
+        raise ValueError("invalid component parent")
+    for story, left, right, slate in conn.execute(
+        """SELECT story_cluster_id,atom_ids_json,right_atom_ids_json,slate_id
            FROM unified_judgments WHERE is_sealed_eval=0 AND (? IS NULL OR grader_id=?)""",
         (grader_id, grader_id),
     ):
+        if component_parent and slate == component_parent["assignment_id"]:
+            continue
         if story:
             seen.add(story)
         add_members(json.loads(left))
@@ -73,11 +58,12 @@ def offer_components(conn, grader_id=None, *, current_batch=None):
         ).fetchone()
         if record:
             study = json.loads(record[0])
+            if i == 2 and component_parent == study:
+                continue
             if grader_id is not None and study["grader_id"] != grader_id:
                 continue
             for c in study["cards"]:
                 add_members(c["atom_ids"])
                 add_members(c["right_atom_ids"])
-    components = {s: root(s) for s in parent}
     blocked = {components[s] for s in seen if s in components}
     return {s for s, group in components.items() if group in blocked}, components

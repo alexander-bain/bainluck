@@ -17,6 +17,8 @@ if str(_REPO_ROOT) not in sys.path:
 
 from tools.research_loop import eval_harness as ev
 from tools.research_loop import single_engine as engine
+from tools.research_loop.gemini_adapter import SLOT_MODEL
+from tools.research_loop.semantics import _VERSION
 from tools.research_loop.schema import init_warehouse
 
 
@@ -197,13 +199,19 @@ def test_partial_catalog_never_enables_dense_features(
     rows = [
         replace(
             _item(i),
-            model_version="tier1:fixture",
+            model_version=_VERSION + ":" + SLOT_MODEL,
             primary_entity="masked",
             macro_domain="masked",
             predicate_family="masked",
             novelty_score=3,
-            embedding_f32=struct.pack("<4f", 1, 0, 0, 0),
-            extra_json=json.dumps({"tier1_admitted_fields": ["novelty_0_4"]}),
+            embedding_f32=struct.pack("<768f", *([1.0] * 768)),
+            extra_json=json.dumps(
+                {
+                    "tier1_slot_model": SLOT_MODEL,
+                    "tier1_slots_abstained": False,
+                    "tier1_admitted_fields": ["novelty_0_4"],
+                }
+            ),
         )
         for i in range(25)
     ]
@@ -574,3 +582,35 @@ def test_no_credit_for_between_fold_offsets(tmp_path, monkeypatch, separate):
         assert result["status"] == "ok"
         assert report["within_fold_great_keep_auc"] is not None
         assert result["comparisons"]
+
+
+def test_uniform_source_same_atom_and_complete_roles():
+    meta = {
+        "tier1_admitted_fields": ["novelty_0_4"],
+        "tier1_slot_model": SLOT_MODEL,
+        "tier1_slots_abstained": False,
+    }
+    base = replace(
+        _item(1),
+        model_version=_VERSION + ":" + SLOT_MODEL,
+        extra_json=json.dumps(meta),
+        embedding_f32=struct.pack("<768f", *([1.0] * 768)),
+        novelty_score=1.0,
+    )
+    assert ev._prepare_features(None, [base], [], [base])[-1]
+    for bad in (
+        replace(base, novelty_score=2.0),
+        replace(base, embedding_f32=None),
+        replace(base, embedding_f32=base.embedding_f32[:16]),
+        replace(base, model_version="tier1:unapproved"),
+        replace(base, extra_json=json.dumps({**meta, "tier1_slot_model": "other"})),
+        replace(
+            base, extra_json=json.dumps({**meta, "tier1_admitted_fields": ["novelty"]})
+        ),
+    ):
+        judged, _, catalog, dense = ev._prepare_features(None, [base], [], [bad])
+        assert not dense
+        assert all(
+            x.embedding_f32 is None and x.novelty_score is None
+            for x in judged + catalog
+        )

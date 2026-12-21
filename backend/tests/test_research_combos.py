@@ -549,3 +549,54 @@ def test_retain_best_parallel_candidate_per_new_subject():
         ("e", "f"): entry(1, "Z", "W"),
     }
     assert list(_retain_parallel(pool, 2)) == [("a", "b"), ("e", "f")]
+
+
+@pytest.mark.parametrize("gen", ["G5", "G6"])
+@pytest.mark.parametrize("position", [0, 1])
+@pytest.mark.parametrize("identity", ["venue", "market", "alias", "primary"])
+def test_replacement_cannot_restore_reserved_identity(db, gen, position, identity):
+    x = atom(db, "North opens", "North", p=0.36, stakes=1)
+    y = atom(
+        db,
+        "Sky wins",
+        "Sky",
+        p=0.37 if gen == "G5" else 0.46,
+        pred="qualify",
+        domain="sports" if gen == "G5" else "entertainment",
+        stakes=4,
+    )
+    if gen == "G6":
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("UPDATE atom_semantics SET life_domain='weather'")
+    assert ranked(db)[0].generator.startswith(gen)
+    hidden = atom(db, "Separate event", "Unaffiliated", sealed=1)
+    alias = ["NORTH", "sky"][position]
+    with closing(sqlite3.connect(db)) as conn, conn:
+        key = (x, y)[position]
+        if identity == "venue":
+            conn.execute(
+                "UPDATE market_atoms SET external_id=? WHERE atom_id=?", (key, hidden)
+            )
+        elif identity == "market":
+            conn.execute(
+                "UPDATE market_atoms SET market_id=100 WHERE atom_id IN (?,?)",
+                (key, hidden),
+            )
+        elif identity == "alias":
+            conn.execute(
+                "UPDATE market_atoms SET alias_subject_id=? WHERE atom_id=?",
+                (alias, hidden),
+            )
+            conn.execute(
+                "UPDATE market_atoms SET alias_subject_id='other' WHERE atom_id=?",
+                (key,),
+            )
+        else:
+            conn.execute(
+                "UPDATE atom_semantics SET primary_entity=? WHERE atom_id=?",
+                (alias, hidden),
+            )
+    assert not ranked(db, g6_proposals=[{"atom_ids": [x, y]}])
+    assert not generate_and_rank_combinations(
+        db, require_semantics=False, g6_proposals=[{"atom_ids": [x, y]}]
+    )

@@ -150,7 +150,7 @@ def record_proposal(conn, proposal, entries, blind, stamp):
                 "right_atom_ids": [],
                 "display": {
                     k: show[k]
-                    for k in ("prompt", "member_titles", "context_line")
+                    for k in ("prompt", "member_titles", "context_line", "face")
                     if k in show
                 },
                 "surface": "label_private_draft",
@@ -163,6 +163,27 @@ def record_proposal(conn, proposal, entries, blind, stamp):
         )
     _put(conn, "proposal:" + proposal, cards, stamp)
     return sha256_json(cards)
+
+
+def _check_model_ranks(cards, batch):
+    """Ranks are fixed by scores and stable identities before display shuffle."""
+    models = set(cards[0]["predictions"])
+    if batch == 2 and len(cards) == 50:
+        _require(models == {"M_combo_prior_v1"}, "missing original whole forecast")
+    _require(
+        all(set(c["predictions"]) == models for c in cards),
+        "incomplete original model coverage",
+    )
+    for name in models:
+        ordered = sorted(
+            cards,
+            key=lambda c: (-c["predictions"][name]["utility_score"], c["target_key"]),
+        )
+        ranks = [c["predictions"][name]["rank_in_universe"] for c in ordered]
+        _require(
+            len(set(ranks)) == len(cards) and ranks == sorted(ranks),
+            "rank inconsistent with original score order",
+        )
 
 
 def _cards(conn, plan, batch, size):
@@ -186,6 +207,7 @@ def _cards(conn, plan, batch, size):
             "is_founder",
             "receipts",
             "proposal_sha256" if batch <= 2 else "cards",
+            *({"observation_sha256"} if batch == 5 else set()),
         }
     )
     digest = sha256_json({k: v for k, v in plan.items() if k != "receipts"})
@@ -255,7 +277,7 @@ def _cards(conn, plan, batch, size):
                 and len(set(ids)) == len(ids)
             )
             _require(
-                set(side) <= {"prompt", "member_titles", "context_line"}
+                set(side) <= {"prompt", "member_titles", "context_line", "face"}
                 and _text(side.get("prompt"))
             )
             if len(ids) > 1:
@@ -288,12 +310,8 @@ def _cards(conn, plan, batch, size):
             all(set(c["predictions"]) == expected for c in cards),
             "incomplete original model coverage",
         )
-        for model in expected:
-            _require(
-                len({c["predictions"][model]["rank_in_universe"] for c in cards})
-                == size,
-                "duplicate original rank",
-            )
+    if batch in (1, 2):
+        _check_model_ranks(cards, batch)
     return cards
 
 
@@ -393,9 +411,17 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
     from .exposure import offer_components
 
     distinct = batch in (1, 2, 5)
-    if distinct:
+    parent = None
+    if batch == 3:
+        parent = _get(conn, _study(2))
+        _require(
+            parent and _get(conn, _study(2) + ":result"),
+            "prior batch must be evaluated first",
+        )
+        _check_result(conn, parent)
+    if distinct or parent:
         excluded, components = offer_components(
-            conn, plan["grader_id"], current_batch=batch
+            conn, plan["grader_id"], current_batch=batch, component_parent=parent
         )
     used = set()
     for c in cards:
@@ -408,6 +434,12 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
             }
             _require(not used.intersection(current), "repeated story or ingredient")
             used.update(current)
+    if batch in (1, 2):
+        _check_model_ranks(cards, batch)
+        if len(cards) == 50 or any("face" in c["display"] for c in cards):
+            from .card_faces import check_frozen_faces
+
+            check_frozen_faces(conn, cards, excluded, batch)
     if batch == 1:
         for c in cards:
             atom = conn.execute(
@@ -487,7 +519,8 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
             _require(
                 len(c["atom_ids"]) > 1
                 and verified.get(key) == verdict
-                and displays.get(key) == sha256_json(c["display"]),
+                and displays.get(key)
+                == sha256_json({k: v for k, v in c["display"].items() if k != "face"}),
                 "missing matching Tier-2 result",
             )
         if len(cards) == 50:
@@ -626,11 +659,12 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
                 and set(next(iter(subsets[0]))) < set(next(iter(subsets[1])))
             )
     else:
-        # E supplies the original product display and its timestamped export
-        # provenance, with left/right randomization recorded before any vote.
+        from .discover_observation import verify
+
+        verify(conn, plan, cards, now)
         sides = Counter(c["discover_side"] for c in cards)
         _require(
-            set(sides) == {"left", "right"} and abs(sides["left"] - sides["right"]) <= 1
+            set(sides) <= {"left", "right"} and abs(sides["left"] - sides["right"]) <= 1
         )
         for c in cards:
             _require(
@@ -719,6 +753,12 @@ def freeze_batch(
                 prior and prior.get("component_sample"), "missing prior batch sample"
             )
             size = prior["component_sample"]["slots"]
+        if batch == 5:
+            from .discover_observation import OBSERVATION, counts
+
+            evidence = _get(conn, OBSERVATION)
+            _require(evidence, "need observed Discover first page")
+            size = counts(evidence)["eligible"]
         cards = _cards(conn, plan, batch, size)
         if batch <= 2 and size == 50:
             from .push_to_grade import _project
@@ -1229,6 +1269,12 @@ def evaluate_batch(warehouse_db_path: Path, *, batch: int, grades_path: Path) ->
             _insert(conn, study, c, row, g)
             answers.append((c, g))
         report = _report(conn, batch, answers)
+        if batch == 5:
+            from .discover_observation import verify
+
+            report["discover_page"] = verify(
+                conn, study, study["cards"], max(_time(r["offered_at"]) for r in rows)
+            )
         _put(
             conn,
             key + ":result",

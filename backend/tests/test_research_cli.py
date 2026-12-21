@@ -9,8 +9,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.test_research_loop import _FIXTURE_AS_OF, _build_fixture_catalog
+from tests.test_research_loop import (
+    _FIXTURE_AS_OF,
+    _build_fixture_catalog,
+    CatalogClock,
+    catalog_time,
+)
 from tools.research_loop import checkpoints, cli, gemini_adapter, semantics
+
+
+@pytest.fixture(autouse=True)
+def _catalog_clock(monkeypatch):
+    from tools.research_loop import atomize, stage_batches
+
+    monkeypatch.setattr(atomize, "datetime", catalog_time())
+    monkeypatch.setattr(stage_batches, "datetime", CatalogClock)
 
 
 @pytest.fixture

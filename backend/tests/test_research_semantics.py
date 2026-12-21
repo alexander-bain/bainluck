@@ -207,16 +207,17 @@ async def test_resume_pilot_blind_extraction_and_atomic_publication(catalog):
     assert dense["embeddings_complete"] and dense["status"] == "partial"
     assert catalog.execute(
         "SELECT count(*),count(curiosity_score) FROM atom_semantics"
-    ).fetchone()[:] == (206, 0)
+    ).fetchone()[:] == (205, 0)
     final = await extract_semantics(catalog, adapter, resume=True)
     assert final["status"] == "complete"
+    assert not any(t == "Fixture 203" for t, _ in adapter.requests)
     assert (
         catalog.execute("""SELECT count(*),count(stakes_score),count(curiosity_score),
                              count(embedding_f32),count(unaided_prior_p)
                              FROM atom_semantics WHERE model_version LIKE 'tier1:%'""").fetchone()[
             :
         ]
-        == (206, 0, 206, 206, 206)
+        == (205, 0, 205, 205, 205)
     )
     assert (
         catalog.execute(
@@ -556,3 +557,22 @@ async def test_relation_specific_checks_leave_threshold_intact(catalog, monkeypa
     results = await adapter.verify_shortlist_combinations([row, row])
     assert [r["status"] for r in results] == ["abstain", "verified"]
     assert results[0]["decision_confidence"] == 0.799
+
+
+@pytest.mark.asyncio
+async def test_no_held_alias_or_game_sent_even_after_resuming(catalog):
+    catalog.execute(
+        "UPDATE market_atoms SET alias_subject_id='linked' WHERE atom_id IN ('1','203')"
+    )
+    catalog.execute("UPDATE market_atoms SET event_linked=1 WHERE atom_id='2'")
+    catalog.commit()
+    adapter = _Offline()
+    await extract_semantics(catalog, adapter, pilot_only=True)
+    result = await extract_semantics(catalog, adapter, resume=True)
+    assert result["status"] == "complete" and result["scope_atoms"] == 203
+    assert not {t for t, _ in adapter.requests}.intersection(
+        {"Fixture 1", "Fixture 2", "Fixture 203"}
+    )
+    assert not catalog.execute(
+        "SELECT 1 FROM atom_semantics WHERE atom_id IN ('1','2','203')"
+    ).fetchone()

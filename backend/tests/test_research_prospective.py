@@ -6,7 +6,7 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -30,7 +30,7 @@ def write(path, value):
     return path
 
 
-def make_plan(batch, *, proposal=None, cards=None):
+def make_plan(batch, *, proposal=None, cards=None, observation=None):
     plan = {
         "batch": batch,
         "assignment_id": f"label-drafts-experiment-{batch}",
@@ -42,6 +42,8 @@ def make_plan(batch, *, proposal=None, cards=None):
         plan["proposal_sha256"] = proposal
     else:
         plan["cards"] = cards
+    if observation:
+        plan["observation_sha256"] = observation
     digest = sha256_json(plan)
     plan["receipts"] = {
         role: {
@@ -67,6 +69,10 @@ def warehouse(tmp_path):
          book_valid,taste_valid,twin_equivalence_id,entailment_group_id,story_cluster_id,cv_fold)
          VALUES(?,'fixture','toy',?,'binary_market',?,'sample',1,1,?,?,?,1)""",
             [(str(i), str(i), f"item {i}", str(i), str(i), str(i)) for i in range(100)],
+        )
+        conn.execute(
+            "UPDATE market_atoms SET p_market=0.41, category='culture', resolution_date=?",
+            ((datetime.now(UTC) + timedelta(days=90)).isoformat(),),
         )
     return path
 
@@ -391,10 +397,26 @@ def test_factorial_and_same_snapshot_discover(warehouse, tmp_path, graded_compon
         c["display"]["left"]["prompt"] = f"challenger {i}"
         c.update(
             discover_side=side,
+            discover_position=2 * i + 1,
             discover_snapshot_id="fixture",
             discover_display_sha256=sha256_json(c["display"][side]),
         )
         duels.append(c)
+    from tools.research_loop import discover_observation as observed
+
+    with pytest.raises(ValueError, match="observed Discover"):
+        pro.freeze_batch(
+            warehouse,
+            tmp_path,
+            batch=5,
+            plan_path=write(tmp_path / "unobserved", make_plan(5, cards=duels)),
+        )
+    spec, capture = feed_evidence(warehouse, tmp_path, duels)
+    result = observed.observe(warehouse, write(tmp_path / "page", capture))
+    digest = result["observation_sha256"]
+    assert observed.observe(warehouse, tmp_path / "page") == result
+    assert result["observed"] == 3 and result["eligible"] == 2
+    assert result["excluded"] == {"game": 1}
     invalid = [duels[0], {**duels[1], "discover_snapshot_id": "other"}]
     with pytest.raises(ValueError):
         pro.freeze_batch(
@@ -402,15 +424,27 @@ def test_factorial_and_same_snapshot_discover(warehouse, tmp_path, graded_compon
             tmp_path,
             batch=5,
             size=2,
-            plan_path=write(tmp_path / "bad", make_plan(5, cards=invalid)),
+            plan_path=write(
+                tmp_path / "bad", make_plan(5, cards=invalid, observation=digest)
+            ),
         )
     pro.freeze_batch(
         warehouse,
         tmp_path,
         batch=5,
         size=2,
-        plan_path=write(tmp_path / "plan5", make_plan(5, cards=duels)),
+        plan_path=write(
+            tmp_path / "plan5", make_plan(5, cards=duels, observation=digest)
+        ),
     )
+    from tools.research_loop.push_to_grade import verify_handoff
+
+    with closing(init_warehouse(warehouse)) as conn:
+        blind = pro._read(tmp_path / "study_5_blind.json")
+        assert verify_handoff(conn, 5, blind)["count"] == 2
+        blind["cards"].reverse()
+        with pytest.raises(ValueError, match="changed blind display"):
+            verify_handoff(conn, 5, blind)
     result = pro.evaluate_batch(
         warehouse,
         batch=5,
@@ -418,6 +452,12 @@ def test_factorial_and_same_snapshot_discover(warehouse, tmp_path, graded_compon
             tmp_path / "g5", export(warehouse, 5, ["interesting", "shareable"])
         ),
     )
+    assert result["discover_page"] == {
+        "requested": 20,
+        "observed": 3,
+        "eligible": 2,
+        "excluded": {"game": 1},
+    }
     assert result["model_vs_discover"] == {
         "votes": {"challenger": 2},
         "decisive_n": 2,
@@ -491,6 +531,7 @@ def test_matched_controls_require_distinct_selected_anchors():
     def pair(i):
         return SimpleNamespace(
             combo_id=str(i),
+            score=1.0,
             atom_ids=(str(i), str(i + 1)),
             generator="G2_persona_crossroads" if i == 0 else "matched_random_control",
         )
@@ -584,14 +625,24 @@ def test_preserve_thresholds_complete_choices_and_hide_quotes():
 
     for j in range(20):
         a, b = f"Above {j}%?", f"Above {j + 1}%?"
-        row = {"card_id": "sample", "prompt": a + " (38%)", "quote": 0.38}
+        row = {
+            "card_id": "sample",
+            "prompt": a + " (38%)",
+            "quote": 0.38,
+            "p_market": 0.38,
+            "topic": "Sports",
+            "resolution_date": "2020-01-01",
+        }
         assert (
             build_singles_payload({"cards": [row]})["drafts"][0]["card"]["prompt_text"]
             == a
         )
         combo = dict(row, member_titles=[a + " (22%)", b + " (27%)"])
         card = build_combos_payload({"cards": [combo]})["drafts"][0]["card"]
-        assert card["sub_text"] == f"A) {a}\nB) {b}"
+        assert not card["sub_text"] and [r["label"] for r in card["preview_rows"]] == [
+            a,
+            b,
+        ]
         assert "quote" not in card
         with pytest.raises(ValueError, match="quote"):
             _project(
@@ -615,9 +666,8 @@ def test_preserve_thresholds_complete_choices_and_hide_quotes():
                 build_combos_payload({"cards": [dict(combo, member_titles=bad)]})
     for n in range(2, 6):
         row = dict(combo, member_titles=list("ABCDE"[:n]))
-        assert build_combos_payload({"cards": [row]})["drafts"][0]["card"][
-            "sub_text"
-        ].splitlines() == [x + ") " + x for x in "ABCDE"[:n]]
+        face = build_combos_payload({"cards": [row]})["drafts"][0]["card"]
+        assert [r["label"] for r in face["preview_rows"]] == list("ABCDE"[:n])
 
 
 def test_original_lists_credit_shared_picks_and_refuse_missing_ranks():
@@ -833,3 +883,159 @@ def test_held_whole_comparison_refits_without_both_labels():
     assert leave_pair_out(group[:4])["status"] == "insufficient_support"
     with pytest.raises(ValueError, match="disjoint"):
         leave_pair_out(group + group[:1])
+
+
+def feed_evidence(warehouse, tmp_path, duels):
+    from tools.research_loop import discover_observation as observed
+
+    spec = {
+        "assignment_id": "label-drafts-experiment-5",
+        "grader_id": "test-grader",
+        "snapshot_id": "fixture",
+        "window_seconds": 120,
+        "request": {
+            "surface": "web",
+            "method": "GET",
+            "path": "/api/feed",
+            "context_sha256": sha256_json("unfiltered"),
+            "query": {"limit": 20, "offset": 0, "event_pct": 0.15},
+        },
+    }
+    reg = observed.register(warehouse, write(tmp_path / "spec", spec))
+    stamps = datetime.now(UTC).isoformat()
+    page = [{"fixture": i} for i in range(3)]
+    members = [
+        {"position": i + 1, "item_sha256": sha256_json(row), "exclusion": "game"}
+        for i, row in enumerate(page)
+    ]
+    for i, c in enumerate(duels):
+        side = c["discover_side"]
+        members[2 * i].update(
+            exclusion=None,
+            display_sha256=sha256_json(c["display"][side]),
+            atom_ids=c["atom_ids"] if side == "left" else c["right_atom_ids"],
+        )
+    return spec, {
+        "source": "observed_live_response",
+        "request": spec["request"],
+        "status": 200,
+        "registration_sha256": reg["registration_sha256"],
+        "members": members,
+        "requested_at": stamps,
+        "received_at": stamps,
+        "response": {"items": page, "edition": "test-edition"},
+    }
+
+
+def test_discover_original_order_receipt_context_and_window(warehouse, tmp_path):
+    from copy import deepcopy
+    from datetime import timedelta
+    from tools.research_loop import discover_observation as observed
+
+    duels = [card(1, ["1"], ["2"]), card(2, ["3"], ["4"])]
+    for i, c in enumerate(duels):
+        c.update(discover_side=("left", "right")[i], discover_position=1 + i * 2)
+    spec, data = feed_evidence(warehouse, tmp_path, duels)
+
+    def observe(obj):
+        return observed.observe(warehouse, write(tmp_path / "feed", obj))
+
+    for key, bad in (
+        ("source", "replay"),
+        ("request", {**spec["request"], "surface": "ios"}),
+        ("registration_sha256", "wrong"),
+        ("status", 403),
+        ("members", data["members"][:-1]),
+        ("requested_at", "2020-01-01T00:00:00+00:00"),
+    ):
+        with pytest.raises(ValueError):
+            observe({**data, key: bad})
+    changed = deepcopy(data)
+    changed["response"]["items"].reverse()
+    with pytest.raises(ValueError, match="order"):
+        observe(changed)
+    digest = observe(data)["observation_sha256"]
+    changed = deepcopy(data)
+    changed["response"]["edition"] = "new"
+    with pytest.raises(ValueError, match="immutable"):
+        observe(changed)
+    with closing(init_warehouse(warehouse)) as conn:
+        plan = make_plan(5, cards=duels, observation=digest)
+        now = datetime.now(UTC)
+        assert observed.verify(conn, plan, duels, now)["eligible"] == 2
+        with pytest.raises(ValueError, match="stale"):
+            observed.verify(conn, plan, duels, now + timedelta(seconds=121))
+        with pytest.raises(ValueError, match="denominator"):
+            observed.verify(conn, plan, duels[:1], now)
+        with pytest.raises(ValueError, match="order"):
+            observed.verify(conn, plan, duels[::-1], now)
+        duels[1]["right_atom_ids"] = ["5"]
+        with pytest.raises(ValueError, match="members"):
+            observed.verify(conn, plan, duels, now)
+
+
+def test_all_offer_roles_reject_unresolved_reserved_or_linked_members(warehouse):
+    from tools.research_loop.exposure import offer_components
+
+    with closing(init_warehouse(warehouse)) as conn, conn:
+        conn.execute(
+            "UPDATE market_atoms SET is_sealed_eval=1,cv_fold=NULL WHERE atom_id='99'"
+        )
+        conn.execute(
+            "UPDATE market_atoms SET alias_subject_id='reserved alias' WHERE atom_id IN ('98','99')"
+        )
+        conn.execute("""INSERT INTO atom_semantics(atom_id,model_version,primary_entity)
+                        VALUES ('99','fixture','Name One'), ('97','other','NAME-ONE')""")
+        conn.execute(
+            "UPDATE market_atoms SET external_id='venue-copy' WHERE atom_id IN ('96','99')"
+        )
+        conn.execute(
+            "UPDATE market_atoms SET market_id=111 WHERE atom_id IN ('95','99')"
+        )
+        conn.execute(
+            "INSERT INTO atom_semantics(atom_id,model_version,primary_entity) VALUES ('94','fixture','Reserved.Alias')"
+        )
+        conn.execute(
+            "UPDATE market_atoms SET alias_subject_id='different' WHERE atom_id='94'"
+        )
+        conn.execute("UPDATE market_atoms SET cv_fold=NULL WHERE atom_id='93'")
+        excluded, _ = offer_components(conn, "test-grader")
+        assert excluded == set(map(str, range(93, 100)))
+        assert pro.excluded_stories(conn) == excluded
+        for n in [1, 2, 3, 4, 5, 2]:
+            ids = [str(i) for i in range(n)]
+            assert pro._marks(conn, "fixture", ids, excluded)
+            for pos in range(n):
+                for bad_id in ("unknown", *map(str, range(93, 100))):
+                    with pytest.raises(ValueError, match="ineligible"):
+                        pro._marks(
+                            conn,
+                            "fixture",
+                            [*ids[:pos], bad_id, *ids[pos + 1 :]],
+                            excluded,
+                        )
+
+
+def test_recheck_scores_before_display_and_on_replay():
+    import random
+    from tools.research_loop.stage_batches import _forecast_order
+
+    cards = []
+    for i in range(1, 51):
+        c = card(i, [str(i), str(i + 50)])
+        forecast = c["predictions"].pop("model")
+        forecast["utility_score"] = (50 - i) / 50
+        c["predictions"] = {"M_combo_prior_v1": forecast}
+        cards.append(c)
+    for seed in range(100):
+        rng = random.Random(seed)
+        rng.shuffle(cards)
+        pro._check_model_ranks(cards, 2)
+    for i, c in enumerate(cards, 1):
+        c["predictions"]["M_combo_prior_v1"]["rank_in_universe"] = i
+    with pytest.raises(ValueError, match="original score order"):
+        pro._check_model_ranks(cards, 2)
+    rows = [{"atom_id": str(i), "utility_score": i} for i in range(50)]
+    assert _forecast_order(rows) == rows[::-1]
+    with pytest.raises(ValueError, match="duplicate"):
+        _forecast_order([*rows, rows[-1]])

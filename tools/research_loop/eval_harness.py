@@ -386,6 +386,7 @@ def _eligible_single(it: MarketItem) -> bool:
     return (
         not it.is_sealed_eval
         and it.book_valid == 1
+        and it.event_linked == 0
         and it.taste_valid == 1
         and it.atom_kind in {"binary_market", "field_market"}
         and bool(it.atom_id.strip())
@@ -676,6 +677,73 @@ def _without_tier1(item: MarketItem) -> MarketItem:
     )
 
 
+def _feature_coverage(rows):
+    """Before masking. Count identities, never emit keys, titles or grades."""
+    distinct = {it.atom_id: it for it in rows}
+    n = len(distinct)
+    sources = Counter()
+    complete = vectors = cached = 0
+    for it in distinct.values():
+        version = it.model_version or ""
+        source = (
+            "tier1"
+            if version.startswith("tier1:")
+            else "embedding_only"
+            if version.startswith("embedding-only:")
+            else "other"
+            if version
+            else "unversioned"
+        )
+        sources[source] += 1
+        vectors += bool(it.embedding_f32)
+        cached += engine.complete_cached_traits(it)
+        complete += engine.complete_tier1([it])
+    return {
+        "identities": n,
+        "missing_vector": n - vectors,
+        "missing_or_invalid_tier1": n - complete,
+        "missing_cached_traits": n - cached,
+        "source_counts": dict(sources),
+    }
+
+
+def _same_transforms(rows):
+    """A judged target cannot have an enriched private copy of its catalog features."""
+    seen = {}
+    for it in rows:
+        signature = (
+            it.embedding_f32,
+            it.extra_json,
+            it.macro_domain,
+            it.predicate_family,
+            it.unaided_prior_p,
+            *(
+                getattr(it, field)
+                for field in (
+                    *engine.UNIFORM_PSYCH_FIELDS,
+                    *engine.PARTIAL_CACHED_TRAIT_FIELDS,
+                )
+            ),
+        )
+        if seen.setdefault(it.atom_id, signature) != signature:
+            return False
+    return True
+
+
+def _fit_mode(model):
+    if not isinstance(model, E1_SingleStack):
+        return "baseline"
+    if model.use_tier1 != model._use_dense_embeddings:
+        raise ValueError("mixed feature mode in fitted model")
+    return (
+        "tier1"
+        if model.use_tier1
+        else "text_and_cached"
+        if model.use_cached_traits
+        else "text"
+    )
+
+
 def _prepare_features(
     conn: sqlite3.Connection,
     items: list[MarketItem],
@@ -687,7 +755,7 @@ def _prepare_features(
     if catalog is None:
         catalog = _load_dev_catalog(conn) if has_tier1 else []
     combined = [*inputs, *catalog]
-    if catalog and engine.complete_tier1(combined):
+    if catalog and engine.complete_tier1(combined) and _same_transforms(combined):
         return items, pairs, catalog, True
     if has_tier1 or any(
         (it.model_version or "").startswith("tier1:") for it in catalog
@@ -859,7 +927,22 @@ def _cv_report(
     ):
         return result
 
-    items, pairs, _, tier1 = _prepare_features(conn, items, pairs)
+    raw = items
+    raw_endpoints = _pair_items(pairs)
+    catalog = (
+        _load_dev_catalog(conn)
+        if any(
+            (it.model_version or "").startswith("tier1:")
+            for it in [*items, *raw_endpoints]
+        )
+        else []
+    )
+    result["feature_coverage"] = {
+        "train_and_test": _feature_coverage(items),
+        "preference_endpoints": _feature_coverage(raw_endpoints),
+        "catalog": _feature_coverage(catalog) if catalog else None,
+    }
+    items, pairs, _, tier1 = _prepare_features(conn, items, pairs, catalog)
     factories = _model_factories(characterized=characterized, tier1=tier1)
     out: dict[str, dict[int, ScoreOutput]] = {name: {} for name, _ in factories}
     by_fold: dict[str, list[dict[str, Any]]] = {name: [] for name, _ in factories}
@@ -877,6 +960,7 @@ def _cv_report(
         support.append(
             {
                 "fold": f,
+                "held_coverage": _feature_coverage(raw[i] for i in idxs),
                 "train": dict(left),
                 "held": dict(right),
                 "great_keep_pairs": right["great"] * right["keep"],
@@ -895,7 +979,14 @@ def _cv_report(
                     fallbacks[name]["playable"].append(f)
             preds = model.predict([_blind_item(it) for it in held])
             metrics = _compute_slice_metrics(held, preds)
-            by_fold[name].append({**metrics, "fold": f})
+            by_fold[name].append(
+                {
+                    **metrics,
+                    "fold": f,
+                    "fit_mode": _fit_mode(model),
+                    "common_predictions": len(preds),
+                }
+            )
             out[name].update(zip(idxs, preds))
     ordered = {
         name: [preds[idx] for idx in range(len(items))] for name, preds in out.items()
@@ -1129,9 +1220,10 @@ def run_losco_89_great_benchmark(
             raise ValueError("invalid preference endpoint")
         folds, fold_meta, membership = _partition(items, pairs)
         n_folds = fold_meta["n_folds"]
-        items, pairs, catalog, tier1 = _prepare_features(
-            conn, items, pairs, _load_dev_catalog(conn)
-        )
+        original = items
+        catalog = _load_dev_catalog(conn)
+        raw_catalog = {it.atom_id: it for it in catalog}
+        items, pairs, catalog, tier1 = _prepare_features(conn, items, pairs, catalog)
         # The loader retains both endpoint identities even when a comparison
         # was non-decisive. No such market can be a supposedly unseen distractor.
         exposed = [*items, *_pair_items(pairs), *ds.get("atom_map", {}).values()]
@@ -1162,6 +1254,8 @@ def run_losco_89_great_benchmark(
         old_1450_needle_eligible: list[int] = []
         fold_needle_counts: list[int] = []
         fold_sizes: list[int | None] = []
+        coverage = []
+        background_coverage = {}
 
         for f in range(n_folds):
             tr_items = [items[i] for i in range(len(items)) if folds[i] != f]
@@ -1170,12 +1264,31 @@ def run_losco_89_great_benchmark(
                 it for it in va_items if (it.canonical_grade or "").lower() == "great"
             ]
             fold_needle_counts.append(len(needles))
+            audit = {
+                "fold": f,
+                "train": dict(Counter(it.canonical_grade for it in tr_items)),
+                "held": dict(Counter(it.canonical_grade for it in va_items)),
+                "targets": _feature_coverage(
+                    it
+                    for i, it in enumerate(original)
+                    if folds[i] == f and it.canonical_grade == "great"
+                ),
+                "background": None,
+                "fit_modes": {},
+                "common_predictions": 0,
+            }
+            coverage.append(audit)
             if not needles:
                 fold_sizes.append(None)
                 continue
             if len(needles) >= max_haystack:
                 raise ValueError("haystack cap leaves no room for ungraded background")
             hay_bg = ungraded_pool[: max_haystack - len(needles)]
+            if len(hay_bg) not in background_coverage:
+                background_coverage[len(hay_bg)] = _feature_coverage(
+                    raw_catalog[it.atom_id] for it in hay_bg
+                )
+            audit["background"] = background_coverage[len(hay_bg)]
             # Uniform key format and a label-independent order prevent the
             # presence or position of a historical judgment from identifying a hit.
             combined = [
@@ -1195,6 +1308,8 @@ def run_losco_89_great_benchmark(
                 model.fit(tr_items, tr_pairs)
                 preds = model.predict(combined)
                 _validate_scores(combined, preds)
+                audit["fit_modes"][name] = _fit_mode(model)
+                audit["common_predictions"] = len(preds)
                 order = sorted(
                     preds, key=lambda sc: (-sc.utility_score, _sha256_hex(sc.atom_id))
                 )
@@ -1219,6 +1334,7 @@ def run_losco_89_great_benchmark(
             "preference_endpoints": len({it.atom_id for it in endpoints}),
             "ungraded_pool_size": len(ungraded_pool),
             "fold_haystack_sizes": fold_sizes,
+            "fold_coverage": coverage,
             "n_needles_evaluated": n_needles,
             "fold_needle_counts": fold_needle_counts,
             "old_1450_comparison": {

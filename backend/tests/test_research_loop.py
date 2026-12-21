@@ -1,12 +1,14 @@
 """Unit & invariant tests for ``tools/research_loop`` discovery and combination engine.
 
 No network access, no paid API calls, no private founder grades. Uses only
-invented fixtures dated in mid-year to stay clear of the repo wall-clock guard.
+invented fixtures with the simulated catalog clock fixed at capture.
 """
 
 from __future__ import annotations
 
 import asyncio
+import datetime
+from types import SimpleNamespace
 import json
 import re
 import sqlite3
@@ -42,6 +44,8 @@ from tools.research_loop.gemini_adapter import (
     verify_repeatability_200,
 )
 from tools.research_loop.reconcile import decode_grade
+from tools.research_loop.gemini_adapter import SLOT_MODEL
+from tools.research_loop.semantics import _VERSION
 from tools.research_loop.schema import init_warehouse
 from tools.research_loop.single_engine import (
     E1_SingleStack,
@@ -52,6 +56,26 @@ from tools.research_loop.single_engine import (
 
 _FIXTURE_AS_OF = "2026-06-15T12:00:00+00:00"
 _FIXTURE_FUTURE = "2027-06-30T00:00:00+00:00"
+
+class CatalogClock(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        instant = cls.fromisoformat(_FIXTURE_AS_OF)
+        return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+
+def catalog_time():
+    return SimpleNamespace(datetime=CatalogClock, timedelta=datetime.timedelta,
+                           timezone=datetime.timezone)
+
+
+@pytest.fixture(autouse=True)
+def _catalog_clock(monkeypatch):
+    from tools.research_loop import atomize, stage_batches
+
+    monkeypatch.setattr(atomize, "datetime", catalog_time())
+    monkeypatch.setattr(stage_batches, "datetime", CatalogClock)
+
 
 
 def _build_fixture_catalog(db_path: Path) -> Path:
@@ -571,9 +595,9 @@ def test_partial_cache_and_dense_versions_fail_closed():
     with pytest.raises(ValueError, match="cached"):
         model.fit([*full, replace(rows[-1], cached_8_traits_json=cache.replace("0.25", "NaN"))])
     dense = [
-        replace(r, model_version="tier1:fixture", familiarity_score=0.5,
-                extra_json=json.dumps({"tier1_admitted_fields": ["familiarity_0_4"]}),
-                embedding_f32=pack_embedding_f32([1, 2, 3]))
+        replace(r, model_version=_VERSION + ":" + SLOT_MODEL, familiarity_score=0.5,
+                extra_json=json.dumps({"tier1_slot_model": SLOT_MODEL, "tier1_slots_abstained": False, "tier1_admitted_fields": ["familiarity_0_4"]}),
+                embedding_f32=pack_embedding_f32([1.0] * 768))
         for r in rows
     ]
     assert complete_tier1(dense)
@@ -702,7 +726,7 @@ def test_e1_b2_oof_stack_and_push_to_grade_schema() -> None:
             {
                 "card_id": "B1-01",
                 "prompt": "Will Apple acquire an AI lab before 2028? (22%)",
-                "context_line": "Tech & AI",
+                "context_line": "Tech & AI", "topic":"Technology", "p_market":.22, "resolution_date":_FIXTURE_FUTURE,
             }
         ]
     }
@@ -711,7 +735,7 @@ def test_e1_b2_oof_stack_and_push_to_grade_schema() -> None:
             {
                 "card_id": "B2-01",
                 "prompt": "More likely for Apple: AI lab deal — or monopoly ruling?",
-                "headline": "Apple at a crossroads",
+                "headline": "Apple at a crossroads", "topic":"Technology",
                 "member_titles": [
                     "Will Apple acquire an AI lab before 2028? (22%)",
                     "Courts consider Apple a monopoly? (22%)",
@@ -721,11 +745,10 @@ def test_e1_b2_oof_stack_and_push_to_grade_schema() -> None:
     }
     p1 = build_singles_payload(b1)
     p2 = build_combos_payload(b2)
-    assert p1["drafts"][0]["card"]["preview_rows"] == []
+    assert [r["percent"] for r in p1["drafts"][0]["card"]["preview_rows"]] == [22,78]
     assert "%" not in p1["drafts"][0]["card"]["prompt_text"]
-    assert p2["drafts"][0]["card"]["preview_rows"] == []
-    assert "A)" in p2["drafts"][0]["card"]["sub_text"]
-    assert "B)" in p2["drafts"][0]["card"]["sub_text"]
+    assert [r["display_value"] for r in p2["drafts"][0]["card"]["preview_rows"]] == ["Option A", "Option B"]
+    assert p2["drafts"][0]["card"]["sub_text"] == ""
     assert "%" not in p2["drafts"][0]["card"]["prompt_text"]
     assert "%" not in p2["drafts"][0]["card"]["sub_text"]
 

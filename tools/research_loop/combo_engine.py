@@ -906,7 +906,7 @@ def _load_valid_atoms(
         FROM market_atoms m
         LEFT JOIN atom_semantics s ON s.atom_id = m.atom_id
         WHERE m.book_valid = 1
-          AND m.is_sealed_eval = 0
+          AND m.is_sealed_eval = 0 AND m.cv_fold BETWEEN 0 AND 4
           AND m.event_linked = 0
           AND m.atom_kind IN ('binary_market', 'field_outcome_leg')
           AND m.story_cluster_id <> ''
@@ -1269,6 +1269,11 @@ def _gen_g4_numeric_rhyme(
     return out
 
 
+def _eligible_member(a):
+    return (a.get("is_sealed_eval") == 0 and a.get("cv_fold") in range(5)
+            and bool(a.get("story_cluster_id")) and a.get("event_linked") == 0)
+
+
 def _gen_g5_orthogonal_yardstick(
     atoms: list[dict[str, Any]],
     *,
@@ -1276,6 +1281,7 @@ def _gen_g5_orthogonal_yardstick(
     limit_contested: int = 350,
     limit_longshot: int = 350,
 ) -> list[ComboCandidate]:
+    atoms = [a for a in atoms if _eligible_member(a)]
     out_a: list[ComboCandidate] = []
     out_b: list[ComboCandidate] = []
 
@@ -1375,7 +1381,7 @@ def _gen_g6_llm_scout(
         if not isinstance(raw_ids, list) or len(raw_ids) < 2:
             continue
         members = [atom_map[aid] for aid in raw_ids if aid in atom_map]
-        if len(members) != len(raw_ids):
+        if len(members) != len(raw_ids) or not all(map(_eligible_member, members)):
             continue
         if not _all_pairs_valid(members):
             continue
@@ -1410,7 +1416,7 @@ def _frame_pool(rows):
     for row in rows:
         a = dict(row)
         raw = a.pop("embedding_f32")
-        if not _is_frame(a) or not raw or len(raw) % 4 or a["cv_fold"] not in range(5):
+        if not _eligible_member(a) or not _is_frame(a) or not raw or len(raw) % 4:
             continue
         extra = json.loads(a.pop("extra_json") or "{}")
         admitted = set(extra.get("tier1_admitted_fields", []))
@@ -1451,7 +1457,7 @@ def _frame_pool(rows):
         a["_vector"], a["_norm"] = v, norm
         a["_number_key"] = _number_key(a)
         a["_frame_sha"] = sha256_text(json.dumps(extra, sort_keys=True))
-        versions.add((a["snapshot_id"], a["model_version"], len(v)))
+        versions.add((a["snapshot_id"], a["model_version"], len(v), tuple(sorted(admitted)), extra.get("tier1_slot_model")))
         atoms.append(a)
     if len(versions) > 1:
         raise ValueError("Cannot compare frames across snapshots, models or dimensions")
@@ -1896,6 +1902,7 @@ def _rank_atoms(
     require_semantics=True,
     hybrid=True,
 ):
+    all_atoms = [a for a in all_atoms if _eligible_member(a)]
     if len(all_atoms) < 2:
         return []
 

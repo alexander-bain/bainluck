@@ -12,26 +12,34 @@ def subject_key(value: str | None) -> str:
 
 
 def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str, str]]:
-    """Quarantine whole connected components intersecting any sealed story.
+    """Conservative quarantine, not a claim that two namesakes are identical.
 
-    Use opaque structural identities only. Never reassign a vault record, infer a
-    label, or read wording here. New snapshot creation also binds normalized
-    wording. Existing catalogs need a separate wording audit before import.
+    Exact venue keys and internal market keys are hard links. Shared normalized
+    entity spellings are unresolved exposure risks even across alias fields.
+    The roots are ephemeral. Never rewrite the original cluster assignments.
     """
-    parent: dict[str, str] = {}
-    first: dict[tuple[int, str], str] = {}
+    parent = {}
+    first = {}
     held = set()
     columns = {r[1] for r in conn.execute("PRAGMA table_info(market_atoms)")}
-    keys = [
-        name
-        for name in (
-            "alias_subject_id",
-            "twin_equivalence_id",
-            "entailment_group_id",
-            "parent_group_id",
-        )
-        if name in columns
-    ]
+    semantics = {r[1] for r in conn.execute("PRAGMA table_info(atom_semantics)")}
+    keys = (
+        "alias_subject_id",
+        "twin_equivalence_id",
+        "entailment_group_id",
+        "parent_group_id",
+        "market_id",
+        "source",
+        "external_id",
+        "cv_fold",
+    )
+    selected = ["m." + k if k in columns else "NULL" for k in keys]
+    join = ""
+    if "primary_entity" in semantics and "atom_id" in columns:
+        join = " LEFT JOIN atom_semantics s ON s.atom_id=m.atom_id"
+        selected.append("s.primary_entity")
+    else:
+        selected.append("NULL")
 
     def root(story):
         while parent[story] != story:
@@ -39,20 +47,43 @@ def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str
             story = parent[story]
         return story
 
-    query = (
-        "SELECT "
-        + ",".join(["story_cluster_id", "is_sealed_eval", *keys])
-        + " FROM market_atoms"
+    rows = conn.execute(
+        "SELECT m.story_cluster_id,m.is_sealed_eval,"
+        + ",".join(selected)
+        + " FROM market_atoms m"
+        + join
     )
-    for story, sealed, *tokens in conn.execute(query):
+    for (
+        story,
+        sealed,
+        alias,
+        twin,
+        rung,
+        event,
+        market,
+        source,
+        external,
+        fold,
+        primary,
+    ) in rows:
         parent.setdefault(story, story)
-        if sealed != 0 or not story:
+        if (
+            sealed != 0
+            or not (story or "").strip()
+            or ("cv_fold" in columns and fold not in range(5))
+        ):
             held.add(story)
-        for index, token in enumerate(tokens):
-            if keys[index] == "alias_subject_id":
-                token = subject_key(token)
-            if token:
-                parent[root(story)] = root(first.setdefault((index, token), story))
+        for tag, token in (
+            ("venue", (source, external) if source and external else None),
+            ("market", market),
+            ("twin", twin),
+            ("ladder", rung),
+            ("event", event),
+            ("subject", subject_key(alias)),
+            ("subject", subject_key(primary)),
+        ):
+            if token and (tag != "subject" or token != "unknown"):
+                parent[root(story)] = root(first.setdefault((tag, token), story))
     blocked = {root(story) for story in held}
     roots = {story: root(story) for story in parent}
     return frozenset(story for story, group in roots.items() if group in blocked), roots
