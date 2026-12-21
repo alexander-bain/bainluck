@@ -316,15 +316,15 @@ function TasteArenaShell() {
         {/* Top bar */}
         <header className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
-              <Link
-                href="/grade"
-                className="text-xs font-medium text-text-secondary hover:text-text-primary"
-              >
-                ← Grading
-              </Link>
-              <span className="text-text-muted">/</span>
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-lg font-semibold text-text-primary">Taste Arena</h1>
+              <Link
+                href="/grade/label"
+                data-testid="classic-inbox-link"
+                className="rounded-full border border-surface-border bg-surface-card px-2.5 py-0.5 text-[11px] font-medium text-text-secondary transition-colors hover:border-accent-brand hover:text-text-primary"
+              >
+                Classic Inbox
+              </Link>
             </div>
             <p className="mt-0.5 text-xs text-text-secondary">
               Play both cards, pick which one is better, earn{" "}

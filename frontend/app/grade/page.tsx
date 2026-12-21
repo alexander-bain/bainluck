@@ -19,6 +19,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import TasteArenaPage from "@/app/grade/arena/page";
 import UnifiedLabelPage from "@/app/grade/label/page";
 import DiscoverCard from "@/components/DiscoverCard";
 import { useRetryNotice } from "@/lib/ranking/useRetryNotice";
@@ -78,15 +79,24 @@ function GradeEntryRouter() {
     setWindowSearch(window.location.search);
   }, [searchParams]);
   const combinedSearch = searchParams?.toString() || windowSearch;
-  // Call 373 item 2: `/grade` with nothing after it opens the labeling inbox;
-  // explicit morning-deck links (`?morning=1`, `?slate=...`, `?set=...`) keep
-  // opening the morning card grade screen below.
+  const params = new URLSearchParams(combinedSearch);
+  // Explicit morning-deck links (`?morning=1`, `?slate=...`, `?set=...`) keep
+  // opening the morning card grade screen; `?classic=1` opens the legacy
+  // labeling inbox; default `/grade` opens Taste Arena directly.
   const showMorningRoutine = Boolean(
     slateFromSearch(combinedSearch) ||
       setFromSearch(combinedSearch) ||
-      new URLSearchParams(combinedSearch).get("morning") === "1",
+      params.get("morning") === "1",
   );
-  if (!showMorningRoutine) {
+  if (showMorningRoutine) {
+    return (
+      <AdminAuthProvider>
+        <TasteArenaEntryPill />
+        <GradeSession />
+      </AdminAuthProvider>
+    );
+  }
+  if (params.get("classic") === "1") {
     return (
       <>
         <TasteArenaEntryPill />
@@ -94,12 +104,7 @@ function GradeEntryRouter() {
       </>
     );
   }
-  return (
-    <AdminAuthProvider>
-      <TasteArenaEntryPill />
-      <GradeSession />
-    </AdminAuthProvider>
-  );
+  return <TasteArenaPage />;
 }
 
 function TasteArenaEntryPill() {

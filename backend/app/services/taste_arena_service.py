@@ -237,6 +237,12 @@ _DETERMINISTIC_QUIPS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _safe_log_value(value: Any) -> str:
+    """Strip CR/LF and control characters before writing values to logs."""
+    cleaned = "".join(ch for ch in str(value) if 32 <= ord(ch) < 127)
+    return cleaned[:80]
+
+
 def profile_identity(user_id: int) -> str:
     return f"taste-arena-profile:{int(user_id)}"
 
@@ -403,9 +409,9 @@ async def save_profile(
     res = await publish_snapshot(db, envelope)
     if res["status"] not in PUBLISH_STATUS_DURABLE:
         logger.warning(
-            "taste_arena profile publish returned %s for user %s",
-            res["status"],
-            user_id,
+            "taste_arena profile publish returned %s for user %d",
+            _safe_log_value(res["status"]),
+            int(user_id),
         )
     return profile
 
@@ -645,7 +651,11 @@ async def _resolve_card_for_turn(
             if built is not None:
                 return built
     except Exception as exc:  # noqa: BLE001
-        logger.debug("taste_arena card lookup failed for %s: %s", card_id, exc)
+        logger.debug(
+            "taste_arena card lookup failed for %d: %s",
+            int(card_id),
+            type(exc).__name__,
+        )
     # Deterministic safe placeholder if a card vanished between fetch and turn.
     return {
         "id": int(card_id),

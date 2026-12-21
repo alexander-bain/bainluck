@@ -175,5 +175,5 @@ async def arena_owner_mark_paid(
             note=body.note,
             owner_user_id=owner_uid,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError as validation_error:
+        raise HTTPException(status_code=422, detail=str(validation_error)) from validation_error
