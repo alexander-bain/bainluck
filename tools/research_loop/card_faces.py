@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 from unicodedata import normalize
@@ -295,14 +296,13 @@ def compile_face(display, *, combo, frozen=True):
         date = horizon(display)
         if "contenders" in display:
             contenders = display["contenders"]
-            percents = rendered_card_percents([_p(r["p_market"]) for r in contenders])
+            percents = _board_percents(display, contenders)
             rows = [
                 _row(option_label(r["label"]), pct)
                 for r, pct in zip(contenders, percents, strict=True)
             ]
         else:
-            p = _p(display.get("p_market"))
-            pct = rendered_card_percents([p, 1 - p])
+            pct = _binary_percents(display)
             rows = [_row("Yes", pct[0]), _row("No", pct[1])]
     return validate(
         {
@@ -315,6 +315,63 @@ def compile_face(display, *, combo, frozen=True):
             **_presentation(name, rows),
         }
     )
+
+
+def _board_percents(spec, contenders):
+    """Use the full, exclusive source board before slicing a named preview."""
+    from app.utils.outcome_display import normalize_display_probs
+
+    prices = [_p(r["p_market"]) for r in contenders]
+    raw = spec.get("source_quotes_json")
+    if not raw:
+        return rendered_card_percents(prices)
+    board = json.loads(raw)
+    rows = [
+        {"name": name, "probability": _p(price)}
+        for name, price in board["rows"]
+        if price is not None
+    ]
+    rows.sort(key=lambda r: -r["probability"])
+    visible = [(r["label"], p) for r, p in zip(contenders, prices, strict=True)]
+    n = min(5, sum(r["probability"] >= 0.015 for r in rows))
+    expected = [(r["name"], r["probability"]) for r in rows[:n]]
+    if not visible or visible != expected or prices[0] != spec["p_market"]:
+        raise ValueError("missing or reordered priced contender")
+    if not board["exclusive"] or len(visible) == 2:
+        return rendered_card_percents(prices)
+    normalize_display_probs(rows, mutually_exclusive=True, question=spec["raw_title"])
+    preview = rows[: len(visible)]
+    if [r["name"] for r in preview] != [label for label, _ in visible]:
+        raise ValueError("incomplete normalized preview")
+    percents = [
+        r.get("rendered_percent", rendered_percent(r["probability"])) for r in preview
+    ]
+    if sum(percents) > 100:
+        raise ValueError("inconsistent exclusive display")
+    return percents
+
+
+def _binary_percents(spec):
+    yes = _p(spec.get("p_market"))
+    raw = spec.get("source_quotes_json")
+    if not raw:
+        return rendered_card_percents([yes, 1 - yes])
+    priced = {
+        label.casefold(): _p(p) for label, p in json.loads(raw)["rows"] if p is not None
+    }
+    if not priced or not priced.keys() <= {"yes", "no"}:
+        raise ValueError("missing binary sides")
+    expected = priced["yes"] if "yes" in priced else 1 - priced["no"]
+    if yes != expected:
+        raise ValueError("changed affirmative quote")
+    if len(priced) == 1:
+        return rendered_card_percents([yes, 1 - yes])
+    # Match the feed's headline-first rounding, then restore Yes / No order.
+    no = priced["no"]
+    percents = rendered_card_percents(sorted([yes, no], reverse=True))
+    if sum(percents) != 100:
+        raise ValueError("inconsistent binary quotes")
+    return percents if yes >= no else percents[::-1]
 
 
 def single_face(atom, contenders):
@@ -346,7 +403,7 @@ def _check_outcome_policy(conn):
              SELECT 1 FROM run_metadata WHERE key='atomize_summary'
                AND json_extract(value_json,'$.snapshot_id')=s.snapshot_id
                AND json_extract(value_json,'$.source_db_sha256')=s.source_db_sha256
-               AND json_extract(value_json,'$.outcome_policy')='explicit_sides_v1'
+               AND json_extract(value_json,'$.outcome_policy')='source_quotes_v2'
            ) LIMIT 1"""
     ).fetchone():
         raise ValueError("source outcome sides need verification in a fresh warehouse")
@@ -361,7 +418,8 @@ def leg_index(conn, excluded):
     for snapshot, source, market, title, price, story in conn.execute(
         """SELECT snapshot_id,source,market_id,raw_title,p_market,story_cluster_id
         FROM market_atoms WHERE atom_kind='field_outcome_leg' AND market_id IS NOT NULL
-        AND book_valid=1 AND taste_valid=1 AND cv_fold BETWEEN 0 AND 4
+        AND (book_valid=1 OR (book_invalid_reason='parent_display_only' AND p_market>0.95))
+        AND taste_valid=1 AND cv_fold BETWEEN 0 AND 4
         AND event_linked=0 AND is_sealed_eval=0 AND p_market BETWEEN 0 AND 1
         ORDER BY p_market DESC, atom_id"""
     ):
@@ -372,6 +430,10 @@ def leg_index(conn, excluded):
 
 
 def from_market(atom, legs):
+    if atom["atom_kind"] in {"field_market", "binary_market"} and atom.get("outcome_count"):
+        raw = atom.get("source_quotes_json")
+        if not raw or len(json.loads(raw)["rows"]) != atom["outcome_count"]:
+            raise ValueError("missing source quotes")
     key = (atom["snapshot_id"], atom["source"], atom["market_id"])
     return single_face(atom, legs.get(key, []))
 

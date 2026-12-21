@@ -26,12 +26,37 @@ from tools.research_loop.schema import init_warehouse
 from tools.research_loop.split_guard import excluded_stories
 
 
+def _quote_cases():
+    panels = {
+        "above": ([("Amber", 0.951), ("Cobalt", 0.031), ("Violet", 0.018)], [95, 3, 2]),
+        "high": ([("Amber", 0.96), ("Cobalt", 0.024), ("Violet", 0.016)], [96, 2, 2]),
+        "ceiling": (
+            [("Amber", 0.95), ("Cobalt", 0.031), ("Violet", 0.019)],
+            [95, 3, 2],
+        ),
+        "below": ([("Amber", 0.949), ("Cobalt", 0.031), ("Violet", 0.020)], [95, 3, 2]),
+        "allocation": (
+            [("Amber", 0.70), ("Cobalt", 0.285), ("Violet", 0.015)],
+            [70, 29, 1],
+        ),
+    }
+    for i, (no, expected) in enumerate(
+        ((0.439, [56, 44]), (0.421, [58, 42]), (0.43, [57, 43]))
+    ):
+        quotes = [("Yes", 0.57), ("No", no)]
+        panels[f"quoted{i}"] = quotes, expected
+        panels[f"reverse{i}"] = quotes[::-1], expected
+        panels[f"named{i}"] = [("Amber", 0.57), ("Cobalt", no)], expected
+    return panels
+
+
 def _cases(i):
     p = (505 + 10 * (i % 45)) / 1000
     other = (1000 - round(p * 1000)) / 1000
     named = [("Amber", 0.37), ("Cobalt", 0.63)]
     binary = [("Yes", 0.37), ("No", 0.63)]
     return {
+        **{k: v[0] for k, v in _quote_cases().items()},
         "named": named,
         "unpriced_tail": named + [("Violet", None)],
         "no_only": [("Yes", None), ("No", 0.63)],
@@ -88,7 +113,31 @@ def test_atomized_choices_survive_reader_compilation(tmp_path, venue):
             face = from_market(atom, legs)
             rows = face["preview_rows"]
             assert face["date_line"] == "Sep 17, 2000"
-            if name in ("ordinary", "reversed", "no_only"):
+            if name in _quote_cases():
+                sides, expected = _quote_cases()[name]
+                labels = (
+                    ["Yes", "No"]
+                    if atom["atom_kind"] == "binary_market"
+                    else [x for x, _ in sides]
+                )
+                assert [r["label"] for r in rows] == labels
+                assert [r["percent"] for r in rows] == expected
+                if name in {"above", "high"}:
+                    key = (atom["snapshot_id"], atom["source"], atom["market_id"])
+                    with pytest.raises(ValueError, match="missing or reordered"):
+                        from_market(atom, {key: legs[key][1:]})
+                    assert (
+                        conn.execute(
+                            "SELECT book_valid FROM market_atoms WHERE market_id=? AND atom_kind='field_outcome_leg' AND p_market>0.95",
+                            (atom["market_id"],),
+                        ).fetchone()[0]
+                        == 0
+                    )
+                if name == "quoted0":
+                    assert atom["p_market"] == 0.57
+                    with pytest.raises(ValueError, match="missing source quotes"):
+                        from_market(dict(atom, source_quotes_json=None), legs)
+            elif name in ("ordinary", "reversed", "no_only"):
                 assert atom["atom_kind"] == "binary_market"
                 assert [(r["label"], r["percent"]) for r in rows] == [
                     ("Yes", 37),
@@ -110,7 +159,7 @@ def test_atomized_choices_survive_reader_compilation(tmp_path, venue):
                     "display": {"face": face, "prompt": atom["raw_title"]},
                 }
             )
-        assert len(seen) == 7 and set(seen.values()) == {50}
+        assert len(seen) == 7 + len(_quote_cases()) and set(seen.values()) == {50}
         check_frozen_faces(conn, cards, excluded, 1)
         # A previous inventory cannot supply evidence for which side it priced.
         conn.execute(

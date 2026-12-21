@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS market_atoms (
     volume_24h REAL,
     open_interest REAL,
     event_linked INTEGER NOT NULL DEFAULT 0,
+    source_quotes_json TEXT,          -- display evidence only, never a model feature
     outcome_count INTEGER NOT NULL DEFAULT 0,
     field_top2_closeness REAL,
     field_entropy REAL,

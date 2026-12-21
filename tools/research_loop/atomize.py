@@ -750,6 +750,12 @@ def atomize_catalog(
                 "external_id": ext_id,
                 "parent_group_id": group_id,
                 "atom_kind": atom_kind,
+                # Keep the complete board for the display decision. The model
+                # still gets its original raw score, never the opposite quote.
+                "source_quotes_json": json.dumps({
+                    "exclusive": str(m["mutually_exclusive"]).lower() in ("true", "1"),
+                    "rows": [(name.strip(), price) for _, name, price in outs],
+                }, allow_nan=False) if book_valid else None,
                 "raw_title": title,
                 "canonical_proposition": title,
                 "rules_text": rules_text,
@@ -793,10 +799,16 @@ def atomize_catalog(
                 if o_name.strip()
                 and o_name.strip().lower() not in _GENERIC_LEG_NAMES
                 and not _NON_ENTITY_LEG_RE.search(o_name.strip())
-                and 0.015 <= p_leg <= 0.95
+                and 0.015 <= p_leg <= 0.985
             ]
             clean_legs.sort(key=lambda x: x[2], reverse=True)
-            for o_ext, o_name, p_leg in clean_legs[:12]:
+            # A favorite above the independent leg ceiling is still part
+            # of its parent board. Keep its split and exclusion identities
+            # without promoting it to a playable leg or using a model slot.
+            visible = [o for o in clean_legs if o[2] > 0.95][:5]
+            independent = [o for o in clean_legs if o[2] <= 0.95][:12]
+            for o_ext, o_name, p_leg in visible + independent:
+                display_only = p_leg > 0.95
                 leg_prop = f"{o_name} — {title}"
                 leg_taste_valid, leg_taste_reason = _check_taste(leg_prop)
                 leg_score, leg_qclass, leg_skey = _compute_discover_replay(
@@ -804,7 +816,9 @@ def atomize_catalog(
                 )
                 leg_id = f"leg:{source}:{ext_id}:{sha256_text(o_ext or o_name)[:10]}"
                 kind_counts["field_outcome_leg"] += 1
-                if leg_taste_valid:
+                if display_only:
+                    book_invalid_reasons["parent_display_only"] += 1
+                elif leg_taste_valid:
                     valid_both_count += 1
                 else:
                     taste_invalid_reasons[leg_taste_reason or "unknown"] += 1
@@ -836,8 +850,9 @@ def atomize_catalog(
                         "is_crypto": is_crypto,
                         "is_short_non_will": 1,
                         "old_1450_eligible": 0,
-                        "book_valid": 1,
-                        "book_invalid_reason": None,
+                        "book_valid": int(not display_only),
+                        "book_invalid_reason": "parent_display_only" if display_only else None,
+                        "source_quotes_json": None,
                         "taste_valid": leg_taste_valid,
                         "taste_invalid_reason": leg_taste_reason,
                         "discover_incumbent_score": leg_score,
@@ -908,7 +923,7 @@ def atomize_catalog(
             "atom_id", "snapshot_id", "market_id", "source", "external_id", "parent_group_id",
             "atom_kind", "raw_title", "canonical_proposition", "rules_text", "category",
             "llm_sport_category", "p_market", "bid_ask_spread", "lifetime_volume", "volume_24h",
-            "open_interest", "event_linked", "outcome_count", "field_top2_closeness",
+            "open_interest", "event_linked", "outcome_count", "source_quotes_json", "field_top2_closeness",
             "field_entropy", "resolution_date", "days_to_resolution", "is_crypto",
             "is_short_non_will", "old_1450_eligible", "book_valid", "book_invalid_reason",
             "taste_valid", "taste_invalid_reason", "discover_incumbent_score",
@@ -1012,7 +1027,7 @@ def atomize_catalog(
                 "total_markets": len(markets),
                 "total_outcomes": total_outcomes,
                 "total_atoms": len(atoms),
-                "outcome_policy": "explicit_sides_v1",
+                "outcome_policy": "source_quotes_v2",
                 "atom_counts_by_kind": dict(kind_counts),
                 "old_1450_eligible": old_1450_count,
                 "book_and_taste_valid_atoms": valid_both_count,
