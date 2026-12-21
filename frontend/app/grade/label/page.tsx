@@ -992,6 +992,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const privateDraftRecoveryBlockedRef = useRef(false);
   const privateDraftBlockGenRef = useRef(0);
   const privateDraftOwnerRef = useRef<{ batchId: string; grader: string } | null>(null);
+  const inFlightPrivateDraftSaveRef = useRef<{
+    saveId: number;
+    batchId: string;
+    grader: string;
+    totalItems: number;
+    expectedAfter: number;
+    receiptConfirmed: boolean;
+    sawAdvanceListing: boolean;
+  } | null>(null);
   const openedSecretRef = useRef<string | null>(null);
   const [staleWordingReload, setStaleWordingReload] = useState(false);
   const staleWordingReloadRef = useRef(staleWordingReload);
@@ -1525,7 +1534,23 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           const pdAhead =
             refreshedEntry !== undefined &&
             refreshedEntry.completed_count > activeDetail.knownCompleted;
-          if (!refreshedEntry || pdGraderBad || pdTotalChanged || pdFinished || pdAhead) {
+          const inf = inFlightPrivateDraftSaveRef.current;
+          const matchesInFlightSave =
+            inf !== null &&
+            refreshedEntry !== undefined &&
+            !pdGraderBad &&
+            !pdTotalChanged &&
+            inf.batchId === activeDetail.batchId &&
+            ownerGrader !== null &&
+            inf.grader === ownerGrader &&
+            refreshedEntry.total_items === inf.totalItems &&
+            (refreshedEntry.completed_count === inf.expectedAfter ||
+              (inf.receiptConfirmed && refreshedEntry.completed_count === inf.expectedAfter - 1));
+          if (matchesInFlightSave && inf) {
+            if (refreshedEntry.completed_count === inf.expectedAfter) {
+              inf.sawAdvanceListing = true;
+            }
+          } else if (!refreshedEntry || pdGraderBad || pdTotalChanged || pdFinished || pdAhead) {
             privateDraftRecoveryBlockedRef.current = true;
             privateDraftBlockGenRef.current += 1;
             setPrivateDraftIdentityMissing(true);
@@ -3276,7 +3301,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (local) {
           res = await local.post("answers", payloadBody);
         } else {
-          if (isAccountLabeler && !local && secret !== openedSecretRef.current) {
+          if (isAccountLabeler && secret !== openedSecretRef.current) {
             const expectedOwner =
               privateDraftOwnerRef.current?.batchId === batchDetail.batch_id
                 ? privateDraftOwnerRef.current.grader
@@ -3323,8 +3348,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               !expectedOwner ||
               verifiedGrader !== expectedOwner
             ) {
-              if (isPrivateDraft && sessionChangedDuringVerify) {
-                blockPrivateDraft();
+              if (isPrivateDraft && (sessionChangedDuringVerify || !verifiedGrader)) {
+                blockPrivateDraft("Could not verify your account for this set. Reload the inbox before saving.");
                 return;
               }
               detailRequest.current += 1;
@@ -3407,6 +3432,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             batchDetail.assignment_sha256
               ? { ...payloadBody, assignment_sha256: batchDetail.assignment_sha256 }
               : payloadBody;
+          if (isPrivateDraft && originalExpectedGrader) {
+            inFlightPrivateDraftSaveRef.current = {
+              saveId: thisSave,
+              batchId: batchDetail.batch_id,
+              grader: originalExpectedGrader,
+              totalItems: batchDetail.total_items,
+              expectedAfter: batchDetail.already_completed + itemIdx + 1,
+              receiptConfirmed: false,
+              sawAdvanceListing: false,
+            };
+          }
           res = await saveWithOneRetry(
             () =>
               adminFetch("/api/admin/ranking/label/answers", secret, {
@@ -3801,6 +3837,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         const nextIdx = itemIdx + 1;
         if (isPrivateDraft && originalExpectedGrader) {
+          if (inFlightPrivateDraftSaveRef.current?.saveId === thisSave) {
+            inFlightPrivateDraftSaveRef.current.receiptConfirmed = true;
+          }
           const confirmedBefore = batchDetail.already_completed + itemIdx;
           const confirmedAfter = batchDetail.already_completed + nextIdx;
           recordPrivateDraftProgress(
@@ -4141,6 +4180,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         setError(!inInbox && !comparing && !isPrivateDraft && e instanceof Error ? e.message : "Could not save answer");
       } finally {
+        if (inFlightPrivateDraftSaveRef.current?.saveId === thisSave) {
+          const inf = inFlightPrivateDraftSaveRef.current;
+          inFlightPrivateDraftSaveRef.current = null;
+          if (inf.sawAdvanceListing && !inf.receiptConfirmed && thisSave === saveRequest.current) {
+            privateDraftRecoveryBlockedRef.current = true;
+            privateDraftBlockGenRef.current += 1;
+            setPrivateDraftIdentityMissing(true);
+            setError("This set changed or is no longer open for this account. Return to Labeling to reload.");
+          }
+        }
         if (thisSave === saveRequest.current) setSaving(false);
       }
     },

@@ -997,4 +997,286 @@ describe("#16276 write-boundary account verification on token change", () => {
       expect(write).toHaveBeenCalledTimes(0);
     }
   });
+
+  it("reconciles in-flight matching save receipt and pending final summary when same-account refresh arrives ahead (Checker 7905520759, Coordinator 7905770797)", async () => {
+    const PD_BATCH_ID = "label-drafts-test-inflight";
+    const makeDetailAt = (completed: number) => ({
+      batch_id: PD_BATCH_ID,
+      surface: SURFACE,
+      question_kind: "keep_fix_drop",
+      title: "Daily drafts · inflight",
+      short_label: "Daily drafts",
+      total_items: 50,
+      completed_count: completed,
+      already_completed: completed,
+      example_count: 0,
+      used_for: "Private test.",
+      start_here: true,
+      grader: "user:101",
+      examples: [],
+      instructions: [],
+      choices: CHOICES,
+      items: Array.from({ length: 50 - completed }, (_, i) => ({
+        item_key: `draft-inf-${completed + i + 1}`,
+        position: completed + i + 1,
+        kind: "keep_fix_drop",
+        prompt: "Rate this card.",
+        card: {
+          title: `Will Harbor Club ${completed + i + 1} host a race?`,
+          category: "sports",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: null,
+        },
+      })),
+    });
+
+    for (const pos of [1, 24, 49, 50]) {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      mockAuth.secret = "tok-acct-1";
+      const startCompleted = pos - 1;
+      const afterCompleted = pos;
+      let listCount = startCompleted;
+      let holdList = false;
+      let resolveHeldList: ((v: unknown) => void) | null = null;
+      let resolveSave: ((v: Response) => void) | null = null;
+      let resolveSummary: ((v: unknown) => void) | null = null;
+      read.mockImplementation(async (url: string) => {
+        if (url === batchDetailPath(PD_BATCH_ID) || url.includes(`/batch/${PD_BATCH_ID}`)) {
+          return makeDetailAt(startCompleted);
+        }
+        if (url.includes("/summary")) {
+          return new Promise((resolve) => {
+            resolveSummary = resolve;
+          });
+        }
+        if (holdList && url.includes("/api/admin/ranking/label/batches")) {
+          holdList = false;
+          return new Promise((resolve) => {
+            resolveHeldList = resolve;
+          });
+        }
+        return {
+          grader: "user:101",
+          batches: [{ batch_id: PD_BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · inflight", short_label: "Daily drafts", total_items: 50, completed_count: listCount, example_count: 0, used_for: "Private test.", start_here: true }],
+        };
+      });
+
+      window.history.replaceState({}, "", `/grade/label?batch=${PD_BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+      );
+      await act(async () => { openBtn?.click(); });
+      await flush(10);
+      for (let i = 0; i < 4; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+        );
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(6);
+      }
+
+      // Hold the save POST, start same-account refresh returning +1 BEFORE receipt resolves
+      write.mockImplementationOnce(() => new Promise<Response>((r) => { resolveSave = r; }));
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(4);
+      listCount = afterCompleted;
+      holdList = true;
+      mockAuth.secret = "tok-acct-1-renewed";
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(4);
+      await act(async () => {
+        resolveHeldList?.({
+          grader: "user:101",
+          batches: [{ batch_id: PD_BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · inflight", short_label: "Daily drafts", total_items: 50, completed_count: afterCompleted, example_count: 0, used_for: "Private test.", start_here: true }],
+        });
+      });
+      await flush(6);
+
+      // Now release matching save receipt
+      await act(async () => {
+        resolveSave?.({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          text: async () => "",
+          json: async () => ({
+            status: "ok",
+            batch_id: PD_BATCH_ID,
+            surface: SURFACE,
+            item_key: `draft-inf-${pos}`,
+            position: pos,
+            answer: "keep",
+            grader: "user:101",
+            expert: true,
+          }),
+        } as unknown as Response);
+      });
+      await flush(10);
+
+      if (pos === 50) {
+        // Also simulate a same-account refresh returning 50/50 while final summary is held
+        holdList = true;
+        mockAuth.secret = "tok-acct-1-renewed-2";
+        await act(async () => { root!.render(React.createElement(LabelPage)); });
+        await flush(4);
+        await act(async () => {
+          resolveHeldList?.({
+            grader: "user:101",
+            batches: [{ batch_id: PD_BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · inflight", short_label: "Daily drafts", total_items: 50, completed_count: 50, example_count: 0, used_for: "Private test.", start_here: true }],
+          });
+        });
+        await flush(4);
+        await act(async () => {
+          resolveSummary?.({
+            batch_id: PD_BATCH_ID,
+            surface: SURFACE,
+            question_kind: "keep_fix_drop",
+            title: "Daily drafts · inflight",
+            short_label: "Daily drafts",
+            done_count: 50,
+            total_items: 50,
+            labelers: [{ grader: "user:101", count: 50 }],
+            other_labeler_count: 0,
+            peer_overlap_items: 0,
+            peer_matched_items: 0,
+            peer_agreement_rate: null,
+            great_count: 0,
+            keep_count: 50,
+            answer_counts: { great: 0, keep: 50, fix: 0, dull: 0, drop: 0 },
+            check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_kept: 0, passed: null },
+          });
+        });
+        await flush(10);
+        expect(container.textContent).toContain("50");
+        expect(container.textContent).not.toContain("Could not verify your account for this set.");
+      } else {
+        expect(container.textContent).toContain(`Will Harbor Club ${pos + 1} host a race?`);
+        expect(container.textContent).toContain("1 saved");
+        expect(container.textContent).not.toContain("Could not verify your account for this set.");
+        expect(container.textContent).not.toContain("This set changed or is no longer open");
+      }
+    }
+  });
+
+  it("preserves unsent note without 'Account changed' when verification read fails or omits grader (Checker 7905706748, Coordinator 7905770797)", async () => {
+    const PD_BATCH_ID = "label-drafts-test-verify-outage";
+    const pdSummary = {
+      batch_id: PD_BATCH_ID,
+      surface: SURFACE,
+      question_kind: "keep_fix_drop",
+      title: "Daily drafts · outage",
+      short_label: "Daily drafts",
+      total_items: 50,
+      completed_count: 0,
+      example_count: 0,
+      used_for: "Private test.",
+      start_here: true,
+    };
+    const pdDetail = {
+      ...pdSummary,
+      already_completed: 0,
+      grader: "user:101",
+      examples: [],
+      instructions: [],
+      choices: CHOICES,
+      items: [
+        {
+          item_key: "draft-outage-1",
+          position: 1,
+          kind: "keep_fix_drop",
+          prompt: "Rate this card.",
+          card: {
+            title: "Will Harbor Club host a summer race?",
+            category: "sports",
+            date_line: "",
+            layout: "bare",
+            preview_rows: [],
+            what_to_check: [],
+            footer_note: null,
+          },
+        },
+      ],
+    };
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    for (const mode of ["error", "absent"] as const) {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      mockAuth.secret = "tok-acct-1";
+      let failVerify = false;
+      let holdBg = false;
+      let resolveBg: ((v: unknown) => void) | null = null;
+      read.mockImplementation(async (url: string, token?: string) => {
+        if (url === batchDetailPath(PD_BATCH_ID) || url.includes(`/batch/${PD_BATCH_ID}`)) {
+          return pdDetail;
+        }
+        if (token === "tok-acct-1-renewed" && url.includes("/api/admin/ranking/label/batches")) {
+          if (holdBg) {
+            holdBg = false;
+            return new Promise((r) => { resolveBg = r; });
+          }
+          if (failVerify) {
+            if (mode === "error") throw new Error("503 unavailable");
+            return { grader: null, batches: [pdSummary] };
+          }
+        }
+        return { grader: "user:101", batches: [pdSummary] };
+      });
+
+      window.history.replaceState({}, "", `/grade/label?batch=${PD_BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+      );
+      await act(async () => { openBtn?.click(); });
+      await flush(10);
+      for (let i = 0; i < 4; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+        );
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(6);
+      }
+      const addLink = container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement | null;
+      if (addLink) { await act(async () => { addLink.click(); }); await flush(4); }
+      const noteInput = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+      await act(async () => { setInputValue(noteInput, "Preserve unsent note"); });
+
+      holdBg = true;
+      failVerify = true;
+      mockAuth.secret = "tok-acct-1-renewed";
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(4);
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(10);
+      expect(write).toHaveBeenCalledTimes(0);
+      expect(noteInput.value).toBe("Preserve unsent note");
+      expect(container.textContent).not.toContain("Account changed.");
+      expect(container.textContent).toContain("Could not verify your account for this set. Reload the inbox before saving.");
+
+      // Finish background list and Reload inbox -> recovers note intact & sends once
+      failVerify = false;
+      await act(async () => { resolveBg?.({ grader: "user:101", batches: [pdSummary] }); });
+      await flush(4);
+      const reloadBtn = container.querySelector('[data-testid="private-draft-reload-inbox"]') as HTMLButtonElement;
+      await act(async () => { reloadBtn.click(); });
+      await flush(10);
+      expect(noteInput.value).toBe("Preserve unsent note");
+    }
+  });
 });
