@@ -16480,7 +16480,7 @@ def test_checker_7889852194_concurrent_clear_promotion_and_replacement_never_sen
         s_map[f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi"] = json.dumps(
             {**_mk("kalshi", t0, t_60, pub=0, com=1, fid="exp"), "later_warning": _mk("kalshi", t_60, t_120, pub=5, com=2, err=1, fid="lw")}
         )
-        assert _clear_preview_receipt_failure(c_obj, "kalshi", "exp") == "promoted"
+        assert _clear_preview_receipt_failure(c_obj, "kalshi", "exp", now=t_120) == "promoted"
         assert _clear_preview_receipt_failure(c_obj, "kalshi", "lw") == "deleted"
         assert _clear_preview_receipt_failure(c_obj, "kalshi", "lw") == "missing"
 
@@ -21582,3 +21582,91 @@ def test_checker_7903682848_unpersisted_alert_not_starved_by_saturated_default_e
                     await _run_case(feed, kind, cancel_count)
 
     asyncio.run(_run_matrix())
+
+
+def test_coordinator_7904965540_ttl_lookup_failure_bounds_promotion_and_drops_stale(monkeypatch):
+    """Coordinator 7904965540: TTL lookup failure uses timestamp-bounded remaining TTL & drops stale clears."""
+    from app.utils.dnpl_alert_monitor import _clear_preview_receipt_failure
+
+    t0 = T0.replace(microsecond=0)
+    fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}kalshi"
+
+    class _TtlFakeRedis:
+        def __init__(self, data: dict[str, str], *, ttl_behavior):
+            self.data = data
+            self._ttl_behavior = ttl_behavior
+            self.set_calls: list[tuple[str, str, int | None]] = []
+            self.delete_calls: list[str] = []
+
+        def get(self, k: str):
+            return self.data.get(k)
+
+        def ttl(self, _k: str):
+            if isinstance(self._ttl_behavior, BaseException):
+                raise self._ttl_behavior
+            return self._ttl_behavior
+
+        def set(self, k: str, v: str, ex: int | None = None, nx: bool = False):
+            if nx and k in self.data:
+                return False
+            self.set_calls.append((k, v, ex))
+            self.data[k] = v
+            return True
+
+        def delete(self, k: str):
+            self.delete_calls.append(k)
+            return 1 if self.data.pop(k, None) is not None else 0
+
+    def _doc_with_lw(lw_ts: datetime) -> dict:
+        ms = int(round(lw_ts.timestamp() * 1000))
+        return {
+            "source": "kalshi",
+            "failure_id": "fid-main",
+            "emitted_at_ms": ms,
+            "window_end_ms": ms,
+            "later_warning": {
+                "source": "kalshi",
+                "failure_id": "fid-lw",
+                "preview_errors": 1,
+                "emitted_at_ms": ms,
+                "window_end_ms": ms,
+            },
+        }
+
+    # Case A: fresh later_warning (600s old), ttl() raises -> promotes with ex <= 1200s (never full 1800s).
+    cli_a = _TtlFakeRedis({fail_key: json.dumps(_doc_with_lw(t0 - timedelta(seconds=600)))}, ttl_behavior=RuntimeError("ttl down"))
+    res_a = _clear_preview_receipt_failure(cli_a, "kalshi", "fid-main", now=t0)
+    assert res_a == "promoted"
+    assert len(cli_a.set_calls) == 1
+    assert cli_a.set_calls[0][0] == fail_key
+    assert 0 < int(cli_a.set_calls[0][2] or 0) <= 1200
+    assert json.loads(cli_a.data[fail_key])["failure_id"] == "fid-lw"
+
+    # Case B: stale later_warning (1805s old), ttl() raises -> deletes key, returns "deleted" (no extension).
+    cli_b = _TtlFakeRedis({fail_key: json.dumps(_doc_with_lw(t0 - timedelta(seconds=1805)))}, ttl_behavior=RuntimeError("ttl down"))
+    res_b = _clear_preview_receipt_failure(cli_b, "kalshi", "fid-main", now=t0)
+    assert res_b == "deleted"
+    assert cli_b.set_calls == []
+    assert cli_b.delete_calls == [fail_key]
+    assert fail_key not in cli_b.data
+
+    # Case C: ttl() returns -2 (missing/expired) -> returns "missing" without re-writing.
+    cli_c = _TtlFakeRedis({fail_key: json.dumps(_doc_with_lw(t0 - timedelta(seconds=60)))}, ttl_behavior=-2)
+    res_c = _clear_preview_receipt_failure(cli_c, "kalshi", "fid-main", now=t0)
+    assert res_c == "missing"
+    assert cli_c.set_calls == []
+
+    # Case D: missing-store (redis_client=None) branch routes alert cleanly with no UnboundLocalError.
+    monkeypatch.setenv(HEARTBEAT_ENV_VAR, "https://hb.example/poll")
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+    err_calls: list[str] = []
+    ok_calls: list[str] = []
+    out = run_dnpl_alert_check(
+        None,
+        now=t0,
+        ping_ok=lambda e: (ok_calls.append(e) or True),
+        ping_fail=lambda e: (err_calls.append(e) or True),
+    )
+    assert out["status"] == "alert"
+    assert ok_calls == []
+    assert err_calls == [UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR]

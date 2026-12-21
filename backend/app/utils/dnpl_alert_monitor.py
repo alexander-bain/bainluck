@@ -2823,6 +2823,8 @@ def _clear_preview_receipt_failure(
     source_name: str,
     expected_failure_id: str,
     expected_later_warning_id: str = "",
+    *,
+    now: Optional[datetime] = None,
 ) -> str:
     """Clear a source's unseen-failure latch if ``failure_id`` matches, promoting any unseen ``later_warning``.
 
@@ -2867,14 +2869,47 @@ def _clear_preview_receipt_failure(
             lw = doc.get("later_warning")
             lw_id = str(lw.get("failure_id") or "") if isinstance(lw, dict) else ""
             if isinstance(lw, dict) and lw_id and lw_id != expected_later_warning_id:
-                rem_ttl = PREVIEW_RECEIPT_FAILURE_REDIS_TTL_S
+                def _ts_bounded_ttl() -> int:
+                    ts_ms = (
+                        lw.get("emitted_at_ms")
+                        or lw.get("window_end_ms")
+                        or doc.get("emitted_at_ms")
+                        or doc.get("window_end_ms")
+                    )
+                    if isinstance(ts_ms, (int, float)) and not isinstance(ts_ms, bool) and ts_ms > 0:
+                        ref_now = now or datetime.now(timezone.utc)
+                        age_s = max(0.0, ref_now.timestamp() - float(ts_ms) / 1000.0)
+                        return min(
+                            PREVIEW_RECEIPT_FAILURE_REDIS_TTL_S,
+                            int(PREVIEW_RECEIPT_FAILURE_REDIS_TTL_S - age_s),
+                        )
+                    return PREVIEW_RECEIPT_FAILURE_REDIS_TTL_S
+
+                rem_ttl = _ts_bounded_ttl()
                 if hasattr(redis_client, "ttl"):
                     try:
                         raw_ttl = redis_client.ttl(key)
-                        if isinstance(raw_ttl, int) and raw_ttl > 0:
-                            rem_ttl = raw_ttl
                     except Exception:
-                        pass
+                        logger.debug(
+                            "dnpl_alert_monitor preview_receipt_failure ttl lookup failed; "
+                            "falling back to timestamp-bounded remaining TTL",
+                            exc_info=True,
+                        )
+                        raw_ttl = None
+                    if isinstance(raw_ttl, int) and not isinstance(raw_ttl, bool) and raw_ttl == -2:
+                        return "missing"
+                    if isinstance(raw_ttl, int) and not isinstance(raw_ttl, bool) and raw_ttl > 0:
+                        rem_ttl = raw_ttl
+                if rem_ttl <= 0:
+                    if hasattr(redis_client, "delete"):
+                        redis_client.delete(key)
+                    else:
+                        redis_client.set(
+                            key,
+                            json.dumps({"cleared": True, "failure_id": expected_failure_id}),
+                            ex=1,
+                        )
+                    return "deleted"
                 redis_client.set(key, json.dumps(lw), ex=rem_ttl)
                 return "promoted"
             if hasattr(redis_client, "delete"):
@@ -3286,6 +3321,7 @@ def run_dnpl_alert_check(
                     src,
                     fid,
                     expected_later_warning_id=lw_fid,
+                    now=now,
                 )
                 if clear_res in ("promoted", "replaced", "error"):
                     fail_key = f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{src}"
@@ -3682,7 +3718,6 @@ def run_dnpl_alert_check(
                 ns_sources[f_src] = cur_ns
             next_state["sources"] = ns_sources
         next_state["monitor_instance_id"] = instance_id
-        persist_status = "error"
         written_token = ""
         if redis_client is not None:
             persist_status, written_token = _persist_monitor_state_monotonic(
@@ -3723,6 +3758,7 @@ def run_dnpl_alert_check(
                         f_src,
                         f_id,
                         expected_later_warning_id=lw_id,
+                        now=now,
                     )
             if persist_status == "written":
                 redis_write_ok = True
