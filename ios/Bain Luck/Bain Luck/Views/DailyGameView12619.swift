@@ -4664,11 +4664,17 @@ struct DailyGameView12619: View {
                 boardNamePromptPurpose = nil
                 return
             }
-            keptGroupCodeState = result.groupCode
             if result.blockedByNameError {
+                keptGroupCodeState = result.groupCode
                 boardNamePromptPurpose = .challenge
                 return
             }
+            guard result.posted else {
+                boardPostError = groupBoardVM.submissionError ?? "Could not add your score right now."
+                boardNamePromptPurpose = nil
+                return
+            }
+            keptGroupCodeState = result.groupCode
             savedBoardNameState = groupStore.boardName
             shareCode = result.groupCode
             shareNickname = groupStore.boardName
@@ -4686,6 +4692,11 @@ struct DailyGameView12619: View {
                 boardPostPackChangedMessage = groupBoardVM.submissionError
                     ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
                 boardPostError = nil
+                boardNamePromptPurpose = nil
+                return
+            }
+            guard result.posted else {
+                boardPostError = groupBoardVM.submissionError ?? "Could not add your score right now."
                 boardNamePromptPurpose = nil
                 return
             }
@@ -4743,11 +4754,17 @@ struct DailyGameView12619: View {
             boardNamePromptPurpose = nil
             return
         }
-        keptGroupCodeState = targetGroupCode
         if result.blockedByNameError {
+            keptGroupCodeState = targetGroupCode
             boardNamePromptPurpose = .joinBoard
             return
         }
+        guard result.posted else {
+            boardPostError = groupBoardVM.submissionError ?? "Could not add your score right now."
+            boardNamePromptPurpose = nil
+            return
+        }
+        keptGroupCodeState = targetGroupCode
         savedBoardNameState = groupStore.boardName
         activeBoardNicknameState = groupStore.boardName
         canReloadExistingBoard = true

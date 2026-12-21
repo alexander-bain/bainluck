@@ -1656,6 +1656,46 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         XCTAssertFalse(sendRes.staleIgnored)
         XCTAssertEqual(store.boardName, "Casey")
         XCTAssertFalse(store.hasAnsweredSendNameAsk)
+
+        // Checker 7909612557 SHARE_AFTER_REJECTED_SEND: prepareChallengeSendDetailed (explicit-name Send)
+        // and autoAddFinishedScoreDetailed (Skip, including generated name refused twice) must return posted == false.
+        let prepRes = await vm.prepareChallengeSendDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "extra545pr",
+            boardName: "Casey",
+            store: store,
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(prepRes.posted)
+        XCTAssertFalse(prepRes.blockedByNameError)
+        XCTAssertFalse(prepRes.packChanged)
+        XCTAssertFalse(prepRes.staleIgnored)
+
+        let storeTwice = makeIsolatedStore()
+        var num = 4400
+        let vmTwice = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in
+                throw APIError.httpError(statusCode: 409, body: Self.duplicateName409Body)
+            }
+        )
+        let skipRes = await vmTwice.autoAddFinishedScoreDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "skip545two",
+            store: storeTwice,
+            playerNumberGenerator: {
+                num += 1
+                return num
+            },
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(skipRes.posted, "Generated name refused twice on Skip must report posted == false")
+        XCTAssertFalse(skipRes.packChanged)
+        XCTAssertFalse(skipRes.staleIgnored)
+        XCTAssertFalse(storeTwice.hasSubmitted(groupCode: "skip545two", dayPT: "2026-12-21"))
     }
 }
 
