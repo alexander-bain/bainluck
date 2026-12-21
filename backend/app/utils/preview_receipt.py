@@ -598,6 +598,7 @@ class PreviewReceipt:
         self._pending_snapshot: Optional[dict[str, Any]] = None
         self._pending_failure_snapshot: Optional[dict[str, Any]] = None
         self._inflight_failure_done: Optional[asyncio.Event] = None
+        self._flushing_pending_failure: bool = False
         self._start: Optional[float] = None
         self._from = 0.0
         self._base: dict = {}
@@ -827,14 +828,19 @@ class PreviewReceipt:
         ):
             self._pending_failure_snapshot = snapshot
 
-    async def _write_tracked_snapshot(self, snapshot: dict[str, Any]) -> bool:
+    async def _write_tracked_snapshot(
+        self,
+        snapshot: dict[str, Any],
+        *,
+        timeout_s: float = PREVIEW_RECEIPT_WRITE_TIMEOUT_S,
+    ) -> bool:
         if _snapshot_fail_flag(snapshot) != 1:
-            return await _write_preview_receipt_snapshot(snapshot)
+            return await _write_preview_receipt_snapshot(snapshot, timeout_s=timeout_s)
         done_evt = asyncio.Event()
         self._inflight_failure_done = done_evt
         ok = False
         try:
-            ok = await _write_preview_receipt_snapshot(snapshot)
+            ok = await _write_preview_receipt_snapshot(snapshot, timeout_s=timeout_s)
         finally:
             if self._inflight_failure_done is done_evt:
                 self._inflight_failure_done = None
@@ -852,40 +858,55 @@ class PreviewReceipt:
         """Wait for any in-flight failing write and flush pending failures within ``timeout_s``."""
         deadline = time.monotonic() + max(0.0, float(timeout_s))
         attempts = 0
-        while True:
-            if self._inflight_failure_done is not None:
-                done_evt = self._inflight_failure_done
+        self._flushing_pending_failure = True
+        try:
+            while True:
+                if self._inflight_failure_done is not None:
+                    done_evt = self._inflight_failure_done
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    try:
+                        await asyncio.wait_for(done_evt.wait(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        return False
+                    continue
+                snap = self._pending_failure_snapshot
+                if snap is None:
+                    return True
+                self._pending_failure_snapshot = None
+                if self._pending_snapshot is snap:
+                    self._pending_snapshot = None
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    self._restash_pending_failure(snap)
                     return False
-                try:
-                    await asyncio.wait_for(done_evt.wait(), timeout=remaining)
-                except asyncio.TimeoutError:
-                    return False
-                continue
-            snap = self._pending_failure_snapshot
-            if snap is None:
-                return True
-            self._pending_failure_snapshot = None
-            if self._pending_snapshot is snap:
-                self._pending_snapshot = None
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                self._restash_pending_failure(snap)
-                return False
-            attempts += 1
-            ok = await _write_preview_receipt_snapshot(snap, timeout_s=remaining)
-            if not ok:
-                self._restash_pending_failure(snap)
-                remaining = deadline - time.monotonic()
-                if attempts >= max_attempts or remaining <= 0:
-                    return False
-                backoff = min(0.025, remaining * 0.25)
-                if backoff > 0:
-                    await asyncio.sleep(backoff)
+                attempts += 1
+                ok = await self._write_tracked_snapshot(snap, timeout_s=remaining)
+                if not ok:
+                    remaining = deadline - time.monotonic()
+                    if attempts >= max_attempts or remaining <= 0:
+                        return False
+                    backoff = min(0.025, remaining * 0.25)
+                    if backoff > 0:
+                        await asyncio.sleep(backoff)
+        finally:
+            self._flushing_pending_failure = False
 
     async def _drain_preview_receipt_snapshots(self) -> None:
-        while self._pending_failure_snapshot is not None or self._pending_snapshot is not None:
+        while (
+            not self._flushing_pending_failure
+            and (
+                self._inflight_failure_done is not None
+                or self._pending_failure_snapshot is not None
+                or self._pending_snapshot is not None
+            )
+        ):
+            if self._inflight_failure_done is not None:
+                await self._inflight_failure_done.wait()
+                continue
+            if self._flushing_pending_failure:
+                break
             fail_snap = self._pending_failure_snapshot
             self._pending_failure_snapshot = None
             latest_snap = self._pending_snapshot

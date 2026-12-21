@@ -4827,13 +4827,30 @@ async def _run_kalshi_ws_consumer(*, sessions, prices):
                     "recycle_reset" if stats.get("status") == "resubscribe"
                     else "exit"
                 )
+            preview_receipt = None
             with contextlib.suppress(Exception):
                 preview_receipt = getattr(blend_refresher, "preview_receipt", None)
                 if preview_receipt is not None:
                     preview_receipt.close()
-                    flush_fail = getattr(preview_receipt, "flush_pending_failure", None)
-                    if flush_fail is not None:
-                        await asyncio.wait_for(flush_fail(), timeout=1.0)
+            _flush_fail = getattr(preview_receipt, "flush_pending_failure", None) if preview_receipt is not None else None
+            if _flush_fail is not None:
+                _flush_deadline = time.monotonic() + 1.0
+                _flush_task = asyncio.create_task(_flush_fail())
+                try:
+                    await asyncio.wait_for(asyncio.shield(_flush_task), timeout=1.0)
+                except asyncio.CancelledError as exc:
+                    interrupted = interrupted or exc
+                    _rem = _flush_deadline - time.monotonic()
+                    if _rem > 0 and not _flush_task.done():
+                        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                            await asyncio.wait_for(asyncio.shield(_flush_task), timeout=_rem)
+                except Exception:
+                    pass
+                finally:
+                    if not _flush_task.done():
+                        _flush_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await _flush_task
             await asyncio.gather(admission_task, *open_tasks, return_exceptions=True)
             # #10657: reaped after the drain like the tasks above — a loop
             # that lost its cancellation must end here, not outlive the run
