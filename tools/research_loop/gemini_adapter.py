@@ -580,7 +580,7 @@ class GeminiAdapter:
         client: Any | None = None,
         transport: Any | None = None,
         timeout_seconds: float = 60.0,
-        max_retries: int = 2,
+        max_retries: int = 5,
     ) -> None:
         self.ledger = ledger
         self.api_key = (
@@ -636,7 +636,16 @@ class GeminiAdapter:
                         },
                     )
                     if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
-                        await asyncio.sleep(0.25 * (2**attempt))
+                        retry_hdr = resp.headers.get("Retry-After")
+                        wait_s = 1.5 * (2**attempt)
+                        if retry_hdr:
+                            try:
+                                wait_s = max(wait_s, min(30.0, float(retry_hdr)))
+                            except ValueError:
+                                pass
+                        # Deterministic small jitter keyed by call_id + attempt
+                        jitter = ((hash(f"{call_id}:{attempt}") % 100) / 100.0) * 0.6
+                        await asyncio.sleep(min(30.0, wait_s + jitter))
                         continue
                     resp.raise_for_status()
                     data = resp.json()
@@ -650,7 +659,7 @@ class GeminiAdapter:
                     last_err = exc
                     if attempt >= self.max_retries:
                         break
-                    await asyncio.sleep(0.25 * (2**attempt))
+                    await asyncio.sleep(min(20.0, 1.0 * (2**attempt)))
             self.ledger.fail(call_id)
             raise GeminiAdapterError(f"Gemini call failed ({task}/{model}): {last_err}") from last_err
         finally:

@@ -571,3 +571,48 @@ def test_e1_b2_oof_stack_and_push_to_grade_schema() -> None:
     assert "B)" in p2["drafts"][0]["card"]["sub_text"]
     assert "%" not in p2["drafts"][0]["card"]["prompt_text"]
     assert "%" not in p2["drafts"][0]["card"]["sub_text"]
+
+
+def test_wave2_predicate_cap_e2_ranker_and_engagement_guard() -> None:
+    from tools.research_loop.combo_engine import E2_ComboRanker
+    from tools.research_loop.frame_extractor import _extract_predicate
+    from tools.research_loop.single_engine import ScoreOutput
+
+    # 1. "hours engaged" must NOT match celebrity_engagement
+    pred, _ld, _pol, _mh = _extract_predicate("Roblox hours engaged in Q1 2027", None, "tech", "tech")
+    assert pred != "celebrity_engagement"
+    pred2, _, _, _ = _extract_predicate("Taylor Swift engaged to Travis Kelce in 2027", None, "entertainment", "entertainment")
+    assert pred2 == "celebrity_engagement"
+
+    # 2. max_per_predicate_family cap keeps narrow templates bounded
+    scs = [
+        ScoreOutput(
+            atom_id=f"pf-{i}",
+            item_key=f"pf-{i}",
+            utility_score=0.99 - i * 0.01,
+            p_playable=0.9,
+            p_great_given_playable=0.8,
+            p_great=0.72,
+            predicted_grade="great",
+            blind_spot_score=0.5,
+            story_cluster_id=f"pfc-{i}",
+            predicate_family="math_conjecture_solved" if i < 5 else f"pred_{i}",
+        )
+        for i in range(8)
+    ]
+    top = select_diverse_topk(scs, k=5, max_per_predicate_family=2)
+    assert sum(1 for x in top if x.predicate_family == "math_conjecture_solved") == 2
+
+    # 3. E2_ComboRanker learns higher score for G1/G2 great patterns vs matched control
+    labeled = [
+        {"generator": "G1_parallel_family", "answer": "great", "w1_score": 5, "feature_dict": {"fam_floor": 3.5, "tier2_play": 4.0}},
+        {"generator": "G2_persona_crossroads", "answer": "great", "w1_score": 5, "feature_dict": {"fam_floor": 3.6, "tier2_play": 3.8}},
+        {"generator": "G1_parallel_family", "answer": "keep", "w1_score": 4, "feature_dict": {"fam_floor": 3.0, "tier2_play": 3.0}},
+        {"generator": "matched_random_control", "answer": "dull", "w1_score": 2, "feature_dict": {"fam_floor": 1.2, "tier2_play": 1.0}},
+        {"generator": "matched_random_control", "answer": "dull", "w1_score": 2, "feature_dict": {"fam_floor": 1.0, "tier2_play": 0.5}},
+        {"generator": "G3_civic_collision", "answer": "dull", "w1_score": 3, "feature_dict": {"fam_floor": 1.5, "tier2_play": 1.2}},
+    ]
+    ranker = E2_ComboRanker(l2=1.0)
+    fit_info = ranker.fit(labeled)
+    assert fit_info["status"] == "ok"
+    assert ranker.weights

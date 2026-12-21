@@ -204,7 +204,7 @@ def _import_one(api_base: str, admin_token: str, payload: dict[str, Any]) -> dic
 
 
 def _export_one(api_base: str, readonly_token: str, batch_id: str) -> dict[str, Any]:
-    url = f"{api_base.rstrip('/')}/api/admin/ranking/label/export"
+    url = f"{api_base.rstrip('/')}/api/admin/ranking/label/answers-export"
     r = httpx.get(
         url,
         params={"batch_id": batch_id},

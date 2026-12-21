@@ -570,6 +570,7 @@ class ScoreOutput:
     macro_domain: str | None = None
     llm_sport_category: str | None = None
     primary_entity: str | None = None
+    predicate_family: str | None = None
     discover_rank_pct: float = 0.0
     old_1450_eligible: int = 0
 
@@ -864,6 +865,7 @@ class B0_Random(BaseRanker):
                     macro_domain=it.macro_domain,
                     llm_sport_category=it.llm_sport_category,
                     primary_entity=it.primary_entity,
+                    predicate_family=it.predicate_family,
                     discover_rank_pct=it.discover_rank_pct,
                     old_1450_eligible=it.old_1450_eligible,
                 )
@@ -924,6 +926,7 @@ class B1_Discover_Incumbent(BaseRanker):
                     macro_domain=it.macro_domain,
                     llm_sport_category=it.llm_sport_category,
                     primary_entity=it.primary_entity,
+                    predicate_family=it.predicate_family,
                     discover_rank_pct=it.discover_rank_pct,
                     old_1450_eligible=it.old_1450_eligible,
                 )
@@ -1076,6 +1079,7 @@ class B2_FunRank_Hashed(BaseRanker):
                     macro_domain=it.macro_domain,
                     llm_sport_category=it.llm_sport_category,
                     primary_entity=it.primary_entity,
+                    predicate_family=it.predicate_family,
                     discover_rank_pct=it.discover_rank_pct,
                     old_1450_eligible=it.old_1450_eligible,
                 )
@@ -2132,6 +2136,7 @@ class E1_SingleStack(BaseRanker):
                     macro_domain=it.macro_domain,
                     llm_sport_category=it.llm_sport_category,
                     primary_entity=it.primary_entity,
+                    predicate_family=it.predicate_family,
                     discover_rank_pct=it.discover_rank_pct,
                     old_1450_eligible=it.old_1450_eligible,
                 )
@@ -2150,6 +2155,7 @@ def select_diverse_topk(
     *,
     max_per_story_cluster: int = 1,
     max_per_alias_subject: int = 1,
+    max_per_predicate_family: int = 2,
     domain_soft_cap: int = 4,
     domain_penalty: float = 0.08,
     entity_penalty: float = 0.06,
@@ -2184,6 +2190,7 @@ def select_diverse_topk(
     selected: list[ScoreOutput] = []
     cluster_counts: Counter[str] = Counter()
     alias_counts: Counter[str] = Counter()
+    pred_counts: Counter[str] = Counter()
     domain_counts: Counter[str] = Counter()
     entity_counts: Counter[str] = Counter()
     used_indices: set[int] = set()
@@ -2203,6 +2210,9 @@ def select_diverse_topk(
                 continue
             if sc.alias_subject_id and alias_counts[sc.alias_subject_id] >= max_per_alias_subject:
                 continue
+            pf = (sc.predicate_family or "").strip().lower()
+            if pf and pf not in ("general", "sports_general") and pred_counts[pf] >= max_per_predicate_family:
+                continue
             dom = (sc.macro_domain or sc.llm_sport_category or "").strip().lower()
             ent = (sc.primary_entity or "").strip().lower()
             gain = sc.utility_score
@@ -2221,6 +2231,9 @@ def select_diverse_topk(
         cluster_counts[chosen.story_cluster_id or chosen.atom_id] += 1
         if chosen.alias_subject_id:
             alias_counts[chosen.alias_subject_id] += 1
+        pf_c = (chosen.predicate_family or "").strip().lower()
+        if pf_c and pf_c not in ("general", "sports_general"):
+            pred_counts[pf_c] += 1
         dom = (chosen.macro_domain or chosen.llm_sport_category or "").strip().lower()
         if dom:
             domain_counts[dom] += 1

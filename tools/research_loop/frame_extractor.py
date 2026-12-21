@@ -928,7 +928,7 @@ PREDICATE_RULES: list[tuple[str, re.Pattern[str], str, int, Optional[str]]] = [
     ),
     (
         "celebrity_engagement",
-        re.compile(r"\b(?:get\s+engaged|engaged\s+(?:to|in|before|by)|engagement|propose\s+to|marry|get\s+married|wedding)\b", re.IGNORECASE),
+        re.compile(r"\b(?:get\s+engaged|engaged\s+(?:to|in|before|by)(?!\s+q[1-4]\b)|engagement|propose\s+to|marry|get\s+married|wedding)\b", re.IGNORECASE),
         "romance_family",
         1,
         "entertainment_celebrity",

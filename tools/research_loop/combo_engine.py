@@ -258,6 +258,16 @@ _STOCK_STRIKE_RE = re.compile(
 
 _ARREST_RE = re.compile(r"\barrest(?:ed)?\b", re.IGNORECASE)
 
+_GAME_SPREAD_OR_MATCHUP_RE = re.compile(
+    r"\b(?:spread|o/u|over/under|1h\b|2h\b|halftime\s+result|moneyline|btts)\b|\bvs\.?\s+",
+    re.IGNORECASE,
+)
+
+_EARNINGS_CALL_RE = re.compile(
+    r"what\s+will\s+.+\s+say\s+during\s+their\s+next\s+earnings\s+call",
+    re.IGNORECASE,
+)
+
 
 def _display_title(m: dict[str, Any]) -> str:
     """Return a self-contained display proposition (never bare single-word leg names)."""
@@ -829,6 +839,8 @@ def _load_valid_atoms(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             a.get("atom_kind") == "field_outcome_leg"
             and _NON_ENTITY_LEG_RE.search(str(a.get("raw_title") or "").strip())
         )
+        and not _EARNINGS_CALL_RE.search(_display_title(a))
+        and not _GAME_SPREAD_OR_MATCHUP_RE.search(_display_title(a))
     ]
 
 
@@ -994,7 +1006,12 @@ def _gen_g2_persona_crossroads(
     for _ent, bucket in idx_entity.items():
         if len(bucket) < 2:
             continue
-        clean = [a for a in bucket if _atom_fam(a) >= 1.8]
+        clean = [
+            a
+            for a in bucket
+            if _atom_fam(a) >= 2.0
+            and not _TECH_JARGON_RE.search(_display_title(a))
+        ]
         if len(clean) < 2:
             continue
         # Cap per-entity pairs so mega-entities (Trump, Elon) don't swamp generation time.
@@ -1011,6 +1028,11 @@ def _gen_g2_persona_crossroads(
                 "championship_winner", "playoff_qualification", "sports_general"
             }:
                 continue
+            # Require primary_entity to appear cleanly in both leg titles
+            ent_tok = _norm_entity(a.get("primary_entity")).split()[0] if a.get("primary_entity") else ""
+            if ent_tok and len(ent_tok) >= 3:
+                if ent_tok not in _display_title(a).lower() or ent_tok not in _display_title(b).lower():
+                    continue
             has_arrest = bool(
                 _ARREST_RE.search(_display_title(a)) or _ARREST_RE.search(_display_title(b))
             )
@@ -1132,6 +1154,9 @@ def _gen_g4_numeric_rhyme(
         for a, b in itertools.combinations(sub, 2):
             if _norm_entity(a.get("primary_entity")) == _norm_entity(b.get("primary_entity")):
                 continue
+            # Cross-domain / cross-phenomenon requirement so G4 never pairs two NFL TD props
+            if (a.get("macro_domain") == b.get("macro_domain")) and (a.get("life_domain") == b.get("life_domain")):
+                continue
             if abs(_atom_prob(a) - _atom_prob(b)) > 0.38:
                 continue
             veto, _ = forbidden_pair(a, b)
@@ -1167,9 +1192,10 @@ def _gen_g5_orthogonal_yardstick(
         a
         for a in atoms
         if 0.22 <= _atom_prob(a) <= 0.78
-        and _atom_fam(a) >= 2.6
+        and _atom_fam(a) >= 3.0
         and a.get("primary_entity")
         and float(a.get("is_arbitrary_line") or 0.0) <= 2.0
+        and not _TECH_JARGON_RE.search(_display_title(a))
     ]
     contested.sort(key=lambda a: _atom_prob(a))
     # Two-pointer window for |p_a - p_b| <= 0.035
@@ -1206,9 +1232,10 @@ def _gen_g5_orthogonal_yardstick(
         a
         for a in atoms
         if 0.008 <= _atom_prob(a) <= 0.12
-        and _atom_fam(a) >= 2.8
+        and _atom_fam(a) >= 3.0
         and a.get("primary_entity")
         and float(a.get("is_arbitrary_line") or 0.0) <= 2.0
+        and not _TECH_JARGON_RE.search(_display_title(a))
     ]
     # Prioritize vivid stakes contrast in longshots (e.g. sports futility vs sacred/absurd/global tail)
     longshots.sort(key=lambda a: _atom_prob(a))
@@ -1492,3 +1519,145 @@ def audit_historical_combos_redundancy(
         "pair_reason_counts": dict(pair_reason_counts.most_common()),
         "sample_vetoed": samples,
     }
+
+
+# ---------------------------------------------------------------------------
+# Supervised E2_ComboRanker (trained on real graded combinations!)
+# ---------------------------------------------------------------------------
+
+_COMBO_GENS = (
+    "G1_parallel_family",
+    "G1b_multi_honor",
+    "G2_persona_crossroads",
+    "G3_civic_collision",
+    "G4_numeric_rhyme",
+    "G5a_contested_yardstick",
+    "G5b_longshot_yardstick",
+    "G6_llm_scout",
+    "matched_random_control",
+)
+
+
+def _combo_feature_vector(
+    generator: str,
+    feats: dict[str, Any],
+    w1_score: float = 0.0,
+) -> list[float]:
+    vec = [1.0 if generator == g else 0.0 for g in _COMBO_GENS]
+    for key, scale in (
+        ("fam_floor", 4.0),
+        ("fam_mean", 4.0),
+        ("prob_tension", 1.0),
+        ("intuition_inversion", 1.0),
+        ("stakes_contrast", 4.0),
+        ("antipodal_bonus", 1.0),
+        ("ordinary_ingredients", 1.0),
+        ("group_cohesion", 1.0),
+        ("synergy_score", 1.0),
+        ("tier2_snap", 4.0),
+        ("tier2_humor", 4.0),
+        ("tier2_lift", 4.0),
+        ("tier2_play", 4.0),
+    ):
+        raw = feats.get(key)
+        vec.append(float(raw) / scale if raw is not None else 0.0)
+    vec.append(float(w1_score) / 5.0)
+    return vec
+
+
+class E2_ComboRanker:
+    """L2-regularized ridge synergy ranker fitted on live combination grades."""
+
+    def __init__(self, *, l2: float = 2.0) -> None:
+        self.l2 = l2
+        self.weights: list[float] = []
+        self.bias: float = 0.5
+        self.cv_r2_or_auc: float | None = None
+
+    def _target(self, answer: str) -> float:
+        return {"great": 1.0, "keep": 0.55, "fix": 0.40, "dull": 0.0, "drop": 0.0}.get(
+            (answer or "").strip().lower(), 0.0
+        )
+
+    def fit(self, labeled_rows: list[dict[str, Any]]) -> dict[str, Any]:
+        if len(labeled_rows) < 6:
+            return {"status": "insufficient_data", "n": len(labeled_rows)}
+        X = [
+            _combo_feature_vector(
+                str(r.get("generator") or ""),
+                r.get("feature_dict") or {},
+                float(r.get("w1_score") or 0.0),
+            )
+            for r in labeled_rows
+        ]
+        y = [self._target(str(r.get("answer") or "")) for r in labeled_rows]
+        d = len(X[0])
+        n = len(X)
+        # Solve closed-form ridge (X^T X + l2 I) w = X^T (y - mean) via numpy if present
+        y_mean = sum(y) / n
+        try:
+            import numpy as np  # type: ignore
+
+            Xn = np.asarray(X, dtype=np.float64)
+            yn = np.asarray(y, dtype=np.float64) - y_mean
+            A = Xn.T @ Xn + self.l2 * np.eye(d, dtype=np.float64)
+            b = Xn.T @ yn
+            w = np.linalg.solve(A, b)
+            self.weights = [float(v) for v in w]
+            self.bias = float(y_mean)
+
+            # Quick leave-one-out ranking AUC (great vs non-great)
+            y_bin = [1 if str(r.get("answer") or "").lower() == "great" else 0 for r in labeled_rows]
+            loo_preds: list[float] = []
+            for i in range(n):
+                mask = [j for j in range(n) if j != i]
+                Xm = Xn[mask]
+                ym = yn[mask]
+                wm = np.linalg.solve(Xm.T @ Xm + self.l2 * np.eye(d), Xm.T @ ym)
+                loo_preds.append(float(Xn[i] @ wm + y_mean))
+            n_pos = sum(y_bin)
+            n_neg = n - n_pos
+            if n_pos > 0 and n_neg > 0:
+                wins = 0.0
+                for i in range(n):
+                    if y_bin[i] != 1:
+                        continue
+                    for j in range(n):
+                        if y_bin[j] != 0:
+                            continue
+                        if loo_preds[i] > loo_preds[j]:
+                            wins += 1.0
+                        elif loo_preds[i] == loo_preds[j]:
+                            wins += 0.5
+                self.cv_r2_or_auc = wins / float(n_pos * n_neg)
+        except Exception:
+            self.weights = [0.0] * d
+            self.bias = y_mean
+        return {
+            "status": "ok",
+            "n": n,
+            "n_great": sum(1 for r in labeled_rows if str(r.get("answer") or "").lower() == "great"),
+            "loo_auc_great": round(self.cv_r2_or_auc, 4) if self.cv_r2_or_auc is not None else None,
+        }
+
+    def score(self, cand: ComboCandidate) -> float:
+        if not self.weights:
+            return cand.score
+        x = _combo_feature_vector(cand.generator, cand.feature_dict, float(cand.w1_score))
+        raw = self.bias + sum(wi * xi for wi, xi in zip(self.weights, x))
+        return max(0.0, min(1.0, float(raw)))
+
+    def rerank(self, candidates: list[ComboCandidate], *, alpha: float = 0.55) -> list[ComboCandidate]:
+        if not self.weights:
+            return candidates
+        from dataclasses import replace as _dc_replace
+
+        out: list[ComboCandidate] = []
+        for c in candidates:
+            e2_s = self.score(c)
+            blended = round(alpha * e2_s + (1.0 - alpha) * c.score, 5)
+            fd = dict(c.feature_dict)
+            fd["e2_combo_pred"] = round(e2_s, 4)
+            out.append(_dc_replace(c, score=blended, feature_dict=fd))
+        out.sort(key=lambda c: (-c.score, -c.w1_score, c.combo_id))
+        return out
