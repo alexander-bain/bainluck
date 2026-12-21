@@ -109,6 +109,7 @@ struct DailyGameView12619: View {
     @State private var deferredLateCrownOfferSlotKey: String? = nil
     @State private var heldUnnamedRenameSlotKey858A: String? = nil
     @State private var sessionSubmittedGraphEntryIds548: [String: Int] = [:]
+    @State private var joinedGroupCodeOverride548: String? = nil
 
     private enum SendNameAskOrigin15642: Equatable {
         case hero
@@ -410,6 +411,7 @@ struct DailyGameView12619: View {
             Task { await vm.reloadIfPacificDayChanged(date: date) }
         }
         .onChange(of: isSignedIn) { _, signedIn in
+            joinedGroupCodeOverride548 = nil
             if signedIn {
                 showChecklistSignInChoices = false
                 showAccountSignInChoices = false
@@ -422,6 +424,7 @@ struct DailyGameView12619: View {
             if !Task.isCancelled, eligible == true { firstForecastAccountKey = key }
         }
         .onChange(of: groupCode) { _, newCode in
+            joinedGroupCodeOverride548 = nil
             if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(newCode) ? newCode : nil {
                 groupStore.saveKeptGroupCode(incoming)
                 keptGroupCodeState = incoming
@@ -2879,6 +2882,9 @@ struct DailyGameView12619: View {
     // MARK: - Group Board & Winner Crown (`#12619` Slice 2 + `640: A`)
 
     private var activeGroupBoardCode: String? {
+        if let joined = joinedGroupCodeOverride548, DailyGameGroupBoardLogic12619.isValidGroupCode(joined) {
+            return joined
+        }
         if let groupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) {
             return groupCode
         }
@@ -4604,6 +4610,7 @@ struct DailyGameView12619: View {
             store: groupStore
         )
         activeBoardNicknameState = result.nickname
+        joinedGroupCodeOverride548 = result.groupCode
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
         if case .loaded(let loaded) = groupBoardVM.state, loaded.groupCode == result.groupCode {

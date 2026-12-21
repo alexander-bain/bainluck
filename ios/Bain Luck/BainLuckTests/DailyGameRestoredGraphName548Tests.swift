@@ -938,6 +938,285 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
             )
         }
     }
+
+    func testInPlaceJoinUpdatesActiveGroupAndBothGraphLegends548() async throws {
+        let edition = try Self.makeFixtureEdition()
+        let pack = edition.pack
+        let soraAnswers: [Int?] = [1, 0, 1, 1, 0, 1, 2, 1, 0, 2, 55, 42, 68, 71, 60]
+        let minaAnswers: [Int?] = [0, 0, 1, 0, 1, 2, 2, 0, 1, 1, 60, 40, 70, 65, 58]
+        let renAnswers: [Int?] = [1, 1, 0, 1, 0, 0, 2, 1, 1, 0, 48, 55, 62, 64, 53]
+        let soraSteps = Self.stepTotals(pack: pack, answers: soraAnswers.map { $0 ?? 0 })
+        let minaSteps = Self.stepTotals(pack: pack, answers: minaAnswers.map { $0 ?? 0 })
+        let renSteps = Self.stepTotals(pack: pack, answers: renAnswers.map { $0 ?? 0 })
+
+        func soraEntry(_ id: Int) -> DailyGameGroupBoardEntry12619 {
+            DailyGameGroupBoardEntry12619(
+                entryId: id, nickname: "Sora", answers: soraAnswers,
+                points: soraSteps.total, stepPoints: soraSteps.points, stepLabels: soraSteps.labels, totalTimeSeconds: 42
+            )
+        }
+        let minaPeer = DailyGameGroupBoardEntry12619(
+            entryId: 202, nickname: "Mina", answers: minaAnswers,
+            points: minaSteps.total, stepPoints: minaSteps.points, stepLabels: minaSteps.labels, totalTimeSeconds: 39
+        )
+        let renPeer = DailyGameGroupBoardEntry12619(
+            entryId: 301, nickname: "Ren", answers: renAnswers,
+            points: renSteps.total, stepPoints: renSteps.points, stepLabels: renSteps.labels, totalTimeSeconds: 37
+        )
+
+        final class BoardState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var boards: [String: DailyGameGroupBoardResponse12619]
+            var posts: [String] = []
+            init(boards: [String: DailyGameGroupBoardResponse12619]) { self.boards = boards }
+            func get(_ code: String) -> DailyGameGroupBoardResponse12619 {
+                lock.lock(); defer { lock.unlock() }
+                return boards[code]!
+            }
+            func set(_ code: String, _ resp: DailyGameGroupBoardResponse12619) {
+                lock.lock(); defer { lock.unlock() }
+                boards[code] = resp
+            }
+            func recordPost(_ code: String) {
+                lock.lock(); defer { lock.unlock() }
+                posts.append(code)
+            }
+        }
+
+        func findTextField(in view: UIView) -> UITextField? {
+            if let tf = view as? UITextField,
+               tf.accessibilityIdentifier == "dailyGame12619.groupBoard.joinInput"
+                || tf.placeholder == DailyGameCopy12619.boardJoinPlaceholder {
+                return tf
+            }
+            for sub in view.subviews {
+                if let found = findTextField(in: sub) { return found }
+            }
+            return nil
+        }
+
+        struct Scenario {
+            let label: String
+            let metaGroup: String
+            let restoredEntryId: Int
+            let routeGroup: String?
+            let initialAddCode: String?
+            let initialPeerName: String?
+            let joinCode: String
+            let joinSelfId: Int
+            let joinPeer: DailyGameGroupBoardEntry12619
+            let joinPeerName: String
+            let forbiddenPeerName: String?
+        }
+
+        let scenarios: [Scenario] = [
+            Scenario(
+                label: "A_restored_route_B_join_A",
+                metaGroup: "group548a",
+                restoredEntryId: 501,
+                routeGroup: "group548b",
+                initialAddCode: "group548b",
+                initialPeerName: "Mina",
+                joinCode: "group548a",
+                joinSelfId: 501,
+                joinPeer: renPeer,
+                joinPeerName: "Ren",
+                forbiddenPeerName: "Mina"
+            ),
+            Scenario(
+                label: "B_restored_route_A_join_B",
+                metaGroup: "group548b",
+                restoredEntryId: 502,
+                routeGroup: "group548a",
+                initialAddCode: "group548a",
+                initialPeerName: "Ren",
+                joinCode: "group548b",
+                joinSelfId: 502,
+                joinPeer: minaPeer,
+                joinPeerName: "Mina",
+                forbiddenPeerName: "Ren"
+            ),
+            Scenario(
+                label: "A_restored_no_route_join_B",
+                metaGroup: "group548a",
+                restoredEntryId: 501,
+                routeGroup: nil,
+                initialAddCode: nil,
+                initialPeerName: nil,
+                joinCode: "group548b",
+                joinSelfId: 601,
+                joinPeer: minaPeer,
+                joinPeerName: "Mina",
+                forbiddenPeerName: "Ren"
+            ),
+        ]
+
+        for sc in scenarios {
+            let suite = "Call548Join.\(sc.label).\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+            let vm = DailyGameViewModel12619(
+                loader: { edition }, tracker: tracker, anonymousBackTomorrowRecorder: { _ in },
+                runClockLoop: false, todayDayPT: edition.day
+            )
+            let payload = DailyGameAccountSyncBuilder15290.buildDailyPayload(
+                pack: pack, dayPT: edition.day, answers: soraAnswers, stepTimes: [5, 6, 7],
+                boardEntryId: sc.restoredEntryId, groupCode: sc.metaGroup, source: "live"
+            )
+            var gameDict = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as? [String: Any])
+            gameDict["client_game_id"] = "web-daily-\(edition.day)"
+            Call548AccountStub.payload = try JSONSerialization.data(withJSONObject: [
+                "day_pt": edition.day, "daily_played": true, "daily_days_played": 2, "daily_streak": 2,
+                "daily_game": gameDict,
+            ])
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.protocolClasses = [Call548AccountStub.self]
+            let api = APIClient(session: URLSession(configuration: cfg))
+            let dt = try XCTUnwrap(ISO8601DateFormatter().date(from: "\(edition.day)T18:00:00Z"))
+            await vm.refreshForPlayDoor(accountUserID: "user-548-join", date: dt, api: api)
+            XCTAssertEqual(vm.phase, .finished, sc.label)
+
+            let boardA = DailyGameGroupBoardResponse12619(
+                day: edition.day, editionCode: edition.editionCode, groupCode: "group548a",
+                entries: sc.joinCode == "group548a" ? [soraEntry(sc.joinSelfId), renPeer] : [soraEntry(602), renPeer],
+                entryId: sc.joinCode == "group548a" ? sc.joinSelfId : 602, entryKey: "sora-a"
+            )
+            let boardB = DailyGameGroupBoardResponse12619(
+                day: edition.day, editionCode: edition.editionCode, groupCode: "group548b",
+                entries: sc.joinCode == "group548b" ? [soraEntry(sc.joinSelfId), minaPeer] : [soraEntry(601), minaPeer],
+                entryId: sc.joinCode == "group548b" ? sc.joinSelfId : 601, entryKey: "sora-b"
+            )
+            let boardState = BoardState(boards: ["group548a": boardA, "group548b": boardB])
+            let grpVM = DailyGameGroupBoardViewModel12619(
+                loader: { code, _ in boardState.get(code) },
+                submitter: { code, _ in
+                    boardState.recordPost(code)
+                    return boardState.get(code)
+                }
+            )
+            let store = DailyGameGroupStore12619(defaults: UserDefaults(suiteName: "Call548JoinS.\(sc.label).\(UUID().uuidString)")!)
+            store.saveBoardName("Sora")
+            let syncStore = DailyGameAccountSyncStore15290(defaults: UserDefaults(suiteName: "Call548JoinSync.\(sc.label).\(UUID().uuidString)")!)
+            let sync = DailyGameAccountSyncController15290(store: syncStore)
+            sync.seedForTesting(state: .saved)
+            let autoSender = DailyGameBoardAutoSenderCall211(
+                store: store,
+                tracker: tracker,
+                submitter: { code, _ in
+                    boardState.recordPost(code)
+                    return boardState.get(code)
+                },
+                codeGenerator: { sc.metaGroup },
+                playerNumberGenerator: { 4300 }
+            )
+            if let route = sc.routeGroup {
+                await grpVM.load(groupCode: route, day: edition.day)
+            } else {
+                await grpVM.load(groupCode: sc.metaGroup, day: edition.day)
+            }
+
+            let view = DailyGameView12619(
+                vm: vm, isSignedIn: true, accountUserId: "user-548-join", playerName: "Sora",
+                groupCode: sc.routeGroup, groupBoardVM: grpVM, groupStore: store,
+                publicBoardVM: DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                    DailyGamePublicBoardResponse12619(day: edition.day, editionCode: edition.editionCode, totalCount: 0, page: 1, totalPages: 1, entries: [])
+                }),
+                accountSyncController: sync, boardAutoSender: autoSender, initialMoreDetailsExpanded15642: true
+            )
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 1800)
+            let host = hostForMeasurement(NavigationStack { view }.environment(\.colorScheme, .light), at: .large)
+            host.view.frame = bounds
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let win = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            win.frame = bounds
+            win.rootViewController = host
+            win.isHidden = false
+            win.makeKeyAndVisible()
+            defer { win.isHidden = true; win.rootViewController = nil }
+
+            func pumpUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+                let deadline = Date().addingTimeInterval(timeout)
+                while Date() < deadline {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                    if condition() { return true }
+                    await Task.yield()
+                    try? await Task.sleep(for: .milliseconds(40))
+                }
+                return condition()
+            }
+
+            DailyGameAXTreeCall227.ensureAutomationEnabled()
+            if let initialCode = sc.initialAddCode, let initialPeer = sc.initialPeerName {
+                var addBtn: NSObject?
+                let foundAdd = await pumpUntil {
+                    addBtn = DailyGameAXTreeCall227.element(identifiedBy: "dailyGame12619.groupBoard.addScore", in: host)
+                        ?? DailyGameAXTreeCall227.element(in: host) { $0 == DailyGameCopy12619.boardAddMyScoreCTA }
+                    return addBtn != nil
+                }
+                XCTAssertTrue(foundAdd, "\(sc.label): add button missing for \(initialCode)")
+                XCTAssertTrue(addBtn?.accessibilityActivate() ?? false, sc.label)
+                let added = await pumpUntil { boardState.posts.contains(initialCode) }
+                XCTAssertTrue(added, "\(sc.label): expected post to \(initialCode)")
+                let initialLegend = await pumpUntil {
+                    DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).contains {
+                        $0.contains(initialPeer) && $0.contains("Sora") && $0.contains("Pure Luck") && !$0.contains("You")
+                    }
+                }
+                XCTAssertTrue(initialLegend, "\(sc.label): initial legend for \(initialCode) missing \(initialPeer)/Sora")
+            }
+
+            var joinField: UITextField?
+            let foundField = await pumpUntil {
+                joinField = findTextField(in: host.view)
+                return joinField != nil
+            }
+            XCTAssertTrue(foundField, "\(sc.label): Join text field missing")
+            guard let tf = joinField else { continue }
+            tf.becomeFirstResponder()
+            tf.text = ""
+            tf.insertText(sc.joinCode)
+            tf.sendActions(for: .editingChanged)
+            _ = await pumpUntil(timeout: 0.4) { tf.text == sc.joinCode }
+
+            var joinBtn: NSObject?
+            let foundJoinBtn = await pumpUntil {
+                joinBtn = DailyGameAXTreeCall227.element(identifiedBy: "dailyGame12619.groupBoard.joinSubmit", in: host)
+                    ?? DailyGameAXTreeCall227.element(in: host) { $0 == DailyGameCopy12619.boardJoinCTA }
+                return joinBtn != nil
+            }
+            XCTAssertTrue(foundJoinBtn, "\(sc.label): Join submit button missing")
+            XCTAssertTrue(joinBtn?.accessibilityActivate() ?? false, sc.label)
+
+            let joined = await pumpUntil {
+                if case .loaded(let loaded) = grpVM.state {
+                    return loaded.groupCode == sc.joinCode && boardState.posts.contains(sc.joinCode)
+                }
+                return false
+            }
+            XCTAssertTrue(joined, "\(sc.label): in-place Join did not load \(sc.joinCode)")
+
+            let joinedLegend = await pumpUntil {
+                let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+                let matchingLegends = strings.filter {
+                    $0.contains(sc.joinPeerName) && $0.contains("Sora") && $0.contains("Pure Luck") && !$0.contains("You")
+                }
+                return matchingLegends.count >= 2 && !strings.contains("Loading group graphs.")
+            }
+            let stringsAfter = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            XCTAssertTrue(stringsAfter.contains(DailyGameResultGraphsCopyCall213.pointsTitle), "\(sc.label): missing points title")
+            XCTAssertTrue(stringsAfter.contains(DailyGameResultGraphsCopyCall213.winChanceTitle), "\(sc.label): missing win-chance title")
+            XCTAssertFalse(stringsAfter.contains("Loading group graphs."), "\(sc.label): graphs stuck loading after in-place Join: \(stringsAfter)")
+            XCTAssertTrue(joinedLegend, "\(sc.label): expected both legends to show \(sc.joinPeerName), Pure Luck, Sora without You: \(stringsAfter)")
+            if let forbidden = sc.forbiddenPeerName {
+                XCTAssertFalse(
+                    stringsAfter.contains { $0.contains(forbidden) && $0.contains("Pure Luck") },
+                    "\(sc.label): stale legend for \(forbidden) persisted after joining \(sc.joinCode): \(stringsAfter)"
+                )
+            }
+        }
+    }
 }
 
 private nonisolated final class Call548AccountStub: URLProtocol, @unchecked Sendable {
