@@ -2159,13 +2159,22 @@ struct DailyGameView12619: View {
                 .task(id: "\(pack.id)|\(vm.edition?.day ?? "")") {
                     await autoSyncFinishedBoard(pack: pack)
                 }
-                .task(id: "\(currentBoardDayPT ?? "")|\(currentPlayerPublicBoardEntryId ?? -1)|\(activeGroupBoardCode ?? "")") {
+                .task(id: "\(currentBoardDayPT ?? "")|\(currentPlayerPublicBoardEntryId ?? -1)") {
                     await publicBoardVM.loadIfNeeded(
                         day: currentBoardDayPT,
                         page: currentPublicBoardPage,
                         entryId: currentPlayerPublicBoardEntryId,
                         groupCode: activeGroupBoardCode
                     )
+                }
+                .onChange(of: activeGroupBoardCode) { _, newCode in
+                    if let day = currentBoardDayPT {
+                        publicBoardVM.reconcileLoadedBoardWithSnapshots(
+                            day: day,
+                            entryId: currentPlayerPublicBoardEntryId,
+                            groupCode: newCode
+                        )
+                    }
                 }
                 .task(id: "\(pack.id)|\(isSignedIn)|\(resolvedAccountUserId ?? "")") {
                     await refreshStatsSlot15642(pack: pack, force: false)
