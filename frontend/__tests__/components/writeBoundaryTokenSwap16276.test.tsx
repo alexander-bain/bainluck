@@ -645,4 +645,105 @@ describe("#16276 write-boundary account verification on token change", () => {
     await flush(10);
     expect(write).toHaveBeenCalledTimes(0);
   });
+
+  it("blocks write when ordinary list read removes, resizes to 48, or drops grader while verification read is held at 24/50 (Coordinator 7904523409)", async () => {
+    const PD_BATCH_ID = "label-drafts-test-24-50";
+    const pdSummary = {
+      batch_id: PD_BATCH_ID,
+      surface: SURFACE,
+      question_kind: "keep_fix_drop",
+      title: "Daily drafts · 24-50",
+      short_label: "Daily drafts",
+      total_items: 50,
+      completed_count: 24,
+      example_count: 0,
+      used_for: "Private test.",
+      start_here: true,
+    };
+    const pdDetail = {
+      ...pdSummary,
+      already_completed: 24,
+      grader: "user:101",
+      examples: [],
+      instructions: [],
+      choices: CHOICES,
+      items: Array.from({ length: 26 }, (_, i) => ({
+        item_key: `draft-24-${25 + i}`,
+        position: 25 + i,
+        kind: "keep_fix_drop",
+        prompt: "Rate this card.",
+        card: {
+          title: `Will Harbor Club ${25 + i} host a winter race?`,
+          category: "sports",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: null,
+        },
+      })),
+    };
+
+    const badReplies = [
+      { grader: "user:101", batches: [] },
+      { grader: "user:101", batches: [{ ...pdSummary, total_items: 48 }] },
+      { grader: null, batches: [pdSummary] },
+    ];
+
+    for (const badReply of badReplies) {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      mockAuth.secret = "tok-acct-1";
+      let holdRenewedList = false;
+      let heldRenewed: Array<(v: unknown) => void> = [];
+      read.mockImplementation(async (url: string, token?: string) => {
+        if (url === batchDetailPath(PD_BATCH_ID) || url.includes(`/batch/${PD_BATCH_ID}`)) {
+          return pdDetail;
+        }
+        if (holdRenewedList && token === "tok-acct-1-renewed" && url.includes("/api/admin/ranking/label/batches")) {
+          return new Promise((resolve) => {
+            heldRenewed.push(resolve);
+          });
+        }
+        return { grader: "user:101", batches: [pdSummary] };
+      });
+
+      window.history.replaceState({}, "", `/grade/label?batch=${PD_BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+      );
+      await act(async () => { openBtn?.click(); });
+      await flush(10);
+      for (let i = 0; i < 4; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+        );
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(6);
+      }
+
+      // Renew same account -> hold ordinary list read; click Keep -> hold independent verification read
+      holdRenewedList = true;
+      mockAuth.secret = "tok-acct-1-renewed";
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(4);
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(4);
+      expect(heldRenewed.length).toBeGreaterThanOrEqual(2);
+      const resolveOrdinary = heldRenewed[heldRenewed.length - 2];
+      const resolveVerify = heldRenewed[heldRenewed.length - 1];
+
+      // Ordinary list finishes with badReply -> warning appears; then older matching verification resolves at 24/50
+      await act(async () => { resolveOrdinary(badReply); });
+      await flush(8);
+      expect(container.textContent).toContain("This set changed or is no longer open for this account. Return to Labeling to reload.");
+      await act(async () => { resolveVerify({ grader: "user:101", batches: [pdSummary] }); });
+      await flush(10);
+      expect(write).toHaveBeenCalledTimes(0);
+    }
+  });
 });

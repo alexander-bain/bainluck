@@ -3282,6 +3282,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     : null) ??
                   listingGraderRef.current ??
                   sessionGraderRef.current;
+            const blockGenAtVerifyStart = privateDraftBlockGenRef.current;
             let verifyRes: UnifiedBatchListResponse | null = null;
             let verifiedGrader: string | null = null;
             if (secret) {
@@ -3301,7 +3302,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 verifiedGrader = null;
               }
             }
+            const intervenedDuringVerify =
+              isPrivateDraft &&
+              (privateDraftBlockGenRef.current !== blockGenAtVerifyStart ||
+                privateDraftRecoveryBlockedRef.current ||
+                !matchesOriginalPrivateDraftIdentity());
             const sessionChangedDuringVerify =
+              intervenedDuringVerify ||
               activeSecret.current !== secret ||
               (listingGraderRef.current !== null &&
                 expectedOwner !== null &&
@@ -3333,11 +3340,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             );
             const expectedCompleted = batchDetail.already_completed + itemIdx;
             if (isPrivateDraft) {
+              const latestListedAfterVerify = listedProgressByBatchRef.current.get(
+                batchDetail.batch_id,
+              );
+              const latestGraderAfterVerify = listedProgressGraderRef.current;
               const priorMax = getMaxPrivateDraftProgress(expectedOwner, batchDetail.batch_id);
               const sameGraderListed =
-                listedProgressGraderRef.current === expectedOwner
-                  ? listedProgressByBatchRef.current.get(batchDetail.batch_id)
-                  : undefined;
+                latestGraderAfterVerify === expectedOwner ? latestListedAfterVerify : undefined;
               const highestSeen = Math.max(
                 expectedCompleted,
                 priorMax?.completed_count ?? 0,
@@ -3351,7 +3360,15 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                   verifyEntry.total_items,
                 );
               }
+              const latestListingBad =
+                !latestListedAfterVerify ||
+                latestGraderAfterVerify !== expectedOwner ||
+                latestListedAfterVerify.total_items !== batchDetail.total_items ||
+                latestListedAfterVerify.completed_count >= latestListedAfterVerify.total_items ||
+                latestListedAfterVerify.completed_count !== expectedCompleted ||
+                latestListedAfterVerify.completed_count < highestSeen;
               if (
+                latestListingBad ||
                 !verifyEntry ||
                 verifyEntry.total_items !== batchDetail.total_items ||
                 verifyEntry.completed_count >= verifyEntry.total_items ||
