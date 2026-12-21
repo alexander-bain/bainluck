@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import unicodedata
@@ -111,6 +112,40 @@ def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str
         ):
             if token and (tag != "subject" or token != "unknown"):
                 parent[root(story)] = root(first.setdefault((tag, token), story))
+    # Primary entities arrive *after* atomization. A venue can disappear
+    # before its replacement is characterized. Connect to the preserved
+    # registry even when that earlier story has no current market row.
+    if (
+        "cv_fold" in columns
+        and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_metadata'"
+        ).fetchone()
+        and conn.execute(
+            "SELECT 1 FROM run_metadata WHERE key='prior_snapshot_id'"
+        ).fetchone()
+    ):
+        from .atomize import _registry_digest
+        from .schema import sha256_json
+
+        pin = conn.execute(
+            "SELECT value_json FROM run_metadata WHERE key='story_membership_v1'"
+        ).fetchone()
+        if not pin or json.loads(pin[0]) != _registry_digest(conn):
+            raise ValueError("missing or changed predecessor split registry")
+        for (tag, token), current in first.items():
+            if tag != "subject":
+                continue
+            prior = conn.execute(
+                "SELECT story_cluster_id,cv_fold,is_sealed_eval FROM story_membership "
+                "WHERE identity_digest=?",
+                (bytes.fromhex(sha256_json(["alias", token])),),
+            ).fetchone()
+            if prior:
+                previous, fold, sealed = prior
+                parent.setdefault(previous, previous)
+                if sealed != 0 or fold not in range(5):
+                    held.add(previous)
+                parent[root(current)] = root(previous)
     # An unlinked copy can share exact wording with an event on another
     # venue. Compare inside SQLite and return only the affected story keys.
     if {

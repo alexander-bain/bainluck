@@ -401,3 +401,176 @@ def test_missing_volume_is_not_observed_zero():
             assert (
                 features[model.feature_names.index("zero_vol24h_sleeper")] == expected
             )
+
+
+def _contrast_rows(templates, relation, seed):
+    """One eligible rival behind crowded prices or two dense neighborhoods."""
+    rng = random.Random(seed)
+    rows = []
+    for i in range(26):
+        side = int(i >= 13)
+        key = str(rng.getrandbits(64))
+        name = f"Studio {i}"
+        horizon = "month"
+        if relation == "G6":
+            p = 0.15 if not side else 0.18
+            stakes = 1 + 2 * side
+            vector = [float(not side), float(side), 1.0]
+            predicate = f"type {i}"
+            title = (
+                f"{name} debuts track {i}" if not side else f"Award {i} goes to act {i}"
+            )
+        else:
+            base = 0.28 if relation == "G5a" else 0.04
+            p = base if not i else base + 0.02
+            stakes = 2
+            vector = [1.0, 1.0, 0.0]
+            side = int(i == 25)
+            predicate = f"type {i}"
+            title = (
+                f"{name} opens theater {i}"
+                if not side
+                else "South qualifies for the finals"
+            )
+        rows.append(
+            dict(
+                templates[side],
+                atom_id=key,
+                story_cluster_id=key,
+                primary_entity=name,
+                exposure_component=key,
+                twin_equivalence_id=key,
+                entailment_group_id=key,
+                canonical_proposition=title,
+                raw_title=title,
+                polarity=0,
+                predicate_family=predicate,
+                horizon_bucket=horizon,
+                p_market=p,
+                stakes_score=stakes,
+                _vector=vector,
+                _norm=2**0.5,
+                volume_24h=10,
+            )
+        )
+    return rows
+
+
+@pytest.mark.parametrize("kind", ["G5a", "G5b", "G6"])
+def test_contrast_retrieval_only_skips_ineligible_neighbors(templates, kind):
+    def pairs(rows, **options):
+        return {
+            tuple(sorted(c.atom_ids))
+            for c in engine._frame_candidates(rows, None, [], **options)
+            if c.generator.startswith(kind)
+        }
+
+    recovered = 0
+    for seed in range(12):
+        rows = _contrast_rows(templates, kind, seed)
+        by_id = {a["atom_id"]: a for a in rows}
+        before = pairs(rows, contrast=False)
+        after = pairs(rows)
+        assert before <= after and after == pairs(rows[::-1])
+        assert before == pairs(rows, hybrid=False)
+        assert len(after) <= len(rows) * (9 if kind == "G6" else 4)
+        recovered += int(bool(after - before))
+        for keys in after:
+            members = [by_id[k] for k in keys]
+            assert engine._all_pairs_valid(members)
+            assert engine._frame_match(
+                {
+                    "G5a": "G5a_contested_yardstick",
+                    "G5b": "G5b_longshot_yardstick",
+                    "G6": "G6_llm_scout",
+                }[kind],
+                members,
+            )
+        if kind != "G6":
+            assert len(after) == 1
+            rows[-1]["p_market"] += 0.04
+            assert not pairs(rows)
+        else:
+            assert after and not before
+            for a in rows:
+                a["stakes_score"] = 2
+            assert not pairs(rows)
+            rows[0]["polarity"], rows[-1]["polarity"] = -1, 1
+            assert len(pairs(rows)) == 1
+    assert recovered
+
+
+def mixed_panel(temp, seed):
+    """Repeated subjects and singletons with competing demands for controls."""
+    rng = random.Random(seed)
+    rows = []
+    for kind in ("G2", "G3", "G4"):
+        for batch in range(8):
+            for i, a in enumerate(crowded(temp, kind, 6)):
+                group = f"{kind} block {batch}"
+                name = f"{group} {a['primary_entity']}"
+                title = group + " " + a["raw_title"].replace("$5", f"${batch+5}")
+                a.update(
+                    raw_title=title,
+                    canonical_proposition=title,
+                    primary_entity=name,
+                    geo_anchor=group if kind == "G3" else None,
+                    salient_number=batch + 5 if kind == "G4" else None,
+                )
+                a["_number_key"] = engine._number_key(a)
+                rows.append(a)
+    for i in range(210):
+        pred = f"family {i//7}" if i < 105 else f"singleton {i}"
+        name = f"Label {i}"
+        title = f"{name} begins {pred}"
+        rows.append(
+            dict(
+                temp[i % 2],
+                predicate_family=pred,
+                primary_entity=name,
+                raw_title=title,
+                canonical_proposition=title,
+                p_market=(
+                    0.13 + i % 8 * 0.015 if i < 105 else 0.13 + 0.64 * rng.random()
+                ),
+            )
+        )
+    for i, a in enumerate(rows):
+        key = str(rng.randrange(10**10))
+        a.update(
+            atom_id=key,
+            story_cluster_id=key,
+            twin_equivalence_id=key,
+            exposure_component=key,
+            entailment_group_id=key,
+            volume_24h=12,
+            _vector=[0.0, 1.0, 0.0],
+            _norm=1.0,
+        )
+    rng.shuffle(rows)
+    return rows
+
+
+def test_protecting_selected_questions_from_the_control_draw(templates):
+    from collections import Counter
+    from tools.research_loop.stage_batches import _select_batch_2_combos
+
+    rows = mixed_panel(templates, 472)
+
+    def selected(protect):
+        shortlist = engine._shortlist_atoms(rows, 300, 0, protect=protect)
+        ids = [k for c in shortlist for k in c.atom_ids]
+        assert len(ids) == len(set(ids)) and len(shortlist) <= 300
+        return _select_batch_2_combos(
+            shortlist, [], rows, random.Random(472), require_verified=True
+        )
+
+    early, protected = selected(False), selected(True)
+    before = Counter(s["acquisition_arm"] for s in early)
+    after = Counter(s["acquisition_arm"] for s in protected)
+    assert after > before
+    assert before["matched_random_control"] == after["matched_random_control"] == 6
+    assert len({s["match"]["anchor"] for s in protected if s["match"]}) == 6
+    assert sum(len(s["candidate"].atom_ids) > 2 for s in early) <= sum(
+        len(s["candidate"].atom_ids) > 2 for s in protected
+    )

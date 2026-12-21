@@ -122,7 +122,11 @@ def bind_member_test(entries, e1):
 
 def member_test_report(group):
     """Common-pool ordering only. Never infer new grade calls from utility."""
-    from .eval_harness import _roc_auc, exact_discordant_permutation_test
+    from .eval_harness import (
+        _roc_auc,
+        exact_discordant_permutation_test,
+        judged_prefixes,
+    )
 
     covered = [(c, g) for c, g in group if "member_test_v1" in c]
     n = len(covered)
@@ -165,6 +169,9 @@ def member_test_report(group):
                 and forecast(ranked[19][0])["score"]
                 == forecast(ranked[20][0])["score"],
             )
+        metrics["judged_order"] = judged_prefixes(
+            [(g, forecast(c)["score"]) for c, g in ranked]
+        )
         report[name] = metrics
     if picks:
         report["whole_vs_with_e1"] = exact_discordant_permutation_test(

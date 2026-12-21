@@ -549,9 +549,15 @@ def _assign_stories(atoms, mkt_indices, uf, prior_warehouse, as_of):
 
     # The full historical map survives absences and later reappearances.
     rows = ((key, *splits[uf.find(pos)]) for key, pos in positions.items())
+    # Unresolved comparison sides are opaque venue identities, not stories.
+    # Carry them across any number of snapshots alongside resolved exclusions.
+    pending = {(g, key) for g, key in history if key.startswith("fun:")}
+    history -= pending
     if any(cid not in previous for _, cid in history):
         raise StageError("Exposure missing from predecessor registry")
-    carried = sorted({(g, splits[uf.find(previous[cid][0])][0]) for g, cid in history})
+    carried = sorted(
+        pending | {(g, splits[uf.find(previous[cid][0])][0]) for g, cid in history}
+    )
     return predecessor, rows, carried
 
 
@@ -813,7 +819,7 @@ def atomize_catalog(
                 and not _NON_ENTITY_LEG_RE.search(o_name.strip())
                 and 0.015 <= p_leg <= 0.985
             ]
-            clean_legs.sort(key=lambda x: x[2], reverse=True)
+            clean_legs.sort(key=lambda x: (-x[2], x[1]))
             # A favorite above the independent leg ceiling is still part
             # of its parent board. Keep its split and exclusion identities
             # without promoting it to a playable leg or using a model slot.

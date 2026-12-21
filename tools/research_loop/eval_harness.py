@@ -153,6 +153,51 @@ def _roc_auc(y_true: Sequence[int], scores: Sequence[float]) -> float | None:
     return float(u / (n_pos * n_neg))
 
 
+def judged_prefixes(ordered):
+    """Aggregate early yield in frozen rank order, with bounds for cutoff ties.
+
+    Each input is (grade, utility). Only a complete, checked, single-judge
+    pool is appropriate. Mean Great rank uses midranks, including ties
+    among positives. No grade is inferred from utility.
+    """
+    from collections import Counter
+
+    n = len(ordered)
+    positives = sum(g == "great" for g, _ in ordered)
+    auc = _roc_auc([int(g == "great") for g, _ in ordered], [s for _, s in ordered])
+    # Each negative ahead of a Great adds a rank, half a rank on a tie.
+    mean_rank = None
+    if positives:
+        mean_rank = (positives + 1) / 2
+        if auc is not None:
+            mean_rank += (n - positives) * (1 - auc)
+    result = {"great_mean_midrank": mean_rank, "cutoffs": {}}
+    for k in (5, 10, 20):
+        if n < k:
+            continue
+        counts = Counter(g for g, _ in ordered[:k])
+        out = {
+            "counts": dict(counts),
+            "great_precision": counts["great"] / k,
+            "great_recall": counts["great"] / positives if positives else None,
+        }
+        # Rank policies with explicit diversity constraints need not be
+        # monotone in utility. Do not treat them as score-sorted lists.
+        if all(a[1] >= b[1] for a, b in zip(ordered, ordered[1:])):
+            boundary = ordered[k - 1][1]
+            above = [g for g, s in ordered if s > boundary]
+            tied = [g for g, s in ordered if s == boundary]
+            room = k - len(above)
+            certain = above.count("great")
+            good = tied.count("great")
+            out["great_cutoff_range"] = [
+                certain + max(0, room - (len(tied) - good)),
+                certain + min(room, good),
+            ]
+        result["cutoffs"][str(k)] = out
+    return result
+
+
 def _average_precision(y_true: Sequence[int], scores: Sequence[float]) -> float | None:
     """Exact Average Precision (area under step PR curve)."""
     _validate_binary(y_true, scores)

@@ -342,3 +342,167 @@ def test_reserved_bundle_member_never_relies_on_position(ids):
     )
     assert set(members) == {"dev", "reserve"}
     assert held == 1 and fold is None
+
+
+def test_late_entity_inherits_reserve_and_unanswered_exclusions(tmp_path):
+    from contextlib import closing
+    from tests.test_research_cli import (
+        _grow_catalog,
+        _build_fixture_catalog,
+        _FIXTURE_AS_OF,
+    )
+
+    rng = random.Random(48706)
+    names = [
+        " ".join("".join(rng.choices(string.ascii_lowercase, k=8)) for _ in range(2))
+        for _ in range(256)
+    ]
+    original, new = tmp_path / "first", tmp_path / "second"
+    prior = None
+    for i, path in enumerate((original, new)):
+        catalog = _build_fixture_catalog(tmp_path / f"catalog{i}")
+        _grow_catalog(catalog, f"fixture{i}-", 256)
+        with closing(sqlite3.connect(catalog)) as db, db:
+            db.executemany(
+                "UPDATE markets SET source=?, category=?, market_title=? WHERE market_id=?",
+                [
+                    (
+                        f"venue{i}",
+                        ("weather", "science")[i],
+                        ("Will it rain in ", "Will a lab open in ")[i]
+                        + name.split()[i]
+                        + "?",
+                        100 + j,
+                    )
+                    for j, name in enumerate(names)
+                ],
+            )
+        atomize.atomize_catalog(
+            catalog, path, as_of_iso=_FIXTURE_AS_OF, prior_warehouse=prior
+        )
+        with closing(init_warehouse(path)) as db, db:
+            members = list(
+                db.execute(
+                    "SELECT atom_id,story_cluster_id,is_sealed_eval FROM market_atoms "
+                    "WHERE source=? ORDER BY market_id",
+                    (f"venue{i}",),
+                )
+            )
+            assert len(members) == len(names)
+            # Entities appear only after the source catalog has been atomized.
+            db.executemany(
+                "INSERT INTO atom_semantics(atom_id,model_version,primary_entity) VALUES(?,'fixture',?)",
+                [(m[0], n) for m, n in zip(members, names, strict=True)],
+            )
+            if not i:
+                reserved = {j for j, m in enumerate(members) if m[2]}
+                offered = set(sorted(set(range(256)) - reserved)[:50])
+                study = {
+                    "grader_id": "fixture-a",
+                    "cards": [
+                        {"atom_ids": [members[j][0]], "right_atom_ids": []}
+                        for j in offered
+                    ],
+                }
+                db.execute(
+                    "INSERT INTO run_metadata VALUES('prospective_v1_1',?,'t')",
+                    (json.dumps(study),),
+                )
+                prior = path
+                continue
+            current = {j for j, m in enumerate(members) if not m[2]}
+            assert current & reserved and current & offered
+            for grader in ("fixture-a", "fixture-b"):
+                blocked, _ = offer_components(db, grader)
+                actual = {j for j in current if members[j][1] in blocked}
+                expected = reserved | (offered if grader == "fixture-a" else set())
+                assert actual == current & expected
+            db.execute(
+                "DELETE FROM story_membership WHERE identity_digest=(SELECT min(identity_digest) FROM story_membership)"
+            )
+            with pytest.raises(ValueError, match="split registry"):
+                offer_components(db, "fixture-a")
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_previously_unresolved_comparisons_block_both_sides_on_return(
+    tmp_path, reverse
+):
+    from contextlib import closing
+    from tests.test_research_cli import (
+        _grow_catalog,
+        _build_fixture_catalog,
+        _FIXTURE_AS_OF,
+    )
+
+    prior = None
+    for i in range(3):
+        catalog = _build_fixture_catalog(tmp_path / f"catalog{i}")
+        wh = tmp_path / f"warehouse{i}"
+        if i != 1:
+            _grow_catalog(catalog, "left", 50)
+        if i == 2:
+            _grow_catalog(catalog, "right", 50, offset=100)
+            with closing(sqlite3.connect(catalog)) as db, db:
+                db.execute(
+                    "UPDATE markets SET market_title=replace(market_title,'bloom','sprout') "
+                    "WHERE market_external_id LIKE 'right%'"
+                )
+        atomize.atomize_catalog(
+            catalog, wh, as_of_iso=_FIXTURE_AS_OF, prior_warehouse=prior
+        )
+        prior = wh
+        if not i:
+            rows = []
+            for j in range(50):
+                row = _comparison()
+                row["item_key"] = row["shown"]["item_key"] = f"choice-{j}"
+                left, right = f"fun:fixture:left{j}", f"fun:fixture:right{j}"
+                if reverse:
+                    left, right = right, left
+                row["shown"]["comparison"].update(left_keys=[left], right_keys=[right])
+                if j % 2:
+                    # Even an unusable ballot must not erase a prior exposure.
+                    row["shown"]["card"]["card_b"]["titles"] = []
+                rows.append(row)
+            file = tmp_path / "choice.json"
+            file.write_text(
+                json.dumps(
+                    dict(
+                        grades=rows,
+                        count=50,
+                        total=50,
+                        offset=0,
+                        limit=50,
+                        has_more=False,
+                    )
+                )
+            )
+            reconcile_all_grades(
+                wh,
+                tmp_path / "empty.sqlite",
+                sources_config={"comparisons_861": file},
+                founder_id="fixture-a",
+            )
+        with closing(init_warehouse(wh)) as db:
+            if i == 1:
+                carried = json.loads(
+                    db.execute(
+                        "SELECT value_json FROM run_metadata WHERE key='prior_offers_v1'"
+                    ).fetchone()[0]
+                )
+                assert sum(k.startswith("fun:") for g, k in carried) == 100
+            if i == 2:
+                a, _ = offer_components(db, "fixture-a")
+                b, _ = offer_components(db, "fixture-b")
+                for side in ("left", "right"):
+                    stories = {
+                        m[0]
+                        for m in db.execute(
+                            "SELECT story_cluster_id FROM market_atoms WHERE source='fixture' "
+                            "AND is_sealed_eval=0 AND external_id LIKE ?",
+                            (side + "%",),
+                        )
+                    }
+                    assert len(stories) >= 25
+                    assert stories <= a and not stories & b

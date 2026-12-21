@@ -1264,7 +1264,10 @@ def reconcile_all_grades(
         repeat_swap_count = 0
         comparison_kind_counts: dict[str, int] = collections.Counter()
         unverified_choices = 0
+        from .exposure import _grader_key, choice_identity
+
         exposures = set()
+        comparison_keys = set()
 
         def _add_comparison(row: dict[str, Any], source: Path) -> bool:
             nonlocal repeat_swap_count, unverified_choices
@@ -1285,7 +1288,12 @@ def reconcile_all_grades(
                     keys = evidence.get(side)
                     if isinstance(keys, list):
                         for key in keys:
-                            if isinstance(key, str) and key in atom_by_key:
+                            if not isinstance(key, str) or not key.startswith("fun:"):
+                                continue
+                            comparison_keys.add(
+                                (_grader_key(_grader(row)), choice_identity(key))
+                            )
+                            if key in atom_by_key:
                                 exposures.add((_grader(row), atom_by_key[key][0]))
             fields = _comparison_fields(row)
             if fields is None:
@@ -1505,6 +1513,13 @@ def reconcile_all_grades(
         ]
         placeholders = ",".join("?" for _ in cols)
         with conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS comparison_keys(
+                grader_key TEXT NOT NULL, identity TEXT NOT NULL,
+                PRIMARY KEY(grader_key,identity)) WITHOUT ROWID""")
+            conn.executemany(
+                "INSERT OR IGNORE INTO comparison_keys VALUES(?,?)",
+                sorted(comparison_keys),
+            )
             conn.execute("""CREATE TABLE IF NOT EXISTS comparison_exposure(
                 grader_id TEXT NOT NULL, atom_id TEXT NOT NULL,
                 PRIMARY KEY(grader_id,atom_id)) WITHOUT ROWID""")

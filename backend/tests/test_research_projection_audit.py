@@ -83,6 +83,18 @@ async def test_compare_import_and_saved_by_position(combo):
         test = compare_projection(**pinned(reviewed, frozen, changed))
         assert test["mismatches"]["import_to_saved"][key] == 50
 
+    changed = deepcopy(saved)
+    for item in changed["items"]:
+        item["kind"] = "assigned_card"
+        item["card"]["what_to_check"].append("Not printed")
+    result = compare_projection(**pinned(reviewed, frozen, changed))
+    assert result["extra_saved_instructions"] == 50
+    compared = result["mismatches"]["review_to_saved"]
+    assert (
+        compared["badge_kind"] == 50
+        and compared["what_to_check"] == diff["what_to_check"]
+    )
+    assert diff["badge_kind"] == 0
     draft = items[0]["card"]
     draft["preview_rows"].reverse()
     items[1]["card"]["title"] = "Changed title"

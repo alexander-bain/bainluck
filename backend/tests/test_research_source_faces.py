@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from app.utils.graded_card import rendered_card_percents
+from types import SimpleNamespace
 
 from tests.test_research_loop import _build_fixture_catalog
 from tools.research_loop import atomize
@@ -47,7 +47,35 @@ def _quote_cases():
         panels[f"quoted{i}"] = quotes, expected
         panels[f"reverse{i}"] = quotes[::-1], expected
         panels[f"named{i}"] = [("Amber", 0.57), ("Cobalt", no)], expected
+    panels.update(
+        {
+            "named_over": ([("Amber", 0.625), ("Cobalt", 0.445)], [58, 42]),
+            "named_under": ([("Amber", 0.625), ("Cobalt", 0.355)], [64, 36]),
+            "half": ([("Yes", 0.565), ("No", 0.435)], [56, 44]),
+            "half_reverse": ([("No", 0.435), ("Yes", 0.565)], [56, 44]),
+        }
+    )
     return panels
+
+
+def feed_values(outcomes, labels):
+    """Run the feed's full-field allocation and preview stages offline."""
+    from app.routes.feed import _normalize_feed_probabilities, _apply_card_percents
+
+    full = [
+        SimpleNamespace(name=name, id=i, current_probability=price)
+        for i, (name, price) in enumerate(outcomes)
+    ]
+    full.sort(key=lambda side: -(side.current_probability or 0))
+    preview = [
+        {"name": r.name, "id": r.id, "probability": r.current_probability}
+        for r in full
+        if r.name in labels
+    ]
+    _normalize_feed_probabilities(preview, full, mutually_exclusive=True)
+    _apply_card_percents(preview, mutually_exclusive=True)
+    by_name = {r["name"]: r["rendered_percent"] for r in preview}
+    return [by_name[name] for name in labels]
 
 
 def _cases(i):
@@ -58,6 +86,9 @@ def _cases(i):
     return {
         **{k: v[0] for k, v in _quote_cases().items()},
         "named": named,
+        "equal": [("Cobalt", 0.5), ("Amber", 0.5)],
+        "equal_rev": [("Amber", 0.5), ("Cobalt", 0.5)],
+        "equal_top": [("Cobalt", 0.4), ("Amber", 0.4), ("Violet", 0.2)],
         "unpriced_tail": named + [("Violet", None)],
         "no_only": [("Yes", None), ("No", 0.63)],
         "ordinary": binary,
@@ -121,7 +152,11 @@ def test_atomized_choices_survive_reader_compilation(tmp_path, venue):
                     else [x for x, _ in sides]
                 )
                 assert [r["label"] for r in rows] == labels
-                assert [r["percent"] for r in rows] == expected
+                assert (
+                    [r["percent"] for r in rows]
+                    == expected
+                    == feed_values(outcomes, labels)
+                )
                 if name in {"above", "high"}:
                     key = (atom["snapshot_id"], atom["source"], atom["market_id"])
                     with pytest.raises(ValueError, match="missing or reordered"):
@@ -145,12 +180,16 @@ def test_atomized_choices_survive_reader_compilation(tmp_path, venue):
                 ]
             else:
                 assert atom["atom_kind"] == "field_market"
-                expected = sorted(outcomes[:2], key=lambda r: -r[1])
-                assert [r["label"] for r in rows] == [r[0] for r in expected]
-                assert [r["percent"] for r in rows] == rendered_card_percents(
-                    [r[1] for r in expected]
+                expected = sorted(
+                    ((k, p) for k, p in outcomes if p and p >= 0.015),
+                    key=lambda r: (-r[1], r[0]),
                 )
-                assert sum(r["percent"] for r in rows) == 100
+                labels = [r[0] for r in expected]
+                assert [r["label"] for r in rows] == labels
+                assert [r["percent"] for r in rows] == feed_values(outcomes, labels)
+                # A third low-probability outcome can receive the final point.
+                if name != "tiny":
+                    assert sum(r["percent"] for r in rows) == 100
             seen[name] += 1
             cards.append(
                 {
@@ -159,7 +198,7 @@ def test_atomized_choices_survive_reader_compilation(tmp_path, venue):
                     "display": {"face": face, "prompt": atom["raw_title"]},
                 }
             )
-        assert len(seen) == 7 + len(_quote_cases()) and set(seen.values()) == {50}
+        assert len(seen) == 10 + len(_quote_cases()) and set(seen.values()) == {50}
         check_frozen_faces(conn, cards, excluded, 1)
         # A previous inventory cannot supply evidence for which side it priced.
         conn.execute(
@@ -210,7 +249,9 @@ def test_visible_key_matches_reader_across_pacific_calendar():
     assert visible("2000-01-17T01:00:00Z") != visible("Jan 17, 2000")
 
 
-@pytest.mark.parametrize("char", ["\u200b", "\u00ad"])
+@pytest.mark.parametrize(
+    "char", ["\u200b", "\u00ad", "\u034f", "\ufe0e", "\ufe0f", "\u034f" * 3]
+)
 def test_invisible_differences_do_not_create_a_treatment(char):
     face = dict(
         category="Science",
@@ -222,3 +263,8 @@ def test_invisible_differences_do_not_create_a_treatment(char):
     assert visible_key({"face": face}) == visible_key(
         {"face": dict(face, prompt_text=f"Which{char} garden?")}
     )
+
+    for a, b in (("cafe", "café"), ("☀︎", "☀️"), ("न", "ना")):
+        assert visible_key({"face": dict(face, prompt_text=a)}) != visible_key(
+            {"face": dict(face, prompt_text=b)}
+        )

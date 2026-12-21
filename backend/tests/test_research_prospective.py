@@ -1358,6 +1358,17 @@ def test_factorial_requires_independent_visible_treatments(
         for pos, row in enumerate(cards, 1):
             row["position"] = pos
         design(cards)
+        interleaved = []
+        for start in range(0, len(cards), 16):
+            for a, b in zip(
+                cards[start : start + 8], cards[start + 8 : start + 16], strict=True
+            ):
+                interleaved.extend(
+                    sorted([a, b], key=lambda r: r["shown_wording_style"])
+                )
+        interleaved = [dict(r, position=i) for i, r in enumerate(interleaved, 1)]
+        with pytest.raises(ValueError, match="unbalanced factorial positions"):
+            design(interleaved)
         hidden = deepcopy(cards)
         for row in hidden:
             d = row["display"]
@@ -1485,6 +1496,12 @@ def test_pre_offer_member_effect_is_separate_and_bound(warehouse, monkeypatch):
     assert scores["with_e1"]["precision_at_20"] == 0
     assert scores["whole"]["great_keep_auc"] == 1.0
     assert scores["with_e1"]["great_keep_auc"] == 0
+    assert scores["whole"]["judged_order"]["great_mean_midrank"] == 1
+    assert scores["with_e1"]["judged_order"]["great_mean_midrank"] == 21
+    assert scores["whole"]["judged_order"]["cutoffs"]["5"]["counts"] == {
+        "great": 1,
+        "keep": 4,
+    }
     monkeypatch.setattr(
         pro, "_forecasts", lambda *args: {e["combo_id"]: {"model": {}} for e in entries}
     )
@@ -1503,3 +1520,26 @@ def test_pre_offer_member_effect_is_separate_and_bound(warehouse, monkeypatch):
     group[1][0]["member_test_v1"]["whole"]["rank"] = 1
     with pytest.raises(ValueError, match="precommitted"):
         member_test_report(group)
+
+
+def test_ranked_yield_counts_and_tie_bounds_are_judged_pool_only():
+    from itertools import permutations
+    from tools.research_loop.eval_harness import judged_prefixes
+
+    prefix = [("dull", 1), ("great", 0.9), ("keep", 0.8)]
+    tied = [("great", 0.6), ("keep", 0.6), ("great", 0.6), ("fix", 0.6)]
+    achieved = []
+    for order in permutations(tied):
+        stats = judged_prefixes([*prefix, *order])
+        assert stats["great_mean_midrank"] == pytest.approx((2 + 5.5 * 2) / 3)
+        assert set(stats["cutoffs"]) == {"5"}
+        cut = stats["cutoffs"]["5"]
+        assert cut["great_cutoff_range"] == [1, 3]
+        achieved.append(cut["counts"]["great"])
+        assert cut["great_recall"] == achieved[-1] / 3
+        assert cut["great_precision"] == achieved[-1] / 5
+    assert set(achieved) == {1, 2, 3}
+    no_great = judged_prefixes([("keep", 0.2)] * 10)
+    assert no_great["great_mean_midrank"] is None
+    assert no_great["cutoffs"]["10"]["great_recall"] is None
+    assert judged_prefixes([("great", 1)] * 7)["great_mean_midrank"] == 4

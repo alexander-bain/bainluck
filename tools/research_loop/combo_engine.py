@@ -1477,12 +1477,15 @@ def _cosine(a, b):
     return max(-1.0, min(1.0, score))
 
 
-def _dense_neighbors(atoms):
+def _dense_neighbors(atoms, *, contrast=False):
     """Nine exact cross-predicate neighbors per anchor, with bounded memory.
 
     Sparse sign sketches miss nearby candidates and can select duplicates.
     Stream cosine blocks instead. Exclude same-predicate and same-story items
-    before taking the best nine. Stage 0 still checks every selected pair.
+    before taking the best nine. In contrast mode, apply the necessary
+    stakes / polarity and price tests before truncation. A near duplicate
+    cannot use up the budget just by being close in embedding space.
+    Stage 0 still checks every selected pair.
     """
     if len(atoms) < 2:
         return
@@ -1493,9 +1496,20 @@ def _dense_neighbors(atoms):
         # Small offline fixtures can exercise the same selection without NumPy.
         for a in ordered:
             others = (
-                b for b in ordered
+                b
+                for b in ordered
                 if b["predicate_family"] != a["predicate_family"]
                 and b["story_cluster_id"] != a["story_cluster_id"]
+                and (
+                    not contrast
+                    or (
+                        round(_atom_prob(a), 4) != round(_atom_prob(b), 4)
+                        and (
+                            (a["polarity"] or 0) * (b["polarity"] or 0) == -1
+                            or abs(_atom_stakes(a) - _atom_stakes(b)) >= 1.0
+                        )
+                    )
+                )
             )
             for b in heapq.nlargest(9, others, key=lambda other: _cosine(a, other)):
                 yield a, b
@@ -1505,10 +1519,19 @@ def _dense_neighbors(atoms):
     mat /= np.linalg.norm(mat, axis=1, keepdims=True)
     predicates = np.unique([a["predicate_family"] for a in ordered], return_inverse=True)[1]
     stories = np.unique([a["story_cluster_id"] for a in ordered], return_inverse=True)[1]
+    if contrast:
+        price = np.array([round(_atom_prob(a), 4) for a in ordered])
+        stakes = np.array([_atom_stakes(a) for a in ordered])
+        polarity = np.array([a["polarity"] or 0 for a in ordered])
     for start in range(0, len(ordered), 64):
         block = mat[start : start + 64] @ mat.T
         for i, row in enumerate(block, start):
             row[(stories == stories[i]) | (predicates == predicates[i])] = -np.inf
+            if contrast:
+                lacks_contrast = (polarity * polarity[i] != -1) & (
+                    np.abs(stakes - stakes[i]) < 1.0
+                )
+                row[lacks_contrast | (price == price[i])] = -np.inf
             # Partition for speed, then resolve ties by stable atom order.
             cutoff = np.partition(row, -min(len(row), 9))[-min(len(row), 9)]
             possible = np.flatnonzero((row >= cutoff) & np.isfinite(row))
@@ -1646,9 +1669,12 @@ def _conflict_runs(generator, bucket):
         "twin_equivalence_id",
         "parent_group_id",
     ]
-    if generator in {"G2_persona_crossroads", "G3_civic_collision"}:
+    if generator in {
+        "G2_persona_crossroads",
+        "G3_civic_collision",
+    } or generator.startswith("G5"):
         fields.append("predicate_family")
-    if generator == "G3_civic_collision":
+    if generator == "G3_civic_collision" or generator.startswith("G5"):
         fields.append("life_domain")
     n = len(bucket)
     columns = [[row.get(field) for row in bucket] for field in fields]
@@ -1722,7 +1748,9 @@ def _lineup_relation(generator, group):
     return generator
 
 
-def _frame_candidates(atoms, single_scores, g6_proposals, *, hybrid=True, refill=True):
+def _frame_candidates(
+    atoms, single_scores, g6_proposals, *, hybrid=True, refill=True, contrast=True
+):
     """Slot joins and dense retrieval. Bound both fan-out and retained proposals."""
     by_id = {a["atom_id"]: a for a in atoms}
     index = defaultdict(list)
@@ -1770,8 +1798,15 @@ def _frame_candidates(atoms, single_scores, g6_proposals, *, hybrid=True, refill
         # search across the cohort, even when the closest analogy is far
         # away in price. Replaying an earlier research panel is immutable.
         bucket.sort(key=lambda a: (_atom_prob(a), a["atom_id"]))
-        # Keep original panel and yardstick windows unchanged.
-        _price_window(gen, bucket, propose, refill=hybrid and refill and not gen.startswith("G5"))
+        # Original development panels retain their exact search. Full
+        # yardsticks may skip same-domain or tied runs inside the same
+        # price margin. The full relation check still applies to each pair.
+        _price_window(
+            gen,
+            bucket,
+            propose,
+            refill=hybrid and refill and (contrast or not gen.startswith("G5")),
+        )
         if not hybrid or len(bucket) <= 2 or not gen.startswith("G1"):
             continue
         from .parallel_neighbors import parallel_neighbors
@@ -1783,7 +1818,7 @@ def _frame_candidates(atoms, single_scores, g6_proposals, *, hybrid=True, refill
                 relation = _lineup_relation(gen, [*group, b])
                 if propose(relation, group + [b]):
                     group.append(b)
-    for a, b in _dense_neighbors(atoms):
+    for a, b in _dense_neighbors(atoms, contrast=hybrid and refill and contrast):
         propose("G6_llm_scout", [a, b])
     for prop in g6_proposals or []:
         ids = prop.get("atom_ids") or []
@@ -1964,52 +1999,107 @@ def semantic_shortlist(
     return _shortlist_atoms(atoms, limit, development_panel)
 
 
-def _shortlist_atoms(atoms, limit, development_panel, *, refill=True, lineups=True):
+def _shortlist_atoms(
+    atoms,
+    limit,
+    development_panel,
+    *,
+    refill=True,
+    lineups=True,
+    contrast=True,
+    protect=True,
+):
     """Pure Stage 0 selection. No receipts, grades or provider calls."""
-    from .stage_batches import _build_matched_random_controls
+    from .stage_batches import _build_matched_random_controls, _select_batch_2_combos
 
     if limit <= 0:
         return []
     reserved = min(12, limit // 5)
     alternatives = [] if refill and lineups and not development_panel else None
     proposals = _rank_atoms(
-        atoms, require_semantics=True, top_k=limit, hybrid=not development_panel,
-        protect_study=not development_panel, refill=refill, alternatives=alternatives,
+        atoms,
+        require_semantics=True,
+        top_k=limit,
+        hybrid=not development_panel,
+        protect_study=not development_panel,
+        refill=refill,
+        alternatives=alternatives,
+        contrast=contrast,
     )
+
     if not reserved or not proposals:
         return _final_lineups(proposals, alternatives, atoms, reserved)
     # Protect a core of anchors before filling the tail. Reserving every
     # proposed leg first can leave no eligible legs for matched controls.
     core = proposals[:min(limit - reserved, max(1, len(proposals) // 3))]
-    controls = _build_matched_random_controls(
-        atoms,
-        core,
-        {c.combo_id for c in proposals},
-        random.Random(472),
-        n_fam_matched=reserved // 2,
-        n_prob_matched=reserved - reserved // 2,
-        check_shortlist=not development_panel,
-    )
-    by_id = {a["atom_id"]: a for a in atoms}
-    exposures = Counter()
-    used = set()
-    admitted = []
-    for c in core + controls + proposals[len(core):]:
-        if len(admitted) == limit:
-            break
-        group = [by_id[k] for k in c.atom_ids]
-        subjects = {t for m in group for t in subject_tokens(m)}
-        if used.intersection(c.atom_ids) or any(exposures[t] >= 2 for t in subjects):
-            continue
-        if c.generator == "matched_random_control":
-            if not _frame_match(c.generator, group):
+    def assemble(anchors):
+        """One fixed random draw. Exclude anchors before sampling controls."""
+        protected = {c.combo_id for c in anchors}
+        tail = [c for c in proposals if c.combo_id not in protected]
+        controls = _build_matched_random_controls(
+            atoms,
+            anchors,
+            {c.combo_id for c in proposals},
+            random.Random(472),
+            n_fam_matched=reserved // 2,
+            n_prob_matched=reserved - reserved // 2,
+            check_shortlist=not development_panel,
+        )
+        by_id = {a["atom_id"]: a for a in atoms}
+        exposures = Counter()
+        used = set()
+        admitted = []
+        for c in anchors + controls + tail:
+            if len(admitted) == limit:
+                break
+            group = [by_id[k] for k in c.atom_ids]
+            subjects = {t for m in group for t in subject_tokens(m)}
+            if used.intersection(c.atom_ids) or any(
+                exposures[t] >= 2 for t in subjects
+            ):
                 continue
-            if not development_panel and not _fits_reader(c, by_id):
-                continue
-        admitted.append(c)
-        used.update(c.atom_ids)
-        exposures.update(subjects)
-    return _final_lineups(admitted, alternatives, atoms, reserved)
+            if c.generator == "matched_random_control":
+                if not _frame_match(c.generator, group):
+                    continue
+                if not development_panel and not _fits_reader(c, by_id):
+                    continue
+            admitted.append(c)
+            used.update(c.atom_ids)
+            exposures.update(subjects)
+        return _final_lineups(admitted, alternatives, atoms, reserved)
+
+    first = assemble(core)
+    if development_panel or not protect or not contrast or not refill:
+        return first
+
+    def draw(candidates):
+        return _select_batch_2_combos(
+            candidates, [], atoms, random.Random(472), require_verified=True
+        )
+
+    # A control drawn from outside the first third can still consume a
+    # selected ingredient. Protect the provisional questions on this same
+    # slate. Do not reserve the entire tail or sacrifice another study arm.
+    baseline = draw(first)
+    planned = [row["candidate"] for row in draw(proposals)]
+    if len(planned) <= len(baseline) - sum(bool(row["match"]) for row in baseline):
+        return first
+    protected = {c.combo_id for c in planned}
+    extra = [c for c in core if c.combo_id not in protected]
+    second = assemble((planned + extra)[: limit - reserved])
+    trial = draw(second)
+
+    def coverage(rows):
+        return Counter(row["acquisition_arm"] for row in rows)
+
+    if (
+        len(trial) > len(baseline)
+        and coverage(trial) >= coverage(baseline)
+        and sum(len(r["candidate"].atom_ids) > 2 for r in trial)
+        >= sum(len(r["candidate"].atom_ids) > 2 for r in baseline)
+    ):
+        return second
+    return first
 
 
 def _legacy_candidates(rep_atoms, atom_map, single_scores, g6_proposals):
@@ -2105,6 +2195,7 @@ def _rank_atoms(
     require_semantics=True,
     hybrid=True,
     refill=True,
+    contrast=True,
     alternatives=None,
     protect_study=False,
 ):
@@ -2119,7 +2210,12 @@ def _rank_atoms(
         single_scores = _SingleScores(single_scores)
     if require_semantics:
         candidates = _frame_candidates(
-            rep_atoms, single_scores, g6_proposals, hybrid=hybrid, refill=refill
+            rep_atoms,
+            single_scores,
+            g6_proposals,
+            hybrid=hybrid,
+            refill=refill,
+            contrast=contrast,
         )
     else:
         candidates = _legacy_candidates(

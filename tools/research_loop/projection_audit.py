@@ -63,7 +63,7 @@ def compare_projection(*, reviewed, frozen, saved, pins):
             "import_to_saved": {},
             "review_to_saved": {},
         }
-        affected = 0
+        affected = extra_instructions = 0
         for reference, original, item in zip(
             reviewed["drafts"], frozen["drafts"], saved["items"], strict=True
         ):
@@ -88,17 +88,27 @@ def compare_projection(*, reviewed, frozen, saved, pins):
                 and not expected["extra_text"]
             )
             for face in (expected, submitted):
+                face["badge_kind"] = "keep_fix_drop"
                 face["instruction"] = {
                     "guess": "Great, keep, fix, dull, or drop this game card?",
                     "discover": "Great, keep, fix, dull, or drop this card?",
                 }.get(face["source"])
-                face["what_to_check"] = [
+                face["what_to_check"] = (
                     "Would you want to see this card in Discover? Is it clear on one read?"
                     if face["source"] == "discover"
                     else "Would you want to guess this? Is it clear on one read? Is the reveal line fair and fun?"
-                ]
+                )
+            stored["badge_kind"] = item.get("kind")
             stored["instruction"] = item["prompt"]
-            stored["what_to_check"] = item["card"].get("what_to_check")
+            # Both clients print just the first instruction. Keep checking
+            # the entire pinned payload, report unseen changes separately.
+            checklist = item["card"].get("what_to_check")
+            _require(
+                isinstance(checklist, list)
+                and all(isinstance(x, str) for x in checklist)
+            )
+            stored["what_to_check"] = checklist[0] if checklist else None
+            extra_instructions += int(len(checklist) > 1)
             changed = False
             for stage, left, right in (
                 ("review_to_import", expected, submitted),
@@ -112,6 +122,11 @@ def compare_projection(*, reviewed, frozen, saved, pins):
                     )
                     changed |= mismatch
             affected += int(changed)
-        return {"positions": n, "affected": affected, "mismatches": different}
+        return {
+            "positions": n,
+            "affected": affected,
+            "mismatches": different,
+            "extra_saved_instructions": extra_instructions,
+        }
     except (AttributeError, TypeError, KeyError, IndexError, ValueError, OverflowError):
         raise ValueError("incomplete projection evidence") from None

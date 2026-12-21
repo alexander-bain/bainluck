@@ -16,6 +16,48 @@ def _grader_key(grader):
     )
 
 
+def choice_identity(key):
+    """Carry an unmatched venue key even before its atom is in the catalog."""
+    return "fun:" + sha256_json(["prior_choice", key])
+
+
+def _choice_exposures(conn):
+    # Only structural keys. No answers, text, or titles are read. Earlier
+    # valid exports may predate the index of unresolved comparison sides.
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='comparison_keys'"
+    ).fetchone():
+        yield from conn.execute("SELECT grader_key,identity FROM comparison_keys")
+    for grader, left, right in conn.execute(
+        """SELECT grader_id, json_extract(shown_text_json,'$.left_keys'),
+                  json_extract(shown_text_json,'$.right_keys')
+           FROM unified_judgments WHERE surface='label_fun_choice'"""
+    ):
+        for side in (left, right):
+            if side is None:
+                continue
+            keys = json.loads(side)
+            if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+                raise ValueError("unresolved prior comparison")
+            for key in keys:
+                yield _grader_key(grader), choice_identity(key)
+
+
+def _resolved_choices(conn, bindings):
+    """Match both sides even when the other member still has no identity."""
+    choices = {}
+    for grader, identity in bindings:
+        if identity.startswith("fun:"):
+            choices.setdefault(identity, set()).add(grader)
+    if choices:
+        for source, external, story in conn.execute(
+            """SELECT source,external_id,story_cluster_id FROM market_atoms
+               WHERE atom_kind IN ('binary_market','field_market')"""
+        ):
+            for grader in choices.get(choice_identity(f"fun:{source}:{external}"), ()):
+                yield grader, story
+
+
 def inherited_exposures(conn):
     """Opaque grader and story memberships only, including absent stories."""
     data = dict(
@@ -39,6 +81,8 @@ def inherited_exposures(conn):
 def snapshot_exposures(conn):
     """Carry the original audience of offers, including all unanswered sides."""
     result = inherited_exposures(conn)
+    result.update(_choice_exposures(conn))
+    result.update(_resolved_choices(conn, result))
     stories = dict(conn.execute("SELECT atom_id,story_cluster_id FROM market_atoms"))
 
     def add(grader, members):
@@ -81,11 +125,17 @@ def offer_components(
     held, components = story_components(conn)
     seen = set(held)
     audience = _grader_key(grader_id)
-    seen.update(
-        story
-        for grader, story in inherited_exposures(conn)
+    bindings = inherited_exposures(conn)
+    bindings.update(_choice_exposures(conn))
+    applicable = {
+        (grader, identity)
+        for grader, identity in bindings
         if grader_id is None or grader in ("*", audience)
+    }
+    seen.update(
+        identity for _, identity in applicable if not identity.startswith("fun:")
     )
+    seen.update(story for _, story in _resolved_choices(conn, applicable))
     stories = dict(conn.execute("SELECT atom_id,story_cluster_id FROM market_atoms"))
 
     def add_members(members):
@@ -111,13 +161,9 @@ def offer_components(
                 )
             ]
         )
-    # Historical warehouses predate this index. Match exact identity fields
-    # only, including partially resolved sides. Do not select answers or titles.
-    old_keys = set()
-    for left, right, lkeys, rkeys in conn.execute(
-        """SELECT atom_ids_json, right_atom_ids_json,
-             json_extract(shown_text_json,'$.left_keys'),
-             json_extract(shown_text_json,'$.right_keys')
+    # The structural index may be absent for historical comparisons.
+    for left, right in conn.execute(
+        """SELECT atom_ids_json, right_atom_ids_json
            FROM unified_judgments WHERE surface='label_fun_choice'
              AND (? IS NULL OR grader_id=? OR lower(grader_id) IN ('unknown','grader:unknown'))""",
         (grader_id, grader_id),
@@ -125,21 +171,6 @@ def offer_components(
         for value in (left, right):
             if value is not None:
                 add_members(json.loads(value))
-        for value in (lkeys, rkeys):
-            if value is not None:
-                keys = json.loads(value)
-                if not isinstance(keys, list) or not all(
-                    isinstance(k, str) for k in keys
-                ):
-                    raise ValueError("unresolved prior comparison")
-                old_keys.update(keys)
-    if old_keys:
-        for source, external, story in conn.execute(
-            """SELECT source,external_id,story_cluster_id FROM market_atoms
-               WHERE atom_kind IN ('binary_market','field_market')"""
-        ):
-            if f"fun:{source}:{external}" in old_keys:
-                seen.add(story)
 
     # Only the checked parent whole is intentionally revisited in Batch 3.
     # Every unrelated offer still blocks a child, including a right-side alias.

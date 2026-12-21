@@ -31,6 +31,7 @@ from .eval_harness import (
     _roc_auc,
     exact_discordant_permutation_test,
     hajek_ipw_estimate,
+    judged_prefixes,
 )
 from .reconcile import _ordinal_flags, decode_grade
 from .schema import sha256_json
@@ -453,13 +454,21 @@ def _position_balance(cards, batch):
             for a, b in zip(ordered[::2], ordered[1::2], strict=False)
         )
     blocks = defaultdict(list)
+    parity = defaultdict(list)
     for c in ordered:
         if c.get("block_id"):
             blocks[c["block_id"]].append(
                 (c["shown_wording_style"], c["difficulty"], len(c["atom_ids"]) == 2)
             )
+            parity[c["position"] % 2].append(blocks[c["block_id"]][-1])
     if len(blocks) < 2:
         return False
+    # Interleaving complementary blocks can put one style in every odd
+    # position despite perfect balance within blocks. Check global parity.
+    for rows in parity.values():
+        for levels in zip(*rows, strict=True):
+            if 2 * max(Counter(levels).values()) > len(levels) + 1:
+                return False
     for position in zip(*blocks.values(), strict=True):
         for levels in zip(*position, strict=True):
             if 2 * max(Counter(levels).values()) > len(blocks) + 1:
@@ -1014,6 +1023,9 @@ def _measure(rows):
                 precision_at_20=len(top & great) / 20,
                 recall_at_20=len(top & great) / len(great) if great else None,
             )
+        score["judged_order"] = judged_prefixes(
+            [(g, c["predictions"][model]["utility_score"]) for c, g in ordered]
+        )
         scores[model] = score
     result["models"] = scores
     # The credited lists above are restricted to the judged pool. Separately

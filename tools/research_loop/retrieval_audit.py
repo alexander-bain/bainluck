@@ -357,10 +357,15 @@ def _window_comparison(atoms, limit):
         raise ValueError("No available comparison budget")
     seen = {}
     summary = {}
-    for label, refill, lineups in (
-        ("previous", False, False), ("refill", True, False), ("fuller", True, True)
+    for label, refill, lineups, contrast in (
+        ("previous", False, False, False),
+        ("refill", True, False, False),
+        ("fuller", True, True, False),
+        ("contrast", True, True, True),
     ):
-        candidates = engine._shortlist_atoms(atoms, limit, 0, refill=refill, lineups=lineups)
+        candidates = engine._shortlist_atoms(
+            atoms, limit, 0, refill=refill, lineups=lineups, contrast=contrast
+        )
         selected = _select_batch_2_combos(
             candidates, [], atoms, random.Random(472), require_verified=True
         )
@@ -381,6 +386,8 @@ def _window_comparison(atoms, limit):
         "refill_only": len(second - first),
         "fuller_vs_refill_added": len(seen["fuller"] - second),
         "fuller_vs_refill_removed": len(second - seen["fuller"]),
+        "contrast_vs_fuller_added": len(seen["contrast"] - seen["fuller"]),
+        "contrast_vs_fuller_removed": len(seen["fuller"] - seen["contrast"]),
         "methods": summary,
     }
 

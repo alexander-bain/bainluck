@@ -51,7 +51,20 @@ _META = (
 
 
 def _visible_text(value):
-    cleaned = "".join(ch for ch in normalize("NFKC", value) if unicode_category(ch) != "Cf")
+    # Ignore invisible treatment padding, without removing diacritics or
+    # changing emoji / ideographic presentation selectors on their bases.
+    chars = []
+    for ch in normalize("NFKC", value):
+        if unicode_category(ch) == "Cf" or ch == "\u034f":
+            continue
+        if "\ufe00" <= ch <= "\ufe0f" and (
+            not chars
+            or chars[-1].isspace()
+            or (chars[-1].isascii() and chars[-1].isalpha())
+        ):
+            continue
+        chars.append(ch)
+    cleaned = normalize("NFKC", "".join(chars))
     return " ".join(cleaned.casefold().split())
 
 
@@ -337,24 +350,33 @@ def _board_percents(spec, contenders):
         for name, price in board["rows"]
         if price is not None
     ]
-    rows.sort(key=lambda r: -r["probability"])
+    rows.sort(key=lambda r: (-r["probability"], r["name"]))
     visible = [(r["label"], p) for r, p in zip(contenders, prices, strict=True)]
     n = min(5, sum(r["probability"] >= 0.015 for r in rows))
     expected = [(r["name"], r["probability"]) for r in rows[:n]]
     if not visible or visible != expected or prices[0] != spec["p_market"]:
         raise ValueError("missing or reordered priced contender")
-    if not board["exclusive"] or len(visible) == 2:
-        return rendered_card_percents(prices)
-    normalize_display_probs(rows, mutually_exclusive=True, question=spec["raw_title"])
+    # Allocate even a two-name exclusive field before card rounding. A
+    # preview of two leaders may still have priced outcomes below the fold.
+    normalize_display_probs(
+        rows, mutually_exclusive=board["exclusive"], question=spec["raw_title"]
+    )
     preview = rows[: len(visible)]
     if [r["name"] for r in preview] != [label for label, _ in visible]:
         raise ValueError("incomplete normalized preview")
-    percents = [
-        r.get("rendered_percent", rendered_percent(r["probability"])) for r in preview
-    ]
-    if sum(percents) > 100:
+    percents = _printed_percents(preview)
+    if board["exclusive"] and sum(percents) > 100:
         raise ValueError("inconsistent exclusive display")
     return percents
+
+
+def _printed_percents(rows):
+    """Preserve full-field allocations and only fill unallocated card rows."""
+    fallback = rendered_card_percents([row["probability"] for row in rows])
+    return [
+        row.get("rendered_percent", pct)
+        for row, pct in zip(rows, fallback, strict=True)
+    ]
 
 
 def _binary_percents(spec):
@@ -362,9 +384,10 @@ def _binary_percents(spec):
     raw = spec.get("source_quotes_json")
     if not raw:
         return rendered_card_percents([yes, 1 - yes])
-    priced = {
-        label.casefold(): _p(p) for label, p in json.loads(raw)["rows"] if p is not None
-    }
+    from app.utils.outcome_display import normalize_display_probs
+
+    board = json.loads(raw)
+    priced = {label.casefold(): _p(p) for label, p in board["rows"] if p is not None}
     if not priced or not priced.keys() <= {"yes", "no"}:
         raise ValueError("missing binary sides")
     expected = priced["yes"] if "yes" in priced else 1 - priced["no"]
@@ -373,11 +396,15 @@ def _binary_percents(spec):
     if len(priced) == 1:
         return rendered_card_percents([yes, 1 - yes])
     # Match the feed's headline-first rounding, then restore Yes / No order.
-    no = priced["no"]
-    percents = rendered_card_percents(sorted([yes, no], reverse=True))
+    rows = [{"name": label, "probability": p} for label, p in priced.items()]
+    rows.sort(key=lambda r: (-r["probability"], r["name"]))
+    normalize_display_probs(
+        rows, mutually_exclusive=board["exclusive"], question=spec.get("raw_title")
+    )
+    percents = _printed_percents(rows)
     if sum(percents) != 100:
         raise ValueError("inconsistent binary quotes")
-    return percents if yes >= no else percents[::-1]
+    return percents if rows[0]["name"] == "yes" else percents[::-1]
 
 
 def single_face(atom, contenders):
@@ -427,7 +454,7 @@ def leg_index(conn, excluded):
         AND (book_valid=1 OR (book_invalid_reason='parent_display_only' AND p_market>0.95))
         AND taste_valid=1 AND cv_fold BETWEEN 0 AND 4
         AND event_linked=0 AND is_sealed_eval=0 AND p_market BETWEEN 0 AND 1
-        ORDER BY p_market DESC, atom_id"""
+        ORDER BY p_market DESC, raw_title, atom_id"""
     ):
         key = (snapshot, source, market)
         if story and story not in excluded and len(by_market[key]) < 5:
