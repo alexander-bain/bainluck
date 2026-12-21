@@ -190,6 +190,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [fixNote, setFixNote] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
   const [pendingFix, setPendingFix] = useState(false);
+  const [pendingFixTag, setPendingFixTag] = useState<string | null>(null);
   const fixNoteInputRef = useRef<HTMLInputElement | null>(null);
   const comparing = batchDetail?.batch_id === FUN_CHOICE;
   const inInbox = batchDetail?.batch_id.startsWith("label-cu-");
@@ -214,11 +215,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   >({});
   const canUseBack = !inInbox && !comparing && !searchTask && !played;
   const sessionTally = `${sessionSaved} saved${sessionSkipped ? ` · ${sessionSkipped} skipped` : ""}`;
+  const sessionOwnerKey = isAccountLabeler
+    ? `acct:${accessLevel ?? ""}:${email ?? ""}:${displayName ?? ""}`
+    : `name:${grader ?? ""}`;
+  const sessionOwnerKeyRef = useRef(sessionOwnerKey);
+  sessionOwnerKeyRef.current = sessionOwnerKey;
 
   useEffect(() => {
     setSessionHistory([]);
     setSessionAnswers({});
-  }, [secret, grader]);
+    setPendingFixTag(null);
+  }, [sessionOwnerKey]);
   const [dailyStatusMessage, setDailyStatusMessage] = useState<string | null>(null);
   const [dailyStreak, setDailyStreak] = useState<number>(0);
   const [changes, setChanges] = useState<FlaggedChange[]>([]);
@@ -549,6 +556,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setSessionSkipped(0);
       setSessionHistory([]);
       setSessionAnswers({});
+      setPendingFixTag(null);
       setComparisonOmit(null);
       summaryRequest.current += 1;
       setSummary(null);
@@ -672,8 +680,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
       setSaving(true);
       setError(null);
-      const submittedSecret = secret;
-      const submittedGrader = grader;
+      const submittedOwnerKey = sessionOwnerKey;
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
         const rawOptionalNote = note.trim();
@@ -716,7 +723,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             startWait,
           );
         }
-        if (activeSecret.current !== submittedSecret || submittedGrader !== grader) {
+        if (submittedOwnerKey !== sessionOwnerKeyRef.current) {
           return;
         }
         clearNotice();
@@ -824,6 +831,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (nextIdx >= batchDetail.items.length) {
           setNote("");
           setFixNote("");
+          setPendingFixTag(null);
           setNoteOpen(false);
           setBatches((prev) =>
             prev.map((b) =>
@@ -841,6 +849,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setNote(nextNote);
           setNoteOpen(nextNote.length > 0);
           setFixNote(savedNext?.fixNote ?? "");
+          setPendingFixTag(savedNext?.fixTag ?? null);
           setItemIdx(nextIdx);
         }
       } catch (e: unknown) {
@@ -850,7 +859,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings, canUseBack, sessionAnswers],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings, canUseBack, sessionAnswers, sessionOwnerKey],
   );
 
   const canStepBack = canUseBack && !saving && !pendingFix && sessionHistory.length > 0;
@@ -865,6 +874,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     setNote(restoredNote);
     setNoteOpen(restoredNote.length > 0);
     setFixNote(saved?.fixNote ?? "");
+    setPendingFixTag(saved?.fixTag ?? null);
     setPendingFix(false);
     setError(null);
     setLastCheckFeedback(null);
@@ -898,6 +908,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     if (nextIdx >= batchDetail.items.length) {
       setNote("");
       setFixNote("");
+      setPendingFixTag(null);
       setNoteOpen(false);
       setStage("summary");
       if (grader) void loadSummary(batchDetail, grader);
@@ -908,6 +919,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setNote(nextNote);
       setNoteOpen(nextNote.length > 0);
       setFixNote(savedNext?.fixNote ?? "");
+      setPendingFixTag(savedNext?.fixTag ?? null);
       setItemIdx(nextIdx);
     }
   }, [canUseBack, saving, batchDetail, itemIdx, sessionAnswers, grader, loadSummary]);
@@ -1891,7 +1903,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !saving) {
                         e.preventDefault();
-                        void submitAnswer("fix");
+                        void submitAnswer("fix", { fixTag: pendingFixTag ?? undefined });
                       } else if (e.key === "Escape" && !saving) {
                         e.preventDefault();
                         setPendingFix(false);
@@ -1911,7 +1923,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     <button
                       type="button"
                       disabled={saving}
-                      onClick={() => void submitAnswer("fix")}
+                      onClick={() => void submitAnswer("fix", { fixTag: pendingFixTag ?? undefined })}
                       className="min-h-[44px] rounded-xl bg-accent-brand px-4 py-2.5 text-sm font-semibold text-text-inverse disabled:opacity-50"
                     >
                       Save Fix

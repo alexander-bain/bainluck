@@ -489,7 +489,7 @@ async def submit(db: AsyncSession, uid: int, body: Any) -> dict:
         if (prior["grade"], prior["note"]) != (body.answer, note):
             if not body.revise:
                 raise HTTPException(409, "Draft already graded.", headers=PRIVATE)
-            existing = (
+            existing_rows = (
                 await db.execute(
                     select(RankingGrade)
                     .where(
@@ -499,14 +499,14 @@ async def submit(db: AsyncSession, uid: int, body: Any) -> dict:
                         RankingGrade.expert.is_(True),
                         RankingGrade.item_key == body.item_key,
                     )
-                    .order_by(RankingGrade.id.desc())
-                    .limit(1)
+                    .order_by(RankingGrade.graded_at.desc(), RankingGrade.id.desc())
                 )
-            ).scalars().first()
-            if existing is None:
+            ).scalars().all()
+            if not existing_rows:
                 raise HTTPException(409, "Draft already graded.", headers=PRIVATE)
-            existing.grade = code
-            existing.note = note
+            for row in existing_rows:
+                row.grade = code
+                row.note = note
             await inbox.commit_answer(db)
     elif body.revise:
         raise HTTPException(409, "No previous grade to revise.", headers=PRIVATE)

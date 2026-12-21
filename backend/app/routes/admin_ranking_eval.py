@@ -4821,7 +4821,7 @@ async def post_unified_label_answer(
         item.get("is_check") or item.get("check_kind") in ("planted", "known_clean")
     ):
         raise HTTPException(status_code=422, detail="Check cards cannot be revised.")
-    existing = (
+    existing_rows = (
         await db.execute(
             select(RankingGrade)
             .where(
@@ -4830,19 +4830,23 @@ async def post_unified_label_answer(
                 RankingGrade.grader == grader,
                 RankingGrade.item_key == body.item_key,
             )
-            .order_by(RankingGrade.id.desc())
-            .limit(1)
+            .order_by(RankingGrade.graded_at.desc(), RankingGrade.id.desc())
         )
-    ).scalars().first()
+    ).scalars().all()
     if body.revise:
-        if existing is None:
+        if not existing_rows:
             raise HTTPException(status_code=409, detail="No previous grade to revise.")
-        if existing.grade != encoded_grade or existing.note != note:
-            existing.grade = encoded_grade
-            existing.note = note
+        changed = False
+        for row in existing_rows:
+            if row.grade != encoded_grade or row.note != note:
+                row.grade = encoded_grade
+                row.note = note
+                changed = True
+        if changed:
             await cu_inbox_service.commit_answer(db)
-    elif existing is not None:
-        if existing.grade != encoded_grade or existing.note != note:
+    elif existing_rows:
+        latest = existing_rows[0]
+        if latest.grade != encoded_grade or latest.note != note:
             raise HTTPException(status_code=409, detail="Card already graded.")
     else:
         grade = build_ranking_grade(

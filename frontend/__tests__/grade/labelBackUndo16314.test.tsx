@@ -16,7 +16,7 @@ jest.mock("@/hooks", () => ({
   useEngagementTime: jest.fn(),
 }));
 
-const MOCK_AUTH = {
+let mockAuthState = {
   secret: "tok-owner",
   mode: "account" as const,
   email: "owner@example.com",
@@ -29,7 +29,7 @@ jest.mock("@/components/admin/AdminAuthProvider", () => ({
   __esModule: true,
   default: ({ children }: { children: React.ReactNode }) =>
     React.createElement(React.Fragment, null, children),
-  useAdminAuth: () => MOCK_AUTH,
+  useAdminAuth: () => mockAuthState,
 }));
 
 jest.mock("@/components/AuthProvider", () => ({
@@ -217,6 +217,14 @@ describe("#16314 Back / Undo on /grade/label", () => {
   beforeEach(() => {
     window.localStorage.clear();
     jest.restoreAllMocks();
+    mockAuthState = {
+      secret: "tok-owner",
+      mode: "account" as const,
+      email: "owner@example.com",
+      displayName: "Alex",
+      accessLevel: "owner" as const,
+      clearSecret: jest.fn(),
+    };
   });
 
   test("Back button starts disabled, steps back with previous grade highlighted, sends revise=true, and keeps saved count steady", async () => {
@@ -587,6 +595,67 @@ describe("#16314 Back / Undo on /grade/label", () => {
       await flushEffects();
       expect(container.textContent).toContain("Orchard Festival Attendance");
       expect(container.textContent).toContain("Could not verify this answer");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  test("Same-account secret token refresh preserves Back/Next, highlight, and locked state; Fix reason tag survives Back + Save Fix", async () => {
+    const submitted: Array<{ item_key: string; answer: string; note: string | null; revise?: boolean }> = [];
+    installFetch(submitted);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+      await openFirstCard(container);
+
+      // Select Fix reason [name] on card 1
+      await act(async () => {
+        findChoiceButton(container, "Fix").click();
+      });
+      await flushEffects(2);
+      await act(async () => {
+        (container.querySelector('[data-testid="label-fix-reason-name"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      expect(submitted[0]).toEqual({ item_key: "inv-card-1", answer: "fix", note: "[name]", revise: undefined });
+
+      // Step back to card 1 and simulate same-account token refresh (new secret string)
+      await act(async () => {
+        (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      mockAuthState = { ...mockAuthState, secret: "tok-owner-refreshed-2" };
+      await act(async () => {
+        root.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+
+      // Highlight and Next button must survive the same-account token refresh
+      expect(findChoiceButton(container, "Fix").getAttribute("aria-pressed")).toBe("true");
+      expect(container.querySelector('[data-testid="label-forward-button"]')).not.toBeNull();
+
+      // Reopen Fix and press Save Fix without editing text -> must preserve [name] tag
+      await act(async () => {
+        findChoiceButton(container, "Fix").click();
+      });
+      await flushEffects(2);
+      const saveFixBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Save Fix"),
+      ) as HTMLButtonElement;
+      await act(async () => {
+        saveFixBtn.click();
+      });
+      await flushEffects();
+      expect(submitted[1]).toEqual({ item_key: "inv-card-1", answer: "fix", note: "[name]", revise: true });
     } finally {
       await act(async () => {
         root.unmount();
