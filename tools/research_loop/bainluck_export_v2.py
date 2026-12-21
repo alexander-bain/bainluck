@@ -1,7 +1,8 @@
 """Read-only Bain Luck PostgreSQL -> compressed SQLite exporter (v2).
 
 Upgrades the v1 snapshot exporter to also capture lifetime volume, rules text,
-creation timestamp, Polymarket event ID, and open interest from market_metadata.
+creation timestamp, Polymarket event ID, and open interest from
+FuturesMarket.open_interest.
 Strictly read-only (REPEATABLE READ READ ONLY + ROLLBACK, no database writes).
 """
 
@@ -18,6 +19,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -36,7 +38,7 @@ WITH inventory AS (
          m.description AS rules_text,
          m.created_at,
          m.market_metadata->>'polymarket_event_id' AS polymarket_event_id,
-         m.market_metadata->>'open_interest' AS open_interest
+         m.open_interest AS open_interest
     FROM futures_markets m
    WHERE m.status = 'open' AND m.source IN ('kalshi', 'polymarket')
 ),
@@ -189,15 +191,52 @@ def psql_program(output_csv_name: str = "market_rows.csv") -> str:
     )
 
 
-def export_csv(work: Path, *, app: str = "bainluck") -> Path:
+def export_csv(
+    work: Path,
+    *,
+    app: str = "bainluck",
+    database_url: str | None = None,
+) -> Path:
+    sql_file = work / "read.sql"
+    csv_file = work / "market_rows.csv"
+    sql_file.write_text(psql_program(csv_file.name), encoding="utf-8")
+
+    if database_url is not None:
+        if not shutil.which("psql"):
+            raise RuntimeError("Install the PostgreSQL client (psql) first.")
+        result = subprocess.run(
+            [
+                "psql",
+                "--no-psqlrc",
+                "--dbname",
+                database_url,
+                "--file",
+                str(sql_file.name),
+            ],
+            cwd=work,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=240,
+            check=False,
+        )
+        if result.returncode or not csv_file.exists():
+            msg = (result.stdout + result.stderr).lower()
+            if b"timeout" in msg or b"timed out" in msg:
+                raise RuntimeError(
+                    "The query or connection timed out. No finished file was created."
+                )
+            raise RuntimeError(
+                "PostgreSQL could not finish the read. Check local connection settings. "
+                "Keep connection details private."
+            )
+        return csv_file
+
     if not shutil.which("heroku") or not shutil.which("psql"):
         raise RuntimeError(
             "Install the Heroku CLI and PostgreSQL client (psql) first. "
             "Neither needs a local database server."
         )
-    sql_file = work / "read.sql"
-    csv_file = work / "market_rows.csv"
-    sql_file.write_text(psql_program(csv_file.name), encoding="utf-8")
     print(
         f"Reading open Kalshi and Polymarket listings from {app} (v2 read-only). "
         "No database changes.",
@@ -249,6 +288,7 @@ def build_sqlite_from_csv(csv_path: Path, sqlite_path: Path) -> dict[str, Any]:
         boundary: list[str] | None = None
         markets_with_lifetime_vol = 0
         markets_with_rules_text = 0
+        markets_with_created_at = 0
         markets_with_poly_event_id = 0
         markets_with_open_interest = 0
         seen_markets: set[int] = set()
@@ -285,6 +325,8 @@ def build_sqlite_from_csv(csv_path: Path, sqlite_path: Path) -> dict[str, Any]:
                         markets_with_lifetime_vol += 1
                     if mvals[16]:
                         markets_with_rules_text += 1
+                    if mvals[17]:
+                        markets_with_created_at += 1
                     if mvals[18]:
                         markets_with_poly_event_id += 1
                     if mvals[19] is not None:
@@ -333,6 +375,7 @@ def build_sqlite_from_csv(csv_path: Path, sqlite_path: Path) -> dict[str, Any]:
         "total_outcomes": outcome_count,
         "markets_with_lifetime_volume": markets_with_lifetime_vol,
         "markets_with_rules_text": markets_with_rules_text,
+        "markets_with_created_at": markets_with_created_at,
         "markets_with_polymarket_event_id": markets_with_poly_event_id,
         "markets_with_open_interest": markets_with_open_interest,
         "market_columns": list(MARKET_FIELDS),
@@ -362,16 +405,151 @@ def write_manifest(dest_gz: Path, manifest_data: dict[str, Any]) -> Path:
     return manifest_path
 
 
-def run_export(output_dir: Path | None = None, *, app: str = "bainluck") -> dict[str, Any]:
+REQUIRED_V2_MARKET_COLUMNS = (
+    "lifetime_volume",
+    "rules_text",
+    "created_at",
+    "polymarket_event_id",
+    "open_interest",
+)
+
+
+def verify_snapshot_manifest(gz_path: Path, manifest_path: Path) -> dict[str, Any]:
+    """Read-only verification of a packed v2 snapshot against its manifest."""
+    if not gz_path.exists():
+        raise ValueError(f"Snapshot archive not found: {gz_path}")
+    if not manifest_path.exists():
+        raise ValueError(f"Snapshot manifest not found: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("Snapshot manifest must be a JSON object.")
+
+    actual_bytes = gz_path.stat().st_size
+    if actual_bytes != manifest.get("output_bytes"):
+        raise ValueError(
+            f"Archive size mismatch: {actual_bytes} != {manifest.get('output_bytes')}"
+        )
+    actual_gz_sha = _sha256_file(gz_path)
+    if actual_gz_sha != manifest.get("gzip_sha256"):
+        raise ValueError("Archive gzip_sha256 mismatch.")
+
+    with tempfile.TemporaryDirectory(prefix=".verify-v2-") as tmp:
+        sqlite_path = Path(tmp) / "catalog.sqlite"
+        with gzip.open(gz_path, "rb") as src, sqlite_path.open("wb") as out:
+            shutil.copyfileobj(src, out)
+        actual_sqlite_sha = _sha256_file(sqlite_path)
+        if actual_sqlite_sha != manifest.get("sqlite_sha256"):
+            raise ValueError("Decompressed sqlite_sha256 mismatch.")
+
+        uri = f"file:{sqlite_path}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+                raise ValueError("SQLite integrity_check failed.")
+            if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise ValueError("SQLite foreign_key_check failed.")
+
+            market_cols = {
+                row[1] for row in db.execute("PRAGMA table_info(markets)").fetchall()
+            }
+            missing_v2 = [c for c in REQUIRED_V2_MARKET_COLUMNS if c not in market_cols]
+            if missing_v2:
+                raise ValueError(f"Missing required v2 market columns: {missing_v2}")
+            missing_markets = [c for c in MARKET_FIELDS if c not in market_cols]
+            if missing_markets:
+                raise ValueError(f"Missing market columns: {missing_markets}")
+
+            outcome_cols = {
+                row[1] for row in db.execute("PRAGMA table_info(outcomes)").fetchall()
+            }
+            expected_outcome_cols = ("market_id",) + OUTCOME_FIELDS
+            missing_outcomes = [
+                c for c in expected_outcome_cols if c not in outcome_cols
+            ]
+            if missing_outcomes:
+                raise ValueError(f"Missing outcome columns: {missing_outcomes}")
+
+            coverage_rows = db.execute(
+                "SELECT as_of_utc, markets, event_linked, explicit_props, outcomes "
+                "FROM coverage"
+            ).fetchall()
+            if len(coverage_rows) != 1:
+                raise ValueError(
+                    f"Expected exactly 1 coverage row, found {len(coverage_rows)}."
+                )
+            cov = coverage_rows[0]
+
+            actual_totals = db.execute(
+                "SELECT count(*), coalesce(sum(event_linked), 0), "
+                "coalesce(sum(CASE WHEN lower(category)='prop' THEN 1 ELSE 0 END), 0) "
+                "FROM markets"
+            ).fetchone()
+            actual_outcomes = db.execute("SELECT count(*) FROM outcomes").fetchone()[0]
+            if (cov[1], cov[2], cov[3], cov[4]) != (*actual_totals, actual_outcomes):
+                raise ValueError(
+                    f"Coverage table {cov[1:]} does not match SQLite counts "
+                    f"{(*actual_totals, actual_outcomes)}."
+                )
+            expected_manifest_tuple = (
+                manifest.get("as_of_utc"),
+                manifest.get("total_markets"),
+                manifest.get("event_linked_markets"),
+                manifest.get("explicit_prop_markets"),
+                manifest.get("total_outcomes"),
+            )
+            if cov != expected_manifest_tuple:
+                raise ValueError(
+                    f"Coverage table {cov} does not match manifest {expected_manifest_tuple}."
+                )
+
+            v2_counts = db.execute(
+                "SELECT "
+                "coalesce(sum(CASE WHEN lifetime_volume IS NOT NULL THEN 1 ELSE 0 END), 0), "
+                "coalesce(sum(CASE WHEN rules_text IS NOT NULL AND rules_text != '' THEN 1 ELSE 0 END), 0), "
+                "coalesce(sum(CASE WHEN created_at IS NOT NULL AND created_at != '' THEN 1 ELSE 0 END), 0), "
+                "coalesce(sum(CASE WHEN polymarket_event_id IS NOT NULL AND polymarket_event_id != '' THEN 1 ELSE 0 END), 0), "
+                "coalesce(sum(CASE WHEN open_interest IS NOT NULL THEN 1 ELSE 0 END), 0) "
+                "FROM markets"
+            ).fetchone()
+            expected_v2_counts = (
+                manifest.get("markets_with_lifetime_volume"),
+                manifest.get("markets_with_rules_text"),
+                manifest.get("markets_with_created_at"),
+                manifest.get("markets_with_polymarket_event_id"),
+                manifest.get("markets_with_open_interest"),
+            )
+            if v2_counts != expected_v2_counts:
+                raise ValueError(
+                    f"v2 coverage counts {v2_counts} do not match manifest "
+                    f"{expected_v2_counts}."
+                )
+
+    return manifest
+
+
+def run_export(
+    output_dir: Path | None = None,
+    *,
+    app: str = "bainluck",
+    database_url: str | None = None,
+    csv_exporter: Callable[[Path], Path] | None = None,
+    now_utc: datetime.datetime | None = None,
+) -> dict[str, Any]:
     os.umask(0o077)
     folder = (output_dir or Path(__file__).resolve().parent).resolve()
     folder.mkdir(parents=True, exist_ok=True)
-    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    stamp = (now_utc or datetime.datetime.now(datetime.timezone.utc)).astimezone(
+        datetime.timezone.utc
+    )
+    ts = stamp.strftime("%Y%m%d-%H%M%S")
     dest_gz = folder / f"bainluck-markets-v2-{ts}.sqlite.gz"
 
     with tempfile.TemporaryDirectory(prefix=".catalog-v2-", dir=folder) as tmp:
         work = Path(tmp)
-        csv_path = export_csv(work, app=app)
+        csv_path = (
+            csv_exporter(work)
+            if csv_exporter is not None
+            else export_csv(work, app=app, database_url=database_url)
+        )
         sqlite_path = work / "catalog.sqlite"
         summary = build_sqlite_from_csv(csv_path, sqlite_path)
         sqlite_sha256 = _sha256_file(sqlite_path)
@@ -413,6 +591,7 @@ def main() -> None:
     print(
         f"v2 coverage: lifetime_volume={manifest['markets_with_lifetime_volume']:,}, "
         f"rules_text={manifest['markets_with_rules_text']:,}, "
+        f"created_at={manifest['markets_with_created_at']:,}, "
         f"polymarket_event_id={manifest['markets_with_polymarket_event_id']:,}, "
         f"open_interest={manifest['markets_with_open_interest']:,}."
     )
