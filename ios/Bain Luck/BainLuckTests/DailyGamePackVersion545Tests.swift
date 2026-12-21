@@ -4641,6 +4641,122 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         XCTAssertTrue(vm5.lastLoadDetectedConflict545)
         XCTAssertEqual(vm5.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
     }
+
+    func testTwoGroupDelayedConflictRetainsGroupAWhileKeepingGroupBClear545() async {
+        let dayPT = "2026-12-21"
+        let groupA = "group545a"
+        let groupB = "group545b"
+        func makeEntry(id: Int, name: String, points: Int, steps: [Int]) -> DailyGamePublicBoardEntry12619 {
+            DailyGamePublicBoardEntry12619(
+                entryId: id, rank: 1, nickname: name, points: points,
+                stepPoints: steps, stepLabels: ["Easy", "Med", "Hard"], totalTimeSeconds: 30
+            )
+        }
+        final class TwoGroupGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var enteredA = false
+            private var releasedA = false
+            private var onEnteredA: CheckedContinuation<Void, Never>?
+            private var onReleaseA: CheckedContinuation<Void, Never>?
+            func markEnteredA() {
+                lock.lock(); enteredA = true; let c = onEnteredA; onEnteredA = nil; lock.unlock()
+                c?.resume()
+            }
+            func waitEnteredA() async {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    lock.lock()
+                    if enteredA { lock.unlock(); c.resume() } else { onEnteredA = c; lock.unlock() }
+                }
+            }
+            func waitReleaseA() async {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    lock.lock()
+                    if releasedA { lock.unlock(); c.resume() } else { onReleaseA = c; lock.unlock() }
+                }
+            }
+            func releaseA() {
+                lock.lock(); releasedA = true; let c = onReleaseA; onReleaseA = nil; lock.unlock()
+                c?.resume()
+            }
+        }
+        final class FailSwitch: @unchecked Sendable {
+            private let lock = NSLock()
+            private var mode: Int = 0
+            func set(_ m: Int) { lock.lock(); mode = m; lock.unlock() }
+            func get() -> Int { lock.lock(); defer { lock.unlock() }; return mode }
+        }
+
+        // Check both drift kinds (total + equal-total breakdown) and returning to A with failed or missing-self refresh.
+        for driftSteps in [false, true] {
+            for returnMode in ["failed", "missing_self"] {
+                let store = makeIsolatedStore()
+                store.saveConfirmedSelfSnapshot(
+                    DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                        groupCode: groupA, day: dayPT, packVersion: "pv-1",
+                        entryId: 101, nickname: "SoraA", points: 100, stepPoints: [30, 30, 40]
+                    )
+                )
+                store.saveConfirmedSelfSnapshot(
+                    DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                        groupCode: groupB, day: dayPT, packVersion: "pv-1",
+                        entryId: 202, nickname: "SoraB", points: 120, stepPoints: [40, 40, 40]
+                    )
+                )
+                let gate = TwoGroupGate()
+                let ret = FailSwitch()
+                let peer = makeEntry(id: 909, name: "Mina", points: 80, steps: [20, 30, 30])
+                let driftedA = driftSteps
+                    ? makeEntry(id: 101, name: "SoraA", points: 100, steps: [20, 40, 40])
+                    : makeEntry(id: 101, name: "SoraA", points: 999, steps: [30, 30, 40])
+                let alignedB = makeEntry(id: 202, name: "SoraB", points: 120, steps: [40, 40, 40])
+                let vm = DailyGamePublicBoardViewModel12619(
+                    loader: { _, _, _, entryId in
+                        if entryId == 101 {
+                            if ret.get() == 0 {
+                                gate.markEnteredA()
+                                await gate.waitReleaseA()
+                                // Off-page self row (in `me`, not `entries`)
+                                return DailyGamePublicBoardResponse12619(
+                                    day: dayPT, editionCode: dayPT, totalCount: 2, page: 1, totalPages: 1,
+                                    entries: [peer], me: driftedA
+                                )
+                            } else if returnMode == "failed" {
+                                throw URLError(.notConnectedToInternet)
+                            } else {
+                                return DailyGamePublicBoardResponse12619(
+                                    day: dayPT, editionCode: dayPT, totalCount: 1, page: 1, totalPages: 1,
+                                    entries: [peer], me: nil
+                                )
+                            }
+                        }
+                        return DailyGamePublicBoardResponse12619(
+                            day: dayPT, editionCode: dayPT, totalCount: 2, page: 1, totalPages: 1,
+                            entries: [peer, alignedB], me: alignedB
+                        )
+                    },
+                    snapshotStore: store
+                )
+                vm.setActiveGroupCode545(groupA, day: dayPT, entryId: 101)
+                let taskA = Task { await vm.load(day: dayPT, page: 1, entryId: 101, groupCode: groupA) }
+                await gate.waitEnteredA()
+                vm.setActiveGroupCode545(groupB, day: dayPT, entryId: 202)
+                await vm.load(day: dayPT, page: 1, entryId: 202, groupCode: groupB)
+                gate.releaseA()
+                await taskA.value
+
+                XCTAssertFalse(vm.hasConflict545(day: dayPT, groupCode: groupB), "driftSteps=\(driftSteps) ret=\(returnMode): group B must stay clear")
+                XCTAssertFalse(vm.lastLoadDetectedConflict545, "driftSteps=\(driftSteps) ret=\(returnMode): active group B must not show conflict flag")
+                XCTAssertNil(vm.refreshError)
+                XCTAssertTrue(vm.hasConflict545(day: dayPT, groupCode: groupA), "driftSteps=\(driftSteps) ret=\(returnMode): group A must retain its own delayed conflict")
+
+                ret.set(1)
+                vm.setActiveGroupCode545(groupA, day: dayPT, entryId: 101)
+                await vm.load(day: dayPT, page: 1, entryId: 101, groupCode: groupA)
+                XCTAssertTrue(vm.hasConflict545(day: dayPT, groupCode: groupA), "driftSteps=\(driftSteps) ret=\(returnMode): returning to A without aligned self row must retain A's conflict")
+                XCTAssertFalse(vm.hasConflict545(day: dayPT, groupCode: groupB), "driftSteps=\(driftSteps) ret=\(returnMode): group B must remain clear after returning to A")
+            }
+        }
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {

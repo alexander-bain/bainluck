@@ -76,13 +76,18 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     }
 
     func hasConflict545(day: String, groupCode: String? = nil) -> Bool {
-        if lastLoadDetectedConflict545 {
-            return true
-        }
         if conflictedDayGroups545.contains("\(day)|\(groupCode ?? "")") {
             return true
         }
-        return conflictedDayGroups545.contains("\(day)|")
+        if conflictedDayGroups545.contains("\(day)|") {
+            return true
+        }
+        guard lastLoadDetectedConflict545 else { return false }
+        guard trackedDay == nil || trackedDay == day else { return false }
+        if let groupCode, hasExplicitActiveGroup545 {
+            return activeGroupCode545 == groupCode
+        }
+        return groupCode == nil
     }
 
     func clearConflicts545() {
@@ -297,13 +302,16 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             )
             let currentActiveEntryId: Int? = hasExplicitActiveGroup545 ? activeEntryId545 : entryId
             if detectedRequestConflict {
+                let isDifferentGroupOrDay = currentActiveGroup != groupCode
+                    || (trackedDay != nil && trackedDay != response.day)
                 let sameEntryOrCurrentRequest = currentRequest == requestNumber
+                    || isDifferentGroupOrDay
                     || entryId == nil
                     || currentActiveEntryId == nil
                     || entryId == currentActiveEntryId
                 if sameEntryOrCurrentRequest {
                     conflictedDayGroups545.insert(responseConflictKey)
-                    if currentRequest == requestNumber || currentActiveGroup == groupCode {
+                    if currentRequest == requestNumber || !isDifferentGroupOrDay {
                         lastLoadDetectedConflict545 = true
                     }
                 }
