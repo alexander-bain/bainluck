@@ -4509,6 +4509,15 @@ def _assemble_completed_winner_field(
                 continue
             if winner_only and _tournament_market_type(market.name or "")[0] != "winner":
                 continue
+            # #11656: When DataGolf drops a prior-field or withdrawn golfer, the poll
+            # sets current_probability=None while preserving opening/calibration lines
+            # (tasks/datagolf.py). If this market still carries active current prices,
+            # those None rows are absent from the final field and must not fall back to
+            # stale openings/closings or enter dg_field. Legacy all-None settled markets
+            # keep the existing opening/calibration fallback.
+            dg_drop_unpriced = src == "datagolf" and any(
+                o.current_probability is not None for o in market.outcomes
+            )
             for outcome in market.outcomes:
                 if not outcome.name:
                     continue
@@ -4518,6 +4527,8 @@ def _assemble_completed_winner_field(
                 # "The Masters winner: PGA Tour". `is_prop_outcome` is the same
                 # set the membership corpus grades against.
                 if is_prop_outcome(name) or is_foreign_domain(name):
+                    continue
+                if dg_drop_unpriced and outcome.current_probability is None:
                     continue
                 prob = _settled_outcome_signal(outcome)
                 if not winner_only and prob is None:

@@ -1,0 +1,201 @@
+"""#11656 / Call 523 — reused DataGolf board must not leak prior-field rows.
+
+When DataGolf moves a board across two consecutive tournaments (or drops a
+withdrawn entrant), ``tasks/datagolf.py`` sets ``current_probability = None`` on
+absent rows while leaving their stale ``opening_probability`` and
+``calibration_probability`` intact. ``_assemble_completed_winner_field`` fell
+back to those stale lines via ``_settled_outcome_signal`` and admitted the
+absent rows into ``dg_field``, ranking them as high-priced also-rans on the
+finished tournament page.
+
+Distinct from:
+- #11315 (resolved DataGolf market with 0 winners taking fresh pre-tournament
+  writes after status lagged result), and
+- #1625 (lexical matching admitting foreign-domain markets, prop outcomes, or
+  graded winners outside the DataGolf field).
+
+All names and tournaments here are invented; zero wall-clock dates are used.
+"""
+
+from __future__ import annotations
+
+from app.routes.golf import _assemble_completed_winner_field
+
+
+class _Outcome:
+    def __init__(
+        self,
+        name: str,
+        *,
+        external_id: str | None = None,
+        cur: float | None = None,
+        opening: float | None = None,
+        cal: float | None = None,
+        is_winner: bool = False,
+        american: int | None = None,
+    ) -> None:
+        self.name = name
+        self.external_id = external_id or f"dg_{name.lower().replace(' ', '_')}"
+        self.current_probability = cur
+        self.opening_probability = opening
+        self.calibration_probability = cal
+        self.is_winner = is_winner
+        self.current_american_odds = american
+
+
+class _Market:
+    def __init__(self, mid: int, name: str, source: str, outcomes: list[_Outcome]) -> None:
+        self.id = mid
+        self.name = name
+        self.source = source
+        self.outcomes = outcomes
+        self.external_id = f"{source}:{mid}"
+
+
+def _simulate_datagolf_field_transition(
+    outcomes_by_ext_id: dict[str, _Outcome],
+    fresh_field: dict[str, tuple[str, float, bool]],
+) -> list[_Outcome]:
+    """Mirror ``tasks/datagolf.py`` upsert + stale-row null-out (lines 993 / 1591).
+
+    Rows present in ``fresh_field`` receive their fresh ``current_probability``
+    (and ``is_winner`` if settled). Absent rows keep their prior ``opening`` and
+    ``calibration`` lines while ``current_probability`` is set to ``None``.
+    """
+    for ext_id, (name, prob, is_winner) in fresh_field.items():
+        if ext_id in outcomes_by_ext_id:
+            row = outcomes_by_ext_id[ext_id]
+            row.name = name
+            row.current_probability = prob
+            row.is_winner = is_winner
+        else:
+            outcomes_by_ext_id[ext_id] = _Outcome(
+                name,
+                external_id=ext_id,
+                cur=prob,
+                opening=prob if prob > 0 else 0.01,
+                cal=None,
+                is_winner=is_winner,
+            )
+
+    fresh_ids = set(fresh_field.keys())
+    for ext_id, row in outcomes_by_ext_id.items():
+        if ext_id not in fresh_ids and row.current_probability is not None:
+            row.current_probability = None
+    return list(outcomes_by_ext_id.values())
+
+
+def test_reused_board_excludes_absent_rows_and_keeps_returning_and_new_finishers():
+    """Call 523: two invented consecutive fields on one reused DataGolf board."""
+    board: dict[str, _Outcome] = {}
+
+    # Field 1 (prior tournament): 8 absent-later entrants with high stale lines,
+    # plus 4 returning entrants (who also appear in Field 2 after a brief drop).
+    absent_names = [f"Prior Star {i:02d}" for i in range(8)]
+    returning_names = [f"Returning Pro {i:02d}" for i in range(4)]
+    field_1: dict[str, tuple[str, float, bool]] = {}
+    for i, name in enumerate(absent_names):
+        ext_id = f"dg_absent_{i:02d}"
+        field_1[ext_id] = (name, 0.12 - i * 0.005, False)
+    for i, name in enumerate(returning_names):
+        ext_id = f"dg_return_{i:02d}"
+        field_1[ext_id] = (name, 0.04, False)
+
+    _simulate_datagolf_field_transition(board, field_1)
+    # Give absent rows high stale calibration lines too (as left by a prior poll).
+    for i in range(len(absent_names)):
+        board[f"dg_absent_{i:02d}"].calibration_probability = 0.10
+
+    # Intermediate poll drops 2 returning entrants (nulled out temporarily).
+    mid_field = {
+        k: (v.name, v.current_probability or 0.03, False)
+        for k, v in board.items()
+        if k not in ("dg_return_01", "dg_return_02")
+    }
+    _simulate_datagolf_field_transition(board, mid_field)
+    assert board["dg_return_01"].current_probability is None
+    assert board["dg_return_02"].current_probability is None
+
+    # Field 2 (finished tournament): 20 new legitimate entrants (incl. winner)
+    # plus all 4 returning entrants (including the 2 temporarily dropped ones).
+    # None of the 8 absent Field-1 entrants are present.
+    new_names = [f"Island Entrant {i:02d}" for i in range(20)]
+    winner_name = "Island Entrant 05"
+    field_2: dict[str, tuple[str, float, bool]] = {}
+    for i, name in enumerate(new_names):
+        ext_id = f"dg_new_{i:02d}"
+        is_win = name == winner_name
+        field_2[ext_id] = (name, 1.0 if is_win else 0.0, is_win)
+    for i, name in enumerate(returning_names):
+        ext_id = f"dg_return_{i:02d}"
+        field_2[ext_id] = (name, 0.0, False)
+
+    outcomes = _simulate_datagolf_field_transition(board, field_2)
+    assert all(board[f"dg_absent_{i:02d}"].current_probability is None for i in range(8))
+    assert all(board[f"dg_absent_{i:02d}"].opening_probability is not None for i in range(8))
+
+    dg_mkt = _Market(9001, "Harbor Classic - Winner", "datagolf", outcomes)
+    # Kalshi also wrongly lists one absent prior-week golfer; because DataGolf's
+    # active Field-2 roster has 24 entrants (>= 20) and excludes Prior Star 00,
+    # Kalshi must not smuggle Prior Star 00 back into the finished list either.
+    kalshi_mkt = _Market(
+        9002,
+        "Harbor Classic Winner",
+        "kalshi",
+        [
+            _Outcome("Prior Star 00", external_id="k_abs_0", cur=0.0, opening=0.09),
+            _Outcome(winner_name, external_id="k_win", cur=1.0, opening=0.02, is_winner=True),
+        ],
+    )
+
+    golfers, *_ = _assemble_completed_winner_field([dg_mkt, kalshi_mkt])
+    names = {g["name"] for g in golfers}
+
+    expected_field = set(new_names) | set(returning_names)
+    assert names == expected_field
+    assert len(golfers) == 24
+    for absent in absent_names:
+        assert absent not in names
+    assert golfers[0]["name"] == winner_name
+    assert golfers[0]["rank"] == 1
+    assert golfers[0]["probability"] == 1.0
+    assert all(g["probability"] == 0.0 for g in golfers[1:])
+
+
+def test_legacy_all_none_settled_datagolf_market_keeps_opening_fallback():
+    """Backward-compatibility guard: when every DataGolf row is None, keep fallback."""
+    legacy_names = [f"Legacy Pro {i:02d}" for i in range(22)]
+    outcomes = [
+        _Outcome(
+            name,
+            cur=None,
+            opening=0.08 if i == 1 else 0.03,
+            cal=0.09 if i == 1 else 0.02,
+            is_winner=(i == 0),
+        )
+        for i, name in enumerate(legacy_names)
+    ]
+    dg_mkt = _Market(9003, "Bay Classic - Winner", "datagolf", outcomes)
+
+    golfers, *_ = _assemble_completed_winner_field([dg_mkt])
+    assert {g["name"] for g in golfers} == set(legacy_names)
+    assert golfers[0]["name"] == "Legacy Pro 00"
+    assert golfers[0]["probability"] == 1.0
+    # Runner-up ordering still uses pre-settlement calibration/opening signal.
+    assert golfers[1]["name"] == "Legacy Pro 01"
+    assert golfers[1]["probability"] == 0.0
+
+
+def test_non_datagolf_all_or_mixed_none_market_unchanged():
+    """Fix is scoped strictly to DataGolf markets that carry active current prices."""
+    kalshi_outcomes = [
+        _Outcome(f"Tour Entrant {i:02d}", cur=None, opening=0.05, is_winner=(i == 0))
+        for i in range(20)
+    ] + [_Outcome("Unpriced Entrant", cur=None, opening=0.04)]
+    kalshi_outcomes[1].current_probability = 0.0
+    kalshi_mkt = _Market(9004, "Coast Invitational Winner", "kalshi", kalshi_outcomes)
+
+    golfers, *_ = _assemble_completed_winner_field([kalshi_mkt])
+    names = {g["name"] for g in golfers}
+    assert "Unpriced Entrant" in names
+    assert len(golfers) == 21
