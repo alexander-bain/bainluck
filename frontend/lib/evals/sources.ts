@@ -301,6 +301,13 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     usedBy: ["combinations-study"],
   },
   {
+    id: "behavioral-taste-flywheel",
+    label: "Plan to connect play and feed signals to global ranking",
+    date: "2026-12-21",
+    href: `${REPO}/issues/16311`,
+    usedBy: ["combinations-study"],
+  },
+  {
     id: "cu-repeatability-run",
     label: "Market understanding repeatability run, results",
     date: "2026-11-27",

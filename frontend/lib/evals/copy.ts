@@ -691,7 +691,7 @@ export const COMBINATIONS_COPY = {
   title: "Finding and combining great markets: full record",
   lead: "Selected aggregate counts across three rounds of combined cards, the unreserved subset, two single-market rounds, and a descriptive check comparing checked combinations to their parts.",
   detail:
-    "Counts cover finished batches only. Unreserved subtotals for round one and round two reflect the initial split screen pending independent full-record reconciliation. Individual market names, identifiers, and single grades stay off this page.",
+    "Counts cover finished batches only. Unreserved subtotals for round one and round two reflect the initial split screen pending independent full-record reconciliation. Reader likes, skips, and card thumbs already tune what one person sees next or retire unpopular game cards, while global market-picking and grouping models do not yet train or score on those everyday play and feed signals. Individual market names, identifiers, and single grades stay off this page.",
   roundsHeading: "Combination rounds",
   unreservedNote:
     "Note: round one and round two unreserved subtotals reflect the initial split screen pending independent full-record reconciliation.",
