@@ -4491,9 +4491,15 @@ async def list_unified_label_batches(
         extra_specs.extend(await guess_ideas.specs(db, allowed_categories))
     access = account_access_level(request)
     if access == "owner":
+        if cu_inbox is True:
+            uid = _label_owner(request)
+            extra_specs.extend(
+                await drafts.listing(
+                    db, uid, completed, plain_singles_only=fun_compare is not True
+                )
+            )
         if cu_inbox is True and fun_compare is True:
             uid = _label_owner(request)
-            extra_specs.extend(await drafts.listing(db, uid, completed))
             try:
                 picks = await fresh_picks.load(db)
             except fresh_picks.Incomplete:

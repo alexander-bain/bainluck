@@ -328,3 +328,91 @@ async def test_explicit_owner_account_and_independent_batch_history(setup, monke
         assert (await c.post(WRITE, json=vote(1))).status_code == 403
     assert (await upload(invented(2))).status_code == 503
     assert db.query(RankingGrade).count() == 1
+
+
+@pytest.mark.asyncio
+async def test_native_cu_inbox_lists_plain_singles_without_fun_compare(setup, monkeypatch):
+    """Decision 880 (B 7891399573 / Checker 7891436471): iOS ?cu_inbox=1 sees plain-singles
+    draft batches identically to web, withholds multi-row group layouts, and keeps
+    fresh_picks/fun_choices gated behind fun_compare=1."""
+    db, _, _ = setup
+    plain_batch_id = "label-drafts-plain-singles"
+    plain_batch = {
+        "batch_id": plain_batch_id,
+        "drafts": [
+            {
+                "draft_id": f"plain-{i}",
+                "card": {
+                    "prompt_text": f"Will Harbor City open pier {i} this spring?",
+                    "sub_text": "",
+                    "category": "culture",
+                    "preview_rows": [],
+                },
+            }
+            for i in range(4)
+        ],
+    }
+    group_batch = invented(2)
+    assert (await upload(plain_batch)).status_code == 200
+    assert (await upload(group_batch)).status_code == 200
+
+    picks_mock = AsyncMock(wraps=routes.fresh_picks.load)
+    choices_mock = AsyncMock(wraps=routes.choice_service.load)
+    monkeypatch.setattr(routes.fresh_picks, "load", picks_mock)
+    monkeypatch.setattr(routes.choice_service, "load", choices_mock)
+
+    native_url = ROOT + "/batches?cu_inbox=1"
+    async with client("o") as c:
+        for completed_count in (0, 2, 4):
+            if completed_count > 0:
+                start = completed_count - 2
+                for i in range(start, completed_count):
+                    assert (
+                        await c.post(
+                            WRITE,
+                            json={
+                                "batch_id": plain_batch_id,
+                                "item_key": f"plain-{i}",
+                                "position": i + 1,
+                                "answer": VALUE[i % 5],
+                            },
+                        )
+                    ).status_code == 200
+
+            picks_mock.reset_mock()
+            choices_mock.reset_mock()
+            native_res = await c.get(native_url)
+            assert native_res.status_code == 200
+            assert picks_mock.call_count == 0
+            assert choices_mock.call_count == 0
+            native_batches = native_res.json()["batches"]
+            native_order_ids = [o["id"] for o in native_res.json()["inbox_order"]]
+            native_plain = [b for b in native_batches if b["batch_id"] == plain_batch_id]
+            assert len(native_plain) == 1
+            assert native_order_ids.count(plain_batch_id) == 1
+            assert BATCH not in native_order_ids
+            assert native_plain[0]["completed_count"] == completed_count
+            assert native_plain[0]["total_items"] == 4
+            assert not [b for b in native_batches if b["batch_id"] == BATCH]
+
+            web_res = await c.get(LIST)
+            assert web_res.status_code == 200
+            assert picks_mock.call_count == 1
+            assert choices_mock.call_count == 1
+            web_batches = web_res.json()["batches"]
+            web_plain = [b for b in web_batches if b["batch_id"] == plain_batch_id]
+            assert len(web_plain) == 1
+            assert web_plain[0]["completed_count"] == native_plain[0]["completed_count"]
+            assert web_plain[0]["total_items"] == native_plain[0]["total_items"]
+            assert web_plain[0]["title"] == native_plain[0]["title"]
+            assert len([b for b in web_batches if b["batch_id"] == BATCH]) == 1
+
+    # Non-owner roles still see zero drafts on native and web list queries.
+    for role in ("h", "a"):
+        async with client(role) as c:
+            for url in (native_url, LIST):
+                res = await c.get(url)
+                ids = [b["batch_id"] for b in res.json().get("batches", [])] if res.status_code == 200 else []
+                assert plain_batch_id not in ids
+                assert BATCH not in ids
+    assert db.query(RankingGrade).count() == 4
