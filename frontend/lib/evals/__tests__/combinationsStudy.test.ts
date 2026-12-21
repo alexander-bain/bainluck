@@ -237,4 +237,21 @@ describe("loadCombinationsStudy", () => {
     badW5Cumulative.wave_five_prospective.cumulative_cards = 500;
     expect(loadCombinationsStudy(badW5Cumulative)).toBeNull();
   });
+
+  it("rejects top_twenty blocks whose total is not exactly 20", () => {
+    const cases: Array<{ total: number; great: number; keep: number; dull: number }> = [
+      { total: 1, great: 1, keep: 0, dull: 0 },
+      { total: 19, great: 8, keep: 6, dull: 5 },
+      { total: 21, great: 8, keep: 7, dull: 6 },
+    ];
+    for (const block of cases) {
+      const badW3 = cloneRaw();
+      badW3.wave_three_prospective.discover.ranking.top_twenty = block;
+      expect(loadCombinationsStudy(badW3)).toBeNull();
+
+      const badW4 = cloneRaw();
+      badW4.wave_four_prospective.discover.ranking.top_twenty = block;
+      expect(loadCombinationsStudy(badW4)).toBeNull();
+    }
+  });
 });

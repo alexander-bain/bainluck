@@ -838,12 +838,12 @@ export const COMBINATIONS_COPY = {
       "Model-only scores exclude shuffled comparison combinations so controls cannot inflate separation. The linear combination ranker over-weighted standalone part appeal, so that weight is being dropped for the next wave.",
     statRubricGreatModel: "Second-pass rubric, Great (model only, controls excluded)",
     statRubricPlayableModel: "Second-pass rubric, Great or Keep (model only, controls excluded)",
-    statRubricPlayableTopThirty: "Second-pass rubric, Great or Keep (top picks only)",
+    statRubricGreatTopThirty: "Second-pass rubric, Great only (top picks arm, controls excluded)",
     statRubricGreatAll: "Second-pass rubric, Great (all cards, including controls)",
     statRubricPlayableAll: "Second-pass rubric, Great or Keep (all cards, including controls)",
     statLinearGreatModel: "Linear ranker, Great (model only, controls excluded)",
     statLinearPlayableModel: "Linear ranker, Great or Keep (model only, controls excluded)",
-    statLinearPlayableTopThirty: "Linear ranker, Great or Keep (top picks only)",
+    statLinearGreatTopThirty: "Linear ranker, Great only (top picks arm, controls excluded)",
     statLinearGreatAll: "Linear ranker, Great (all cards, including controls)",
     statLinearPlayableAll: "Linear ranker, Great or Keep (all cards, including controls)",
     familiesHeading: "Model combinations by idea type",
@@ -904,6 +904,8 @@ export const COMBINATIONS_COPY = {
     trajectoryWaveThree: "Wave three",
     trajectoryWaveFour: "Wave four",
     trajectoryWaveFive: "Wave five",
+    auditPendingNote:
+      "Aggregate arithmetic and source citations are checked; independent audit of the original frozen forecast records and display joins for waves three through five remains pending.",
     sourceLinkLabel: "Wave five aggregate readback",
   },
 } as const;

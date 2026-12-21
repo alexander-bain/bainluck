@@ -759,8 +759,8 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
                   <dd className="text-text-primary font-medium">{f4.dec(w4c.ranking.rubric_auc_playable_model)}</dd>
                 </div>
                 <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
-                  <dt className="text-micro text-text-secondary">{W4.statRubricPlayableTopThirty}</dt>
-                  <dd className="text-text-primary font-medium">{f4.dec(w4c.ranking.rubric_auc_playable_top30)}</dd>
+                  <dt className="text-micro text-text-secondary">{W4.statRubricGreatTopThirty}</dt>
+                  <dd className="text-text-primary font-medium">{f4.dec(w4c.ranking.rubric_auc_great_top30)}</dd>
                 </div>
                 <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
                   <dt className="text-micro text-text-secondary">{W4.statRubricGreatAll}</dt>
@@ -779,8 +779,8 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
                   <dd className="text-text-primary font-medium">{f4.dec(w4c.ranking.linear_auc_playable_model)}</dd>
                 </div>
                 <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
-                  <dt className="text-micro text-text-secondary">{W4.statLinearPlayableTopThirty}</dt>
-                  <dd className="text-text-primary font-medium">{f4.dec(w4c.ranking.linear_auc_playable_top30)}</dd>
+                  <dt className="text-micro text-text-secondary">{W4.statLinearGreatTopThirty}</dt>
+                  <dd className="text-text-primary font-medium">{f4.dec(w4c.ranking.linear_auc_great_top30)}</dd>
                 </div>
                 <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
                   <dt className="text-micro text-text-secondary">{W4.statLinearGreatAll}</dt>
@@ -1159,6 +1159,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
             {f5.num(w5d.ranking.great_outside_old_screen)} = {f5.num(legacyMissedTotal)} {W3.ofWord}{" "}
             {f5.num(legacyGreatTotal)} ({f5.pct(legacyMissedTotal, legacyGreatTotal)})
           </p>
+          <p className="text-micro text-text-secondary">{W5.auditPendingNote}</p>
         </div>
 
         <p className="flex flex-wrap gap-x-3 gap-y-1 text-caption text-text-secondary">

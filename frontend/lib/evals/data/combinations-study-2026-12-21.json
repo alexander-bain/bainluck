@@ -119,12 +119,12 @@
       "ranking": {
         "rubric_auc_great_model": 0.815,
         "rubric_auc_playable_model": 0.715,
-        "rubric_auc_playable_top30": 0.724,
+        "rubric_auc_great_top30": 0.724,
         "rubric_auc_great_all": 0.855,
         "rubric_auc_playable_all": 0.792,
         "linear_auc_great_model": 0.613,
         "linear_auc_playable_model": 0.587,
-        "linear_auc_playable_top30": 0.069,
+        "linear_auc_great_top30": 0.069,
         "linear_auc_great_all": 0.695,
         "linear_auc_playable_all": 0.699
       },

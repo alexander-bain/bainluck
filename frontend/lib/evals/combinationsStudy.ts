@@ -202,12 +202,12 @@ export interface WaveFourComboProspective {
   ranking: {
     rubric_auc_great_model: number;
     rubric_auc_playable_model: number;
-    rubric_auc_playable_top30: number;
+    rubric_auc_great_top30: number;
     rubric_auc_great_all: number;
     rubric_auc_playable_all: number;
     linear_auc_great_model: number;
     linear_auc_playable_model: number;
-    linear_auc_playable_top30: number;
+    linear_auc_great_top30: number;
     linear_auc_great_all: number;
     linear_auc_playable_all: number;
   };
@@ -458,7 +458,7 @@ function isWaveThreeDiscover(row: unknown): row is WaveThreeDiscoverProspective 
   }
   if (row.ranking.exact_total !== row.overall.total) return false;
   if (!count(row.ranking.exact_correct, row.ranking.exact_total)) return false;
-  if (!isSinglesRound(row.ranking.top_twenty)) return false;
+  if (!isSinglesRound(row.ranking.top_twenty) || row.ranking.top_twenty.total !== 20) return false;
   if (
     row.ranking.top_twenty.total > row.overall.total ||
     row.ranking.top_twenty.great > row.overall.great ||
@@ -619,7 +619,7 @@ function isWaveFourDiscover(row: unknown): row is WaveFourDiscoverProspective {
   }
   if (row.ranking.exact_total !== row.overall.total) return false;
   if (!count(row.ranking.exact_correct, row.ranking.exact_total)) return false;
-  if (!isSinglesRound(row.ranking.top_twenty)) return false;
+  if (!isSinglesRound(row.ranking.top_twenty) || row.ranking.top_twenty.total !== 20) return false;
   if (
     row.ranking.top_twenty.total > row.overall.total ||
     row.ranking.top_twenty.great > row.overall.great ||
@@ -686,12 +686,12 @@ function isWaveFourCombos(row: unknown): row is WaveFourComboProspective {
     !exactFields(row.ranking, [
       "rubric_auc_great_model",
       "rubric_auc_playable_model",
-      "rubric_auc_playable_top30",
+      "rubric_auc_great_top30",
       "rubric_auc_great_all",
       "rubric_auc_playable_all",
       "linear_auc_great_model",
       "linear_auc_playable_model",
-      "linear_auc_playable_top30",
+      "linear_auc_great_top30",
       "linear_auc_great_all",
       "linear_auc_playable_all",
     ])
@@ -701,12 +701,12 @@ function isWaveFourCombos(row: unknown): row is WaveFourComboProspective {
   if (
     !isUnitFloat(row.ranking.rubric_auc_great_model) ||
     !isUnitFloat(row.ranking.rubric_auc_playable_model) ||
-    !isUnitFloat(row.ranking.rubric_auc_playable_top30) ||
+    !isUnitFloat(row.ranking.rubric_auc_great_top30) ||
     !isUnitFloat(row.ranking.rubric_auc_great_all) ||
     !isUnitFloat(row.ranking.rubric_auc_playable_all) ||
     !isUnitFloat(row.ranking.linear_auc_great_model) ||
     !isUnitFloat(row.ranking.linear_auc_playable_model) ||
-    !isUnitFloat(row.ranking.linear_auc_playable_top30) ||
+    !isUnitFloat(row.ranking.linear_auc_great_top30) ||
     !isUnitFloat(row.ranking.linear_auc_great_all) ||
     !isUnitFloat(row.ranking.linear_auc_playable_all)
   ) {
