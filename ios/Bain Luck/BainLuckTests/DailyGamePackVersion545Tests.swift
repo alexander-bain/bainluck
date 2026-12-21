@@ -2115,6 +2115,182 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             XCTFail("Expected .sent for pending group Y retry, got \(outcome)")
         }
     }
+
+    // MARK: - Checker 7911210863 regressions (`AUTO_READBACK_CONFLICT`, `lastAcceptedBoard` lifecycle)
+
+    func testAutoSenderAcceptedBoardSnapshotSurvivesGroupSwitchAndRejectsConflicts() async {
+        func makeBoard(
+            groupCode: String,
+            packVersion: String?,
+            entryId: Int = 777,
+            nickname: String = "Casey",
+            points: Int = 180,
+            stepPoints: [Int] = [60, 60, 60]
+        ) -> DailyGameGroupBoardResponse12619 {
+            DailyGameGroupBoardResponse12619(
+                day: "2026-12-21",
+                editionCode: "2026-12-21",
+                groupCode: groupCode,
+                entries: [
+                    DailyGameGroupBoardEntry12619(
+                        entryId: entryId,
+                        nickname: nickname,
+                        answers: [0, 1, 64],
+                        stepTimes: [10, 12, 14],
+                        points: points,
+                        stepPoints: stepPoints,
+                        totalTimeSeconds: 36
+                    )
+                ],
+                entryId: entryId,
+                entryKey: "key-\(entryId)",
+                packVersion: packVersion
+            )
+        }
+
+        let accepted = makeBoard(groupCode: "auto545grp", packVersion: "pv-v1", entryId: 777, nickname: "Casey", points: 180, stepPoints: [60, 60, 60])
+        let otherGroup = makeBoard(groupCode: "other545gr", packVersion: "pv-v1", entryId: 901, nickname: "Robin", points: 120, stepPoints: [40, 40, 40])
+        let store = makeIsolatedStore()
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: makeIsolatedTracker(),
+            submitter: { _, _ in accepted },
+            codeGenerator: { "auto545grp" },
+            playerNumberGenerator: { 4701 }
+        )
+
+        let outcome = await sender.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            preferredNickname: "Casey",
+            incomingGroupCode: "auto545grp",
+            packVersion: "pv-v1"
+        )
+        guard case .sent(let syncedCode, let syncedNickname, let explicitEntryId) = outcome else {
+            XCTFail("Expected .sent, got \(outcome)")
+            return
+        }
+        XCTAssertEqual(sender.lastAcceptedBoard, accepted)
+
+        var nextLoad = otherGroup
+        let groupVM = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in nextLoad },
+            submitter: { _, _ in accepted }
+        )
+        groupVM.recordConfirmedSelfSnapshot(
+            board: accepted,
+            entryId: explicitEntryId,
+            nickname: syncedNickname
+        )
+
+        // Switching to another group and back must NOT drop the confirmed snapshot for auto545grp.
+        await groupVM.load(groupCode: "other545gr", day: "2026-12-21")
+        XCTAssertEqual(groupVM.state, .loaded(otherGroup))
+        XCTAssertNil(groupVM.refreshError)
+
+        let conflicts: [(String, DailyGameGroupBoardResponse12619)] = [
+            ("equalTotalAlteredSteps", makeBoard(groupCode: syncedCode, packVersion: "pv-v1", points: 180, stepPoints: [50, 70, 60])),
+            ("higherTotal", makeBoard(groupCode: syncedCode, packVersion: "pv-v1", points: 200, stepPoints: [70, 70, 60])),
+            ("lowerTotal", makeBoard(groupCode: syncedCode, packVersion: "pv-v1", points: 150, stepPoints: [50, 50, 50])),
+            ("versionMismatch", makeBoard(groupCode: syncedCode, packVersion: "pv-v2", points: 180, stepPoints: [60, 60, 60])),
+        ]
+        for (label, badBoard) in conflicts {
+            nextLoad = badBoard
+            await groupVM.load(groupCode: syncedCode, day: "2026-12-21")
+            XCTAssertEqual(
+                groupVM.state,
+                .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage),
+                "[\(label)] conflicting read after group switch must fail rather than load bad board or stay stuck loading"
+            )
+            XCTAssertEqual(
+                groupVM.refreshError,
+                DailyGameGroupBoardViewModel12619.dailyPackChangedMessage,
+                "[\(label)] expected conflict refreshError"
+            )
+        }
+
+        // Aligned read loads cleanly.
+        nextLoad = accepted
+        await groupVM.load(groupCode: syncedCode, day: "2026-12-21")
+        XCTAssertEqual(groupVM.state, .loaded(accepted))
+        XCTAssertNil(groupVM.refreshError)
+
+        // While already loaded for syncedCode, a conflicting read preserves the aligned board.
+        nextLoad = conflicts[0].1
+        await groupVM.load(groupCode: syncedCode, day: "2026-12-21")
+        XCTAssertEqual(groupVM.state, .loaded(accepted))
+        XCTAssertEqual(groupVM.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+
+        // invalidatePendingSubmissions clears both lastAcceptedBoard and confirmedSelfSnapshots.
+        sender.invalidatePendingSubmissions()
+        XCTAssertNil(sender.lastAcceptedBoard)
+
+        groupVM.invalidatePendingSubmissions()
+        nextLoad = conflicts[3].1
+        await groupVM.load(groupCode: syncedCode, day: "2026-12-21")
+        XCTAssertEqual(groupVM.state, .loaded(conflicts[3].1))
+        XCTAssertNil(groupVM.refreshError)
+    }
+
+    func testAutoSenderInvalidatesLastAcceptedBoardAndMatchesExplicitEntryId() async {
+        let boardWithTwoEntries = DailyGameGroupBoardResponse12619(
+            day: "2026-12-21",
+            editionCode: "2026-12-21",
+            groupCode: "id545match",
+            entries: [
+                DailyGameGroupBoardEntry12619(
+                    entryId: 101,
+                    nickname: "Other",
+                    answers: [1, 0, 10],
+                    stepTimes: [5, 5, 5],
+                    points: 40,
+                    stepPoints: [20, 10, 10],
+                    totalTimeSeconds: 15
+                ),
+                DailyGameGroupBoardEntry12619(
+                    entryId: 202,
+                    nickname: "Casey",
+                    answers: [0, 1, 64],
+                    stepTimes: [10, 12, 14],
+                    points: 180,
+                    stepPoints: [60, 60, 60],
+                    totalTimeSeconds: 36
+                ),
+            ],
+            entryId: 202,
+            entryKey: "key-202",
+            packVersion: "pv-v1"
+        )
+        let renamedConflict = DailyGameGroupBoardResponse12619(
+            day: "2026-12-21",
+            editionCode: "2026-12-21",
+            groupCode: "id545match",
+            entries: [
+                boardWithTwoEntries.entries[0],
+                DailyGameGroupBoardEntry12619(
+                    entryId: 202,
+                    nickname: "Casey",
+                    answers: [0, 1, 64],
+                    stepTimes: [10, 12, 14],
+                    points: 180,
+                    stepPoints: [55, 65, 60],
+                    totalTimeSeconds: 36
+                ),
+            ],
+            entryId: 202,
+            entryKey: "key-202",
+            packVersion: "pv-v1"
+        )
+        let vm = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in renamedConflict },
+            submitter: { _, _ in boardWithTwoEntries }
+        )
+        vm.recordConfirmedSelfSnapshot(board: boardWithTwoEntries, entryId: 202, nickname: "")
+        await vm.load(groupCode: "id545match", day: "2026-12-21")
+        XCTAssertEqual(vm.state, .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage))
+        XCTAssertEqual(vm.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {

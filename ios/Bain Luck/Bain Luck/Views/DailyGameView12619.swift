@@ -2422,7 +2422,7 @@ struct DailyGameView12619: View {
                     Button("Retry posting my score") {
                         Task { await autoSyncFinishedBoard(pack: pack, isExplicitRetry: true) }
                     }
-                    .disabled(isPostingFinishedScore || isPreparingChallenge)
+                    .disabled(isPostingFinishedScore || isPreparingChallenge || groupBoardVM.isSubmitting)
                     .frame(minHeight: 44, alignment: .leading)
                 }
                 .accessibilityIdentifier("dailyGame12619.boardPostErrorSection")
@@ -3175,7 +3175,7 @@ struct DailyGameView12619: View {
                     .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(groupBoardVM.isSubmitting || isPostingFinishedScore)
+            .disabled(groupBoardVM.isSubmitting || isPostingFinishedScore || isPreparingChallenge)
             .accessibilityIdentifier("dailyGame12619.groupBoard.addScore")
         }
         .padding(14)
@@ -3192,7 +3192,13 @@ struct DailyGameView12619: View {
 
     @MainActor
     private func addPendingGameToBoard858A(groupCode targetCode: String) async {
-        guard !vm.isPracticeReplay, let pack = vm.pack else { return }
+        guard !vm.isPracticeReplay,
+              !isPostingFinishedScore,
+              !isPreparingChallenge,
+              !groupBoardVM.isSubmitting,
+              let pack = vm.pack else { return }
+        isPostingFinishedScore = true
+        defer { isPostingFinishedScore = false }
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         groupBoardVM.clearSubmissionError()
@@ -4149,7 +4155,7 @@ struct DailyGameView12619: View {
     @MainActor
     private func saveNameAndSendChallenge15642() async {
         guard !vm.isPracticeReplay else { return }
-        guard !isPreparingChallenge, !isPostingFinishedScore else { return }
+        guard !isPreparingChallenge, !isPostingFinishedScore, !groupBoardVM.isSubmitting else { return }
         guard let pack = vm.pack else { return }
         guard DailyGameChallengeLink639A.isAllowedNicknameChars(sendNameDraft15642),
               DailyGameChallengeLink639A.cleanNickname(sendNameDraft15642) != nil else {
@@ -4477,8 +4483,8 @@ struct DailyGameView12619: View {
 
     @MainActor
     func autoSyncFinishedBoard(pack: DailyGamePack12619, isExplicitRetry: Bool = false) async {
-        guard vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
-        guard !vm.isPracticeReplay, !isPostingFinishedScore, !isPreparingChallenge else { return }
+        guard isExplicitRetry || vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
+        guard !vm.isPracticeReplay, !isPostingFinishedScore, !isPreparingChallenge, !groupBoardVM.isSubmitting else { return }
         isPostingFinishedScore = true
         defer { isPostingFinishedScore = false }
         let dayPT = vm.edition?.day ?? pack.id
@@ -4569,6 +4575,16 @@ struct DailyGameView12619: View {
             }
             return false
         }()
+        if !wasAlreadySent,
+           let acceptedBoard = boardAutoSender.lastAcceptedBoard,
+           acceptedBoard.groupCode == syncedCode,
+           acceptedBoard.day == dayPT {
+            groupBoardVM.recordConfirmedSelfSnapshot(
+                board: acceptedBoard,
+                entryId: explicitEntryId,
+                nickname: syncedNickname ?? ""
+            )
+        }
         if !wasAlreadySent || !hasLoadedGroupBoardForDay {
             await groupBoardVM.load(groupCode: syncedCode, day: dayPT)
         }
@@ -4746,7 +4762,7 @@ struct DailyGameView12619: View {
     @MainActor
     private func runChallengeSend(usingName rawName: String, persistExplicitName: Bool = true) async {
         guard !vm.isPracticeReplay else { return }
-        guard !isPreparingChallenge, !isPostingFinishedScore else { return }
+        guard !isPreparingChallenge, !isPostingFinishedScore, !groupBoardVM.isSubmitting else { return }
         guard let pack = vm.pack else { return }
         challengeShareFailed = false
         isPreparingChallenge = true

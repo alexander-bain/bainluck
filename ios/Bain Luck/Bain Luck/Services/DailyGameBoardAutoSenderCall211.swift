@@ -53,10 +53,12 @@ final class DailyGameBoardAutoSenderCall211 {
     private let playerNumberGenerator: () -> Int
     private var inFlightKeys: Set<String> = []
     private var sendGeneration: Int = 0
+    private(set) var lastAcceptedBoard: DailyGameGroupBoardResponse12619?
 
     func invalidatePendingSubmissions() {
         sendGeneration += 1
         inFlightKeys.removeAll()
+        lastAcceptedBoard = nil
     }
 
     init(
@@ -157,6 +159,7 @@ final class DailyGameBoardAutoSenderCall211 {
                 let finalNickname = DailyGameChallengeLink639A.cleanNickname(matched?.nickname)
                     ?? candidateNickname
                 let resolvedEntryId = matched?.entryId ?? board.entryId
+                lastAcceptedBoard = board
                 store.recordSubmitted(
                     groupCode: code,
                     dayPT: trimmedDay,

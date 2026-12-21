@@ -33,7 +33,11 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
 
     private var lastSubmitHTTPStatusCode: Int?
     private(set) var submitGeneration: Int = 0
-    private var confirmedSelfSnapshot: ConfirmedSelfBoardSnapshot545?
+    private var confirmedSelfSnapshots: [String: ConfirmedSelfBoardSnapshot545] = [:]
+
+    private static func snapshotKey(groupCode: String, day: String) -> String {
+        "\(groupCode)|\(day)"
+    }
 
     typealias EntryRenamer = @Sendable (String, Int, String, String) async throws -> DailyGameGroupBoardResponse12619
 
@@ -82,10 +86,6 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         isSubmitting = false
         let currentRequest = requestNumber
         let requestedDay = day ?? DailyGameBadge625A.pacificDayString(for: nowProvider())
-        if let confirmed = confirmedSelfSnapshot,
-           confirmed.groupCode != groupCode || confirmed.day != requestedDay {
-            confirmedSelfSnapshot = nil
-        }
         requestedBoard = (groupCode, requestedDay)
         guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
             isRefreshing = false
@@ -111,8 +111,12 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         do {
             let board = try await loader(groupCode, requestedDay)
             guard currentRequest == requestNumber else { return }
-            if Self.isConflictingLaterBoardRead545(incoming: board, confirmed: confirmedSelfSnapshot) {
+            let confirmed = confirmedSelfSnapshots[Self.snapshotKey(groupCode: groupCode, day: requestedDay)]
+            if Self.isConflictingLaterBoardRead545(incoming: board, confirmed: confirmed) {
                 refreshError = Self.dailyPackChangedMessage
+                if !hasExistingBoardForGroup {
+                    state = .failed(Self.dailyPackChangedMessage)
+                }
                 return
             }
             state = .loaded(board)
@@ -680,10 +684,10 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         submissionError = nil
         lastSubmitWasNameRefusal = false
         lastSubmitWasPackChanged = false
-        confirmedSelfSnapshot = nil
+        confirmedSelfSnapshots.removeAll()
     }
 
-    private func recordConfirmedSelfSnapshot(
+    func recordConfirmedSelfSnapshot(
         board: DailyGameGroupBoardResponse12619,
         entryId: Int?,
         nickname: String
@@ -695,7 +699,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             return entry.nickname.caseInsensitiveCompare(nickname) == .orderedSame
         }
         guard let matched else { return }
-        confirmedSelfSnapshot = ConfirmedSelfBoardSnapshot545(
+        confirmedSelfSnapshots[Self.snapshotKey(groupCode: board.groupCode, day: board.day)] = ConfirmedSelfBoardSnapshot545(
             groupCode: board.groupCode,
             day: board.day,
             packVersion: board.packVersion,
