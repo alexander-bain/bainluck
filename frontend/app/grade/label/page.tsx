@@ -258,6 +258,28 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       total_items: totalItems,
     });
   };
+  const maxPrivateDraftProgressRef = useRef<
+    Map<string, { completed_count: number; total_items: number }>
+  >(new Map());
+  const recordPrivateDraftProgress = (
+    graderKey: string | null,
+    batchId: string,
+    completedCount: number,
+    totalItems: number,
+  ) => {
+    if (!graderKey || !batchId.startsWith("label-drafts-")) return;
+    const mapKey = `${graderKey}\0${batchId}`;
+    const prev = maxPrivateDraftProgressRef.current.get(mapKey);
+    const nextCompleted = prev ? Math.max(prev.completed_count, completedCount) : completedCount;
+    maxPrivateDraftProgressRef.current.set(mapKey, {
+      completed_count: Math.min(totalItems, nextCompleted),
+      total_items: totalItems,
+    });
+  };
+  const getMaxPrivateDraftProgress = (graderKey: string | null, batchId: string) => {
+    if (!graderKey || !batchId.startsWith("label-drafts-")) return undefined;
+    return maxPrivateDraftProgressRef.current.get(`${graderKey}\0${batchId}`);
+  };
   const activeDetailRef = useRef<{
     batchId: string;
     grader: string | null;
@@ -316,7 +338,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
   // Returning to the inbox or opening another set invalidates late totals and errors.
   const summaryRequest = useRef(0);
-  useEffect(() => () => { summaryRequest.current += 1; detailRequest.current += 1; saveRequest.current += 1; inFlightDetailBatchIdRef.current = null; listedProgressByBatchRef.current.clear(); listedProgressGraderRef.current = null; verifiedIdeasProgressRef.current.clear(); }, []);
+  useEffect(() => () => { summaryRequest.current += 1; detailRequest.current += 1; saveRequest.current += 1; inFlightDetailBatchIdRef.current = null; listedProgressByBatchRef.current.clear(); listedProgressGraderRef.current = null; verifiedIdeasProgressRef.current.clear(); maxPrivateDraftProgressRef.current.clear(); }, []);
   const [nameInput, setNameInput] = useState("");
   const [expert, setExpert] = useState(false);
   const effectiveExpert = isAccountLabeler
@@ -711,6 +733,26 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             if (verifiedEntry) {
               completedCount = Math.max(verifiedEntry.completed_count, b.completed_count);
             }
+          } else if (b.batch_id.startsWith("label-drafts-")) {
+            if (refreshedListGrader) {
+              recordPrivateDraftProgress(
+                refreshedListGrader,
+                b.batch_id,
+                b.completed_count,
+                b.total_items,
+              );
+              const maxEntry = getMaxPrivateDraftProgress(refreshedListGrader, b.batch_id);
+              if (maxEntry) {
+                completedCount = Math.max(maxEntry.completed_count, b.completed_count);
+              }
+            } else {
+              const prevEntry = sameListedGrader
+                ? listedProgressByBatchRef.current.get(b.batch_id)
+                : undefined;
+              if (prevEntry) {
+                completedCount = Math.max(prevEntry.completed_count, b.completed_count);
+              }
+            }
           } else {
             const prevEntry = sameListedGrader
               ? listedProgressByBatchRef.current.get(b.batch_id)
@@ -946,6 +988,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         privateDraftOwnerRef.current?.batchId === batchDetail.batch_id
           ? privateDraftOwnerRef.current.grader
           : null;
+      const priorMaxEntry = getMaxPrivateDraftProgress(nextExpected, batchDetail.batch_id);
+      const sameGraderPrevListed =
+        nextExpected && listedProgressGraderRef.current === nextExpected
+          ? listedProgressByBatchRef.current.get(batchDetail.batch_id)
+          : undefined;
+      const highestSeen = Math.max(
+        expectedCompleted,
+        priorMaxEntry?.completed_count ?? 0,
+        sameGraderPrevListed?.completed_count ?? 0,
+      );
+      if (entry && nextExpected) {
+        recordPrivateDraftProgress(
+          nextExpected,
+          batchDetail.batch_id,
+          entry.completed_count,
+          entry.total_items,
+        );
+      }
       if (
         !nextExpected ||
         (existingOwner !== null && nextExpected !== existingOwner) ||
@@ -953,6 +1013,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         entry.total_items !== batchDetail.total_items ||
         entry.completed_count >= entry.total_items ||
         entry.completed_count !== expectedCompleted ||
+        entry.completed_count < highestSeen ||
         !currentItemKey
       ) {
         privateDraftRecoveryBlockedRef.current = true;
@@ -969,7 +1030,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const currentPosition = batchDetail.items[itemIdx]?.position;
       const freshMatchesBatch = freshDetail?.batch_id === batchDetail.batch_id;
       const freshMatchesTotal = freshDetail?.total_items === batchDetail.total_items;
-      const freshMatchesCompleted = freshDetail?.already_completed === expectedCompleted;
+      const freshMatchesCompleted =
+        freshDetail?.already_completed === expectedCompleted &&
+        freshDetail.already_completed >= highestSeen;
       const freshMatchesCurrent =
         freshItems[0]?.item_key === currentItemKey &&
         freshItems[0]?.position === currentPosition;
@@ -981,6 +1044,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             grader ?? "",
           )
         : null;
+      if (freshDetail && freshExpected) {
+        recordPrivateDraftProgress(
+          freshExpected,
+          batchDetail.batch_id,
+          freshDetail.already_completed,
+          freshDetail.total_items,
+        );
+      }
       if (
         !freshMatchesBatch ||
         !freshMatchesTotal ||
@@ -1555,21 +1626,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setUncertainIdeasItemKey(null);
         setReconcilingIdeasSave(false);
         setReconcileNotice(preservedNoteNotSavedNotice);
-        if (detail.batch_id.startsWith("label-drafts-") && detail.items.length > 0) {
-          const latestListed = listedProgressByBatchRef.current.get(detail.batch_id);
-          const detailCompleted = detail.already_completed ?? 0;
-          if (
-            latestListed &&
-            (latestListed.total_items !== detail.total_items ||
-              latestListed.completed_count >= latestListed.total_items ||
-              latestListed.completed_count > detailCompleted)
-          ) {
-            setBatchDetail(null);
-            setStage("intro");
-            setError("This set changed. Reopen it from the inbox.");
-            return;
-          }
-        }
         const openedPrivateDraftOwner = detail.batch_id.startsWith("label-drafts-")
           ? resolvePrivateDraftExpectedGrader(
               detail,
@@ -1578,6 +1634,35 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               cleanName,
             )
           : null;
+        if (detail.batch_id.startsWith("label-drafts-") && detail.items.length > 0) {
+          const latestListed = listedProgressByBatchRef.current.get(detail.batch_id);
+          const detailCompleted = detail.already_completed ?? 0;
+          const priorMax = getMaxPrivateDraftProgress(openedPrivateDraftOwner, detail.batch_id);
+          const highestListedOrSeen = Math.max(
+            latestListed?.completed_count ?? 0,
+            priorMax?.completed_count ?? 0,
+          );
+          if (
+            (latestListed &&
+              (latestListed.total_items !== detail.total_items ||
+                latestListed.completed_count >= latestListed.total_items)) ||
+            highestListedOrSeen > detailCompleted ||
+            highestListedOrSeen >= detail.total_items
+          ) {
+            setBatchDetail(null);
+            setStage("intro");
+            setError("This set changed. Reopen it from the inbox.");
+            return;
+          }
+          if (openedPrivateDraftOwner) {
+            recordPrivateDraftProgress(
+              openedPrivateDraftOwner,
+              detail.batch_id,
+              detailCompleted,
+              detail.total_items,
+            );
+          }
+        }
         privateDraftOwnerRef.current = openedPrivateDraftOwner
           ? { batchId: detail.batch_id, grader: openedPrivateDraftOwner }
           : null;
@@ -2274,6 +2359,14 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           return;
         }
         const nextIdx = itemIdx + 1;
+        if (isPrivateDraft && originalExpectedGrader) {
+          recordPrivateDraftProgress(
+            originalExpectedGrader,
+            batchDetail.batch_id,
+            batchDetail.already_completed + nextIdx,
+            batchDetail.total_items,
+          );
+        }
         let verifiedPrivateDraftSummary: UnifiedLabelSummaryResponse | null = null;
         if (isPrivateDraft && nextIdx >= batchDetail.items.length) {
           if (!matchesOriginalPrivateDraftIdentity()) {
