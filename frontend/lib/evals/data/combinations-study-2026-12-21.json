@@ -1,0 +1,20 @@
+{
+  "as_of": "2026-12-21",
+  "rounds": {
+    "first_try": { "total": 50, "great": 0, "keep": 4, "fix": 0, "dull": 41, "drop": 5 },
+    "round_one": { "total": 50, "great": 14, "keep": 17, "fix": 2, "dull": 17, "drop": 0, "unreserved_total": 30, "unreserved_great": 9, "unreserved_keep": 10 },
+    "round_two": { "total": 50, "great": 16, "keep": 29, "fix": 0, "dull": 5, "drop": 0, "unreserved_total": 32, "unreserved_great": 9, "unreserved_keep": 19 }
+  },
+  "component_check": {
+    "checked_combinations": 25,
+    "great_combinations": 16,
+    "great_without_great_part": 7,
+    "great_from_all_dull_parts": 2,
+    "beat_best_part": 8,
+    "matched_or_beat_best_part": 19
+  },
+  "singles_rounds": {
+    "round_one": { "total": 50, "great": 8, "keep": 15, "dull": 27 },
+    "round_two": { "total": 50, "great": 13, "keep": 22, "dull": 15 }
+  }
+}

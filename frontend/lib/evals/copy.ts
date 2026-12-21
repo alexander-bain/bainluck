@@ -206,7 +206,34 @@ export const NEEDS_LIST_COPY = {
       howWeKnow: "A person grades grouped test cards against their strongest single member, and we inspect live groups for strays.",
       example: "Contenders for one award or division winner sit together on a single card instead of crowding the feed one by one.",
     },
-    matching: {
+    combining: {
+    heading: "Finding and combining great markets",
+    lead: "Selected round counts across three rounds of combined cards show more graded Great or Keep and fewer Fix, Dull, or Drop.",
+    legendGreat: "Great",
+    legendKeep: "Keep",
+    legendOther: "Fix, Dull, or Drop",
+    roundLabels: {
+      first_try: "First try",
+      round_one: "Round one",
+      round_two: "Round two",
+    },
+    greatKeepSuffix: "Great or Keep",
+    otherSuffix: "Fix, Dull, or Drop",
+    ofWord: "of",
+    synergyHeading: "Checking each part on its own",
+    synergyNote: "Descriptive check drawing component markets from earlier reviewed grades, not a randomized trial.",
+    synergyBefore: "Out of",
+    synergyMiddleGreat: "Great combinations,",
+    synergyWithoutGreat: "had no Great part on their own, and",
+    synergyAllDull: "came from Dull parts alone.",
+    synergyBeatBefore: "Of",
+    synergyBeatMiddle: "checked combinations,",
+    synergyBeatAfter: "beat their strongest single part, and",
+    synergyMatchedAfter: "matched or beat it.",
+    chartLabel:
+      "Three horizontal bars showing selected round counts for Great and Keep combinations alongside Fix, Dull, and Drop across first try, round one, and round two.",
+  },
+  matching: {
       title: "Matching",
       need: "The same event or market across different sites combines into one view, while different markets stay apart so their numbers never mix.",
       howWeKnow: "We test the matcher on never-seen market pairs across three tries and run real markets against our fixed market list.",
@@ -302,6 +329,7 @@ export const STORY_COPY = {
       "When several sources cover the same outcome, we combine them into one probability: the one you see on each card.",
       "Before a game, betting sites count most, then ESPN's forecast, then our own statistical model, and then, equally, the prediction markets and Major League Baseball's own forecast. During a game the prediction markets, which update fastest, count as much as the betting sites, and an older reading counts for less than a fresh one. When three or more sources cover the same outcome, no single one can decide the number on its own.",
       "We grade every source against what really happened, below. We don't yet grade the combined number itself; it's on our list of what we haven't tested.",
+      "We also combine separate markets into grouped cards when they read better together than apart. The picture below shows selected round counts for those combinations alongside a descriptive check comparing each checked combination to its parts on their own.",
     ],
   },
   comingTrue: {
@@ -353,6 +381,33 @@ export const TOPIC_COPY = {
     kindsPointsUnit: "points",
     kindsLabel:
       "One square per kind of market: green when its probabilities come close to what happened, neutral when a slice has too few outcomes to say or has partly ungraded outcomes, and red when an established slice misses.",
+  },
+  combining: {
+    heading: "Finding and combining great markets",
+    lead: "Selected round counts across three rounds of combined cards show more graded Great or Keep and fewer Fix, Dull, or Drop.",
+    legendGreat: "Great",
+    legendKeep: "Keep",
+    legendOther: "Fix, Dull, or Drop",
+    roundLabels: {
+      first_try: "First try",
+      round_one: "Round one",
+      round_two: "Round two",
+    },
+    greatKeepSuffix: "Great or Keep",
+    otherSuffix: "Fix, Dull, or Drop",
+    ofWord: "of",
+    synergyHeading: "Checking each part on its own",
+    synergyNote: "Descriptive check drawing component markets from earlier reviewed grades, not a randomized trial.",
+    synergyBefore: "Out of",
+    synergyMiddleGreat: "Great combinations,",
+    synergyWithoutGreat: "had no Great part on their own, and",
+    synergyAllDull: "came from Dull parts alone.",
+    synergyBeatBefore: "Of",
+    synergyBeatMiddle: "checked combinations,",
+    synergyBeatAfter: "beat their strongest single part, and",
+    synergyMatchedAfter: "matched or beat it.",
+    chartLabel:
+      "Three horizontal bars showing selected round counts for Great and Keep combinations alongside Fix, Dull, and Drop across first try, round one, and round two.",
   },
   matching: {
     failed: "It failed, so a person still checks every pair it suggests.",
@@ -630,6 +685,48 @@ export const TRUTH_CHIP_MEANING = {
     "Read from a saved record of the last run. It shows the run's date and how long ago that was; after two weeks the age turns amber.",
   reviewed: "A list we keep by hand. The date is the last time we went through it.",
   planned: "Not built yet, so it shows no number. It names what it is waiting on.",
+} as const;
+
+export const COMBINATIONS_COPY = {
+  title: "Finding and combining great markets: full record",
+  lead: "Selected aggregate counts across three rounds of combined cards, the unreserved subset, two single-market rounds, and a descriptive check comparing checked combinations to their parts.",
+  detail:
+    "Counts cover finished batches only. Unreserved subtotals for round one and round two reflect the initial split screen pending independent full-record reconciliation. Individual market names, identifiers, and single grades stay off this page.",
+  roundsHeading: "Combination rounds",
+  unreservedNote:
+    "Note: round one and round two unreserved subtotals reflect the initial split screen pending independent full-record reconciliation.",
+  colRound: "Round",
+  colTotal: "Total",
+  colGreat: "Great",
+  colKeep: "Keep",
+  colFix: "Fix",
+  colDull: "Dull",
+  colDrop: "Drop",
+  colUnreserved: "Unreserved",
+  colUnreservedGreat: "Unreserved Great",
+  colUnreservedKeep: "Unreserved Keep",
+  roundLabels: {
+    first_try: "First try",
+    round_one: "Round one",
+    round_two: "Round two",
+  },
+  none: "—",
+  singlesHeading: "Single-market rounds",
+  singlesLead: "Selected standalone markets graded across two rounds, using the same labels.",
+  componentHeading: "Combination versus parts check",
+  componentLead:
+    "Descriptive check drawing component markets from earlier reviewed grades, not a randomized trial, comparing each checked combination to its strongest single part.",
+  componentLabels: {
+    checkedCombinations: "Checked combinations",
+    greatCombinations: "Great combinations",
+    greatWithoutGreatPart: "Great combinations with no Great part",
+    greatFromAllDullParts: "Great combinations from Dull parts alone",
+    beatBestPart: "Beat strongest single part",
+    matchedOrBeatBestPart: "Matched or beat strongest single part",
+  },
+  sourcesNoteBefore: "Aggregate source comments:",
+  combinationsSourceLink: "Combination rounds and part check",
+  singlesSourceLink: "Single-market rounds",
 } as const;
 
 export const CU_SCORECARD_COPY = {

@@ -180,6 +180,7 @@ describe("/evals S1 renders the shell", () => {
       "forward-record",
       "exam",
       "confusion",
+      "combinations-study",
       "market-understanding",
       "timeline",
       "tests-for-tests",
@@ -332,7 +333,7 @@ describe("/evals S1 renders the shell", () => {
     const listed = Array.from(page.querySelectorAll("[data-source-id]")).map((s) =>
       s.getAttribute("data-source-id")
     );
-    const onPage = ["fun-picks", "exam", "confusion", "market-understanding", "timeline", "forward-record", "test-library", "tests-for-tests", "watchers", "gaps"];
+    const onPage = ["fun-picks", "exam", "confusion", "combinations-study", "market-understanding", "timeline", "forward-record", "test-library", "tests-for-tests", "watchers", "gaps"];
     expect(listed).toEqual(
       EVALS_SOURCES.filter((s) => s.usedBy.some((id) => onPage.includes(id))).map((s) => s.id)
     );

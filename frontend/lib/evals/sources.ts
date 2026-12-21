@@ -14,6 +14,7 @@ export type EvalsSectionId =
   | "fun-picks"
   | "exam"
   | "confusion"
+  | "combinations-study"
   | "market-understanding"
   | "timeline"
   | "forward-record"
@@ -284,6 +285,20 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     date: "2026-11-03",
     href: `${REPO}/pull/11951`,
     usedBy: ["gaps"],
+  },
+  {
+    id: "combinations-study-receipt",
+    label: "Combination rounds and part check, aggregate totals",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14077#issuecomment-7922514154`,
+    usedBy: ["combinations-study"],
+  },
+  {
+    id: "singles-study-receipt",
+    label: "Single-market rounds, aggregate totals",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14083#issuecomment-7922513689`,
+    usedBy: ["combinations-study"],
   },
   {
     id: "cu-repeatability-run",

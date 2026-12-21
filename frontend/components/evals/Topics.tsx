@@ -8,6 +8,13 @@ import ResultChip from "@/components/evals/ResultChip";
 import TruthChip from "@/components/evals/TruthChip";
 import { DOT_CLASS, ReviewerMarks, WatcherAlarms, type Dot } from "@/components/evals/TopScreen";
 import type { ForwardRecordState } from "@/components/evals/useForwardRecord";
+import {
+  COMBINATION_ROUND_ORDER,
+  combinationsStudyTruth,
+  greatOrKeepCount,
+  otherCount,
+  type CombinationsStudy,
+} from "@/lib/evals/combinationsStudy";
 import { STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
 import { EXAMPLE_AMERICAN_ODDS, EXAMPLE_CONTRACT_CENTS, americanOddsText, americanToPercent } from "@/lib/evals/example";
 import { UNGRADED_OUTCOMES_ISSUE, barPointsText } from "@/lib/evals/forwardRecord";
@@ -225,6 +232,88 @@ export function ExamPicture({ exam }: { exam: TwinExam }) {
       <p className="text-caption text-text-secondary" data-exam-why="">
         {C.why}
       </p>
+    </PictureCard>
+  );
+}
+
+/** Combining markets: three horizontal bars across rounds plus the standalone-part check summary. */
+export function CombiningPicture({ study }: { study: CombinationsStudy }) {
+  const truth = combinationsStudyTruth(study);
+  const C = TOPIC_COPY.combining;
+  const c = study.component_check;
+  const n = (value: number, className = "") => (
+    <Figure truth={truth} value={String(value)} className={className}>
+      {value.toLocaleString("en-US")}
+    </Figure>
+  );
+  return (
+    <PictureCard name="combining" scope={truth.kind} footer={<TruthChip truth={truth} />}>
+      <div className="space-y-1">
+        <h3 className="text-caption-strong text-text-primary">{C.heading}</h3>
+        <p className="text-caption text-text-secondary">{C.lead}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-text-secondary">
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-sm bg-accent-brand" />
+          {C.legendGreat}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-sm bg-accent-brand/50" />
+          {C.legendKeep}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-sm border border-surface-border bg-surface-deep" />
+          {C.legendOther}
+        </span>
+      </div>
+      <Exhibit truth={truth} label={C.chartLabel}>
+        <div className="space-y-3">
+          {COMBINATION_ROUND_ORDER.map((roundId) => {
+            const row = study.rounds[roundId];
+            const good = greatOrKeepCount(row);
+            const other = otherCount(row);
+            const greatPct = row.total > 0 ? (100 * row.great) / row.total : 0;
+            const keepPct = row.total > 0 ? (100 * row.keep) / row.total : 0;
+            return (
+              <div key={roundId} className="space-y-1" data-combining-round={roundId}>
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-caption">
+                  <span className="font-medium text-text-primary">{C.roundLabels[roundId]}</span>
+                  <span className="text-text-secondary">
+                    {n(good, "font-semibold text-accent-brand")} {C.ofWord} {n(row.total)} {C.greatKeepSuffix} ·{" "}
+                    {n(other)} {C.otherSuffix}
+                  </span>
+                </div>
+                <div
+                  className="flex h-3 w-full overflow-hidden rounded-full border border-surface-border bg-surface-deep"
+                  data-combining-bar={roundId}
+                  aria-hidden="true"
+                >
+                  {row.great > 0 && (
+                    <div className="h-full bg-accent-brand" style={{ width: `${greatPct}%` }} />
+                  )}
+                  {row.keep > 0 && (
+                    <div className="h-full bg-accent-brand/50" style={{ width: `${keepPct}%` }} />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Exhibit>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1" data-combining-synergy="">
+        <h4 className="text-caption-strong text-text-primary">{C.synergyHeading}</h4>
+        <p className="text-caption text-text-secondary">{C.synergyNote}</p>
+        <p className="text-caption text-text-secondary">
+          {C.synergyBefore} {n(c.great_combinations, "text-text-primary")} {C.synergyMiddleGreat}{" "}
+          {n(c.great_without_great_part, "text-text-primary")} {C.synergyWithoutGreat}{" "}
+          {n(c.great_from_all_dull_parts, "text-text-primary")} {C.synergyAllDull}
+        </p>
+        <p className="text-caption text-text-secondary">
+          {C.synergyBeatBefore} {n(c.checked_combinations, "text-text-primary")} {C.synergyBeatMiddle}{" "}
+          {n(c.beat_best_part, "text-text-primary")} {C.synergyBeatAfter}{" "}
+          {n(c.matched_or_beat_best_part, "text-text-primary")} {C.synergyMatchedAfter}
+        </p>
+      </div>
     </PictureCard>
   );
 }
