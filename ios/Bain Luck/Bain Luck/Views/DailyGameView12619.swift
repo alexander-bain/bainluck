@@ -4632,6 +4632,76 @@ struct DailyGameView12619: View {
         return nil
     }
 
+    nonisolated enum ChallengeSendAction545: Equatable, Sendable {
+        case ignoreStale
+        case requireFreshPlay(String)
+        case promptNameCorrection(groupCode: String)
+        case showRejectedWithoutShare(String)
+        case offerInviteWithRetry(groupCode: String, nickname: String?, retryError: String)
+        case offerInvitePosted(groupCode: String, nickname: String?)
+    }
+
+    nonisolated enum AddScoreAction545: Equatable, Sendable {
+        case ignoreStale
+        case requireFreshPlay(String)
+        case promptNameCorrection(groupCode: String)
+        case showFailure(String)
+        case posted(groupCode: String, nickname: String?)
+    }
+
+    nonisolated static func challengeSendAction545(
+        groupCode: String,
+        nickname: String?,
+        posted: Bool,
+        blockedByNameError: Bool,
+        packChanged: Bool,
+        clientError: Bool,
+        staleIgnored: Bool,
+        errorMessage: String?
+    ) -> ChallengeSendAction545 {
+        if staleIgnored {
+            return .ignoreStale
+        }
+        if packChanged {
+            return .requireFreshPlay(errorMessage ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+        }
+        if blockedByNameError {
+            return .promptNameCorrection(groupCode: groupCode)
+        }
+        if posted {
+            return .offerInvitePosted(groupCode: groupCode, nickname: nickname)
+        }
+        let fallback = errorMessage ?? "Could not add your score right now."
+        if clientError {
+            return .showRejectedWithoutShare(fallback)
+        }
+        return .offerInviteWithRetry(groupCode: groupCode, nickname: nickname, retryError: fallback)
+    }
+
+    nonisolated static func addScoreAction545(
+        groupCode: String,
+        nickname: String?,
+        posted: Bool,
+        blockedByNameError: Bool,
+        packChanged: Bool,
+        staleIgnored: Bool,
+        errorMessage: String?
+    ) -> AddScoreAction545 {
+        if staleIgnored {
+            return .ignoreStale
+        }
+        if packChanged {
+            return .requireFreshPlay(errorMessage ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+        }
+        if blockedByNameError {
+            return .promptNameCorrection(groupCode: groupCode)
+        }
+        if posted {
+            return .posted(groupCode: groupCode, nickname: nickname)
+        }
+        return .showFailure(errorMessage ?? "Could not add your score right now.")
+    }
+
     @MainActor
     private func runChallengeSend(usingName rawName: String, persistExplicitName: Bool = true) async {
         guard !vm.isPracticeReplay else { return }
@@ -4644,8 +4714,7 @@ struct DailyGameView12619: View {
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
-        let shareCode: String
-        let shareNickname: String?
+        let action: ChallengeSendAction545
         if persistExplicitName {
             let result = await groupBoardVM.prepareChallengeSendDetailed(
                 dayPT: dayPT,
@@ -4656,28 +4725,16 @@ struct DailyGameView12619: View {
                 store: groupStore,
                 packVersion: vm.playedPackVersion
             )
-            guard !result.staleIgnored else { return }
-            if result.packChanged {
-                boardPostPackChangedMessage = groupBoardVM.submissionError
-                    ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
-                boardPostError = nil
-                boardNamePromptPurpose = nil
-                return
-            }
-            if result.blockedByNameError {
-                keptGroupCodeState = result.groupCode
-                boardNamePromptPurpose = .challenge
-                return
-            }
-            guard result.posted else {
-                boardPostError = groupBoardVM.submissionError ?? "Could not add your score right now."
-                boardNamePromptPurpose = nil
-                return
-            }
-            keptGroupCodeState = result.groupCode
-            savedBoardNameState = groupStore.boardName
-            shareCode = result.groupCode
-            shareNickname = groupStore.boardName
+            action = Self.challengeSendAction545(
+                groupCode: result.groupCode,
+                nickname: groupStore.boardName,
+                posted: result.posted,
+                blockedByNameError: result.blockedByNameError,
+                packChanged: result.packChanged,
+                clientError: result.clientError,
+                staleIgnored: result.staleIgnored,
+                errorMessage: groupBoardVM.submissionError
+            )
         } else {
             let result = await groupBoardVM.autoAddFinishedScoreDetailed(
                 dayPT: dayPT,
@@ -4687,32 +4744,68 @@ struct DailyGameView12619: View {
                 store: groupStore,
                 packVersion: vm.playedPackVersion
             )
-            guard !result.staleIgnored else { return }
-            if result.packChanged {
-                boardPostPackChangedMessage = groupBoardVM.submissionError
-                    ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
-                boardPostError = nil
-                boardNamePromptPurpose = nil
-                return
-            }
-            guard result.posted else {
-                boardPostError = groupBoardVM.submissionError ?? "Could not add your score right now."
-                boardNamePromptPurpose = nil
-                return
-            }
-            keptGroupCodeState = result.groupCode
-            shareCode = result.groupCode
-            shareNickname = result.nickname
+            action = Self.challengeSendAction545(
+                groupCode: result.groupCode,
+                nickname: result.nickname,
+                posted: result.posted,
+                blockedByNameError: result.blockedByNameError,
+                packChanged: result.packChanged,
+                clientError: result.clientError,
+                staleIgnored: result.staleIgnored,
+                errorMessage: groupBoardVM.submissionError
+            )
         }
+
+        let shareCode: String
+        let shareNickname: String?
+        let offerRetryOnly: Bool
+        switch action {
+        case .ignoreStale:
+            return
+        case .requireFreshPlay(let message):
+            boardPostPackChangedMessage = message
+            boardPostError = nil
+            boardNamePromptPurpose = nil
+            return
+        case .promptNameCorrection(let code):
+            keptGroupCodeState = code
+            boardNamePromptPurpose = .challenge
+            return
+        case .showRejectedWithoutShare(let message):
+            boardPostError = message
+            boardNamePromptPurpose = nil
+            return
+        case .offerInviteWithRetry(let code, let nickname, let retryError):
+            keptGroupCodeState = code
+            boardPostError = retryError
+            if persistExplicitName {
+                savedBoardNameState = groupStore.boardName
+            }
+            shareCode = code
+            shareNickname = nickname
+            offerRetryOnly = true
+        case .offerInvitePosted(let code, let nickname):
+            keptGroupCodeState = code
+            boardPostError = nil
+            if persistExplicitName {
+                savedBoardNameState = groupStore.boardName
+            }
+            shareCode = code
+            shareNickname = nickname
+            offerRetryOnly = false
+        }
+
         activeBoardNicknameState = shareNickname
-        canReloadExistingBoard = true
-        lastLoadedBoardKey = "\(shareCode)|\(dayPT)"
-        syncWinnerCrownFromLoadedBoard()
-        syncBoardEntryIdToAccountIfNeeded(
-            pack: pack,
-            groupCode: shareCode,
-            entryId: groupStore.submittedEntryId(groupCode: shareCode, dayPT: dayPT)
-        )
+        if !offerRetryOnly {
+            canReloadExistingBoard = true
+            lastLoadedBoardKey = "\(shareCode)|\(dayPT)"
+            syncWinnerCrownFromLoadedBoard()
+            syncBoardEntryIdToAccountIfNeeded(
+                pack: pack,
+                groupCode: shareCode,
+                entryId: groupStore.submittedEntryId(groupCode: shareCode, dayPT: dayPT)
+            )
+        }
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
 
         let shareText = DailyGameCopy12619.challengeShareText(
@@ -4746,37 +4839,46 @@ struct DailyGameView12619: View {
             store: groupStore,
             packVersion: vm.playedPackVersion
         )
-        guard !result.staleIgnored else { return }
-        if result.packChanged {
-            boardPostPackChangedMessage = groupBoardVM.submissionError
-                ?? DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+        switch Self.addScoreAction545(
+            groupCode: targetGroupCode,
+            nickname: groupStore.boardName,
+            posted: result.posted,
+            blockedByNameError: result.blockedByNameError,
+            packChanged: result.packChanged,
+            staleIgnored: result.staleIgnored,
+            errorMessage: groupBoardVM.submissionError
+        ) {
+        case .ignoreStale:
+            return
+        case .requireFreshPlay(let message):
+            boardPostPackChangedMessage = message
             boardPostError = nil
             boardNamePromptPurpose = nil
             return
-        }
-        if result.blockedByNameError {
-            keptGroupCodeState = targetGroupCode
+        case .promptNameCorrection(let code):
+            keptGroupCodeState = code
             boardNamePromptPurpose = .joinBoard
             return
-        }
-        guard result.posted else {
-            boardPostError = groupBoardVM.submissionError ?? "Could not add your score right now."
+        case .showFailure(let message):
+            boardPostError = message
             boardNamePromptPurpose = nil
             return
+        case .posted(let code, let nickname):
+            keptGroupCodeState = code
+            boardPostError = nil
+            savedBoardNameState = nickname
+            activeBoardNicknameState = nickname
+            canReloadExistingBoard = true
+            lastLoadedBoardKey = "\(code)|\(dayPT)"
+            syncWinnerCrownFromLoadedBoard()
+            syncBoardEntryIdToAccountIfNeeded(
+                pack: pack,
+                groupCode: code,
+                entryId: groupStore.submittedEntryId(groupCode: code, dayPT: dayPT)
+            )
+            await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
+            boardNamePromptPurpose = nil
         }
-        keptGroupCodeState = targetGroupCode
-        savedBoardNameState = groupStore.boardName
-        activeBoardNicknameState = groupStore.boardName
-        canReloadExistingBoard = true
-        lastLoadedBoardKey = "\(targetGroupCode)|\(dayPT)"
-        syncWinnerCrownFromLoadedBoard()
-        syncBoardEntryIdToAccountIfNeeded(
-            pack: pack,
-            groupCode: targetGroupCode,
-            entryId: groupStore.submittedEntryId(groupCode: targetGroupCode, dayPT: dayPT)
-        )
-        await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
-        boardNamePromptPurpose = nil
     }
 
     private var followBridgeAskCard: some View {

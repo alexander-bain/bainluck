@@ -1693,9 +1693,264 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             packVersion: "pv-v1"
         )
         XCTAssertFalse(skipRes.posted, "Generated name refused twice on Skip must report posted == false")
+        XCTAssertTrue(skipRes.blockedByNameError, "Generated name refused twice on Skip must preserve final name refusal")
         XCTAssertFalse(skipRes.packChanged)
         XCTAssertFalse(skipRes.staleIgnored)
         XCTAssertFalse(storeTwice.hasSubmitted(groupCode: "skip545two", dayPT: "2026-12-21"))
+    }
+
+    func testSendSkipAndAddScoreOutcomeRoutingPreserves654BAndDistinguishesAllFailures() async {
+        // 1. Send (remembered name) + 503 -> .offerInviteWithRetry (654 B preserved), retry succeeds once with playedPackVersion.
+        let store503 = makeIsolatedStore()
+        store503.saveBoardName("Casey")
+        let vm503 = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in throw APIError.httpError(statusCode: 503, body: "Unavailable") }
+        )
+        let send503 = await vm503.prepareChallengeSendDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "send503grp",
+            boardName: "Casey",
+            store: store503,
+            packVersion: "pv-played"
+        )
+        let send503Action = DailyGameView12619.challengeSendAction545(
+            groupCode: send503.groupCode,
+            nickname: store503.boardName,
+            posted: send503.posted,
+            blockedByNameError: send503.blockedByNameError,
+            packChanged: send503.packChanged,
+            clientError: send503.clientError,
+            staleIgnored: send503.staleIgnored,
+            errorMessage: vm503.submissionError
+        )
+        XCTAssertEqual(
+            send503Action,
+            .offerInviteWithRetry(
+                groupCode: "send503grp",
+                nickname: "Casey",
+                retryError: "Could not add your score right now."
+            )
+        )
+        XCTAssertFalse(store503.hasSubmitted(groupCode: "send503grp", dayPT: "2026-12-21"))
+
+        let retryRecorder = SendRecorder()
+        let autoSender = DailyGameBoardAutoSenderCall211(
+            store: store503,
+            tracker: makeIsolatedTracker(),
+            submitter: { code, submission in
+                retryRecorder.calls.append((code, submission))
+                return self.makeBoardResponse(groupCode: code, nickname: submission.nickname, packVersion: "pv-played")
+            },
+            codeGenerator: { "send503grp" },
+            playerNumberGenerator: { 4501 }
+        )
+        let firstRetry = await autoSender.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "send503grp",
+            packVersion: "pv-played"
+        )
+        let secondRetry = await autoSender.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "send503grp",
+            packVersion: "pv-played"
+        )
+        XCTAssertEqual(retryRecorder.calls.count, 1, "Retry must not double-post")
+        XCTAssertEqual(retryRecorder.calls.first?.submission.packVersion, "pv-played")
+        if case .sent(_, _, _) = firstRetry {} else {
+            XCTFail("Expected .sent on retry, got \(firstRetry)")
+        }
+        if case .alreadySent(_, _) = secondRetry {} else {
+            XCTFail("Expected .alreadySent on second retry, got \(secondRetry)")
+        }
+
+        // 2. Skip + 503 -> .offerInviteWithRetry (654 B preserved) with zero recorded post.
+        let storeSkip503 = makeIsolatedStore()
+        let skip503 = await vm503.autoAddFinishedScoreDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "skip503grp",
+            store: storeSkip503,
+            playerNumberGenerator: { 4502 },
+            packVersion: "pv-played"
+        )
+        let skip503Action = DailyGameView12619.challengeSendAction545(
+            groupCode: skip503.groupCode,
+            nickname: skip503.nickname,
+            posted: skip503.posted,
+            blockedByNameError: skip503.blockedByNameError,
+            packChanged: skip503.packChanged,
+            clientError: skip503.clientError,
+            staleIgnored: skip503.staleIgnored,
+            errorMessage: vm503.submissionError
+        )
+        XCTAssertEqual(
+            skip503Action,
+            .offerInviteWithRetry(
+                groupCode: "skip503grp",
+                nickname: "Player 4502",
+                retryError: "Could not add your score right now."
+            )
+        )
+        XCTAssertFalse(storeSkip503.hasSubmitted(groupCode: "skip503grp", dayPT: "2026-12-21"))
+
+        // 3. Skip + 2x generated-name 409 -> .promptNameCorrection (NO share).
+        let storeSkip409 = makeIsolatedStore()
+        var num = 4510
+        let vmName409 = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in throw APIError.httpError(statusCode: 409, body: Self.duplicateName409Body) }
+        )
+        let skip409 = await vmName409.autoAddFinishedScoreDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "skip409grp",
+            store: storeSkip409,
+            playerNumberGenerator: {
+                num += 1
+                return num
+            },
+            packVersion: "pv-played"
+        )
+        XCTAssertEqual(
+            DailyGameView12619.challengeSendAction545(
+                groupCode: skip409.groupCode,
+                nickname: skip409.nickname,
+                posted: skip409.posted,
+                blockedByNameError: skip409.blockedByNameError,
+                packChanged: skip409.packChanged,
+                clientError: skip409.clientError,
+                staleIgnored: skip409.staleIgnored,
+                errorMessage: vmName409.submissionError
+            ),
+            .promptNameCorrection(groupCode: "skip409grp")
+        )
+
+        // 4. Send / Skip + 422 EXTRA_FORBIDDEN -> .showRejectedWithoutShare (NO share).
+        let extraBody = #"{"detail":[{"type":"extra_forbidden","loc":["body","pack_version"],"msg":"Extra inputs are not permitted"}]}"#
+        let vmExtra = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in throw APIError.httpError(statusCode: 422, body: extraBody) }
+        )
+        let extraSend = await vmExtra.prepareChallengeSendDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "ext545send",
+            boardName: "Casey",
+            store: makeIsolatedStore(),
+            packVersion: "pv-played"
+        )
+        XCTAssertEqual(
+            DailyGameView12619.challengeSendAction545(
+                groupCode: extraSend.groupCode,
+                nickname: "Casey",
+                posted: extraSend.posted,
+                blockedByNameError: extraSend.blockedByNameError,
+                packChanged: extraSend.packChanged,
+                clientError: extraSend.clientError,
+                staleIgnored: extraSend.staleIgnored,
+                errorMessage: vmExtra.submissionError
+            ),
+            .showRejectedWithoutShare("Could not add your score right now.")
+        )
+
+        // 5. Nested 409 daily_pack_changed -> .requireFreshPlay (NO share).
+        XCTAssertEqual(
+            DailyGameView12619.challengeSendAction545(
+                groupCode: "chg545grp",
+                nickname: "Casey",
+                posted: false,
+                blockedByNameError: false,
+                packChanged: true,
+                clientError: true,
+                staleIgnored: false,
+                errorMessage: DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+            ),
+            .requireFreshPlay(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+        )
+
+        // 6. Stale reply -> .ignoreStale.
+        XCTAssertEqual(
+            DailyGameView12619.challengeSendAction545(
+                groupCode: "stl545grp",
+                nickname: "Casey",
+                posted: false,
+                blockedByNameError: false,
+                packChanged: false,
+                clientError: false,
+                staleIgnored: true,
+                errorMessage: nil
+            ),
+            .ignoreStale
+        )
+
+        // 7. Add Score remains distinct (never shares).
+        XCTAssertEqual(
+            DailyGameView12619.addScoreAction545(
+                groupCode: "add545grp",
+                nickname: "Casey",
+                posted: false,
+                blockedByNameError: false,
+                packChanged: false,
+                staleIgnored: false,
+                errorMessage: "Could not add your score right now."
+            ),
+            .showFailure("Could not add your score right now.")
+        )
+        XCTAssertEqual(
+            DailyGameView12619.addScoreAction545(
+                groupCode: "add545grp",
+                nickname: "Casey",
+                posted: false,
+                blockedByNameError: true,
+                packChanged: false,
+                staleIgnored: false,
+                errorMessage: "Pick a different name."
+            ),
+            .promptNameCorrection(groupCode: "add545grp")
+        )
+        XCTAssertEqual(
+            DailyGameView12619.addScoreAction545(
+                groupCode: "add545grp",
+                nickname: "Casey",
+                posted: false,
+                blockedByNameError: false,
+                packChanged: true,
+                staleIgnored: false,
+                errorMessage: DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+            ),
+            .requireFreshPlay(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+        )
+        XCTAssertEqual(
+            DailyGameView12619.addScoreAction545(
+                groupCode: "add545grp",
+                nickname: "Casey",
+                posted: false,
+                blockedByNameError: false,
+                packChanged: false,
+                staleIgnored: true,
+                errorMessage: nil
+            ),
+            .ignoreStale
+        )
+        XCTAssertEqual(
+            DailyGameView12619.addScoreAction545(
+                groupCode: "add545grp",
+                nickname: "Casey",
+                posted: true,
+                blockedByNameError: false,
+                packChanged: false,
+                staleIgnored: false,
+                errorMessage: nil
+            ),
+            .posted(groupCode: "add545grp", nickname: "Casey")
+        )
     }
 }
 
