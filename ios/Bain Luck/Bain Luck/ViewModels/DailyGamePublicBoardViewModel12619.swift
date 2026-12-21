@@ -229,6 +229,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         ) {
             state = .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
             lastLoadedRequestEntryId545 = nil
+            lastLoadedRequestKey = nil
             refreshError = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
             conflictedDayGroups545.insert("\(day)|\(groupCode ?? "")")
             lastLoadDetectedConflict545 = true
@@ -236,6 +237,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         } else if sanitized != existing {
             state = .loaded(sanitized)
             lastLoadedRequestEntryId545 = entryId
+            lastLoadedRequestKey = nil
         }
     }
 
@@ -255,6 +257,9 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)|\(groupCode ?? "")"
         requestNumber += 1
         let currentRequest = requestNumber
+        if hasExplicitActiveGroup545 && activeGroupCode545 == groupCode {
+            activeEntryId545 = entryId
+        }
         let currentActiveGroupAtStart: String? = hasExplicitActiveGroup545 ? activeGroupCode545 : groupCode
         let conflictKey = "\(requestedDay)|\(groupCode ?? "")"
         let activeConflictKeyAtStart = "\(requestedDay)|\(currentActiveGroupAtStart ?? "")"
@@ -339,8 +344,9 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             }
             currentPage = max(1, response.page)
             state = .loaded(activeResponse)
-            lastLoadedRequestKey = requestKey
-            lastLoadedRequestEntryId545 = (activeResponse.me == nil && response.me != nil)
+            let strippedForeignMe = (activeResponse.me == nil && response.me != nil)
+            lastLoadedRequestKey = strippedForeignMe ? nil : requestKey
+            lastLoadedRequestEntryId545 = strippedForeignMe
                 ? currentActiveEntryId
                 : entryId
             let alignedForRequest = Self.hasAlignedSelfRow545(

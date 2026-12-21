@@ -4434,6 +4434,95 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         XCTAssertEqual(strings.filter { $0 == "More row actions" }.count, 1, "Only A (901) may be reportable — zero double-self: \(strings)")
         XCTAssertTrue(flat.contains("Sora"), "Foreign row A (Sora) must keep its own name: \(flat)")
     }
+
+    func testSameGroupIdChangeAndReturnAfterFailedRead7921792375_545() async {
+        let dayPT = "2026-12-21"
+        func makeEntry(id: Int, rank: Int, nickname: String, points: Int, steps: [Int]) -> DailyGamePublicBoardEntry12619 {
+            DailyGamePublicBoardEntry12619(
+                entryId: id, rank: rank, nickname: nickname, points: points,
+                stepPoints: steps, stepLabels: ["Easy", "Med", "Hard"], totalTimeSeconds: 25
+            )
+        }
+
+        // 1. SAME_GROUP_ID_CHANGE: activate group B with nil or oldId -> load(entryId: newValidId, groupCode: B) retains me & banner.
+        for initialId in [nil, Optional(901)] {
+            for onPage in [true, false] {
+                let selfRow = makeEntry(id: 902, rank: 1, nickname: "Sora", points: 180, steps: [60, 60, 60])
+                let peerRow = makeEntry(id: 909, rank: 2, nickname: "Riley", points: 120, steps: [40, 40, 40])
+                let boardWithMe = DailyGamePublicBoardResponse12619(
+                    day: dayPT, editionCode: dayPT, totalCount: 2, page: 1, totalPages: 1,
+                    entries: onPage ? [selfRow, peerRow] : [peerRow], me: selfRow
+                )
+                let store = makeIsolatedStore()
+                store.saveConfirmedSelfSnapshot(
+                    DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                        groupCode: "grpb545s", day: dayPT, packVersion: "pv-v1",
+                        entryId: 902, nickname: "Sora", points: 180, stepPoints: [60, 60, 60]
+                    )
+                )
+                let vm = DailyGamePublicBoardViewModel12619(
+                    loader: { _, _, _, _ in boardWithMe },
+                    snapshotStore: store
+                )
+                vm.setActiveGroupCode545("grpb545s", day: dayPT, entryId: initialId)
+                await vm.load(day: dayPT, page: 1, entryId: 902, groupCode: "grpb545s")
+                if case .loaded(let loaded) = vm.state {
+                    XCTAssertEqual(loaded.me?.entryId, 902, "initialId=\(String(describing: initialId)) onPage=\(onPage): valid new ID in same group must retain me")
+                } else {
+                    XCTFail("Expected loaded state for initialId=\(String(describing: initialId)) onPage=\(onPage), got \(vm.state)")
+                }
+                XCTAssertNil(vm.refreshError)
+                XCTAssertFalse(vm.hasConflict545(day: dayPT, groupCode: "grpb545s"))
+            }
+        }
+
+        // 2. RETURN_AFTER_FAILED_READ: VALID_A_LOADED -> SWITCH_B -> B_NETWORK_ERROR -> SWITCH_A -> loadIfNeeded(A) reloads A and restores me.
+        let rowA = makeEntry(id: 901, rank: 1, nickname: "Sora", points: 180, steps: [60, 60, 60])
+        let rowB = makeEntry(id: 902, rank: 2, nickname: "Mina", points: 150, steps: [50, 50, 50])
+        let boardA = DailyGamePublicBoardResponse12619(
+            day: dayPT, editionCode: dayPT, totalCount: 2, page: 1, totalPages: 1,
+            entries: [rowA, rowB], me: rowA
+        )
+        let storeR = makeIsolatedStore()
+        var failB = false
+        var loadCallsA = 0
+        let vmR = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, reqId in
+                if failB && reqId == 902 {
+                    throw APIError.httpError(statusCode: 500, body: "offline")
+                }
+                if reqId == 901 {
+                    loadCallsA += 1
+                }
+                return boardA
+            },
+            snapshotStore: storeR
+        )
+        await vmR.loadIfNeeded(day: dayPT, page: 1, entryId: 901, groupCode: "grpa545r")
+        XCTAssertEqual(loadCallsA, 1)
+        if case .loaded(let loaded1) = vmR.state {
+            XCTAssertEqual(loaded1.me?.entryId, 901)
+        } else {
+            XCTFail("Expected A loaded with me=901")
+        }
+
+        // Switch to B (strips A's me and clears lastLoadedRequestKey), then B fails with network error.
+        vmR.setActiveGroupCode545("grpb545r", day: dayPT, entryId: 902)
+        failB = true
+        await vmR.load(day: dayPT, page: 1, entryId: 902, groupCode: "grpb545r")
+        XCTAssertEqual(vmR.refreshError, DailyGameCopy12619.publicBoardRefreshError)
+
+        // Return to A via loadIfNeeded: must reload A (not skip on stale key) and restore me=901.
+        vmR.setActiveGroupCode545("grpa545r", day: dayPT, entryId: 901)
+        await vmR.loadIfNeeded(day: dayPT, page: 1, entryId: 901, groupCode: "grpa545r")
+        XCTAssertEqual(loadCallsA, 2, "Returning to A after sanitized switch + failed B read must reload A")
+        if case .loaded(let loaded2) = vmR.state {
+            XCTAssertEqual(loaded2.me?.entryId, 901, "Reloaded A must restore me=901 and banner")
+        } else {
+            XCTFail("Expected A reloaded with me=901")
+        }
+        XCTAssertNil(vmR.refreshError)
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {
