@@ -732,6 +732,13 @@ if new_active == 1 and old_active == 1 and old_acked == 1
         merged.outage_fingerprint = nxt.outage_fingerprint
       end
     end
+    if type(nxt.alert_category) == 'string' and nxt.alert_category ~= '' and new_ms >= old_ms then
+      merged.alert_category = nxt.alert_category
+      merged.alert_reason = nxt.alert_reason
+      if type(nxt.alert_sources) == 'table' then
+        merged.alert_sources = nxt.alert_sources
+      end
+    end
     merged.fail_attempts = math.max(tonumber(cur.fail_attempts) or 0, tonumber(nxt.fail_attempts) or 0)
     merged.fail_retry_epoch = math.max(old_epoch, tonumber(nxt.fail_retry_epoch) or 0)
     if type(nxt.state_updated_at) == 'string' and nxt.state_updated_at ~= '' then
@@ -1317,6 +1324,13 @@ def _merge_acked_outage_state(
     merged["outage_opened_at"] = existing.get("outage_opened_at") or incoming.get("outage_opened_at")
     merged["outage_category"] = existing.get("outage_category") or incoming.get("outage_category")
     merged["outage_fingerprint"] = existing.get("outage_fingerprint") or incoming.get("outage_fingerprint")
+    inc_ms = _nonneg_int(incoming.get("state_updated_at_ms")) or 0
+    old_ms = _nonneg_int(existing.get("state_updated_at_ms")) or 0
+    if isinstance(incoming.get("alert_category"), str) and incoming.get("alert_category") and inc_ms >= old_ms:
+        merged["alert_category"] = incoming.get("alert_category")
+        merged["alert_reason"] = incoming.get("alert_reason")
+        if isinstance(incoming.get("alert_sources"), list):
+            merged["alert_sources"] = list(incoming.get("alert_sources"))
     merged["fail_attempts"] = max(
         _nonneg_int(existing.get("fail_attempts")) or 0,
         _nonneg_int(incoming.get("fail_attempts")) or 0,
@@ -2655,7 +2669,13 @@ def _evaluate_source(
             )
         if (
             outage_category == "active_market_silence"
-            and has_active_live_markets
+            and (
+                has_active_live_markets
+                or (
+                    active_live_markets is None
+                    and (effective_active_since is not None or prev_last_failure_at is not None)
+                )
+            )
             and (
                 effective_last_live_blend_at is None
                 or effective_last_live_blend_at <= required_after
@@ -2739,6 +2759,9 @@ def evaluate_dnpl_alert(
             "outage_category": prev.get("outage_category"),
             "outage_reason": prev.get("outage_reason") or "missing_source_health",
             "outage_fingerprint": "unavailable_evidence",
+            "alert_category": "unavailable_evidence",
+            "alert_reason": "missing_source_health",
+            "alert_sources": [],
             "clean_recovery_floor": None,
             "clean_published_floor": None,
             "fail_acknowledged": prev.get("fail_acknowledged") is True,
@@ -2853,6 +2876,9 @@ def evaluate_dnpl_alert(
             "outage_category": None,
             "outage_reason": None,
             "outage_fingerprint": None,
+            "alert_category": None,
+            "alert_reason": None,
+            "alert_sources": [],
             "clean_recovery_floor": clean_recovery_floor,
             "clean_published_floor": clean_published_floor,
             "fail_acknowledged": False,
@@ -2942,6 +2968,9 @@ def evaluate_dnpl_alert(
         "outage_category": next_cat,
         "outage_reason": next_reason,
         "outage_fingerprint": fingerprint,
+        "alert_category": overall,
+        "alert_reason": primary_reason,
+        "alert_sources": sorted(failing),
         "clean_recovery_floor": None,
         "clean_published_floor": None,
         "fail_acknowledged": prev.get("fail_acknowledged") is True,
@@ -3792,7 +3821,11 @@ def run_dnpl_alert_check(
         next_state["outage_opened_at"] = None
         next_state["recovery_after"] = None
         next_state["outage_category"] = None
+        next_state["outage_reason"] = None
         next_state["outage_fingerprint"] = None
+        next_state["alert_category"] = None
+        next_state["alert_reason"] = None
+        next_state["alert_sources"] = []
         next_state["fail_acknowledged"] = False
         next_state["fail_attempts"] = 0
         next_state["baseline_pending"] = False
@@ -3972,6 +4005,9 @@ def run_dnpl_alert_check(
                 next_state["fail_attempts"] = prev_attempts
             if uncertain_ok_active:
                 next_state["fail_retry_epoch"] = prev_retry_epoch + 1
+        next_state["alert_category"] = result["next_state"].get("alert_category")
+        next_state["alert_reason"] = result["next_state"].get("alert_reason")
+        next_state["alert_sources"] = result["next_state"].get("alert_sources")
 
         # Persist active_outage monotonically BEFORE sending /fail so no sibling
         # worker can send OK against a stale pre-outage record.

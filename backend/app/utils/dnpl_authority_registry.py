@@ -515,22 +515,32 @@ def _read_monitor_alert_summary(raw_state: Any) -> Optional[dict[str, Any]]:
             "updated_at": updated_at.isoformat() if updated_at is not None else None,
             "sources": [],
         }
-    raw_cat = doc.get("outage_category")
+    raw_cat = doc.get("alert_category") if isinstance(doc.get("alert_category"), str) else doc.get("outage_category")
     category = raw_cat if isinstance(raw_cat, str) and raw_cat in ALLOWED_MONITOR_ALERT_CATEGORIES else "alert"
-    raw_reason = doc.get("outage_reason")
+    raw_reason = doc.get("alert_reason") if isinstance(doc.get("alert_reason"), str) else doc.get("outage_reason")
     reason = raw_reason if isinstance(raw_reason, str) and raw_reason in ALLOWED_MONITOR_ALERT_REASONS else None
     opened_at = _marker_time(doc.get("outage_opened_at"))
-    fp = doc.get("outage_fingerprint")
     alert_sources: list[str] = []
-    if isinstance(fp, str) and ":" in fp:
-        _, raw_sources = fp.split(":", 1)
+    raw_alert_sources = doc.get("alert_sources")
+    if isinstance(raw_alert_sources, list):
         alert_sources = sorted(
             {
                 part.strip()
-                for part in raw_sources.split(",")
-                if part.strip() in PREVIEW_AUTHORITY_HEALTH_SOURCES
+                for part in raw_alert_sources
+                if isinstance(part, str) and part.strip() in PREVIEW_AUTHORITY_HEALTH_SOURCES
             }
         )
+    else:
+        fp = doc.get("outage_fingerprint")
+        if isinstance(fp, str) and ":" in fp:
+            _, raw_sources = fp.split(":", 1)
+            alert_sources = sorted(
+                {
+                    part.strip()
+                    for part in raw_sources.split(",")
+                    if part.strip() in PREVIEW_AUTHORITY_HEALTH_SOURCES
+                }
+            )
     return {
         "active": True,
         "category": category,

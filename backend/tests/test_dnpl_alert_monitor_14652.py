@@ -23087,3 +23087,230 @@ async def test_d889_health_exposes_monitor_alert_and_clear_without_heartbeat_url
     assert body_clear["preview_authority"]["monitor_alert"]["sources"] == []
 
 
+@pytest.mark.asyncio
+async def test_d889_missing_count_with_unrelated_publications_never_clears_active_silence(
+    monkeypatch,
+):
+    for env_name in (
+        HEARTBEAT_ENV_VAR,
+        UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR,
+        STARTUP_REBIND_HEARTBEAT_ENV_VAR,
+    ):
+        monkeypatch.delenv(env_name, raising=False)
+
+    for active_venues in (("kalshi",), ("polymarket",), ("kalshi", "polymarket")):
+        for exc_cls in (ConnectionError, TimeoutError):
+            reset_dnpl_alert_monitor_fallback_state()
+            r = _FakeRedis()
+            counts_by_venue = {
+                s: (1 if s in active_venues else 0)
+                for s in ("kalshi", "polymarket")
+            }
+
+            # Quiet through 300s (fresh zero-blend receipts every 60s), alert at 360s.
+            r.data[MONITOR_STATE_REDIS_KEY] = json.dumps(
+                {
+                    "sources": {s: {"active_markets_since": T0.isoformat()} for s in active_venues},
+                    "active_outage": False,
+                    "monitor_instance_id": "d889-miss-inst",
+                    "state_updated_at": (T0 + timedelta(seconds=240)).isoformat(),
+                    "state_updated_at_ms": int((T0 + timedelta(seconds=240)).timestamp() * 1000),
+                    "state_token": "tok-miss-0",
+                }
+            )
+            t_360 = T0 + timedelta(seconds=360)
+            _seed_d889_redis(
+                r,
+                t_360,
+                kalshi_receipt=_d889_receipt("kalshi", t_360),
+                poly_receipt=_d889_receipt("polymarket", t_360),
+            )
+            res_alert = run_dnpl_alert_check(
+                r,
+                now=t_360,
+                active_live_markets=counts_by_venue,
+            )
+            assert res_alert["status"] == "alert", (active_venues, exc_cls, res_alert)
+            assert res_alert["category"] == "active_market_silence"
+            opened_at = json.loads(r.data[MONITOR_STATE_REDIS_KEY])["outage_opened_at"]
+
+            # At 420s: count reader raises -> returns None; both venues have fresh live markers
+            # with published=1 and live_blends_published=0. MUST NOT clear outage.
+            t_420 = T0 + timedelta(seconds=420)
+            pub_418 = T0 + timedelta(seconds=418)
+
+            def _failing_reader(_cls=exc_cls):
+                raise _cls("simulated count reader outage")
+
+            _seed_d889_redis(
+                r,
+                t_420,
+                kalshi_receipt=_d889_receipt("kalshi", t_420, published=1, live_blends_published=0),
+                poly_receipt=_d889_receipt("polymarket", t_420, published=1, live_blends_published=0),
+                kalshi_live={
+                    "bound": True,
+                    "authority_state": "ready",
+                    "incarnation": 5,
+                    "frames_published_total": 11,
+                    "last_frame_published_at": pub_418.isoformat(),
+                    "dyno": "worker-ws.1",
+                },
+                poly_live={
+                    "bound": True,
+                    "authority_state": "ready",
+                    "incarnation": 5,
+                    "frames_published_total": 11,
+                    "last_frame_published_at": pub_418.isoformat(),
+                    "dyno": "worker-ws.1",
+                },
+            )
+            res_hold = run_dnpl_alert_check(
+                r,
+                now=t_420,
+                read_active_live_markets=_failing_reader,
+            )
+            assert res_hold["status"] == "alert", (active_venues, exc_cls, res_hold)
+            st_hold = json.loads(r.data[MONITOR_STATE_REDIS_KEY])
+            assert st_hold["active_outage"] is True
+            assert st_hold["outage_opened_at"] == opened_at
+            pa_hold = read_preview_authority_health(r, now=t_420)
+            assert pa_hold["monitor_alert"]["active"] is True
+
+            # Real fresh live blend on every active venue clears cleanly at 480s.
+            t_480 = T0 + timedelta(seconds=480)
+            blend_475 = T0 + timedelta(seconds=475)
+            _seed_d889_redis(
+                r,
+                t_480,
+                kalshi_receipt=_d889_receipt(
+                    "kalshi",
+                    t_480,
+                    published=1,
+                    live_blends_published=1,
+                    last_live_blend_published_at=blend_475,
+                ),
+                poly_receipt=_d889_receipt(
+                    "polymarket",
+                    t_480,
+                    published=1,
+                    live_blends_published=1,
+                    last_live_blend_published_at=blend_475,
+                ),
+                kalshi_live={
+                    "bound": True,
+                    "authority_state": "ready",
+                    "incarnation": 5,
+                    "frames_published_total": 12,
+                    "last_frame_published_at": blend_475.isoformat(),
+                    "dyno": "worker-ws.1",
+                },
+                poly_live={
+                    "bound": True,
+                    "authority_state": "ready",
+                    "incarnation": 5,
+                    "frames_published_total": 12,
+                    "last_frame_published_at": blend_475.isoformat(),
+                    "dyno": "worker-ws.1",
+                },
+            )
+            res_clear = run_dnpl_alert_check(
+                r,
+                now=t_480,
+                active_live_markets=counts_by_venue,
+            )
+            assert res_clear["status"] == "ok", (active_venues, exc_cls, res_clear)
+            assert read_preview_authority_health(r, now=t_480)["monitor_alert"]["active"] is False
+
+
+def test_d889_health_updates_reason_and_venue_when_silence_shifts_to_peer_error(monkeypatch):
+    for env_name in (
+        HEARTBEAT_ENV_VAR,
+        UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR,
+        STARTUP_REBIND_HEARTBEAT_ENV_VAR,
+    ):
+        monkeypatch.delenv(env_name, raising=False)
+
+    cases = (
+        ("preview_errors", "fresh_receipt_preview_errors", 1, 0),
+        ("authority_refused", "fresh_receipt_authority_refused", 0, 1),
+    )
+    for silent_src, peer_src in (("kalshi", "polymarket"), ("polymarket", "kalshi")):
+        for exp_cat, exp_reason, p_err, p_ref in cases:
+            for shift_s in (362, 365, 375, 380):
+                reset_dnpl_alert_monitor_fallback_state()
+                r = _FakeRedis()
+                active = {silent_src: 1, peer_src: 1}
+                r.data[MONITOR_STATE_REDIS_KEY] = json.dumps(
+                    {
+                        "sources": {silent_src: {"active_markets_since": T0.isoformat()}},
+                        "active_outage": False,
+                        "monitor_instance_id": "d889-shift-inst",
+                        "state_updated_at": (T0 + timedelta(seconds=241)).isoformat(),
+                        "state_updated_at_ms": int((T0 + timedelta(seconds=241)).timestamp() * 1000),
+                        "state_token": "tok-shift-0",
+                    }
+                )
+                t_301 = T0 + timedelta(seconds=301)
+                _seed_d889_redis(
+                    r,
+                    t_301,
+                    kalshi_receipt=_d889_receipt("kalshi", t_301),
+                    poly_receipt=_d889_receipt("polymarket", t_301),
+                )
+                r_open = run_dnpl_alert_check(r, now=t_301, active_live_markets=active)
+                assert r_open["status"] == "alert"
+                assert r_open["category"] == "active_market_silence"
+                pa_open = read_preview_authority_health(r, now=t_301)
+                assert pa_open["monitor_alert"]["sources"] == [silent_src]
+
+                # Restore silent_src with real blend while peer_src reports blend + error/refusal.
+                t_shift = T0 + timedelta(seconds=shift_s)
+                blend_at = t_shift - timedelta(seconds=2)
+                silent_rcpt = _d889_receipt(
+                    silent_src,
+                    t_shift,
+                    published=2,
+                    live_blends_published=2,
+                    last_live_blend_published_at=blend_at,
+                )
+                peer_rcpt = _d889_receipt(
+                    peer_src,
+                    t_shift,
+                    published=2,
+                    live_blends_published=2,
+                    last_live_blend_published_at=blend_at,
+                    preview_errors=p_err,
+                    authority_refused=p_ref,
+                )
+                live_doc = {
+                    "bound": True,
+                    "authority_state": "ready",
+                    "incarnation": 5,
+                    "frames_published_total": 15,
+                    "last_frame_published_at": blend_at.isoformat(),
+                    "dyno": "worker-ws.1",
+                }
+                _seed_d889_redis(
+                    r,
+                    t_shift,
+                    kalshi_receipt=silent_rcpt if silent_src == "kalshi" else peer_rcpt,
+                    poly_receipt=peer_rcpt if silent_src == "kalshi" else silent_rcpt,
+                    kalshi_live=live_doc,
+                    poly_live=live_doc,
+                )
+                r_shift = run_dnpl_alert_check(r, now=t_shift, active_live_markets=active)
+                assert r_shift["status"] == "alert"
+                assert r_shift["category"] == exp_cat
+                pa_shift = read_preview_authority_health(r, now=t_shift)
+                assert pa_shift["monitor_alert"]["active"] is True
+                assert pa_shift["monitor_alert"]["category"] == exp_cat, (
+                    silent_src, peer_src, exp_cat, shift_s, pa_shift["monitor_alert"]
+                )
+                assert pa_shift["monitor_alert"]["reason"] == exp_reason, (
+                    silent_src, peer_src, exp_cat, shift_s, pa_shift["monitor_alert"]
+                )
+                assert pa_shift["monitor_alert"]["sources"] == [peer_src], (
+                    silent_src, peer_src, exp_cat, shift_s, pa_shift["monitor_alert"]
+                )
+
+
