@@ -198,6 +198,8 @@ interface TasteArenaDuelProps {
   selectedTags: IssueTag[];
   result: TurnResponse | null;
   submitting: boolean;
+  loadingNext?: boolean;
+  hotkeysDisabled?: boolean;
   canGoBack?: boolean;
   isRevising?: boolean;
   priorVerdict?: DuelVerdict | null;
@@ -218,6 +220,8 @@ export default function TasteArenaDuel({
   selectedTags,
   result,
   submitting,
+  loadingNext = false,
+  hotkeysDisabled = false,
   canGoBack = false,
   isRevising = false,
   priorVerdict = null,
@@ -229,6 +233,7 @@ export default function TasteArenaDuel({
   onBack,
 }: TasteArenaDuelProps) {
   const [selectedVerdict, setSelectedVerdict] = useState<DuelVerdict | null>(priorVerdict);
+  const inputsDisabled = submitting || loadingNext;
   const verdictLocked = Boolean(result) && !isRevising;
 
   useEffect(() => {
@@ -237,7 +242,10 @@ export default function TasteArenaDuel({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (submitting) return;
+      if (hotkeysDisabled || submitting) return;
+      if (typeof document !== "undefined" && document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        return;
+      }
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -253,7 +261,7 @@ export default function TasteArenaDuel({
         onBack();
         return;
       }
-      if (verdictLocked) return;
+      if (verdictLocked || loadingNext) return;
       const keyMap: Record<string, DuelVerdict> = {
         "1": "a_better",
         "2": "b_better",
@@ -269,7 +277,7 @@ export default function TasteArenaDuel({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [canGoBack, onBack, onSubmitVerdict, submitting, verdictLocked]);
+  }, [canGoBack, hotkeysDisabled, loadingNext, onBack, onSubmitVerdict, submitting, verdictLocked]);
 
   const bothGuessed = guessA !== null && guessB !== null;
 
@@ -285,7 +293,7 @@ export default function TasteArenaDuel({
           actualPct={result?.actual_a}
           revealLine={result?.reveal_line_a}
           accuracyPts={result?.accuracy_a_pts}
-          disabled={submitting}
+          disabled={inputsDisabled}
         />
         <DuelCardView
           side="B"
@@ -296,7 +304,7 @@ export default function TasteArenaDuel({
           actualPct={result?.actual_b}
           revealLine={result?.reveal_line_b}
           accuracyPts={result?.accuracy_b_pts}
-          disabled={submitting}
+          disabled={inputsDisabled}
         />
       </div>
 
@@ -353,7 +361,7 @@ export default function TasteArenaDuel({
               <button
                 key={opt.value}
                 type="button"
-                disabled={submitting || verdictLocked}
+                disabled={inputsDisabled || verdictLocked}
                 data-testid={`verdict-${opt.value}`}
                 data-prior={isPrior ? "true" : undefined}
                 onClick={() => {
@@ -397,7 +405,7 @@ export default function TasteArenaDuel({
               <button
                 key={tag}
                 type="button"
-                disabled={submitting || verdictLocked}
+                disabled={inputsDisabled || verdictLocked}
                 data-testid={`tag-${tag}`}
                 onClick={() => onToggleTag(tag)}
                 className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${

@@ -18,6 +18,7 @@ from app.routes.admin_utils import (
 )
 from app.services import get_db, get_db_rw
 from app.services.taste_arena_service import (
+    DurableWriteError,
     MAX_RATE_CENTS,
     MIN_RATE_CENTS,
     build_next_duel,
@@ -101,22 +102,25 @@ async def arena_submit_turn(
 ):
     _check_admin_secret(request=request, min_level="labeler")
     uid, email, display_name, level = _caller_identity(request)
-    return await submit_duel_turn(
-        db,
-        user_id=uid,
-        user_email=email,
-        user_display_name=display_name,
-        level=level,
-        duel_id=body.duel_id,
-        card_a_id=body.card_a_id,
-        card_b_id=body.card_b_id,
-        guess_a=body.guess_a,
-        guess_b=body.guess_b,
-        verdict=body.verdict,
-        issue_tags=body.issue_tags,
-        play_ms=body.play_ms,
-        enable_llm_quip=body.enable_llm_quip,
-    )
+    try:
+        return await submit_duel_turn(
+            db,
+            user_id=uid,
+            user_email=email,
+            user_display_name=display_name,
+            level=level,
+            duel_id=body.duel_id,
+            card_a_id=body.card_a_id,
+            card_b_id=body.card_b_id,
+            guess_a=body.guess_a,
+            guess_b=body.guess_b,
+            verdict=body.verdict,
+            issue_tags=body.issue_tags,
+            play_ms=body.play_ms,
+            enable_llm_quip=body.enable_llm_quip,
+        )
+    except DurableWriteError as write_error:
+        raise HTTPException(status_code=503, detail=str(write_error)) from write_error
 
 
 @router.post("/undo")
@@ -153,11 +157,14 @@ async def arena_owner_helper_rate(
     db: AsyncSession = Depends(get_db_rw),
 ):
     require_owner_account(request)
-    return await update_helper_rate(
-        db,
-        helper_user_id=body.user_id,
-        rate_cents=body.rate_cents,
-    )
+    try:
+        return await update_helper_rate(
+            db,
+            helper_user_id=body.user_id,
+            rate_cents=body.rate_cents,
+        )
+    except DurableWriteError as write_error:
+        raise HTTPException(status_code=503, detail=str(write_error)) from write_error
 
 
 @router.post("/owner/mark-paid")
@@ -177,3 +184,5 @@ async def arena_owner_mark_paid(
         )
     except ValueError as validation_error:
         raise HTTPException(status_code=422, detail=str(validation_error)) from validation_error
+    except DurableWriteError as write_error:
+        raise HTTPException(status_code=503, detail=str(write_error)) from write_error

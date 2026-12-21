@@ -39,12 +39,38 @@ from app.models.models import (
 )
 from app.services.durable_snapshots import (
     PUBLISH_STATUS_DURABLE,
+    STATUS_CAS_MISS,
+    publish_cas_snapshot,
+    publish_cas_snapshot_in_txn,
     publish_snapshot,
     read_snapshot,
 )
-from app.utils.durable_state import DurableEnvelope
+from app.utils.durable_state import DurableEnvelope, generation_for
 
 logger = logging.getLogger(__name__)
+
+_CAS_MAX_RETRIES = 4
+_USER_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+class DurableWriteError(RuntimeError):
+    """Raised when durable state cannot be read or persisted safely."""
+
+
+def _get_user_lock(user_id: int) -> asyncio.Lock:
+    uid = int(user_id)
+    lock = _USER_LOCKS.get(uid)
+    if lock is None:
+        lock = asyncio.Lock()
+        _USER_LOCKS[uid] = lock
+    return lock
+
+
+def _next_generation(expected_generation: Optional[int], now: datetime) -> int:
+    stamp_gen = generation_for(now)
+    if expected_generation is None:
+        return stamp_gen
+    return max(stamp_gen, int(expected_generation) + 1)
 
 PT = ZoneInfo("America/Los_Angeles")
 
@@ -378,13 +404,17 @@ async def save_config(db: AsyncSession, config: dict[str, Any]) -> dict[str, Any
     )
     res = await publish_snapshot(db, envelope)
     if res["status"] not in PUBLISH_STATUS_DURABLE:
-        logger.warning("taste_arena config publish returned %s", res["status"])
+        logger.warning(
+            "taste_arena config publish returned %s",
+            _safe_log_value(res["status"]),
+        )
+        raise DurableWriteError("Could not persist Taste Arena configuration")
     return config
 
 
-async def load_profile(
+async def load_profile_with_generation(
     db: AsyncSession, user_id: int, *, today_str: Optional[str] = None
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], Optional[int]]:
     day = today_str or today_pt_str()
     read = await read_snapshot(
         db,
@@ -393,8 +423,22 @@ async def load_profile(
         max_age_s=PROFILE_MAX_AGE_S,
     )
     if read.ok and read.envelope and isinstance(read.envelope.payload, dict):
-        return _normalize_profile(read.envelope.payload, today_str=day)
-    return _default_profile()
+        return (
+            _normalize_profile(read.envelope.payload, today_str=day),
+            int(read.envelope.generation),
+        )
+    if read.missing:
+        return _default_profile(), None
+    raise DurableWriteError("Taste Arena profile store is temporarily unavailable")
+
+
+async def load_profile(
+    db: AsyncSession, user_id: int, *, today_str: Optional[str] = None
+) -> dict[str, Any]:
+    profile, _generation = await load_profile_with_generation(
+        db, user_id, today_str=today_str
+    )
+    return profile
 
 
 async def save_profile(
@@ -413,6 +457,7 @@ async def save_profile(
             _safe_log_value(res["status"]),
             int(user_id),
         )
+        raise DurableWriteError("Could not persist Taste Arena profile")
     return profile
 
 
@@ -884,246 +929,309 @@ async def submit_duel_turn(
     play_ms: int,
     enable_llm_quip: bool = True,
 ) -> dict[str, Any]:
-    pending = _PENDING_DUELS.pop(duel_id, None) or {}
-    is_check = bool(pending.get("is_check", False))
-
+    pending = _PENDING_DUELS.get(duel_id) or {}
+    pending_is_check = bool(pending.get("is_check", False))
     clean_tags = sorted({t for t in issue_tags if t in VALID_ISSUE_TAGS})
     safe_play_ms = max(0, min(600_000, int(play_ms or 0)))
 
-    day = today_pt_str()
-    profile = await load_profile(db, user_id, today_str=day)
-    config = await load_config(db)
-    rate_cents = _rate_for_user(config, user_id, level)
-
-    last_turn = profile.get("last_turn") if isinstance(profile.get("last_turn"), dict) else None
-    existing_row = await _find_existing_grade_row(db, duel_id=duel_id, user_id=user_id)
-    matches_last_turn = bool(last_turn and str(last_turn.get("duel_id")) == str(duel_id))
-    is_revision = bool(existing_row is not None or matches_last_turn)
-
-    cached_a = pending.get("card_a")
-    cached_b = pending.get("card_b")
-    if is_revision and matches_last_turn and last_turn is not None:
-        cached_a = cached_a or last_turn.get("card_a_full")
-        cached_b = cached_b or last_turn.get("card_b_full")
-        is_check = bool(last_turn.get("is_check", is_check))
-    elif is_revision and existing_row is not None and isinstance(existing_row.served_card_json, dict):
-        is_check = bool(existing_row.served_card_json.get("is_check", is_check))
-
-    card_a = await _resolve_card_for_turn(db, card_a_id, cached_a)
-    card_b = await _resolve_card_for_turn(db, card_b_id, cached_b)
-
-    actual_a, acc_a, reveal_line_a = _score_guess(card_a, guess_a)
-    actual_b, acc_b, reveal_line_b = _score_guess(card_b, guess_b)
-
-    old_xp = int(profile.get("xp", 0))
-    old_stage = compute_clover_stage(old_xp)["stage"]
-
-    # XP formula: +20 base, +10 if both guessed, +15 spot-on bonus, +10 streak bonus
-    raw_turn_xp = 20
-    if guess_a is not None and guess_b is not None:
-        raw_turn_xp += 10
-    if any(d is not None and d <= 8 for d in (acc_a, acc_b)):
-        raw_turn_xp += 15
-
-    if is_revision:
-        streak = int(profile.get("streak", 0))
-        had_streak_bonus = bool(
-            last_turn.get("had_streak_bonus", False)
-            if matches_last_turn and last_turn is not None
-            else streak >= 2
-        )
-        if had_streak_bonus:
-            raw_turn_xp += 10
-        prev_xp_awarded = int(
-            last_turn.get("xp_awarded", raw_turn_xp)
-            if matches_last_turn and last_turn is not None
-            else raw_turn_xp
-        )
-        xp_gained = raw_turn_xp - prev_xp_awarded
-        new_xp = max(0, old_xp + xp_gained)
-        earned_cents = 0
-        original_earned_cents = int(
-            last_turn.get("earned_cents_original", 0)
-            if matches_last_turn and last_turn is not None
-            else (
-                existing_row.served_card_json.get("earned_cents", 0)
-                if existing_row is not None and isinstance(existing_row.served_card_json, dict)
-                else 0
-            )
-        )
-        daily_counts = dict(profile.get("daily_counts") or {})
-        duels_today = int(profile.get("duels_today", 0))
-        duels_total = int(profile.get("duels_total", 0))
-        earned_today_cents = int(profile.get("earned_today_cents", 0))
-        unpaid_balance_cents = int(profile.get("unpaid_balance_cents", 0))
-        checks_seen = int(profile.get("checks_seen", 0))
-        checks_attentive = int(profile.get("checks_attentive", 0))
-    else:
-        last_day = profile.get("last_played_day")
-        if last_day == day:
-            streak = max(1, int(profile.get("streak", 0)) + 1)
-        elif last_day:
-            try:
-                prev_d = datetime.fromisoformat(str(last_day)).date()
-                curr_d = datetime.fromisoformat(day).date()
-                streak = int(profile.get("streak", 0)) + 1 if (curr_d - prev_d).days == 1 else 1
-            except ValueError:
-                streak = 1
-        else:
-            streak = 1
-
-        had_streak_bonus = streak >= 2
-        if had_streak_bonus:
-            raw_turn_xp += 10
-
-        xp_gained = raw_turn_xp
-        new_xp = old_xp + xp_gained
-        earned_cents = int(rate_cents)
-        original_earned_cents = earned_cents
-
-        daily_counts = dict(profile.get("daily_counts") or {})
-        daily_counts[day] = int(daily_counts.get(day, 0)) + 1
-        if len(daily_counts) > 30:
-            for old_key in sorted(daily_counts.keys())[:-30]:
-                daily_counts.pop(old_key, None)
-        duels_today = int(daily_counts[day])
-        duels_total = int(profile.get("duels_total", 0)) + 1
-        earned_today_cents = int(profile.get("earned_today_cents", 0)) + earned_cents
-        unpaid_balance_cents = int(profile.get("unpaid_balance_cents", 0)) + earned_cents
-
-        checks_seen = int(profile.get("checks_seen", 0))
-        checks_attentive = int(profile.get("checks_attentive", 0))
-        if is_check:
-            checks_seen += 1
-            if safe_play_ms >= 800 and (guess_a is not None or guess_b is not None):
-                checks_attentive += 1
-
-    new_stage = compute_clover_stage(new_xp)["stage"]
-    stage_up = (not is_revision) and (new_stage > old_stage)
-
-    mood = _pick_mood(
-        accuracy_a_pts=acc_a,
-        accuracy_b_pts=acc_b,
-        verdict=verdict,
-        streak=streak,
-    )
+    # Resolve cards and generate optional Gemini quip BEFORE locking/reading
+    # the durable profile generation so a slow network call never holds a lock
+    # or causes a stale read-modify-write overwrite.
+    pre_card_a = await _resolve_card_for_turn(db, card_a_id, pending.get("card_a"))
+    pre_card_b = await _resolve_card_for_turn(db, card_b_id, pending.get("card_b"))
+    _pre_actual_a, pre_acc_a, _pre_line_a = _score_guess(pre_card_a, guess_a)
+    _pre_actual_b, pre_acc_b, _pre_line_b = _score_guess(pre_card_b, guess_b)
     quip = await generate_clover_quip(
-        card_a_title=str(card_a["title"]),
-        card_b_title=str(card_b["title"]),
+        card_a_title=str(pre_card_a["title"]),
+        card_b_title=str(pre_card_b["title"]),
         verdict=verdict,
-        accuracy_a_pts=acc_a,
-        accuracy_b_pts=acc_b,
-        streak=streak,
+        accuracy_a_pts=pre_acc_a,
+        accuracy_b_pts=pre_acc_b,
+        streak=1,
         duel_id=duel_id,
         enable_llm_quip=enable_llm_quip,
     )
 
-    now_dt = datetime.now(timezone.utc)
-    now_iso = now_dt.isoformat()
-    result_snapshot = {
-        "actual_a": actual_a,
-        "actual_b": actual_b,
-        "options_a": card_a.get("options", []),
-        "options_b": card_b.get("options", []),
-        "reveal_line_a": reveal_line_a,
-        "reveal_line_b": reveal_line_b,
-        "accuracy_a_pts": acc_a,
-        "accuracy_b_pts": acc_b,
-        "earned_cents": earned_cents,
-        "xp_gained": xp_gained,
-        "stage_up": stage_up,
-        "revised": is_revision,
-        "quip": quip,
-    }
+    day = today_pt_str()
+    config = await load_config(db)
+    rate_cents = _rate_for_user(config, user_id, level)
+    grader_name = (user_display_name or user_email or f"user_{user_id}").strip()[:40]
 
-    profile.update(
-        {
-            "xp": new_xp,
-            "streak": streak,
-            "last_played_day": day,
-            "duels_today": duels_today,
-            "duels_total": duels_total,
-            "daily_counts": daily_counts,
-            "earned_today_cents": earned_today_cents,
-            "unpaid_balance_cents": unpaid_balance_cents,
-            "last_active_at": now_iso,
-            "mood": mood,
-            "last_quip": quip,
-            "checks_seen": checks_seen,
-            "checks_attentive": checks_attentive,
-            "last_turn": {
+    async with _get_user_lock(user_id):
+        for _attempt in range(_CAS_MAX_RETRIES):
+            profile, expected_gen = await load_profile_with_generation(
+                db, user_id, today_str=day
+            )
+            last_turn = (
+                profile.get("last_turn")
+                if isinstance(profile.get("last_turn"), dict)
+                else None
+            )
+            existing_row = await _find_existing_grade_row(
+                db, duel_id=duel_id, user_id=user_id
+            )
+            matches_last_turn = bool(
+                last_turn and str(last_turn.get("duel_id")) == str(duel_id)
+            )
+            is_revision = bool(existing_row is not None or matches_last_turn)
+
+            is_check = pending_is_check
+            card_a = pre_card_a
+            card_b = pre_card_b
+            if is_revision and matches_last_turn and last_turn is not None:
+                if isinstance(last_turn.get("card_a_full"), dict):
+                    card_a = last_turn["card_a_full"]
+                if isinstance(last_turn.get("card_b_full"), dict):
+                    card_b = last_turn["card_b_full"]
+                is_check = bool(last_turn.get("is_check", is_check))
+            elif (
+                is_revision
+                and existing_row is not None
+                and isinstance(existing_row.served_card_json, dict)
+            ):
+                is_check = bool(existing_row.served_card_json.get("is_check", is_check))
+
+            actual_a, acc_a, reveal_line_a = _score_guess(card_a, guess_a)
+            actual_b, acc_b, reveal_line_b = _score_guess(card_b, guess_b)
+
+            old_xp = int(profile.get("xp", 0))
+            old_stage = compute_clover_stage(old_xp)["stage"]
+
+            raw_turn_xp = 20
+            if guess_a is not None and guess_b is not None:
+                raw_turn_xp += 10
+            if any(d is not None and d <= 8 for d in (acc_a, acc_b)):
+                raw_turn_xp += 15
+
+            if is_revision:
+                streak = int(profile.get("streak", 0))
+                had_streak_bonus = bool(
+                    last_turn.get("had_streak_bonus", False)
+                    if matches_last_turn and last_turn is not None
+                    else streak >= 2
+                )
+                if had_streak_bonus:
+                    raw_turn_xp += 10
+                prev_xp_awarded = int(
+                    last_turn.get("xp_awarded", raw_turn_xp)
+                    if matches_last_turn and last_turn is not None
+                    else raw_turn_xp
+                )
+                xp_gained = raw_turn_xp - prev_xp_awarded
+                new_xp = max(0, old_xp + xp_gained)
+                earned_cents = 0
+                original_earned_cents = int(
+                    last_turn.get("earned_cents_original", 0)
+                    if matches_last_turn and last_turn is not None
+                    else (
+                        existing_row.served_card_json.get("earned_cents", 0)
+                        if existing_row is not None
+                        and isinstance(existing_row.served_card_json, dict)
+                        else 0
+                    )
+                )
+                daily_counts = dict(profile.get("daily_counts") or {})
+                duels_today = int(profile.get("duels_today", 0))
+                duels_total = int(profile.get("duels_total", 0))
+                earned_today_cents = int(profile.get("earned_today_cents", 0))
+                unpaid_balance_cents = int(profile.get("unpaid_balance_cents", 0))
+                checks_seen = int(profile.get("checks_seen", 0))
+                checks_attentive = int(profile.get("checks_attentive", 0))
+            else:
+                last_day = profile.get("last_played_day")
+                if last_day == day:
+                    streak = max(1, int(profile.get("streak", 0)) + 1)
+                elif last_day:
+                    try:
+                        prev_d = datetime.fromisoformat(str(last_day)).date()
+                        curr_d = datetime.fromisoformat(day).date()
+                        streak = (
+                            int(profile.get("streak", 0)) + 1
+                            if (curr_d - prev_d).days == 1
+                            else 1
+                        )
+                    except ValueError:
+                        streak = 1
+                else:
+                    streak = 1
+
+                had_streak_bonus = streak >= 2
+                if had_streak_bonus:
+                    raw_turn_xp += 10
+
+                xp_gained = raw_turn_xp
+                new_xp = old_xp + xp_gained
+                earned_cents = int(rate_cents)
+                original_earned_cents = earned_cents
+
+                daily_counts = dict(profile.get("daily_counts") or {})
+                daily_counts[day] = int(daily_counts.get(day, 0)) + 1
+                if len(daily_counts) > 30:
+                    for old_key in sorted(daily_counts.keys())[:-30]:
+                        daily_counts.pop(old_key, None)
+                duels_today = int(daily_counts[day])
+                duels_total = int(profile.get("duels_total", 0)) + 1
+                earned_today_cents = (
+                    int(profile.get("earned_today_cents", 0)) + earned_cents
+                )
+                unpaid_balance_cents = (
+                    int(profile.get("unpaid_balance_cents", 0)) + earned_cents
+                )
+
+                checks_seen = int(profile.get("checks_seen", 0))
+                checks_attentive = int(profile.get("checks_attentive", 0))
+                if is_check:
+                    checks_seen += 1
+                    if safe_play_ms >= 800 and (
+                        guess_a is not None or guess_b is not None
+                    ):
+                        checks_attentive += 1
+
+            new_stage = compute_clover_stage(new_xp)["stage"]
+            stage_up = (not is_revision) and (new_stage > old_stage)
+
+            mood = _pick_mood(
+                accuracy_a_pts=acc_a,
+                accuracy_b_pts=acc_b,
+                verdict=verdict,
+                streak=streak,
+            )
+
+            now_dt = datetime.now(timezone.utc)
+            now_iso = now_dt.isoformat()
+            result_snapshot = {
+                "actual_a": actual_a,
+                "actual_b": actual_b,
+                "options_a": card_a.get("options", []),
+                "options_b": card_b.get("options", []),
+                "reveal_line_a": reveal_line_a,
+                "reveal_line_b": reveal_line_b,
+                "accuracy_a_pts": acc_a,
+                "accuracy_b_pts": acc_b,
+                "earned_cents": earned_cents,
+                "xp_gained": xp_gained,
+                "stage_up": stage_up,
+                "revised": is_revision,
+                "quip": quip,
+            }
+
+            profile.update(
+                {
+                    "xp": new_xp,
+                    "streak": streak,
+                    "last_played_day": day,
+                    "duels_today": duels_today,
+                    "duels_total": duels_total,
+                    "daily_counts": daily_counts,
+                    "earned_today_cents": earned_today_cents,
+                    "unpaid_balance_cents": unpaid_balance_cents,
+                    "last_active_at": now_iso,
+                    "mood": mood,
+                    "last_quip": quip,
+                    "checks_seen": checks_seen,
+                    "checks_attentive": checks_attentive,
+                    "last_turn": {
+                        "duel_id": duel_id,
+                        "card_a_public": _strip_odds_for_client(card_a),
+                        "card_b_public": _strip_odds_for_client(card_b),
+                        "card_a_full": card_a,
+                        "card_b_full": card_b,
+                        "guess_a": guess_a,
+                        "guess_b": guess_b,
+                        "verdict": verdict,
+                        "issue_tags": clean_tags,
+                        "is_check": is_check,
+                        "had_streak_bonus": had_streak_bonus,
+                        "xp_awarded": raw_turn_xp,
+                        "earned_cents_original": original_earned_cents,
+                        "result": result_snapshot,
+                    },
+                }
+            )
+
+            served_card_payload = {
                 "duel_id": duel_id,
-                "card_a_public": _strip_odds_for_client(card_a),
-                "card_b_public": _strip_odds_for_client(card_b),
-                "card_a_full": card_a,
-                "card_b_full": card_b,
+                "user_id": int(user_id),
+                "card_a_id": int(card_a_id),
+                "card_b_id": int(card_b_id),
+                "card_a_title": str(card_a["title"])[:160],
+                "card_b_title": str(card_b["title"])[:160],
                 "guess_a": guess_a,
                 "guess_b": guess_b,
+                "actual_a": actual_a,
+                "actual_b": actual_b,
+                "surprise_a": acc_a,
+                "surprise_b": acc_b,
                 "verdict": verdict,
                 "issue_tags": clean_tags,
+                "play_ms": safe_play_ms,
                 "is_check": is_check,
-                "had_streak_bonus": had_streak_bonus,
-                "xp_awarded": raw_turn_xp,
-                "earned_cents_original": original_earned_cents,
-                "result": result_snapshot,
-            },
-        }
-    )
+                "earned_cents": original_earned_cents,
+                "revised": is_revision,
+            }
 
-    grader_name = (user_display_name or user_email or f"user_{user_id}").strip()[:40]
-    served_card_payload = {
-        "duel_id": duel_id,
-        "user_id": int(user_id),
-        "card_a_id": int(card_a_id),
-        "card_b_id": int(card_b_id),
-        "card_a_title": str(card_a["title"])[:160],
-        "card_b_title": str(card_b["title"])[:160],
-        "guess_a": guess_a,
-        "guess_b": guess_b,
-        "actual_a": actual_a,
-        "actual_b": actual_b,
-        "surprise_a": acc_a,
-        "surprise_b": acc_b,
-        "verdict": verdict,
-        "issue_tags": clean_tags,
-        "play_ms": safe_play_ms,
-        "is_check": is_check,
-        "earned_cents": original_earned_cents,
-        "revised": is_revision,
-    }
-    if existing_row is not None:
-        existing_row.grade = VERDICT_TO_RANKING_GRADE[verdict]
-        existing_row.note = (",".join(clean_tags) or None)[:300] if clean_tags else None
-        existing_row.served_card_json = served_card_payload
-        existing_row.graded_at = now_dt
-    else:
-        grade_row = RankingGrade(
-            slate_id=duel_id[:64],
-            surface=TASTE_ARENA_SURFACE,
-            grader=grader_name,
-            expert=level in ("admin", "owner"),
-            position=1,
-            item_key=f"{card_a_id}:{card_b_id}"[:120],
-            grade=VERDICT_TO_RANKING_GRADE[verdict],
-            note=(",".join(clean_tags) or None)[:300] if clean_tags else None,
-            served_card_json=served_card_payload,
-        )
-        db.add(grade_row)
+            if existing_row is not None:
+                existing_row.grade = VERDICT_TO_RANKING_GRADE[verdict]
+                existing_row.note = (
+                    (",".join(clean_tags) or None)[:300] if clean_tags else None
+                )
+                existing_row.served_card_json = served_card_payload
+                existing_row.graded_at = now_dt
+            else:
+                grade_row = RankingGrade(
+                    slate_id=duel_id[:64],
+                    surface=TASTE_ARENA_SURFACE,
+                    grader=grader_name,
+                    expert=level in ("admin", "owner"),
+                    position=1,
+                    item_key=f"{card_a_id}:{card_b_id}"[:120],
+                    grade=VERDICT_TO_RANKING_GRADE[verdict],
+                    note=(",".join(clean_tags) or None)[:300] if clean_tags else None,
+                    served_card_json=served_card_payload,
+                )
+                db.add(grade_row)
 
-    try:
-        await db.commit()
-    except Exception as exc:  # noqa: BLE001
-        await db.rollback()
-        logger.warning("taste_arena RankingGrade write failed: %s", exc)
-        raise
+            envelope = DurableEnvelope.build(
+                identity=profile_identity(user_id),
+                schema_version=PROFILE_SCHEMA_VERSION,
+                payload=profile,
+                generated_at=now_dt,
+                generation=_next_generation(expected_gen, now_dt),
+                source="taste_arena",
+            )
+            cas_stage = await publish_cas_snapshot_in_txn(
+                db, envelope, expected_generation=expected_gen
+            )
+            if cas_stage["status"] == STATUS_CAS_MISS:
+                await db.rollback()
+                continue
+            if cas_stage["status"] not in PUBLISH_STATUS_DURABLE:
+                await db.rollback()
+                logger.warning(
+                    "taste_arena profile CAS publish failed for user %d: %s",
+                    int(user_id),
+                    _safe_log_value(cas_stage["status"]),
+                )
+                raise DurableWriteError("Could not persist Taste Arena turn")
 
-    await save_profile(db, user_id, profile)
+            try:
+                await db.commit()
+            except Exception as exc:  # noqa: BLE001
+                await db.rollback()
+                logger.warning(
+                    "taste_arena RankingGrade commit failed: %s",
+                    type(exc).__name__,
+                )
+                raise DurableWriteError("Could not save Taste Arena turn") from exc
 
-    return {
-        **result_snapshot,
-        "clover_state": format_clover_state(profile),
-        "wallet": format_wallet(profile, rate_cents=rate_cents),
-    }
+            _PENDING_DUELS.pop(duel_id, None)
+            return {
+                **result_snapshot,
+                "clover_state": format_clover_state(profile),
+                "wallet": format_wallet(profile, rate_cents=rate_cents),
+            }
+
+        raise DurableWriteError("Concurrent update conflict; please retry")
 
 
 async def get_owner_overview(db: AsyncSession) -> dict[str, Any]:
@@ -1272,31 +1380,60 @@ async def mark_helper_paid(
     note: Optional[str],
     owner_user_id: int,
 ) -> dict[str, Any]:
-    day = today_pt_str()
-    profile = await load_profile(db, helper_user_id, today_str=day)
-    unpaid = int(profile.get("unpaid_balance_cents", 0))
     if amount_cents <= 0:
         raise ValueError("Payout amount must be positive")
-    paid_cents = min(int(amount_cents), unpaid) if unpaid > 0 else int(amount_cents)
-    new_unpaid = max(0, unpaid - paid_cents)
-    new_lifetime = int(profile.get("lifetime_paid_cents", 0)) + paid_cents
-    record = {
-        "at": datetime.now(timezone.utc).isoformat(),
-        "amount_cents": paid_cents,
-        "note": (note or "").strip()[:120] or "Recorded payout",
-        "recorded_by": int(owner_user_id),
-    }
-    payouts = list(profile.get("recent_payouts", []))
-    payouts.append(record)
-    profile["unpaid_balance_cents"] = new_unpaid
-    profile["lifetime_paid_cents"] = new_lifetime
-    profile["recent_payouts"] = payouts[-20:]
-    await save_profile(db, helper_user_id, profile)
-    return {
-        "status": "ok",
-        "user_id": int(helper_user_id),
-        "paid_cents": paid_cents,
-        "unpaid_balance_cents": new_unpaid,
-        "lifetime_paid_cents": new_lifetime,
-        "payout": record,
-    }
+    day = today_pt_str()
+    async with _get_user_lock(helper_user_id):
+        for _attempt in range(_CAS_MAX_RETRIES):
+            profile, expected_gen = await load_profile_with_generation(
+                db, helper_user_id, today_str=day
+            )
+            unpaid = int(profile.get("unpaid_balance_cents", 0))
+            if unpaid <= 0:
+                raise ValueError("No unpaid balance to mark paid")
+            if int(amount_cents) > unpaid:
+                raise ValueError("Payout amount exceeds unpaid balance")
+            paid_cents = int(amount_cents)
+            new_unpaid = unpaid - paid_cents
+            new_lifetime = int(profile.get("lifetime_paid_cents", 0)) + paid_cents
+            now_dt = datetime.now(timezone.utc)
+            record = {
+                "at": now_dt.isoformat(),
+                "amount_cents": paid_cents,
+                "note": (note or "").strip()[:120] or "Recorded payout",
+                "recorded_by": int(owner_user_id),
+            }
+            payouts = list(profile.get("recent_payouts", []))
+            payouts.append(record)
+            profile["unpaid_balance_cents"] = new_unpaid
+            profile["lifetime_paid_cents"] = new_lifetime
+            profile["recent_payouts"] = payouts[-20:]
+            envelope = DurableEnvelope.build(
+                identity=profile_identity(helper_user_id),
+                schema_version=PROFILE_SCHEMA_VERSION,
+                payload=profile,
+                generated_at=now_dt,
+                generation=_next_generation(expected_gen, now_dt),
+                source="taste_arena",
+            )
+            res = await publish_cas_snapshot(
+                db, envelope, expected_generation=expected_gen
+            )
+            if res["status"] == STATUS_CAS_MISS:
+                continue
+            if res["status"] not in PUBLISH_STATUS_DURABLE:
+                logger.warning(
+                    "taste_arena mark_helper_paid publish failed for user %d: %s",
+                    int(helper_user_id),
+                    _safe_log_value(res["status"]),
+                )
+                raise DurableWriteError("Could not persist payout record")
+            return {
+                "status": "ok",
+                "user_id": int(helper_user_id),
+                "paid_cents": paid_cents,
+                "unpaid_balance_cents": new_unpaid,
+                "lifetime_paid_cents": new_lifetime,
+                "payout": record,
+            }
+        raise DurableWriteError("Concurrent payout conflict; please retry")

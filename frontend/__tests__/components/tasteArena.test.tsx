@@ -361,6 +361,71 @@ describe("TasteArenaDuel", () => {
       "Updated · no extra charge",
     );
   });
+
+  it("blocks verdict 1-4 and Z/Backspace hotkeys when hotkeysDisabled or an aria-modal dialog is open", async () => {
+    const onSubmitVerdict = jest.fn();
+    const onBack = jest.fn();
+
+    await renderNode(
+      <TasteArenaDuel
+        duelId="duel_modal_guard"
+        cardA={cardA}
+        cardB={cardB}
+        guessA={null}
+        guessB={null}
+        selectedTags={[]}
+        result={null}
+        submitting={false}
+        hotkeysDisabled
+        canGoBack
+        onGuessA={jest.fn()}
+        onGuessB={jest.fn()}
+        onToggleTag={jest.fn()}
+        onSubmitVerdict={onSubmitVerdict}
+        onNextDuel={jest.fn()}
+        onBack={onBack}
+      />,
+    );
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "1" }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z" }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace" }));
+    });
+    expect(onSubmitVerdict).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Even when hotkeysDisabled is false, an open modal dialog blocks hotkeys.
+    await renderNode(
+      <div>
+        <TasteArenaDuel
+          duelId="duel_modal_guard_2"
+          cardA={cardA}
+          cardB={cardB}
+          guessA={null}
+          guessB={null}
+          selectedTags={[]}
+          result={null}
+          submitting={false}
+          canGoBack
+          onGuessA={jest.fn()}
+          onGuessB={jest.fn()}
+          onToggleTag={jest.fn()}
+          onSubmitVerdict={onSubmitVerdict}
+          onNextDuel={jest.fn()}
+          onBack={onBack}
+        />
+        <div role="dialog" aria-modal="true" />
+      </div>,
+    );
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "2" }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Z" }));
+    });
+    expect(onSubmitVerdict).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+  });
 });
 
 describe("OwnerArenaCockpit", () => {

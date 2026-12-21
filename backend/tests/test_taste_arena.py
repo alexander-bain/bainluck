@@ -24,7 +24,7 @@ from app.utils.durable_state import DurableEnvelope, EnvelopeRead
 
 
 def _make_fake_store():
-    """In-memory stand-in for durable_state_snapshots."""
+    """In-memory stand-in for durable_state_snapshots with real CAS semantics."""
     store: dict[str, DurableEnvelope] = {}
 
     async def _read(db, identity, *, expected_version=None, max_age_s=0, now=None):
@@ -37,7 +37,18 @@ def _make_fake_store():
         store[envelope.identity] = envelope
         return {"status": "ok", "identity": envelope.identity, "generation": envelope.generation}
 
-    return store, _read, _publish
+    async def _publish_cas(db, envelope, *, expected_generation=None):
+        existing = store.get(envelope.identity)
+        if expected_generation is None:
+            if existing is not None:
+                return {"status": "cas-miss", "identity": envelope.identity, "generation": envelope.generation}
+        else:
+            if existing is None or int(existing.generation) != int(expected_generation):
+                return {"status": "cas-miss", "identity": envelope.identity, "generation": envelope.generation}
+        store[envelope.identity] = envelope
+        return {"status": "ok", "identity": envelope.identity, "generation": envelope.generation}
+
+    return store, _read, _publish, _publish_cas
 
 
 def _make_mock_db(added_rows: list | None = None):
@@ -100,11 +111,21 @@ def test_clover_evolution_stages():
     assert svc.compute_clover_stage(1500)["next_stage_xp"] is None
 
 
+def _patch_store(fake_read, fake_publish, fake_publish_cas):
+    from contextlib import ExitStack
+    stack = ExitStack()
+    stack.enter_context(patch.object(svc, "read_snapshot", fake_read))
+    stack.enter_context(patch.object(svc, "publish_snapshot", fake_publish))
+    stack.enter_context(patch.object(svc, "publish_cas_snapshot", fake_publish_cas))
+    stack.enter_context(patch.object(svc, "publish_cas_snapshot_in_txn", fake_publish_cas))
+    return stack
+
+
 def test_state_auth_gates(monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "test-machine-token-value")
-    _store, fake_read, fake_publish = _make_fake_store()
+    _store, fake_read, fake_publish, fake_cas = _make_fake_store()
 
-    with patch.object(svc, "read_snapshot", fake_read), patch.object(svc, "publish_snapshot", fake_publish):
+    with _patch_store(fake_read, fake_publish, fake_cas):
         anon_app, _ = _build_test_app(level="anonymous")
         assert TestClient(anon_app).get("/api/admin/taste-arena/state").status_code == 403
 
@@ -148,12 +169,12 @@ def test_next_duel_hides_probabilities_and_check_flag():
     ],
 )
 def test_turn_writes_ranking_grade_and_updates_wallet(verdict, expected_grade):
-    _store, fake_read, fake_publish = _make_fake_store()
+    _store, fake_read, fake_publish, fake_cas = _make_fake_store()
     added: list = []
     db = _make_mock_db(added_rows=added)
     app, _ = _build_test_app(level="labeler", user_id=42, db=db)
 
-    with patch.object(svc, "read_snapshot", fake_read), patch.object(svc, "publish_snapshot", fake_publish):
+    with _patch_store(fake_read, fake_publish, fake_cas):
         client = TestClient(app)
         duel = client.get("/api/admin/taste-arena/next-duel").json()
         turn_resp = client.post(
@@ -188,7 +209,7 @@ def test_turn_writes_ranking_grade_and_updates_wallet(verdict, expected_grade):
 
 
 def test_turn_stage_up_triggers_when_crossing_threshold():
-    store, fake_read, fake_publish = _make_fake_store()
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
     # Seed user right below stage 2 threshold (120 XP)
     store[svc.profile_identity(55)] = DurableEnvelope.build(
         identity=svc.profile_identity(55),
@@ -208,7 +229,7 @@ def test_turn_stage_up_triggers_when_crossing_threshold():
         source="taste_arena",
     )
     app, _ = _build_test_app(level="labeler", user_id=55)
-    with patch.object(svc, "read_snapshot", fake_read), patch.object(svc, "publish_snapshot", fake_publish):
+    with _patch_store(fake_read, fake_publish, fake_cas):
         client = TestClient(app)
         duel = client.get("/api/admin/taste-arena/next-duel").json()
         res = client.post(
@@ -304,7 +325,7 @@ def test_gemini_quip_uses_header_and_falls_back_on_error(monkeypatch):
 
 
 def test_owner_endpoints_auth_rate_and_payout():
-    store, fake_read, fake_publish = _make_fake_store()
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
     store[svc.profile_identity(88)] = DurableEnvelope.build(
         identity=svc.profile_identity(88),
         schema_version=svc.PROFILE_SCHEMA_VERSION,
@@ -342,7 +363,7 @@ def test_owner_endpoints_auth_rate_and_payout():
 
     db.execute = AsyncMock(side_effect=_execute)
 
-    with patch.object(svc, "read_snapshot", fake_read), patch.object(svc, "publish_snapshot", fake_publish):
+    with _patch_store(fake_read, fake_publish, fake_cas):
         labeler_app, _ = _build_test_app(level="labeler", user_id=88, db=db)
         assert TestClient(labeler_app).get("/api/admin/taste-arena/owner/overview").status_code == 403
 
@@ -384,15 +405,15 @@ def test_owner_endpoints_auth_rate_and_payout():
 
 
 def test_undo_returns_404_when_no_previous_duel():
-    _store, fake_read, fake_publish = _make_fake_store()
+    _store, fake_read, fake_publish, fake_cas = _make_fake_store()
     app, _ = _build_test_app(level="labeler", user_id=401)
-    with patch.object(svc, "read_snapshot", fake_read), patch.object(svc, "publish_snapshot", fake_publish):
+    with _patch_store(fake_read, fake_publish, fake_cas):
         res = TestClient(app).post("/api/admin/taste-arena/undo", json={})
         assert res.status_code == 404
 
 
 def test_turn_revision_and_undo_are_idempotent_no_double_payout_or_xp():
-    _store, fake_read, fake_publish = _make_fake_store()
+    _store, fake_read, fake_publish, fake_cas = _make_fake_store()
     added: list = []
     db = _make_mock_db(added_rows=added)
 
@@ -411,7 +432,7 @@ def test_turn_revision_and_undo_are_idempotent_no_double_payout_or_xp():
     db.execute = AsyncMock(side_effect=_execute)
     app, _ = _build_test_app(level="labeler", user_id=42, db=db)
 
-    with patch.object(svc, "read_snapshot", fake_read), patch.object(svc, "publish_snapshot", fake_publish):
+    with _patch_store(fake_read, fake_publish, fake_cas):
         client = TestClient(app)
         duel = client.get("/api/admin/taste-arena/next-duel").json()
         guess_a = 50 if duel["card_a"]["kind"] == "binary" else duel["card_a"]["options"][0]["label"]
@@ -483,7 +504,7 @@ def test_turn_revision_and_undo_are_idempotent_no_double_payout_or_xp():
 
 
 def test_revision_adjusts_xp_delta_only_when_guess_changes():
-    _store, fake_read, fake_publish = _make_fake_store()
+    _store, fake_read, fake_publish, fake_cas = _make_fake_store()
     added: list = []
     db = _make_mock_db(added_rows=added)
 
@@ -502,7 +523,7 @@ def test_revision_adjusts_xp_delta_only_when_guess_changes():
     db.execute = AsyncMock(side_effect=_execute)
     app, _ = _build_test_app(level="labeler", user_id=43, db=db)
 
-    with patch.object(svc, "read_snapshot", fake_read), patch.object(svc, "publish_snapshot", fake_publish):
+    with _patch_store(fake_read, fake_publish, fake_cas):
         client = TestClient(app)
         # Use fallback card 900001 (62% Yes) and 900002 (6% Yes) directly via POST /turn
         first = client.post(
@@ -539,4 +560,181 @@ def test_revision_adjusts_xp_delta_only_when_guess_changes():
         assert second["wallet"]["unpaid_balance_cents"] == 25
         assert len(added) == 1
         assert added[0].grade == "great"
+
+
+def test_mark_paid_refuses_zero_balance_never_credited_and_overpay():
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    db = _make_mock_db()
+    owner_app, _ = _build_test_app(level="owner", user_id=1, email="owner@example.com", db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        client = TestClient(owner_app)
+        # Never-credited profile refuses mark-paid
+        r_empty = client.post(
+            "/api/admin/taste-arena/owner/mark-paid",
+            json={"user_id": 999, "amount_cents": 25},
+        )
+        assert r_empty.status_code == 422
+
+        # Seed balance 50, pay 25, pay 25, replay 25 -> 422 and lifetime stays 50!
+        store[svc.profile_identity(90)] = DurableEnvelope.build(
+            identity=svc.profile_identity(90),
+            schema_version=svc.PROFILE_SCHEMA_VERSION,
+            payload={
+                "xp": 60,
+                "streak": 2,
+                "last_played_day": svc.today_pt_str(),
+                "duels_today": 2,
+                "duels_total": 2,
+                "daily_counts": {svc.today_pt_str(): 2},
+                "earned_today_cents": 50,
+                "unpaid_balance_cents": 50,
+                "lifetime_paid_cents": 0,
+                "recent_payouts": [],
+            },
+            source="taste_arena",
+        )
+        assert client.post(
+            "/api/admin/taste-arena/owner/mark-paid",
+            json={"user_id": 90, "amount_cents": 75},
+        ).status_code == 422
+
+        ok1 = client.post(
+            "/api/admin/taste-arena/owner/mark-paid",
+            json={"user_id": 90, "amount_cents": 25},
+        )
+        assert ok1.status_code == 200
+        assert ok1.json()["unpaid_balance_cents"] == 25
+        assert ok1.json()["lifetime_paid_cents"] == 25
+
+        ok2 = client.post(
+            "/api/admin/taste-arena/owner/mark-paid",
+            json={"user_id": 90, "amount_cents": 25},
+        )
+        assert ok2.status_code == 200
+        assert ok2.json()["unpaid_balance_cents"] == 0
+        assert ok2.json()["lifetime_paid_cents"] == 50
+
+        replay = client.post(
+            "/api/admin/taste-arena/owner/mark-paid",
+            json={"user_id": 90, "amount_cents": 25},
+        )
+        assert replay.status_code == 422
+        assert store[svc.profile_identity(90)].payload["lifetime_paid_cents"] == 50
+
+
+def test_non_durable_publish_returns_503_never_success():
+    store, fake_read, _fake_publish, _fake_cas = _make_fake_store()
+    db = _make_mock_db()
+
+    async def _failing_publish(db, envelope):
+        return {"status": "error", "identity": envelope.identity, "generation": envelope.generation}
+
+    async def _failing_cas(db, envelope, *, expected_generation=None):
+        return {"status": "error", "identity": envelope.identity, "generation": envelope.generation}
+
+    store[svc.profile_identity(91)] = DurableEnvelope.build(
+        identity=svc.profile_identity(91),
+        schema_version=svc.PROFILE_SCHEMA_VERSION,
+        payload={
+            "xp": 30,
+            "streak": 1,
+            "last_played_day": svc.today_pt_str(),
+            "duels_today": 1,
+            "duels_total": 1,
+            "daily_counts": {svc.today_pt_str(): 1},
+            "earned_today_cents": 25,
+            "unpaid_balance_cents": 25,
+            "lifetime_paid_cents": 0,
+            "recent_payouts": [],
+        },
+        source="taste_arena",
+    )
+
+    labeler_app, _ = _build_test_app(level="labeler", user_id=91, db=db)
+    owner_app, _ = _build_test_app(level="owner", user_id=1, email="owner@example.com", db=db)
+
+    with _patch_store(fake_read, _failing_publish, _failing_cas):
+        turn_res = TestClient(labeler_app).post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": "duel_nondurable",
+                "card_a_id": 900001,
+                "card_b_id": 900002,
+                "guess_a": 50,
+                "guess_b": 10,
+                "verdict": "a_better",
+                "play_ms": 1200,
+                "enable_llm_quip": False,
+            },
+        )
+        assert turn_res.status_code == 503
+        assert db.rollback.await_count >= 1
+
+        pay_res = TestClient(owner_app).post(
+            "/api/admin/taste-arena/owner/mark-paid",
+            json={"user_id": 91, "amount_cents": 25},
+        )
+        assert pay_res.status_code == 503
+        assert store[svc.profile_identity(91)].payload["unpaid_balance_cents"] == 25
+
+
+def test_concurrent_turn_and_mark_paid_preserve_both_updates():
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[svc.profile_identity(92)] = DurableEnvelope.build(
+        identity=svc.profile_identity(92),
+        schema_version=svc.PROFILE_SCHEMA_VERSION,
+        payload={
+            "xp": 30,
+            "streak": 1,
+            "last_played_day": svc.today_pt_str(),
+            "duels_today": 1,
+            "duels_total": 1,
+            "daily_counts": {svc.today_pt_str(): 1},
+            "earned_today_cents": 25,
+            "unpaid_balance_cents": 25,
+            "lifetime_paid_cents": 0,
+            "recent_payouts": [],
+        },
+        source="taste_arena",
+    )
+    db = _make_mock_db()
+
+    async def _run():
+        with _patch_store(fake_read, fake_publish, fake_cas):
+            turn_task = asyncio.create_task(
+                svc.submit_duel_turn(
+                    db,
+                    user_id=92,
+                    user_email="h@example.com",
+                    user_display_name="Helper",
+                    level="labeler",
+                    duel_id="duel_concurrent_1",
+                    card_a_id=900001,
+                    card_b_id=900002,
+                    guess_a=50,
+                    guess_b=10,
+                    verdict="a_better",
+                    issue_tags=[],
+                    play_ms=1500,
+                    enable_llm_quip=False,
+                )
+            )
+            pay_task = asyncio.create_task(
+                svc.mark_helper_paid(
+                    db,
+                    helper_user_id=92,
+                    amount_cents=25,
+                    note="concurrent pay",
+                    owner_user_id=1,
+                )
+            )
+            await asyncio.gather(turn_task, pay_task)
+
+    asyncio.run(_run())
+    final_payload = store[svc.profile_identity(92)].payload
+    # Initial 25 + turn 25 - paid 25 = EXACTLY 25 unpaid, 25 lifetime paid!
+    assert final_payload["unpaid_balance_cents"] == 25
+    assert final_payload["lifetime_paid_cents"] == 25
+    assert final_payload["duels_total"] == 2
 
