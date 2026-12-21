@@ -3233,9 +3233,19 @@ export default function ChanceGame({
     // and require a unique match so another player with identical guesses is never absorbed.
     const shouldRecoverByGuesses =
       (!knownPrimaryId || !storedHasKnownPrimaryId) &&
-      (hydratedFromAccount || (isUnnamedSolo && !boardNickname));
+      (hydratedFromAccount ||
+        (isUnnamedSolo && !boardNickname && !refusedBoardName && !pendingJoinBoard));
     const exactGuessMatches = shouldRecoverByGuesses
-      ? storedEntries.filter((s) => entriesShareAllGuesses(primary, s))
+      ? storedEntries.filter((s) => {
+          if (!entriesShareAllGuesses(primary, s)) return false;
+          if (hydratedFromAccount) return true;
+          if (storedEntryConflictsWithLocal(s, primary)) return false;
+          return pack.steps.every((_, idx) => {
+            const localT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(primary.times[idx] ?? 0)));
+            const rowT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(s.times[idx] ?? 0)));
+            return localT === rowT;
+          });
+        })
       : [];
     const uniqueGuessMatch = exactGuessMatches.length === 1 ? exactGuessMatches[0] : null;
 
@@ -3251,7 +3261,7 @@ export default function ChanceGame({
       }
     }
     return { accountMatchedOwnServerIds: ids, accountMatchedOwnNames: names };
-  }, [game.here, storedEntries, hydratedFromAccount, isUnnamedSolo, boardEntryId, boardNickname, entriesShareAllGuesses]);
+  }, [game.here, storedEntries, hydratedFromAccount, isUnnamedSolo, boardEntryId, boardNickname, refusedBoardName, pendingJoinBoard, pack, storedEntryConflictsWithLocal, entriesShareAllGuesses]);
   const ownEntryIdSet = useMemo(() => {
     const ids = new Set<number>(ownBoardEntryIds);
     for (const id of legacyMatchedOwnServerIds) ids.add(id);
@@ -3948,12 +3958,14 @@ export default function ChanceGame({
         }
         const pAnswers = playerAnswers(p);
         const pTimes = playerRoundedTimes(p);
-        const alreadyStored = storedEntries.find((s) =>
-          isUnnamed && (effectiveEntryId || effectiveNickname)
-            ? (effectiveEntryId && s.entryId === effectiveEntryId) ||
-              (effectiveNickname && s.name.toLowerCase() === effectiveNickname.toLowerCase())
-            : s.name.toLowerCase() === key,
-        );
+        const alreadyStored = storedEntries.find((s) => {
+          if (effectiveEntryId) {
+            return s.entryId === effectiveEntryId;
+          }
+          const targetNick = isUnnamed ? effectiveNickname : key;
+          if (!targetNick) return false;
+          return s.name.toLowerCase() === targetNick.toLowerCase() && timesMatch(s, pTimes);
+        });
         if (
           !isConflictTarget &&
           alreadyStored &&
@@ -4394,13 +4406,13 @@ export default function ChanceGame({
         if (cancelled) return;
         if (
           gameRef.current.phase === "results" &&
+          publicBoardRequestEntryId &&
           Boolean(playedPackVersionRef.current || normalizePackVersion(packVersion))
         ) {
           const meRow =
-            res.me ??
-            (publicBoardRequestEntryId
-              ? res.entries.find((e) => e.entry_id === publicBoardRequestEntryId) ?? null
-              : null);
+            res.me && res.me.entry_id === publicBoardRequestEntryId
+              ? res.me
+              : res.entries.find((e) => e.entry_id === publicBoardRequestEntryId) ?? null;
           const primaryLocal = gameRef.current.here[0];
           if (
             meRow &&
@@ -4575,22 +4587,20 @@ export default function ChanceGame({
         const isUnnamed = key === "you";
         const targetEntryId = p.entryId ?? (isUnnamed ? (codeSavedMeta?.entryId ?? boardEntryId) : null);
         const targetNickname = isUnnamed ? (codeSavedMeta?.nickname ?? boardNickname) : p.name;
-        const match = storedEntries.find((s) =>
-          isUnnamed && (targetEntryId || targetNickname)
-            ? (targetEntryId && s.entryId === targetEntryId) ||
-              (targetNickname && s.name.toLowerCase() === targetNickname.trim().toLowerCase())
-            : s.name.toLowerCase() === key,
-        );
-        if (!match || !match.guesses.every((val, idx) => val === p.guesses[idx])) return false;
-        if (storedEntryConflictsWithLocal(match, p)) return false;
-        if (!targetEntryId) {
-          const timesEqual = pack.steps.every((_, s) => {
-            const localT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(p.times[s] ?? 0)));
-            const matchT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(match.times[s] ?? 0)));
+        const match = storedEntries.find((s) => {
+          if (targetEntryId) {
+            return s.entryId === targetEntryId;
+          }
+          if (!targetNickname) return false;
+          if (s.name.toLowerCase() !== targetNickname.trim().toLowerCase()) return false;
+          return pack.steps.every((_, idx) => {
+            const localT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(p.times[idx] ?? 0)));
+            const matchT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(s.times[idx] ?? 0)));
             return localT === matchT;
           });
-          if (!timesEqual) return false;
-        }
+        });
+        if (!match || !match.guesses.every((val, idx) => val === p.guesses[idx])) return false;
+        if (storedEntryConflictsWithLocal(match, p)) return false;
         return true;
       });
     if (allStored) {
@@ -4637,11 +4647,19 @@ export default function ChanceGame({
           }
           seenIndices.add(ans.card_index);
           const targetCard = pack.cards[ans.card_index];
+          if (!targetCard) return;
+          const expectedCardId = (targetCard.id || `card-${ans.card_index}`).trim().slice(0, 80);
+          if (typeof ans.card_id === "string" && ans.card_id.trim() && ans.card_id.trim() !== expectedCardId) {
+            return;
+          }
+          const restoredGuess = hydratedDaily.entry.guesses[ans.card_index];
+          if (!isValidGuess(targetCard, restoredGuess)) {
+            return;
+          }
           if (
-            !targetCard ||
             typeof ans.points !== "number" ||
             !Number.isFinite(ans.points) ||
-            ans.points !== pointsFor(targetCard, hydratedDaily.entry.guesses[ans.card_index])
+            ans.points !== pointsFor(targetCard, restoredGuess)
           ) {
             return;
           }
