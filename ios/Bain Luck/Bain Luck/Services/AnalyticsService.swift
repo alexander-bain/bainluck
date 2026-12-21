@@ -87,6 +87,28 @@ enum AnalyticsService {
         }
     }
 
+    /// Flushes coarse `#15351` Messages Showdown events buffered in the shared App Group,
+    /// strictly enforcing `TelemetryConsent` + `AnalyticsPrivacy.sanitize`.
+    nonisolated static func flushMessagesShowdownEventsIfConsented(
+        defaults: UserDefaults = ShowdownLinkStore15350.messagesSharedDefaults()
+    ) {
+        if case .some(.none) = TelemetryConsent.shared.level {
+            MessagesShowdownTelemetryBridge15351.syncConsentLevelRaw(
+                ConsentLevel.none.rawValue,
+                defaults: defaults
+            )
+            return
+        }
+        guard TelemetryConsent.shared.isGranted else { return }
+        MessagesShowdownTelemetryBridge15351.syncConsentLevelRaw(
+            ConsentLevel.analytics.rawValue,
+            defaults: defaults
+        )
+        for item in MessagesShowdownTelemetryBridge15351.drain(from: defaults) {
+            log(item.name, item.parameters)
+        }
+    }
+
     /// The ONE place this app hands an IDENTITY to Firebase — the second door
     /// that the "one boundary" comment used to miss.
     ///

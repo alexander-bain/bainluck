@@ -6,6 +6,8 @@ import Foundation
 /// 2. Any retry of `POST /entries` reuses the exact pre-persisted `seat_token`.
 nonisolated struct ShowdownLinkStore15350: Sendable {
     static let defaultKey = "bl_15350_showdown_link_rounds"
+    static let messagesAppGroupIdentifier = "group.com.bainluck.Bain-Luck"
+    static let messagesStorageKey = "bl_15351_messages_showdown_rounds"
     static let maxRetainedRounds = 12
     static let maxAgeSeconds: TimeInterval = 35 * 24 * 3600
 
@@ -14,8 +16,22 @@ nonisolated struct ShowdownLinkStore15350: Sendable {
 
     init(defaults: UserDefaults = .standard, key: String = ShowdownLinkStore15350.defaultKey) {
         self.defaults = defaults
+        #if BAINLUCK_MESSAGES_EXTENSION
+        self.storageKey = key + ".messages"
+        #else
         let owner = GroupingMachineryGate12288.activeUser.map { String($0.id) } ?? "guest"
         self.storageKey = key + "." + owner
+        #endif
+    }
+
+    static func messagesSharedDefaults() -> UserDefaults {
+        UserDefaults(suiteName: messagesAppGroupIdentifier) ?? .standard
+    }
+
+    static func messagesShared(
+        defaults: UserDefaults = ShowdownLinkStore15350.messagesSharedDefaults()
+    ) -> ShowdownLinkStore15350 {
+        ShowdownLinkStore15350(defaults: defaults, key: messagesStorageKey)
     }
 
     static func generatePrivateToken() -> String {
