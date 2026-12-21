@@ -295,14 +295,20 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                 entryId: entryId,
                 groupCode: groupCode
             )
+            let currentActiveEntryId: Int? = hasExplicitActiveGroup545 ? activeEntryId545 : entryId
             if detectedRequestConflict {
-                conflictedDayGroups545.insert(responseConflictKey)
-                if currentRequest == requestNumber || currentActiveGroup == groupCode {
-                    lastLoadDetectedConflict545 = true
+                let sameEntryOrCurrentRequest = currentRequest == requestNumber
+                    || entryId == nil
+                    || currentActiveEntryId == nil
+                    || entryId == currentActiveEntryId
+                if sameEntryOrCurrentRequest {
+                    conflictedDayGroups545.insert(responseConflictKey)
+                    if currentRequest == requestNumber || currentActiveGroup == groupCode {
+                        lastLoadDetectedConflict545 = true
+                    }
                 }
             }
             guard currentRequest == requestNumber else { return }
-            let currentActiveEntryId: Int? = hasExplicitActiveGroup545 ? activeEntryId545 : entryId
             let activeResponse = Self.responseForActiveGroupCheck545(
                 response,
                 requestEntryId: entryId,

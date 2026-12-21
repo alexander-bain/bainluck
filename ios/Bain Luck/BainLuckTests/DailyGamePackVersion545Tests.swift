@@ -4523,6 +4523,124 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         }
         XCTAssertNil(vmR.refreshError)
     }
+
+    func testSupersededPriorEntryConflictDoesNotBlockCurrentJoinOrShareCase3AndCase5Preserved545() async {
+        let dayPT = "2026-12-21"
+        let groupCode = "group549a"
+        func makeBoard(entryId: Int, points: Int, steps: [Int]) -> DailyGamePublicBoardResponse12619 {
+            let row = DailyGamePublicBoardEntry12619(
+                entryId: entryId, rank: 1, nickname: "Row\(entryId)", points: points,
+                stepPoints: steps, stepLabels: ["Easy", "Med", "Hard"], totalTimeSeconds: 30
+            )
+            return DailyGamePublicBoardResponse12619(
+                day: dayPT, editionCode: dayPT, totalCount: 1, page: 1, totalPages: 1,
+                entries: [row], me: row
+            )
+        }
+        func makeStore() -> DailyGameGroupStore12619 {
+            let s = makeIsolatedStore()
+            s.saveConfirmedSelfSnapshot(
+                DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                    groupCode: groupCode, day: dayPT, packVersion: "pv-1",
+                    entryId: 101, nickname: "Row101", points: 100, stepPoints: [30, 30, 40]
+                )
+            )
+            s.saveConfirmedSelfSnapshot(
+                DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                    groupCode: groupCode, day: dayPT, packVersion: "pv-1",
+                    entryId: 102, nickname: "Row102", points: 100, stepPoints: [30, 30, 40]
+                )
+            )
+            return s
+        }
+        final class OverlapGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var enteredA = false
+            private var releasedA = false
+            private var onEnteredA: CheckedContinuation<Void, Never>?
+            private var onReleaseA: CheckedContinuation<Void, Never>?
+            func markEnteredA() {
+                lock.lock(); enteredA = true; let c = onEnteredA; onEnteredA = nil; lock.unlock()
+                c?.resume()
+            }
+            func waitEnteredA() async {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    lock.lock()
+                    if enteredA { lock.unlock(); c.resume() } else { onEnteredA = c; lock.unlock() }
+                }
+            }
+            func waitReleaseA() async {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    lock.lock()
+                    if releasedA { lock.unlock(); c.resume() } else { onReleaseA = c; lock.unlock() }
+                }
+            }
+            func releaseA() {
+                lock.lock(); releasedA = true; let c = onReleaseA; onReleaseA = nil; lock.unlock()
+                c?.resume()
+            }
+        }
+
+        // Case 3: prior entry 101 late conflict after current entry 102 loaded aligned.
+        // Immediate tap/join/share check (hasConflict545) BEFORE next refresh must stay clear!
+        let gate3 = OverlapGate()
+        let boardAConflict = makeBoard(entryId: 101, points: 999, steps: [30, 30, 40])
+        let boardBAligned = makeBoard(entryId: 102, points: 100, steps: [30, 30, 40])
+        let store3 = makeStore()
+        let vm3 = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, entryId in
+                if entryId == 101 {
+                    gate3.markEnteredA()
+                    await gate3.waitReleaseA()
+                    return boardAConflict
+                }
+                return boardBAligned
+            },
+            snapshotStore: store3
+        )
+        vm3.setActiveGroupCode545(groupCode, day: dayPT, entryId: 101)
+        let taskA3 = Task { await vm3.load(day: dayPT, page: 1, entryId: 101, groupCode: groupCode) }
+        await gate3.waitEnteredA()
+        vm3.setActiveGroupCode545(groupCode, day: dayPT, entryId: 102)
+        await vm3.load(day: dayPT, page: 1, entryId: 102, groupCode: groupCode)
+        gate3.releaseA()
+        await taskA3.value
+        XCTAssertFalse(vm3.hasConflict545(day: dayPT, groupCode: groupCode), "Case 3: late conflict for superseded entry 101 must not block current entry 102 join/share before next refresh")
+        XCTAssertFalse(vm3.lastLoadDetectedConflict545)
+        XCTAssertNil(vm3.refreshError)
+        if case .loaded(let loaded3) = vm3.state {
+            XCTAssertEqual(loaded3.me?.entryId, 102)
+        } else {
+            XCTFail("Case 3 must keep current aligned entry 102 loaded")
+        }
+
+        // Case 5: current entry 102 already conflicted -> delayed aligned A (101) must NOT clear conflict.
+        let gate5 = OverlapGate()
+        let boardAAligned = makeBoard(entryId: 101, points: 100, steps: [30, 30, 40])
+        let boardBConflict = makeBoard(entryId: 102, points: 777, steps: [30, 30, 40])
+        let store5 = makeStore()
+        let vm5 = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, entryId in
+                if entryId == 101 {
+                    gate5.markEnteredA()
+                    await gate5.waitReleaseA()
+                    return boardAAligned
+                }
+                return boardBConflict
+            },
+            snapshotStore: store5
+        )
+        vm5.setActiveGroupCode545(groupCode, day: dayPT, entryId: 101)
+        let taskA5 = Task { await vm5.load(day: dayPT, page: 1, entryId: 101, groupCode: groupCode) }
+        await gate5.waitEnteredA()
+        vm5.setActiveGroupCode545(groupCode, day: dayPT, entryId: 102)
+        await vm5.load(day: dayPT, page: 1, entryId: 102, groupCode: groupCode)
+        gate5.releaseA()
+        await taskA5.value
+        XCTAssertTrue(vm5.hasConflict545(day: dayPT, groupCode: groupCode), "Case 5: delayed aligned prior entry 101 must never clear real conflict on current entry 102")
+        XCTAssertTrue(vm5.lastLoadDetectedConflict545)
+        XCTAssertEqual(vm5.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {
