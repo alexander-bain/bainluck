@@ -1844,14 +1844,16 @@ def _fits_reader(candidate, by_id):
 def _extend_tied_lineups(chosen, valid, by_id, min_anchors):
     """Prefer more distinct options only on an exact tie with a nested lineup.
 
-    Protect all other provisional choices, including their story aliases, and
+    Protect all other shortlisted choices, including their story aliases, and
     retain enough measured pairs for the requested control comparisons.
     """
     from .stage_batches import _combo_marks
 
     def measured(c):
-        return len(c.atom_ids) == 2 and all(
-            by_id[k].get("volume_24h") is not None for k in c.atom_ids
+        return (
+            c.generator != "matched_random_control"
+            and len(c.atom_ids) == 2
+            and all(by_id[k].get("volume_24h") is not None for k in c.atom_ids)
         )
 
     occupied = set().union(*(_combo_marks(c, by_id) for c in chosen))
@@ -1880,7 +1882,35 @@ def _extend_tied_lineups(chosen, valid, by_id, min_anchors):
             yield current
 
 
-def _study_priority(ranked, atoms, *, lineups=True, min_anchors=6):
+def _final_lineups(shortlist, alternatives, atoms, reserved):
+    """Extend after controls are drawn so a tie cannot reshuffle the study."""
+    from .stage_batches import _select_batch_2_combos
+
+    if not alternatives or not shortlist:
+        return shortlist
+    by_id = {a["atom_id"]: a for a in atoms}
+    extended = list(
+        _extend_tied_lineups(shortlist, alternatives, by_id, min(6, reserved))
+    )
+    if extended == shortlist:
+        return shortlist
+
+    def selected(cards):
+        # Each position is unchanged or a strict superset. Require exactly
+        # the same selected positions, arms, control identities and anchors.
+        positions = {c.combo_id: i for i, c in enumerate(cards)}
+        rows = _select_batch_2_combos(
+            cards, [], atoms, random.Random(472), require_verified=True
+        )
+        return {
+            positions[r["candidate"].combo_id]: (r["acquisition_arm"], r["match"])
+            for r in rows
+        }
+
+    return extended if selected(extended) == selected(shortlist) else shortlist
+
+
+def _study_priority(ranked, atoms, *, alternatives=None):
     """Reserve viable ingredients before a common relation consumes a scarce one.
 
     This is a dry run of the existing slate constraints. It uses no grades,
@@ -1893,10 +1923,11 @@ def _study_priority(ranked, atoms, *, lineups=True, min_anchors=6):
     provisional = _select_batch_2_combos(
         valid, [], atoms, random.Random(472), require_verified=True
     )
-    chosen = [row["candidate"] for row in provisional]
-    if lineups:
-        chosen = _extend_tied_lineups(chosen, valid, by_id, min_anchors)
-    priority = {c.combo_id for c in chosen}
+    if alternatives is not None:
+        alternatives.extend(
+            c for c in valid if c.generator.startswith("G1") and len(c.atom_ids) > 2
+        )
+    priority = {row["candidate"].combo_id for row in provisional}
     return sorted(valid, key=lambda c: c.combo_id not in priority)
 
 
@@ -1930,12 +1961,13 @@ def _shortlist_atoms(atoms, limit, development_panel, *, refill=True, lineups=Tr
     if limit <= 0:
         return []
     reserved = min(12, limit // 5)
+    alternatives = [] if refill and lineups and not development_panel else None
     proposals = _rank_atoms(
         atoms, require_semantics=True, top_k=limit, hybrid=not development_panel,
-        protect_study=not development_panel, refill=refill, lineups=lineups,
+        protect_study=not development_panel, refill=refill, alternatives=alternatives,
     )
     if not reserved or not proposals:
-        return proposals
+        return _final_lineups(proposals, alternatives, atoms, reserved)
     # Protect a core of anchors before filling the tail. Reserving every
     # proposed leg first can leave no eligible legs for matched controls.
     core = proposals[:min(limit - reserved, max(1, len(proposals) // 3))]
@@ -1967,7 +1999,7 @@ def _shortlist_atoms(atoms, limit, development_panel, *, refill=True, lineups=Tr
         admitted.append(c)
         used.update(c.atom_ids)
         exposures.update(subjects)
-    return admitted
+    return _final_lineups(admitted, alternatives, atoms, reserved)
 
 
 def _legacy_candidates(rep_atoms, atom_map, single_scores, g6_proposals):
@@ -2063,7 +2095,7 @@ def _rank_atoms(
     require_semantics=True,
     hybrid=True,
     refill=True,
-    lineups=True,
+    alternatives=None,
     protect_study=False,
 ):
     all_atoms = [a for a in all_atoms if _eligible_member(a)]
@@ -2115,9 +2147,7 @@ def _rank_atoms(
             target.append(c)
         ranked = leaders + rest
         if protect_study:
-            ranked = _study_priority(
-                ranked, all_atoms, lineups=refill and lineups, min_anchors=min(6, top_k // 5)
-            )
+            ranked = _study_priority(ranked, all_atoms, alternatives=alternatives)
     ranked = ranked[:max_candidates]
 
     # Diversity selection: soft cap max_appearances_per_entity = 2 in top 50,

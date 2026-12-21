@@ -287,3 +287,83 @@ def test_random_identifier_order_does_not_hide_the_only_rival(templates):
             rng.shuffle(rows)
             [candidate] = engine._shortlist_atoms(rows, 1, 0)
             assert candidate.generator.startswith(kind)
+
+
+def test_final_tie_break_cannot_change_an_existing_match(templates):
+    from tools.research_loop.stage_batches import _select_batch_2_combos
+
+    rows = list(parallel_options(templates, 1))
+    for i in (5, 6):
+        key = f"control-{i}"
+        rows.append(
+            dict(
+                rows[0],
+                atom_id=key,
+                primary_entity=key,
+                story_cluster_id=key,
+                exposure_component=key,
+                twin_equivalence_id=key,
+                entailment_group_id=key,
+                raw_title=key,
+                canonical_proposition=key,
+                p_market=0.13 + 0.015 * (i - 5),
+            )
+        )
+
+    def make(k, members, kind="G1_parallel_family"):
+        c = engine._build_candidate(kind, members)
+        return replace(c, combo_id=k, score=1.0, w1_score=4)
+
+    first = make("a", rows[:2])
+    triple = make("z", rows[:3])
+    other = make("b", rows[3:5])
+    control = make("c", rows[5:], "matched_random_control")
+    before = [first, other, control]
+
+    def anchor(items):
+        selected = _select_batch_2_combos(
+            items, [], rows, random.Random(472), require_verified=True
+        )
+        return next(r["match"]["anchor"] for r in selected if r["match"])
+
+    assert anchor(before) == "a"
+    assert anchor([triple, other, control]) == "b"
+    assert engine._final_lineups(before, [triple], rows, 1) == before
+    assert engine._final_lineups([first, other], [triple], rows, 1) == [triple, other]
+
+
+def test_tied_quota_cannot_displace_a_selected_pair(templates):
+    rows = []
+    pairs = []
+    for i in range(7):
+        members = []
+        for a in list(parallel_options(templates, 1))[:3]:
+            key = f"group-{i}-{a['atom_id']}"
+            members.append(
+                dict(
+                    a,
+                    atom_id=key,
+                    story_cluster_id=key,
+                    twin_equivalence_id=key,
+                    entailment_group_id=key,
+                    primary_entity=key,
+                    exposure_component=key,
+                )
+            )
+        rows.extend(members)
+        pairs.append(
+            replace(
+                engine._build_candidate("G1_parallel_family", members[:2]),
+                combo_id=str(i),
+                score=1.0,
+                w1_score=4,
+            )
+        )
+    triple = replace(
+        engine._build_candidate("G1_parallel_family", rows[:3]),
+        combo_id="z",
+        score=1.0,
+        w1_score=4,
+    )
+    assert engine._final_lineups(pairs[:6], [triple], rows, 0) == [triple, *pairs[1:6]]
+    assert engine._final_lineups(pairs, [triple], rows, 0) == pairs
