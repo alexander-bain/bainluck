@@ -8874,9 +8874,14 @@ def heartbeat():
 @celery_app.task(name="app.tasks.check_dnpl_alert")
 def check_dnpl_alert():
     """Evaluate DNPL live-preview health + minute receipts independently (#14652)."""
-    from app.utils.dnpl_alert_monitor import run_dnpl_alert_check
+    from app.utils.dnpl_alert_monitor import (
+        read_active_live_markets_by_venue,
+        run_dnpl_alert_check,
+    )
     try:
-        return run_dnpl_alert_check()
+        return run_dnpl_alert_check(
+            read_active_live_markets=read_active_live_markets_by_venue,
+        )
     except Exception as e:
         return {"status": "error", "error": str(e)}
 

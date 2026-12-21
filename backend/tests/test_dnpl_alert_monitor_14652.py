@@ -40,6 +40,7 @@ from app import tasks as tasks_mod
 from app.tasks import redis_state as redis_state_mod
 from app.utils import heartbeat as hb_mod
 from app.utils.dnpl_alert_monitor import (
+    ACTIVE_MARKET_SILENCE_THRESHOLD_S,
     BETTERSTACK_GRACE_S,
     BETTERSTACK_PERIOD_S,
     BETTERSTACK_STARTUP_REBIND_LOG_QUERY,
@@ -61,11 +62,13 @@ from app.utils.dnpl_alert_monitor import (
     _merge_acked_outage_state,
     _persist_monitor_state_monotonic,
     _ratchet_active_outage_evidence,
+    _read_active_live_markets_by_venue_async,
     evaluate_dnpl_alert,
     handle_startup_rebind_log_line,
     install_startup_rebind_alert_handler,
     matches_betterstack_startup_rebind_filter,
     parse_startup_rebind_log_line,
+    read_active_live_markets_by_venue,
     reset_dnpl_alert_monitor_fallback_state,
     run_dnpl_alert_check,
 )
@@ -22164,3 +22167,700 @@ print(tostring(rc) .. '|' .. table.concat(ops, ','))
         _write(_mk_rcpt(s, 126))
     r_first_clean = run_dnpl_alert_check(cli_e2e, now=ts_first_clean, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
     assert r_first_clean["status"] == "ok", r_first_clean
+
+
+# ── Decision 889: active live markets without real live blends (>300s) ───────
+
+
+def _quiet_health() -> dict:
+    return {
+        "stop_reported": False,
+        "window_s": 300,
+        "bound": False,
+        "sources": {
+            "kalshi": {
+                "bound": False,
+                "authority_state": "unknown",
+                "incarnation": None,
+                "frames_published_total": 0,
+                "last_frame_published_at": None,
+                "last_frame_age_s": None,
+                "dyno": None,
+            },
+            "polymarket": {
+                "bound": False,
+                "authority_state": "unknown",
+                "incarnation": None,
+                "frames_published_total": 0,
+                "last_frame_published_at": None,
+                "last_frame_age_s": None,
+                "dyno": None,
+            },
+        },
+    }
+
+
+def _d889_receipt(
+    source: str,
+    now: datetime,
+    *,
+    published: int = 0,
+    live_blends_published: int = 0,
+    last_live_blend_published_at: datetime | None = None,
+    committed: int = 0,
+    preview_errors: int = 0,
+    authority_refused: int = 0,
+    age_s: float = 0.0,
+) -> dict:
+    end_dt = now - timedelta(seconds=age_s)
+    start_dt = end_dt - timedelta(seconds=60)
+    return {
+        "source": source,
+        "window_start": start_dt.isoformat(),
+        "window_end": end_dt.isoformat(),
+        "window_end_ms": int(round(end_dt.timestamp() * 1000)),
+        "window_s": 60.0,
+        "published": published,
+        "live_blends_published": live_blends_published,
+        "last_live_blend_published_at": (
+            last_live_blend_published_at.isoformat()
+            if last_live_blend_published_at is not None
+            else None
+        ),
+        "committed": committed,
+        "preview_errors": preview_errors,
+        "authority_refused": authority_refused,
+        "revoked": 0,
+        "unpreviewed": 0,
+        "emitted_at": end_dt.isoformat(),
+        "emitted_at_ms": int(round(end_dt.timestamp() * 1000)),
+        "dyno": "worker-ws.1",
+        "partial": False,
+    }
+
+
+def _seed_d889_redis(
+    r: _FakeRedis,
+    now: datetime,
+    *,
+    kalshi_receipt: dict | None,
+    poly_receipt: dict | None,
+    kalshi_live: dict | None = None,
+    poly_live: dict | None = None,
+) -> None:
+    if kalshi_live is None:
+        r.data.pop(f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}kalshi", None)
+    else:
+        r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}kalshi"] = json.dumps(kalshi_live)
+    if poly_live is None:
+        r.data.pop(f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}polymarket", None)
+    else:
+        r.data[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}polymarket"] = json.dumps(poly_live)
+    if kalshi_receipt is not None:
+        r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}kalshi"] = json.dumps(kalshi_receipt)
+    if poly_receipt is not None:
+        r.data[f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}polymarket"] = json.dumps(poly_receipt)
+
+
+def test_d889_preview_receipt_counts_only_published_live_blends():
+    wall = [T0.timestamp()]
+    mono = [100.0]
+    counters = {
+        "published": 0,
+        "revoked": 0,
+        "ledger_recomposed": 0,
+        "ledger_superseded": 0,
+        "withdrawn": 0,
+        "fenced": 0,
+        "authority_refused": 0,
+        "publish_errors": 0,
+        "no_reading": 0,
+    }
+    emitted: list[dict] = []
+    rcpt = PreviewReceipt(
+        "kalshi",
+        counters=lambda: counters,
+        wall=lambda: wall[0],
+        mono=lambda: mono[0],
+        on_emit=emitted.append,
+    )
+    rcpt.roll()  # open minute window at T0
+
+    # Unrelated frames MUST NOT count as live blends:
+    # 1. pre-game blend
+    wall[0] = (T0 + timedelta(seconds=5)).timestamp()
+    rcpt.published(
+        {"event_id": 1, "status": "scheduled", "p": 0.55, "preview": {"kind": "blend"}},
+        None,
+        ("published", 1),
+    )
+    # 2. live non-blend control/revoke
+    wall[0] = (T0 + timedelta(seconds=10)).timestamp()
+    rcpt.published(
+        {"event_id": 2, "status": "live", "p": 0.60, "preview": {"kind": "revoke"}},
+        None,
+        ("published", 2),
+    )
+    # 3. refused reply on live blend
+    wall[0] = (T0 + timedelta(seconds=15)).timestamp()
+    rcpt.published(
+        {"event_id": 3, "status": "live", "p": 0.61, "preview": {"kind": "blend"}},
+        None,
+        ("refused", 3),
+    )
+    # 4. null probability on live blend
+    wall[0] = (T0 + timedelta(seconds=20)).timestamp()
+    rcpt.published(
+        {"event_id": 4, "status": "live", "p": None, "preview": {"kind": "blend"}},
+        None,
+        ("published", 4),
+    )
+    wall[0] = (T0 + timedelta(seconds=61)).timestamp()
+    rcpt.roll()
+    assert len(emitted) == 1
+    assert emitted[0]["live_blends_published"] == 0
+    assert emitted[0]["last_live_blend_published_at"] is None
+
+    # Real live blend DOES count and persists timestamp across subsequent zero minute.
+    live_blend_ts = T0 + timedelta(seconds=70)
+    wall[0] = live_blend_ts.timestamp()
+    counters["published"] = 1
+    rcpt.published(
+        {"event_id": 5, "status": "live", "p": 0.62, "preview": {"kind": "blend"}},
+        None,
+        ("published", 5),
+    )
+    wall[0] = (T0 + timedelta(seconds=121)).timestamp()
+    rcpt.roll()
+    assert emitted[1]["live_blends_published"] == 1
+    assert datetime.fromisoformat(emitted[1]["last_live_blend_published_at"]) == live_blend_ts
+
+    wall[0] = (T0 + timedelta(seconds=181)).timestamp()
+    rcpt.roll()
+    assert emitted[2]["live_blends_published"] == 0
+    assert datetime.fromisoformat(emitted[2]["last_live_blend_published_at"]) == live_blend_ts
+
+
+def test_d889_active_silence_300s_vs_301s_from_activity_start():
+    assert ACTIVE_MARKET_SILENCE_THRESHOLD_S == 300.0
+    r = _FakeRedis()
+    ok_pings: list[str] = []
+    fail_pings: list[str] = []
+    active = {"kalshi": 2, "polymarket": 0}
+
+    # Initial tick seeds activity_start = T0 with fresh zero-counter receipts.
+    _seed_d889_redis(
+        r,
+        T0,
+        kalshi_receipt=_d889_receipt("kalshi", T0),
+        poly_receipt=_d889_receipt("polymarket", T0),
+    )
+    # Seed baseline state so tick 0 represents a running healthy monitor.
+    base_state = {
+        "sources": {},
+        "active_outage": False,
+        "monitor_instance_id": "d889-inst",
+        "state_updated_at": (T0 - timedelta(seconds=60)).isoformat(),
+        "state_updated_at_ms": int((T0 - timedelta(seconds=60)).timestamp() * 1000),
+        "state_token": "tok0",
+    }
+    r.data[MONITOR_STATE_REDIS_KEY] = json.dumps(base_state)
+
+    r0 = run_dnpl_alert_check(
+        r,
+        now=T0,
+        active_live_markets=active,
+        ping_ok=lambda e: ok_pings.append(e) or True,
+        ping_fail=lambda e: fail_pings.append(e) or True,
+    )
+    assert r0["status"] == "ok"
+    assert r0["category"] == "quiet_period_ok"
+    assert fail_pings == []
+
+    # At exactly 300s (fresh zero counters): MUST NOT page.
+    t_300 = T0 + timedelta(seconds=300)
+    prev_state = json.loads(r.data[MONITOR_STATE_REDIS_KEY])
+    prev_state["state_updated_at"] = (t_300 - timedelta(seconds=60)).isoformat()
+    prev_state["state_updated_at_ms"] = int((t_300 - timedelta(seconds=60)).timestamp() * 1000)
+    r.data[MONITOR_STATE_REDIS_KEY] = json.dumps(prev_state)
+    _seed_d889_redis(
+        r,
+        t_300,
+        kalshi_receipt=_d889_receipt("kalshi", t_300),
+        poly_receipt=_d889_receipt("polymarket", t_300),
+    )
+    r_300 = run_dnpl_alert_check(
+        r,
+        now=t_300,
+        active_live_markets=active,
+        ping_ok=lambda e: ok_pings.append(e) or True,
+        ping_fail=lambda e: fail_pings.append(e) or True,
+    )
+    assert r_300["status"] == "ok"
+    assert r_300["category"] == "quiet_period_ok"
+    assert r_300["sources"]["kalshi"]["active_silence_s"] == 300.0
+    assert fail_pings == []
+
+    # At 301s (strictly >300s): MUST page through the existing monitor path.
+    t_301 = T0 + timedelta(seconds=301)
+    _seed_d889_redis(
+        r,
+        t_301,
+        kalshi_receipt=_d889_receipt("kalshi", t_301),
+        poly_receipt=_d889_receipt("polymarket", t_301),
+    )
+    r_301 = run_dnpl_alert_check(
+        r,
+        now=t_301,
+        active_live_markets=active,
+        ping_ok=lambda e: ok_pings.append(e) or True,
+        ping_fail=lambda e: fail_pings.append(e) or True,
+    )
+    assert r_301["status"] == "alert"
+    assert r_301["category"] == "active_market_silence"
+    assert r_301["immediate_page"] is True
+    assert r_301["sources"]["kalshi"]["category"] == "active_market_silence"
+    assert r_301["sources"]["kalshi"]["active_silence_s"] == 301.0
+    assert r_301["sources"]["polymarket"]["category"] == "quiet_period_ok"
+    assert r_301["alert_channel"] == HEARTBEAT_ENV_VAR
+    assert r_301["fail_ping_attempted"] is True
+    assert r_301["fail_ping_delivered"] is True
+    assert r_301["confirmed_delivery"] is True
+    assert fail_pings == [HEARTBEAT_ENV_VAR]
+
+
+def test_d889_unrelated_frames_do_not_prevent_or_clear_active_silence():
+    active = {"kalshi": 1, "polymarket": 0}
+    prev_state: dict = {}
+
+    # Continuous unrelated frames (published=5, live_blends_published=0) over 301s.
+    h_unrelated = _quiet_health()
+    h_unrelated["sources"]["kalshi"] = _live_src(T0, count=10, age_s=5.0)
+    r_init = evaluate_dnpl_alert(
+        h_unrelated,
+        {
+            "kalshi": _d889_receipt("kalshi", T0, published=5, live_blends_published=0),
+            "polymarket": _d889_receipt("polymarket", T0),
+        },
+        prev_state,
+        now=T0,
+        active_live_markets=active,
+    )
+    assert r_init["status"] == "ok"
+    prev_state = r_init["next_state"]
+
+    t_300 = T0 + timedelta(seconds=300)
+    h_300 = _quiet_health()
+    h_300["sources"]["kalshi"] = _live_src(t_300, count=40, age_s=5.0)
+    r_300 = evaluate_dnpl_alert(
+        h_300,
+        {
+            "kalshi": _d889_receipt("kalshi", t_300, published=5, live_blends_published=0),
+            "polymarket": _d889_receipt("polymarket", t_300),
+        },
+        prev_state,
+        now=t_300,
+        active_live_markets=active,
+    )
+    assert r_300["status"] == "ok"
+    prev_state = r_300["next_state"]
+
+    t_301 = T0 + timedelta(seconds=301)
+    h_301 = _quiet_health()
+    h_301["sources"]["kalshi"] = _live_src(t_301, count=45, age_s=2.0)
+    r_301 = evaluate_dnpl_alert(
+        h_301,
+        {
+            "kalshi": _d889_receipt("kalshi", t_301, published=5, live_blends_published=0),
+            "polymarket": _d889_receipt("polymarket", t_301),
+        },
+        prev_state,
+        now=t_301,
+        active_live_markets=active,
+    )
+    assert r_301["status"] == "alert"
+    assert r_301["category"] == "active_market_silence"
+    prev_state = r_301["next_state"]
+    prev_state["active_outage"] = True
+    prev_state["outage_opened_at"] = t_301.isoformat()
+
+    # Post-outage unrelated frames (published=5, live_blends_published=0) CANNOT clear outage.
+    t_365 = T0 + timedelta(seconds=365)
+    h_365 = _quiet_health()
+    h_365["sources"]["kalshi"] = _live_src(t_365, count=50, age_s=2.0)
+    r_still = evaluate_dnpl_alert(
+        h_365,
+        {
+            "kalshi": _d889_receipt("kalshi", t_365, published=5, live_blends_published=0),
+            "polymarket": _d889_receipt("polymarket", t_365),
+        },
+        prev_state,
+        now=t_365,
+        active_live_markets=active,
+    )
+    assert r_still["status"] == "alert"
+    assert r_still["sources"]["kalshi"]["category"] == "active_market_silence"
+
+    # Real post-outage live blend on kalshi clears outage even while polymarket has 0 active markets.
+    t_425 = T0 + timedelta(seconds=425)
+    blend_at = T0 + timedelta(seconds=420)
+    h_425 = _quiet_health()
+    h_425["sources"]["kalshi"] = _live_src(t_425, count=55, age_s=5.0)
+    r_rec = evaluate_dnpl_alert(
+        h_425,
+        {
+            "kalshi": _d889_receipt(
+                "kalshi",
+                t_425,
+                published=2,
+                live_blends_published=2,
+                last_live_blend_published_at=blend_at,
+            ),
+            "polymarket": _d889_receipt("polymarket", t_425),
+        },
+        r_still["next_state"],
+        now=t_425,
+        active_live_markets=active,
+    )
+    assert r_rec["status"] == "ok", r_rec
+    assert r_rec["sources"]["kalshi"]["category"] == "healthy"
+    assert r_rec["sources"]["polymarket"]["category"] == "quiet_period_ok"
+
+
+def test_d889_signal_survives_marker_expiry_and_tracks_last_live_blend():
+    active = {"kalshi": 1, "polymarket": 0}
+    blend_at = T0
+
+    # At T0: live marker is present and a real live blend was published at T0.
+    h0 = _quiet_health()
+    h0["sources"]["kalshi"] = _live_src(T0, count=20, age_s=0.0)
+    r0 = evaluate_dnpl_alert(
+        h0,
+        {
+            "kalshi": _d889_receipt(
+                "kalshi",
+                T0,
+                published=1,
+                live_blends_published=1,
+                last_live_blend_published_at=blend_at,
+            ),
+            "polymarket": _d889_receipt("polymarket", T0),
+        },
+        {},
+        now=T0,
+        active_live_markets=active,
+    )
+    assert r0["status"] == "ok"
+    state = r0["next_state"]
+    assert state["sources"]["kalshi"]["last_live_blend_at"] == blend_at.isoformat()
+
+    # After 180s live-marker TTL expires (at +240s, +300s, +301s), marker is gone
+    # (bound=False, last_frame_published_at=None) and receipts carry 0/0.
+    for delta_s, expect_status in ((240, "ok"), (300, "ok"), (301, "alert")):
+        now = T0 + timedelta(seconds=delta_s)
+        res = evaluate_dnpl_alert(
+            _quiet_health(),
+            {
+                "kalshi": _d889_receipt("kalshi", now),
+                "polymarket": _d889_receipt("polymarket", now),
+            },
+            state,
+            now=now,
+            active_live_markets=active,
+        )
+        assert res["status"] == expect_status, (delta_s, res)
+        assert res["sources"]["kalshi"]["last_live_blend_at"] == blend_at.isoformat()
+        state = res["next_state"]
+        if expect_status == "alert":
+            assert res["category"] == "active_market_silence"
+            assert res["sources"]["kalshi"]["active_silence_s"] == 301.0
+
+
+def test_d889_detection_dispatch_delivery_repeat_suppression_recovery_and_escalation():
+    r = _FakeRedis()
+    active = {"kalshi": 1, "polymarket": 0}
+    fail_calls: list[str] = []
+    ok_calls: list[str] = []
+    deliver_fail = [False]
+
+    def _send_fail(env: str) -> bool:
+        fail_calls.append(env)
+        return deliver_fail[0]
+
+    def _send_ok(env: str) -> bool:
+        ok_calls.append(env)
+        return True
+
+    # Seed continuous healthy state with activity start = T0.
+    r.data[MONITOR_STATE_REDIS_KEY] = json.dumps(
+        {
+            "sources": {
+                "kalshi": {"active_markets_since": T0.isoformat()},
+            },
+            "active_outage": False,
+            "monitor_instance_id": "d889-inst",
+            "state_updated_at": (T0 + timedelta(seconds=241)).isoformat(),
+            "state_updated_at_ms": int((T0 + timedelta(seconds=241)).timestamp() * 1000),
+            "state_token": "tok-d889",
+        }
+    )
+
+    # Tick 1 at 301s: detection succeeds, dispatch attempted, delivery FAILS (False).
+    t_301 = T0 + timedelta(seconds=301)
+    _seed_d889_redis(
+        r,
+        t_301,
+        kalshi_receipt=_d889_receipt("kalshi", t_301),
+        poly_receipt=_d889_receipt("polymarket", t_301),
+    )
+    r1 = run_dnpl_alert_check(
+        r,
+        now=t_301,
+        active_live_markets=active,
+        ping_ok=_send_ok,
+        ping_fail=_send_fail,
+    )
+    assert r1["status"] == "alert"
+    assert r1["category"] == "active_market_silence"
+    assert r1["detection_ms"] >= 0
+    assert r1["fail_ping_attempted"] is True
+    assert r1["alert_channel"] == HEARTBEAT_ENV_VAR
+    assert r1["fail_ping_delivered"] is False
+    assert r1["confirmed_delivery"] is False
+    assert r1["deduplicated"] is False
+    assert len(fail_calls) == 1
+
+    # Tick 2 at 361s: retries dispatch and delivery SUCCEEDS (True).
+    deliver_fail[0] = True
+    t_361 = T0 + timedelta(seconds=361)
+    _seed_d889_redis(
+        r,
+        t_361,
+        kalshi_receipt=_d889_receipt("kalshi", t_361),
+        poly_receipt=_d889_receipt("polymarket", t_361),
+    )
+    r2 = run_dnpl_alert_check(
+        r,
+        now=t_361,
+        active_live_markets=active,
+        ping_ok=_send_ok,
+        ping_fail=_send_fail,
+    )
+    assert r2["status"] == "alert"
+    assert r2["fail_ping_attempted"] is True
+    assert r2["fail_ping_delivered"] is True
+    assert r2["confirmed_delivery"] is True
+    assert r2["deduplicated"] is False
+    assert len(fail_calls) == 2
+
+    # Tick 3 at 421s: still silent -> repeat suppression.
+    t_421 = T0 + timedelta(seconds=421)
+    _seed_d889_redis(
+        r,
+        t_421,
+        kalshi_receipt=_d889_receipt("kalshi", t_421),
+        poly_receipt=_d889_receipt("polymarket", t_421),
+    )
+    r3 = run_dnpl_alert_check(
+        r,
+        now=t_421,
+        active_live_markets=active,
+        ping_ok=_send_ok,
+        ping_fail=_send_fail,
+    )
+    assert r3["status"] == "alert"
+    assert r3["fail_ping_attempted"] is False
+    assert r3["deduplicated"] is True
+    assert r3["confirmed_delivery"] is True
+    assert len(fail_calls) == 2
+
+    # Explicit stop during acknowledged active_market_silence MUST escalate with a fresh page.
+    t_450 = T0 + timedelta(seconds=450)
+    r.data[f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}kalshi"] = json.dumps(
+        {
+            "stop_reported": True,
+            "source": "kalshi",
+            "reason": "authority_stopped",
+            "dyno": "worker-ws.1",
+            "reported_at": t_450.isoformat(),
+        }
+    )
+    _seed_d889_redis(
+        r,
+        t_450,
+        kalshi_receipt=_d889_receipt("kalshi", t_450),
+        poly_receipt=_d889_receipt("polymarket", t_450),
+    )
+    r_esc = run_dnpl_alert_check(
+        r,
+        now=t_450,
+        active_live_markets=active,
+        ping_ok=_send_ok,
+        ping_fail=_send_fail,
+    )
+    assert r_esc["status"] == "alert"
+    assert r_esc["category"] == "explicit_stop"
+    assert r_esc["fail_ping_attempted"] is True
+    assert r_esc["fail_ping_delivered"] is True
+    assert len(fail_calls) == 3
+
+    # Recovery after real post-outage live blend sends OK (stop cleared + post-stop publish).
+    t_520 = T0 + timedelta(seconds=520)
+    blend_rec = T0 + timedelta(seconds=515)
+    r.data.pop(f"{PREVIEW_AUTHORITY_HEALTH_KEY_PREFIX}kalshi", None)
+    _seed_d889_redis(
+        r,
+        t_520,
+        kalshi_receipt=_d889_receipt(
+            "kalshi",
+            t_520,
+            published=3,
+            live_blends_published=3,
+            last_live_blend_published_at=blend_rec,
+        ),
+        poly_receipt=_d889_receipt(
+            "polymarket",
+            t_520,
+            published=3,
+            live_blends_published=3,
+            last_live_blend_published_at=blend_rec,
+        ),
+        kalshi_live={
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": 5,
+            "frames_published_total": 10,
+            "last_frame_published_at": blend_rec.isoformat(),
+            "dyno": "worker-ws.1",
+        },
+        poly_live={
+            "bound": True,
+            "authority_state": "ready",
+            "incarnation": 5,
+            "frames_published_total": 10,
+            "last_frame_published_at": blend_rec.isoformat(),
+            "dyno": "worker-ws.1",
+        },
+    )
+    r_ok = run_dnpl_alert_check(
+        r,
+        now=t_520,
+        active_live_markets=active,
+        ping_ok=_send_ok,
+        ping_fail=_send_fail,
+    )
+    assert r_ok["status"] == "ok", r_ok
+    assert r_ok["ok_ping_sent"] is True
+    assert ok_calls == [HEARTBEAT_ENV_VAR]
+
+
+def test_d889_quiet_markets_and_reset_between_games_never_false_page():
+    state: dict = {}
+    # Eight consecutive 1-min zero-counter samples with no active live markets.
+    for minute in range(8):
+        now = T0 + timedelta(seconds=minute * 60)
+        res = evaluate_dnpl_alert(
+            _quiet_health(),
+            {
+                "kalshi": _d889_receipt("kalshi", now),
+                "polymarket": _d889_receipt("polymarket", now),
+            },
+            state,
+            now=now,
+            active_live_markets={"kalshi": 0, "polymarket": 0},
+        )
+        assert res["status"] == "ok"
+        assert res["category"] == "quiet_period_ok"
+        assert res["immediate_page"] is False
+        state = res["next_state"]
+
+    # Game 1 active at +480s, then quiet at +540s, then Game 2 starts at +600s:
+    # active_markets_since MUST reset on quiet so Game 2 gets a fresh 300s window.
+    t_g1 = T0 + timedelta(seconds=480)
+    res_g1 = evaluate_dnpl_alert(
+        _quiet_health(),
+        {"kalshi": _d889_receipt("kalshi", t_g1), "polymarket": _d889_receipt("polymarket", t_g1)},
+        state,
+        now=t_g1,
+        active_live_markets={"kalshi": 1, "polymarket": 0},
+    )
+    assert res_g1["status"] == "ok"
+    assert res_g1["next_state"]["sources"]["kalshi"]["active_markets_since"] == t_g1.isoformat()
+
+    t_gap = T0 + timedelta(seconds=540)
+    res_gap = evaluate_dnpl_alert(
+        _quiet_health(),
+        {"kalshi": _d889_receipt("kalshi", t_gap), "polymarket": _d889_receipt("polymarket", t_gap)},
+        res_g1["next_state"],
+        now=t_gap,
+        active_live_markets={"kalshi": 0, "polymarket": 0},
+    )
+    assert res_gap["status"] == "ok"
+    assert "active_markets_since" not in res_gap["next_state"]["sources"]["kalshi"]
+
+    t_g2 = T0 + timedelta(seconds=900)
+    res_g2 = evaluate_dnpl_alert(
+        _quiet_health(),
+        {"kalshi": _d889_receipt("kalshi", t_g2), "polymarket": _d889_receipt("polymarket", t_g2)},
+        res_gap["next_state"],
+        now=t_g2,
+        active_live_markets={"kalshi": 1, "polymarket": 0},
+    )
+    assert res_g2["status"] == "ok"
+    assert res_g2["sources"]["kalshi"]["active_silence_s"] == 0.0
+    assert res_g2["next_state"]["sources"]["kalshi"]["active_markets_since"] == t_g2.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_d889_read_active_live_markets_by_venue_query_counts_only_live_open_events():
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def all(self):
+            return self._rows
+
+    captured: list = []
+
+    class _Session:
+        async def execute(self, stmt):
+            captured.append(str(stmt))
+            return _Result([("kalshi", 3), ("polymarket", 1), ("other", 9)])
+
+    counts = await _read_active_live_markets_by_venue_async(session=_Session())
+    assert counts == {"kalshi": 3, "polymarket": 1}
+    assert len(captured) == 1
+    sql_text = captured[0].lower()
+    assert "events.status" in sql_text
+    assert "events.completed_at is null" in sql_text
+    assert "futures_markets.source" in sql_text
+    assert "futures_markets.status" in sql_text
+    assert "distinct" in sql_text
+    assert "group by" in sql_text
+
+
+def test_d889_read_active_live_markets_by_venue_fails_safe_on_error(monkeypatch):
+    def _boom(_coro):
+        _coro.close()
+        raise RuntimeError("db down")
+
+    import app.tasks.base as tasks_base
+
+    monkeypatch.setattr(tasks_base, "run_async", _boom)
+    assert read_active_live_markets_by_venue() is None
+
+
+def test_d889_check_dnpl_alert_task_passes_independent_live_market_reader(monkeypatch):
+    seen: dict = {}
+
+    def _fake_run(**kwargs):
+        seen.update(kwargs)
+        return {"status": "ok"}
+
+    import app.utils.dnpl_alert_monitor as mon_mod
+
+    monkeypatch.setattr(mon_mod, "run_dnpl_alert_check", _fake_run)
+    res = tasks_mod.check_dnpl_alert()
+    assert res == {"status": "ok"}
+    assert seen["read_active_live_markets"] is mon_mod.read_active_live_markets_by_venue
+

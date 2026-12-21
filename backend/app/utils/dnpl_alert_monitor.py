@@ -435,7 +435,9 @@ local function ratchet_evidence(target, donor, cur_is_donor)
         local has_rw = type(d_src.last_receipt_window_end) == 'string' and d_src.last_receipt_window_end ~= ''
         local has_rfl = type(d_src.rejected_future_live_at) == 'string' and d_src.rejected_future_live_at ~= ''
         local has_rfr = type(d_src.rejected_future_receipt_at) == 'string' and d_src.rejected_future_receipt_at ~= ''
-        if has_lf or has_rr or has_rw or has_rfl or has_rfr then
+        local has_llba = type(d_src.last_live_blend_at) == 'string' and d_src.last_live_blend_at ~= ''
+        local has_ams = type(d_src.active_markets_since) == 'string' and d_src.active_markets_since ~= ''
+        if has_lf or has_rr or has_rw or has_rfl or has_rfr or has_llba or has_ams then
           local t_src = (type(t_sources[src]) == 'table') and t_sources[src] or {}
           local best_lf = max_iso(t_src.last_failure_at, d_src.last_failure_at)
           if best_lf ~= nil then
@@ -456,6 +458,13 @@ local function ratchet_evidence(target, donor, cur_is_donor)
           local best_rfr = max_iso(t_src.rejected_future_receipt_at, d_src.rejected_future_receipt_at)
           if best_rfr ~= nil then
             t_src.rejected_future_receipt_at = best_rfr
+          end
+          local best_llba = max_iso(t_src.last_live_blend_at, d_src.last_live_blend_at)
+          if best_llba ~= nil then
+            t_src.last_live_blend_at = best_llba
+          end
+          if (type(t_src.active_markets_since) ~= 'string' or t_src.active_markets_since == '') and has_ams then
+            t_src.active_markets_since = d_src.active_markets_since
           end
           t_sources[src] = t_src
           changed = true
@@ -1320,6 +1329,7 @@ def _merge_acked_outage_state(
         old_rw = cur_src.get("last_receipt_window_end")
         old_rfl = cur_src.get("rejected_future_live_at")
         old_rfr = cur_src.get("rejected_future_receipt_at")
+        old_llba = cur_src.get("last_live_blend_at")
         old_oe = cur_src.get("last_observed_failure_end")
         old_oi = str(cur_src.get("last_observed_failure_id") or "")
         old_ow = cur_src.get("observed_failure_windows")
@@ -1349,6 +1359,11 @@ def _merge_acked_outage_state(
             cur_src["rejected_future_receipt_at"] = best_rfr
         else:
             cur_src.pop("rejected_future_receipt_at", None)
+        best_llba = _max_iso_str(old_llba, inc_src.get("last_live_blend_at"))
+        if best_llba is not None:
+            cur_src["last_live_blend_at"] = best_llba
+        else:
+            cur_src.pop("last_live_blend_at", None)
         merged_ow = _merge_cur_and_nxt_windows(
             src,
             old_ow,
@@ -1691,8 +1706,67 @@ MAX_LIVE_MARKER_AGE_S = 180.0
 MAX_RECEIPT_AGE_S = 180.0
 MAX_FUTURE_CLOCK_SKEW_S = PREVIEW_AUTHORITY_MAX_FUTURE_SKEW_S
 FROZEN_COUNTER_WINDOW_S = 180.0
+ACTIVE_MARKET_SILENCE_THRESHOLD_S = 300.0
 BETTERSTACK_PERIOD_S = 180
 BETTERSTACK_GRACE_S = 60
+
+
+def _normalize_active_live_count(value: Any) -> Optional[int]:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, int) and value >= 0:
+        return value
+    return None
+
+
+async def _read_active_live_markets_by_venue_async(session=None) -> dict[str, int]:
+    """Count distinct live, non-completed events with open markets per venue."""
+    from sqlalchemy import func, or_, select
+
+    from app.models.models import Event, FuturesMarket
+
+    counts = {src: 0 for src in PREVIEW_AUTHORITY_HEALTH_SOURCES}
+    stmt = (
+        select(
+            FuturesMarket.source,
+            func.count(func.distinct(FuturesMarket.event_id)),
+        )
+        .join(Event, Event.id == FuturesMarket.event_id)
+        .where(
+            FuturesMarket.source.in_(PREVIEW_AUTHORITY_HEALTH_SOURCES),
+            Event.status == "live",
+            Event.completed_at.is_(None),
+            or_(
+                FuturesMarket.status.is_(None),
+                FuturesMarket.status != "resolved",
+            ),
+        )
+        .group_by(FuturesMarket.source)
+    )
+    if session is None:
+        from app.tasks.base import get_task_session
+
+        async with get_task_session() as db_session:
+            rows = (await db_session.execute(stmt)).all()
+    else:
+        rows = (await session.execute(stmt)).all()
+    for src, cnt in rows:
+        if src in counts:
+            counts[src] = int(cnt or 0)
+    return counts
+
+
+def read_active_live_markets_by_venue() -> Optional[dict[str, int]]:
+    """Best-effort sync wrapper for the independent per-venue live-market count."""
+    try:
+        from app.tasks.base import run_async
+
+        return run_async(_read_active_live_markets_by_venue_async())
+    except Exception:
+        logger.debug("dnpl_alert_monitor active live markets query failed", exc_info=True)
+        return None
 
 _RECONNECT_FAILURE_REASONS = frozenset(
     {
@@ -2056,6 +2130,8 @@ def _evaluate_source(
     outage_opened_at: Optional[datetime] = None,
     receipt_failure: Optional[dict[str, Any]] = None,
     future_live_marker_at: Optional[datetime] = None,
+    active_live_markets: Optional[int] = None,
+    outage_category: Optional[str] = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if not isinstance(src_health, dict):
         return (
@@ -2125,10 +2201,14 @@ def _evaluate_source(
     receipt_fresh = False
     receipt_partial = False
     r_published: Optional[int] = None
+    r_live_blends: Optional[int] = None
+    raw_live_blend_at: Optional[datetime] = None
     r_committed: Optional[int] = None
     r_errors: Optional[int] = None
     r_refused: Optional[int] = None
     receipt_valid = False
+    receipt_future = False
+    receipt_after_rejected_future = True
     effective_rejected_future_receipt_at = prev_rejected_future_receipt_at
     if receipt_present:
         r_source = receipt.get("source")
@@ -2138,6 +2218,8 @@ def _evaluate_source(
         receipt_emitted_at = _parse_iso_dt(receipt.get("emitted_at"))
         receipt_ts = receipt_window_end or receipt_emitted_at
         r_published = _nonneg_int(receipt.get("published"))
+        r_live_blends = _nonneg_int(receipt.get("live_blends_published"))
+        raw_live_blend_at = _parse_iso_dt(receipt.get("last_live_blend_published_at"))
         r_committed = _nonneg_int(receipt.get("committed"))
         r_errors = _nonneg_int(receipt.get("preview_errors"))
         r_refused = _nonneg_int(receipt.get("authority_refused"))
@@ -2243,11 +2325,61 @@ def _evaluate_source(
         if (has_preview_errors or has_authority_refused or committed_only_fallback) and receipt_window_end is not None
         else None
     )
+    prev_last_live_blend_at = _parse_iso_dt(prev_src.get("last_live_blend_at"))
+    prev_active_since = _parse_iso_dt(prev_src.get("active_markets_since"))
+    observed_live_blend_at: Optional[datetime] = None
+    if receipt_valid and not receipt_future and receipt_after_rejected_future:
+        if (
+            raw_live_blend_at is not None
+            and (raw_live_blend_at - now).total_seconds() <= MAX_FUTURE_CLOCK_SKEW_S
+        ):
+            observed_live_blend_at = raw_live_blend_at
+        elif (
+            receipt_fresh
+            and r_live_blends is not None
+            and r_live_blends > 0
+            and receipt_ts is not None
+        ):
+            observed_live_blend_at = receipt_ts
+    live_blend_candidates = [
+        dt for dt in (prev_last_live_blend_at, observed_live_blend_at) if dt is not None
+    ]
+    effective_last_live_blend_at = (
+        max(live_blend_candidates) if live_blend_candidates else None
+    )
+    if active_live_markets is not None:
+        if active_live_markets > 0:
+            effective_active_since = prev_active_since or now
+        else:
+            effective_active_since = None
+    else:
+        effective_active_since = prev_active_since
+    has_active_live_markets = active_live_markets is not None and active_live_markets > 0
+    active_silence_s: Optional[float] = None
+    active_market_silence = False
+    if has_active_live_markets and effective_active_since is not None:
+        silence_anchor = (
+            max(effective_active_since, effective_last_live_blend_at)
+            if effective_last_live_blend_at is not None
+            else effective_active_since
+        )
+        active_silence_s = max(0.0, (now - silence_anchor).total_seconds())
+        active_market_silence = active_silence_s > ACTIVE_MARKET_SILENCE_THRESHOLD_S
+
     new_failure_ts: Optional[datetime] = None
     if source_stop_at is not None and stop_active:
         new_failure_ts = source_stop_at
     elif receipt_failure_ts is not None:
         new_failure_ts = receipt_failure_ts
+    elif active_market_silence:
+        # Keep the first observation timestamp while continuous active silence persists
+        # so subsequent deduplicated retry ticks do not push last_failure_at past the
+        # start of the first post-outage recovery minute.
+        new_failure_ts = (
+            prev_last_failure_at
+            if outage_category == "active_market_silence" and prev_last_failure_at is not None
+            else now
+        )
 
     unseen_failure_at: Optional[datetime] = None
     unseen_failure_cat: Optional[str] = None
@@ -2294,6 +2426,17 @@ def _evaluate_source(
         next_src["rejected_future_receipt_at"] = effective_rejected_future_receipt_at.isoformat()
     else:
         next_src.pop("rejected_future_receipt_at", None)
+    if effective_last_live_blend_at is not None:
+        next_src["last_live_blend_at"] = effective_last_live_blend_at.isoformat()
+    else:
+        next_src.pop("last_live_blend_at", None)
+    if active_live_markets is not None:
+        if effective_active_since is not None:
+            next_src["active_markets_since"] = effective_active_since.isoformat()
+        else:
+            next_src.pop("active_markets_since", None)
+    elif effective_active_since is not None:
+        next_src["active_markets_since"] = effective_active_since.isoformat()
     if receipt_valid and receipt_window_end is not None:
         next_src["last_receipt_window_end"] = receipt_window_end.isoformat()
     if latest_source_failure_at is not None:
@@ -2375,7 +2518,20 @@ def _evaluate_source(
         "preview_errors": r_errors if receipt_fresh else None,
         "authority_refused": r_refused if receipt_fresh else None,
         "published": r_published if receipt_fresh else None,
+        "live_blends_published": r_live_blends if receipt_fresh else None,
         "committed": r_committed if receipt_fresh else None,
+        "active_live_markets": active_live_markets,
+        "last_live_blend_at": (
+            effective_last_live_blend_at.isoformat()
+            if effective_last_live_blend_at is not None
+            else None
+        ),
+        "active_markets_since": (
+            effective_active_since.isoformat()
+            if effective_active_since is not None
+            else None
+        ),
+        "active_silence_s": round(active_silence_s, 3) if active_silence_s is not None else None,
         "unseen_failure_at": unseen_failure_at.isoformat() if unseen_failure_at is not None else None,
         "receipt_failure_at": latest_receipt_failure_at.isoformat() if latest_receipt_failure_at is not None else None,
     }
@@ -2411,6 +2567,17 @@ def _evaluate_source(
     if unseen_failure_at is not None and unseen_failure_cat is not None:
         return ({**base_info, "ok": False, "category": unseen_failure_cat, "reason": "unseen_receipt_failure"}, next_src)
 
+    if active_market_silence:
+        return (
+            {
+                **base_info,
+                "ok": False,
+                "category": "active_market_silence",
+                "reason": "active_markets_without_live_blend",
+            },
+            next_src,
+        )
+
     if receipt_missing:
         if not live_fresh:
             return ({**base_info, "ok": False, "category": "silent_source", "reason": "no_fresh_live_marker_or_receipt"}, next_src)
@@ -2430,6 +2597,15 @@ def _evaluate_source(
         if dt is not None
     ]
     required_after = max(floor_candidates) if floor_candidates else None
+    if (
+        outage_category == "active_market_silence"
+        and quiet_period_ok
+        and active_live_markets == 0
+        and prev_last_failure_at is None
+        and prev_receipt_recovery_after is None
+        and source_stop_at is None
+    ):
+        required_after = None
     if required_after is not None:
         receipt_is_post_outage = (not receipt_partial) and _receipt_window_after(
             receipt_window_start, receipt_window_end, required_after
@@ -2455,6 +2631,23 @@ def _evaluate_source(
                 },
                 next_src,
             )
+        if (
+            outage_category == "active_market_silence"
+            and has_active_live_markets
+            and (
+                effective_last_live_blend_at is None
+                or effective_last_live_blend_at <= required_after
+            )
+        ):
+            return (
+                {
+                    **base_info,
+                    "ok": False,
+                    "category": "active_market_silence",
+                    "reason": "recovery_requires_post_outage_live_blend",
+                },
+                next_src,
+            )
 
     if quiet_period_ok and not live_fresh:
         return ({**base_info, "ok": True, "category": "quiet_period_ok", "reason": None}, next_src)
@@ -2476,6 +2669,7 @@ def evaluate_dnpl_alert(
     now: Optional[datetime] = None,
     receipt_failures: Optional[dict[str, Optional[dict[str, Any]]]] = None,
     future_live_markers: Optional[dict[str, datetime]] = None,
+    active_live_markets: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Pure evaluation of DNPL preview health + per-source minute receipts."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -2538,6 +2732,8 @@ def evaluate_dnpl_alert(
             "next_state": next_state,
         }
 
+    active_markets_map = active_live_markets if isinstance(active_live_markets, dict) else {}
+    prev_outage_cat = prev.get("outage_category") if prev_active else None
     src_results: dict[str, dict[str, Any]] = {}
     next_sources: dict[str, dict[str, Any]] = {}
     for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
@@ -2550,6 +2746,8 @@ def evaluate_dnpl_alert(
             outage_opened_at=effective_outage_floor,
             receipt_failure=_decode_json_dict(receipt_failures_map.get(src)),
             future_live_marker_at=(future_live_markers or {}).get(src),
+            active_live_markets=_normalize_active_live_count(active_markets_map.get(src)),
+            outage_category=prev_outage_cat if isinstance(prev_outage_cat, str) else None,
         )
         src_results[src] = res
         next_sources[src] = ns
@@ -2669,6 +2867,8 @@ def evaluate_dnpl_alert(
         overall = "stale_receipt"
     elif "preview_errors" in fail_cats:
         overall = "preview_errors"
+    elif "active_market_silence" in fail_cats:
+        overall = "active_market_silence"
     elif len(failing) == len(PREVIEW_AUTHORITY_HEALTH_SOURCES):
         overall = "both_sources_stopped"
     else:
@@ -2716,6 +2916,7 @@ _NON_STOP_WARNING_CATEGORIES = frozenset({
     "missing_receipt",
     "stale_receipt",
     "unavailable_evidence",
+    "active_market_silence",
 })
 _ESCALATION_OVER_PREVIEW_ERRORS_ORDER = (
     "conflict_stop_outlasts_live",
@@ -3110,6 +3311,8 @@ def run_dnpl_alert_check(
     now: Optional[datetime] = None,
     ping_ok: Optional[Callable[[str], bool]] = None,
     ping_fail: Optional[Callable[[str], bool]] = None,
+    active_live_markets: Optional[dict[str, Any]] = None,
+    read_active_live_markets: Optional[Callable[[], Optional[dict[str, Any]]]] = None,
 ) -> dict[str, Any]:
     """Read markers + receipts + monitor state, evaluate, retry until acked, and ping."""
     t_start = time.monotonic()
@@ -3376,6 +3579,16 @@ def run_dnpl_alert_check(
             continue
         effective_receipt_failures[src] = doc
 
+    resolved_active_live_markets = active_live_markets
+    if resolved_active_live_markets is None and read_active_live_markets is not None:
+        try:
+            candidate = read_active_live_markets()
+            if isinstance(candidate, dict):
+                resolved_active_live_markets = candidate
+        except Exception:
+            logger.debug("dnpl_alert_monitor active live markets reader raised", exc_info=True)
+            resolved_active_live_markets = None
+
     result = evaluate_dnpl_alert(
         health,
         receipts,
@@ -3383,6 +3596,7 @@ def run_dnpl_alert_check(
         now=now,
         receipt_failures=effective_receipt_failures,
         future_live_markers=future_live_markers,
+        active_live_markets=resolved_active_live_markets,
     )
     evaluated_sources = result.get("sources") if isinstance(result.get("sources"), dict) else {}
     if result.get("category") == "unavailable_evidence" or not evaluated_sources:

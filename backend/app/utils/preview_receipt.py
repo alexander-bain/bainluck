@@ -635,6 +635,7 @@ class PreviewReceipt:
         #: event id -> (publish mono, carried mark, live, moved, first) of a
         #: published at-receipt blend whose revision has not committed yet.
         self._early: dict[int, tuple] = {}
+        self._last_live_blend_published_wall: Optional[float] = None
         self.lines = 0
         self._reset()
 
@@ -644,6 +645,7 @@ class PreviewReceipt:
         self._dropped = 0
         self._max: Optional[tuple[float, int]] = None
         self._purged = self._first = self._repeat = self._live_moved_late = 0
+        self._live_blends_published = 0
         self._live, self._moved, self._live_moved = _Subset(), _Subset(), _Subset()
 
     # ── the refresher's side ─────────────────────────────────────────────────
@@ -692,6 +694,14 @@ class PreviewReceipt:
             self._last_value.clear()
         self._last_value[event_id] = value
         live = frame.get("status") == "live"
+        if live and value is not None:
+            self._live_blends_published += 1
+            wall_now = self._wall()
+            if (
+                self._last_live_blend_published_wall is None
+                or wall_now > self._last_live_blend_published_wall
+            ):
+                self._last_live_blend_published_wall = wall_now
         moved = known and value is not None and before is not None and value != before
         carrying = self._carrying.get(event_id)
         if carrying is not None and _carries_at_receipt(frame, self.source, carrying[0]):
@@ -819,6 +829,12 @@ class PreviewReceipt:
             "window_end_ms": int(round(window_end * 1000)),
             "window_s": round(max(0.0, window_end - self._from), 3),
             "published": int(delta.get("published", 0)),
+            "live_blends_published": int(self._live_blends_published),
+            "last_live_blend_published_at": (
+                _iso(self._last_live_blend_published_wall)
+                if self._last_live_blend_published_wall is not None
+                else None
+            ),
             "committed": int(self._committed),
             "preview_errors": int(delta.get("publish_errors", 0)),
             "authority_refused": int(delta.get("authority_refused", 0)),
