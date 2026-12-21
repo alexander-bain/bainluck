@@ -1,12 +1,5 @@
 [
   {
-    "nodeid": "tests/test_typeahead_outcome_arm_beside_4437.py::test_the_arm_overlaps_work_done_meanwhile",
-    "issue": 15693,
-    "added": "2026-12-13",
-    "expires": "2026-12-20",
-    "reason": "Ruling 241: A \u2014 failed on 3:15 PM PT master run, passed on automatic re-run, untouched by batch; repair or delete by 2026-12-20."
-  },
-  {
     "nodeid": "tests/test_dnpl_authority_hub_10090.py::test_real_redis_validated_hub_keeps_legacy_readers_isolated",
     "issue": 15715,
     "added": "2026-12-14",
