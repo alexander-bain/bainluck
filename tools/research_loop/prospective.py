@@ -316,6 +316,30 @@ def _study(batch):
     return f"prospective_v1_{batch}"
 
 
+def _sequence(conn, plan):
+    """A second real offer must be reviewed against a completed first study."""
+    if plan["batch"] != 2:
+        return
+    prior = _get(conn, _study(1))
+    result = _get(conn, _study(1) + ":result")
+    _require(
+        prior
+        and result
+        and prior["grader_id"] == plan["grader_id"]
+        and len(prior["cards"]) == 50
+        and len(_check_result(conn, prior)) == 50,
+        "complete and evaluate the singles first",
+    )
+    # Both pre-offer checks have to bind the *returned* first study.
+    _require(
+        all(
+            plan["receipts"][r].get("prior_result_sha256") == sha256_json(result)
+            for r in ("E", "Checker")
+        ),
+        "fresh review after singles required",
+    )
+
+
 def _design(conn, path, plan, cards, batch):
     snapshot = plan["snapshot_id"]
     excluded = excluded_stories(conn)
@@ -640,6 +664,12 @@ def freeze_batch(
     with closing(_connect(warehouse_db_path, batch)) as conn, conn:
         existing = _get(conn, _study(batch))
         cards = _cards(conn, plan, batch, size)
+        if batch <= 2 and size == 50:
+            from .push_to_grade import _project
+
+            _sequence(conn, plan)
+            # Validate reader limits before creating any immutable forecast.
+            _project(cards, plan["assignment_id"], combo=batch == 2, frozen=True)
         _require(not _get(conn, _study(batch) + ":result"), "study already graded")
         if not existing:
             for previous in range(1, 6):

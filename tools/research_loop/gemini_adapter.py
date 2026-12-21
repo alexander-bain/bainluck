@@ -409,7 +409,7 @@ def _spearman_rho(a: Sequence[float], b: Sequence[float]) -> float | None:
     vb = math.sqrt(sum((y - mb) ** 2 for y in rb))
     if va == 0.0 or vb == 0.0:
         return None
-    return float(cov / (va * vb))
+    return max(-1.0, min(1.0, float(cov / (va * vb))))
 
 
 def _quadratic_weighted_kappa(
@@ -536,6 +536,20 @@ _PRIOR = {
     "high": "near 75%",
     "peak": "near 100%",
 }
+
+
+def _relation_test(generator: str) -> str:
+    return {
+        "G1_parallel_family": "Check same action, comparable explicit periods and distinct subjects.",
+        "G1b_cross_format": "Check same action and explicit comparable periods across two distinct subjects.",
+        "G1b_multi_honor": "Check the same subject and honor across distinct named award bodies.",
+        "G2_persona_crossroads": "Check exact same subject and two distinct outcomes, neither implying the other.",
+        "G3_civic_collision": "Check the same explicitly named location in two different domains.",
+        "G4_numeric_rhyme": "Check an identical explicit numeric threshold and unit for different subjects. "
+        "Different goods or denominators are allowed for the same currency. Compare literals, never odds.",
+        "G6_llm_scout": "Require a specific shared circumstance named in the sources and distinct stakes. "
+        "Mere similarity in tone or probability is insufficient.",
+    }.get(generator, "Check only the stated relation.")
 
 
 def _choice(instructions: str, criteria: Mapping[str, str] = _SCALE) -> dict[str, Any]:
@@ -1051,15 +1065,32 @@ class GeminiAdapter:
                     {"propositions": titles, "claim": claim, "sources": evidence}
                 )
             )
-            answers = await self._decide(
-                text, questions, "verify_shortlist_combo", model
-            )
+            checks = questions
+            if not combo.get("_legacy_panel"):
+                checks = {
+                    **questions,
+                    "status": _choice(
+                        "Compare event definitions only. Do the quoted sources explicitly "
+                        "support this exact relation? "
+                        + _relation_test(combo.get("generator", ""))
+                        + " Never decide whether events occurred. Infer no external facts, "
+                        "causation, missing dates, numbers or entities.",
+                        {
+                            "verified": "Relation directly demonstrated by all sources",
+                            "abstain": "Unclear or missing necessary evidence",
+                            "rejected": "One or more sources contradict the relation",
+                        },
+                    ),
+                }
+            answers = await self._decide(text, checks, "verify_shortlist_combo", model)
             decision = answers["status"]
             status = decision["choice"] if decision["confidence"] >= 0.8 else "abstain"
             return {
                 **verdict,
                 "status": status,
                 "truth_valid": status == "verified",
+                "decision_choice": decision["choice"],
+                "decision_confidence": decision["confidence"],
                 **{k: _expected(v) for k, v in answers.items() if k != "status"},
             }
 

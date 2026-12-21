@@ -23,7 +23,6 @@ from .combo_engine import (
     _atom_prob,
     _build_candidate,
     _load_valid_atoms,
-    _sanitize_copy,
     forbidden_pair,
     subject_tokens,
 )
@@ -696,10 +695,9 @@ def stage_batches_1_and_2(
             a = item["atom"]
             card_id = f"B1-{pos:02d}"
             title_safe = str(a.get("raw_title") or "")
-            context_safe = _sanitize_copy(
-                str(a.get("macro_domain") or "").replace("_", " ").title(),
-                strip_pct=True,
-            )
+            context_safe = str(a.get("macro_domain") or "").replace("_", " ").title()
+            if "%" in context_safe:
+                raise ValueError("unexpected quote in category")
             b1_blind_cards.append(
                 {
                     "card_id": card_id,

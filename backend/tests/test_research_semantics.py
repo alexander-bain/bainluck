@@ -530,3 +530,29 @@ async def test_blocked_frame_split_preserves_order_and_cannot_rebill(catalog):
     assert await adapter.extract_slots(["A", "B"]) == [{"_abstained": True}] * 2
     assert await adapter.extract_slots(["A", "B"]) == [{"_abstained": True}] * 2
     assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_relation_specific_checks_leave_threshold_intact(catalog, monkeypatch):
+    adapter = GeminiAdapter(SpendLedger(catalog), api_key="fake")
+    confidence = iter([0.799, 0.8])
+
+    async def decide(text, questions, *args):
+        assert "threshold and unit" in questions["status"]["instructions"]
+        assert (
+            "only numerical coincidence"
+            not in questions["status"]["criteria"]["abstain"]
+        )
+        return {"status": {"choice": "verified", "confidence": next(confidence)}}
+
+    monkeypatch.setattr(adapter, "_decide", decide)
+    row = dict(
+        combo_id="sample",
+        generator="G4_numeric_rhyme",
+        titles=["A", "B"],
+        bridge_reason="test",
+        evidence=["A", "B"],
+    )
+    results = await adapter.verify_shortlist_combinations([row, row])
+    assert [r["status"] for r in results] == ["abstain", "verified"]
+    assert results[0]["decision_confidence"] == 0.799

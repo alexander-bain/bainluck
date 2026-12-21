@@ -32,7 +32,7 @@ def write(path, value):
 def make_plan(batch, *, proposal=None, cards=None):
     plan = {
         "batch": batch,
-        "assignment_id": f"experiment-{batch}",
+        "assignment_id": f"label-drafts-experiment-{batch}",
         "snapshot_id": "fixture",
         "grader_id": "test-grader",
         "is_founder": True,
@@ -513,3 +513,107 @@ def test_matched_controls_require_distinct_selected_anchors():
         "discordant_n": 1,
         "exact_p_greater": 0.5,
     }
+
+
+def test_handoff_requires_original_study_and_order(warehouse, tmp_path):
+    from tools.research_loop.push_to_grade import bound_payload
+
+    plan = proposals(warehouse)
+    plan["assignment_id"] = "label-drafts-fixture-01"
+    digest = sha256_json({k: v for k, v in plan.items() if k != "receipts"})
+    for r in plan["receipts"].values():
+        r["plan_sha256"] = digest
+    args = {"batch": 1, "plan_path": write(tmp_path / "plan", plan)}
+    with closing(pro._connect(warehouse, 1)) as conn:
+        with pytest.raises(ValueError, match="outstanding"):
+            bound_payload(conn, 1, {})
+    pro.freeze_batch(warehouse, tmp_path, **args)
+    blind = json.loads((tmp_path / "study_1_blind.json").read_text())
+    with closing(pro._connect(warehouse, 1)) as conn:
+        drafts = bound_payload(conn, 1, blind)["drafts"]
+        assert len(drafts) == 50
+        assert [d["card"]["prompt_text"] for d in drafts] == [
+            c["display"]["prompt"] for c in blind["cards"]
+        ]
+        for changed in [
+            {**blind, "manifest_sha256": "stale"},
+            {**blind, "cards": blind["cards"][1:]},
+            {**blind, "cards": blind["cards"][::-1]},
+            {
+                **blind,
+                "cards": [
+                    {**c, "display": dict(c["display"], context_line="changed")}
+                    for c in blind["cards"]
+                ],
+            },
+        ]:
+            with pytest.raises(ValueError, match="changed blind"):
+                bound_payload(conn, 1, changed)
+        with pytest.raises(ValueError, match="singles first"):
+            pro._sequence(conn, dict(plan, batch=2))
+        conn.execute(
+            "UPDATE prospective_predictions SET utility_score=utility_score+1 WHERE batch_id=?",
+            (pro._study(1),),
+        )
+        with pytest.raises(ValueError, match="predictions changed"):
+            bound_payload(conn, 1, blind)
+    pro.evaluate_batch(
+        warehouse,
+        batch=1,
+        grades_path=write(tmp_path / "grades", export(warehouse, 1, ["keep"] * 50)),
+    )
+    with closing(pro._connect(warehouse, 1)) as conn:
+        with pytest.raises(ValueError, match="outstanding"):
+            bound_payload(conn, 1, blind)
+        with pytest.raises(ValueError, match="fresh review"):
+            pro._sequence(conn, dict(plan, batch=2))
+        for receipt in plan["receipts"].values():
+            receipt["prior_result_sha256"] = sha256_json(
+                pro._get(conn, pro._study(1) + ":result")
+            )
+        pro._sequence(conn, dict(plan, batch=2))
+
+
+def test_preserve_thresholds_complete_choices_and_hide_quotes():
+    from tools.research_loop.push_to_grade import (
+        build_combos_payload,
+        build_singles_payload,
+        _project,
+    )
+
+    for j in range(20):
+        a, b = f"Above {j}%?", f"Above {j + 1}%?"
+        row = {"card_id": "sample", "prompt": a + " (38%)", "quote": 0.38}
+        assert (
+            build_singles_payload({"cards": [row]})["drafts"][0]["card"]["prompt_text"]
+            == a
+        )
+        combo = dict(row, member_titles=[a + " (22%)", b + " (27%)"])
+        card = build_combos_payload({"cards": [combo]})["drafts"][0]["card"]
+        assert card["sub_text"] == f"A) {a}\nB) {b}"
+        assert "quote" not in card
+        with pytest.raises(ValueError, match="quote"):
+            _project(
+                [dict(card_id="sample", display=combo)],
+                "label-drafts-sample",
+                combo=True,
+                frozen=True,
+            )
+        with pytest.raises(ValueError, match="category"):
+            build_combos_payload({"cards": [dict(combo, headline=f"Quote {j}%")]})
+        for bad in (
+            [],
+            [a],
+            [a, b, ""],
+            [a, a],
+            [a, b + "…"],
+            [a + "x" * 350, b + "y" * 350],
+            list("ABCDEF"),
+        ):
+            with pytest.raises(ValueError):
+                build_combos_payload({"cards": [dict(combo, member_titles=bad)]})
+    for n in range(2, 6):
+        row = dict(combo, member_titles=list("ABCDE"[:n]))
+        assert build_combos_payload({"cards": [row]})["drafts"][0]["card"][
+            "sub_text"
+        ].splitlines() == [x + ") " + x for x in "ABCDE"[:n]]

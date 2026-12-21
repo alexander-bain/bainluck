@@ -1710,28 +1710,34 @@ def semantic_shortlist(
     proposals = _rank_atoms(atoms, require_semantics=True, top_k=limit)
     if not reserved or not proposals:
         return proposals
+    # Protect a core of anchors before filling the tail. Reserving every
+    # proposed leg first can leave no eligible legs for matched controls.
+    core = proposals[:min(limit - reserved, max(1, len(proposals) // 3))]
     controls = _build_matched_random_controls(
         atoms,
-        proposals,
+        core,
         {c.combo_id for c in proposals},
         random.Random(472),
         n_fam_matched=reserved // 2,
         n_prob_matched=reserved - reserved // 2,
     )
     by_id = {a["atom_id"]: a for a in atoms}
-    exposures = Counter(
-        token
-        for c in proposals
-        for token in {t for k in c.atom_ids for t in subject_tokens(by_id[k])}
-    )
+    exposures = Counter()
+    used = set()
     admitted = []
-    for c in controls:
+    for c in core + controls + proposals[len(core):]:
+        if len(admitted) == limit:
+            break
         group = [by_id[k] for k in c.atom_ids]
         subjects = {t for m in group for t in subject_tokens(m)}
-        if _frame_match(c.generator, group) and not any(exposures[t] >= 2 for t in subjects):
-            admitted.append(c)
-            exposures.update(subjects)
-    return proposals[:limit - len(admitted)] + admitted
+        if used.intersection(c.atom_ids) or any(exposures[t] >= 2 for t in subjects):
+            continue
+        if c.generator == "matched_random_control" and not _frame_match(c.generator, group):
+            continue
+        admitted.append(c)
+        used.update(c.atom_ids)
+        exposures.update(subjects)
+    return admitted
 
 
 def _legacy_candidates(rep_atoms, atom_map, single_scores, g6_proposals):

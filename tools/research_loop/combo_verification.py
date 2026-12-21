@@ -41,7 +41,7 @@ def _members(conn, development_panel=0):
     return {a["atom_id"]: a for a in _pick_representative_per_twin(rows)}
 
 
-def _binding(candidate, atoms, model):
+def _binding(candidate, atoms, model, *, development_panel=0):
     """Recompute the canonical card. Never trust a mutable caller's bridge."""
     if not all(aid in atoms for aid in candidate.atom_ids):
         return None
@@ -80,7 +80,7 @@ def _binding(candidate, atoms, model):
     ]
     digest = sha256_json(
         [
-            "tier2-v1",
+            "tier2-v1" if development_panel else "tier2-relations-v2",
             model,
             gen,
             candidate.combo_id,
@@ -136,7 +136,9 @@ async def verify_combinations(
             if len(seen) >= limit:
                 break
             identity = frozenset(candidate.atom_ids)
-            binding = _binding(candidate, atoms, model)
+            binding = _binding(
+                candidate, atoms, model, development_panel=development_panel
+            )
             if binding is None or identity in seen:
                 counts["excluded"] += 1
                 continue
@@ -216,6 +218,7 @@ async def verify_combinations(
             payload = {
                 "combo_id": candidate.combo_id,
                 "generator": candidate.generator,
+                "_legacy_panel": bool(development_panel),
                 "titles": list(candidate.titles),
                 "prompt": candidate.prompt,
                 "bridge_reason": candidate.bridge_reason,
@@ -257,6 +260,14 @@ async def verify_combinations(
                 )
                 if type(verdict.get(k)) in (int, float) and 0 <= verdict[k] <= 4
             }
+            confidence = verdict.get("decision_confidence")
+            choice = verdict.get("decision_choice")
+            if (
+                type(confidence) in (float, int)
+                and 0 <= confidence <= 1
+                and choice in ("verified", "rejected", "abstain")
+            ):
+                scores.update(decision_choice=choice, decision_confidence=confidence)
             with conn:
                 conn.execute(
                     f"UPDATE {verdicts} SET status=?,scores=? WHERE input_sha=?",
