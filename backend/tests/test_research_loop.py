@@ -641,6 +641,18 @@ def test_source_family_retrieval_has_equal_denominators(monkeypatch):
     assert summary["arms"]["dense_then_blend"]["first"] == 5
     assert audit.family_retrieval(None, k=2, alternate=True)["arms"]["dense_then_blend"]["hits"] == 5
     assert summary["expected_random_hits"] == pytest.approx(5 / 9)
+    assert summary["arms"]["local_density"]["first"] == 5
+    parts = [audit.family_retrieval(None, k=2, dev_partition=n) for n in (0, 1)]
+    assert sum(part["families"] for part in parts) == 5
+    for i, part in enumerate(parts):
+        assert part["pool"] == 10
+        assert part["families"] == audit.family_retrieval(
+            None, k=2, dev_partition=i, alternate=True
+        )["families"]
+        if part["families"]:
+            assert part["arms"]["dense"]["hits"] == part["arms"]["local_density"]["hits"]
+    with pytest.raises(ValueError, match="partition"):
+        audit.family_retrieval(None, dev_partition=2)
     rows.reverse()
     assert audit.family_retrieval(None, k=1) == summary
     rows[-1].embedding_f32 = None

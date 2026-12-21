@@ -104,6 +104,10 @@ class GeminiAdapterError(RuntimeError):
     """Raised on API protocol failures or malformed structured responses."""
 
 
+class UnconfirmedRequest(GeminiAdapterError):
+    """Existing fingerprint has an outstanding reservation and no response."""
+
+
 class _InvalidFrame(GeminiAdapterError):
     """A completed provider request with unusable slots, safe to subdivide."""
 
@@ -281,7 +285,7 @@ class SpendLedger:
         if row is None:
             return None
         if row[0] is None:
-            raise GeminiAdapterError(
+            raise UnconfirmedRequest(
                 "Unconfirmed prior request, reconcile before resuming"
             )
         return json.loads(zlib.decompress(row[0]))

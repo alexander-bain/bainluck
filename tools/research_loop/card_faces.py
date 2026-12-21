@@ -169,6 +169,16 @@ def validate(face):
             line(value, 18, frozen=True)
         elif value is not None or type(pct) is not int or not 0 <= pct <= 100:
             raise ValueError("invalid preview row")
+    # Apply the private input schema even to the two sides of a comparison,
+    # which are never flattened into separate draft assignments.
+    from app.services.private_card_drafts import Card
+
+    try:
+        parsed = Card.model_validate(face)
+    except ValueError:
+        raise ValueError("invalid private card face") from None
+    if parsed.model_dump() != face:
+        raise ValueError("import would alter card face")
     return face
 
 
@@ -281,26 +291,74 @@ def from_market(atom, legs):
     return single_face(atom, legs.get(key, []))
 
 
+def _observed_face(display, items):
+    """A checked feed receipt binds the original quote, topic and horizon.
+
+    Preserve these values exactly instead of replacing a live observation with
+    prices or dates from a historical snapshot.
+    """
+    face = display["face"]
+    rows = face["preview_rows"]
+    if (
+        face["category"] not in set(_TOPICS.values()) | {"Mixed"}
+        or not face["date_line"]
+        or face["footer_note"] is not None
+        or any(r["percent"] is None for r in rows)
+    ):
+        raise ValueError("incomplete observed Discover card")
+    if len(items) > 1:
+        labels = [option_label(t) for t in display["member_titles"]]
+    elif items[0]["atom_kind"] == "field_market":
+        # A single field has its own observed contenders, not additional
+        # standalones. Their exact labels and order are in the receipt.
+        labels = [option_label(r["label"]) for r in rows]
+    else:
+        labels = ["Yes", "No"]
+        if sum(r["percent"] for r in rows) != 100:
+            raise ValueError("invalid observed binary split")
+    if [r["label"] for r in rows] != labels:
+        raise ValueError("changed observed choices")
+
+
 def check_frozen_faces(conn, cards, excluded, batch):
-    """Rebuild from the same snapshot at handoff to detect row or metadata drift."""
-    legs = leg_index(conn, excluded) if batch == 1 else {}
+    """Validate every displayed side at freeze and again at offer."""
+    legs = leg_index(conn, excluded) if batch in (1, 3, 5) else {}
     for row in cards:
-        items = [
-            dict(
-                conn.execute(
-                    """SELECT m.*,s.life_domain,s.macro_domain
-                   FROM market_atoms m LEFT JOIN atom_semantics s USING(atom_id)
-                   WHERE m.atom_id=?""",
-                    (key,),
-                ).fetchone()
-            )
-            for key in row["atom_ids"]
-        ]
         display = row["display"]
-        expected = (
-            from_market(items[0], legs)
-            if batch == 1
-            else combo_face(display["prompt"], display["member_titles"], items)
-        )
-        if display.get("face") != expected:
-            raise ValueError("frozen card face changed")
+        sides = [(None, display, row["atom_ids"])]
+        if row["right_atom_ids"]:
+            sides = [
+                ("left", display["left"], row["atom_ids"]),
+                ("right", display["right"], row["right_atom_ids"]),
+            ]
+        for side, shown, members in sides:
+            if not isinstance(shown.get("face"), dict):
+                raise ValueError("missing frozen card face")
+            face = validate(shown["face"])
+            if face["prompt_text"] != shown["prompt"]:
+                raise ValueError("frozen question changed")
+            items = [
+                dict(
+                    conn.execute(
+                        """SELECT m.*,s.life_domain,s.macro_domain
+                    FROM market_atoms m LEFT JOIN atom_semantics s USING(atom_id)
+                    WHERE m.atom_id=?""",
+                        (key,),
+                    ).fetchone()
+                )
+                for key in members
+            ]
+            if batch == 5 and side == row["discover_side"]:
+                _observed_face(shown, items)
+                continue
+            if len(items) == 1:
+                # A component reuses the parent proposition (including the
+                # field question). The design checks that wording separately.
+                atom = items[0]
+                if batch in (3, 5):
+                    atom["raw_title"] = shown["prompt"]
+                expected = from_market(atom, legs)
+            else:
+                expected = combo_face(shown["prompt"], shown["member_titles"], items)
+            if face != expected:
+                raise ValueError("frozen card face changed")

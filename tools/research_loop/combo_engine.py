@@ -1755,12 +1755,38 @@ def _available_slots(conn, snapshot, development_panel):
     return 300 - allocated
 
 
+def _fits_reader(candidate, by_id):
+    """Do not pay to verify options the product will have to discard."""
+    from .card_faces import combo_face
+
+    try:
+        combo_face(candidate.prompt, candidate.titles, [by_id[a] for a in candidate.atom_ids])
+    except ValueError:
+        return False
+    return True
+
+
+def _study_priority(ranked, atoms):
+    """Reserve viable ingredients before a common relation consumes a scarce one.
+
+    This is a dry run of the existing slate constraints. It uses no grades,
+    creates no assignments and confers no verification on a candidate.
+    """
+    from .stage_batches import _select_batch_2_combos
+
+    by_id = {a["atom_id"]: a for a in atoms}
+    valid = [c for c in ranked if _fits_reader(c, by_id)]
+    provisional = _select_batch_2_combos(
+        valid, [], atoms, random.Random(472), require_verified=True
+    )
+    priority = {row["candidate"].combo_id for row in provisional}
+    return sorted(valid, key=lambda c: c.combo_id not in priority)
+
+
 def semantic_shortlist(
     path: Path, *, limit: int = 300, development_panel: int = 0
 ) -> list[ComboCandidate]:
     """Blind Stage 0 pool, including matched control slots within the cap."""
-    from .stage_batches import _build_matched_random_controls
-
     if not 1 <= limit <= 300:
         raise ValueError("Tier 2 requires a shortlist of at most 300")
     with closing(sqlite3.connect(str(path))) as conn:
@@ -1768,14 +1794,28 @@ def semantic_shortlist(
         atoms = _pick_representative_per_twin(_semantic_atoms(conn, development_panel))
         if not atoms:
             return []
+        if not development_panel:
+            from .split_guard import story_components
+
+            _, components = story_components(conn)
+            for a in atoms:
+                a["exposure_component"] = components[a["story_cluster_id"]]
         limit = min(
             limit, _available_slots(conn, atoms[0]["snapshot_id"], development_panel)
         )
+    return _shortlist_atoms(atoms, limit, development_panel)
+
+
+def _shortlist_atoms(atoms, limit, development_panel):
+    """Pure Stage 0 selection. No receipts, grades or provider calls."""
+    from .stage_batches import _build_matched_random_controls
+
     if limit <= 0:
         return []
     reserved = min(12, limit // 5)
     proposals = _rank_atoms(
-        atoms, require_semantics=True, top_k=limit, hybrid=not development_panel
+        atoms, require_semantics=True, top_k=limit, hybrid=not development_panel,
+        protect_study=not development_panel,
     )
     if not reserved or not proposals:
         return proposals
@@ -1789,6 +1829,7 @@ def semantic_shortlist(
         random.Random(472),
         n_fam_matched=reserved // 2,
         n_prob_matched=reserved - reserved // 2,
+        check_shortlist=not development_panel,
     )
     by_id = {a["atom_id"]: a for a in atoms}
     exposures = Counter()
@@ -1801,8 +1842,11 @@ def semantic_shortlist(
         subjects = {t for m in group for t in subject_tokens(m)}
         if used.intersection(c.atom_ids) or any(exposures[t] >= 2 for t in subjects):
             continue
-        if c.generator == "matched_random_control" and not _frame_match(c.generator, group):
-            continue
+        if c.generator == "matched_random_control":
+            if not _frame_match(c.generator, group):
+                continue
+            if not development_panel and not _fits_reader(c, by_id):
+                continue
         admitted.append(c)
         used.update(c.atom_ids)
         exposures.update(subjects)
@@ -1901,6 +1945,7 @@ def _rank_atoms(
     g6_proposals=None,
     require_semantics=True,
     hybrid=True,
+    protect_study=False,
 ):
     all_atoms = [a for a in all_atoms if _eligible_member(a)]
     if len(all_atoms) < 2:
@@ -1948,6 +1993,8 @@ def _rank_atoms(
             )
             target.append(c)
         ranked = leaders + rest
+        if protect_study:
+            ranked = _study_priority(ranked, all_atoms)
     ranked = ranked[:max_candidates]
 
     # Diversity selection: soft cap max_appearances_per_entity = 2 in top 50,

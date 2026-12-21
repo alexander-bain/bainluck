@@ -16,6 +16,7 @@ from tools.research_loop.gemini_adapter import (
     GeminiAdapterError,
     SpendCapExceeded,
     SpendLedger,
+    UnconfirmedRequest,
     pack_embedding_f32,
     verify_repeatability_200,
 )
@@ -156,7 +157,7 @@ async def test_ambiguous_transport_holds_reservation_and_never_retries(catalog):
     )
     with pytest.raises(GeminiAdapterError, match="held"):
         await adapter.extract_traits("Fixture")
-    with pytest.raises(GeminiAdapterError, match="Unconfirmed"):
+    with pytest.raises(UnconfirmedRequest, match="Unconfirmed"):
         await adapter.extract_traits("Fixture")
     assert len(calls) == 1
     assert adapter.ledger.cumulative_total_micros() > 0
@@ -576,3 +577,41 @@ async def test_no_held_alias_or_game_sent_even_after_resuming(catalog):
     assert not catalog.execute(
         "SELECT 1 FROM atom_semantics WHERE atom_id IN ('1','2','203')"
     ).fetchone()
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_trait_holds_publication_but_other_titles_progress(catalog):
+    class Held(_Offline):
+        outstanding = None
+
+        async def extract_traits(self, title, *, replica):
+            if len(self.requests) >= 400 and self.outstanding in (None, title):
+                self.outstanding = title
+                raise UnconfirmedRequest("Held")
+            return await super().extract_traits(title, replica=replica)
+
+    adapter = Held()
+    await extract_semantics(catalog, adapter, pilot_only=True)
+    result = await extract_semantics(catalog, adapter, resume=True, concurrency=1)
+    assert result["status"] == "partial" and result["unconfirmed_traits"] == 1
+    assert result["traits_done"] == result["unique_titles"] - 1
+    assert not catalog.execute(
+        "SELECT count(curiosity_score) FROM atom_semantics"
+    ).fetchone()[0]
+    again = await extract_semantics(catalog, adapter, resume=True)
+    assert again["unconfirmed_traits"] == 1
+    assert again["traits_done"] == result["traits_done"]
+
+
+@pytest.mark.asyncio
+async def test_scope_coverage_never_counts_titles_from_earlier_splits(catalog):
+    await extract_semantics(catalog, _Offline(), pilot_only=True)
+    before = semantic_status(catalog, current_scope=True)
+    catalog.execute(
+        "INSERT INTO tier1_work(key,traits,frame,embedding) VALUES('unrelated','{}','{}',zeroblob(3072))"
+    )
+    after = semantic_status(catalog, current_scope=True)
+    assert after["traits_done"] == before["traits_done"] + 1
+    assert after["coverage"] == before["coverage"]
+    assert after["coverage"]["traits"] == 200
+    assert after["coverage"]["complete"] == 0

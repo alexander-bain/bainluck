@@ -312,6 +312,7 @@ def _build_matched_random_controls(
     *,
     n_fam_matched: int = 3,
     n_prob_matched: int = 3,
+    check_shortlist: bool = False,
 ) -> list[ComboCandidate]:
     """Generate matched baseline control pairs without a structured bridge."""
     controls: list[ComboCandidate] = []
@@ -347,7 +348,20 @@ def _build_matched_random_controls(
         for c in anchor_combos
         if len(c.atom_ids) == 2 and all(aid in by_id for aid in c.atom_ids)
     ]
+    if check_shortlist:
+        from .combo_engine import _fits_reader, _frame_match
+
+        occupied = {by_id[k]["exposure_component"] for k in used}
+        subjects = {s for k in used for s in subject_tokens(by_id[k])}
     rng.shuffle(anchors)
+    if check_shortlist:
+        # Match the provisional slate first, with randomized order inside
+        # each tier. Keep the entire core excluded from the draw.
+        eligible = _select_batch_2_combos(
+            anchor_combos, [], atoms, rng, require_verified=True
+        )
+        preferred = {item["candidate"].combo_id for item in eligible}
+        anchors.sort(key=lambda c: c.combo_id not in preferred)
     remaining = {"fam": n_fam_matched, "prob": n_prob_matched}
     for anchor in anchors:
         if not any(remaining.values()):
@@ -362,7 +376,15 @@ def _build_matched_random_controls(
                     [
                         a
                         for a in atoms
-                        if a["atom_id"] not in used and _matches_leg(a, target, method)
+                        if a["atom_id"] not in used
+                        and _matches_leg(a, target, method)
+                        and (
+                            not check_shortlist
+                            or (
+                                a["exposure_component"] not in occupied
+                                and not subjects.intersection(subject_tokens(a))
+                            )
+                        )
                     ]
                 )
             if not all(pools):
@@ -376,6 +398,21 @@ def _build_matched_random_controls(
                 )
                 if c is None or c.combo_id in used_combo_ids:
                     continue
+                if check_shortlist:
+                    # Count only controls that can survive Stage 0. A failed
+                    # draw should consume neither quota nor ingredients.
+                    roots = {a["exposure_component"], b["exposure_component"]}
+                    names = subject_tokens(a) | subject_tokens(b)
+                    if (
+                        subjects & names
+                        or len(roots) != 2
+                        or occupied & roots
+                        or not _frame_match(c.generator, [a, b])
+                        or not _fits_reader(c, by_id)
+                    ):
+                        continue
+                    occupied.update(roots)
+                    subjects.update(names)
                 controls.append(c)
                 used.update(c.atom_ids)
                 remaining[method] -= 1
@@ -473,20 +510,36 @@ def _select_batch_2_combos(
     combo_candidates = sorted(combo_candidates, key=lambda c: (-c.score, c.combo_id))
     # Keep rarer mechanisms first. Honor the control quota, even on short supply.
     quotas = (
-        ("G4", 6),
-        ("G6", 6),
-        ("G3", 6),
         ("G2", 8),
+        ("G4", 6),
+        ("G3", 6),
         ("G1b", 4),
+        ("G6", 6),
         ("G1_", 6),
         ("G5", 8),
     )
-    for prefix, n in quotas:
-        take(
-            [c for c in combo_candidates if c.generator.startswith(prefix)],
-            n,
-            prefix.rstrip("_"),
+
+    def measurable_pair(c):
+        return len(c.atom_ids) == 2 and all(
+            k in by_id and by_id[k].get("volume_24h") is not None for k in c.atom_ids
         )
+
+    for prefix, n in quotas:
+        candidates = [c for c in combo_candidates if c.generator.startswith(prefix)]
+        if prefix == "G5":
+            # Only draw extra anchors from the numerical-coincidence quota.
+            # Volume is required by both control matches. Never impute it
+            # or treat its availability as a feature of the taste model.
+            covered = sum(measurable_pair(x["candidate"]) for x in selected)
+            if covered < 6:
+                start = len(selected)
+                take(
+                    [c for c in candidates if measurable_pair(c)],
+                    min(n, 6 - covered),
+                    prefix,
+                )
+                n -= len(selected) - start
+        take(candidates, n, prefix.rstrip("_"))
     controls = [
         c
         for c in [*(control_combo_candidates or []), *combo_candidates]

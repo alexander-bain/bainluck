@@ -402,7 +402,6 @@ def component_sample(cards, budget=50):
 
 def _design(conn, path, plan, cards, batch, *, as_of=None):
     snapshot = plan["snapshot_id"]
-    excluded = excluded_stories(conn)
     now = as_of or datetime.now(UTC)
     provenance = conn.execute(
         "SELECT exported_at FROM catalog_snapshots WHERE snapshot_id=?", (snapshot,)
@@ -419,27 +418,28 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
             "prior batch must be evaluated first",
         )
         _check_result(conn, parent)
-    if distinct or parent:
-        excluded, components = offer_components(
-            conn, plan["grader_id"], current_batch=batch, component_parent=parent
-        )
+    excluded, components = offer_components(
+        conn, plan["grader_id"], current_batch=batch, component_parent=parent
+    )
+
+    def groups(members):
+        marks = _marks(conn, snapshot, members, excluded, at=now)
+        return {components[k] for f, k in marks if f == "story_cluster_id"}
+
     used = set()
     for c in cards:
-        marks = _marks(
-            conn, snapshot, c["atom_ids"] + c["right_atom_ids"], excluded, at=now
-        )
+        left, right = groups(c["atom_ids"]), groups(c["right_atom_ids"])
+        if batch == 5:
+            _require(left.isdisjoint(right), "overlapping duel")
         if distinct:
-            current = {
-                components[k] for field, k in marks if field == "story_cluster_id"
-            }
+            current = left | right
             _require(not used.intersection(current), "repeated story or ingredient")
             used.update(current)
+    from .card_faces import check_frozen_faces
+
+    check_frozen_faces(conn, cards, excluded, batch)
     if batch in (1, 2):
         _check_model_ranks(cards, batch)
-        if len(cards) == 50 or any("face" in c["display"] for c in cards):
-            from .card_faces import check_frozen_faces
-
-            check_frozen_faces(conn, cards, excluded, batch)
     if batch == 1:
         for c in cards:
             atom = conn.execute(

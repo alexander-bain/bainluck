@@ -600,3 +600,23 @@ def test_replacement_cannot_restore_reserved_identity(db, gen, position, identit
     assert not generate_and_rank_combinations(
         db, require_semantics=False, g6_proposals=[{"atom_ids": [x, y]}]
     )
+
+
+def test_rare_ingredients_and_renderability_before_paid_shortlist(db):
+    from tools.research_loop.combo_engine import _study_priority
+
+    atom(db, "North opens a theater", "North")
+    atom(db, "North reaches the final", "North", pred="qualify", domain="sports", p=0.4)
+    atom(db, "South opens a theater", "South", p=0.37)
+    with closing(init_warehouse(db)) as conn:
+        rows = _load_valid_atoms(conn, require_semantics=True)
+    by_id = {row["atom_id"]: row for row in rows}
+    north, final, south = [by_id[str(i)] for i in range(3)]
+    shared = _build_candidate("G1_parallel_family", [north, south])
+    rare = _build_candidate("G2_persona_crossroads", [north, final])
+    clipped = replace(shared, titles=("Too long…", "Another title"))
+    ranked = [clipped, shared, rare]
+    assert _study_priority(ranked, rows) == [rare, shared]
+    assert ranked == [clipped, shared, rare]
+    [only] = semantic_shortlist(db)
+    assert only.combo_id == rare.combo_id

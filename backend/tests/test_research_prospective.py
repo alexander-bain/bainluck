@@ -233,12 +233,27 @@ def test_refuse_unchecked_sealed_or_changed_proposal(warehouse, tmp_path):
         proposals(warehouse)
 
 
+def _face(display):
+    from tools.research_loop.card_faces import compile_face
+
+    display["face"] = compile_face(
+        {
+            **display,
+            "topic": "Culture",
+            "p_market": 0.41,
+            "resolution_date": (datetime.now(UTC) + timedelta(days=90)).isoformat(),
+        },
+        combo="member_titles" in display,
+    )
+    return display
+
+
 def card(i, ids, right=None):
     def side(atoms):
         d = {"prompt": "fixture" if len(atoms) > 1 else f"item {atoms[0]}"}
         if len(atoms) > 1:
             d["member_titles"] = [f"item {a}" for a in atoms]
-        return d
+        return _face(d)
 
     return {
         "card_id": str(i),
@@ -304,7 +319,9 @@ def graded_components(warehouse, tmp_path, monkeypatch):
     monkeypatch.setattr(
         combo_verification,
         "verified_display_sha",
-        lambda _: {key: sha256_json(whole["display"])},
+        lambda _: {
+            key: sha256_json({k: v for k, v in whole["display"].items() if k != "face"})
+        },
     )
     pro.freeze_batch(warehouse, tmp_path, **args)
     duel = {
@@ -354,6 +371,7 @@ def test_factorial_and_same_snapshot_discover(warehouse, tmp_path, graded_compon
                         block_id=f"block-{i}",
                     )
                     c["display"]["prompt"] = f"item {style} {level} {n}"
+                    _face(c["display"])
                     cards.append(c)
     for i in range(2):
         cards.append(
@@ -395,6 +413,7 @@ def test_factorial_and_same_snapshot_discover(warehouse, tmp_path, graded_compon
     for i, side in enumerate(("left", "right")):
         c = card(i + 1, [str(22 + i)], [str(24 + i)])
         c["display"]["left"]["prompt"] = f"challenger {i}"
+        _face(c["display"]["left"])
         c.update(
             discover_side=side,
             discover_position=2 * i + 1,
@@ -1039,3 +1058,68 @@ def test_recheck_scores_before_display_and_on_replay():
     assert _forecast_order(rows) == rows[::-1]
     with pytest.raises(ValueError, match="duplicate"):
         _forecast_order([*rows, rows[-1]])
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("change", ["missing", "stale", "meta", "duplicate", "reveal"])
+def test_both_duel_faces_require_reader_rows(warehouse, side, change):
+    from tools.research_loop.card_faces import check_frozen_faces
+
+    duel = card(1, ["2"], ["3"])
+    duel["discover_side"] = "right"
+    with closing(init_warehouse(warehouse)) as conn:
+        # Keep the live quote when it differs from the archived challenger.
+        observed = duel["display"]["right"]["face"]["preview_rows"]
+        observed[0]["percent"], observed[1]["percent"] = 60, 40
+        check_frozen_faces(conn, [duel], set(), 5)
+        shown = duel["display"][side]
+        face = shown["face"]
+        if change == "missing":
+            del shown["face"]
+        elif change == "stale":
+            face["prompt_text"] = "A different question?"
+        elif change == "meta":
+            face["sub_text"] = "1. Yes 2. No"
+        elif change == "duplicate":
+            face["preview_rows"][1]["label"] = "YES!"
+        else:
+            face["footer_note"] = "At the reveal: A later outcome."
+        with pytest.raises(ValueError):
+            check_frozen_faces(conn, [duel], set(), 5)
+
+
+def test_control_anchors_need_volume_without_changing_grade_predictions():
+    import random
+    from types import SimpleNamespace
+
+    from tools.research_loop.stage_batches import _select_batch_2_combos
+
+    atoms = [
+        {"atom_id": str(i), "p_market": 0.4, "volume_24h": None if i < 16 else 10}
+        for i in range(40)
+    ]
+    candidates = [
+        SimpleNamespace(
+            combo_id=str(i),
+            atom_ids=(str(i), str(i + 1)),
+            generator="G5a_contested_yardstick",
+            score=100 - i,
+        )
+        for i in range(0, 28, 2)
+    ]
+    controls = [
+        SimpleNamespace(
+            combo_id=str(i),
+            atom_ids=(str(i), str(i + 1)),
+            generator="matched_random_control",
+            score=0,
+        )
+        for i in range(28, 40, 2)
+    ]
+    selected = _select_batch_2_combos(
+        candidates, controls, atoms, random.Random(472), require_verified=True
+    )
+    assert len(selected) == 14
+    assert len({row["match"]["anchor"] for row in selected if row["match"]}) == 6
+    assert [row["candidate"].combo_id for row in selected[6:8]] == ["0", "2"]
+    assert [c.score for c in candidates] == list(range(100, 72, -2))

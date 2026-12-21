@@ -19,6 +19,7 @@ from .gemini_adapter import (
     ORDINAL_0_4_FIELDS,
     SLOT_MODEL,
     GeminiAdapter,
+    UnconfirmedRequest,
     unpack_embedding_f32,
     verify_repeatability_200,
 )
@@ -154,7 +155,7 @@ def _checkpoint(conn: sqlite3.Connection, state: dict) -> None:
     conn.commit()
 
 
-def semantic_status(conn: sqlite3.Connection) -> dict[str, Any]:
+def semantic_status(conn: sqlite3.Connection, *, current_scope=False) -> dict[str, Any]:
     """Read-only aggregate progress. Never return content, grades, keys or atom IDs."""
     state = _meta(conn)
     if not state:
@@ -173,6 +174,33 @@ def semantic_status(conn: sqlite3.Connection) -> dict[str, Any]:
     result.update(
         zip(("traits_done", "replicas_done", "frames_done", "embeddings_done"), counts)
     )
+    if current_scope and state.get("scope_digest"):
+        # The working cache spans scope revisions. Its counts can exceed
+        # today's denominator and cannot establish the completeness gate.
+        try:
+            titles, _, _ = _catalog(conn)
+        except ValueError:
+            result["coverage"] = {"status": "revalidate"}
+            return result
+        keys = {sha256_text(t) for t in titles}
+        flags = [
+            (dense, frame, trait)
+            for key, dense, frame, trait in conn.execute(
+                """SELECT key,coalesce(length(embedding)=3072,0),
+                          frame IS NOT NULL,traits IS NOT NULL FROM tier1_work"""
+            )
+            if key in keys
+        ]
+        result["coverage"] = {
+            "status": "current"
+            if _scope_digest(titles) == state["scope_digest"]
+            else "revalidate",
+            "titles": len(keys),
+            "embeddings": sum(d for d, _, _ in flags),
+            "frames": sum(f for _, f, _ in flags),
+            "traits": sum(t for _, _, t in flags),
+            "complete": sum(all(row) for row in flags),
+        }
     return result
 
 
@@ -459,11 +487,28 @@ async def _backfill(
         frames,
         concurrency,
     )
+    # A prior ambiguous single-title receipt remains charged and blocked.
+    # Other unrelated titles may progress on resume. Never retry the held
+    # request, publish partial traits, or suppress new provider errors.
+    held = 0
+
+    async def independent_trait(title):
+        nonlocal held
+        try:
+            await traits(title)
+        except UnconfirmedRequest:
+            held += 1
+
     await _waves(
         [t for t in pending(2) if sha256_text(t) in ready][:max_atoms],
-        traits,
+        independent_trait,
         concurrency,
     )
+    if held:
+        state["unconfirmed_traits"] = held
+        _checkpoint(conn, state)
+        return
+    state.pop("unconfirmed_traits", None)
     complete = {
         r[0]
         for r in conn.execute("""SELECT key FROM tier1_work

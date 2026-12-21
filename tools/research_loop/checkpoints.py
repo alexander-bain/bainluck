@@ -218,7 +218,7 @@ def status(out_dir: Path) -> dict[str, Any]:
         from .semantics import semantic_status
 
         return {
-            "tier1": semantic_status(conn),
+            "tier1": semantic_status(conn, current_scope=True),
             "tier2": tier2_counts("tier2_verdicts"),
             "tier2_development": tier2_counts("tier2_development_verdicts"),
             "status": "ready" if counts["atoms"] else "empty",

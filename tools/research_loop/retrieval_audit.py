@@ -23,7 +23,11 @@ def _compare(left, right):
 
 
 def family_retrieval(
-    conn: sqlite3.Connection, *, k: int = 5, alternate: bool = False
+    conn: sqlite3.Connection,
+    *,
+    k: int = 5,
+    alternate: bool = False,
+    dev_partition: int | None = None,
 ) -> dict:
     """Score one fixed anchor per parent event. Hide family membership from ranking."""
     import numpy as np
@@ -31,6 +35,8 @@ def family_retrieval(
 
     if k < 1:
         raise ValueError("Positive cutoff required")
+    if dev_partition not in (None, 0, 1):
+        raise ValueError("Unknown development partition")
     candidates = sorted(
         (
             x
@@ -77,6 +83,16 @@ def family_retrieval(
             labels[x.source, x.parent_group_id].append(i)
     idx = int(alternate)
     targets = [(v[idx], set(v) - {v[idx]}) for v in labels.values() if len(v) >= 2]
+    if dev_partition is not None:
+        # Split anchors, not searchable rows. Keep each family on the same
+        # side even if the alternate anchor is requested.
+        targets = [
+            (i, truth)
+            for i, truth in targets
+            if int(_sha256_hex("dev-split/" + rows[min(truth | {i})].atom_id)[0], 16)
+            % 2
+            == dev_partition
+        ]
     if not targets or len(rows) <= k:
         return {
             "status": "insufficient_data",
@@ -96,6 +112,21 @@ def family_retrieval(
         ptr.append(len(indices))
     lex = sparse.csr_matrix((weights, indices, ptr), shape=(len(rows), 8192))
     hits, rr, first = defaultdict(list), defaultdict(list), defaultdict(list)
+    # Candidate local density is a text-only statistic. Estimate on demand
+    # for the shortlist and cache scalars, never a catalog-square matrix.
+    density = {}
+
+    def neighbor_mean(top):
+        pending = [j for j in top if j not in density]
+        width = min(5, len(rows) - 1)
+        for start in range(0, len(pending), 64):
+            indices = pending[start : start + 64]
+            combined = dense[indices] @ dense.T + (lex[indices] @ lex.T).toarray()
+            combined[np.arange(len(indices)), indices] = -np.inf
+            nearest = np.partition(combined, -width, axis=1)[:, -width:]
+            density.update(zip(indices, nearest.mean(axis=1), strict=True))
+        return np.asarray([density[j] for j in top])
+
     # Neither the family, the story identifier nor any entity tags enter the score.
     for offset in range(0, len(targets), 64):
         part = targets[offset : offset + 64]
@@ -110,11 +141,18 @@ def family_retrieval(
             # using the same equal-weight score. Preserve all ranks below k.
             reranked = dense_order.copy()
             reranked[:k] = rerank(dense_order[:k], vector, word)
+            # Experimental only. Discount generic neighbors which appear
+            # close to many titles. Do not change production retrieval.
+            top = dense_order[:k]
+            adjusted = 2 * vector[top] + word[top] - 0.5 * neighbor_mean(top)
+            local = dense_order.copy()
+            local[:k] = top[np.argsort(-adjusted, kind="stable")]
             for name, order in (
                 ("hashed", np.argsort(-word, kind="stable")),
                 ("dense", dense_order),
                 ("equal_blend", np.argsort(-blend, kind="stable")),
                 ("dense_then_blend", reranked),
+                ("local_density", local),
             ):
                 rank = next(pos for pos, j in enumerate(order, 1) if j in truth)
                 first[name].append(rank == 1)
@@ -140,6 +178,10 @@ def family_retrieval(
             }
             for name, v in hits.items()
         },
+        "dev_partition": dev_partition,
+        "local_vs_rerank_first": _compare(
+            first["local_density"], first["dense_then_blend"]
+        ),
         "rerank_vs_dense_first": _compare(first["dense_then_blend"], first["dense"]),
         "rerank_vs_hashed_first": _compare(first["dense_then_blend"], first["hashed"]),
         "blend_vs_hashed": _compare(hits["equal_blend"], hits["hashed"]),
@@ -147,9 +189,7 @@ def family_retrieval(
     }
 
 
-def parallel_supply(conn: sqlite3.Connection) -> dict:
-    """Compare Stage 0 supply only. No paid verification or promotion of partial inputs."""
-    from collections import Counter
+def _covered_inputs(conn):
     from . import combo_engine as engine
     from .semantics import _panel_pool, _panel_rows, _panel_state
 
@@ -168,13 +208,22 @@ def parallel_supply(conn: sqlite3.Connection) -> dict:
     )
     rows = _panel_rows(conn, keys, set(state["admitted_fields"]))
     atoms = engine._pick_representative_per_twin(engine._frame_pool(rows))
-    report = {
+    return atoms, {
         "evidence": "stage0_supply_only",
         "development": len(pool),
         "covered": len(keys),
         "usable": len(atoms),
-        "arms": {},
     }
+
+
+def parallel_supply(conn: sqlite3.Connection) -> dict:
+    """Compare Stage 0 supply only. No paid verification or promotion of partial inputs."""
+    from collections import Counter
+
+    from . import combo_engine as engine
+
+    atoms, report = _covered_inputs(conn)
+    report["arms"] = {}
     for name, hybrid in (("probability_window", False), ("extended", True)):
         proposals = [
             q
@@ -190,3 +239,35 @@ def parallel_supply(conn: sqlite3.Connection) -> dict:
             "distinct_ingredients": len({a for c in proposals for a in c.atom_ids}),
         }
     return report
+
+
+def study_supply(conn: sqlite3.Connection) -> dict:
+    """Estimate quota coverage, never return or verify an offerable deck."""
+    import random
+    from collections import Counter
+
+    from . import combo_engine as engine
+    from .split_guard import story_components
+    from .stage_batches import _select_batch_2_combos
+
+    atoms, report = _covered_inputs(conn)
+    if not atoms:
+        return report
+    _, roots = story_components(conn)
+    for atom in atoms:
+        atom["exposure_component"] = roots[atom["story_cluster_id"]]
+    limit = engine._available_slots(conn, atoms[0]["snapshot_id"], 0)
+    shortlist = engine._shortlist_atoms(atoms, limit, 0)
+    slate = _select_batch_2_combos(
+        shortlist, [], atoms, random.Random(472), require_verified=True
+    )
+    ingredients = [k for c in shortlist for k in c.atom_ids]
+    return {
+        **report,
+        "limit": limit,
+        "shortlisted": len(shortlist),
+        "ingredient_repeats": len(ingredients) - len(set(ingredients)),
+        "fitted": len(slate),
+        "arms": dict(Counter(row["acquisition_arm"] for row in slate)),
+        "by_size": dict(Counter(len(row["candidate"].atom_ids) for row in slate)),
+    }
