@@ -369,10 +369,18 @@ describe("/evals S1 renders the shell", () => {
       expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927062938");
     }
 
+    const w6FreshnessNodes = Array.from(
+      page.querySelectorAll('[data-testid="evals-wave-six-combos-freshness"] [data-evals-figure]')
+    );
+    expect(w6FreshnessNodes.length).toBeGreaterThan(8);
+    for (const fig of w6FreshnessNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7928311647");
+    }
+
     const w6Nodes = [
       ...Array.from(page.querySelectorAll('[data-combining-wave-six] [data-evals-figure]')),
       ...Array.from(page.querySelectorAll('[data-testid="evals-wave-six"] [data-evals-figure]')),
-    ];
+    ].filter((fig) => !fig.closest('[data-testid="evals-wave-six-combos-freshness"]'));
     expect(w6Nodes.length).toBeGreaterThan(50);
     for (const fig of w6Nodes) {
       expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927740810");

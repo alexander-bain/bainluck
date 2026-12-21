@@ -252,6 +252,10 @@
         "fresh": { "total": 30, "great": 4, "keep": 11, "dull": 15 },
         "archived": { "total": 10, "great": 0, "keep": 2, "dull": 8 }
       },
+      "fresh_vs_archived_control": {
+        "fresh": 0,
+        "archived": 10
+      },
       "fisher_p": {
         "model_vs_control_playable": 0.009,
         "pairs_model_vs_control_playable": 0.0084

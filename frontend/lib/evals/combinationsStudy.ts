@@ -325,6 +325,10 @@ export interface WaveSixComboProspective {
     fresh: SinglesRoundCounts;
     archived: SinglesRoundCounts;
   };
+  fresh_vs_archived_control: {
+    fresh: number;
+    archived: number;
+  };
   fisher_p: {
     model_vs_control_playable: number;
     pairs_model_vs_control_playable: number;
@@ -1022,12 +1026,18 @@ function isWaveSixDiscover(row: unknown): row is WaveSixDiscoverProspective {
   if (!isSinglesRound(row.fresh_vs_archived.fresh) || !isSinglesRound(row.fresh_vs_archived.archived)) {
     return false;
   }
-  const fva = [row.fresh_vs_archived.fresh, row.fresh_vs_archived.archived];
+  const dg = row.groups as Record<WaveSixDiscoverGroupId, SinglesRoundCounts>;
+  const freshArm = dg.fresh_post_archive;
+  const archivedArms = [dg.top_ranked, dg.overlooked, dg.random_control];
   if (
-    sumGroupField(fva, "total") !== row.overall.total ||
-    sumGroupField(fva, "great") !== row.overall.great ||
-    sumGroupField(fva, "keep") !== row.overall.keep ||
-    sumGroupField(fva, "dull") !== row.overall.dull
+    row.fresh_vs_archived.fresh.total !== freshArm.total ||
+    row.fresh_vs_archived.fresh.great !== freshArm.great ||
+    row.fresh_vs_archived.fresh.keep !== freshArm.keep ||
+    row.fresh_vs_archived.fresh.dull !== freshArm.dull ||
+    row.fresh_vs_archived.archived.total !== sumGroupField(archivedArms, "total") ||
+    row.fresh_vs_archived.archived.great !== sumGroupField(archivedArms, "great") ||
+    row.fresh_vs_archived.archived.keep !== sumGroupField(archivedArms, "keep") ||
+    row.fresh_vs_archived.archived.dull !== sumGroupField(archivedArms, "dull")
   ) {
     return false;
   }
@@ -1084,6 +1094,7 @@ function isWaveSixCombos(row: unknown): row is WaveSixComboProspective {
       "groups",
       "option_strata",
       "fresh_vs_archived_model",
+      "fresh_vs_archived_control",
       "fisher_p",
       "ranking",
     ])
@@ -1145,6 +1156,16 @@ function isWaveSixCombos(row: unknown): row is WaveSixComboProspective {
     sumGroupField(fva, "great") !== g.model_candidates.great ||
     sumGroupField(fva, "keep") !== g.model_candidates.keep ||
     sumGroupField(fva, "dull") !== g.model_candidates.dull
+  ) {
+    return false;
+  }
+
+  if (!exactFields(row.fresh_vs_archived_control, ["fresh", "archived"])) return false;
+  if (
+    !count(row.fresh_vs_archived_control.fresh, g.matched_control.total) ||
+    !count(row.fresh_vs_archived_control.archived, g.matched_control.total) ||
+    row.fresh_vs_archived_control.fresh + row.fresh_vs_archived_control.archived !==
+      g.matched_control.total
   ) {
     return false;
   }
@@ -1444,6 +1465,9 @@ export function loadCombinationsStudy(raw: unknown = COMBINATIONS_RAW): Combinat
           fresh: { ...wave_six_prospective.combinations.fresh_vs_archived_model.fresh },
           archived: { ...wave_six_prospective.combinations.fresh_vs_archived_model.archived },
         },
+        fresh_vs_archived_control: {
+          ...wave_six_prospective.combinations.fresh_vs_archived_control,
+        },
         fisher_p: { ...wave_six_prospective.combinations.fisher_p },
         ranking: { ...wave_six_prospective.combinations.ranking },
       },
@@ -1500,6 +1524,14 @@ export function waveSixStudyTruth(study: CombinationsStudy): FigureTruth {
     kind: "last_run",
     asOf: study.as_of,
     source: sourceLink("wave-six-prospective-receipt"),
+  };
+}
+
+export function waveSixFreshnessTruth(study: CombinationsStudy): FigureTruth {
+  return {
+    kind: "last_run",
+    asOf: study.as_of,
+    source: sourceLink("wave-six-freshness-receipt"),
   };
 }
 

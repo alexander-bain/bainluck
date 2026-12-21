@@ -10,6 +10,7 @@ import {
   singlesStudyTruth,
   waveFiveStudyTruth,
   waveFourStudyTruth,
+  waveSixFreshnessTruth,
   waveSixStudyTruth,
   waveThreeStudyTruth,
 } from "@/lib/evals/combinationsStudy";
@@ -110,6 +111,12 @@ describe("loadCombinationsStudy", () => {
     expect(w6Truth.kind).toBe("last_run");
     expect(w6Truth.asOf).toBe(COMBINATIONS_RAW.as_of);
     expect(w6Truth.source.href).toContain("/issues/14083#issuecomment-7927740810");
+
+    const w6Freshness = waveSixFreshnessTruth(study!);
+    expect(w6Freshness.kind).toBe("last_run");
+    expect(w6Freshness.asOf).toBe(COMBINATIONS_RAW.as_of);
+    expect(w6Freshness.source.href).toContain("/issues/14083#issuecomment-7928311647");
+    expect(w6.combinations.fresh_vs_archived_control).toEqual({ fresh: 0, archived: 10 });
   });
 
   it("formats aggregate percentages and small p-values accurately", () => {
@@ -284,5 +291,18 @@ describe("loadCombinationsStudy", () => {
     const badCum = cloneRaw();
     badCum.wave_six_prospective.cumulative_cards = 600;
     expect(loadCombinationsStudy(badCum)).toBeNull();
+
+    // Swapping 1 fresh Great for 1 archived Dull must fail reconciliation against arms.
+    const badSwap = cloneRaw();
+    badSwap.wave_six_prospective.discover.fresh_vs_archived.fresh.great -= 1;
+    badSwap.wave_six_prospective.discover.fresh_vs_archived.fresh.dull += 1;
+    badSwap.wave_six_prospective.discover.fresh_vs_archived.archived.great += 1;
+    badSwap.wave_six_prospective.discover.fresh_vs_archived.archived.dull -= 1;
+    expect(loadCombinationsStudy(badSwap)).toBeNull();
+
+    // Control freshness counts must sum to matched_control.total.
+    const badCtrlFresh = cloneRaw();
+    badCtrlFresh.wave_six_prospective.combinations.fresh_vs_archived_control.fresh = 1;
+    expect(loadCombinationsStudy(badCtrlFresh)).toBeNull();
   });
 });

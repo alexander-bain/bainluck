@@ -27,6 +27,7 @@ import {
   singlesStudyTruth,
   waveFiveStudyTruth,
   waveFourStudyTruth,
+  waveSixFreshnessTruth,
   waveSixStudyTruth,
   waveThreeStudyTruth,
   type CombinationsStudy,
@@ -107,6 +108,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
   const w4Truth = waveFourStudyTruth(study);
   const w5Truth = waveFiveStudyTruth(study);
   const w6Truth = waveSixStudyTruth(study);
+  const w6FreshnessTruth = waveSixFreshnessTruth(study);
   const c = study.component_check;
   const w3 = study.wave_three_prospective;
   const w3d = w3.discover;
@@ -128,6 +130,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
   const f4 = makeFormatters(w4Truth);
   const f5 = makeFormatters(w5Truth);
   const f6 = makeFormatters(w6Truth);
+  const f6f = makeFormatters(w6FreshnessTruth);
   const legacyMissedTotal =
     w3d.ranking.great_outside_old_screen +
     w4d.ranking.great_outside_old_screen +
@@ -1450,7 +1453,17 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
             </div>
 
             <div className="space-y-1.5">
-              <h5 className="text-micro font-medium text-text-secondary">{W6.freshVsArchivedHeading}</h5>
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h5 className="text-micro font-medium text-text-secondary">{W6.freshVsArchivedCombosHeading}</h5>
+                <a
+                  href={w6FreshnessTruth.source.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-micro text-accent-brand hover:underline"
+                >
+                  {W6.freshnessAddendumLabel}
+                </a>
+              </div>
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left" data-testid="evals-wave-six-combos-freshness">
                   <thead>
@@ -1472,16 +1485,39 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
                           {label}
                         </th>
                         <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
-                          {f6.num(row.great)} {W3.ofWord} {f6.num(row.total)}
+                          {f6f.num(row.great)} {W3.ofWord} {f6f.num(row.total)}
                         </td>
                         <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
-                          {f6.num(greatOrKeepCount(row))} {W3.ofWord} {f6.num(row.total)}
+                          {f6f.num(greatOrKeepCount(row))} {W3.ofWord} {f6f.num(row.total)}
                         </td>
                       </tr>
                     ))}
+                    <tr data-w6-combo-cohort="control-fresh">
+                      <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                        {W6.freshLabelControls}
+                      </th>
+                      <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-secondary whitespace-nowrap">
+                        {COPY.none}
+                      </td>
+                      <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                        {f6f.num(w6c.fresh_vs_archived_control.fresh)} {W3.ofWord} {f6f.num(w6c.groups.matched_control.total)}
+                      </td>
+                    </tr>
+                    <tr data-w6-combo-cohort="control-archived">
+                      <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                        {W6.archivedLabelControls}
+                      </th>
+                      <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-secondary whitespace-nowrap">
+                        {COPY.none}
+                      </td>
+                      <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                        {f6f.num(w6c.fresh_vs_archived_control.archived)} {W3.ofWord} {f6f.num(w6c.groups.matched_control.total)}
+                      </td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
+              <p className="text-micro text-text-secondary">{W6.freshnessPendingNote}</p>
             </div>
 
             <p className="text-micro text-text-secondary">{W6.rankingNote}</p>
@@ -1645,6 +1681,14 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
             className="text-accent-brand hover:underline"
           >
             {W6.sourceLinkLabel}
+          </a>
+          <a
+            href={w6FreshnessTruth.source.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent-brand hover:underline"
+          >
+            {W6.freshnessAddendumLabel}
           </a>
         </p>
       </div>

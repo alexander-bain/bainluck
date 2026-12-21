@@ -916,7 +916,7 @@ export const COMBINATIONS_COPY = {
     trajectoryWaveFour: "Wave four",
     trajectoryWaveFive: "Wave five",
     auditPendingNote:
-      "Aggregate arithmetic and source citations are checked; independent audit of the original frozen forecast records and display joins for waves three through five remains pending.",
+      "Aggregate arithmetic and source citations are checked; independent audit of the original frozen forecast records and first displays for waves three through six remains pending.",
     sourceLinkLabel: "Wave five aggregate readback",
   },
   waveSix: {
@@ -933,6 +933,12 @@ export const COMBINATIONS_COPY = {
       random_control: "Random comparison picks",
     },
     freshVsArchivedHeading: "Fresh versus archived",
+    freshVsArchivedCombosHeading: "Fresh versus archived (model and matched controls)",
+    freshLabelControls: "Fresh post-archive (matched controls)",
+    archivedLabelControls: "Archived (matched controls)",
+    freshnessAddendumLabel: "Wave six freshness addendum",
+    freshnessPendingNote:
+      "Prior-prediction wording for wave six is a reported claim pending independent verification of the original forecast and first display.",
     colCohort: "Cohort",
     freshLabel: "Fresh post-archive",
     archivedLabel: "Archived",
