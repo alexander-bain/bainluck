@@ -18,7 +18,13 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     @Published private(set) var lastRefreshedAt: Date?
     @Published private(set) var refreshError: String?
     @Published private(set) var isSubmitting: Bool = false
-    @Published private(set) var submissionError: String?
+    @Published private(set) var submissionError: String? {
+        didSet {
+            if submissionError != nil {
+                submissionErrorGeneration += 1
+            }
+        }
+    }
     @Published private(set) var lastSubmitWasNameRefusal: Bool = false
     @Published private(set) var lastSubmitWasPackChanged: Bool = false
     nonisolated struct ConfirmedSelfBoardSnapshot545: Equatable, Sendable {
@@ -33,6 +39,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
 
     private var lastSubmitHTTPStatusCode: Int?
     private(set) var submitGeneration: Int = 0
+    private(set) var submissionErrorGeneration: Int = 0
     private var confirmedSelfSnapshots: [String: ConfirmedSelfBoardSnapshot545] = [:]
 
     private static func snapshotKey(groupCode: String, day: String) -> String {
@@ -682,8 +689,8 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         lastSubmitWasPackChanged = false
     }
 
-    func clearSubmissionErrorIfMatching(submitGeneration expectedGeneration: Int) {
-        guard submitGeneration == expectedGeneration else { return }
+    func clearSubmissionErrorIfMatching(errorGeneration expectedGeneration: Int) {
+        guard submissionErrorGeneration == expectedGeneration else { return }
         submissionError = nil
         lastSubmitWasNameRefusal = false
         lastSubmitWasPackChanged = false

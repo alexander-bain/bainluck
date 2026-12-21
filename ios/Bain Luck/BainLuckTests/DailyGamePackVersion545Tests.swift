@@ -1772,10 +1772,35 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             XCTFail("Expected .alreadySent on second retry, got \(secondRetry)")
         }
 
-        // RETRY_ACCEPTED_BUT_ERROR_REMAINS: successful retry clears the matching failed attempt's
-        // submissionError on the VM/card without erasing a newer error (higher submitGeneration).
+        // RETRY_ACCEPTED_BUT_ERROR_REMAINS & RETRY_ACCEPTED_AFTER_REFRESH: successful retry clears
+        // the matching failed attempt's submissionError (even if a read/load bumped submitGeneration
+        // while the retry was in flight) without erasing a newer error (higher submissionErrorGeneration).
         XCTAssertEqual(vm503.submissionError, "Could not add your score right now.")
-        let submitGenBeforeRetry = vm503.submitGeneration
+        let errorGenBeforeRetry = vm503.submissionErrorGeneration
+        // Interleaved read bumps submitGeneration, NOT submissionErrorGeneration.
+        let readVM = DailyGameGroupBoardViewModel12619(
+            loader: { groupCode, day in self.makeBoardResponse(groupCode: groupCode, nickname: "Casey", packVersion: "pv-played") },
+            submitter: { _, _ in throw APIError.httpError(statusCode: 503, body: "Unavailable") },
+            snapshotStore: makeIsolatedStore()
+        )
+        let readFailRes = await readVM.prepareChallengeSendDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "send503rdg",
+            boardName: "Casey",
+            store: makeIsolatedStore(),
+            packVersion: "pv-played"
+        )
+        XCTAssertFalse(readFailRes.posted)
+        let capturedErrGen = readVM.submissionErrorGeneration
+        let submitGenBeforeRead = readVM.submitGeneration
+        await readVM.load(groupCode: "send503rdg", day: "2026-12-21")
+        XCTAssertGreaterThan(readVM.submitGeneration, submitGenBeforeRead)
+        XCTAssertEqual(readVM.submissionErrorGeneration, capturedErrGen)
+        readVM.clearSubmissionErrorIfMatching(errorGeneration: capturedErrGen)
+        XCTAssertNil(readVM.submissionError, "Interleaved read must not prevent matching retry recovery from clearing submissionError")
+
         let cardHostBefore = hostForMeasurement(
             DailyGameGroupBoardCard12619(vm: vm503, groupCode: "send503grp", day: "2026-12-21")
         )
@@ -1783,7 +1808,7 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         cardHostBefore.view.layoutIfNeeded()
         XCTAssertEqual(vm503.submissionError, "Could not add your score right now.")
 
-        vm503.clearSubmissionErrorIfMatching(submitGeneration: submitGenBeforeRetry)
+        vm503.clearSubmissionErrorIfMatching(errorGeneration: errorGenBeforeRetry)
         XCTAssertNil(vm503.submissionError, "Matching retry recovery must clear stale submissionError rendered on DailyGameGroupBoardCard12619")
         let cardHostAfter = hostForMeasurement(
             DailyGameGroupBoardCard12619(vm: vm503, groupCode: "send503grp", day: "2026-12-21")
@@ -1792,12 +1817,12 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         cardHostAfter.view.layoutIfNeeded()
         XCTAssertNil(vm503.submissionError)
 
-        // Newer failed attempt bumps submitGeneration; stale recovery generation must NOT erase it.
+        // Newer failed attempt bumps submissionErrorGeneration; stale recovery generation must NOT erase it.
         let newerErrVM = DailyGameGroupBoardViewModel12619(
             submitter: { _, _ in throw APIError.httpError(statusCode: 503, body: "Unavailable") },
             snapshotStore: makeIsolatedStore()
         )
-        let staleGen = newerErrVM.submitGeneration
+        let staleErrorGen = newerErrVM.submissionErrorGeneration
         let newerRes = await newerErrVM.prepareChallengeSendDetailed(
             dayPT: "2026-12-21",
             answers: [0, 1, 64],
@@ -1809,7 +1834,7 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         )
         XCTAssertFalse(newerRes.posted)
         XCTAssertEqual(newerErrVM.submissionError, "Could not add your score right now.")
-        newerErrVM.clearSubmissionErrorIfMatching(submitGeneration: staleGen)
+        newerErrVM.clearSubmissionErrorIfMatching(errorGeneration: staleErrorGen)
         XCTAssertEqual(
             newerErrVM.submissionError,
             "Could not add your score right now.",

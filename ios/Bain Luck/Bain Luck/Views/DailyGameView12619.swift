@@ -3229,6 +3229,8 @@ struct DailyGameView12619: View {
                 return
             }
             if result.posted {
+                boardPostError = nil
+                boardPostPackChangedMessage = nil
                 savedBoardNameState = groupStore.boardName
                 activeBoardNicknameState = groupStore.boardName
                 canReloadExistingBoard = true
@@ -3260,6 +3262,8 @@ struct DailyGameView12619: View {
             keptGroupCodeState = result.groupCode
             activeBoardNicknameState = result.nickname
             if result.posted {
+                boardPostError = nil
+                boardPostPackChangedMessage = nil
                 canReloadExistingBoard = true
                 lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
                 syncWinnerCrownFromLoadedBoard()
@@ -4159,6 +4163,10 @@ struct DailyGameView12619: View {
     private func saveNameAndSendChallenge15642() async {
         guard !vm.isPracticeReplay else { return }
         guard !isPreparingChallenge, !isPostingFinishedScore, !groupBoardVM.isSubmitting else { return }
+        if let packChanged = boardPostPackChangedMessage {
+            sendNameError15642 = packChanged
+            return
+        }
         guard let pack = vm.pack else { return }
         guard DailyGameChallengeLink639A.isAllowedNicknameChars(sendNameDraft15642),
               DailyGameChallengeLink639A.cleanNickname(sendNameDraft15642) != nil else {
@@ -4558,7 +4566,7 @@ struct DailyGameView12619: View {
             }
         }
         let expectedPackVersion = vm.playedPackVersion
-        let submitGenBeforeAutoSend = groupBoardVM.submitGeneration
+        let errorGenBeforeAutoSend = groupBoardVM.submissionErrorGeneration
         let outcome = await boardAutoSender.sendFinishedGame(
             dayPT: dayPT,
             answers: cleanAnswers,
@@ -4599,7 +4607,7 @@ struct DailyGameView12619: View {
 
         boardPostPackChangedMessage = nil
         boardPostError = nil
-        groupBoardVM.clearSubmissionErrorIfMatching(submitGeneration: submitGenBeforeAutoSend)
+        groupBoardVM.clearSubmissionErrorIfMatching(errorGeneration: errorGenBeforeAutoSend)
         keptGroupCodeState = syncedCode
         activeBoardNicknameState = syncedNickname
         canReloadExistingBoard = true
@@ -4683,6 +4691,8 @@ struct DailyGameView12619: View {
         guard result.posted else {
             return groupBoardVM.submissionError ?? "Could not join that group right now."
         }
+        boardPostError = nil
+        boardPostPackChangedMessage = nil
         groupStore.saveKeptGroupCode(result.groupCode)
         if let sender = parsed.senderNickname {
             groupStore.saveSenderNickname(sender, forGroupCode: result.groupCode)
@@ -4805,6 +4815,10 @@ struct DailyGameView12619: View {
     private func runChallengeSend(usingName rawName: String, persistExplicitName: Bool = true) async {
         guard !vm.isPracticeReplay else { return }
         guard !isPreparingChallenge, !isPostingFinishedScore, !groupBoardVM.isSubmitting else { return }
+        if let packChanged = boardPostPackChangedMessage {
+            sendNameError15642 = packChanged
+            return
+        }
         guard let pack = vm.pack else { return }
         challengeShareFailed = false
         isPreparingChallenge = true
