@@ -31,7 +31,7 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
         )
         let pairBoard = DailyGameGroupBoardResponse12619(
             day: edition.day, editionCode: edition.editionCode, groupCode: "pair548a",
-            entries: [soraEntry, minaEntry]
+            entries: [soraEntry, minaEntry], entryId: 101, entryKey: "sora-k"
         )
 
         // Before and after reload with empty local name state (playerName: "You"),
@@ -592,7 +592,7 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
         )
         let pairBoard = DailyGameGroupBoardResponse12619(
             day: edition.day, editionCode: edition.editionCode, groupCode: "pair548a",
-            entries: [soraEntry, minaEntry]
+            entries: [soraEntry, minaEntry], entryId: 101, entryKey: "sora-k"
         )
 
         func makeVM(boardEntryId: Int?) async throws -> DailyGameViewModel12619 {
@@ -626,7 +626,8 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
             return vm
         }
 
-        func renderAndCollect(_ view: DailyGameView12619) -> [String] {
+        func renderStrings(_ view: DailyGameView12619) -> [String] {
+            DailyGameAXTreeCall227.ensureAutomationEnabled()
             let bounds = CGRect(x: 0, y: 0, width: 390, height: 1800)
             let host = hostForMeasurement(NavigationStack { view }.environment(\.colorScheme, .light), at: .large)
             host.view.frame = bounds
@@ -672,11 +673,18 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
             groupCode: nil, groupBoardVM: grpVM1, groupStore: store1, publicBoardVM: pubVM1,
             accountSyncController: sync1, boardAutoSender: sender1, initialMoreDetailsExpanded15642: true
         )
-        let ax1 = renderAndCollect(view1).joined(separator: " | ")
+        let strings1 = renderStrings(view1)
         XCTAssertEqual(submits1, 1, "Fresh restore with nil board_entry_id must auto-sync once")
-        XCTAssertFalse(ax1.contains("You, Mina, Sora"), "Graphs must not double-count self as You + Sora: \(ax1)")
-        XCTAssertFalse(ax1.contains("You, Sora, Mina"), "Graphs must not double-count self as You + Sora: \(ax1)")
-        XCTAssertTrue(ax1.contains("Pure Luck"), "Graphs must keep Pure Luck visible once self is deduplicated: \(ax1)")
+        XCTAssertTrue(strings1.contains(DailyGameResultGraphsCopyCall213.pointsTitle), "Missing points graph title: \(strings1)")
+        XCTAssertTrue(strings1.contains(DailyGameResultGraphsCopyCall213.winChanceTitle), "Missing win-chance graph title: \(strings1)")
+        XCTAssertTrue(
+            strings1.contains { $0.contains("Mina") && $0.contains("Sora") && $0.contains("Pure Luck") && !$0.contains("You") },
+            "Fresh save legend must show Mina, Pure Luck, Sora without You: \(strings1)"
+        )
+        XCTAssertFalse(
+            strings1.contains { $0.contains("Mina") && $0.contains("Sora") && $0.contains("You") },
+            "Fresh save legend must never double-count self as You + Sora: \(strings1)"
+        )
 
         // Case 2: Prior-account row PRESENT on board (entryId 99, "Prior") alongside peer (201, "Mina").
         // Cached same-group rejoin AND cached share preparation (0 new board submissions) must NEVER
@@ -748,10 +756,187 @@ final class DailyGameRestoredGraphName548Tests: XCTestCase {
         XCTAssertEqual(accountSyncPosts.count, 0, "Cached rejoin and share preparation must never sync retained prior-account entryId 99")
         XCTAssertTrue(syncStore2.loadPending(userId: "user-548-fresh").isEmpty, "Retained prior-account entryId 99 must not be queued for account sync")
         XCTAssertNil(view2.resolvedResultGraphSelfEntryId15797(forPackId: edition.day), "Prior-account retained local ID 99 must stay excluded on graphs")
-        let ax2 = renderAndCollect(view2).joined(separator: " | ")
-        XCTAssertTrue(ax2.contains("Prior"), "Prior row must remain a distinct player, not replaced by You: \(ax2)")
-        XCTAssertTrue(ax2.contains("Mina"), "Peer row Mina must remain visible: \(ax2)")
-        XCTAssertTrue(ax2.contains("You"), "New account must stay labeled You separately from Prior: \(ax2)")
+        let strings2 = renderStrings(view2)
+        XCTAssertTrue(strings2.contains(DailyGameResultGraphsCopyCall213.pointsTitle), "Missing points graph title: \(strings2)")
+        XCTAssertTrue(strings2.contains(DailyGameResultGraphsCopyCall213.winChanceTitle), "Missing win-chance graph title: \(strings2)")
+        XCTAssertTrue(
+            strings2.contains { $0.contains("Mina") && $0.contains("Prior") && $0.contains("You") && !$0.contains("Pure Luck") },
+            "Prior-account row must remain distinct from You (3-player legend omits Pure Luck): \(strings2)"
+        )
+    }
+
+    func testSecondGroupFreshAddWithRestoredFirstGroupIdDeduplicatesBothGraphs548() async throws {
+        let edition = try Self.makeFixtureEdition()
+        let pack = edition.pack
+        let soraAnswers: [Int?] = [1, 0, 1, 1, 0, 1, 2, 1, 0, 2, 55, 42, 68, 71, 60]
+        let minaAnswers: [Int?] = [0, 0, 1, 0, 1, 2, 2, 0, 1, 1, 60, 40, 70, 65, 58]
+        let soraSteps = Self.stepTotals(pack: pack, answers: soraAnswers.map { $0 ?? 0 })
+        let minaSteps = Self.stepTotals(pack: pack, answers: minaAnswers.map { $0 ?? 0 })
+
+        let soraTarget = DailyGameGroupBoardEntry12619(
+            entryId: 601, nickname: "Sora", answers: soraAnswers,
+            points: soraSteps.total, stepPoints: soraSteps.points, stepLabels: soraSteps.labels, totalTimeSeconds: 42
+        )
+        let minaTarget = DailyGameGroupBoardEntry12619(
+            entryId: 202, nickname: "Mina", answers: minaAnswers,
+            points: minaSteps.total, stepPoints: minaSteps.points, stepLabels: minaSteps.labels, totalTimeSeconds: 39
+        )
+        let targetBeforePeer = DailyGameGroupBoardResponse12619(
+            day: edition.day, editionCode: edition.editionCode, groupCode: "group548b",
+            entries: [soraTarget], entryId: 601, entryKey: "sora-b"
+        )
+        let targetWithPeer = DailyGameGroupBoardResponse12619(
+            day: edition.day, editionCode: edition.editionCode, groupCode: "group548b",
+            entries: [soraTarget, minaTarget], entryId: 601, entryKey: "sora-b"
+        )
+
+        func findAddButton(in host: UIViewController) -> NSObject? {
+            DailyGameAXTreeCall227.ensureAutomationEnabled()
+            return DailyGameAXTreeCall227.element(identifiedBy: "dailyGame12619.groupBoard.addScore", in: host)
+                ?? DailyGameAXTreeCall227.element(in: host) { $0 == DailyGameCopy12619.boardAddMyScoreCTA }
+        }
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func inc() { lock.lock(); value += 1; lock.unlock() }
+            var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+        }
+
+        for metaGroup in [Optional("group548a"), nil] {
+            let suite = "Call548G2.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+            let vm = DailyGameViewModel12619(
+                loader: { edition }, tracker: tracker, anonymousBackTomorrowRecorder: { _ in },
+                runClockLoop: false, todayDayPT: edition.day
+            )
+            let payload = DailyGameAccountSyncBuilder15290.buildDailyPayload(
+                pack: pack, dayPT: edition.day, answers: soraAnswers, stepTimes: [5, 6, 7],
+                boardEntryId: 501, groupCode: metaGroup, source: "live"
+            )
+            var gameDict = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as? [String: Any])
+            gameDict["client_game_id"] = "web-daily-\(edition.day)"
+            Call548AccountStub.payload = try JSONSerialization.data(withJSONObject: [
+                "day_pt": edition.day, "daily_played": true, "daily_days_played": 2, "daily_streak": 2,
+                "daily_game": gameDict,
+            ])
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.protocolClasses = [Call548AccountStub.self]
+            let api = APIClient(session: URLSession(configuration: cfg))
+            let dt = try XCTUnwrap(ISO8601DateFormatter().date(from: "\(edition.day)T18:00:00Z"))
+            await vm.refreshForPlayDoor(accountUserID: "user-548-g2", date: dt, api: api)
+            XCTAssertEqual(vm.phase, .finished)
+
+            let store = DailyGameGroupStore12619(defaults: UserDefaults(suiteName: "Call548G2S.\(UUID().uuidString)")!)
+            store.saveBoardName("Sora")
+            let targetPosts = Counter()
+            let grpVM = DailyGameGroupBoardViewModel12619(
+                loader: { _, _ in targetWithPeer },
+                submitter: { _, _ in
+                    targetPosts.inc()
+                    return targetBeforePeer
+                }
+            )
+            await grpVM.load(groupCode: "group548b", day: edition.day)
+            let syncPosts = Counter()
+            let syncStore = DailyGameAccountSyncStore15290(defaults: UserDefaults(suiteName: "Call548G2Sync.\(UUID().uuidString)")!)
+            let dayForSync = edition.day
+            let sync = DailyGameAccountSyncController15290(
+                store: syncStore,
+                saveHandler: { p in
+                    syncPosts.inc()
+                    return DailyGameSyncSaveResponse15290(
+                        status: "saved",
+                        game: DailyGameSyncedGame15290(
+                            id: 888, gameKind: "daily", dayPt: dayForSync,
+                            clientGameId: p.clientGameId, editionCode: p.editionCode,
+                            boardEntryId: p.boardEntryId, score: p.score,
+                            correctCount: p.correctCount, cardsCount: p.cardsCount,
+                            avgMiss: p.avgMiss, stepTimes: p.stepTimes, completedAt: nil
+                        )
+                    )
+                }
+            )
+            sync.seedForTesting(state: .saved)
+            let autoSender = DailyGameBoardAutoSenderCall211(
+                store: store,
+                tracker: tracker,
+                submitter: { _, _ in
+                    targetPosts.inc()
+                    return targetBeforePeer
+                },
+                codeGenerator: { "group548b" },
+                playerNumberGenerator: { 4200 }
+            )
+            let view = DailyGameView12619(
+                vm: vm, isSignedIn: true, accountUserId: "user-548-g2", playerName: "Sora",
+                groupCode: "group548b", groupBoardVM: grpVM, groupStore: store,
+                publicBoardVM: DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+                    DailyGamePublicBoardResponse12619(day: edition.day, editionCode: edition.editionCode, totalCount: 0, page: 1, totalPages: 1, entries: [])
+                }),
+                accountSyncController: sync, boardAutoSender: autoSender, initialMoreDetailsExpanded15642: true
+            )
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 1800)
+            let host = hostForMeasurement(NavigationStack { view }.environment(\.colorScheme, .light), at: .large)
+            host.view.frame = bounds
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let win = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            win.frame = bounds
+            win.rootViewController = host
+            win.isHidden = false
+            win.makeKeyAndVisible()
+            defer { win.isHidden = true; win.rootViewController = nil }
+
+            func pumpUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+                let deadline = Date().addingTimeInterval(timeout)
+                while Date() < deadline {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                    if condition() { return true }
+                    await Task.yield()
+                    try? await Task.sleep(for: .milliseconds(40))
+                }
+                return condition()
+            }
+
+            let showedAddCTA = await pumpUntil {
+                DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).contains(DailyGameCopy12619.boardAddMyScoreCTA)
+            }
+            XCTAssertTrue(showedAddCTA, "metaGroup=\(String(describing: metaGroup)): pendingJoinPanel add button CTA must appear for second group")
+            var addBtn: NSObject?
+            let foundAdd = await pumpUntil {
+                addBtn = findAddButton(in: host)
+                return addBtn != nil
+            }
+            XCTAssertTrue(foundAdd, "metaGroup=\(String(describing: metaGroup)): pendingJoinPanel add button must appear for second group")
+            XCTAssertTrue(addBtn?.accessibilityActivate() ?? false)
+            let posted = await pumpUntil { targetPosts.count == 1 }
+            XCTAssertTrue(posted, "metaGroup=\(String(describing: metaGroup)): fresh add to second group must post once (submissionError=\(String(describing: grpVM.submissionError)))")
+            XCTAssertEqual(targetPosts.count, 1, "metaGroup=\(String(describing: metaGroup)): fresh add to second group must post once")
+            XCTAssertEqual(syncPosts.count, 0, "Fresh add to second group must not overwrite restored first-group boardEntryId 501 in account sync")
+            XCTAssertTrue(syncStore.loadPending(userId: "user-548-g2").isEmpty)
+
+            // Peer refresh on second group (601 + Mina 202).
+            await grpVM.load(groupCode: "group548b", day: edition.day)
+            let legendSettled = await pumpUntil {
+                DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).contains {
+                    $0.contains("Mina") && $0.contains("Sora") && $0.contains("Pure Luck") && !$0.contains("You")
+                }
+            }
+            let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            XCTAssertTrue(strings.contains(DailyGameResultGraphsCopyCall213.pointsTitle), "metaGroup=\(String(describing: metaGroup)): missing points graph title")
+            XCTAssertTrue(strings.contains(DailyGameResultGraphsCopyCall213.winChanceTitle), "metaGroup=\(String(describing: metaGroup)): missing win-chance graph title")
+            XCTAssertTrue(
+                legendSettled,
+                "metaGroup=\(String(describing: metaGroup)): second-group add legend must show Mina, Pure Luck, Sora without You: \(strings)"
+            )
+            XCTAssertFalse(
+                strings.contains { $0.contains("Mina") && $0.contains("Sora") && $0.contains("You") },
+                "metaGroup=\(String(describing: metaGroup)): second-group add legend must never double-count self as You + Sora: \(strings)"
+            )
+        }
     }
 }
 

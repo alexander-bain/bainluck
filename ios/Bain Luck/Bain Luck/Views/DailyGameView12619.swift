@@ -2543,6 +2543,12 @@ struct DailyGameView12619: View {
         }
         if let restored = vm.restoredAccountGame {
             guard restored.dayPt == packId else { return nil }
+            if let uid = resolvedAccountUserId, !uid.isEmpty,
+               let sessionId = sessionSubmittedGraphEntryIds548["\(uid)|\(packId)|\(activeGroupCode)"],
+               sessionId > 0,
+               board.entries.contains(where: { $0.entryId == sessionId }) {
+                return sessionId
+            }
             if let metaGroup = restored.metaJson?.groupCode,
                !metaGroup.isEmpty,
                metaGroup != activeGroupCode {
@@ -2550,12 +2556,6 @@ struct DailyGameView12619: View {
             }
             if let restoredId = restored.boardEntryId, restoredId > 0 {
                 return board.entries.contains(where: { $0.entryId == restoredId }) ? restoredId : nil
-            }
-            if let uid = resolvedAccountUserId, !uid.isEmpty,
-               let sessionId = sessionSubmittedGraphEntryIds548["\(uid)|\(packId)|\(activeGroupCode)"],
-               sessionId > 0,
-               board.entries.contains(where: { $0.entryId == sessionId }) {
-                return sessionId
             }
             return nil
         }
@@ -3489,15 +3489,15 @@ struct DailyGameView12619: View {
         entryId: Int?,
         isFreshSubmission: Bool = false
     ) {
-        guard isSignedIn, !vm.isPracticeReplay,
-              vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
-        if vm.restoredAccountGame != nil && !isFreshSubmission {
-            return
-        }
+        guard isSignedIn, !vm.isPracticeReplay else { return }
         let dayPT = vm.edition?.day ?? pack.id
         let uid = resolvedAccountUserId
         if isFreshSubmission, let entryId, entryId > 0, let uid, !uid.isEmpty {
             sessionSubmittedGraphEntryIds548["\(uid)|\(dayPT)|\(groupCode)"] = entryId
+        }
+        guard vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
+        if vm.restoredAccountGame != nil && !isFreshSubmission {
+            return
         }
         let resolvedEntryId: Int? = {
             if let entryId, entryId > 0 { return entryId }
