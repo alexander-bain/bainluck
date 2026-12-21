@@ -2312,6 +2312,7 @@ export default function ChanceGame({
   const [groupEntries, setGroupEntries] = useState<Record<string, SavedGroupBoardEntry>>({});
   const [pendingJoinBoard, setPendingJoinBoard] = useState<boolean>(false);
   const [storedEntries, setStoredEntries] = useState<PlayerEntry[]>([]);
+  const storedServerRowsRef = useRef<Map<number, { points: number; packVersion: string | null }>>(new Map());
   const [savedEntryIds, setSavedEntryIds] = useState<Record<string, number>>({});
   const [boardLoading, setBoardLoading] = useState<boolean>(Boolean(initialGroupCode && !isLegacyPack));
   const [boardError, setBoardError] = useState<BoardErrorState | null>(() => toInitialBoardError(initialGroupError));
@@ -2862,6 +2863,38 @@ export default function ChanceGame({
     [isLegacyPack, pack.id],
   );
 
+  const applyStoredBoardResponse = useCallback(
+    (entries: GroupBoardEntry[], respPackVersion?: string | null) => {
+      const normalizedVersion = normalizePackVersion(respPackVersion);
+      const nextMeta = new Map<number, { points: number; packVersion: string | null }>();
+      for (const entry of entries) {
+        if (typeof entry.entry_id === "number" && entry.entry_id > 0 && typeof entry.points === "number" && Number.isFinite(entry.points)) {
+          nextMeta.set(entry.entry_id, { points: entry.points, packVersion: normalizedVersion });
+        }
+      }
+      storedServerRowsRef.current = nextMeta;
+      setStoredEntries(entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
+      recordSavedEntryIds(entries);
+    },
+    [pack, recordSavedEntryIds],
+  );
+
+  const storedEntryConflictsWithLocal = useCallback(
+    (entry: PlayerEntry, localPlayer: PlayerEntry): boolean => {
+      const meta = typeof entry.entryId === "number" && entry.entryId > 0 ? storedServerRowsRef.current.get(entry.entryId) : undefined;
+      if (!meta) return false;
+      if (packVersionsConflict(playedPackVersionRef.current, meta.packVersion)) return true;
+      if (
+        Boolean(playedPackVersionRef.current || meta.packVersion) &&
+        meta.points !== totalPoints(pack, localPlayer)
+      ) {
+        return true;
+      }
+      return false;
+    },
+    [pack],
+  );
+
   const loadBoard = useCallback(
     async (code: string) => {
       if (isLegacyPack) return;
@@ -2900,8 +2933,7 @@ export default function ChanceGame({
             }
           }
         }
-        setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
-        recordSavedEntryIds(resp.entries);
+        applyStoredBoardResponse(resp.entries, resp.pack_version);
       } catch (err) {
         if (reqGen !== boardReqGenRef.current) return;
         setBoardError(describeGroupBoardError(err));
@@ -2909,7 +2941,7 @@ export default function ChanceGame({
         if (reqGen === boardReqGenRef.current) setBoardLoading(false);
       }
     },
-    [pack, isLegacyPack, recordSavedEntryIds, markPackChanged],
+    [pack, isLegacyPack, applyStoredBoardResponse, markPackChanged],
   );
 
   const leaveFailedGroup = useCallback(() => {
@@ -2924,6 +2956,7 @@ export default function ChanceGame({
     groupCodeRef.current = null;
     setGroupCode(null);
     setPendingJoinBoard(false);
+    storedServerRowsRef.current.clear();
     setStoredEntries([]);
     setBoardError(null);
     setBoardLoading(false);
@@ -3004,10 +3037,8 @@ export default function ChanceGame({
         packChangedRef.current = true;
         setPackChanged(true);
         setPendingJoinBoard(false);
-        if (versionMismatch) {
-          restoreVersionMismatchRef.current = true;
-          setRestoreVersionMismatch(true);
-        }
+        restoreVersionMismatchRef.current = true;
+        setRestoreVersionMismatch(true);
       }
       if (versionMismatch && effectiveLocal.phase !== "results") {
         setSaved(null);
@@ -3592,6 +3623,7 @@ export default function ChanceGame({
     setPublicPage(1);
     setPendingJoinBoard(false);
     savedKeysRef.current.clear();
+    storedServerRowsRef.current.clear();
     autoSubmittedRef.current = null;
     setBoardNickname(null);
     setBoardEntryId(null);
@@ -3640,6 +3672,7 @@ export default function ChanceGame({
     setPublicPage(1);
     setPendingJoinBoard(false);
     savedKeysRef.current.clear();
+    storedServerRowsRef.current.clear();
     autoSubmittedRef.current = null;
     setBoardNickname(null);
     setBoardEntryId(null);
@@ -3894,13 +3927,21 @@ export default function ChanceGame({
               (effectiveNickname && s.name.toLowerCase() === effectiveNickname.toLowerCase())
             : s.name.toLowerCase() === key,
         );
-        if (!isConflictTarget && alreadyStored && alreadyStored.guesses.every((val, idx) => val === p.guesses[idx])) {
+        if (
+          !isConflictTarget &&
+          alreadyStored &&
+          alreadyStored.guesses.every((val, idx) => val === p.guesses[idx]) &&
+          !storedEntryConflictsWithLocal(alreadyStored, p)
+        ) {
           savedKeysRef.current.add(perGroupKey);
           return false;
         }
         if (isUnnamed && !effectiveEntryId && !effectiveNickname) {
           const sameGameStored = storedEntries.find(
-            (s) => answersMatch(p.guesses, s.guesses) && timesMatch(s, pTimes),
+            (s) =>
+              answersMatch(p.guesses, s.guesses) &&
+              timesMatch(s, pTimes) &&
+              !storedEntryConflictsWithLocal(s, p),
           );
           if (sameGameStored) {
             adoptedUnnamed = { entry: sameGameStored, answers: pAnswers, roundedTimes: pTimes };
@@ -4038,8 +4079,7 @@ export default function ChanceGame({
                   markPackChanged({ hideScores: true });
                   return;
                 }
-                setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
-                recordSavedEntryIds(resp.entries);
+                applyStoredBoardResponse(resp.entries, resp.pack_version);
                 const finalNick = matched?.nickname ?? candidateNick;
                 const finalId = resp.entry_id ?? matched?.entry_id ?? null;
                 const incomingKey =
@@ -4161,8 +4201,7 @@ export default function ChanceGame({
               markPackChanged({ hideScores: true });
               return;
             }
-            setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
-            recordSavedEntryIds(resp.entries);
+            applyStoredBoardResponse(resp.entries, resp.pack_version);
             const savedEntryId = typeof resp.entry_id === "number" && resp.entry_id > 0 ? resp.entry_id : null;
             if (savedEntryId) {
               saveSavedDailySubmission(pack.id, {
@@ -4253,7 +4292,7 @@ export default function ChanceGame({
         if (reqGen === submitGenRef.current) saveInFlightRef.current = false;
       }
     },
-    [pack, storedEntries, game.link, isLegacyPack, linkSenderName, linkSenderEntryId, recordSavedEntryIds, rememberOwnEntryIds, markPackChanged],
+    [pack, storedEntries, game.link, isLegacyPack, linkSenderName, linkSenderEntryId, applyStoredBoardResponse, storedEntryConflictsWithLocal, rememberOwnEntryIds, markPackChanged],
   );
 
   const primaryEntryId = useMemo(() => {
@@ -4493,11 +4532,18 @@ export default function ChanceGame({
       if (
         Boolean(syncedVersion || currentVersion) &&
         Array.isArray(synced.answers) &&
-        synced.answers.length === pack.cards.length &&
-        typeof synced.score === "number" &&
-        synced.score !== totalPoints(pack, hydratedDaily.entry)
+        synced.answers.length === pack.cards.length
       ) {
-        return;
+        if (typeof synced.score === "number" && synced.score !== totalPoints(pack, hydratedDaily.entry)) {
+          return;
+        }
+        const hasStepMismatch = synced.answers.some((ans) => {
+          const targetCard = pack.cards[ans.card_index];
+          if (!targetCard) return true;
+          if (typeof ans.points !== "number" || !Number.isFinite(ans.points)) return false;
+          return ans.points !== pointsFor(targetCard, hydratedDaily.entry.guesses[ans.card_index]);
+        });
+        if (hasStepMismatch) return;
       }
       playedPackVersionRef.current = syncedVersion;
       setHydratedFromAccount(true);
@@ -4965,8 +5011,7 @@ export default function ChanceGame({
         savedKeysRef.current.delete(`${targetGroup}:you`);
         savedKeysRef.current.add(`${targetGroup}:${updatedNick.toLowerCase()}`);
         autoSubmittedRef.current = `${targetGroup}:${updatedNick}`;
-        setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
-        recordSavedEntryIds(resp.entries);
+        applyStoredBoardResponse(resp.entries, resp.pack_version);
         const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, targetGroup, {
           entryId: targetEntryId,
           entryKey: null,
