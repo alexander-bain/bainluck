@@ -2830,23 +2830,6 @@ export default function ChanceGame({
     [pack.id, groupCode, isLegacyPack],
   );
 
-  const recordSavedEntryIds = useCallback((entries: { nickname: string; entry_id?: number }[]) => {
-    setSavedEntryIds((prev) => {
-      const next = { ...prev };
-      let changed = false;
-      for (const entry of entries) {
-        if (typeof entry.entry_id === "number" && entry.entry_id > 0) {
-          const key = entry.nickname.trim().toLowerCase();
-          if (next[key] !== entry.entry_id) {
-            next[key] = entry.entry_id;
-            changed = true;
-          }
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, []);
-
   const markPackChanged = useCallback(
     (_options?: { hideScores?: boolean }) => {
       submitGenRef.current += 1;
@@ -2905,9 +2888,8 @@ export default function ChanceGame({
       }
       storedServerRowsRef.current = nextMeta;
       setStoredEntries(entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
-      recordSavedEntryIds(entries);
     },
-    [pack, recordSavedEntryIds],
+    [pack],
   );
 
   const storedEntryConflictsWithLocal = useCallback(
@@ -4259,7 +4241,17 @@ export default function ChanceGame({
               return;
             }
             applyStoredBoardResponse(resp.entries, resp.pack_version);
-            const savedEntryId = typeof resp.entry_id === "number" && resp.entry_id > 0 ? resp.entry_id : null;
+            const matchedEntryId =
+              matched &&
+              typeof matched.entry_id === "number" &&
+              matched.entry_id > 0 &&
+              Array.isArray(matched.answers) &&
+              matched.answers.length === answers.length &&
+              matched.answers.every((val, idx) => val === answers[idx])
+                ? matched.entry_id
+                : null;
+            const savedEntryId =
+              typeof resp.entry_id === "number" && resp.entry_id > 0 ? resp.entry_id : matchedEntryId;
             if (savedEntryId) {
               saveSavedDailySubmission(pack.id, {
                 fingerprint: buildDailySubmissionFingerprint(answers, roundedTimes, playedPackVersionRef.current),
@@ -4400,7 +4392,10 @@ export default function ChanceGame({
           throw new Error("Unreadable public board response.");
         }
         if (cancelled) return;
-        if (gameRef.current.phase === "results" && playedPackVersionRef.current) {
+        if (
+          gameRef.current.phase === "results" &&
+          Boolean(playedPackVersionRef.current || normalizePackVersion(packVersion))
+        ) {
           const meRow =
             res.me ??
             (publicBoardRequestEntryId
@@ -4440,7 +4435,7 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [isLegacyPack, packChanged, restoreVersionMismatch, game.phase, showStartBoard, pack, dayPossessive, publicPage, publicBoardRequestEntryId, publicRefreshTick, markPackChanged]);
+  }, [isLegacyPack, packChanged, restoreVersionMismatch, game.phase, showStartBoard, pack, packVersion, dayPossessive, publicPage, publicBoardRequestEntryId, publicRefreshTick, markPackChanged]);
 
   const refreshAdminHidden = useCallback(
     async (token: string) => {
@@ -4586,13 +4581,23 @@ export default function ChanceGame({
               (targetNickname && s.name.toLowerCase() === targetNickname.trim().toLowerCase())
             : s.name.toLowerCase() === key,
         );
-        return Boolean(match && match.guesses.every((val, idx) => val === p.guesses[idx]));
+        if (!match || !match.guesses.every((val, idx) => val === p.guesses[idx])) return false;
+        if (storedEntryConflictsWithLocal(match, p)) return false;
+        if (!targetEntryId) {
+          const timesEqual = pack.steps.every((_, s) => {
+            const localT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(p.times[s] ?? 0)));
+            const matchT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(match.times[s] ?? 0)));
+            return localT === matchT;
+          });
+          if (!timesEqual) return false;
+        }
+        return true;
       });
     if (allStored) {
       setJoinedGroups((prev) => (prev.includes(groupCode) ? prev : [...prev, groupCode]));
       setPendingJoinBoard(false);
     }
-  }, [isLegacyPack, pendingJoinBoard, groupCode, groupEntries, boardEntryId, boardNickname, storedEntries, game.here]);
+  }, [isLegacyPack, pendingJoinBoard, groupCode, groupEntries, boardEntryId, boardNickname, storedEntries, game.here, pack, storedEntryConflictsWithLocal]);
 
   useEffect(() => {
     if (!hydrated || isLegacyPack || !auth || auth.isLoading) return;
@@ -4614,21 +4619,37 @@ export default function ChanceGame({
       const currentVersion = normalizePackVersion(packVersion);
       if (packVersionsConflict(syncedVersion, currentVersion)) return;
       const hydratedDaily = hydrateDailyFromSyncedGame(pack, synced);
-      if (
-        Boolean(syncedVersion || currentVersion) &&
-        Array.isArray(synced.answers) &&
-        synced.answers.length === pack.cards.length
-      ) {
+      if (Boolean(syncedVersion || currentVersion)) {
+        if (!Array.isArray(synced.answers) || synced.answers.length !== pack.cards.length) {
+          return;
+        }
+        const seenIndices = new Set<number>();
+        for (const ans of synced.answers) {
+          if (
+            !ans ||
+            typeof ans.card_index !== "number" ||
+            !Number.isInteger(ans.card_index) ||
+            ans.card_index < 0 ||
+            ans.card_index >= pack.cards.length ||
+            seenIndices.has(ans.card_index)
+          ) {
+            return;
+          }
+          seenIndices.add(ans.card_index);
+          const targetCard = pack.cards[ans.card_index];
+          if (
+            !targetCard ||
+            typeof ans.points !== "number" ||
+            !Number.isFinite(ans.points) ||
+            ans.points !== pointsFor(targetCard, hydratedDaily.entry.guesses[ans.card_index])
+          ) {
+            return;
+          }
+        }
+        if (seenIndices.size !== pack.cards.length) return;
         if (typeof synced.score === "number" && synced.score !== totalPoints(pack, hydratedDaily.entry)) {
           return;
         }
-        const hasStepMismatch = synced.answers.some((ans) => {
-          const targetCard = pack.cards[ans.card_index];
-          if (!targetCard) return true;
-          if (typeof ans.points !== "number" || !Number.isFinite(ans.points)) return false;
-          return ans.points !== pointsFor(targetCard, hydratedDaily.entry.guesses[ans.card_index]);
-        });
-        if (hasStepMismatch) return;
       }
       playedPackVersionRef.current = syncedVersion;
       setHydratedFromAccount(true);
