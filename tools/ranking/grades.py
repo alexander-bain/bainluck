@@ -261,7 +261,7 @@ def validate_grades(doc: dict) -> list[str]:
     """Problems with a filled-in grades file (empty list = fine). Grades are
     compared trimmed and lower-cased; ``expert`` must be an explicit bool; a
     non-expert grader must be a pseudonym."""
-    if doc.get("surface") == arena.SURFACE:
+    if arena.contains_turn(doc):
         try:
             arena.document_rows(doc)
         except (TypeError, ValueError):

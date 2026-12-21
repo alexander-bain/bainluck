@@ -1700,8 +1700,8 @@ def _conflict_runs(generator, bucket):
     """Keep nearby options first, then skip runs that cannot supply a rival.
 
     The input is sorted by price. Skip contiguous runs of a hard conflict in
-    one step, then check each surviving pair in full. Each row has a bounded
-    scan even when several different conflicts alternate. The ordinary window
+    one step, then check each surviving pair in full. Full proposals are
+    bounded even when several different conflicts alternate. The ordinary window
     is always examined first and retains its order.
     """
     parallel = generator.startswith("G1")
@@ -1834,6 +1834,10 @@ def _price_window(generator, bucket, propose, *, refill, stable=True, lexical=Tr
             )
             if skip > j:
                 j = skip
+                # G5 structural conflicts can also be wording conflicts.
+                # Charge only a surviving probe, regardless of veto order.
+                if words:
+                    continue
             elif words and _set_jaccard(words[i], words[j]) > _LEXICAL_LIMIT:
                 # The heterogeneous-pair veto is unconditional for G5.
                 # A known rejection cannot consume a search probe.

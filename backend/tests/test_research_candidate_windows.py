@@ -679,3 +679,48 @@ def test_seed_binds_control_and_member_identity(templates):
         random.Random(seed).shuffle(rows)
         after = engine._shortlist_atoms(rows, 50, 0)
         assert before and before == after
+
+
+def _overlapping_crowd(templates, kind, seed, count):
+    rows = _lexical_crowd(templates, kind, seed)
+    a, b = rows[0], rows[-1]
+    blockers = []
+    for i in range(1, count + 1):
+        key = f"x{i:03d}"
+        text = a["raw_title"] + f" edition {i}"
+        blockers.append(
+            dict(
+                rows[1 + (i - 1) % (len(rows) - 2)],
+                atom_id=key,
+                story_cluster_id=key,
+                exposure_component=key,
+                twin_equivalence_id=key,
+                entailment_group_id=key,
+                predicate_family=f"type {100 + i}",
+                primary_entity=a["primary_entity"] if i % 2 else f"Studio {100 + i}",
+                raw_title=text,
+                canonical_proposition=text,
+            )
+        )
+    return [a, *blockers, b]
+
+
+@pytest.mark.parametrize("kind", ["G5a", "G5b"])
+@pytest.mark.parametrize("count", [34, 35, 64])
+def test_overlapping_vetoes_leave_the_only_eligible_rival(templates, kind, count):
+    from itertools import combinations
+
+    gen = "G5a_contested_yardstick" if kind == "G5a" else "G5b_longshot_yardstick"
+    rows = _overlapping_crowd(templates, kind, 472, count)
+    expected = {
+        frozenset(m["atom_id"] for m in pair)
+        for pair in combinations(rows, 2)
+        if engine._frame_match(gen, pair) and engine._all_pairs_valid(pair)
+    }
+    assert expected == {frozenset((rows[0]["atom_id"], rows[-1]["atom_id"]))}
+    for data in (rows, rows[::-1]):
+        assert {
+            frozenset(c.atom_ids)
+            for c in engine._frame_candidates(data, None, [])
+            if c.generator == gen
+        } == expected

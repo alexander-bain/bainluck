@@ -184,7 +184,7 @@ def test_multi_turn_cli_replay_with_structured_picks_and_revisions(
         assert report["total_rows_loaded"] == 0
         assert report["sources_loaded"][arena.SURFACE] == 40
         assert report["arena_history"] == dict(
-            duels=40, observed_versions=80, changed_basis=20, unresolved_pick_mapping=10
+            duels=40, observed_versions=80, changed_basis=20, unresolved_pick_mapping=0
         )
     with closing(sqlite3.connect(tmp_path / "wh")) as db:
         rows = db.execute("SELECT served_json FROM arena_turns_v1").fetchall()
@@ -274,6 +274,66 @@ def test_retained_pick_across_request_shapes(tmp_path, old, new, changed):
         changed_basis=int(changed),
         unresolved_pick_mapping=int(new == {"option_id": "opt_1"}),
     )
+
+
+@pytest.mark.parametrize(
+    "old,new,changed,unknown",
+    [
+        ((1, "second"), (2, "second"), True, True),
+        ((1, "second"), (1, "second"), True, False),
+        ((3, "second"), (3, "third"), False, True),
+        ((1, "second"), (2, "third"), False, False),
+    ],
+)
+def test_id_moves_or_ambiguous_index_fallback(tmp_path, old, new, changed, unknown):
+    rows = []
+    for i in range(40):
+        for revision, (index, oid) in enumerate((old, new)):
+            row = turn(i)
+            row["graded_at"] = f"2001-02-03T00:0{revision}:00Z"
+            row["served_card"].update(
+                guess_b={"option_index": index, "option_id": oid},
+                actual_b=55,
+                surprise_b=(22, 46)[revision],
+                revised=bool(revision),
+            )
+            rows.append(row)
+    for data in (rows, rows[::-1]):
+        assert save(tmp_path, {"grades": data})["arena_history"] == dict(
+            duels=40,
+            observed_versions=80,
+            changed_basis=40 * changed,
+            unresolved_pick_mapping=40 * unknown,
+        )
+
+
+@pytest.mark.parametrize("surface", [arena.SURFACE, "discover", None])
+def test_direct_scorecard_refuses_duels_even_after_raw_grade_substitution(
+    tmp_path, surface
+):
+    from tools.ranking import scorecard
+
+    controls = [
+        dict(
+            slate_id="s",
+            expert=False,
+            grader="control",
+            items=[dict(grade="interesting", item_key="unrelated")],
+        )
+    ]
+    (tmp_path / "control.json").write_text(json.dumps(controls[0]))
+    docs = grades.export_documents([turn(i) for i in range(40)])
+    for i, doc in enumerate(docs):
+        doc["surface"] = surface
+        item = doc["items"][0]
+        item["grade"] = item["raw_grade"]
+        assert grades.validate_grades(doc)
+        assert scorecard.grade_problems(doc)
+        (tmp_path / f"response-{i}.json").write_text(json.dumps(doc))
+        assert not scorecard.load_grades(tmp_path, doc["slate_id"])
+    assert scorecard.load_grades(tmp_path, "s") == controls
+    assert scorecard.item_gains(docs + controls, expert=False) == {"unrelated": 1}
+    assert scorecard.item_gains([dict(d, expert=True) for d in docs], expert=True) == {}
 
 
 @pytest.mark.asyncio

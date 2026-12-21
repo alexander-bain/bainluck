@@ -219,6 +219,31 @@ def test_fresh_precommitted_model_only_comparison(warehouse):
     assert compared["challenger_minus_prior"] == 20
     assert compared["p_prior_greater"] == 1
     assert compared["p_challenger_greater"] == pytest.approx(1 / 137846528820)
+    assert compared["challenger_minus_prior_bounds"] == [20, 20]
+    assert not compared["cutoff_tie_sensitive"]
+
+    # The frozen key order alone can make an all-tied rubric look perfect.
+    tied = []
+    for i, c in enumerate(sorted(cards, key=lambda c: c["target_key"])):
+        d = c["fresh_v1"]
+        d["tenths"] = 140
+        d["features"].update({"tier2_" + k: 3.5 for k in trial.RUBRIC})
+        d["scores"].update(standalone_agnostic=14, prior=i)
+        d["ranks"].update(standalone_agnostic=i + 1, prior=len(cards) - i)
+        tied.append((c, "great" if i < 20 else "keep"))
+    for pool in trial.report(tied).values():
+        challenger = pool["standalone_agnostic"]
+        assert challenger["great_auc"] == 0.5
+        assert challenger["distinct_scores"] == 1
+        assert challenger["top20_tied"]
+        comparison = pool["top20_vs_prior"]["standalone_agnostic"]
+        assert comparison["cutoff_tie_sensitive"]
+        assert comparison["prior_great_range"] == [0, 0]
+        assert comparison["challenger_great_range"] == [0, pool["counts"]["great"]]
+        assert comparison["challenger_minus_prior_bounds"] == [
+            0,
+            comparison["challenger_minus_prior"],
+        ]
     cards[0]["fresh_v1"]["ranks"]["e2"] = 0
     with pytest.raises(ValueError, match="ranks"):
         trial.report(answers)

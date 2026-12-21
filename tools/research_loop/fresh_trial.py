@@ -313,7 +313,12 @@ def report(rows):
             picks[name] = {c["target_key"] for c, g in order[:20]}
             if len(group) >= 20:
                 hit = len(picks[name] & great)
+                cutoff = result[name]["judged_order"]["cutoffs"]["20"]
                 result[name].update(
+                    top20_great_range=cutoff["great_cutoff_range"],
+                    top20_tied=(
+                        ordered[19][1] == ordered[20][1] if len(group) > 20 else False
+                    ),
                     top20=dict(Counter(g for g, _ in ordered[:20])),
                     precision_at_20=hit / 20,
                     recall_at_20=hit / len(great) if great else None,
@@ -333,6 +338,19 @@ def report(rows):
                 p_prior_greater=comparison["p_value_one_sided"],
                 p_challenger_greater=comparison["p_value_lower_tail"],
             )
+            if len(group) >= 20:
+                # The exact tails condition on the actual frozen picks. A key
+                # tie-break can change them even with identical model scores.
+                lo, hi = result[method]["top20_great_range"]
+                prior_lo, prior_hi = result["prior"]["top20_great_range"]
+                comparison.update(
+                    challenger_great_range=[lo, hi],
+                    prior_great_range=[prior_lo, prior_hi],
+                    challenger_minus_prior_bounds=[lo - prior_hi, hi - prior_lo],
+                    cutoff_tie_sensitive=(
+                        result["prior"]["top20_tied"] or result[method]["top20_tied"]
+                    ),
+                )
             result["top20_vs_prior"][method] = comparison
         return result
 

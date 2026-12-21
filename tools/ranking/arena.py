@@ -18,18 +18,36 @@ SLOTS = {
 }
 
 
-def is_turn(row):
-    """Refuse a duel with a lost or contradictory surface before any fallback."""
-    if row.get("surface") == SURFACE:
-        return True
-    for field in ("served_card", "shown", "served_card_json"):
-        saved = row.get(field)
+def _has_evidence(row):
+    for saved in (
+        row,
+        row.get("served_card"),
+        row.get("shown"),
+        row.get("served_card_json"),
+    ):
         if isinstance(saved, dict) and (
             saved.get("surface") == SURFACE
             or ("duel_id" in saved and ("card_a_id" in saved or "card_b_id" in saved))
             or {"guess_a", "guess_b", "verdict"} <= saved.keys()
         ):
-            raise ValueError("Arena evidence requires an explicit Arena surface")
+            return True
+    return False
+
+
+def contains_turn(doc):
+    """Exclude even a misclassified Arena item from standalone scorecards."""
+    return _has_evidence(doc) or any(
+        isinstance(item, dict) and _has_evidence(item)
+        for item in doc.get("items") or ()
+    )
+
+
+def is_turn(row):
+    """Refuse a duel with a lost or contradictory surface before any fallback."""
+    if row.get("surface") == SURFACE:
+        return True
+    if contains_turn(row):
+        raise ValueError("Arena evidence requires an explicit Arena surface")
     return False
 
 
@@ -180,19 +198,46 @@ def store_turns(conn, turns):
         )
 
 
-def _pick(value):
-    """Compare saved references without guessing an index from an ID or label."""
+def _references(value):
+    """Keep both references. The writer can fall back to the ID on a bad index."""
+    refs = {}
     if isinstance(value, dict):
-        # The scorer gives an explicit option index priority over its ID.
         index = value.get("option_index")
         if type(index) is int and index >= 0:
-            return "index", index
+            refs["index"] = index
         oid = value.get("option_id")
         if isinstance(oid, str) and oid.strip():
-            return "reference", oid.strip()
+            refs["reference"] = oid.strip()
     if isinstance(value, str) and value.strip():
-        return "reference", value.strip()
-    return "raw", json.dumps(value, sort_keys=True)
+        refs["reference"] = value.strip()
+    return refs or {"raw": json.dumps(value, sort_keys=True)}
+
+
+def _compare_picks(picks):
+    """Never match different explicit choices just because their positions agree."""
+    if len(picks) < 2:
+        return False, False
+    ids_at_index, indices_for_id = {}, {}
+    shared_kinds = set(picks[0][0])
+    for refs, _ in picks:
+        shared_kinds.intersection_update(refs)
+        if "reference" in refs and "index" in refs:
+            ids_at_index.setdefault(refs["index"], set()).add(refs["reference"])
+            indices_for_id.setdefault(refs["reference"], set()).add(refs["index"])
+    ambiguous = {i for i, ids in ids_at_index.items() if len(ids) > 1}
+    unresolved = (
+        not shared_kinds
+        or bool(ambiguous)
+        or any(len(indices) > 1 for indices in indices_for_id.values())
+    )
+    gaps = {}
+    for refs, gap in picks:
+        for kind, value in refs.items():
+            if kind == "index" and value in ambiguous:
+                continue
+            if gaps.setdefault((kind, value), gap) != gap:
+                return True, unresolved
+    return False, unresolved
 
 
 def replay_counts(conn):
@@ -206,9 +251,8 @@ def replay_counts(conn):
     duels = versions = changed = unresolved = 0
     for _, history in groupby(rows, key=lambda row: (row[0], row[1])):
         duels += 1
-        bases, gaps = set(), {}
-        kinds = {"a": set(), "b": set()}
-        drift = False
+        bases = set()
+        choices = {"a": [], "b": []}
         for _, _, saved in history:
             versions += 1
             payload = json.loads(saved)
@@ -228,14 +272,13 @@ def replay_counts(conn):
             )
             for side in ("a", "b"):
                 guess = payload["guess_" + side]
-                pick = side, _pick(guess)
                 if guess is not None:
-                    kinds[side].add(pick[1][0])
-                gap = payload["surprise_" + side]
-                if gaps.setdefault(pick, gap) != gap:
-                    drift = True
-        changed += drift or len(bases) > 1
-        unresolved += any(len(k) > 1 for k in kinds.values())
+                    choices[side].append(
+                        (_references(guess), payload["surprise_" + side])
+                    )
+        checks = [_compare_picks(picks) for picks in choices.values()]
+        changed += len(bases) > 1 or any(drift for drift, _ in checks)
+        unresolved += any(unknown for _, unknown in checks)
     return dict(
         duels=duels,
         observed_versions=versions,

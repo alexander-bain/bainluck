@@ -288,7 +288,40 @@ def test_invisible_differences_do_not_create_a_treatment(char):
             )
             == 1
         )
-    for a, b in (("cafe", "café"), ("☀︎", "☀️"), ("न", "ना")):
+    for base in ("Café", "Cafe\u0301", "Menü", "α", "अ", "ना"):
+        keys = {
+            visible_key({"face": dict(face, prompt_text=f"Which {base}{char * n}?")})
+            for n in range(4)
+        }
+        assert len(keys) == 1
+    for a, b in (
+        ("cafe", "café"),
+        ("☀︎", "☀️"),
+        ("न", "ना"),
+        ("ℹ︎", "ℹ️"),
+        ("#︎", "#️"),
+        ("漢", "漢\ufe00"),
+    ):
         assert visible_key({"face": dict(face, prompt_text=a)}) != visible_key(
             {"face": dict(face, prompt_text=b)}
         )
+
+
+def test_ordinary_cased_letters_ignore_padding_but_math_variants_survive():
+    def key(prompt):
+        return visible_key(
+            {
+                "face": dict(
+                    category="Culture",
+                    date_line="",
+                    prompt_text=prompt,
+                    footer_note=None,
+                    preview_rows=[],
+                )
+            }
+        )
+
+    for base in ("Café", "Menü", "α", "Я"):
+        for code in range(0xFE00, 0xFE10):
+            assert key(base) == key(base + chr(code) * 2)
+    assert key("𝒜\ufe00") != key("𝒜\ufe01")

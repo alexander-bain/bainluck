@@ -54,19 +54,27 @@ def _visible_text(value):
     # Ignore invisible treatment padding, without removing diacritics or
     # changing emoji / ideographic presentation selectors on their bases.
     chars = []
-    for ch in normalize("NFKC", value):
+    for ch in normalize("NFC", value):
         if unicode_category(ch) == "Cf" or ch == "\u034f":
             continue
         if "\ufe00" <= ch <= "\ufe0f":
             if not chars:
                 continue
             base = chars[-1]
+            # Check before NFKC folds the information symbol and math
+            # script letters into plain letters. The latter take VS1/2.
+            category = unicode_category(base)
+            if base != "ℹ" and (
+                (ch in "\ufe0e\ufe0f" and category[0] in "LM")
+                or (category in {"Ll", "Lu", "Lt"} and not "𝒜" <= base <= "𝓏")
+            ):
+                continue
             # Preserve emoji punctuation, keycap bases, symbols and CJK
             # variants. A selector on ordinary punctuation adds no treatment.
             if base not in "#*0123456789‼⁉〰〽" and (
                 base.isascii()
                 or base.isspace()
-                or unicode_category(base).startswith("P")
+                or category.startswith("P")
                 or "\ufe00" <= base <= "\ufe0f"
             ):
                 continue
