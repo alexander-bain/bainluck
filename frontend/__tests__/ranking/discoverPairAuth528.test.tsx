@@ -949,4 +949,49 @@ describe("Call 528: Discover pair authenticated binding and verified completion"
     expect(container.textContent).toContain("Already picked for this morning. The first pick stands.");
     expect(inputB.disabled).toBe(true);
   });
+
+  it("binds changed-name recheck to displayed slate and pair so a moving latest/today link cannot lock the displayed slate (Checker 7903720297)", async () => {
+    const setNameValue = (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    mockAuth.mode = "secret";
+    mockAuth.secret = "legacy-secret";
+    mockAuth.email = null;
+    mockAuth.accessLevel = "token";
+    localStorage.setItem("bainluck_grader_name", "Maya");
+
+    mockFetchJSON.mockReset();
+    mockFetch.mockReset();
+    // Moving link initially serves slate-1 (no pick yet)
+    mockFetchJSON.mockResolvedValueOnce(makeDeck({ slate_id: "slate-1", pair: "a", already_picked: false }));
+    await act(async () => { root?.unmount(); });
+    root = createRoot(container);
+    await act(async () => { root!.render(React.createElement(PairPage)); });
+    await flush();
+
+    const input = container.querySelector('input[placeholder="Your name"]') as HTMLInputElement;
+    await act(async () => { setNameValue(input, "Devon"); });
+    await act(async () => { clickRadio(container, "No"); });
+
+    // Even if the recheck reply somehow returns a DIFFERENT slate with already_picked: true,
+    // the recheck must request the fixed displayed slate AND refuse to lock slate-1.
+    mockFetchJSON.mockResolvedValueOnce(makeDeck({ slate_id: "slate-2", pair: "a", already_picked: true }));
+    mockFetch.mockResolvedValueOnce(jsonResponse({ status: "ok" }, 200));
+    await act(async () => { clickButton(container, "Left is better"); });
+    await flush();
+
+    expect(mockFetchJSON.mock.calls[1]?.[0]).toContain("slate=slate-1");
+    expect(mockFetchJSON.mock.calls[1]?.[0]).toContain("pair=a");
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(mockFetch.mock.calls[0][2]?.body))).toMatchObject({
+      slate_id: "slate-1",
+      pair: "a",
+      grader: "Devon",
+    });
+    expect(container.textContent).toContain("Saved: Left is better.");
+    expect(container.textContent).not.toContain("Already picked for this morning.");
+  });
 });

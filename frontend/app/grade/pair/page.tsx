@@ -216,17 +216,19 @@ function PairSession() {
       };
       if (!isAccountMode && legacyName !== lastCheckedHeaderNameRef.current) {
         const rechecked = await adminFetchJSON<PairDeck>(
-          pairPath(ref!.slate, ref!.pair),
+          pairPath(deck.slate_id, deck.pair),
           secretRef.current,
           { headers: { "X-Grader-Name": encodeURIComponent(legacyName) } },
         );
         if (myGen !== sessionGenRef.current) return;
-        lastCheckedHeaderNameRef.current = legacyName;
-        if (rechecked?.already_picked === true) {
-          rememberLegacyName();
-          setOpened(null);
-          setAlreadyPicked(true);
-          return;
+        if (rechecked?.slate_id === deck.slate_id && rechecked?.pair === deck.pair) {
+          lastCheckedHeaderNameRef.current = legacyName;
+          if (rechecked.already_picked === true) {
+            rememberLegacyName();
+            setOpened(null);
+            setAlreadyPicked(true);
+            return;
+          }
         }
       }
       const body = JSON.stringify({
