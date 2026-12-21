@@ -4,7 +4,7 @@
 
 A reader should be able to find what they came for, discover something they would never have thought to look for, trust the number and want to play again. Each of those promises can fail independently. Keep a history for each one.
 
-[Product goals](https://github.com/alexander-bain/bainluck/blob/master/docs/PRD.md) · [Grouping primitives](https://github.com/alexander-bain/bainluck/blob/master/docs/design/grouping-primitives.md) · [Evaluation program](https://github.com/alexander-bain/bainluck/issues/14083) · [Current work](https://github.com/alexander-bain/bainluck/issues/11852) · [Ruling 870 A](https://github.com/alexander-bain/bainluck/issues/12538#issuecomment-7859095773)
+[Product goals](https://github.com/alexander-bain/bainluck/blob/master/docs/PRD.md) · [Grouping primitives](https://github.com/alexander-bain/bainluck/blob/master/docs/design/grouping-primitives.md) · [Discovery & combinations program](discovery-and-combinations-program.md) · [Evaluation program](https://github.com/alexander-bain/bainluck/issues/14083) · [Current work](https://github.com/alexander-bain/bainluck/issues/11852) · [Ruling 870 A](https://github.com/alexander-bain/bainluck/issues/12538#issuecomment-7859095773)
 
 This is the living measurement guide. The program issue connects each question to the work. The public `/evals` page shows dated totals. The [decision log](https://github.com/alexander-bain/bainluck/issues/12538) governs serving, promotion and approvals. The experiments below are designs. A proposed measure is never a result or a new release gate.
 
@@ -48,6 +48,16 @@ A wrong relationship can make a wonderfully surprising card. Check the truth of 
 **Keep two kinds of Content Understanding separate.** Identity, role, organization, work, place, date and settlement scope require evidence. Nationality, affiliation and residence can differ. Record ambiguity and abstain when the link cannot be proved. Familiarity, surprise, stakes, intuition, novelty and conversation value are hypotheses about taste. Test which predict independent human judgments. A repeated answer can be consistently wrong.
 
 Only verified equivalents may share one blended number. For a comparison, show each side’s own chance. Never add overlapping chances. [839 A](https://github.com/alexander-bain/bainluck/issues/12538#issuecomment-7782800148) governs play. The exact unordered pair needs the owner's Great judgment. The Daily limit is one including spares. Discovery experiments confer no serving rights.
+
+### Program safeguards for the discovery and combinations engine
+
+See [`docs/discovery-and-combinations-program.md`](discovery-and-combinations-program.md) for full architecture, warehouse schema, and runbook details. Five safeguards govern every new run:
+
+- **Permissive atom pool.** Search the full open catalog (`binary_market`, `field_market`, and individual `field_outcome_leg` atoms) rather than pre-cutting to short `"Will"` titles or a high-volume subset—keeping multi-outcome field legs, `<5%` iconic longshots, and low-rank sleepers eligible for both standalone discovery and pairing.
+- **Stage 0 anti-redundancy quotient.** Before any relational generator proposes a pair, collapse equivalent twins, entailed ladder rungs, and duplicate phrasings so combination budgets buy genuinely distinct juxtapositions rather than mirrors of one outcome.
+- **Alias-aware cluster splitting.** Resolve name aliases into connected `story_cluster_id` components across both the 5-Fold Cluster-CV development pool (85%) and the sealed Cluster Vault (15%), eliminating the alias double-counting risk identified in Call 462.
+- **Continuous repeatability and trait gating.** Evaluate continuous `0–4` anchored psychometric traits and `unaided_prior_p` with **Spearman $\rho$** and **Quadratic Weighted Kappa (QWK)** rather than a brittle 95% binary exact-match bar, tracking rerun drift separately from agreement with human labels.
+- **Prospective pre-offer forecast logging.** Freeze each model's predictions, probabilities, and W1 5-button forecast vector (`prospective_predictions`, SHA-256 manifest-locked) *before* any card is offered for human grading, keeping retrieval lift, ranking lift, and presentation lift cleanly separated.
 
 ## The rest of the scorecard
 

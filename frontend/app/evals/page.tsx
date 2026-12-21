@@ -147,6 +147,8 @@ export default function EvalsPage() {
 
       <Chapter id="combining" {...STORY_COPY.combining} />
 
+      <Chapter id="finding" {...STORY_COPY.finding} />
+
       <Chapter id="coming-true" {...STORY_COPY.comingTrue}>
         <KindsPicture state={forward} />
       </Chapter>
