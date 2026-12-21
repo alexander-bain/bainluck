@@ -110,6 +110,7 @@ struct DailyGameView12619: View {
     @State private var heldUnnamedRenameSlotKey858A: String? = nil
     @State private var sessionSubmittedGraphEntryIds548: [String: Int] = [:]
     @State private var joinedGroupCodeOverride548: String? = nil
+    @State private var joinLinkGeneration548: Int = 0
 
     private enum SendNameAskOrigin15642: Equatable {
         case hero
@@ -412,10 +413,15 @@ struct DailyGameView12619: View {
         }
         .onChange(of: isSignedIn) { _, signedIn in
             joinedGroupCodeOverride548 = nil
+            joinLinkGeneration548 &+= 1
             if signedIn {
                 showChecklistSignInChoices = false
                 showAccountSignInChoices = false
             }
+        }
+        .onChange(of: accountUserId) { _, _ in
+            joinedGroupCodeOverride548 = nil
+            joinLinkGeneration548 &+= 1
         }
         .task(id: forecastAccountKey) {
             firstForecastAccountKey = nil
@@ -425,6 +431,7 @@ struct DailyGameView12619: View {
         }
         .onChange(of: groupCode) { _, newCode in
             joinedGroupCodeOverride548 = nil
+            joinLinkGeneration548 &+= 1
             if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(newCode) ? newCode : nil {
                 groupStore.saveKeptGroupCode(incoming)
                 keptGroupCodeState = incoming
@@ -4595,11 +4602,9 @@ struct DailyGameView12619: View {
             pastedEarlierBoard = earlier
             return nil
         }
-        groupStore.saveKeptGroupCode(parsed.groupCode)
-        keptGroupCodeState = parsed.groupCode
-        if let sender = parsed.senderNickname {
-            groupStore.saveSenderNickname(sender, forGroupCode: parsed.groupCode)
-        }
+        let previousKeptCode = groupStore.keptGroupCode
+        let joinStartGeneration = joinLinkGeneration548
+        let joinStartAccountUserId = resolvedAccountUserId
         let hadSubmittedBefore = groupStore.hasSubmitted(groupCode: parsed.groupCode, dayPT: dayPT)
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let result = await groupBoardVM.autoAddFinishedScore(
@@ -4609,6 +4614,24 @@ struct DailyGameView12619: View {
             incomingGroupCode: parsed.groupCode,
             store: groupStore
         )
+        guard result.posted else {
+            if groupStore.keptGroupCode == parsed.groupCode {
+                groupStore.saveKeptGroupCode(previousKeptCode)
+            }
+            return groupBoardVM.submissionError ?? "Could not join that group right now."
+        }
+        guard joinLinkGeneration548 == joinStartGeneration,
+              resolvedAccountUserId == joinStartAccountUserId else {
+            if groupStore.keptGroupCode == parsed.groupCode {
+                groupStore.saveKeptGroupCode(previousKeptCode)
+            }
+            return nil
+        }
+        groupStore.saveKeptGroupCode(result.groupCode)
+        keptGroupCodeState = result.groupCode
+        if let sender = parsed.senderNickname {
+            groupStore.saveSenderNickname(sender, forGroupCode: result.groupCode)
+        }
         activeBoardNicknameState = result.nickname
         joinedGroupCodeOverride548 = result.groupCode
         canReloadExistingBoard = true
@@ -4617,6 +4640,10 @@ struct DailyGameView12619: View {
             // Already updated from submitter response.
         } else {
             await groupBoardVM.load(groupCode: result.groupCode, day: dayPT)
+        }
+        guard joinLinkGeneration548 == joinStartGeneration,
+              resolvedAccountUserId == joinStartAccountUserId else {
+            return nil
         }
         syncWinnerCrownFromLoadedBoard()
         syncBoardEntryIdToAccountIfNeeded(
