@@ -3259,10 +3259,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     : null) ??
                   listingGraderRef.current ??
                   sessionGraderRef.current;
+            let verifyRes: UnifiedBatchListResponse | null = null;
             let verifiedGrader: string | null = null;
             if (secret) {
               try {
-                const verifyRes = await read<UnifiedBatchListResponse>(
+                verifyRes = await read<UnifiedBatchListResponse>(
                   listPath,
                   secret,
                   labelRequestInit(null),
@@ -3277,7 +3278,21 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                 verifiedGrader = null;
               }
             }
-            if (!verifiedGrader || !expectedOwner || verifiedGrader !== expectedOwner) {
+            const sessionChangedDuringVerify =
+              activeSecret.current !== secret ||
+              (listingGraderRef.current !== null &&
+                expectedOwner !== null &&
+                listingGraderRef.current !== expectedOwner);
+            if (
+              sessionChangedDuringVerify ||
+              !verifiedGrader ||
+              !expectedOwner ||
+              verifiedGrader !== expectedOwner
+            ) {
+              if (isPrivateDraft && sessionChangedDuringVerify) {
+                blockPrivateDraft();
+                return;
+              }
               detailRequest.current += 1;
               summaryRequest.current += 1;
               saveRequest.current += 1;
@@ -3287,6 +3302,57 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               setBatchDetail(null);
               setStage("intro");
               setError("Account changed. Reopen this set from your inbox.");
+              void loadBatches(null, { preserveError: true });
+              return;
+            }
+            const verifyEntry = (verifyRes?.batches ?? []).find(
+              (b) => b.batch_id === batchDetail.batch_id,
+            );
+            const expectedCompleted = batchDetail.already_completed + itemIdx;
+            if (isPrivateDraft) {
+              const priorMax = getMaxPrivateDraftProgress(expectedOwner, batchDetail.batch_id);
+              const sameGraderListed =
+                listedProgressGraderRef.current === expectedOwner
+                  ? listedProgressByBatchRef.current.get(batchDetail.batch_id)
+                  : undefined;
+              const highestSeen = Math.max(
+                expectedCompleted,
+                priorMax?.completed_count ?? 0,
+                sameGraderListed?.completed_count ?? 0,
+              );
+              if (verifyEntry) {
+                recordPrivateDraftProgress(
+                  expectedOwner,
+                  batchDetail.batch_id,
+                  verifyEntry.completed_count,
+                  verifyEntry.total_items,
+                );
+              }
+              if (
+                !verifyEntry ||
+                verifyEntry.total_items !== batchDetail.total_items ||
+                verifyEntry.completed_count >= verifyEntry.total_items ||
+                verifyEntry.completed_count !== expectedCompleted ||
+                verifyEntry.completed_count < highestSeen
+              ) {
+                blockPrivateDraft();
+                return;
+              }
+            } else if (
+              !verifyEntry ||
+              verifyEntry.total_items !== batchDetail.total_items ||
+              verifyEntry.completed_count >= verifyEntry.total_items ||
+              verifyEntry.completed_count > expectedCompleted
+            ) {
+              detailRequest.current += 1;
+              summaryRequest.current += 1;
+              saveRequest.current += 1;
+              inFlightDetailBatchIdRef.current = null;
+              openedSecretRef.current = null;
+              setSaving(false);
+              setBatchDetail(null);
+              setStage("intro");
+              setError("This set changed. Reopen it from the inbox.");
               void loadBatches(null, { preserveError: true });
               return;
             }
@@ -3306,7 +3372,10 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               }),
             sleep,
             startWait,
-            () => thisSave === saveRequest.current && matchesOriginalPrivateDraftIdentity(),
+            () =>
+              thisSave === saveRequest.current &&
+              activeSecret.current === secret &&
+              matchesOriginalPrivateDraftIdentity(),
           );
         }
         clearNotice();

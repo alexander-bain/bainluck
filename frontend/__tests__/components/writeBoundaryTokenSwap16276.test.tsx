@@ -430,4 +430,219 @@ describe("#16276 write-boundary account verification on token change", () => {
     });
     await flush(2);
   });
+
+  it("blocks obsolete private draft reported by the verification read on same-account renewal and preserves note (Checker 7903916432)", async () => {
+    const PD_BATCH_ID = "label-drafts-test-50";
+    const makePdDetail = (completed: number) => ({
+      batch_id: PD_BATCH_ID,
+      surface: SURFACE,
+      question_kind: "keep_fix_drop",
+      title: "Daily drafts · test-50",
+      short_label: "Daily drafts",
+      total_items: 50,
+      completed_count: completed,
+      already_completed: completed,
+      example_count: 0,
+      used_for: "Private test.",
+      start_here: true,
+      grader: "user:101",
+      examples: [],
+      instructions: [],
+      choices: CHOICES,
+      items: Array.from({ length: 50 - completed }, (_, i) => ({
+        item_key: `draft-item-${completed + i + 1}`,
+        position: completed + i + 1,
+        kind: "keep_fix_drop",
+        prompt: "Rate this card.",
+        card: {
+          title: `Will Harbor Club ${completed + i + 1} announce a new arena?`,
+          category: "sports",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: null,
+        },
+      })),
+    });
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    const cases = [
+      { completed: 0, verifyBatches: [] },
+      { completed: 0, verifyBatches: [{ batch_id: PD_BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: 50, example_count: 0, used_for: "Private test.", start_here: true }] },
+      { completed: 0, verifyBatches: [{ batch_id: PD_BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: 1, example_count: 0, used_for: "Private test.", start_here: true }] },
+      { completed: 24, verifyBatches: [{ batch_id: PD_BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: 25, example_count: 0, used_for: "Private test.", start_here: true }] },
+    ];
+
+    for (const c of cases) {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      mockAuth.secret = "tok-acct-1";
+      let returnObsoleteOnVerify = false;
+      let holdBg = false;
+      let held: Array<() => void> = [];
+      read.mockImplementation(async (url: string, token?: string) => {
+        if (url === batchDetailPath(PD_BATCH_ID) || url.includes(`/batch/${PD_BATCH_ID}`)) {
+          return makePdDetail(c.completed);
+        }
+        if (url.includes("/api/admin/ranking/label/batches") && token === "tok-acct-1-renewed") {
+          if (holdBg) {
+            holdBg = false;
+            return new Promise((resolve) => {
+              held.push(() =>
+                resolve({
+                  grader: "user:101",
+                  batches: [{ batch_id: PD_BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: c.completed, example_count: 0, used_for: "Private test.", start_here: true }],
+                }),
+              );
+            });
+          }
+          if (returnObsoleteOnVerify) {
+            return { grader: "user:101", batches: c.verifyBatches };
+          }
+        }
+        return {
+          grader: "user:101",
+          batches: [{ batch_id: PD_BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: c.completed, example_count: 0, used_for: "Private test.", start_here: true }],
+        };
+      });
+
+      window.history.replaceState({}, "", `/grade/label?batch=${PD_BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+      );
+      await act(async () => { openBtn?.click(); });
+      await flush(10);
+      for (let i = 0; i < 4; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+        );
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(6);
+      }
+      const addLink = container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement | null;
+      if (addLink) { await act(async () => { addLink.click(); }); await flush(4); }
+      const noteInput = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+      await act(async () => { setInputValue(noteInput, "Keep this note"); });
+
+      // Same-account token renewal with background refresh held; verification read returns obsolete batch
+      holdBg = true;
+      returnObsoleteOnVerify = true;
+      mockAuth.secret = "tok-acct-1-renewed";
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(4);
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(10);
+      expect(write).toHaveBeenCalledTimes(0);
+      expect(noteInput.value).toBe("Keep this note");
+      expect(container.textContent).toContain("Could not verify your account for this set. Reload the inbox before saving.");
+      await act(async () => { for (const fn of held) fn(); });
+      await flush(2);
+    }
+  });
+
+  it("blocks write when a second renewal and newer different-grader inbox arrive while verification read is held (Checker 7903916432)", async () => {
+    const PD_BATCH_ID = "label-drafts-test-race";
+    const pdBatchSummary = {
+      batch_id: PD_BATCH_ID,
+      surface: SURFACE,
+      question_kind: "keep_fix_drop",
+      title: "Daily drafts · race",
+      short_label: "Daily drafts",
+      total_items: 50,
+      completed_count: 0,
+      example_count: 0,
+      used_for: "Private test.",
+      start_here: true,
+    };
+    const pdDetail = {
+      ...pdBatchSummary,
+      already_completed: 0,
+      grader: "user:101",
+      examples: [],
+      instructions: [],
+      choices: CHOICES,
+      items: [
+        {
+          item_key: "draft-race-1",
+          position: 1,
+          kind: "keep_fix_drop",
+          prompt: "Rate this card.",
+          card: {
+            title: "Will Harbor Club host a winter race?",
+            category: "sports",
+            date_line: "",
+            layout: "bare",
+            preview_rows: [],
+            what_to_check: [],
+            footer_note: null,
+          },
+        },
+      ],
+    };
+
+    let holdToken = "";
+    let heldVerify: ((v: unknown) => void) | null = null;
+    read.mockImplementation(async (url: string, token?: string) => {
+      if (url === batchDetailPath(PD_BATCH_ID) || url.includes(`/batch/${PD_BATCH_ID}`)) {
+        return pdDetail;
+      }
+      if (url.includes("/api/admin/ranking/label/batches") && token === holdToken) {
+        return new Promise((resolve) => {
+          heldVerify = resolve;
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/batches") && token === "tok-acct-2-after") {
+        return { grader: "user:202", batches: [pdBatchSummary] };
+      }
+      return { grader: "user:101", batches: [pdBatchSummary] };
+    });
+
+    window.history.replaceState({}, "", `/grade/label?batch=${PD_BATCH_ID}`);
+    await act(async () => { root!.render(React.createElement(LabelPage)); });
+    await flush(10);
+    const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      (b.textContent?.trim() ?? "").startsWith("Start cards"),
+    );
+    await act(async () => { openBtn?.click(); });
+    await flush(10);
+    for (let i = 0; i < 4; i++) {
+      const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+      );
+      if (!sb) break;
+      await act(async () => { sb.click(); });
+      await flush(6);
+    }
+
+    // First renewal holds verification read on click
+    holdToken = "tok-acct-1-renewed";
+    mockAuth.secret = "tok-acct-1-renewed";
+    await act(async () => { root!.render(React.createElement(LabelPage)); });
+    await flush(4);
+    await act(async () => { clickButton(container, "Keep"); });
+    await flush(4);
+    expect(write).toHaveBeenCalledTimes(0);
+
+    // While verification read is held, second renewal swaps to account 2 and newer inbox resolves user:202
+    holdToken = "";
+    mockAuth.secret = "tok-acct-2-after";
+    await act(async () => { root!.render(React.createElement(LabelPage)); });
+    await flush(8);
+
+    // Release the OLD matching user:101 verification reply -> MUST send 0 POSTs
+    await act(async () => {
+      heldVerify?.({ grader: "user:101", batches: [pdBatchSummary] });
+    });
+    await flush(10);
+    expect(write).toHaveBeenCalledTimes(0);
+  });
 });
