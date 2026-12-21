@@ -614,6 +614,8 @@ def test_source_family_retrieval_has_equal_denominators(monkeypatch):
     assert summary["families"] == 5
     assert summary["pool"] == 10
     assert summary["arms"]["dense"]["hits"] == 5
+    assert summary["arms"]["dense_then_blend"]["first"] == 5
+    assert audit.family_retrieval(None, k=2, alternate=True)["arms"]["dense_then_blend"]["hits"] == 5
     assert summary["expected_random_hits"] == pytest.approx(5 / 9)
     rows.reverse()
     assert audit.family_retrieval(None, k=1) == summary

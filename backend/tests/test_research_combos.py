@@ -349,7 +349,7 @@ def test_alias_exposure_cap_all_24_proposal_orders(db, monkeypatch, names, seman
         monkeypatch.setattr(
             combo_engine,
             "_frame_candidates" if semantics else "_legacy_candidates",
-            lambda *args, result=ordered: result,
+            lambda *args, result=ordered, **kwargs: result,
         )
         ranked_cards = generate_and_rank_combinations(
             db, require_semantics=semantics, top_k=3
@@ -505,3 +505,47 @@ def test_scout_recovers_nearest_cross_predicate_outside_local_price_window():
 
     expected = ["49", *map(str, range(3, 11))]
     assert neighbors(rows) == neighbors(rows[::-1]) == expected
+
+
+def test_parallel_neighbors_reorder_only_the_nearest_five():
+    from tools.research_loop.parallel_neighbors import parallel_neighbors
+
+    # The exact member text outside the shortlist must not displace an in-pool candidate.
+    bucket = [
+        {
+            "atom_id": str(i),
+            "canonical_proposition": "event type"
+            if i in (0, 2, 6)
+            else f"unrelated {i}",
+            "_vector": [1.0, i * 0.1],
+        }
+        for i in range(7)
+    ]
+
+    def lookup(rows):
+        return {
+            a["atom_id"]: [b["atom_id"] for b in rest]
+            for a, rest in parallel_neighbors(rows)
+        }
+
+    result = lookup(bucket)
+    assert result == lookup(list(reversed(bucket)))
+    assert result["0"][0] == "2"
+    assert sorted(result["0"]) == list("12345")
+    assert all(
+        a not in others and len(set(others)) == 5 for a, others in result.items()
+    )
+
+
+def test_retain_best_parallel_candidate_per_new_subject():
+    from tools.research_loop.combo_engine import _retain_parallel
+
+    def entry(priority, *subjects):
+        return priority, 0.8, [{"primary_entity": s} for s in subjects]
+
+    pool = {
+        ("a", "b"): entry(3, "X", "Y"),
+        ("c", "d"): entry(2, "Y", "x."),
+        ("e", "f"): entry(1, "Z", "W"),
+    }
+    assert list(_retain_parallel(pool, 2)) == [("a", "b"), ("e", "f")]

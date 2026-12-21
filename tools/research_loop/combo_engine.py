@@ -1568,7 +1568,25 @@ def _frame_match(generator, members):
     return True
 
 
-def _frame_candidates(atoms, single_scores, g6_proposals):
+def _retain_parallel(pool, limit=500):
+    """Give an unseen subject its best group before adding more variations."""
+    if len(pool) <= limit:
+        return pool
+    seen = set()
+    leaders, repeats = [], []
+    for ids, value in sorted(pool.items(), key=lambda it: (-it[1][0], it[0])):
+        subjects = {s for a in value[2] for s in subject_tokens(a)}
+        if subjects - seen:
+            leaders.append((ids, value))
+            seen.update(subjects)
+        else:
+            repeats.append((ids, value))
+        if len(leaders) == limit:
+            break
+    return dict((leaders + repeats)[:limit])
+
+
+def _frame_candidates(atoms, single_scores, g6_proposals, *, hybrid=True):
     """Slot joins and dense retrieval. Bound both fan-out and retained proposals."""
     by_id = {a["atom_id"]: a for a in atoms}
     index = defaultdict(list)
@@ -1602,37 +1620,51 @@ def _frame_candidates(atoms, single_scores, g6_proposals):
         )
         pool[ids] = (priority, cohesion, group)
         if len(pool) >= 1000:
-            best[gen] = dict(heapq.nlargest(500, pool.items(), key=lambda kv: kv[1][0]))
+            if hybrid and gen.startswith("G1"):
+                best[gen] = _retain_parallel(pool)
+            else:
+                best[gen] = dict(heapq.nlargest(500, pool.items(), key=lambda kv: kv[1][0]))
 
     for (gen, _), bucket in index.items():
         if len(bucket) < 2:
             continue
-        # Local windows over the probability ordering keep the search bounded
-        # even in very large cohorts. Rank slot-compatible neighbors by cosine.
+        # Keep the close-probability search. For parallel lineups also
+        # search across the cohort, even when the closest analogy is far
+        # away in price. Replaying an earlier research panel is immutable.
         bucket.sort(key=lambda a: (_atom_prob(a), a["atom_id"]))
-        for i, a in enumerate(bucket[:-1]):
-            neighbors = bucket[i + 1 : i + 5]
-            if gen.startswith("G1"):
-                neighbors.sort(key=lambda b: -_cosine(a, b))
-                group = [a]
-                for b in neighbors:
-                    relation = gen
-                    if (
-                        gen == "G1_parallel_family"
-                        and len({m["atom_kind"] for m in [*group, b]}) > 1
-                    ):
-                        relation = "G1b_cross_format"
-                    if not _frame_match(relation, group + [b]):
-                        continue
-                    if not _all_pairs_valid(
-                        [*group, b], allow_parallel_same_predicate=True
-                    ):
-                        continue
-                    group.append(b)
-                    propose(relation, list(group))
-            else:
+        windows = ((a, bucket[i + 1 : i + 5]) for i, a in enumerate(bucket[:-1]))
+        if not gen.startswith("G1"):
+            for a, neighbors in windows:
                 for b in neighbors:
                     propose(gen, [a, b])
+            continue
+        local = (
+            (a, sorted(neighbors, key=lambda b: -_cosine(a, b)))
+            for a, neighbors in windows
+        )
+        extended = ()
+        if hybrid and len(bucket) > 2:
+            from .parallel_neighbors import parallel_neighbors
+            extended = parallel_neighbors(bucket)
+        for a, neighbors in itertools.chain(local, extended):
+            group = [a]
+            for b in neighbors:
+                if len(group) == 5:
+                    break
+                relation = gen
+                if (
+                    gen == "G1_parallel_family"
+                    and len({m["atom_kind"] for m in [*group, b]}) > 1
+                ):
+                    relation = "G1b_cross_format"
+                if not _frame_match(relation, group + [b]):
+                    continue
+                if not _all_pairs_valid(
+                    [*group, b], allow_parallel_same_predicate=True
+                ):
+                    continue
+                group.append(b)
+                propose(relation, list(group))
     for a, b in _dense_neighbors(atoms):
         propose("G6_llm_scout", [a, b])
     for prop in g6_proposals or []:
@@ -1643,6 +1675,8 @@ def _frame_candidates(atoms, single_scores, g6_proposals):
 
     results = []
     for gen, pool in best.items():
+        if hybrid and gen.startswith("G1"):
+            pool = _retain_parallel(pool)
         for _, cohesion, members in heapq.nlargest(
             500, pool.values(), key=lambda x: x[0]
         ):
@@ -1707,7 +1741,9 @@ def semantic_shortlist(
     if limit <= 0:
         return []
     reserved = min(12, limit // 5)
-    proposals = _rank_atoms(atoms, require_semantics=True, top_k=limit)
+    proposals = _rank_atoms(
+        atoms, require_semantics=True, top_k=limit, hybrid=not development_panel
+    )
     if not reserved or not proposals:
         return proposals
     # Protect a core of anchors before filling the tail. Reserving every
@@ -1831,6 +1867,7 @@ def _rank_atoms(
     single_scores=None,
     g6_proposals=None,
     require_semantics=True,
+    hybrid=True,
 ):
     if len(all_atoms) < 2:
         return []
@@ -1841,7 +1878,7 @@ def _rank_atoms(
     if single_scores:
         single_scores = _SingleScores(single_scores)
     if require_semantics:
-        candidates = _frame_candidates(rep_atoms, single_scores, g6_proposals)
+        candidates = _frame_candidates(rep_atoms, single_scores, g6_proposals, hybrid=hybrid)
     else:
         candidates = _legacy_candidates(
             rep_atoms, atom_map, single_scores, g6_proposals
