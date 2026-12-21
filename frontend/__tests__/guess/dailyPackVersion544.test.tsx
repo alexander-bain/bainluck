@@ -6948,7 +6948,7 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
               step_times: targetRow.step_times,
               meta_json: { source: "device", pack_version: "pv-a", group_code: groupR },
               answers: targetSync.answers,
-              completed_at: "2026-12-21T12:00:00Z",
+              completed_at: `${PACK_DAY.id}T12:00:00Z`,
             },
             games: [],
           });
