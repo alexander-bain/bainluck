@@ -3774,8 +3774,21 @@ export default function ChanceGame({
     boardEntryIdRef.current = null;
     setBoardEntryKey(null);
     boardEntryKeyRef.current = null;
+    for (const [gCode, entry] of Object.entries(groupEntriesRef.current)) {
+      if (entry.ownerUid) {
+        rememberOwnedGroupReceipt(entry.ownerUid, gCode, entry);
+      }
+    }
     setGroupEntries({});
     groupEntriesRef.current = {};
+    setJoinedGroups([]);
+    joinedGroupsRef.current = [];
+    setSavedEntryIds({});
+    const starterUid = latestAuthRef.current?.isAuthenticated
+      ? (latestAuthRef.current.user?.uid || "signed-in")
+      : null;
+    resultOwnerUidRef.current = starterUid;
+    setResultOwnerUid(starterUid);
     setRenameBusy(false);
     setRenameError(null);
     savedKeysRef.current.clear();
@@ -3801,7 +3814,7 @@ export default function ChanceGame({
       is_legacy_pack: isLegacyPack,
     });
     setGame((g) => ({ phase: "play", index: 0, turn: 0, here: all.map((n) => emptyEntry(pack, n, "here")), link: g.link }));
-  }, [cleanDraftName, nameDraft, names, storedEntries, game.link, pack, groupCode, isLegacyPack, effectiveReturnStage]);
+  }, [cleanDraftName, nameDraft, names, storedEntries, game.link, pack, groupCode, isLegacyPack, effectiveReturnStage, rememberOwnedGroupReceipt]);
 
   const carryOn = useCallback(() => {
     if (!saved) return;
@@ -3857,8 +3870,18 @@ export default function ChanceGame({
     setNames([]);
     setJoinedGroups([]);
     joinedGroupsRef.current = [];
+    for (const [gCode, entry] of Object.entries(groupEntriesRef.current)) {
+      if (entry.ownerUid) {
+        rememberOwnedGroupReceipt(entry.ownerUid, gCode, entry);
+      }
+    }
     setGroupEntries({});
     groupEntriesRef.current = {};
+    const starterUid = latestAuthRef.current?.isAuthenticated
+      ? (latestAuthRef.current.user?.uid || "signed-in")
+      : null;
+    resultOwnerUidRef.current = starterUid;
+    setResultOwnerUid(starterUid);
     setSavedEntryIds({});
     setPublicBoard(null);
     setShowStartBoard(false);
@@ -3880,7 +3903,7 @@ export default function ChanceGame({
     setBetCheckStage("hidden");
     setBetCheckAnswer(null);
     setGame((g) => ({ ...FRESH, link: g.link }));
-  }, [pack.id, packVersion]);
+  }, [pack.id, packVersion, rememberOwnedGroupReceipt]);
 
   const restartAfterPackChange = useCallback(() => {
     startOver();
@@ -3914,8 +3937,18 @@ export default function ChanceGame({
     setNames([]);
     setJoinedGroups([]);
     joinedGroupsRef.current = [];
+    for (const [gCode, entry] of Object.entries(groupEntriesRef.current)) {
+      if (entry.ownerUid) {
+        rememberOwnedGroupReceipt(entry.ownerUid, gCode, entry);
+      }
+    }
     setGroupEntries({});
     groupEntriesRef.current = {};
+    const starterUid = latestAuthRef.current?.isAuthenticated
+      ? (latestAuthRef.current.user?.uid || "signed-in")
+      : null;
+    resultOwnerUidRef.current = starterUid;
+    setResultOwnerUid(starterUid);
     setSavedEntryIds({});
     setPublicBoard(null);
     setShowStartBoard(false);
@@ -3952,7 +3985,7 @@ export default function ChanceGame({
       ],
     }));
     window.scrollTo(0, 0);
-  }, [isToday, isLegacyPack, boardNickname, boardEntryId, game.here, rememberOwnEntryIds, pack.id, packVersion, restartAfterPackChange]);
+  }, [isToday, isLegacyPack, boardNickname, boardEntryId, game.here, rememberOwnEntryIds, rememberOwnedGroupReceipt, pack.id, packVersion, restartAfterPackChange]);
 
   const lockIn = useCallback(() => {
     if (draft === null || !isValidGuess(card, draft)) return;
@@ -5369,6 +5402,18 @@ export default function ChanceGame({
             here: [emptyEntry(pack, "You", "here")],
             link: currentGame.link,
           };
+          for (const [gCode, entry] of Object.entries(groupEntriesRef.current)) {
+            if (entry.ownerUid) {
+              rememberOwnedGroupReceipt(entry.ownerUid, gCode, entry);
+            }
+          }
+          groupEntriesRef.current = {};
+          setGroupEntries({});
+          joinedGroupsRef.current = [];
+          setJoinedGroups([]);
+          savedKeysRef.current.clear();
+          setSavedEntryIds({});
+          autoSubmittedRef.current = null;
           resultOwnerUidRef.current = null;
           setResultOwnerUid(null);
           hydratedFromAccountRef.current = false;

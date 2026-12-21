@@ -6359,4 +6359,133 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
     });
     expect(saved?.here.find((p) => p.name === "Devon")?.entryId).toBe(802);
   });
+
+  it("EMPTY_SECOND_ACCOUNT_START_FRESH_SUBMITS_SAME_GROUP: clears old joinedGroups on empty second account so starting fresh submits to the same group while preserving account 1's receipt", async () => {
+    const groupC = "grp_sf_c544";
+    const e1 = makeCompletedEntry(PACK_DAY, "You");
+    const row1 = {
+      entry_id: 301,
+      nickname: "MayaOne",
+      answers: e1.guesses as number[],
+      step_times: e1.times.map((t) => Math.round(t)),
+      points: totalPoints(PACK_DAY, e1),
+      step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, e1, s).points),
+      total_time_seconds: e1.times.reduce((a, t) => a + Math.round(t), 0),
+    };
+
+    saveGame({
+      packId: PACK_DAY.id,
+      packVersion: "pv-a",
+      groupCode: groupC,
+      joinedGroups: [groupC],
+      groupEntries: {
+        [groupC]: { entryId: 301, entryKey: "k-c-301", nickname: "MayaOne", answers: e1.guesses as number[], ownerUid: "acct-sf-1" },
+      },
+      groupEntriesByOwner: {
+        "acct-sf-1": {
+          [groupC]: { entryId: 301, entryKey: "k-c-301", nickname: "MayaOne", answers: e1.guesses as number[], ownerUid: "acct-sf-1" },
+        },
+      },
+      resultOwnerUid: "acct-sf-1",
+      boardEntryId: 301,
+      boardEntryKey: "k-c-301",
+      boardNickname: "MayaOne",
+      phase: "results",
+      index: PACK_DAY.cards.length - 1,
+      turn: 0,
+      here: [{ ...e1, entryId: 301 }],
+      link: [],
+    });
+
+    const submittedToC: Array<Record<string, unknown>> = [];
+    mockAuthState = {
+      ...mockAuthState,
+      isAuthenticated: true,
+      user: { uid: "acct-sf-2", email: "sf2@example.com" },
+      getToken: jest.fn(async () => "tok-sf-2"),
+    };
+    global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("/api/guess/me/games") && init?.method === "POST") {
+        return mockJsonResponse(200, { results: [{ status: "saved" }] });
+      }
+      if (u.includes("/api/guess/me/games")) {
+        return mockJsonResponse(200, { day_pt: PACK_DAY.id, daily_played: false, daily_streak: 0, daily_game: null, games: [] });
+      }
+      if (u.includes(`/api/guess/groups/${groupC}/entries`) && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        submittedToC.push(body);
+        const submittedEntry = {
+          ...e1,
+          guesses: body.answers as number[],
+          times: body.step_times as number[],
+        };
+        const row2 = {
+          entry_id: 402,
+          nickname: String(body.nickname),
+          answers: body.answers as number[],
+          step_times: body.step_times as number[],
+          points: totalPoints(PACK_DAY, submittedEntry),
+          step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, submittedEntry, s).points),
+          total_time_seconds: (body.step_times as number[]).reduce((a, t) => a + t, 0),
+        };
+        return mockJsonResponse(201, { day: PACK_DAY.id, edition_code: PACK_DAY.code, group_code: groupC, pack_version: "pv-a", entry_id: 402, entry_key: "k-c-402", me: row2, entries: [row1, row2] });
+      }
+      if (u.includes(`/api/guess/groups/${groupC}`)) {
+        return mockJsonResponse(200, { day: PACK_DAY.id, edition_code: PACK_DAY.code, group_code: groupC, pack_version: "pv-a", entries: [row1] });
+      }
+      return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+    }) as unknown as typeof global.fetch;
+
+    await act(async () => {
+      root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupC} />);
+    });
+    await flushUi(10);
+
+    // Resets to clean start screen; start fresh and complete all cards.
+    saveBetCheckAnswer("no");
+    const startBtn = host.querySelector('[data-testid="start-button"]') as HTMLButtonElement | null;
+    expect(startBtn).not.toBeNull();
+    await act(async () => {
+      startBtn!.click();
+    });
+    await flushUi(4);
+
+    for (let i = 0; i < PACK_DAY.cards.length; i += 1) {
+      const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
+      if (tapZero) {
+        await act(async () => {
+          tapZero.click();
+        });
+      }
+      await act(async () => {
+        (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement | null)?.click();
+      });
+      await flushUi(3);
+      const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
+      if (nextBtn) {
+        await act(async () => {
+          nextBtn.click();
+        });
+        await flushUi(3);
+      }
+      const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement | null;
+      if (roundBtn) {
+        await act(async () => {
+          roundBtn.click();
+        });
+        await flushUi(3);
+      }
+    }
+    await flushUi(12);
+
+    expect(submittedToC).toHaveLength(1);
+    const saved = loadGame(PACK_DAY);
+    expect(saved?.groupEntries?.[groupC]).toMatchObject({ entryId: 402, ownerUid: "acct-sf-2" });
+    expect(saved?.groupEntriesByOwner?.["acct-sf-1"]?.[groupC]).toMatchObject({
+      entryId: 301,
+      entryKey: "k-c-301",
+      ownerUid: "acct-sf-1",
+    });
+  });
 });
