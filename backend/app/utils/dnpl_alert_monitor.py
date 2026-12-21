@@ -604,13 +604,21 @@ local function healthy_clears_active_outage(cur_st, nxt_st)
         iso_key(c_src.last_failure_at) ~= nil
         or iso_key(c_src.receipt_recovery_after) ~= nil
       ) or false
-      if cur_st.outage_category == 'active_market_silence'
+      local c_src_silence_failed = (c_src ~= nil and c_src.active_silence_failed == true)
+      local quiet_idle_cat = (
+        cur_st.outage_category == 'active_market_silence'
+        or cur_st.outage_category == 'preview_errors'
+        or cur_st.outage_category == 'authority_refused'
+      )
+      if quiet_idle_cat
+         and not c_src_silence_failed
          and not src_own_floor
          and rfl_k == nil
          and rfr_k == nil
          and n_src.quiet_idle_ok == true then
         -- Unaffected idle venue (0 active live markets, quiet_period_ok) need not
-        -- publish a post-outage blend to clear another venue's active_market_silence.
+        -- publish a post-outage blend to clear another venue's active_market_silence,
+        -- preview_errors, or authority_refused outage.
       else
         local ws = iso_key(n_src.clean_window_start)
         local pa = iso_key(n_src.clean_published_at)
@@ -997,7 +1005,8 @@ def _healthy_clears_active_outage(existing: dict[str, Any], incoming: dict[str, 
             or _parse_iso_dt(c_src.get("receipt_recovery_after")) is not None
         )
         if (
-            existing.get("outage_category") == "active_market_silence"
+            existing.get("outage_category") in _QUIET_IDLE_CLEARABLE_CATEGORIES
+            and not (c_src is not None and c_src.get("active_silence_failed") is True)
             and not src_own_floor
             and rfl_dt is None
             and rfr_dt is None
@@ -2649,12 +2658,15 @@ def _evaluate_source(
     ]
     required_after = max(floor_candidates) if floor_candidates else None
     if (
-        outage_category == "active_market_silence"
+        outage_category in _QUIET_IDLE_CLEARABLE_CATEGORIES
+        and not prev_active_silence
         and quiet_period_ok
         and active_live_markets == 0
         and prev_last_failure_at is None
         and prev_receipt_recovery_after is None
         and source_stop_at is None
+        and effective_rejected_future_live_at is None
+        and effective_rejected_future_receipt_at is None
     ):
         required_after = None
     if required_after is not None:
@@ -3013,6 +3025,11 @@ _NON_STOP_WARNING_CATEGORIES = frozenset({
     "stale_receipt",
     "unavailable_evidence",
     "active_market_silence",
+})
+_QUIET_IDLE_CLEARABLE_CATEGORIES = frozenset({
+    "active_market_silence",
+    "preview_errors",
+    "authority_refused",
 })
 _ESCALATION_OVER_PREVIEW_ERRORS_ORDER = (
     "conflict_stop_outlasts_live",
