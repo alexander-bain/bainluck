@@ -194,7 +194,7 @@ final class TasteArenaViewModel: ObservableObject {
         errorMessage = nil
         defer { submitting = false }
 
-        let elapsedMs = max(0, Int(Date().timeIntervalSince(duelStartedAt) * 1000))
+        let elapsedMs = min(600_000, max(0, Int(Date().timeIntervalSince(duelStartedAt) * 1000)))
         let payload = TasteArenaTurnRequest(
             duelId: duel.duelId,
             cardAId: duel.cardA.id,

@@ -199,6 +199,8 @@ interface TasteArenaDuelProps {
   result: TurnResponse | null;
   submitting: boolean;
   loadingNext?: boolean;
+  undoing?: boolean;
+  nextLoadFailed?: boolean;
   hotkeysDisabled?: boolean;
   canGoBack?: boolean;
   isRevising?: boolean;
@@ -221,6 +223,8 @@ export default function TasteArenaDuel({
   result,
   submitting,
   loadingNext = false,
+  undoing = false,
+  nextLoadFailed = false,
   hotkeysDisabled = false,
   canGoBack = false,
   isRevising = false,
@@ -233,7 +237,8 @@ export default function TasteArenaDuel({
   onBack,
 }: TasteArenaDuelProps) {
   const [selectedVerdict, setSelectedVerdict] = useState<DuelVerdict | null>(priorVerdict);
-  const inputsDisabled = submitting || loadingNext;
+  const inputsDisabled = submitting || loadingNext || undoing;
+  const backDisabled = submitting || undoing;
   const verdictLocked = Boolean(result) && !isRevising;
 
   useEffect(() => {
@@ -242,7 +247,7 @@ export default function TasteArenaDuel({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (hotkeysDisabled || submitting) return;
+      if (hotkeysDisabled || submitting || undoing) return;
       if (typeof document !== "undefined" && document.querySelector('[role="dialog"][aria-modal="true"]')) {
         return;
       }
@@ -277,7 +282,7 @@ export default function TasteArenaDuel({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [canGoBack, hotkeysDisabled, loadingNext, onBack, onSubmitVerdict, submitting, verdictLocked]);
+  }, [canGoBack, hotkeysDisabled, loadingNext, onBack, onSubmitVerdict, submitting, undoing, verdictLocked]);
 
   const bothGuessed = guessA !== null && guessB !== null;
 
@@ -315,7 +320,7 @@ export default function TasteArenaDuel({
             {canGoBack && onBack ? (
               <button
                 type="button"
-                disabled={submitting}
+                disabled={backDisabled}
                 data-testid="back-duel-btn"
                 onClick={onBack}
                 className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-surface-border bg-surface-elevated px-3 py-1 text-xs font-semibold text-text-primary transition-colors hover:border-accent-brand disabled:opacity-50"
@@ -429,11 +434,12 @@ export default function TasteArenaDuel({
             )}
             <button
               type="button"
+              disabled={inputsDisabled}
               data-testid="next-duel-btn"
               onClick={onNextDuel}
-              className="min-h-[42px] rounded-lg bg-accent-brand px-5 py-2 text-sm font-semibold text-text-inverse transition-opacity hover:opacity-90"
+              className="min-h-[42px] rounded-lg bg-accent-brand px-5 py-2 text-sm font-semibold text-text-inverse transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Next duel →
+              {nextLoadFailed ? "Retry next duel →" : "Next duel →"}
             </button>
           </div>
         )}
