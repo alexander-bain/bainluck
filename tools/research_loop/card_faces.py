@@ -137,6 +137,20 @@ def _row(label, pct=None, value=None):
     return {"label": label, "percent": pct, "display_value": value}
 
 
+def _presentation(category, rows):
+    """Use the installed draft contract, never probe a live endpoint."""
+    from app.services.private_card_drafts import Card
+
+    if not {"source", "layout"} <= Card.model_fields.keys():
+        return {}
+    game = category.startswith("Daily · ")
+    binary = not game and [row["label"] for row in rows] == ["Yes", "No"]
+    return {
+        "source": "guess" if game else "discover",
+        "layout": "binary" if binary else "rows",
+    }
+
+
 def validate(face):
     if face["sub_text"] != "":
         raise ValueError("subtitle must be empty")
@@ -177,13 +191,19 @@ def validate(face):
         parsed = Card.model_validate(face)
     except ValueError:
         raise ValueError("invalid private card face") from None
-    if parsed.model_dump() != face:
+    if "layout" in face or "source" in face:
+        actual = {k: face.get(k) for k in ("source", "layout")}
+        if actual != _presentation(face["category"], rows):
+            raise ValueError("incorrect reader presentation")
+    # Optional fields added by a newer importer are not part of an older
+    # frozen payload. Never materialize their defaults on replay.
+    if parsed.model_dump(exclude_unset=True) != face:
         raise ValueError("import would alter card face")
     return face
 
 
 def compile_face(display, *, combo, frozen=True):
-    """Use source facts only. The import route creates the rows layout itself."""
+    """Use source facts and the supported Game or Discover presentation."""
     prompt = line(display["prompt"], frozen=frozen)
     if combo:
         members = display.get("member_titles")
@@ -245,6 +265,7 @@ def compile_face(display, *, combo, frozen=True):
             "date_line": date,
             "preview_rows": rows,
             "footer_note": footer,
+            **_presentation(name, rows),
         }
     )
 
@@ -360,5 +381,10 @@ def check_frozen_faces(conn, cards, excluded, batch):
                 expected = from_market(atom, legs)
             else:
                 expected = combo_face(shown["prompt"], shown["member_titles"], items)
+            if "source" not in face and "layout" not in face:
+                # A legacy face was frozen with implicit Game/rows defaults.
+                # Compare its original fields without changing the payload.
+                expected.pop("source", None)
+                expected.pop("layout", None)
             if face != expected:
                 raise ValueError("frozen card face changed")

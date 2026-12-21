@@ -2,7 +2,7 @@
 
 The two legacy build_* functions are pure rendering previews, never assignments.
 Only bound_payload binds a checked forecast to an E handoff.
-The import service supplies the rows layout on both reader surfaces.
+The compiler freezes only presentation fields supported by the installed importer.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ def _project(cards, batch_id, *, combo, frozen):
         parsed = Batch.model_validate(payload)
     except ValueError:
         raise ValueError("invalid private draft") from None
-    if parsed.model_dump() != payload:
+    if parsed.model_dump(exclude_unset=True) != payload:
         raise ValueError("draft import would alter frozen rows")
     if len(json.dumps(payload).encode()) > MAX_BYTES:
         raise ValueError("payload exceeds reader limit")

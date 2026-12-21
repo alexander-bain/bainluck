@@ -115,7 +115,19 @@ async def test_real_import_preserves_each_row_and_reveal():
             face = draft["card"]
             card = record["card"]
             assert card["title"] == face["prompt_text"] and card["headline"] is None
-            assert card["layout"] == "rows" and not face["sub_text"]
+            assert card["layout"] == face.get("layout", "rows") and not face["sub_text"]
+            if {"source", "layout"} <= inbox.Card.model_fields.keys():
+                game = face["category"].startswith("Daily · ")
+                binary = [r["label"] for r in face["preview_rows"]] == ["Yes", "No"]
+                assert (
+                    card["source"]
+                    == face["source"]
+                    == ("guess" if game else "discover")
+                )
+                assert face["layout"] == ("binary" if binary else "rows")
+                assert ("game card" in record["prompt"]) == game
+            else:
+                assert not {"source", "layout"}.intersection(face)
             for k in ("preview_rows", "category", "date_line", "footer_note"):
                 assert card[k] == face[k]
             assert all(
@@ -168,3 +180,37 @@ def test_real_labels_prices_and_no_research_instructions():
 def test_reject_meta_and_invalid_rows(changes):
     with pytest.raises(ValueError):
         compile_face({**WHOLE, **changes}, combo=True)
+
+
+def test_optional_presentation_does_not_rewrite_or_flip_old_faces(monkeypatch):
+    from typing import Literal
+    from tools.research_loop.card_faces import validate
+    from tools.research_loop.push_to_grade import _project
+
+    # Model the additive schema on checkouts predating E's inbox change.
+    class Extended(inbox.Card):
+        layout: Literal["rows", "binary"] | None = None
+        source: Literal["guess", "discover"] | None = None
+
+    original = compile_face(BINARY, combo=False)
+    legacy = {k: v for k, v in original.items() if k not in ("source", "layout")}
+    card = {
+        "card_id": "legacy",
+        "display": {"face": legacy, "prompt": legacy["prompt_text"]},
+    }
+    before = json.dumps(card, sort_keys=True)
+    monkeypatch.setattr(inbox, "Card", Extended)
+    face = compile_face(BINARY, combo=False)
+    assert (face["source"], face["layout"]) == ("discover", "binary")
+    group = compile_face(WHOLE, combo=True)
+    assert (group["source"], group["layout"]) == ("guess", "rows")
+    for wrong in (dict(face, source="guess"), dict(group, layout="binary")):
+        with pytest.raises(ValueError):
+            validate(wrong)
+    assert (
+        _project([card], "label-drafts-legacy", combo=False, frozen=True)["drafts"][0][
+            "card"
+        ]
+        == legacy
+    )
+    assert json.dumps(card, sort_keys=True) == before
