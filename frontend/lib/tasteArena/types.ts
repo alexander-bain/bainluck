@@ -45,6 +45,8 @@ export interface ArenaStateResponse {
 }
 
 export interface DuelCardOption {
+  index?: number;
+  id?: string;
   label: string;
 }
 
@@ -58,6 +60,8 @@ export interface DuelCard {
 }
 
 export interface RevealedOption {
+  index?: number;
+  id?: string;
   label: string;
   pct: number;
 }

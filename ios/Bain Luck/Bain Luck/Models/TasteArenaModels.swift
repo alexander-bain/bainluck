@@ -46,14 +46,41 @@ nonisolated struct TasteArenaStateResponse: Codable, Sendable, Equatable {
 }
 
 nonisolated struct TasteArenaCardOption: Codable, Sendable, Equatable, Identifiable {
+    let index: Int?
+    let optionId: String?
     let label: String
-    var id: String { label }
+
+    enum CodingKeys: String, CodingKey {
+        case index
+        case optionId = "id"
+        case label
+    }
+
+    var id: String {
+        if let optionId, !optionId.isEmpty { return optionId }
+        if let index { return "idx_\(index)" }
+        return label
+    }
 }
 
 nonisolated struct TasteArenaRevealedOption: Codable, Sendable, Equatable, Identifiable {
+    let index: Int?
+    let optionId: String?
     let label: String
     let pct: Int
-    var id: String { label }
+
+    enum CodingKeys: String, CodingKey {
+        case index
+        case optionId = "id"
+        case label
+        case pct
+    }
+
+    var id: String {
+        if let optionId, !optionId.isEmpty { return optionId }
+        if let index { return "idx_\(index)" }
+        return label
+    }
 }
 
 nonisolated struct TasteArenaDuelCard: Codable, Sendable, Equatable, Identifiable {
@@ -75,6 +102,7 @@ nonisolated struct TasteArenaNextDuelResponse: Codable, Sendable, Equatable {
 
 nonisolated enum TasteArenaGuessValue: Codable, Sendable, Equatable {
     case percent(Int)
+    case optionIndex(Int)
     case contender(String)
 
     init(from decoder: Decoder) throws {
@@ -96,6 +124,8 @@ nonisolated enum TasteArenaGuessValue: Codable, Sendable, Equatable {
         switch self {
         case .percent(let pct):
             try container.encode(pct)
+        case .optionIndex(let idx):
+            try container.encode(idx)
         case .contender(let label):
             try container.encode(label)
         }

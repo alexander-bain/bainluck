@@ -30,6 +30,13 @@ interface CompletedDuelSnapshot {
   result: TurnResponse;
 }
 
+interface StashedDuelSnapshot {
+  duel: NextDuelResponse;
+  guessA: number | string | null;
+  guessB: number | string | null;
+  selectedTags: IssueTag[];
+}
+
 export default function TasteArenaPage() {
   // Mandatory GA4 hooks BEFORE any conditional return.
   usePageTracking({ pageType: "admin_grade" });
@@ -49,7 +56,15 @@ export default function TasteArenaPage() {
 }
 
 function TasteArenaShell() {
-  const { secret, accessLevel } = useAdminAuth();
+  const { secret, accessLevel, email, mode } = useAdminAuth();
+  const secretRef = useRef(secret);
+  useEffect(() => {
+    secretRef.current = secret;
+  }, [secret]);
+  // Key initial arena fetch on stable account identity, NOT raw rotating token
+  // string, so focus/online token refresh never replaces the active duel.
+  const identityKey = `${mode ?? ""}:${accessLevel ?? ""}:${email ?? ""}`;
+
   const [arena, setArena] = useState<ArenaStateResponse | null>(null);
   const [duel, setDuel] = useState<NextDuelResponse | null>(null);
   const [guessA, setGuessA] = useState<number | string | null>(null);
@@ -68,7 +83,7 @@ function TasteArenaShell() {
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [previousTurn, setPreviousTurn] = useState<CompletedDuelSnapshot | null>(null);
   const [hasPreviousDuel, setHasPreviousDuel] = useState(false);
-  const [stashedNextDuel, setStashedNextDuel] = useState<NextDuelResponse | null>(null);
+  const [stashedNextDuel, setStashedNextDuel] = useState<StashedDuelSnapshot | null>(null);
   const [isRevising, setIsRevising] = useState(false);
   const [priorVerdict, setPriorVerdict] = useState<DuelVerdict | null>(null);
   const [loadingNext, setLoadingNext] = useState(false);
@@ -92,12 +107,12 @@ function TasteArenaShell() {
     setNextLoadFailed(false);
     setError(null);
     if (stashedNextDuel) {
-      setDuel(stashedNextDuel);
-      activeDuelIdRef.current = stashedNextDuel.duel_id;
+      setDuel(stashedNextDuel.duel);
+      activeDuelIdRef.current = stashedNextDuel.duel.duel_id;
+      setGuessA(stashedNextDuel.guessA);
+      setGuessB(stashedNextDuel.guessB);
+      setSelectedTags(stashedNextDuel.selectedTags);
       setStashedNextDuel(null);
-      setGuessA(null);
-      setGuessB(null);
-      setSelectedTags([]);
       setResult(null);
       setIsRevising(false);
       setPriorVerdict(null);
@@ -112,7 +127,7 @@ function TasteArenaShell() {
     try {
       const next = await adminFetchJSON<NextDuelResponse>(
         "/api/admin/taste-arena/next-duel",
-        secret,
+        secretRef.current,
         { cache: "no-store" },
       );
       if (gen !== nextDuelGenRef.current) return;
@@ -139,17 +154,17 @@ function TasteArenaShell() {
         setLoadingNext(false);
       }
     }
-  }, [secret, stashedNextDuel, submitting, undoing]);
+  }, [stashedNextDuel, submitting, undoing]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
     Promise.all([
-      adminFetchJSON<ArenaStateResponse>("/api/admin/taste-arena/state", secret, {
+      adminFetchJSON<ArenaStateResponse>("/api/admin/taste-arena/state", secretRef.current, {
         cache: "no-store",
       }),
-      adminFetchJSON<NextDuelResponse>("/api/admin/taste-arena/next-duel", secret, {
+      adminFetchJSON<NextDuelResponse>("/api/admin/taste-arena/next-duel", secretRef.current, {
         cache: "no-store",
       }),
     ])
@@ -158,6 +173,7 @@ function TasteArenaShell() {
         setArena(stateRes);
         setHasPreviousDuel(Boolean(stateRes.has_previous_duel));
         setDuel(duelRes);
+        activeDuelIdRef.current = duelRes.duel_id;
         duelStartRef.current = Date.now();
       })
       .catch((err) => {
@@ -170,7 +186,7 @@ function TasteArenaShell() {
     return () => {
       cancelled = true;
     };
-  }, [secret]);
+  }, [identityKey]);
 
   const handleToggleTag = (tag: IssueTag) => {
     setSelectedTags((prev) =>
@@ -190,7 +206,7 @@ function TasteArenaShell() {
       try {
         const res = await adminFetchJSON<TurnResponse>(
           "/api/admin/taste-arena/turn",
-          secret,
+          secretRef.current,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -241,7 +257,7 @@ function TasteArenaShell() {
         }
       }
     },
-    [duel, guessA, guessB, isRevising, loadingNext, result, secret, selectedTags, submitting, undoing],
+    [duel, guessA, guessB, isRevising, loadingNext, result, selectedTags, submitting, undoing],
   );
 
   const handleBack = useCallback(async () => {
@@ -263,7 +279,12 @@ function TasteArenaShell() {
     // Case 2: On a fresh next duel (or cancelled pending Next) — restore previous duel
     if (previousTurn) {
       if (duel && !result && !wasLoadingNext && previousTurn.duel.duel_id !== duel.duel_id) {
-        setStashedNextDuel(duel);
+        setStashedNextDuel({
+          duel,
+          guessA,
+          guessB,
+          selectedTags,
+        });
       }
       setDuel(previousTurn.duel);
       activeDuelIdRef.current = previousTurn.duel.duel_id;
@@ -282,12 +303,17 @@ function TasteArenaShell() {
       try {
         const restored = await adminFetchJSON<UndoTurnResponse>(
           "/api/admin/taste-arena/undo",
-          secret,
+          secretRef.current,
           { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) },
         );
         if (backGen !== nextDuelGenRef.current) return;
         if (duel && !result && !wasLoadingNext) {
-          setStashedNextDuel(duel);
+          setStashedNextDuel({
+            duel,
+            guessA,
+            guessB,
+            selectedTags,
+          });
         }
         const restoredDuel: NextDuelResponse = {
           duel_id: restored.duel_id,
@@ -328,7 +354,7 @@ function TasteArenaShell() {
         }
       }
     }
-  }, [arena, duel, hasPreviousDuel, loadingNext, previousTurn, result, secret, submitting, undoing]);
+  }, [arena, duel, guessA, guessB, hasPreviousDuel, loadingNext, previousTurn, result, selectedTags, submitting, undoing]);
 
   const loadOwnerOverview = useCallback(async () => {
     setOverviewLoading(true);

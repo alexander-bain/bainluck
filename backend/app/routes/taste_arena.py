@@ -68,6 +68,8 @@ class MarkPaidRequest(BaseModel):
     user_id: int
     amount_cents: int = Field(..., gt=0, le=1_000_000)
     note: Optional[str] = Field(default=None, max_length=120)
+    idempotency_key: Optional[str] = Field(default=None, max_length=80)
+    client_request_id: Optional[str] = Field(default=None, max_length=80)
 
 
 class UndoTurnRequest(BaseModel):
@@ -181,6 +183,7 @@ async def arena_owner_mark_paid(
             amount_cents=body.amount_cents,
             note=body.note,
             owner_user_id=owner_uid,
+            idempotency_key=body.idempotency_key or body.client_request_id,
         )
     except ValueError as validation_error:
         raise HTTPException(status_code=422, detail=str(validation_error)) from validation_error

@@ -426,6 +426,46 @@ describe("TasteArenaDuel", () => {
     expect(onSubmitVerdict).not.toHaveBeenCalled();
     expect(onBack).not.toHaveBeenCalled();
   });
+
+  it("renders authentic 2-way versus OR divider and distinguishes 60-char prefix options by index/id", async () => {
+    const prefix = "P".repeat(65);
+    const versusCard: DuelCard = {
+      id: 501,
+      title: "Who wins the opener?",
+      category: "NBA",
+      date_line: "Tonight 7:30 PM",
+      kind: "multi",
+      options: [
+        { index: 0, id: "out_10", label: `${prefix} Celtics` },
+        { index: 1, id: "out_20", label: `${prefix} Knicks` },
+      ],
+    };
+    const onGuessA = jest.fn();
+
+    await renderNode(
+      <TasteArenaDuel
+        duelId="duel_prefix"
+        cardA={versusCard}
+        cardB={cardA}
+        guessA={null}
+        guessB={null}
+        selectedTags={[]}
+        result={null}
+        submitting={false}
+        onGuessA={onGuessA}
+        onGuessB={jest.fn()}
+        onToggleTag={jest.fn()}
+        onSubmitVerdict={jest.fn()}
+        onNextDuel={jest.fn()}
+      />,
+    );
+
+    expect(container.textContent).toContain("or");
+    await act(async () => {
+      (container.querySelector('[data-testid="opt-a-1"]') as HTMLButtonElement).click();
+    });
+    expect(onGuessA).toHaveBeenCalledWith(1);
+  });
 });
 
 describe("OwnerArenaCockpit", () => {

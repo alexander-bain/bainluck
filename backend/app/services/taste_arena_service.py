@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 _CAS_MAX_RETRIES = 4
 _USER_LOCKS: dict[int, asyncio.Lock] = {}
+_CONFIG_LOCK = asyncio.Lock()
 
 
 class DurableWriteError(RuntimeError):
@@ -323,6 +324,7 @@ def _default_profile() -> dict[str, Any]:
         "recent_payouts": [],
         "checks_seen": 0,
         "checks_attentive": 0,
+        "check_duel_ids": [],
         "last_turn": None,
     }
 
@@ -337,6 +339,8 @@ def _normalize_profile(raw: Any, *, today_str: str) -> dict[str, Any]:
         base["daily_counts"] = {}
     if not isinstance(base["recent_payouts"], list):
         base["recent_payouts"] = []
+    if not isinstance(base["check_duel_ids"], list):
+        base["check_duel_ids"] = []
     if base["last_played_day"] != today_str:
         base["duels_today"] = int(base["daily_counts"].get(today_str, 0))
         base["earned_today_cents"] = 0
@@ -379,7 +383,9 @@ def _rate_for_user(config: dict[str, Any], user_id: int, level: str) -> int:
     )
 
 
-async def load_config(db: AsyncSession) -> dict[str, Any]:
+async def load_config_with_generation(
+    db: AsyncSession,
+) -> tuple[dict[str, Any], Optional[int]]:
     read = await read_snapshot(
         db,
         CONFIG_IDENTITY,
@@ -391,8 +397,15 @@ async def load_config(db: AsyncSession) -> dict[str, Any]:
         merged.update(read.envelope.payload)
         if not isinstance(merged.get("helper_rates"), dict):
             merged["helper_rates"] = {}
-        return merged
-    return _default_config()
+        return merged, int(read.envelope.generation)
+    if read.missing:
+        return _default_config(), None
+    raise DurableWriteError("Taste Arena configuration store is temporarily unavailable")
+
+
+async def load_config(db: AsyncSession) -> dict[str, Any]:
+    config, _generation = await load_config_with_generation(db)
+    return config
 
 
 async def save_config(db: AsyncSession, config: dict[str, Any]) -> dict[str, Any]:
@@ -532,8 +545,8 @@ def _format_category(market: FuturesMarket) -> str:
 def _build_card_record_from_market(
     market: FuturesMarket, outcomes: list[FuturesOutcome]
 ) -> Optional[dict[str, Any]]:
-    valid: list[tuple[str, int]] = []
-    for outcome in outcomes:
+    valid: list[tuple[str, int, str]] = []
+    for idx, outcome in enumerate(outcomes):
         prob = outcome.current_probability
         if prob is None:
             continue
@@ -547,26 +560,34 @@ def _build_card_record_from_market(
         name = (outcome.name or "").strip()
         if not name:
             continue
-        valid.append((name, pct))
+        raw_oid = getattr(outcome, "id", None)
+        opt_id = f"out_{int(raw_oid)}" if raw_oid is not None else f"opt_{idx}"
+        valid.append((name, pct, opt_id))
     if not valid:
         return None
-    valid.sort(key=lambda pair: pair[1], reverse=True)
+    valid.sort(key=lambda item: item[1], reverse=True)
     # Binary when 1 Yes/No outcome or 2 outcomes summing near 100
     if len(valid) == 1:
         yes_pct = valid[0][1]
         options = [
-            {"label": "Yes", "pct": yes_pct},
-            {"label": "No", "pct": max(1, min(99, 100 - yes_pct))},
+            {"index": 0, "id": "yes", "label": "Yes", "pct": yes_pct},
+            {"index": 1, "id": "no", "label": "No", "pct": max(1, min(99, 100 - yes_pct))},
         ]
         kind = "binary"
     elif len(valid) == 2 and valid[0][0].lower() in ("yes", "no"):
         yes_row = next((p for p in valid if p[0].lower() == "yes"), valid[0])
         no_pct = max(1, min(99, 100 - yes_row[1]))
-        options = [{"label": "Yes", "pct": yes_row[1]}, {"label": "No", "pct": no_pct}]
+        options = [
+            {"index": 0, "id": "yes", "label": "Yes", "pct": yes_row[1]},
+            {"index": 1, "id": "no", "label": "No", "pct": no_pct},
+        ]
         kind = "binary"
     else:
         top = valid[:4]
-        options = [{"label": name[:60], "pct": pct} for name, pct in top]
+        options = [
+            {"index": i, "id": oid, "label": name[:160], "pct": pct}
+            for i, (name, pct, oid) in enumerate(top)
+        ]
         kind = "multi" if len(options) >= 3 else "binary"
     return {
         "id": int(market.id),
@@ -586,7 +607,14 @@ def _strip_odds_for_client(card: dict[str, Any]) -> dict[str, Any]:
         "category": str(card["category"]),
         "date_line": str(card["date_line"]),
         "kind": str(card["kind"]),
-        "options": [{"label": str(opt["label"])} for opt in card["options"]],
+        "options": [
+            {
+                "index": int(opt.get("index", idx)),
+                "id": str(opt.get("id", f"opt_{idx}")),
+                "label": str(opt["label"]),
+            }
+            for idx, opt in enumerate(card["options"])
+        ],
     }
 
 
@@ -656,6 +684,41 @@ async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
     card_a, card_b = chosen[0], chosen[1]
     duel_id = f"duel_{secrets.token_hex(8)}"
     is_check = random.random() < 0.15
+
+    # Persist served attention-check duel IDs durably so cross-worker submits
+    # evaluate the true denominator instead of depending on process-local memory.
+    if is_check:
+        day = today_pt_str()
+        async with _get_user_lock(user_id):
+            for _attempt in range(_CAS_MAX_RETRIES):
+                try:
+                    profile, expected_gen = await load_profile_with_generation(
+                        db, user_id, today_str=day
+                    )
+                except DurableWriteError:
+                    is_check = False
+                    break
+                check_ids = list(profile.get("check_duel_ids") or [])
+                if duel_id not in check_ids:
+                    check_ids.append(duel_id)
+                profile["check_duel_ids"] = check_ids[-100:]
+                now_dt = datetime.now(timezone.utc)
+                envelope = DurableEnvelope.build(
+                    identity=profile_identity(user_id),
+                    schema_version=PROFILE_SCHEMA_VERSION,
+                    payload=profile,
+                    generated_at=now_dt,
+                    generation=_next_generation(expected_gen, now_dt),
+                    source="taste_arena",
+                )
+                res = await publish_cas_snapshot(
+                    db, envelope, expected_generation=expected_gen
+                )
+                if res["status"] == STATUS_CAS_MISS:
+                    continue
+                if res["status"] not in PUBLISH_STATUS_DURABLE:
+                    is_check = False
+                break
 
     _store_pending_duel(
         duel_id,
@@ -734,21 +797,53 @@ def _score_guess(card: dict[str, Any], guess: Any) -> tuple[int, Optional[int], 
             return actual_pct, diff, line
         return actual_pct, None, f"Market sits at {actual_pct}% Yes."
 
-    # Multi-option: guess is the contender label string
+    # Multi-option: prefer stable option index/id (avoids 60-char prefix collisions);
+    # fall back to exact full label equality for backwards compatibility.
     actual_pct = leader_pct
-    if isinstance(guess, str) and guess.strip():
-        picked = guess.strip().lower()
-        match = next(
-            (o for o in options if str(o["label"]).strip().lower() == picked),
-            None,
-        )
-        picked_pct = int(match["pct"]) if match else 0
+    match = None
+    match_idx = None
+    if isinstance(guess, bool):
+        guess = None
+    if isinstance(guess, int) and 0 <= guess < len(options):
+        match = options[guess]
+        match_idx = guess
+    elif isinstance(guess, dict):
+        if isinstance(guess.get("option_index"), int) and 0 <= guess["option_index"] < len(options):
+            match_idx = int(guess["option_index"])
+            match = options[match_idx]
+        elif isinstance(guess.get("option_id"), str) and guess["option_id"].strip():
+            oid = guess["option_id"].strip()
+            for idx, opt in enumerate(options):
+                if str(opt.get("id", f"opt_{idx}")) == oid:
+                    match = opt
+                    match_idx = idx
+                    break
+    elif isinstance(guess, str) and guess.strip():
+        picked = guess.strip()
+        for idx, opt in enumerate(options):
+            if str(opt.get("id", f"opt_{idx}")) == picked:
+                match = opt
+                match_idx = idx
+                break
+        if match is None:
+            picked_lower = picked.lower()
+            for idx, opt in enumerate(options):
+                if str(opt["label"]).strip().lower() == picked_lower:
+                    match = opt
+                    match_idx = idx
+                    break
+
+    if match is not None:
+        picked_pct = int(match["pct"])
         diff = abs(leader_pct - picked_pct)
-        if match and picked == leader_label.lower():
+        leader_idx = next((i for i, o in enumerate(options) if o is leader), 0)
+        if match_idx == leader_idx or picked_pct == leader_pct:
             line = f"Nailed the favorite · {leader_label} leads at {leader_pct}%."
         else:
             line = f"Plot twist · {diff} pts off — {leader_label} leads at {leader_pct}%."
         return actual_pct, diff, line
+    if guess is not None:
+        return actual_pct, leader_pct, f"Plot twist · {leader_pct} pts off — {leader_label} leads at {leader_pct}%."
     return actual_pct, None, f"{leader_label} leads at {leader_pct}%."
 
 
@@ -975,7 +1070,8 @@ async def submit_duel_turn(
             )
             is_revision = bool(existing_row is not None or matches_last_turn)
 
-            is_check = pending_is_check
+            check_duel_ids = list(profile.get("check_duel_ids") or [])
+            is_check = pending_is_check or (duel_id in check_duel_ids)
             card_a = pre_card_a
             card_b = pre_card_b
             if is_revision and matches_last_turn and last_turn is not None:
@@ -1086,6 +1182,8 @@ async def submit_duel_turn(
                         guess_a is not None or guess_b is not None
                     ):
                         checks_attentive += 1
+                    if duel_id in check_duel_ids:
+                        check_duel_ids = [cid for cid in check_duel_ids if cid != duel_id]
 
             new_stage = compute_clover_stage(new_xp)["stage"]
             stage_up = (not is_revision) and (new_stage > old_stage)
@@ -1130,6 +1228,7 @@ async def submit_duel_turn(
                     "last_quip": quip,
                     "checks_seen": checks_seen,
                     "checks_attentive": checks_attentive,
+                    "check_duel_ids": check_duel_ids[-100:],
                     "last_turn": {
                         "duel_id": duel_id,
                         "card_a_public": _strip_odds_for_client(card_a),
@@ -1360,16 +1459,38 @@ async def update_helper_rate(
     db: AsyncSession, *, helper_user_id: int, rate_cents: int
 ) -> dict[str, Any]:
     bounded = max(MIN_RATE_CENTS, min(MAX_RATE_CENTS, int(rate_cents)))
-    config = await load_config(db)
-    helper_rates = dict(config.get("helper_rates") or {})
-    helper_rates[str(int(helper_user_id))] = bounded
-    config["helper_rates"] = helper_rates
-    await save_config(db, config)
-    return {
-        "status": "ok",
-        "user_id": int(helper_user_id),
-        "rate_cents": bounded,
-    }
+    async with _CONFIG_LOCK:
+        for _attempt in range(_CAS_MAX_RETRIES):
+            config, expected_gen = await load_config_with_generation(db)
+            helper_rates = dict(config.get("helper_rates") or {})
+            helper_rates[str(int(helper_user_id))] = bounded
+            config["helper_rates"] = helper_rates
+            now_dt = datetime.now(timezone.utc)
+            envelope = DurableEnvelope.build(
+                identity=CONFIG_IDENTITY,
+                schema_version=CONFIG_SCHEMA_VERSION,
+                payload=config,
+                generated_at=now_dt,
+                generation=_next_generation(expected_gen, now_dt),
+                source="taste_arena",
+            )
+            res = await publish_cas_snapshot(
+                db, envelope, expected_generation=expected_gen
+            )
+            if res["status"] == STATUS_CAS_MISS:
+                continue
+            if res["status"] not in PUBLISH_STATUS_DURABLE:
+                logger.warning(
+                    "taste_arena config CAS publish failed: %s",
+                    _safe_log_value(res["status"]),
+                )
+                raise DurableWriteError("Could not persist Taste Arena configuration")
+            return {
+                "status": "ok",
+                "user_id": int(helper_user_id),
+                "rate_cents": bounded,
+            }
+        raise DurableWriteError("Concurrent configuration conflict; please retry")
 
 
 async def mark_helper_paid(
@@ -1379,9 +1500,11 @@ async def mark_helper_paid(
     amount_cents: int,
     note: Optional[str],
     owner_user_id: int,
+    idempotency_key: Optional[str] = None,
 ) -> dict[str, Any]:
     if amount_cents <= 0:
         raise ValueError("Payout amount must be positive")
+    clean_idem_key = (idempotency_key or "").strip()[:80] or None
     day = today_pt_str()
     async with _get_user_lock(helper_user_id):
         for _attempt in range(_CAS_MAX_RETRIES):
@@ -1389,21 +1512,44 @@ async def mark_helper_paid(
                 db, helper_user_id, today_str=day
             )
             unpaid = int(profile.get("unpaid_balance_cents", 0))
+            lifetime = int(profile.get("lifetime_paid_cents", 0))
+            payouts = list(profile.get("recent_payouts", []))
+            if clean_idem_key:
+                prior = next(
+                    (
+                        rec
+                        for rec in payouts
+                        if isinstance(rec, dict)
+                        and rec.get("idempotency_key") == clean_idem_key
+                    ),
+                    None,
+                )
+                if prior is not None:
+                    return {
+                        "status": "ok",
+                        "user_id": int(helper_user_id),
+                        "paid_cents": int(prior.get("amount_cents", 0)),
+                        "unpaid_balance_cents": unpaid,
+                        "lifetime_paid_cents": lifetime,
+                        "payout": prior,
+                        "idempotent_replay": True,
+                    }
             if unpaid <= 0:
                 raise ValueError("No unpaid balance to mark paid")
             if int(amount_cents) > unpaid:
                 raise ValueError("Payout amount exceeds unpaid balance")
             paid_cents = int(amount_cents)
             new_unpaid = unpaid - paid_cents
-            new_lifetime = int(profile.get("lifetime_paid_cents", 0)) + paid_cents
+            new_lifetime = lifetime + paid_cents
             now_dt = datetime.now(timezone.utc)
-            record = {
+            record: dict[str, Any] = {
                 "at": now_dt.isoformat(),
                 "amount_cents": paid_cents,
                 "note": (note or "").strip()[:120] or "Recorded payout",
                 "recorded_by": int(owner_user_id),
             }
-            payouts = list(profile.get("recent_payouts", []))
+            if clean_idem_key:
+                record["idempotency_key"] = clean_idem_key
             payouts.append(record)
             profile["unpaid_balance_cents"] = new_unpaid
             profile["lifetime_paid_cents"] = new_lifetime
@@ -1435,5 +1581,6 @@ async def mark_helper_paid(
                 "unpaid_balance_cents": new_unpaid,
                 "lifetime_paid_cents": new_lifetime,
                 "payout": record,
+                "idempotent_replay": False,
             }
         raise DurableWriteError("Concurrent payout conflict; please retry")

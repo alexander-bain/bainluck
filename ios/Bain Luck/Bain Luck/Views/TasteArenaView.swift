@@ -103,6 +103,30 @@ struct TasteArenaView: View {
         }
     }
 
+    private func categoryEmoji(for category: String) -> String {
+        let c = category.lowercased()
+        if c.contains("nba") || c.contains("basket") { return "🏀" }
+        if c.contains("nfl") || c.contains("foot") { return "🏈" }
+        if c.contains("mlb") || c.contains("base") { return "⚾" }
+        if c.contains("golf") || c.contains("masters") { return "⛳" }
+        if c.contains("soccer") || c.contains("cup") { return "⚽" }
+        if c.contains("mma") || c.contains("ufc") { return "🥊" }
+        if c.contains("politic") || c.contains("elect") { return "🏛️" }
+        if c.contains("econ") || c.contains("fed") || c.contains("rate") { return "📈" }
+        if c.contains("entertain") || c.contains("oscar") || c.contains("film") { return "🎬" }
+        if c.contains("weather") { return "🌤️" }
+        if c.contains("tech") { return "⚡" }
+        return "🍀"
+    }
+
+    private func categoryTopColor(for category: String) -> Color {
+        let c = category.lowercased()
+        if c.contains("econ") || c.contains("fed") { return DS.emerald }
+        if c.contains("entertain") || c.contains("oscar") { return DS.amber }
+        if c.contains("weather") { return DS.kalshiGreen }
+        return DS.purple
+    }
+
     private func duelCardView(
         side: String,
         card: TasteArenaDuelCard,
@@ -114,74 +138,115 @@ struct TasteArenaView: View {
         onGuess: @escaping (TasteArenaGuessValue) -> Void
     ) -> some View {
         let isRevealed = revealedOptions != nil
+        let isHit = (accuracyPts ?? 99) <= 8
+        let leaderPct = revealedOptions?.map(\.pct).max() ?? 0
+        let isVersus = !card.isBinary && card.options.count == 2
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
+                HStack(spacing: 5) {
+                    Text(categoryEmoji(for: card.category))
+                        .font(.caption2)
+                    Text(card.category.uppercased())
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DS.textPrimary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(DS.trackBg, in: RoundedRectangle(cornerRadius: 6))
+
                 Text("CARD \(side)")
                     .font(.system(size: 10, weight: .semibold))
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 3)
-                    .background(DS.trackBg, in: RoundedRectangle(cornerRadius: 5))
+                    .background(DS.trackBg, in: RoundedRectangle(cornerRadius: 6))
                     .foregroundStyle(DS.textSecondaryReadable)
+
                 Spacer()
-                Text("\(card.category) · \(card.dateLine)")
+                Text(card.dateLine)
                     .font(.caption2)
                     .foregroundStyle(DS.textSecondaryReadable)
             }
 
             Text(card.title)
-                .font(.subheadline.weight(.semibold))
+                .font(.headline)
                 .foregroundStyle(DS.textPrimary)
 
             if card.isBinary {
-                HStack(spacing: 6) {
-                    ForEach(TasteArenaFormatting.binaryGuessChips, id: \.self) { pct in
-                        let selected = guess == .percent(pct)
-                        Button {
-                            onGuess(.percent(pct))
-                        } label: {
-                            Text("\(pct)%")
-                                .font(.caption.weight(.semibold))
-                                .monospacedDigit()
-                                .frame(maxWidth: .infinity, minHeight: 36)
-                                .background(selected ? DS.emerald : DS.trackBg, in: RoundedRectangle(cornerRadius: 7))
-                                .foregroundStyle(selected ? Color.white : DS.textPrimary)
+                if !isRevealed {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("TAP YOUR CALL FOR YES")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                        HStack(spacing: 6) {
+                            ForEach(TasteArenaFormatting.binaryGuessChips, id: \.self) { pct in
+                                let selected = guess == .percent(pct)
+                                Button {
+                                    onGuess(.percent(pct))
+                                } label: {
+                                    Text("\(pct)%")
+                                        .font(.caption.weight(.bold))
+                                        .monospacedDigit()
+                                        .frame(maxWidth: .infinity, minHeight: 42)
+                                        .background(selected ? DS.textPrimary : DS.cardBg, in: Capsule())
+                                        .overlay(
+                                            Capsule().stroke(selected ? DS.textPrimary : DS.border, lineWidth: 2)
+                                        )
+                                        .foregroundStyle(selected ? Color.white : DS.textPrimary)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(model.submitting)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .disabled(isRevealed || model.submitting)
                     }
-                }
-
-                if let actualPct {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .firstTextBaseline) {
+                } else if let actualPct {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: isHit ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                .foregroundStyle(isHit ? DS.emerald : DS.danger)
                             Text("\(actualPct)%")
-                                .font(.title2.bold())
+                                .font(.title.bold())
                                 .monospacedDigit()
                                 .foregroundStyle(DS.textPrimary)
+                            Text("chance Yes")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DS.textSecondaryReadable)
                             Spacer()
                             if let pts = accuracyPts {
                                 let label = pts <= 8 ? "Spot on" : pts <= 20 ? "Close" : "Plot twist"
                                 Text("\(label) · \(pts) pts off")
                                     .font(.caption2.weight(.semibold))
                                     .monospacedDigit()
-                                    .padding(.horizontal, 7)
+                                    .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
-                                    .background((pts <= 8 ? DS.kalshiGreen : DS.amber).opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
-                                    .foregroundStyle(pts <= 8 ? DS.kalshiGreen : DS.amber)
+                                    .background((isHit ? DS.kalshiGreen : DS.amber).opacity(0.15), in: Capsule())
+                                    .foregroundStyle(isHit ? DS.kalshiGreen : DS.amber)
                             }
                         }
 
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(DS.trackBg)
-                                Capsule()
-                                    .fill(DS.emerald)
-                                    .frame(width: geo.size.width * max(0.02, Double(actualPct) / 100.0))
-                                    .animation(.easeOut(duration: 0.4), value: actualPct)
+                        VStack(spacing: 4) {
+                            HStack {
+                                Text("Yes \(actualPct)%")
+                                    .foregroundStyle(DS.emeraldDark)
+                                Spacer()
+                                Text("No \(max(0, 100 - actualPct))%")
+                                    .foregroundStyle(DS.textSecondaryReadable)
                             }
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+
+                            GeometryReader { geo in
+                                HStack(spacing: 2) {
+                                    Capsule()
+                                        .fill(DS.emerald)
+                                        .frame(width: geo.size.width * max(0.03, min(0.97, Double(actualPct) / 100.0)))
+                                    Capsule()
+                                        .fill(DS.trackBg)
+                                }
+                                .animation(.easeOut(duration: 0.4), value: actualPct)
+                            }
+                            .frame(height: 10)
                         }
-                        .frame(height: 8)
 
                         if let revealLine {
                             Text(revealLine)
@@ -190,62 +255,105 @@ struct TasteArenaView: View {
                         }
                     }
                 }
-            } else {
-                VStack(spacing: 6) {
-                    ForEach(card.options) { option in
-                        let selected = guess == .contender(option.label)
-                        let pct = revealedOptions?.first(where: { $0.label == option.label })?.pct
+            } else if !isRevealed {
+                VStack(spacing: 8) {
+                    Text(isVersus ? "TAP THE MORE LIKELY OUTCOME" : "TAP THE FAVORITE")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    ForEach(Array(card.options.enumerated()), id: \.offset) { idx, option in
+                        if isVersus && idx == 1 {
+                            Text("OR")
+                                .font(.caption2.weight(.black))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                        }
+                        let pickValue: TasteArenaGuessValue = option.index.map { .optionIndex($0) } ?? .contender(option.id)
+                        let selected = guess == pickValue || guess == .contender(option.label)
                         Button {
-                            onGuess(.contender(option.label))
+                            onGuess(pickValue)
                         } label: {
-                            ZStack(alignment: .leading) {
-                                if let pct {
-                                    GeometryReader { geo in
-                                        RoundedRectangle(cornerRadius: 8)
-                                            .fill(DS.emerald.opacity(0.16))
-                                            .frame(width: geo.size.width * max(0.04, Double(pct) / 100.0))
-                                            .animation(.easeOut(duration: 0.4), value: pct)
-                                    }
-                                }
-                                HStack {
-                                    Text(option.label)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(DS.textPrimary)
-                                    Spacer()
-                                    if let pct {
-                                        Text("\(pct)%")
-                                            .font(.caption.weight(.bold))
-                                            .monospacedDigit()
-                                            .foregroundStyle(DS.textPrimary)
-                                    } else if selected {
-                                        Text("Picked")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(DS.emeraldDark)
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 9)
+                            HStack(spacing: 10) {
+                                Text("\(idx + 1)")
+                                    .font(.caption2.weight(.bold))
+                                    .monospacedDigit()
+                                    .frame(width: 26, height: 26)
+                                    .background(selected ? Color.white.opacity(0.2) : DS.trackBg, in: Circle())
+                                    .foregroundStyle(selected ? Color.white : DS.textSecondaryReadable)
+                                Text(option.label)
+                                    .font(.subheadline.weight(.bold))
+                                    .multilineTextAlignment(.leading)
+                                    .foregroundStyle(selected ? Color.white : DS.textPrimary)
+                                Spacer()
                             }
-                            .background(selected ? DS.emerald.opacity(0.12) : DS.trackBg, in: RoundedRectangle(cornerRadius: 8))
+                            .padding(.horizontal, 14)
+                            .frame(maxWidth: .infinity, minHeight: 60)
+                            .background(selected ? DS.textPrimary : DS.cardBg, in: RoundedRectangle(cornerRadius: 22))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(selected ? DS.emerald : DS.border, lineWidth: 1)
+                                RoundedRectangle(cornerRadius: 22)
+                                    .stroke(selected ? DS.textPrimary : DS.border, lineWidth: 2)
                             )
                         }
                         .buttonStyle(.plain)
-                        .disabled(isRevealed || model.submitting)
+                        .disabled(model.submitting)
                     }
                 }
-
-                if let revealLine {
-                    Text(revealLine)
-                        .font(.caption)
-                        .foregroundStyle(DS.textSecondaryReadable)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(Array(card.options.enumerated()), id: \.offset) { idx, option in
+                        let pct = revealedOptions?.first(where: {
+                            ($0.optionId != nil && $0.optionId == option.optionId) ||
+                            ($0.index != nil && $0.index == option.index)
+                        })?.pct ?? (revealedOptions?.indices.contains(idx) == true ? revealedOptions![idx].pct : 0)
+                        let isLeader = pct == leaderPct && leaderPct > 0
+                        let picked = guess == option.index.map { .optionIndex($0) } || guess == .contender(option.label)
+                        ZStack(alignment: .leading) {
+                            GeometryReader { geo in
+                                RoundedRectangle(cornerRadius: 14)
+                                    .fill(isLeader ? DS.emerald.opacity(0.18) : DS.trackBg)
+                                    .frame(width: geo.size.width * max(0.05, Double(pct) / 100.0))
+                                    .animation(.easeOut(duration: 0.4), value: pct)
+                            }
+                            HStack(spacing: 8) {
+                                if picked {
+                                    Image(systemName: isLeader ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                        .foregroundStyle(isLeader ? DS.emerald : DS.danger)
+                                }
+                                Text(option.label)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DS.textPrimary)
+                                Spacer()
+                                Text("\(pct)%")
+                                    .font(.subheadline.weight(.bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(DS.textPrimary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                        }
+                        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 14))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(isLeader ? DS.emerald.opacity(0.45) : DS.border, lineWidth: 1)
+                        )
+                    }
+                    if let revealLine {
+                        Text(revealLine)
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
         }
         .padding(14)
         .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(categoryTopColor(for: card.category))
+                .frame(height: 2)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
     }
 
@@ -365,6 +473,8 @@ struct TasteArenaView: View {
                         .foregroundStyle(Color.white)
                 }
                 .buttonStyle(.plain)
+                .disabled(model.submitting)
+                .opacity(model.submitting ? 0.5 : 1.0)
             }
         }
         .padding(14)

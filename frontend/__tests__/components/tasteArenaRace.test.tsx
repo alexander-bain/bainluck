@@ -8,12 +8,14 @@ jest.mock("@/hooks", () => ({
   useEngagementTime: jest.fn(),
 }));
 
+let mockSecret = "tok-labeler";
+
 jest.mock("@/components/admin/AdminAuthProvider", () => ({
   __esModule: true,
   default: ({ children }: { children: React.ReactNode }) =>
     React.createElement(React.Fragment, null, children),
   useAdminAuth: () => ({
-    secret: "tok-labeler",
+    secret: mockSecret,
     mode: "account",
     email: "helper@example.com",
     displayName: "Maya",
@@ -108,6 +110,7 @@ describe("TasteArenaPage Back-while-Next-pending race", () => {
   let root: Root;
 
   beforeEach(() => {
+    mockSecret = "tok-labeler";
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -191,8 +194,8 @@ describe("TasteArenaPage Back-while-Next-pending race", () => {
     });
     await flushEffects();
 
-    // While /next-duel is pending, guess chips and tag chips are disabled!
-    expect((container.querySelector('[data-testid="guess-a-70"]') as HTMLButtonElement).disabled).toBe(true);
+    // While /next-duel is pending, the reveal face remains (guess chips gone) and tag chips are disabled!
+    expect(container.querySelector('[data-testid="guess-a-70"]')).toBeNull();
     expect((container.querySelector('[data-testid="tag-too_niche"]') as HTMLButtonElement).disabled).toBe(true);
 
     // Click Back WHILE /next-duel is still pending!
@@ -472,7 +475,7 @@ describe("TasteArenaPage Back-while-Next-pending race", () => {
     await flushEffects();
 
     expect((container.querySelector('[data-testid="verdict-b_better"]') as HTMLButtonElement).disabled).toBe(true);
-    expect((container.querySelector('[data-testid="guess-a-70"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(container.querySelector('[data-testid="guess-a-70"]')).toBeNull();
     expect((container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).textContent).toContain(
       "Retry next duel",
     );
@@ -535,5 +538,91 @@ describe("TasteArenaPage Back-while-Next-pending race", () => {
 
     expect(postedTurns).toHaveLength(1);
     expect(postedTurns[0].play_ms).toBe(600_000);
+  });
+
+  it("ignores same-account session token refresh and preserves stashed B guesses/tags across Back->Next", async () => {
+    let duelCalls = 0;
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/taste-arena/state")) {
+        return Promise.resolve(
+          jsonRes({ clover: cloverState, wallet: walletState, is_owner: false, has_previous_duel: false }),
+        );
+      }
+      if (url.includes("/api/admin/taste-arena/next-duel")) {
+        duelCalls += 1;
+        return Promise.resolve(jsonRes(duelCalls === 1 ? pairOne : pairTwo));
+      }
+      if (url.includes("/api/admin/taste-arena/turn")) {
+        return Promise.resolve(
+          jsonRes({
+            actual_a: 62,
+            actual_b: 38,
+            options_a: [{ label: "Yes", pct: 62 }, { label: "No", pct: 38 }],
+            options_b: [{ label: "Yes", pct: 38 }, { label: "No", pct: 62 }],
+            reveal_line_a: "62% Yes",
+            reveal_line_b: "38% Yes",
+            accuracy_a_pts: 8,
+            accuracy_b_pts: 8,
+            earned_cents: 25,
+            xp_gained: 30,
+            stage_up: false,
+            revised: false,
+            clover_state: cloverState,
+            wallet: walletState,
+            quip: "Saved.",
+          }),
+        );
+      }
+      return Promise.resolve(jsonRes({}));
+    }) as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    expect(duelCalls).toBe(1);
+
+    // Same-account token rotates — MUST NOT refetch /next-duel or replace pairOne!
+    mockSecret = "tok-labeler-refreshed-2";
+    await act(async () => {
+      root.render(React.createElement(TasteArenaPage));
+    });
+    await flushEffects();
+    expect(duelCalls).toBe(1);
+    expect(container.textContent).toContain("Pair One Card A");
+
+    // Save pairOne, advance to pairTwo, pick guess 90% + tag too_obvious on pairTwo
+    await act(async () => {
+      (container.querySelector('[data-testid="verdict-a_better"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(duelCalls).toBe(2);
+    expect(container.textContent).toContain("Pair Two Card A");
+
+    await act(async () => {
+      (container.querySelector('[data-testid="guess-a-90"]') as HTMLButtonElement).click();
+      (container.querySelector('[data-testid="tag-too_obvious"]') as HTMLButtonElement).click();
+    });
+
+    // Go Back to pairOne, then continue Next back to stashed pairTwo -> B's guess & tag MUST survive!
+    await act(async () => {
+      (container.querySelector('[data-testid="back-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(container.textContent).toContain("Pair One Card A");
+
+    await act(async () => {
+      (container.querySelector('[data-testid="next-duel-btn"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(container.textContent).toContain("Pair Two Card A");
+    expect(
+      (container.querySelector('[data-testid="guess-a-90"]') as HTMLButtonElement).getAttribute("aria-pressed"),
+    ).toBe("true");
   });
 });

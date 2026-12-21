@@ -738,3 +738,142 @@ def test_concurrent_turn_and_mark_paid_preserve_both_updates():
     assert final_payload["lifetime_paid_cents"] == 25
     assert final_payload["duels_total"] == 2
 
+
+def test_mark_helper_paid_idempotent_retry_after_lost_reply():
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    store[svc.profile_identity(120)] = DurableEnvelope.build(
+        identity=svc.profile_identity(120),
+        schema_version=svc.PROFILE_SCHEMA_VERSION,
+        payload={
+            "xp": 60,
+            "streak": 2,
+            "last_played_day": svc.today_pt_str(),
+            "duels_today": 2,
+            "duels_total": 2,
+            "daily_counts": {svc.today_pt_str(): 2},
+            "earned_today_cents": 50,
+            "unpaid_balance_cents": 50,
+            "lifetime_paid_cents": 0,
+            "recent_payouts": [],
+        },
+        source="taste_arena",
+    )
+    db = _make_mock_db()
+    owner_app, _ = _build_test_app(level="owner", user_id=1, email="owner@example.com", db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        client = TestClient(owner_app)
+        first = client.post(
+            "/api/admin/taste-arena/owner/mark-paid",
+            json={"user_id": 120, "amount_cents": 50, "idempotency_key": "pay_req_abc123"},
+        )
+        assert first.status_code == 200
+        assert first.json()["idempotent_replay"] is False
+        assert first.json()["unpaid_balance_cents"] == 0
+        assert first.json()["lifetime_paid_cents"] == 50
+
+        # Retrying the EXACT same key after a lost reply returns the recorded receipt
+        retry = client.post(
+            "/api/admin/taste-arena/owner/mark-paid",
+            json={"user_id": 120, "amount_cents": 50, "client_request_id": "pay_req_abc123"},
+        )
+        assert retry.status_code == 200
+        assert retry.json()["idempotent_replay"] is True
+        assert retry.json()["paid_cents"] == 50
+        assert retry.json()["lifetime_paid_cents"] == 50
+        assert retry.json()["unpaid_balance_cents"] == 0
+
+        # A DIFFERENT request on the zero balance is still strictly refused
+        non_matching = client.post(
+            "/api/admin/taste-arena/owner/mark-paid",
+            json={"user_id": 120, "amount_cents": 50, "idempotency_key": "pay_req_new999"},
+        )
+        assert non_matching.status_code == 422
+
+
+def test_update_helper_rate_cas_concurrent_edits_and_unavailable_read_503():
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    db = _make_mock_db()
+
+    async def _run_concurrent():
+        with _patch_store(fake_read, fake_publish, fake_cas):
+            await asyncio.gather(
+                svc.update_helper_rate(db, helper_user_id=10, rate_cents=15),
+                svc.update_helper_rate(db, helper_user_id=20, rate_cents=50),
+            )
+
+    asyncio.run(_run_concurrent())
+    saved_rates = store[svc.CONFIG_IDENTITY].payload["helper_rates"]
+    assert saved_rates["10"] == 15
+    assert saved_rates["20"] == 50
+
+    # Unavailable config read MUST fail closed with 503 instead of wiping overrides
+    async def _unavailable_read(db, identity, *, expected_version=None, max_age_s=0, now=None):
+        return EnvelopeRead(status="unavailable", tier="durable")
+
+    owner_app, _ = _build_test_app(level="owner", user_id=1, email="owner@example.com", db=db)
+    with _patch_store(_unavailable_read, fake_publish, fake_cas):
+        res = TestClient(owner_app).post(
+            "/api/admin/taste-arena/owner/helper-rate",
+            json={"user_id": 10, "rate_cents": 25},
+        )
+        assert res.status_code == 503
+    assert store[svc.CONFIG_IDENTITY].payload["helper_rates"]["10"] == 15
+
+
+def test_cross_worker_attention_check_records_zero_pct_in_500ms():
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    db = _make_mock_db()
+    app, _ = _build_test_app(level="labeler", user_id=130, db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas), patch.object(svc.random, "random", return_value=0.01):
+        client = TestClient(app)
+        duel = client.get("/api/admin/taste-arena/next-duel").json()
+        assert duel["duel_id"] in store[svc.profile_identity(130)].payload["check_duel_ids"]
+
+        # Simulate Worker B with completely empty in-memory _PENDING_DUELS
+        svc._PENDING_DUELS.clear()
+
+        submit = client.post(
+            "/api/admin/taste-arena/turn",
+            json={
+                "duel_id": duel["duel_id"],
+                "card_a_id": duel["card_a"]["id"],
+                "card_b_id": duel["card_b"]["id"],
+                "guess_a": 50 if duel["card_a"]["kind"] == "binary" else 0,
+                "guess_b": 50 if duel["card_b"]["kind"] == "binary" else 0,
+                "verdict": "a_better",
+                "play_ms": 500,  # too fast (< 800ms) -> fails attention check!
+                "enable_llm_quip": False,
+            },
+        )
+        assert submit.status_code == 200
+
+    prof = store[svc.profile_identity(130)].payload
+    assert prof["checks_seen"] == 1
+    assert prof["checks_attentive"] == 0
+    assert duel["duel_id"] not in prof["check_duel_ids"]
+
+
+def test_score_guess_distinguishes_options_sharing_60_char_prefix():
+    prefix = "A" * 65
+    card = {
+        "id": 777,
+        "title": "Long label market",
+        "category": "Sports",
+        "date_line": "Open",
+        "kind": "multi",
+        "options": [
+            {"index": 0, "id": "out_1", "label": f"{prefix} Alpha", "pct": 70},
+            {"index": 1, "id": "out_2", "label": f"{prefix} Beta", "pct": 20},
+            {"index": 2, "id": "out_3", "label": f"{prefix} Gamma", "pct": 10},
+        ],
+    }
+    actual_0, diff_0, line_0 = svc._score_guess(card, 0)
+    actual_1, diff_1, line_1 = svc._score_guess(card, 1)
+    assert actual_0 == 70 and diff_0 == 0 and "Nailed the favorite" in line_0
+    assert actual_1 == 70 and diff_1 == 50 and "Plot twist" in line_1
+
+    actual_oid, diff_oid, _ = svc._score_guess(card, "out_2")
+    assert actual_oid == 70 and diff_oid == 50
+

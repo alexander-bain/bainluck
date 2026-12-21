@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Undo2 } from "lucide-react";
 import {
   BINARY_GUESS_CHIPS,
@@ -27,7 +27,56 @@ const ISSUE_TAG_ORDER: IssueTag[] = [
   "stale_odds",
 ];
 
+function categoryEmoji(category: string): string {
+  const c = category.toLowerCase();
+  if (c.includes("nba") || c.includes("basket")) return "🏀";
+  if (c.includes("nfl") || c.includes("foot")) return "🏈";
+  if (c.includes("mlb") || c.includes("base")) return "⚾";
+  if (c.includes("nhl") || c.includes("hock")) return "🏒";
+  if (c.includes("golf") || c.includes("masters")) return "⛳";
+  if (c.includes("soccer") || c.includes("epl") || c.includes("cup")) return "⚽";
+  if (c.includes("mma") || c.includes("ufc") || c.includes("box")) return "🥊";
+  if (c.includes("tennis")) return "🎾";
+  if (c.includes("politic") || c.includes("elect")) return "🏛️";
+  if (c.includes("econ") || c.includes("fed") || c.includes("rate")) return "📈";
+  if (c.includes("entertain") || c.includes("oscar") || c.includes("film") || c.includes("tv")) return "🎬";
+  if (c.includes("weather") || c.includes("temp")) return "🌤️";
+  if (c.includes("tech") || c.includes("ai")) return "⚡";
+  return "🍀";
+}
+
+function categoryTopBorder(category: string): string {
+  const c = category.toLowerCase();
+  if (c.includes("politic") || c.includes("elect")) return "border-t-accent-futures";
+  if (c.includes("entertain") || c.includes("oscar") || c.includes("film")) return "border-t-accent-warning";
+  if (c.includes("econ") || c.includes("fed") || c.includes("rate")) return "border-t-accent-brand";
+  if (c.includes("weather")) return "border-t-accent-live";
+  return "border-t-accent-futures";
+}
+
+function ResultCircleMark({ isHit }: { isHit: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-text-inverse ${
+        isHit ? "bg-accent-brand" : "bg-accent-danger"
+      }`}
+    >
+      {isHit ? (
+        <svg viewBox="0 0 16 16" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="2.75" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3.5 8.5l3 3 6-7" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 16 16" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+          <path d="M4 4l8 8M12 4l-8 8" />
+        </svg>
+      )}
+    </span>
+  );
+}
+
 interface DuelCardViewProps {
+  duelId: string;
   side: "A" | "B";
   card: DuelCard;
   guess: number | string | null;
@@ -40,6 +89,7 @@ interface DuelCardViewProps {
 }
 
 function DuelCardView({
+  duelId,
   side,
   card,
   guess,
@@ -51,137 +101,257 @@ function DuelCardView({
   disabled,
 }: DuelCardViewProps) {
   const isRevealed = Boolean(revealedOptions && revealedOptions.length > 0);
-  const deltaBadgeClass =
-    accuracyPts !== undefined && accuracyPts !== null && accuracyPts <= 8
-      ? "bg-accent-live/15 text-accent-live"
-      : accuracyPts !== undefined && accuracyPts !== null && accuracyPts <= 20
-        ? "bg-accent-brand/15 text-accent-brand"
-        : "bg-accent-warning/15 text-accent-warning";
+  const emoji = categoryEmoji(card.category);
+  const topBorder = categoryTopBorder(card.category);
+  const isHit = accuracyPts !== null && accuracyPts !== undefined && accuracyPts <= 8;
+  const deltaBadgeClass = isHit
+    ? "bg-accent-live/15 text-accent-live"
+    : accuracyPts !== undefined && accuracyPts !== null && accuracyPts <= 20
+      ? "bg-accent-brand/15 text-accent-brand"
+      : "bg-accent-warning/15 text-accent-warning";
+
+  const isVersus = card.kind !== "binary" && card.options.length === 2;
+  const isFourGrid = card.kind !== "binary" && card.options.length >= 3;
+
+  const findRevealed = (opt: { index?: number; id?: string; label: string }, idx: number) => {
+    if (!revealedOptions) return undefined;
+    if (opt.id) {
+      const byId = revealedOptions.find((r) => r.id && r.id === opt.id);
+      if (byId) return byId;
+    }
+    if (typeof opt.index === "number") {
+      const byIdx = revealedOptions.find((r) => typeof r.index === "number" && r.index === opt.index);
+      if (byIdx) return byIdx;
+    }
+    if (revealedOptions[idx]) return revealedOptions[idx];
+    return revealedOptions.find((r) => r.label === opt.label);
+  };
+
+  const leaderPct = revealedOptions
+    ? Math.max(...revealedOptions.map((r) => Number(r.pct) || 0))
+    : 0;
 
   return (
     <article
       data-testid={`duel-card-${side.toLowerCase()}`}
-      className="flex flex-col justify-between rounded-card border border-surface-border bg-surface-card p-4 shadow-card"
+      className={`flex flex-col justify-between rounded-card border border-t-2 border-surface-border ${topBorder} bg-surface-card p-4 shadow-card`}
     >
       <div>
+        {/* Discover/FuturesCard header grammar */}
         <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-md bg-surface-elevated px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-text-secondary">
-            Card {side}
-          </span>
-          <span className="truncate text-[11px] font-medium text-text-muted">
-            {card.category} · {card.date_line}
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-md bg-surface-elevated px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-text-primary">
+              <span aria-hidden="true">{emoji}</span>
+              <span>{card.category}</span>
+            </span>
+            <span className="rounded-md bg-surface-elevated px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-text-secondary">
+              Card {side}
+            </span>
+          </div>
+          <span className="shrink-0 text-[11px] font-medium text-text-muted">
+            {card.date_line}
           </span>
         </div>
 
-        <h2 className="mt-2.5 text-base font-semibold leading-snug text-text-primary">
+        {/* Crisp bold card headline */}
+        <h2 className="mt-3 text-base font-bold leading-snug tracking-tight text-text-primary">
           {card.title}
         </h2>
 
         {card.kind === "binary" ? (
           <div className="mt-4">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-text-muted">
-              {isRevealed ? "Your guess vs market" : "Guess the probability for Yes"}
-            </p>
-            <div className="mt-2 grid grid-cols-5 gap-1.5">
-              {BINARY_GUESS_CHIPS.map((pct) => {
-                const active = guess === pct;
-                return (
-                  <button
-                    key={pct}
-                    type="button"
-                    disabled={disabled || isRevealed}
-                    onClick={() => onSelectGuess(pct)}
-                    data-testid={`guess-${side.toLowerCase()}-${pct}`}
-                    className={`min-h-[40px] rounded-md border font-mono text-xs font-semibold tabular-nums transition-colors ${
-                      active
-                        ? "border-accent-brand bg-accent-brand text-text-inverse"
-                        : "border-surface-border bg-surface-elevated text-text-primary hover:border-accent-brand/60"
-                    } disabled:cursor-default disabled:opacity-75`}
-                  >
-                    {pct}%
-                  </button>
-                );
-              })}
-            </div>
+            {!isRevealed ? (
+              <>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+                  Tap your call for Yes
+                </p>
+                <div className="mt-2 grid grid-cols-5 gap-1.5">
+                  {BINARY_GUESS_CHIPS.map((pct) => {
+                    const active = guess === pct;
+                    return (
+                      <button
+                        key={`${duelId}:${side}:bin:${pct}`}
+                        type="button"
+                        aria-pressed={active}
+                        disabled={disabled}
+                        onClick={() => onSelectGuess(pct)}
+                        data-testid={`guess-${side.toLowerCase()}-${pct}`}
+                        className={`min-h-[44px] rounded-full border-2 font-mono text-xs font-bold tabular-nums transition-all active:scale-95 ${
+                          active
+                            ? "border-text-primary bg-text-primary text-text-inverse"
+                            : "border-surface-border bg-surface-card text-text-primary hover:border-text-primary/40"
+                        } disabled:cursor-default disabled:opacity-60`}
+                      >
+                        {pct}%
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              typeof actualPct === "number" && (
+                <div className="mt-1 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ResultCircleMark isHit={isHit} />
+                      <span className="font-mono text-3xl font-bold tracking-tight text-text-primary tabular-nums">
+                        {actualPct}%
+                      </span>
+                      <span className="text-xs font-semibold text-text-secondary">
+                        chance Yes
+                      </span>
+                    </div>
+                    {accuracyPts !== null && accuracyPts !== undefined && (
+                      <span
+                        data-testid={`delta-${side.toLowerCase()}`}
+                        className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${deltaBadgeClass}`}
+                      >
+                        {isHit ? "Spot on" : accuracyPts <= 20 ? "Close" : "Plot twist"} · {accuracyPts} pts off
+                      </span>
+                    )}
+                  </div>
 
-            {isRevealed && typeof actualPct === "number" && (
-              <div className="mt-4 space-y-1.5">
-                <div className="flex items-baseline justify-between">
-                  <span className="font-mono text-2xl font-bold tracking-tight text-text-primary tabular-nums">
-                    {actualPct}%
-                  </span>
-                  {accuracyPts !== null && accuracyPts !== undefined && (
-                    <span
-                      data-testid={`delta-${side.toLowerCase()}`}
-                      className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${deltaBadgeClass}`}
-                    >
-                      {accuracyPts <= 8 ? "Spot on" : accuracyPts <= 20 ? "Close" : "Plot twist"} · {accuracyPts} pts off
-                    </span>
-                  )}
+                  {/* Clean Yes / No probability fill bar */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between font-mono text-[11px] font-semibold tabular-nums">
+                      <span className="text-accent-brand">Yes {actualPct}%</span>
+                      <span className="text-text-secondary">No {Math.max(0, 100 - actualPct)}%</span>
+                    </div>
+                    <div className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-surface-elevated">
+                      <div
+                        className="h-full rounded-l-full bg-accent-brand transition-all ease-out"
+                        style={{
+                          width: `${Math.max(2, Math.min(98, actualPct))}%`,
+                          transitionDuration: "400ms",
+                        }}
+                      />
+                      <div
+                        className="h-full rounded-r-full bg-text-muted/35 transition-all ease-out"
+                        style={{
+                          width: `${Math.max(2, Math.min(98, 100 - actualPct))}%`,
+                          transitionDuration: "400ms",
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {revealLine ? (
+                    <p className="text-xs leading-relaxed text-text-secondary">{revealLine}</p>
+                  ) : null}
                 </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-surface-elevated">
-                  <div
-                    className="h-full rounded-full bg-accent-brand transition-all ease-out"
-                    style={{
-                      width: `${Math.max(2, Math.min(100, actualPct))}%`,
-                      transitionDuration: "400ms",
-                    }}
-                  />
-                </div>
-                {revealLine ? (
-                  <p className="text-xs text-text-secondary">{revealLine}</p>
-                ) : null}
-              </div>
+              )
             )}
           </div>
         ) : (
           <div className="mt-4">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-text-muted">
-              {isRevealed ? "Leading contenders revealed" : "Tap the leading contender"}
-            </p>
-            <div className="mt-2 space-y-1.5">
-              {card.options.map((opt) => {
-                const active = guess === opt.label;
-                const revealed = revealedOptions?.find((r) => r.label === opt.label);
-                const pct = revealed?.pct;
-                return (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    disabled={disabled || isRevealed}
-                    onClick={() => onSelectGuess(opt.label)}
-                    className={`relative w-full overflow-hidden rounded-lg border px-3 py-2 text-left transition-colors ${
-                      active
-                        ? "border-accent-brand bg-accent-brand/10"
-                        : "border-surface-border bg-surface-elevated hover:border-accent-brand/50"
-                    } disabled:cursor-default`}
-                  >
-                    {isRevealed && typeof pct === "number" && (
+            {!isRevealed ? (
+              <>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+                  {isVersus ? "Tap the more likely outcome" : "Tap the favorite"}
+                </p>
+                <div
+                  className={
+                    isFourGrid
+                      ? "mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2"
+                      : "mt-2 space-y-1.5"
+                  }
+                >
+                  {card.options.map((opt, idx) => {
+                    const pickValue = typeof opt.index === "number" ? opt.index : opt.id ?? opt.label;
+                    const active =
+                      guess === pickValue ||
+                      (typeof opt.index === "number" && guess === opt.index) ||
+                      (opt.id !== undefined && guess === opt.id) ||
+                      guess === opt.label;
+                    return (
+                      <Fragment key={`${duelId}:${side}:${idx}`}>
+                        {isVersus && idx === 1 && (
+                          <div
+                            className="py-0.5 text-center text-xs font-black uppercase tracking-widest text-text-muted"
+                            aria-hidden="true"
+                          >
+                            or
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          aria-pressed={active}
+                          disabled={disabled}
+                          data-testid={`opt-${side.toLowerCase()}-${idx}`}
+                          onClick={() => onSelectGuess(pickValue)}
+                          className={`min-h-[64px] w-full rounded-3xl border-2 px-4 py-3 text-left transition-all active:scale-95 ${
+                            active
+                              ? "border-text-primary bg-text-primary text-text-inverse"
+                              : "border-surface-border bg-surface-card text-text-primary hover:border-text-primary/40"
+                          } disabled:cursor-default disabled:opacity-60`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <span
+                              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full font-mono text-xs font-bold tabular-nums ${
+                                active
+                                  ? "bg-surface-card/20 text-text-inverse"
+                                  : "bg-surface-elevated text-text-secondary"
+                              }`}
+                            >
+                              {idx + 1}
+                            </span>
+                            <span className="min-w-0 flex-1 text-sm font-bold leading-snug">
+                              {opt.label}
+                            </span>
+                          </span>
+                        </button>
+                      </Fragment>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <div className="space-y-2">
+                {card.options.map((opt, idx) => {
+                  const revealed = findRevealed(opt, idx);
+                  const pct = revealed?.pct ?? 0;
+                  const isLeader = pct === leaderPct && leaderPct > 0;
+                  const pickedThis =
+                    guess === opt.index ||
+                    (opt.id !== undefined && guess === opt.id) ||
+                    guess === opt.label;
+                  return (
+                    <div
+                      key={`${duelId}:${side}:rev:${idx}`}
+                      className={`relative overflow-hidden rounded-2xl border px-3.5 py-2.5 ${
+                        isLeader
+                          ? "border-accent-brand/40 bg-accent-brand/5"
+                          : "border-surface-border bg-surface-elevated/60"
+                      }`}
+                    >
                       <span
-                        className="absolute inset-y-0 left-0 bg-accent-brand/15 transition-all ease-out"
+                        className={`absolute inset-y-0 left-0 transition-all ease-out ${
+                          isLeader ? "bg-accent-brand/20" : "bg-text-muted/15"
+                        }`}
                         style={{
-                          width: `${Math.max(3, Math.min(100, pct))}%`,
+                          width: `${Math.max(4, Math.min(100, pct))}%`,
                           transitionDuration: "400ms",
                         }}
                       />
-                    )}
-                    <span className="relative flex items-center justify-between gap-2 text-sm">
-                      <span className="truncate font-medium text-text-primary">{opt.label}</span>
-                      {isRevealed && typeof pct === "number" ? (
-                        <span className="font-mono text-xs font-semibold text-text-primary tabular-nums">
+                      <div className="relative flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          {pickedThis ? <ResultCircleMark isHit={isLeader} /> : null}
+                          <span className="truncate text-sm font-semibold text-text-primary">
+                            {opt.label}
+                          </span>
+                        </div>
+                        <span className="shrink-0 font-mono text-sm font-bold text-text-primary tabular-nums">
                           {pct}%
                         </span>
-                      ) : active ? (
-                        <span className="text-[11px] font-semibold text-accent-brand">Picked</span>
-                      ) : null}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            {isRevealed && revealLine ? (
-              <p className="mt-2.5 text-xs text-text-secondary">{revealLine}</p>
-            ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+                {revealLine ? (
+                  <p className="pt-1 text-xs leading-relaxed text-text-secondary">{revealLine}</p>
+                ) : null}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -290,6 +460,7 @@ export default function TasteArenaDuel({
     <div data-testid="taste-arena-duel" className="space-y-4">
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <DuelCardView
+          duelId={duelId}
           side="A"
           card={cardA}
           guess={guessA}
@@ -301,6 +472,7 @@ export default function TasteArenaDuel({
           disabled={inputsDisabled}
         />
         <DuelCardView
+          duelId={duelId}
           side="B"
           card={cardB}
           guess={guessB}
