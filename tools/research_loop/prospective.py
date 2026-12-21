@@ -1,0 +1,1243 @@
+"""Offline pre-offer assignment lock and post-grade reconciliation, one study per DB.
+
+The E/Checker JSON plan has batch, assignment_id, snapshot_id, grader_id,
+is_founder (boolean), and proposal_sha256 for batches 1 and 2 (from the
+generated private key). Each receipt has reviewer, plan_sha256 and one true
+boolean for each of CHECKS. Batches 3–5
+instead supply cards in the shape built by record_proposal, plus the design
+fields checked below. Both independent receipts in receipts.{E,Checker} bind
+the SHA-256 of the plan without receipts. The private handoff must authenticate
+their provenance. A digest alone cannot authenticate who did the checking.
+
+E returns assignment_id, snapshot_id, grader_id, manifest_sha256, and grades.
+Each grade repeats the exact card_id, position, surface, display, atom_ids and
+right_atom_ids, plus offered_at, graded_at (ISO timestamps with UTC offsets)
+and raw_grade. No partial exports or unbound rows enter the learning set.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+from collections import Counter, defaultdict
+from contextlib import closing
+from datetime import UTC, datetime
+from itertools import combinations, product
+from pathlib import Path
+
+from .combo_engine import subject_tokens
+from .eval_harness import (
+    _roc_auc,
+    exact_discordant_permutation_test,
+    hajek_ipw_estimate,
+)
+from .reconcile import _ordinal_flags, decode_grade
+from .schema import sha256_json
+from .split_guard import excluded_stories
+from .stage_batches import BATCH_1_ID, BATCH_2_ID, _ensure_outside_git_repo, _write_once
+
+GRADES = ("great", "keep", "dull", "fix", "drop")
+CHOICES = ("left", "right", "both", "neither")
+CHECKS = (
+    "identity",
+    "wording",
+    "eligibility",
+    "visibility",
+    "retirement",
+    "active_game_exclusion",
+    "prior_offers",
+    "blind",
+    "pre_offer",
+)
+BIND = ("card_id", "position", "surface", "display", "atom_ids", "right_atom_ids")
+IDENTITY = ("assignment_id", "snapshot_id", "grader_id")
+FORECAST = (
+    "rank_in_universe",
+    "utility_score",
+    "predicted_grade",
+    "p_playable",
+    "p_great",
+    "w1_score",
+    "w1_vector_json",
+)
+
+
+def _require(valid, reason="invalid or incomplete assignment"):
+    if not valid:
+        raise ValueError(reason)
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    _require(len(pairs) == len(obj), "ambiguous JSON keys")
+    return obj
+
+
+def _read(path):
+    _ensure_outside_git_repo(path)
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+    json.dumps(data, allow_nan=False)
+    _require(isinstance(data, dict))
+    return data
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _time(value):
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (ValueError, TypeError):
+        raise ValueError("invalid time") from None
+    _require(parsed.tzinfo is not None, "timezone required")
+    return parsed
+
+
+def _connect(path, batch):
+    _require(type(batch) is int and 1 <= batch <= 5)
+    _ensure_outside_git_repo(path)
+    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)
+    conn.row_factory = sqlite3.Row
+    conn.execute("BEGIN IMMEDIATE")
+    return conn
+
+
+def _get(conn, key):
+    row = conn.execute(
+        "SELECT value_json FROM run_metadata WHERE key=?", (key,)
+    ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def _put(conn, key, value, stamp):
+    original = _get(conn, key)
+    if original is not None:
+        _require(
+            sha256_json(original) == sha256_json(value), "immutable checkpoint mismatch"
+        )
+        return
+    conn.execute(
+        "INSERT INTO run_metadata VALUES(?,?,?)",
+        (key, json.dumps(value, allow_nan=False), stamp),
+    )
+
+
+def _forecasts(conn, proposal):
+    forecasts = defaultdict(dict)
+    for row in conn.execute(
+        "SELECT * FROM prospective_predictions WHERE batch_id=?", (proposal,)
+    ):
+        members = forecasts[row["target_key"]]
+        _require(row["model_id"] not in members, "duplicate forecast")
+        members[row["model_id"]] = {k: row[k] for k in FORECAST}
+    return dict(forecasts)
+
+
+def record_proposal(conn, proposal, entries, blind, stamp):
+    """Preserve the exact ordered display and model outputs as one proposal."""
+    forecasts = _forecasts(conn, proposal)
+    cards = []
+    for entry, show in zip(entries, blind, strict=True):
+        key = entry.get("atom_id") or entry["combo_id"]
+        cards.append(
+            {
+                "target_key": key,
+                "card_id": show["card_id"],
+                "position": show["position"],
+                "atom_ids": entry.get("atom_ids", [key]),
+                "right_atom_ids": [],
+                "display": {
+                    k: show[k]
+                    for k in ("prompt", "member_titles", "context_line")
+                    if k in show
+                },
+                "surface": "label_private_draft",
+                "generator": entry.get("generator"),
+                **({"match": entry["match"]} if entry.get("match") else {}),
+                "acquisition_arm": entry["acquisition_arm"],
+                "sampling_propensity": entry["sampling_propensity"],
+                "predictions": forecasts[key],
+            }
+        )
+    _put(conn, "proposal:" + proposal, cards, stamp)
+    return sha256_json(cards)
+
+
+def _cards(conn, plan, batch, size):
+    for k in IDENTITY:
+        _require(_text(plan.get(k)))
+    _require(
+        not plan["assignment_id"]
+        .casefold()
+        .replace("_", "-")
+        .startswith("label-claim"),
+        "claim exclusion",
+    )
+    _require(plan["grader_id"].strip().casefold() not in ("unknown", "grader:unknown"))
+    _require(plan.get("batch") == batch and type(size) is int and size > 0)
+    _require(type(plan.get("is_founder")) is bool, "missing grader role")
+    _require(
+        set(plan)
+        == {
+            *IDENTITY,
+            "batch",
+            "is_founder",
+            "receipts",
+            "proposal_sha256" if batch <= 2 else "cards",
+        }
+    )
+    digest = sha256_json({k: v for k, v in plan.items() if k != "receipts"})
+    reviewers = set()
+    for role in ("E", "Checker"):
+        receipt = plan["receipts"].get(role, {})
+        _require(
+            _text(receipt.get("reviewer"))
+            and receipt.get("plan_sha256") == digest
+            and all(receipt.get(k) is True for k in CHECKS),
+            "missing independent pre-offer receipt",
+        )
+        reviewers.add(receipt["reviewer"].strip().casefold())
+    _require(len(reviewers) == 2, "independent checker required")
+    if batch <= 2:
+        proposal = BATCH_1_ID if batch == 1 else BATCH_2_ID
+        cards = _get(conn, "proposal:" + proposal)
+        _require(
+            cards and plan["proposal_sha256"] == sha256_json(cards),
+            "missing or mismatched proposal",
+        )
+        _require(
+            _forecasts(conn, proposal)
+            == {c["target_key"]: c["predictions"] for c in cards},
+            "proposal forecasts changed",
+        )
+    else:
+        cards = plan["cards"]
+    _require(isinstance(cards, list) and len(cards) == size, "incomplete deck")
+    for field in ("card_id", "target_key"):
+        _require(
+            all(_text(c.get(field)) for c in cards)
+            and len({c[field] for c in cards}) == size,
+            "duplicate item",
+        )
+    for i, c in enumerate(cards, 1):
+        _require(c.get("position") == i and type(c["position"]) is int)
+        _require(_text(c.get("acquisition_arm")) and c.get("predictions"))
+        prop = c.get("sampling_propensity")
+        _require(
+            type(prop) in (int, float) and 1e-12 <= prop <= 1,
+            "invalid selection probability",
+        )
+        duel = c.get("surface") == "label_fun_choice"
+        _require(
+            c.get("surface")
+            in ("label_triage", "label_private_draft", "label_fun_choice")
+        )
+        _require(
+            duel == bool(c.get("right_atom_ids")) and (not duel or batch in (3, 5))
+        )
+        _require(isinstance(c.get("right_atom_ids"), list))
+        display = c["display"]
+        if duel:
+            _require(set(display) == {"left", "right"})
+        for side, ids in (
+            (display["left"] if duel else display, c["atom_ids"]),
+            (display["right"], c["right_atom_ids"]) if duel else (None, []),
+        ):
+            if side is None:
+                _require(not duel and ids == [])
+                continue
+            _require(
+                isinstance(ids, list)
+                and ids
+                and all(map(_text, ids))
+                and len(set(ids)) == len(ids)
+            )
+            _require(
+                set(side) <= {"prompt", "member_titles", "context_line"}
+                and _text(side.get("prompt"))
+            )
+            if len(ids) > 1:
+                titles = side.get("member_titles")
+                _require(
+                    isinstance(titles, list)
+                    and len(titles) == len(ids)
+                    and all(map(_text, titles))
+                )
+                _require(len({t.strip().casefold() for t in titles}) == len(titles))
+        _require(c["atom_ids"])
+        for pred in c["predictions"].values():
+            _require(pred.get("predicted_grade") in (CHOICES if duel else GRADES))
+            _require(
+                type(pred.get("rank_in_universe")) is int
+                and pred["rank_in_universe"] >= 1
+            )
+            _require(
+                type(pred.get("utility_score")) in (float, int)
+                and math.isfinite(pred["utility_score"])
+            )
+            for name in ("p_great", "p_playable"):
+                p = pred.get(name)
+                _require(p is None or type(p) in (int, float) and 0 <= p <= 1)
+    if batch == 1 and size == 50:
+        from .stage_batches import FIXED_MODELS
+
+        expected = {*FIXED_MODELS, "B2_FunRank_Hashed", "E1_SingleStack"}
+        _require(
+            all(set(c["predictions"]) == expected for c in cards),
+            "incomplete original model coverage",
+        )
+        for model in expected:
+            _require(
+                len({c["predictions"][model]["rank_in_universe"] for c in cards})
+                == size,
+                "duplicate original rank",
+            )
+    return cards
+
+
+def _marks(conn, snapshot, ids, excluded, *, at=None):
+    marks = set()
+    for aid in ids:
+        atom = conn.execute(
+            """SELECT m.atom_id,m.twin_equivalence_id,m.entailment_group_id,m.story_cluster_id,
+            m.alias_subject_id,m.resolution_date,s.primary_entity FROM market_atoms m
+            LEFT JOIN atom_semantics s ON s.atom_id=m.atom_id WHERE m.atom_id=? AND m.snapshot_id=?
+            AND book_valid=1 AND taste_valid=1 AND event_linked=0 AND is_sealed_eval=0 AND cv_fold BETWEEN 0 AND 4""",
+            (aid, snapshot),
+        ).fetchone()
+        _require(
+            atom is not None and atom["story_cluster_id"] not in excluded,
+            "ineligible, held out or missing atom",
+        )
+        marks.update(("subject", s) for s in subject_tokens(dict(atom)))
+        if at and atom["resolution_date"]:
+            _require(at < _time(atom["resolution_date"]), "market already resolved")
+        for k in (
+            "atom_id",
+            "twin_equivalence_id",
+            "entailment_group_id",
+            "story_cluster_id",
+            "alias_subject_id",
+        ):
+            if atom[k]:
+                marks.add((k, atom[k]))
+    return marks
+
+
+def _study(batch):
+    return f"prospective_v1_{batch}"
+
+
+def _sequence(conn, plan):
+    """A second real offer must be reviewed against a completed first study."""
+    if plan["batch"] != 2:
+        return
+    prior = _get(conn, _study(1))
+    result = _get(conn, _study(1) + ":result")
+    _require(
+        prior
+        and result
+        and prior["grader_id"] == plan["grader_id"]
+        and len(prior["cards"]) == 50
+        and len(_check_result(conn, prior)) == 50,
+        "complete and evaluate the singles first",
+    )
+    # Both pre-offer checks have to bind the *returned* first study.
+    _require(
+        all(
+            plan["receipts"][r].get("prior_result_sha256") == sha256_json(result)
+            for r in ("E", "Checker")
+        ),
+        "fresh review after singles required",
+    )
+
+
+def component_sample(cards, budget=50):
+    """Commit complete blocks before the first whole can be judged.
+
+    One slot per component plus one duel. Solve for the largest achievable
+    fill, with a stable identity-based order independent of votes or scores.
+    """
+    blocks = [tuple(c["atom_ids"]) for c in cards]
+    _require(all(2 <= len(b) <= 5 for b in blocks), "invalid whole")
+    _require(
+        len(set(a for b in blocks for a in b)) == sum(map(len, blocks)),
+        "repeated ingredient in study",
+    )
+    choices = {0: ()}
+    for block in sorted(
+        blocks, key=lambda b: sha256_json(["components-v1", sorted(b)])
+    ):
+        for n, selected in sorted(choices.items(), reverse=True):
+            cost = n + len(block) + 1
+            if cost <= budget:
+                choices.setdefault(cost, selected + (block,))
+    size = max(choices)
+    return {
+        "slots": size,
+        "unfilled": budget - size,
+        "blocks": [list(x) for x in choices[size]],
+    }
+
+
+def _design(conn, path, plan, cards, batch, *, as_of=None):
+    snapshot = plan["snapshot_id"]
+    excluded = excluded_stories(conn)
+    now = as_of or datetime.now(UTC)
+    provenance = conn.execute(
+        "SELECT exported_at FROM catalog_snapshots WHERE snapshot_id=?", (snapshot,)
+    ).fetchone()
+    _require(provenance and _time(provenance[0]) <= now, "unknown or future snapshot")
+    from .exposure import offer_components
+
+    distinct = batch in (1, 2, 5)
+    if distinct:
+        excluded, components = offer_components(
+            conn, plan["grader_id"], current_batch=batch
+        )
+    used = set()
+    for c in cards:
+        marks = _marks(
+            conn, snapshot, c["atom_ids"] + c["right_atom_ids"], excluded, at=now
+        )
+        if distinct:
+            current = {
+                components[k] for field, k in marks if field == "story_cluster_id"
+            }
+            _require(not used.intersection(current), "repeated story or ingredient")
+            used.update(current)
+    if batch == 1:
+        for c in cards:
+            atom = conn.execute(
+                "SELECT atom_kind,raw_title FROM market_atoms WHERE atom_id=?",
+                (c["target_key"],),
+            ).fetchone()
+            _require(
+                atom
+                and atom["atom_kind"] in ("binary_market", "field_market")
+                and atom["raw_title"] == c["display"]["prompt"]
+            )
+        _require(
+            all(
+                len(c["atom_ids"]) == 1 and c["atom_ids"][0] == c["target_key"]
+                for c in cards
+            )
+        )
+        if len(cards) == 50:
+            _require(
+                Counter(c["acquisition_arm"] for c in cards)
+                == {
+                    "exploit_e1": 14,
+                    "blind_spot_sleeper": 10,
+                    "discover_incumbent": 10,
+                    "disagreement_uncertainty": 10,
+                    "random_control": 6,
+                },
+                "missing singles arm",
+            )
+        return
+    if batch == 2:
+        from .combo_verification import verified_bindings, verified_display_sha
+
+        matched = set()
+        anchors = {
+            c["target_key"]
+            for c in cards
+            if len(c["atom_ids"]) == 2 and c["generator"] != "matched_random_control"
+        }
+        verified = verified_bindings(path)
+        displays = verified_display_sha(path)
+        for c in cards:
+            key = (c["target_key"], tuple(c["atom_ids"]))
+            generator = c["generator"]
+            verdict = (
+                "control"
+                if generator == "matched_random_control"
+                else ("coincidence" if generator.startswith("G5") else "verified")
+            )
+            if verdict == "control":
+                link = c.get("match")
+                _require(
+                    link
+                    and link["method"] in ("fam", "prob")
+                    and link["anchor"] in anchors - matched
+                    and len(c["atom_ids"]) == 2,
+                    "unmatched control",
+                )
+                matched.add(link["anchor"])
+            else:
+                _require(not c.get("match"))
+            for forecast in c["predictions"].values():
+                vector = json.loads(forecast.get("w1_vector_json") or "{}")
+                _require(
+                    set(vector) == set("abcde")
+                    and all(type(v) is int and v in (0, 1) for v in vector.values())
+                    and sum(vector.values()) == forecast.get("w1_score"),
+                    "invalid W1 forecast",
+                )
+                _require(
+                    forecast["predicted_grade"]
+                    == {5: "great", 4: "keep", 3: "dull"}.get(
+                        sum(vector.values()), "drop"
+                    ),
+                    "W1 disagreement",
+                )
+            _require(
+                len(c["atom_ids"]) > 1
+                and verified.get(key) == verdict
+                and displays.get(key) == sha256_json(c["display"]),
+                "missing matching Tier-2 result",
+            )
+        if len(cards) == 50:
+            _require(
+                Counter(c["acquisition_arm"] for c in cards)
+                == {
+                    "G1": 6,
+                    "G1b": 4,
+                    "G2": 8,
+                    "G3": 6,
+                    "G4": 6,
+                    "G5": 8,
+                    "G6": 6,
+                    "matched_random_control": 6,
+                },
+                "missing combination arm",
+            )
+        return
+    prior = _get(conn, _study(batch - 1))
+    _require(
+        prior
+        and prior["grader_id"] == plan["grader_id"]
+        and _get(conn, _study(batch - 1) + ":result"),
+        "prior batch must be evaluated first",
+    )
+    _check_result(conn, prior)
+    if batch == 3:
+        _require(snapshot == prior["snapshot_id"])
+        cohort = prior.get("component_sample")
+        _require(
+            cohort == component_sample(prior["cards"]),
+            "missing original component sample",
+        )
+        _require(len(cards) == cohort["slots"], "incomplete component sample")
+        previous = {tuple(c["atom_ids"]): c["display"] for c in prior["cards"]}
+        planned = {tuple(block) for block in cohort["blocks"]}
+        parts = [tuple(c["atom_ids"]) for c in cards if not c["right_atom_ids"]]
+        components = {c["atom_ids"][0]: c for c in cards if not c["right_atom_ids"]}
+        _require(all(k == c["target_key"] for k, c in components.items()))
+        _require(
+            all(c["right_atom_ids"] for c in cards[len(parts) :]),
+            "judge components before duels",
+        )
+        for block in planned:
+            for key, text in zip(block, previous[block]["member_titles"], strict=True):
+                _require(
+                    key in components and components[key]["display"]["prompt"] == text,
+                    "missing or altered component",
+                )
+        duels = [c for c in cards if c["right_atom_ids"]]
+        sides = Counter()
+        groups = set()
+        for c in duels:
+            whole, part = tuple(c["atom_ids"]), tuple(c["right_atom_ids"])
+            side = "left"
+            if len(whole) == 1:
+                whole, part, side = part, whole, "right"
+            _require(
+                whole in previous
+                and c["display"][side] == previous[whole]
+                and whole not in groups
+            )
+            _require(
+                len(part) == 1
+                and part[0] in whole
+                and part[0] == c["strongest_atom_id"]
+            )
+            model = c["strongest_model"]
+            _require(
+                all(
+                    a in components and model in components[a]["predictions"]
+                    for a in whole
+                )
+            )
+            best = min(
+                whole,
+                key=lambda a: (
+                    components[a]["predictions"][model]["rank_in_universe"],
+                    a,
+                ),
+            )
+            _require(
+                best == part[0]
+                and components[best]["display"]
+                == c["display"]["right" if side == "left" else "left"],
+                "duel lacks the strongest frozen component",
+            )
+            groups.add(whole)
+            sides[side] += 1
+        _require(
+            duels
+            and groups == planned
+            and abs(sides["left"] - sides["right"]) <= 1
+            and Counter(parts) == Counter((a,) for group in groups for a in group),
+            "unbalanced or incomplete synergy block",
+        )
+    elif batch == 4:
+        # Pairs are a fixed subset of a compact set. Within either cardinality
+        # all four wording × difficulty cells must use identical ordered atoms.
+        blocks = defaultdict(dict)
+        displays = set()
+        # Six eight-cell blocks plus two independent reference cards at n=50.
+        anchors = [c for c in cards if c["acquisition_arm"] == "reference"]
+        _require(len(anchors) == len(cards) % 8 and len(cards) >= 8)
+        for c in cards:
+            if c["acquisition_arm"] == "reference":
+                _require(not c.get("block_id") and len(c["atom_ids"]) >= 2)
+                continue
+            _require(
+                _text(c.get("block_id"))
+                and _text(c.get("shown_wording_style"))
+                and _text(c.get("difficulty"))
+            )
+            digest = sha256_json(c["display"])
+            _require(digest not in displays, "identical factorial conditions")
+            displays.add(digest)
+            atom_ids = tuple(c["atom_ids"])
+            _require(len(atom_ids) >= 2)
+            cells = blocks[c["block_id"]]
+            cell = (c["shown_wording_style"], c["difficulty"], len(atom_ids) == 2)
+            _require(cell not in cells)
+            cells[cell] = atom_ids
+        common = set(next(iter(blocks.values())))
+        for cells in blocks.values():
+            _require(set(cells) == common, "factor levels differ between blocks")
+            styles, levels = [{key[i] for key in cells} for i in (0, 1)]
+            _require(
+                len(styles) == len(levels) == 2
+                and set(cells) == set(product(styles, levels, [True, False]))
+            )
+            subsets = [
+                {v for k, v in cells.items() if k[2] == pair} for pair in (True, False)
+            ]
+            _require(
+                all(len(s) == 1 for s in subsets)
+                and set(next(iter(subsets[0]))) < set(next(iter(subsets[1])))
+            )
+    else:
+        # E supplies the original product display and its timestamped export
+        # provenance, with left/right randomization recorded before any vote.
+        sides = Counter(c["discover_side"] for c in cards)
+        _require(
+            set(sides) == {"left", "right"} and abs(sides["left"] - sides["right"]) <= 1
+        )
+        for c in cards:
+            _require(
+                c["right_atom_ids"]
+                and not set(c["atom_ids"]) & set(c["right_atom_ids"])
+                and c["display"]["left"] != c["display"]["right"]
+                and c["discover_snapshot_id"] == snapshot
+                and c["discover_display_sha256"]
+                == sha256_json(c["display"][c["discover_side"]])
+            )
+
+
+def _kind(c):
+    return (
+        "single_atom"
+        if len(c["atom_ids"]) == 1 and not c["right_atom_ids"]
+        else "combination"
+    )
+
+
+def _lock_rows(conn, study, *, create=False):
+    key = _study(study["batch"])
+    digest = sha256_json(study)
+    rows = []
+    for c in study["cards"]:
+        for model, p in c["predictions"].items():
+            rows.append(
+                (
+                    sha256_json([key, model, c["card_id"]]),
+                    key,
+                    model,
+                    study["frozen_at"],
+                    digest,
+                    _kind(c),
+                    c["target_key"],
+                    p.get("p_playable"),
+                    p.get("p_great"),
+                    float(p["utility_score"]),
+                    p["predicted_grade"],
+                    p.get("w1_score"),
+                    p.get("w1_vector_json"),
+                    p["rank_in_universe"],
+                    c["acquisition_arm"],
+                    float(c["sampling_propensity"]),
+                    c.get("generator"),
+                )
+            )
+    if create:
+        conn.executemany(
+            "INSERT INTO prospective_predictions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            rows,
+        )
+    current = conn.execute(
+        "SELECT * FROM prospective_predictions WHERE batch_id=? ORDER BY prediction_id",
+        (key,),
+    )
+    _require(
+        [tuple(row) for row in current] == sorted(rows), "frozen predictions changed"
+    )
+    return {
+        "batch": study["batch"],
+        "count": len(study["cards"]),
+        "predictions_logged": len(rows),
+        "manifest_sha256": digest,
+        "frozen_at": study["frozen_at"],
+    }
+
+
+def freeze_batch(
+    warehouse_db_path: Path,
+    out_dir: Path,
+    *,
+    batch: int,
+    size: int = 50,
+    plan_path: Path | None = None,
+) -> dict:
+    """Lock one checked plan. A retry can only reproduce the identical blind deck."""
+    _ensure_outside_git_repo(out_dir)
+    _require(plan_path is not None, "a checked assignment plan is required")
+    plan = _read(plan_path)
+    with closing(_connect(warehouse_db_path, batch)) as conn, conn:
+        existing = _get(conn, _study(batch))
+        if batch == 3:
+            prior = _get(conn, _study(2))
+            _require(
+                prior and prior.get("component_sample"), "missing prior batch sample"
+            )
+            size = prior["component_sample"]["slots"]
+        cards = _cards(conn, plan, batch, size)
+        if batch <= 2 and size == 50:
+            from .push_to_grade import _project
+
+            _sequence(conn, plan)
+            # Validate reader limits before creating any immutable forecast.
+            _project(cards, plan["assignment_id"], combo=batch == 2, frozen=True)
+        _require(not _get(conn, _study(batch) + ":result"), "study already graded")
+        if not existing:
+            for previous in range(1, 6):
+                saved = _get(conn, _study(previous))
+                _require(
+                    not saved or saved["assignment_id"] != plan["assignment_id"],
+                    "assignment reused",
+                )
+            _require(
+                not conn.execute(
+                    "SELECT 1 FROM unified_judgments WHERE slate_id=?",
+                    (plan["assignment_id"],),
+                ).fetchone(),
+                "previously judged assignment",
+            )
+        _design(conn, warehouse_db_path, plan, cards, batch)
+        frozen_at = existing["frozen_at"] if existing else datetime.now(UTC).isoformat()
+        study = {**plan, "cards": cards, "frozen_at": frozen_at}
+        if batch == 2:
+            study["component_sample"] = component_sample(cards)
+        _put(conn, _study(batch), study, frozen_at)
+        summary = _lock_rows(conn, study, create=not existing)
+    # A failure after COMMIT can only leave a private lock without a display.
+    # It can be retried safely. Never publish the assignment before committing.
+    out_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    blind = {
+        "manifest_sha256": summary["manifest_sha256"],
+        "cards": [
+            {k: c[k] for k in ("position", "card_id", "surface", "display")}
+            for c in cards
+        ],
+    }
+    _write_once(
+        out_dir / f"study_{batch}_blind.json",
+        json.dumps(blind, ensure_ascii=False, sort_keys=True),
+    )
+    return summary
+
+
+def _hajek(pairs):
+    outcomes, propensities = zip(*pairs, strict=True)
+    return hajek_ipw_estimate(
+        outcomes, propensities, clip_max=max(1 / p for p in propensities)
+    )
+
+
+def _measure(rows):
+    """rows contains only ordinal grades, one judge, one card shape."""
+    labels = {c["card_id"]: g for c, g in rows}
+    counts = Counter(labels.values())
+    result = {
+        "n": len(rows),
+        "counts": dict(counts),
+        "hajek": {
+            k: _hajek([(int(g == k), c["sampling_propensity"]) for c, g in rows])
+            for k in GRADES
+        },
+    }
+    all_models = sorted(set.union(*(set(c["predictions"]) for c, g in rows)))
+    missing = {
+        name: sum(name not in c["predictions"] for c, _ in rows) for name in all_models
+    }
+    result["coverage"] = {
+        "common_scored": sum(
+            all(m in c["predictions"] for m in all_models) for c, _ in rows
+        ),
+        "missing_by_model": missing,
+        "great": counts["great"],
+        "plain_keep": counts["keep"],
+        "great_keep_supported": bool(counts["great"] and counts["keep"]),
+    }
+    models = [name for name in all_models if not missing[name]]
+    great = {k for k, g in labels.items() if g == "great"}
+    scores = {}
+    picks = {}
+    for model in models:
+        ordered = sorted(
+            rows,
+            key=lambda x: (
+                x[0]["predictions"][model]["rank_in_universe"],
+                x[0]["card_id"],
+            ),
+        )
+        calls = {
+            c["card_id"]: c["predictions"][model]["predicted_grade"] for c, g in ordered
+        }
+        predicted = {k for k, g in calls.items() if g == "great"}
+        gk = [
+            (c["predictions"][model]["utility_score"], g == "great")
+            for c, g in ordered
+            if g in ("great", "keep")
+        ]
+        score = {
+            "accuracy": sum(labels[k] == calls[k] for k in calls) / len(calls),
+            "great_call_precision": (
+                len(predicted & great) / len(predicted) if predicted else None
+            ),
+            "great_call_recall": len(predicted & great) / len(great) if great else None,
+            "great_keep_auc": _roc_auc([int(y) for _, y in gk], [s for s, _ in gk]),
+        }
+        probabilities = [c["predictions"][model].get("p_great") for c, g in ordered]
+        # Rubric-only methods have no calibrated probability. Never infer
+        # one from an ordinal label or from the five binary rubric checks.
+        score["great_brier"] = (
+            sum(
+                (p - int(g == "great")) ** 2
+                for p, (_, g) in zip(probabilities, ordered, strict=True)
+            )
+            / len(rows)
+            if all(p is not None for p in probabilities)
+            else None
+        )
+        if len(rows) >= 20:
+            top = {c["card_id"] for c, g in ordered[:20]}
+            picks[model] = top
+            score.update(
+                top20=dict(Counter(labels[k] for k in top)),
+                precision_at_20=len(top & great) / 20,
+                recall_at_20=len(top & great) / len(great) if great else None,
+            )
+        scores[model] = score
+    result["models"] = scores
+    # The credited lists above are restricted to the judged pool. Separately
+    # compare complete ORIGINAL prefixes, where a duplicate credits both lists.
+    # Membership in an acquisition arm is never a substitute for original rank.
+    result["judged_pool_only"] = True
+    result["original_prefixes"] = []
+    if all(len(c["atom_ids"]) == 1 for c, _ in rows):
+        for cutoff in (10, 20):
+            prefixes = {}
+            positions = {}
+            for name in all_models:
+                members = [
+                    (c["card_id"], c["predictions"][name]["rank_in_universe"])
+                    for c, _ in rows
+                    if name in c["predictions"]
+                    and c["predictions"][name]["rank_in_universe"] <= cutoff
+                ]
+                positions[name] = len({rank for _, rank in members})
+                if not missing[name] and positions[name] == len(members) == cutoff:
+                    prefixes[name] = {k for k, _ in members}
+            for a, b in combinations(all_models, 2):
+                entry = {
+                    "cutoff": cutoff,
+                    "model": b,
+                    "baseline": a,
+                    "model_ranks_graded": positions[b],
+                    "baseline_ranks_graded": positions[a],
+                    "status": "incomplete_prefix",
+                }
+                if a in prefixes and b in prefixes:
+                    entry.update(
+                        status="complete",
+                        **exact_discordant_permutation_test(
+                            prefixes[b], prefixes[a], great
+                        ),
+                    )
+                result["original_prefixes"].append(entry)
+    result["discordant"] = [
+        {
+            "model": b,
+            "baseline": a,
+            **exact_discordant_permutation_test(picks[b], picks[a], great),
+        }
+        for a, b in combinations(picks, 2)
+    ]
+    return result
+
+
+def _report(conn, batch, answers):
+    result = {"status": "evaluated", "batch": batch, "count": len(answers)}
+    shapes = defaultdict(list)
+    arms = defaultdict(Counter)
+    votes = Counter()
+    decisive = []
+    for c, g in answers:
+        if c["right_atom_ids"]:
+            favored = "left" if len(c["atom_ids"]) > 1 else "right"
+            if batch == 5:
+                favored = "left" if c["discover_side"] == "right" else "right"
+            if g in ("both", "neither"):
+                votes[g] += 1
+            else:
+                votes["challenger" if g == favored else "baseline"] += 1
+                decisive.append((int(g == favored), c["sampling_propensity"]))
+            continue
+        shape = {1: "single", 2: "pair"}.get(len(c["atom_ids"]), "set")
+        shapes[shape].append((c, g))
+        arms[(shape, c["acquisition_arm"])][g] += 1
+    result["by_shape"] = {
+        shape: _measure(rows) for shape, rows in shapes.items() if batch != 4
+    }
+    result["arm_counts_descriptive_only"] = True
+    result["arms"] = [
+        {"shape": shape, "arm": arm, "counts": dict(hist)}
+        for (shape, arm), hist in arms.items()
+    ]
+    if votes:
+        n = votes["challenger"] + votes["baseline"]
+        p = sum(math.comb(n, i) for i in range(votes["challenger"], n + 1)) / 2**n
+        result["whole_vs_part" if batch == 3 else "model_vs_discover"] = {
+            "votes": dict(votes),
+            "decisive_n": n,
+            "hajek_decisive_win_rate": _hajek(decisive) if n else None,
+            "exact_p_greater": p if n else None,
+        }
+    if batch == 2:
+        # Study 2 has passed the disjoint-identity and complete export checks.
+        # Keep controls for their separate matched test only.
+        from .combo_audit import leave_pair_out
+
+        result["retrospective_combo_ranking"] = {
+            shape: leave_pair_out(group) for shape, group in shapes.items()
+        }
+        great = {c["target_key"]: int(g == "great") for c, g in answers}
+        paired = [
+            (great[c["match"]["anchor"]], great[c["target_key"]])
+            for c, g in answers
+            if c.get("match")
+        ]
+        if paired:
+            wins = paired.count((1, 0))
+            n = wins + paired.count((0, 1))
+            result["matched_pairs"] = {
+                "n": len(paired),
+                "structured_great": sum(a for a, b in paired),
+                "control_great": sum(b for a, b in paired),
+                "discordant_n": n,
+                "exact_p_greater": (
+                    sum(math.comb(n, i) for i in range(wins, n + 1)) / 2**n
+                    if n
+                    else None
+                ),
+            }
+    if batch == 3:
+        grades = {c["atom_ids"][0]: g for c, g in answers if not c["right_atom_ids"]}
+        synergy = defaultdict(Counter)
+        parent = _get(conn, _study(2))
+        blocks = {tuple(b) for b in parent["component_sample"]["blocks"]}
+        covered = Counter()
+        for row in _check_result(conn, parent):
+            members = json.loads(row["atom_ids_json"])
+            if tuple(members) not in blocks:
+                continue
+            _require(all(k in grades for k in members), "incomplete part responses")
+            covered["pair" if len(members) == 2 else "set"] += 1
+            if all(grades.get(aid) in ("keep", "dull") for aid in members):
+                synergy["pair" if len(members) == 2 else "set"][
+                    row["canonical_grade"]
+                ] += 1
+        _require(sum(covered.values()) == len(blocks), "missing whole outcomes")
+        result["component_coverage"] = {
+            "parent_wholes": len(parent["cards"]),
+            "planned": len(blocks),
+            "not_sampled": len(parent["cards"]) - len(blocks),
+            "complete": dict(covered),
+            "missing": 0,
+            "parts": len(grades),
+            "order": "whole_then_parts_then_duel",
+            "first_exposure": False,
+        }
+        result["whole_given_ordinary_parts"] = {k: dict(v) for k, v in synergy.items()}
+    if batch == 4:
+        # Each complete block contributes a single contrast per factor.
+        # Never treat the eight variants of the same atoms as independent.
+        blocks = defaultdict(Counter)
+        cells = defaultdict(list)
+        for c, g in answers:
+            if c.get("block_id"):
+                levels = (
+                    c["shown_wording_style"],
+                    c["difficulty"],
+                    len(c["atom_ids"]) == 2,
+                )
+                cells[levels].append((g, c["sampling_propensity"]))
+                blocks[c["block_id"]][levels] = int(g == "great")
+        result["factorial"] = [
+            {
+                "style": s,
+                "difficulty": d,
+                "pair": p,
+                "counts": dict(Counter(g for g, _ in v)),
+                "hajek_great": _hajek([(int(g == "great"), pi) for g, pi in v]),
+            }
+            for (s, d, p), v in cells.items()
+        ]
+        effects = {}
+        for axis, name in enumerate(("style", "difficulty", "pair")):
+            levels = sorted({cell[axis] for cell in cells})
+            contrasts = [
+                sum(
+                    (1 if cell[axis] == levels[1] else -1) * count
+                    for cell, count in block.items()
+                )
+                for block in blocks.values()
+            ]
+            n = sum(v != 0 for v in contrasts)
+            smaller = min(sum(v < 0 for v in contrasts), sum(v > 0 for v in contrasts))
+            effects[name] = {
+                "levels": levels,
+                "delta_great_rate": sum(contrasts) / (4 * len(blocks)),
+                "discordant_blocks": n,
+                "exact_p_two_sided": (
+                    min(
+                        1.0, 2 * sum(math.comb(n, i) for i in range(smaller + 1)) / 2**n
+                    )
+                    if n
+                    else None
+                ),
+            }
+        result["factor_effects"] = effects
+    return result
+
+
+def _insert(conn, study, c, row, g):
+    duel = bool(c["right_atom_ids"])
+    kind = (
+        ("group_vs_single" if study["batch"] == 3 else "pairwise_pref")
+        if duel
+        else "ordinal_5"
+    )
+    ordinal, fix, drop = _ordinal_flags(g, kind)
+    cluster, fold = conn.execute(
+        "SELECT story_cluster_id,cv_fold FROM market_atoms WHERE atom_id=?",
+        (c["atom_ids"][0],),
+    ).fetchone()
+    if _kind(c) == "combination":
+        cluster = "group:" + sha256_json([c["atom_ids"], c["right_atom_ids"]])
+        fold = None
+    conn.execute(
+        """INSERT INTO unified_judgments (
+        judgment_uid,grader_id,is_founder,graded_at,as_of_snapshot_id,surface,slate_id,
+        population_regime,judgment_type,target_kind,item_key,atom_ids_json,right_atom_ids_json,
+        shown_text_json,shown_wording_style,raw_grade,canonical_grade,ordinal_target,
+        playable_if_fixed,unsuitable,sampling_propensity,story_cluster_id,cv_fold,
+        retrospective_cv_only,source_file)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            sha256_json([study["assignment_id"], study["grader_id"], c["card_id"]]),
+            study["grader_id"],
+            int(study["is_founder"]),
+            row["graded_at"],
+            study["snapshot_id"],
+            c["surface"],
+            study["assignment_id"],
+            _study(study["batch"]),
+            kind,
+            _kind(c),
+            c["target_key"],
+            json.dumps(c["atom_ids"]),
+            json.dumps(c["right_atom_ids"]),
+            json.dumps(c["display"]),
+            c.get("shown_wording_style"),
+            row["raw_grade"],
+            g,
+            ordinal,
+            fix,
+            drop,
+            c["sampling_propensity"],
+            cluster,
+            fold,
+            0,
+            "prospective",
+        ),
+    )
+
+
+def _bound_grades(conn, study):
+    rows = conn.execute(
+        "SELECT * FROM unified_judgments WHERE slate_id=? ORDER BY judgment_uid",
+        (study["assignment_id"],),
+    ).fetchall()
+    expected = {
+        sha256_json([study["assignment_id"], study["grader_id"], c["card_id"]])
+        for c in study["cards"]
+    }
+    _require(
+        expected == {r["judgment_uid"] for r in rows},
+        "missing or substituted judgments",
+    )
+    return sha256_json([dict(r) for r in rows]), rows
+
+
+def _check_result(conn, study):
+    result = _get(conn, _study(study["batch"]) + ":result")
+    _lock_rows(conn, study)
+    digest, rows = _bound_grades(conn, study)
+    _require(
+        result
+        and result["judgments_sha256"] == digest
+        and result["manifest_sha256"] == sha256_json(study),
+        "changed study",
+    )
+    return rows
+
+
+def completed_for_refit(conn: sqlite3.Connection, grader_id: str) -> set[str]:
+    """Release only completed founder singles for an explicit subsequent fit."""
+    _require(_text(grader_id), "one exact grader is required")
+    eligible = set()
+    for batch in (1, 3):
+        key = _study(batch)
+        result = _get(conn, key + ":result")
+        if not result:
+            continue
+        study = _get(conn, key)
+        if study["grader_id"] != grader_id or not study["is_founder"]:
+            continue
+        rows = _check_result(conn, study)
+        eligible.update(
+            r["judgment_uid"]
+            for r in rows
+            if r["target_kind"] == "single_atom" and r["judgment_type"] == "ordinal_5"
+        )
+    return eligible
+
+
+def evaluate_batch(warehouse_db_path: Path, *, batch: int, grades_path: Path) -> dict:
+    """Reject missing, late-bound, duplicate, or mixed assignments atomically."""
+    export = _read(grades_path)
+    key = _study(batch)
+    with closing(_connect(warehouse_db_path, batch)) as conn, conn:
+        study = _get(conn, key)
+        _require(study is not None, "missing pre-offer freeze")
+        summary = _lock_rows(conn, study)
+        _require(
+            all(export.get(k) == study[k] for k in IDENTITY)
+            and export.get("manifest_sha256") == summary["manifest_sha256"],
+            "mismatched assignment",
+        )
+        rows = export.get("grades")
+        _require(
+            isinstance(rows, list) and len(rows) == len(study["cards"]),
+            "complete export required",
+        )
+        by_id = {row["card_id"]: row for row in rows}
+        _require(len(by_id) == len(rows), "duplicate grade")
+        now = datetime.now(UTC)
+        answers = []
+        prior = _get(conn, key + ":result")
+        if prior:
+            _require(
+                prior["export_sha256"] == sha256_json(export), "changed grade export"
+            )
+            _require(
+                prior["judgments_sha256"] == _bound_grades(conn, study)[0],
+                "judgments changed",
+            )
+            return prior["report"]
+        _require(
+            not conn.execute(
+                "SELECT 1 FROM unified_judgments WHERE slate_id=?",
+                (study["assignment_id"],),
+            ).fetchone(),
+            "assignment already graded elsewhere",
+        )
+        _design(
+            conn,
+            warehouse_db_path,
+            study,
+            study["cards"],
+            batch,
+            as_of=min(_time(row.get("offered_at")) for row in rows),
+        )
+        excluded = excluded_stories(conn)
+        for c in study["cards"]:
+            row = by_id.get(c["card_id"], {})
+            _require(
+                all(
+                    k in row and sha256_json(row[k]) == sha256_json(c[k]) for k in BIND
+                ),
+                "identity or display mismatch",
+            )
+            _require(
+                all(row.get(k, study[k]) == study[k] for k in IDENTITY),
+                "mixed grader or assignment",
+            )
+            _require(
+                _time(study["frozen_at"])
+                < _time(row["offered_at"])
+                <= _time(row["graded_at"])
+                <= now,
+                "invalid offer or grade timing",
+            )
+            _require(
+                row.get("manifest_sha256", summary["manifest_sha256"])
+                == summary["manifest_sha256"]
+            )
+            _require(_text(row.get("raw_grade")))
+            try:
+                g = decode_grade(c["surface"], row["raw_grade"])
+            except ValueError:
+                raise ValueError("invalid raw grade") from None
+            _marks(
+                conn,
+                study["snapshot_id"],
+                c["atom_ids"] + c["right_atom_ids"],
+                excluded,
+                at=_time(row["graded_at"]),
+            )
+            _insert(conn, study, c, row, g)
+            answers.append((c, g))
+        report = _report(conn, batch, answers)
+        _put(
+            conn,
+            key + ":result",
+            {
+                "report": report,
+                "export_sha256": sha256_json(export),
+                "manifest_sha256": summary["manifest_sha256"],
+                "judgments_sha256": _bound_grades(conn, study)[0],
+            },
+            now.isoformat(),
+        )
+        return report

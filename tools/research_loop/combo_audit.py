@@ -1,0 +1,85 @@
+"""Retrospective diagnostic on a checked, disjoint, single-grader return."""
+
+from __future__ import annotations
+
+from itertools import combinations
+from collections import Counter
+
+from .combo_engine import E2_ComboRanker
+
+
+def _held_scores(rows, i, j):
+    # Both sides scored by the same fit. No global label mean or feature fit.
+    model = E2_ComboRanker()
+    fit = model.fit([r for k, r in enumerate(rows) if k not in (i, j)])
+    if fit["status"] != "ok":
+        return None
+    return tuple(
+        model._raw(rows[k]["generator"], {}, rows[k]["w1_score"]) for k in (i, j)
+    )
+
+
+def leave_pair_out(group):
+    """Compare the frozen prior and fitted ranker on the same Great vs Keep pairs.
+
+    Only operator and the frozen five-button score are available in the
+    assignment. Do not reconstruct other feature values after grading.
+    """
+    rows = []
+    ids = set()
+    for c, grade in group:
+        if c.get("match") or c["generator"] == "matched_random_control":
+            continue
+        if (
+            c["surface"] != "label_private_draft"
+            or set(c["atom_ids"]) & ids
+            or len(c["atom_ids"]) < 2
+        ):
+            raise ValueError("need disjoint graded whole questions")
+        ids.update(c["atom_ids"])
+        prior = c["predictions"].get("M_combo_prior_v1")
+        if not prior:
+            return {"status": "missing_prior"}
+        rows.append(
+            {
+                "generator": c["generator"],
+                "w1_score": prior["w1_score"],
+                "prior": prior["utility_score"],
+                "answer": grade,
+            }
+        )
+    counts = Counter(r["answer"] for r in rows)
+    report = {
+        "evidence": "retrospective_only",
+        "n": len(rows),
+        "great": counts["great"],
+        "keep": counts["keep"],
+        "comparisons": 0,
+        "status": "insufficient_support",
+    }
+    if len(rows) < 8 or counts["great"] < 2 or counts["keep"] < 2:
+        return report
+
+    def credit(a, b):
+        return 1.0 if a > b else 0.5 if a == b else 0.0
+
+    baseline = trial = 0.0
+    for i, j in combinations(range(len(rows)), 2):
+        if {rows[i]["answer"], rows[j]["answer"]} != {"great", "keep"}:
+            continue
+        scores = _held_scores(rows, i, j)
+        if scores is None:
+            return report
+        a, b = (0, 1) if rows[i]["answer"] == "great" else (1, 0)
+        old = (rows[i]["prior"], rows[j]["prior"])
+        baseline += credit(old[a], old[b])
+        trial += credit(scores[a], scores[b])
+    n = counts["great"] * counts["keep"]
+    return {
+        **report,
+        "comparisons": n,
+        "prior_great_keep": baseline / n,
+        "e2_great_keep": trial / n,
+        "delta": (trial - baseline) / n,
+        "status": "complete",
+    }

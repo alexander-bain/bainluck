@@ -14,10 +14,14 @@ import json
 import math
 import sqlite3
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
+from itertools import groupby
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any
 
+from . import single_engine as engine
 from .single_engine import (
     B0_Random,
     B1_Discover_Incumbent,
@@ -31,7 +35,7 @@ from .single_engine import (
     load_training_dataset,
     select_diverse_topk,
 )
-
+from .split_guard import subject_key
 
 # ---------------------------------------------------------------------------
 # Statistical primitives
@@ -43,7 +47,7 @@ def _sha256_hex(text: str) -> str:
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def exact_discordant_permutation_test(
@@ -56,47 +60,33 @@ def exact_discordant_permutation_test(
     Tests ``H0`` that the ``Great`` items appearing in ``(A \\ B) U (B \\ A)`` are
     distributed uniformly at random across the differing slots between A and B.
     """
-    only_a = set(a_top20) - set(b_top20)
-    only_b = set(b_top20) - set(a_top20)
-    n_a = len(only_a)
-    n_b = len(only_b)
+    a = set(a_top20)
+    b = set(b_top20)
+    if len(a) != len(a_top20) or len(b) != len(b_top20) or len(a) != len(b) or not a:
+        raise ValueError(
+            "exact test requires nonempty, equal-sized, distinct item sets"
+        )
+    only_a, only_b = a - b, b - a
+    n_a, n_b = len(only_a), len(only_b)
     n_total = n_a + n_b
-    k_a = len(only_a & great_keys)
-    k_b = len(only_b & great_keys)
+    k_a, k_b = len(only_a & great_keys), len(only_b & great_keys)
     k_total = k_a + k_b
-    shared = len(set(a_top20) & set(b_top20))
-    shared_great = len(set(a_top20) & set(b_top20) & great_keys)
+    shared, shared_great = len(a & b), len(a & b & great_keys)
 
-    if n_total == 0 or k_total == 0 or k_total == n_total:
-        return {
-            "a_great": len(set(a_top20) & great_keys),
-            "b_great": len(set(b_top20) & great_keys),
-            "delta_great": k_a - k_b,
-            "shared_slots": shared,
-            "shared_great": shared_great,
-            "discordant_a": n_a,
-            "discordant_b": n_b,
-            "discordant_great_a": k_a,
-            "discordant_great_b": k_b,
-            "p_value_one_sided": 1.0,
-            "p_value_lower_tail": 1.0,
-            "p_value_two_sided": 1.0,
-        }
-
+    # Exact integer weights avoid a floating tolerance swallowing rare outcomes.
     denom = math.comb(n_total, n_a)
-    lo = max(0, k_total - n_b)
-    hi = min(k_total, n_a)
-    pmfs: dict[int, float] = {}
-    for x in range(lo, hi + 1):
-        pmfs[x] = (math.comb(k_total, x) * math.comb(n_total - k_total, n_a - x)) / denom
-    p_obs = pmfs.get(k_a, 0.0)
-    p_upper = min(1.0, sum(v for x, v in pmfs.items() if x >= k_a))
-    p_lower = min(1.0, sum(v for x, v in pmfs.items() if x <= k_a))
-    p_two = min(1.0, sum(v for v in pmfs.values() if v <= p_obs + 1e-12))
+    weights = {
+        x: math.comb(k_total, x) * math.comb(n_total - k_total, n_a - x)
+        for x in range(max(0, k_total - n_b), min(k_total, n_a) + 1)
+    }
+    p_upper = sum(v for x, v in weights.items() if x >= k_a) / denom
+    p_lower = sum(v for x, v in weights.items() if x <= k_a) / denom
+    p_two = sum(v for v in weights.values() if v <= weights[k_a]) / denom
 
     return {
-        "a_great": len(set(a_top20) & great_keys),
-        "b_great": len(set(b_top20) & great_keys),
+        "slots_per_arm": len(a),
+        "a_great": len(a & great_keys),
+        "b_great": len(b & great_keys),
         "delta_great": k_a - k_b,
         "shared_slots": shared,
         "shared_great": shared_great,
@@ -118,20 +108,30 @@ def hajek_ipw_estimate(
     """Self-normalized Hájek inverse-probability weighted mean with clipping."""
     if len(values) != len(propensities):
         raise ValueError("values and propensities must have equal length")
-    if not values:
-        return 0.0
+    if not len(values) or not math.isfinite(clip_max) or clip_max <= 0:
+        raise ValueError("IPW requires observations and a finite positive weight cap")
     num = 0.0
     den = 0.0
     for v, p in zip(values, propensities):
-        pc = max(1e-12, float(p))
+        pc = float(p)
+        if not 0.0 < pc <= 1.0 or not math.isfinite(v):
+            raise ValueError("IPW requires finite outcomes and propensities in (0, 1]")
         w = min(1.0 / pc, float(clip_max))
         num += w * float(v)
         den += w
     return float(num / den) if den > 0.0 else 0.0
 
 
+def _validate_binary(y_true: Sequence[int], scores: Sequence[float]) -> None:
+    if len(y_true) != len(scores) or any(y not in (0, 1) for y in y_true):
+        raise ValueError("require one score per binary target")
+    if not all(map(math.isfinite, scores)):
+        raise ValueError("scores must be finite")
+
+
 def _roc_auc(y_true: Sequence[int], scores: Sequence[float]) -> float | None:
     """Exact tie-aware ROC-AUC using average-rank Mann-Whitney U statistic."""
+    _validate_binary(y_true, scores)
     n = len(y_true)
     n_pos = sum(y_true)
     n_neg = n - n_pos
@@ -155,32 +155,51 @@ def _roc_auc(y_true: Sequence[int], scores: Sequence[float]) -> float | None:
 
 def _average_precision(y_true: Sequence[int], scores: Sequence[float]) -> float | None:
     """Exact Average Precision (area under step PR curve)."""
+    _validate_binary(y_true, scores)
     n_pos = sum(y_true)
     if n_pos == 0:
         return None
-    order = sorted(range(len(y_true)), key=lambda i: (-scores[i], i))
-    tp = 0
+    # A single threshold admits every tied item together.
+    total = tp = 0
     ap_sum = 0.0
-    for rank, idx in enumerate(order, start=1):
-        if y_true[idx] == 1:
-            tp += 1
-            ap_sum += tp / float(rank)
+    for _, group in groupby(
+        sorted(zip(scores, y_true), reverse=True), key=lambda row: row[0]
+    ):
+        labels = [y for _, y in group]
+        total += len(labels)
+        positives = sum(labels)
+        tp += positives
+        ap_sum += positives * tp / total
     return float(ap_sum / n_pos)
 
 
+def _validate_probs(y_true: Sequence[int], probs: Sequence[float]) -> None:
+    _validate_binary(y_true, probs)
+    if any(not 0 <= p <= 1 or isinstance(p, bool) for p in probs):
+        raise ValueError("probabilities must be on a 0–1 scale")
+
+
 def _brier_score(y_true: Sequence[int], probs: Sequence[float]) -> float | None:
-    if not y_true:
+    _validate_probs(y_true, probs)
+    if not len(y_true):
         return None
-    return float(sum((float(p) - float(y)) ** 2 for y, p in zip(y_true, probs)) / len(y_true))
+    return float(
+        sum((float(p) - float(y)) ** 2 for y, p in zip(y_true, probs)) / len(y_true)
+    )
 
 
-def _ece_10bin(y_true: Sequence[int], probs: Sequence[float], n_bins: int = 10) -> float | None:
+def _ece_10bin(
+    y_true: Sequence[int], probs: Sequence[float], n_bins: int = 10
+) -> float | None:
+    _validate_probs(y_true, probs)
+    if n_bins < 1:
+        raise ValueError("expected a positive number of bins")
     n = len(y_true)
     if n == 0:
         return None
     bins: list[list[tuple[int, float]]] = [[] for _ in range(n_bins)]
     for y, p in zip(y_true, probs):
-        pc = max(0.0, min(1.0, float(p)))
+        pc = float(p)
         idx = min(n_bins - 1, int(pc * n_bins))
         bins[idx].append((int(y), pc))
     ece = 0.0
@@ -208,7 +227,9 @@ def _median(vals: Sequence[float]) -> float | None:
     return float(0.5 * (s[m - 1] + s[m]))
 
 
-def _save_run_metadata(conn: sqlite3.Connection, key: str, payload: dict[str, Any]) -> None:
+def _save_run_metadata(
+    conn: sqlite3.Connection, key: str, payload: dict[str, Any]
+) -> None:
     conn.execute(
         """
         INSERT INTO run_metadata(key, value_json, updated_at)
@@ -226,90 +247,74 @@ def _save_run_metadata(conn: sqlite3.Connection, key: str, payload: dict[str, An
 # ---------------------------------------------------------------------------
 
 
+def _pair_items(pairs: Sequence[PairwisePair]) -> list[MarketItem]:
+    return [item for pair in pairs for item in (pair.winner, pair.loser)]
+
+
+def _held_out_tokens(
+    val_items: Sequence[MarketItem],
+    endpoints: Sequence[MarketItem],
+) -> set[tuple[str, str]]:
+    """Expand aliases through endpoint identities, never through a preference edge."""
+    neighbors: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+    for item in endpoints:
+        tokens = tuple(engine._identity_tokens(item))
+        if tokens:
+            root = tokens[0]
+            for token in tokens[1:]:
+                neighbors[root].add(token)
+                neighbors[token].add(root)
+    blocked = {token for it in val_items for token in engine._identity_tokens(it)}
+    todo = list(blocked)
+    while todo:
+        token = todo.pop()
+        for other in neighbors.get(token, ()):
+            if other not in blocked:
+                blocked.add(other)
+                todo.append(other)
+    return blocked
+
+
 def _build_leak_free_folds(
     items: Sequence[MarketItem],
     n_folds: int = 5,
+    *,
+    pairs: Sequence[PairwisePair] = (),
 ) -> tuple[list[int], dict[str, Any]]:
-    """Assign each item to a fold ``0..n_folds-1`` with zero cluster or title leakage.
+    folds, meta, _ = _partition(items, pairs, n_folds)
+    return folds, meta
 
-    If pre-existing ``cv_fold`` values already respect ``story_cluster_id`` and
-    normalized-title disjointness across all folds, preserves them verbatim.
-    Otherwise merges connected components sharing either ``story_cluster_id`` or
-    normalized title and assigns balanced folds deterministically.
-    """
-    n = len(items)
-    if n == 0:
-        return [], {"strategy": "empty", "n_folds": 0}
 
-    # Check if existing cv_fold assignments are valid and leak-free
-    all_have_fold = all(it.cv_fold is not None and 0 <= it.cv_fold < n_folds for it in items)
-    if all_have_fold:
-        folds = [int(it.cv_fold) for it in items if it.cv_fold is not None]
-        if len(set(folds)) == n_folds and _check_zero_leakage(items, folds, n_folds, raise_err=False):
-            return folds, {"strategy": "existing_verified", "n_folds": n_folds}
-
-    # Union-Find over story_cluster_id and normalized title
-    parent = list(range(n))
-
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a: int, b: int) -> None:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[ra] = rb
-
-    first_cluster: dict[str, int] = {}
-    first_title: dict[str, int] = {}
-    for idx, it in enumerate(items):
-        cid = it.story_cluster_id or it.atom_id
-        if cid in first_cluster:
-            union(idx, first_cluster[cid])
-        else:
-            first_cluster[cid] = idx
-        nt = it.normalized_title()
-        if nt:
-            if nt in first_title:
-                union(idx, first_title[nt])
-            else:
-                first_title[nt] = idx
-
-    groups: dict[int, list[int]] = defaultdict(list)
-    for idx in range(n):
-        groups[find(idx)].append(idx)
-
-    actual_k = min(n_folds, len(groups))
-    # Sort largest great count first, then largest size, then deterministic hash
-    sorted_groups = sorted(
-        groups.values(),
-        key=lambda idxs: (
-            -sum(1 for i in idxs if (items[i].canonical_grade or "").lower() == "great"),
-            -len(idxs),
-            _sha256_hex(items[idxs[0]].story_cluster_id or items[idxs[0]].atom_id),
-        ),
-    )
-    fold_greats = [0] * actual_k
-    fold_sizes = [0] * actual_k
-    folds = [0] * n
-    for idxs in sorted_groups:
-        target = min(range(actual_k), key=lambda f: (fold_greats[f], fold_sizes[f], f))
-        g_cnt = sum(1 for i in idxs if (items[i].canonical_grade or "").lower() == "great")
-        for i in idxs:
-            folds[i] = target
-        fold_greats[target] += g_cnt
-        fold_sizes[target] += len(idxs)
-
-    _check_zero_leakage(items, folds, actual_k, raise_err=True)
-    return folds, {
-        "strategy": "union_find_balanced",
-        "n_folds": actual_k,
-        "fold_sizes": fold_sizes,
-        "fold_great_counts": fold_greats,
-        "unique_components": len(groups),
+def _partition(
+    items: Sequence[MarketItem],
+    pairs: Sequence[PairwisePair],
+    n_folds: int = 5,
+) -> tuple[list[int], dict[str, Any], dict[str, int]]:
+    """Partition both preference endpoints, including those without an ordinal grade."""
+    if not items:
+        return [], {"strategy": "empty", "n_folds": 0}, {}
+    endpoints = _pair_items(pairs)
+    all_items = [*items, *endpoints]
+    if n_folds < 2 or any(it.is_sealed_eval for it in all_items):
+        raise ValueError("require at least two development folds and no sealed records")
+    assigned = [it.cv_fold if it.cv_fold is not None else -1 for it in all_items]
+    strategy = "existing_verified"
+    if not _check_zero_leakage(all_items, assigned, n_folds, raise_err=False):
+        assigned = engine._make_group_folds(all_items, n_folds=n_folds)
+        strategy = "label_blind_components"
+        _check_zero_leakage(all_items, assigned, len(set(assigned)))
+    # A component containing only preferences contributes no ordinal evaluation.
+    raw = assigned[: len(items)]
+    occupied = {f: i for i, f in enumerate(sorted(set(raw)))}
+    folds = [occupied[f] for f in raw]
+    membership = {it.atom_id: occupied.get(f, -1) for it, f in zip(all_items, assigned)}
+    counts = Counter(folds)
+    meta = {
+        "strategy": strategy,
+        "n_folds": len(occupied),
+        "fold_sizes": [counts[f] for f in range(len(occupied))],
     }
+    return folds, meta, membership
 
 
 def _check_zero_leakage(
@@ -317,45 +322,138 @@ def _check_zero_leakage(
     folds: Sequence[int],
     n_folds: int,
     *,
+    pairs: Sequence[PairwisePair] = (),
     raise_err: bool = True,
 ) -> bool:
-    for f in range(n_folds):
-        tr_clusters = {items[i].story_cluster_id for i in range(len(items)) if folds[i] != f and items[i].story_cluster_id}
-        va_clusters = {items[i].story_cluster_id for i in range(len(items)) if folds[i] == f and items[i].story_cluster_id}
-        cluster_overlap = tr_clusters & va_clusters
-
-        tr_titles = {items[i].normalized_title() for i in range(len(items)) if folds[i] != f and items[i].normalized_title()}
-        va_titles = {items[i].normalized_title() for i in range(len(items)) if folds[i] == f and items[i].normalized_title()}
-        title_overlap = tr_titles & va_titles
-
-        if cluster_overlap or title_overlap:
-            if raise_err:
-                raise AssertionError(
-                    f"CV leakage detected in fold {f}: "
-                    f"shared_clusters={len(cluster_overlap)}, shared_titles={len(title_overlap)}"
-                )
-            return False
-    return True
+    endpoints = _pair_items(pairs)
+    valid = (
+        len(items) == len(folds)
+        and n_folds > 0
+        and set(folds) == set(range(n_folds))
+        and not any(it.is_sealed_eval for it in [*items, *endpoints])
+    )
+    if valid:
+        for f in range(n_folds):
+            blocked = _held_out_tokens(
+                [it for it, fold in zip(items, folds) if fold == f], endpoints
+            )
+            if any(
+                not blocked.isdisjoint(engine._identity_tokens(it))
+                for it, fold in zip(items, folds)
+                if fold != f
+            ):
+                valid = False
+                break
+    if not valid and raise_err:
+        raise AssertionError("invalid CV partition or shared identity across folds")
+    return valid
 
 
 def _filter_non_leaking_pairs(
     pairs: Sequence[PairwisePair],
     val_items: Sequence[MarketItem],
+    *,
+    membership: dict[str, int] | None = None,
 ) -> list[PairwisePair]:
-    """Exclude any pairwise pair overlapping val fold clusters or normalized titles."""
-    val_clusters = {it.story_cluster_id for it in val_items if it.story_cluster_id}
-    val_titles = {it.normalized_title() for it in val_items if it.normalized_title()}
-    val_atoms = {it.atom_id for it in val_items}
-    out: list[PairwisePair] = []
-    for pair in pairs:
-        if pair.winner.atom_id in val_atoms or pair.loser.atom_id in val_atoms:
-            continue
-        if (pair.winner.story_cluster_id in val_clusters) or (pair.loser.story_cluster_id in val_clusters):
-            continue
-        if (pair.winner.normalized_title() in val_titles) or (pair.loser.normalized_title() in val_titles):
-            continue
-        out.append(pair)
-    return out
+    """An overlap on either endpoint removes the entire preference."""
+    candidates = [
+        pair
+        for pair in pairs
+        if all(_eligible_single(it) for it in (pair.winner, pair.loser))
+        and pair.winner.atom_id != pair.loser.atom_id
+    ]
+    if membership is not None:
+        held = {membership[it.atom_id] for it in val_items}
+        candidates = [
+            pair
+            for pair in candidates
+            if all(
+                membership[ep.atom_id] not in held for ep in (pair.winner, pair.loser)
+            )
+        ]
+    blocked = _held_out_tokens(val_items, _pair_items(candidates))
+    return [
+        pair
+        for pair in candidates
+        if all(
+            blocked.isdisjoint(engine._identity_tokens(it))
+            for it in (pair.winner, pair.loser)
+        )
+    ]
+
+
+def _eligible_single(it: MarketItem) -> bool:
+    return (
+        not it.is_sealed_eval
+        and it.book_valid == 1
+        and it.taste_valid == 1
+        and it.atom_kind in {"binary_market", "field_market"}
+        and bool(it.atom_id.strip())
+        and it.surface in {"", "label_triage", "label_fun_choice"}
+    )
+
+
+_ORDINAL = {"great": 2, "keep": 1, "dull": 0, "fix": None, "drop": None}
+
+
+def _check_items(items: Sequence[MarketItem], *, graded: bool = True) -> None:
+    if len({it.atom_id for it in items}) != len(items) or len(
+        {it.effective_key() for it in items}
+    ) != len(items):
+        raise ValueError("duplicate evaluation units")
+    if not all(map(_eligible_single, items)):
+        raise ValueError("only valid development singles may be scored")
+    if graded and any(
+        it.surface not in {"", "label_triage"}
+        or it.population_regime == "discover_slate"
+        or it.population_regime.startswith("prospective_")
+        or it.canonical_grade not in _ORDINAL
+        or it.ordinal_target != _ORDINAL[it.canonical_grade]
+        for it in items
+    ):
+        raise ValueError("missing, inconsistent or incomparable taste grade")
+
+
+def _blind_item(it: MarketItem) -> MarketItem:
+    """Never pass a held-out answer or a judgment-dependent feature to predict()."""
+    return replace(
+        it,
+        judgment_uid=None,
+        canonical_grade=None,
+        ordinal_target=None,
+        sample_weight=1.0,
+        sampling_propensity=None,
+        population_regime="",
+        surface="",
+        slate_id="",
+        cv_fold=None,
+    )
+
+
+def _validate_scores(
+    items: Sequence[MarketItem], scores: Sequence[ScoreOutput]
+) -> None:
+    if len(items) != len(scores) or any(
+        it.atom_id != sc.atom_id or it.effective_key() != sc.item_key
+        for it, sc in zip(items, scores)
+    ):
+        raise ValueError("missing or misaligned predictions")
+    if any(
+        not math.isfinite(sc.utility_score)
+        or any(
+            isinstance(p, bool) or not 0.0 <= p <= 1.0
+            for p in (sc.p_great, sc.p_playable, sc.p_great_given_playable)
+        )
+        or sc.predicted_grade not in _ORDINAL
+        for sc in scores
+    ):
+        raise ValueError("invalid utility, grade or probability")
+
+
+def _raw_top(scores: Sequence[ScoreOutput], k: int) -> list[ScoreOutput]:
+    return sorted(scores, key=lambda sc: (-sc.utility_score, _sha256_hex(sc.item_key)))[
+        :k
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -369,16 +467,22 @@ def _compute_slice_metrics(
     *,
     k: int = 20,
 ) -> dict[str, Any]:
+    _check_items(items)
+    _validate_scores(items, scores)
     if not items:
         return {}
+    if k <= 0:
+        raise ValueError("top-k must be positive")
     by_idx = list(zip(items, scores))
-    ranked = sorted(by_idx, key=lambda pair: (-pair[1].utility_score, _sha256_hex(pair[1].item_key)))
-    top_k = ranked[: min(k, len(ranked))]
-    diverse_outputs = select_diverse_topk(scores, k=k)
-    item_by_key = {sc.item_key: it for it, sc in by_idx}
-    top_k_div = [(item_by_key[sc.item_key], sc) for sc in diverse_outputs if sc.item_key in item_by_key]
+    item_by_key = {it.effective_key(): it for it in items}
+    top_k = [(item_by_key[sc.item_key], sc) for sc in _raw_top(scores, k)]
+    top_k_div = [
+        (item_by_key[sc.item_key], sc) for sc in select_diverse_topk(scores, k=k)
+    ]
 
-    y_great = [1 if (it.canonical_grade or "").lower() == "great" else 0 for it, _ in by_idx]
+    y_great = [
+        1 if (it.canonical_grade or "").lower() == "great" else 0 for it, _ in by_idx
+    ]
     y_prob = [sc.p_great for _, sc in by_idx]
     y_util = [sc.utility_score for _, sc in by_idx]
 
@@ -390,27 +494,65 @@ def _compute_slice_metrics(
     gk_y = [p[0] for p in gk_pairs]
     gk_s = [p[1] for p in gk_pairs]
 
-    def _grade_counts(slice_rows: Sequence[tuple[MarketItem, ScoreOutput]]) -> dict[str, Any]:
-        n_s = len(slice_rows)
-        if n_s == 0:
-            return {"great": 0, "great_or_keep": 0, "dull": 0, "unique_subjects": 0, "diversity_ratio": 0.0}
-        g = sum(1 for it, _ in slice_rows if (it.canonical_grade or "").lower() == "great")
-        gk = sum(1 for it, _ in slice_rows if (it.canonical_grade or "").lower() in {"great", "keep"})
-        dull = sum(1 for it, _ in slice_rows if (it.canonical_grade or "").lower() == "dull")
-        subjects = {it.effective_subject_id() for it, _ in slice_rows}
+    def _grade_counts(
+        slice_rows: Sequence[tuple[MarketItem, ScoreOutput]],
+    ) -> dict[str, Any]:
+        counts = Counter(it.canonical_grade for it, _ in slice_rows)
+        # Missing aliases are unknown, not evidence of distinct subjects.
+        subjects: list[set[str]] = []
+        n_known = 0
+        for it, _ in slice_rows:
+            names = {
+                subject_key(it.alias_subject_id),
+                subject_key(it.primary_entity),
+            } - {""}
+            if not names:
+                continue
+            n_known += 1
+            matches = [group for group in subjects if not names.isdisjoint(group)]
+            for group in matches:
+                names.update(group)
+                subjects.remove(group)
+            subjects.append(names)
         return {
-            "great": g,
-            "great_or_keep": gk,
-            "dull": dull,
+            **{grade: counts[grade] for grade in _ORDINAL},
+            "great_or_keep": counts["great"] + counts["keep"],
             "unique_subjects": len(subjects),
-            "diversity_ratio": float(len(subjects) / n_s),
+            "known_subject_slots": n_known,
+            "diversity_ratio": len(subjects) / n_known if n_known else None,
         }
 
     raw_tk = _grade_counts(top_k)
     div_tk = _grade_counts(top_k_div)
-    return {
+    total_great = sum(y_great)
+    metrics = {
         "n": len(items),
-        "n_great": sum(y_great),
+        "n_great": total_great,
+        "n_keep": len(gk_y) - total_great,
+        "n_dull": sum(it.canonical_grade == "dull" for it in items),
+        "n_fix": sum(it.canonical_grade == "fix" for it in items),
+        "n_drop": sum(it.canonical_grade == "drop" for it in items),
+        "slots_at_20": len(top_k),
+        "keep_at_20": raw_tk["keep"],
+        "fix_at_20": raw_tk["fix"],
+        "drop_at_20": raw_tk["drop"],
+        "great_precision_at_20": raw_tk["great"] / len(top_k),
+        "great_recall_at_20": raw_tk["great"] / total_great if total_great else None,
+        "diverse_slots_at_20": len(top_k_div),
+        "diverse_fill_rate": len(top_k_div) / k,
+        "diverse_keep_at_20": div_tk["keep"],
+        "diverse_fix_at_20": div_tk["fix"],
+        "diverse_drop_at_20": div_tk["drop"],
+        "raw_known_subject_slots": raw_tk["known_subject_slots"],
+        "diverse_known_subject_slots": div_tk["known_subject_slots"],
+        "diverse_unique_subjects_filled": div_tk["unique_subjects"],
+        "diverse_unique_subjects_at_20": div_tk["unique_subjects"],
+        "diverse_great_precision_at_20": (
+            div_tk["great"] / len(top_k_div) if top_k_div else None
+        ),
+        "diverse_great_recall_at_20": (
+            div_tk["great"] / total_great if total_great else None
+        ),
         "great_at_20": raw_tk["great"],
         "great_or_keep_at_20": raw_tk["great_or_keep"],
         "dull_at_20": raw_tk["dull"],
@@ -426,27 +568,448 @@ def _compute_slice_metrics(
         "ece": _ece_10bin(y_great, y_prob, n_bins=10),
         "brier_great": _brier_score(y_great, y_prob),
     }
+    # A fold with 12 slots cannot supply a per-20 outcome. Keep its AUC
+    # and actual slot count, but never mix truncated lists into means.
+    for key in metrics:
+        if key.endswith("_at_20") and not key.endswith("slots_at_20"):
+            selected = top_k_div if key.startswith("diverse_") else top_k
+            if len(selected) != k:
+                metrics[key] = None
+    return metrics
 
 
-def _model_factories() -> list[tuple[str, Callable[[], BaseRanker]]]:
-    return [
-        ("B0_Random", lambda: B0_Random()),
-        ("B1_Discover_Incumbent", lambda: B1_Discover_Incumbent()),
-        ("B2_FunRank_Hashed", lambda: B2_FunRank_Hashed()),
+_Factory = tuple[str, Callable[[], BaseRanker]]
+_STACK = "E1_SingleStack"
+_WITH_TRAITS = "E1_SingleStack_WithGeminiTraits"
+_NO_TRAITS = "E1_SingleStack_NoTraits"
+
+
+def _model_factories(
+    *, characterized: bool = False, tier1: bool = False, retrieval: bool = False
+) -> list[_Factory]:
+    """Vary one feature set at a time, keeping B2 a text-only comparator."""
+
+    def stack(*, b2: bool, cached: bool = False, dense: bool = False) -> E1_SingleStack:
+        return E1_SingleStack(
+            mode="two_head_bt",
+            use_pairwise=True,
+            use_cached_traits=cached,
+            use_b2_stack=b2,
+            use_tier1=dense,
+        )
+
+    factories: list[_Factory] = [
+        ("B1_Discover_Incumbent", B1_Discover_Incumbent),
+        ("B2_FunRank_Hashed", B2_FunRank_Hashed),
         (
-            "E1_SingleBinary_Ablation",
-            lambda: E1_SingleStack(mode="single_binary", use_pairwise=False, use_cached_traits=False),
+            "E1_Unstacked",
+            lambda: stack(
+                b2=False, cached=characterized, dense=tier1 and not characterized
+            ),
         ),
         (
-            "E1_SingleStack",
-            lambda: E1_SingleStack(mode="two_head_bt", use_pairwise=True, use_cached_traits=False),
+            _WITH_TRAITS if characterized else _STACK,
+            lambda: stack(
+                b2=True, cached=characterized, dense=tier1 and not characterized
+            ),
         ),
     ]
+    if characterized or tier1:
+        factories.extend(
+            [
+                (_NO_TRAITS, lambda: stack(b2=True)),
+                ("E1_Unstacked_NoTraits", lambda: stack(b2=False)),
+            ]
+        )
+    if characterized and tier1:
+        factories.extend(
+            [
+                (_STACK, lambda: stack(b2=True, dense=True)),
+                ("E1_Unstacked_Tier1", lambda: stack(b2=False, dense=True)),
+            ]
+        )
+    if not characterized and not retrieval:
+        factories.extend(
+            [
+                ("B0_Random", B0_Random),
+                (
+                    "E1_SingleBinary_Ablation",
+                    lambda: E1_SingleStack(
+                        mode="single_binary",
+                        use_pairwise=False,
+                        use_cached_traits=False,
+                        use_b2_stack=False,
+                    ),
+                ),
+            ]
+        )
+    return factories
 
 
-# ---------------------------------------------------------------------------
-# Public Benchmark 1: 5-Fold story_cluster_id CV
-# ---------------------------------------------------------------------------
+def _load_dev_catalog(conn: sqlite3.Connection) -> list[MarketItem]:
+    catalog = fetch_catalog_atoms(
+        conn, book_valid_only=True, taste_valid_only=True, include_sealed=False
+    )
+    singles = [it for it in catalog if _eligible_single(it)]
+    _check_items(singles, graded=False)
+    return singles
+
+
+def _without_tier1(item: MarketItem) -> MarketItem:
+    """Mask mixed semantic versions uniformly, including diversity metadata."""
+    return replace(
+        item,
+        model_version="",
+        extra_json=None,
+        embedding_f32=None,
+        primary_entity=None,
+        primary_entity_type=None,
+        secondary_entity=None,
+        macro_domain=None,
+        life_domain=None,
+        geo_anchor=None,
+        predicate_family=None,
+        unaided_prior_p=None,
+        **dict.fromkeys(
+            (*engine.UNIFORM_PSYCH_FIELDS, *engine.PARTIAL_CACHED_TRAIT_FIELDS)
+        ),
+    )
+
+
+def _prepare_features(
+    conn: sqlite3.Connection,
+    items: list[MarketItem],
+    pairs: list[PairwisePair],
+    catalog: list[MarketItem] | None = None,
+) -> tuple[list[MarketItem], list[PairwisePair], list[MarketItem], bool]:
+    inputs = [*items, *_pair_items(pairs)]
+    has_tier1 = any((it.model_version or "").startswith("tier1:") for it in inputs)
+    if catalog is None:
+        catalog = _load_dev_catalog(conn) if has_tier1 else []
+    combined = [*inputs, *catalog]
+    if catalog and engine.complete_tier1(combined):
+        return items, pairs, catalog, True
+    if has_tier1 or any(
+        (it.model_version or "").startswith("tier1:") for it in catalog
+    ):
+        items = [_without_tier1(it) for it in items]
+        pairs = [
+            replace(
+                pair,
+                winner=_without_tier1(pair.winner),
+                loser=_without_tier1(pair.loser),
+            )
+            for pair in pairs
+        ]
+        catalog = [_without_tier1(it) for it in catalog]
+    return items, pairs, catalog, False
+
+
+def _open_warehouse(
+    path: Path, *, include_sealed: bool, save_to_db: bool
+) -> sqlite3.Connection:
+    if include_sealed:
+        raise ValueError("sealed records cannot be used in development benchmarks")
+    uri = Path(path).resolve().as_uri() + ("?mode=rw" if save_to_db else "?mode=ro")
+    conn = sqlite3.connect(uri, uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("BEGIN")
+        if (
+            conn.execute(
+                "SELECT count(DISTINCT snapshot_id) FROM market_atoms WHERE is_sealed_eval = 0"
+            ).fetchone()[0]
+            > 1
+        ):
+            raise ValueError(
+                "select a single catalog snapshot before running benchmarks"
+            )
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def _compare_models(
+    a: dict[str, Any],
+    b: dict[str, Any],
+    a_scores: list[ScoreOutput],
+    b_scores: list[ScoreOutput],
+    great_keys: set[str],
+) -> dict[str, Any]:
+    """Count and test the same unique units. An underfilled arm gets no top-20 test."""
+
+    units = {(sc.atom_id, sc.item_key) for sc in a_scores}
+    if (
+        len(units) != len(a_scores)
+        or len(units) != len(b_scores)
+        or units != {(sc.atom_id, sc.item_key) for sc in b_scores}
+        or len({key for _, key in units}) != len(units)
+        or len({atom for atom, _ in units}) != len(units)
+        or not great_keys <= {key for _, key in units}
+        or len(a["per_fold"]) != len(b["per_fold"])
+        or any(
+            x.get("fold") != y.get("fold") for x, y in zip(a["per_fold"], b["per_fold"])
+        )
+    ):
+        raise ValueError("paired reports require exactly the same units and folds")
+
+    def test(diverse: bool) -> dict[str, Any]:
+        select = select_diverse_topk if diverse else _raw_top
+        left = {sc.item_key for sc in select(a_scores, 20)}
+        right = {sc.item_key for sc in select(b_scores, 20)}
+        if len(left) != 20 or len(right) != 20:
+            return {
+                "status": "insufficient_slots",
+                "slots_a": len(left),
+                "slots_b": len(right),
+            }
+        result = exact_discordant_permutation_test(left, right, great_keys)
+        metric = "diverse_great_at_20" if diverse else "great_at_20"
+        if (result["a_great"], result["b_great"]) != (
+            a["pooled_oof"][metric],
+            b["pooled_oof"][metric],
+        ):
+            raise ValueError(
+                "headline and permutation test use different evaluation units"
+            )
+        return result
+
+    def delta(key: str) -> float | None:
+        x, y = a["pooled_oof"][key], b["pooled_oof"][key]
+        return x - y if x is not None and y is not None else None
+
+    key = "roc_auc_great_vs_keep"
+    comparable = [
+        (x[key], y[key])
+        for x, y in zip(a["per_fold"], b["per_fold"])
+        if x[key] is not None and y[key] is not None
+    ]
+    return {
+        "exact_test_top20_raw": test(False),
+        "exact_test_top20_diverse": test(True),
+        "delta_pooled_roc_auc_great_vs_keep": delta(key),
+        "delta_roc_auc_great_vs_keep": delta(key),
+        "delta_roc_auc_great_vs_all": delta("roc_auc_great_vs_all"),
+        "fold_wtl_auc_great_vs_keep": {
+            "wins": sum(x > y for x, y in comparable),
+            "ties": sum(x == y for x, y in comparable),
+            "losses": sum(x < y for x, y in comparable),
+            "unavailable": len(a["per_fold"]) - len(comparable),
+        },
+    }
+
+
+def _cv_report(
+    conn: sqlite3.Connection, *, characterized: bool, grader_id: str | None = None
+) -> dict[str, Any]:
+    ds = load_training_dataset(conn, include_sealed=False, grader_id=grader_id)
+    items, pairs = ds["items"], ds["pairs"]
+    _check_items(items)
+    if characterized:
+        items = [it for it in items if engine.complete_cached_traits(it)]
+        kept = {it.atom_id for it in items}
+        pairs = [
+            pair
+            for pair in pairs
+            if all(
+                it.atom_id in kept and engine.complete_cached_traits(it)
+                for it in (pair.winner, pair.loser)
+            )
+        ]
+    if not all(_eligible_single(it) for it in _pair_items(pairs)):
+        raise ValueError("invalid preference endpoint")
+
+    great_keys = {it.effective_key() for it in items if it.canonical_grade == "great"}
+    folds, fold_meta, membership = _partition(items, pairs)
+    n_folds = fold_meta["n_folds"]
+    result: dict[str, Any] = {
+        "status": "insufficient_data",
+        "evidence": "retrospective_development_cv",
+        "created_at": _utc_now_iso(),
+        "include_sealed": False,
+        "n_items": len(items),
+        "n_great": len(great_keys),
+        "n_pairs": len(pairs),
+        "folds": fold_meta,
+        "models": {},
+        "comparisons": {},
+    }
+    if characterized:
+        result["excluded_incomplete_traits"] = len(ds["items"]) - len(items)
+        result["admitted_missing_traits"] = sum(
+            not engine.complete_cached_traits(it) for it in items
+        )
+    else:
+        eligible = sum(
+            it.old_1450_eligible == 1 for it in items if it.canonical_grade == "great"
+        )
+        dropped = len(great_keys) - eligible
+        result["dataset_stats"] = ds["stats"]
+        result["old_1450_audit"] = {
+            "n_historical_greats": len(great_keys),
+            "n_old_1450_eligible": eligible,
+            "n_dropped_by_old_1450": dropped,
+            "drop_rate": dropped / len(great_keys) if great_keys else None,
+        }
+    if (
+        len(items) < (20 if characterized else 5)
+        or n_folds < 2
+        or len(great_keys) in (0, len(items))
+    ):
+        return result
+
+    items, pairs, _, tier1 = _prepare_features(conn, items, pairs)
+    factories = _model_factories(characterized=characterized, tier1=tier1)
+    out: dict[str, dict[int, ScoreOutput]] = {name: {} for name, _ in factories}
+    by_fold: dict[str, list[dict[str, Any]]] = {name: [] for name, _ in factories}
+    pair_counts = []
+    support = []
+    fallbacks = {name: {"great": [], "playable": []} for name, _ in factories}
+    for f in range(n_folds):
+        train = [it for it, fold in zip(items, folds) if fold != f]
+        idxs = [idx for idx, fold in enumerate(folds) if fold == f]
+        held = [items[i] for i in idxs]
+        train_pairs = _filter_non_leaking_pairs(pairs, held, membership=membership)
+        pair_counts.append(len(train_pairs))
+        left = Counter(it.canonical_grade for it in train)
+        right = Counter(it.canonical_grade for it in held)
+        support.append(
+            {
+                "fold": f,
+                "train": dict(left),
+                "held": dict(right),
+                "great_keep_pairs": right["great"] * right["keep"],
+                "great_rest_pairs": right["great"] * (len(held) - right["great"]),
+                "train_great_keep": bool(left["great"] and left["keep"]),
+                "train_great_rest": 0 < left["great"] < len(train),
+            }
+        )
+        for name, factory in factories:
+            model = factory()
+            model.fit(train, train_pairs)
+            if isinstance(model, E1_SingleStack):
+                if model._head_great_w is None:
+                    fallbacks[name]["great"].append(f)
+                if model._head_play_w is None:
+                    fallbacks[name]["playable"].append(f)
+            preds = model.predict([_blind_item(it) for it in held])
+            metrics = _compute_slice_metrics(held, preds)
+            by_fold[name].append({**metrics, "fold": f})
+            out[name].update(zip(idxs, preds))
+    ordered = {
+        name: [preds[idx] for idx in range(len(items))] for name, preds in out.items()
+    }
+    reports: dict[str, Any] = {}
+    comparable = sum(
+        s["great_keep_pairs"] > 0 and s["train_great_keep"] for s in support
+    )
+    comparable_rest = sum(
+        s["great_rest_pairs"] > 0 and s["train_great_rest"] for s in support
+    )
+    supported = bool(
+        comparable
+        and all(s["train_great_keep"] for s in support)
+        and not any(x["great"] for x in fallbacks.values())
+    )
+    supported_rest = bool(
+        comparable_rest
+        and all(s["train_great_rest"] for s in support)
+        and not any(x["great"] for x in fallbacks.values())
+    )
+    result["class_support"] = {
+        "folds": support,
+        "great_keep_comparable_folds": comparable,
+        "great_rest_comparable_folds": comparable_rest,
+        "great_keep_supported": supported,
+        "great_rest_supported": supported_rest,
+    }
+    for name, scores in ordered.items():
+        pooled = _compute_slice_metrics(items, scores)
+        # A single-class fold can have a different score offset even for
+        # identical predictions within it. Never interpret offsets as ranking.
+        if not supported:
+            pooled["roc_auc_great_vs_keep"] = None
+        if not supported_rest:
+            pooled["roc_auc_great_vs_all"] = None
+            pooled["average_precision_great"] = None
+        pairs_auc = []
+        for fm, counts in zip(by_fold[name], support, strict=True):
+            if not counts["train_great_keep"] or fm["fold"] in fallbacks[name]["great"]:
+                fm["roc_auc_great_vs_keep"] = None
+            if (
+                not counts["great_rest_pairs"]
+                or not counts["train_great_rest"]
+                or fm["fold"] in fallbacks[name]["great"]
+            ):
+                fm["roc_auc_great_vs_all"] = fm["average_precision_great"] = None
+            if fm["roc_auc_great_vs_keep"] is not None:
+                pairs_auc.append(
+                    (counts["great_keep_pairs"], fm["roc_auc_great_vs_keep"])
+                )
+        reports[name] = {
+            "fallback_folds": fallbacks[name],
+            "fallback_counts": {k: len(v) for k, v in fallbacks[name].items()},
+            "within_fold_great_keep_auc": (
+                sum(n * v for n, v in pairs_auc) / sum(n for n, v in pairs_auc)
+                if pairs_auc
+                else None
+            ),
+            "pooled_oof": pooled,
+            "per_fold": by_fold[name],
+            "mean_per_fold": {
+                k: _mean_ignore_none([fm[k] for fm in by_fold[name]]) for k in pooled
+            },
+        }
+    comparisons = {}
+    for primary in (_WITH_TRAITS, _STACK) if supported and supported_rest else ():
+        if primary not in reports:
+            continue
+        for name, reference in reports.items():
+            if name in {primary, "B0_Random"}:
+                continue
+            if primary == _WITH_TRAITS and name in {_STACK, "E1_Unstacked_Tier1"}:
+                continue
+            key = (
+                "WithGeminiTraits_vs_NoTraits"
+                if primary == _WITH_TRAITS and name == _NO_TRAITS
+                else f"{primary}_vs_{name}"
+            )
+            comparisons[key] = _compare_models(
+                reports[primary], reference, ordered[primary], ordered[name], great_keys
+            )
+    result.update(
+        status="ok" if supported and supported_rest else "insufficient_class_support",
+        models=reports,
+        comparisons=comparisons,
+        use_cached_traits=characterized,
+        use_tier1=tier1,
+        folds={**fold_meta, "train_pair_counts_per_fold": pair_counts},
+    )
+    return result
+
+
+def _run_cv(
+    path: Path,
+    *,
+    include_sealed: bool,
+    save_to_db: bool,
+    characterized: bool,
+    grader_id: str | None,
+) -> dict[str, Any]:
+    conn = _open_warehouse(path, include_sealed=include_sealed, save_to_db=save_to_db)
+    try:
+        result = _cv_report(conn, characterized=characterized, grader_id=grader_id)
+        if save_to_db:
+            key = (
+                "characterized_pool_cv_benchmark"
+                if characterized
+                else "single_cv_benchmark"
+            )
+            _save_run_metadata(conn, key, result)
+        return result
+    finally:
+        conn.close()
 
 
 def run_single_cv_benchmark(
@@ -454,156 +1017,33 @@ def run_single_cv_benchmark(
     *,
     include_sealed: bool = False,
     save_to_db: bool = True,
+    grader_id: str | None = None,
 ) -> dict[str, Any]:
-    """Run leak-free 5-fold ``story_cluster_id`` CV comparing all ranking models."""
-    db_path = Path(warehouse_db_path)
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    try:
-        ds = load_training_dataset(conn, include_sealed=include_sealed)
-        items: list[MarketItem] = ds["items"]
-        pairs: list[PairwisePair] = ds["pairs"]
+    """Compare single-market rankers on identical development folds."""
+    return _run_cv(
+        warehouse_db_path,
+        include_sealed=include_sealed,
+        save_to_db=save_to_db,
+        grader_id=grader_id,
+        characterized=False,
+    )
 
-        # Historical Great old_1450_eligible drop rate
-        great_items = [it for it in items if (it.canonical_grade or "").lower() == "great"]
-        n_great_total = len(great_items)
-        n_great_old_eligible = sum(1 for it in great_items if it.old_1450_eligible == 1)
-        old_1450_drop_rate = (
-            float((n_great_total - n_great_old_eligible) / n_great_total)
-            if n_great_total > 0
-            else None
-        )
 
-        if len(items) < 5:
-            result = {
-                "status": "insufficient_data",
-                "dataset_stats": ds["stats"],
-                "old_1450_audit": {
-                    "n_historical_greats": n_great_total,
-                    "n_old_1450_eligible": n_great_old_eligible,
-                    "drop_rate": old_1450_drop_rate,
-                },
-                "models": {},
-                "comparisons": {},
-            }
-            if save_to_db:
-                _save_run_metadata(conn, "single_cv_benchmark", result)
-            return result
-
-        folds, fold_meta = _build_leak_free_folds(items, n_folds=5)
-        n_folds = fold_meta["n_folds"]
-        # Strict assertion: zero cluster & zero normalized-title leakage
-        _check_zero_leakage(items, folds, n_folds, raise_err=True)
-
-        factories = _model_factories()
-        oof_scores_by_model: dict[str, dict[int, ScoreOutput]] = {name: {} for name, _ in factories}
-        fold_metrics_by_model: dict[str, list[dict[str, Any]]] = {name: [] for name, _ in factories}
-        fold_pair_counts: list[int] = []
-
-        for f in range(n_folds):
-            tr_idxs = [i for i in range(len(items)) if folds[i] != f]
-            va_idxs = [i for i in range(len(items)) if folds[i] == f]
-            tr_items = [items[i] for i in tr_idxs]
-            va_items = [items[i] for i in va_idxs]
-            tr_pairs = _filter_non_leaking_pairs(pairs, va_items)
-            fold_pair_counts.append(len(tr_pairs))
-
-            for name, factory in factories:
-                model = factory()
-                model.fit(tr_items, tr_pairs)
-                preds = model.predict(va_items)
-                for idx, sc in zip(va_idxs, preds):
-                    oof_scores_by_model[name][idx] = sc
-                fm = _compute_slice_metrics(va_items, preds, k=20)
-                fm["fold"] = f
-                fold_metrics_by_model[name].append(fm)
-
-        # Aggregate pooled OOF + mean-per-fold metrics
-        model_reports: dict[str, Any] = {}
-        pooled_top20_keys: dict[str, set[str]] = {}
-        pooled_top20_div_keys: dict[str, set[str]] = {}
-        great_keys = {it.effective_key() for it in items if (it.canonical_grade or "").lower() == "great"}
-
-        metric_keys = (
-            "great_at_20",
-            "great_or_keep_at_20",
-            "dull_at_20",
-            "subject_diversity_at_20",
-            "diverse_great_at_20",
-            "diverse_great_or_keep_at_20",
-            "diverse_dull_at_20",
-            "diverse_subject_diversity_at_20",
-            "roc_auc_great_vs_all",
-            "roc_auc_great_vs_keep",
-            "average_precision_great",
-            "ece",
-            "brier_great",
-        )
-
-        for name, _ in factories:
-            ordered_preds = [oof_scores_by_model[name][i] for i in range(len(items))]
-            pooled = _compute_slice_metrics(items, ordered_preds, k=20)
-            fms = fold_metrics_by_model[name]
-            mean_per_fold = {mk: _mean_ignore_none([fm.get(mk) for fm in fms]) for mk in metric_keys}
-            model_reports[name] = {
-                "pooled_oof": pooled,
-                "mean_per_fold": mean_per_fold,
-                "per_fold": fms,
-            }
-            ranked_keys = [
-                sc.item_key
-                for sc in sorted(ordered_preds, key=lambda x: (-x.utility_score, _sha256_hex(x.item_key)))[:20]
-            ]
-            pooled_top20_keys[name] = set(ranked_keys)
-            pooled_top20_div_keys[name] = {sc.item_key for sc in select_diverse_topk(ordered_preds, k=20)}
-
-        def _paired_summary(a_name: str, b_name: str) -> dict[str, Any]:
-            a_fms = fold_metrics_by_model[a_name]
-            b_fms = fold_metrics_by_model[b_name]
-            wins = sum(1 for a, b in zip(a_fms, b_fms) if (a.get("roc_auc_great_vs_keep") or 0.0) > (b.get("roc_auc_great_vs_keep") or 0.0))
-            losses = sum(1 for a, b in zip(a_fms, b_fms) if (a.get("roc_auc_great_vs_keep") or 0.0) < (b.get("roc_auc_great_vs_keep") or 0.0))
-            ties = len(a_fms) - wins - losses
-            auc_a = model_reports[a_name]["pooled_oof"]["roc_auc_great_vs_keep"]
-            auc_b = model_reports[b_name]["pooled_oof"]["roc_auc_great_vs_keep"]
-            return {
-                "exact_test_top20_raw": exact_discordant_permutation_test(
-                    pooled_top20_keys[a_name], pooled_top20_keys[b_name], great_keys
-                ),
-                "exact_test_top20_diverse": exact_discordant_permutation_test(
-                    pooled_top20_div_keys[a_name], pooled_top20_div_keys[b_name], great_keys
-                ),
-                "delta_pooled_roc_auc_great_vs_keep": (
-                    float(auc_a - auc_b) if (auc_a is not None and auc_b is not None) else None
-                ),
-                "fold_wtl_auc_great_vs_keep": {"wins": wins, "ties": ties, "losses": losses},
-            }
-
-        comparisons = {
-            "E1_SingleStack_vs_B2_FunRank_Hashed": _paired_summary("E1_SingleStack", "B2_FunRank_Hashed"),
-            "E1_SingleStack_vs_B1_Discover_Incumbent": _paired_summary("E1_SingleStack", "B1_Discover_Incumbent"),
-            "E1_SingleStack_vs_E1_SingleBinary_Ablation": _paired_summary("E1_SingleStack", "E1_SingleBinary_Ablation"),
-        }
-
-        result = {
-            "status": "ok",
-            "created_at": _utc_now_iso(),
-            "include_sealed": include_sealed,
-            "dataset_stats": ds["stats"],
-            "folds": {**fold_meta, "train_pair_counts_per_fold": fold_pair_counts},
-            "old_1450_audit": {
-                "n_historical_greats": n_great_total,
-                "n_old_1450_eligible": n_great_old_eligible,
-                "n_dropped_by_old_1450": n_great_total - n_great_old_eligible,
-                "drop_rate": old_1450_drop_rate,
-            },
-            "models": model_reports,
-            "comparisons": comparisons,
-        }
-        if save_to_db:
-            _save_run_metadata(conn, "single_cv_benchmark", result)
-        return result
-    finally:
-        conn.close()
+def run_characterized_pool_cv_benchmark(
+    warehouse_db_path: Path,
+    *,
+    include_sealed: bool = False,
+    save_to_db: bool = True,
+    grader_id: str | None = None,
+) -> dict[str, Any]:
+    """Compare cached-trait ablations only where every expected value is valid."""
+    return _run_cv(
+        warehouse_db_path,
+        include_sealed=include_sealed,
+        save_to_db=save_to_db,
+        grader_id=grader_id,
+        characterized=True,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -617,11 +1057,19 @@ def _dedup_entailment_groups(items: Sequence[MarketItem]) -> list[MarketItem]:
     for it in items:
         eg = it.entailment_group_id or it.atom_id
         prev = best.get(eg)
-        key_it = (float(it.discover_incumbent_score or 0.0), float(it.volume_24h or 0.0), _sha256_hex(it.atom_id))
+        key_it = (
+            float(it.discover_incumbent_score or 0.0),
+            float(it.volume_24h or 0.0),
+            _sha256_hex(it.atom_id),
+        )
         if prev is None:
             best[eg] = it
         else:
-            key_prev = (float(prev.discover_incumbent_score or 0.0), float(prev.volume_24h or 0.0), _sha256_hex(prev.atom_id))
+            key_prev = (
+                float(prev.discover_incumbent_score or 0.0),
+                float(prev.volume_24h or 0.0),
+                _sha256_hex(prev.atom_id),
+            )
             if key_it > key_prev:
                 best[eg] = it
     return list(best.values())
@@ -631,35 +1079,27 @@ def _summarize_haystack_ranks(
     needle_ranks: Sequence[int],
     haystack_sizes: Sequence[int],
 ) -> dict[str, Any]:
-    if not needle_ranks:
-        return {
-            "n_needles": 0,
-            "median_rank": None,
-            "median_percentile_rank": None,
-            "recall_at_100": None,
-            "recall_at_500": None,
-            "recall_at_1000": None,
-            "enrichment_at_100": None,
-            "enrichment_at_500": None,
-            "enrichment_at_1000": None,
-        }
-    pcts = [float(r) / float(max(1, sz)) for r, sz in zip(needle_ranks, haystack_sizes)]
-    mean_sz = sum(haystack_sizes) / len(haystack_sizes)
-    r100 = sum(1 for r in needle_ranks if r <= 100) / len(needle_ranks)
-    r500 = sum(1 for r in needle_ranks if r <= 500) / len(needle_ranks)
-    r1000 = sum(1 for r in needle_ranks if r <= 1000) / len(needle_ranks)
-    return {
+    if len(needle_ranks) != len(haystack_sizes) or any(
+        not 1 <= r <= sz for r, sz in zip(needle_ranks, haystack_sizes)
+    ):
+        raise ValueError("invalid rank or missing retrieval denominator")
+    summary: dict[str, Any] = {
         "n_needles": len(needle_ranks),
-        "mean_haystack_size": float(mean_sz),
-        "median_rank": _median([float(r) for r in needle_ranks]),
-        "median_percentile_rank": _median(pcts),  # 0.0 = #1 (best), 1.0 = bottom
-        "recall_at_100": float(r100),
-        "recall_at_500": float(r500),
-        "recall_at_1000": float(r1000),
-        "enrichment_at_100": float(r100 / min(1.0, 100.0 / max(1.0, mean_sz))),
-        "enrichment_at_500": float(r500 / min(1.0, 500.0 / max(1.0, mean_sz))),
-        "enrichment_at_1000": float(r1000 / min(1.0, 1000.0 / max(1.0, mean_sz))),
+        "mean_haystack_size": _mean_ignore_none(haystack_sizes),
+        "median_rank": _median(needle_ranks),
+        "median_percentile_rank": _median(
+            [r / sz for r, sz in zip(needle_ranks, haystack_sizes)]
+        ),
     }
+    for k in (100, 500, 1000):
+        hits = sum(r <= k for r in needle_ranks)
+        expected = sum(min(1.0, k / sz) for sz in haystack_sizes)
+        summary[f"random_recall_at_{k}"] = (
+            expected / len(needle_ranks) if needle_ranks else None
+        )
+        summary[f"recall_at_{k}"] = hits / len(needle_ranks) if needle_ranks else None
+        summary[f"enrichment_at_{k}"] = hits / expected if expected else None
+    return summary
 
 
 def run_losco_89_great_benchmark(
@@ -667,244 +1107,139 @@ def run_losco_89_great_benchmark(
     *,
     max_haystack: int = 20000,
     save_to_db: bool = True,
+    grader_id: str | None = None,
 ) -> dict[str, Any]:
-    """LOSCO 89-Great Needle-in-a-Haystack benchmark across 5 cluster folds.
+    """Five-fold held-out story retrieval against the same eligible background.
 
-    For each fold, trains ``B2_FunRank_Hashed`` and ``E1_SingleStack`` on the
-    4 training folds of judged records, then scores held-out ``Great`` needles
-    embedded inside ungraded valid non-ladder catalog candidates (excluding
-    training clusters, capped at ``max_haystack``).
+    The historical entrypoint name is retained. The report gives the observed
+    number of distinct Greats, and the number of folds actually evaluated.
     """
-    db_path = Path(warehouse_db_path)
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
+    if max_haystack < 2:
+        raise ValueError("retrieval requires a positive background")
+    conn = _open_warehouse(
+        warehouse_db_path, include_sealed=False, save_to_db=save_to_db
+    )
     try:
-        ds = load_training_dataset(conn, include_sealed=False)
+        ds = load_training_dataset(conn, include_sealed=False, grader_id=grader_id)
         items: list[MarketItem] = ds["items"]
         pairs: list[PairwisePair] = ds["pairs"]
-        if len(items) < 5:
-            result = {"status": "insufficient_data", "dataset_stats": ds["stats"], "models": {}}
+        _check_items(items)
+        endpoints = _pair_items(pairs)
+        if not all(_eligible_single(it) for it in endpoints):
+            raise ValueError("invalid preference endpoint")
+        folds, fold_meta, membership = _partition(items, pairs)
+        n_folds = fold_meta["n_folds"]
+        items, pairs, catalog, tier1 = _prepare_features(
+            conn, items, pairs, _load_dev_catalog(conn)
+        )
+        # The loader retains both endpoint identities even when a comparison
+        # was non-decisive. No such market can be a supposedly unseen distractor.
+        exposed = [*items, *_pair_items(pairs), *ds.get("atom_map", {}).values()]
+        blocked = {token for it in exposed for token in engine._identity_tokens(it)}
+        unexposed = [
+            c for c in catalog if blocked.isdisjoint(engine._identity_tokens(c))
+        ]
+        ungraded_pool = _dedup_entailment_groups(unexposed)
+        ungraded_pool.sort(key=lambda c: _sha256_hex(f"losco-haystack:{c.atom_id}"))
+        if (
+            len(items) < 5
+            or n_folds < 2
+            or not ungraded_pool
+            or not any(it.canonical_grade == "great" for it in items)
+        ):
+            result = {
+                "status": "insufficient_data",
+                "dataset_stats": ds["stats"],
+                "models": {},
+            }
             if save_to_db:
                 _save_run_metadata(conn, "losco_89_great_benchmark", result)
             return result
 
-        catalog = fetch_catalog_atoms(
-            conn, book_valid_only=True, taste_valid_only=True, include_sealed=False
-        )
-        judged_atom_ids = {it.atom_id for it in items}
-        ungraded_pool = _dedup_entailment_groups(
-            [c for c in catalog if c.atom_id not in judged_atom_ids]
-        )
-        # Deterministic ordering before any max_haystack cap
-        ungraded_pool.sort(key=lambda c: _sha256_hex(f"losco-haystack:{c.atom_id}"))
-
-        folds, fold_meta = _build_leak_free_folds(items, n_folds=5)
-        n_folds = fold_meta["n_folds"]
-        _check_zero_leakage(items, folds, n_folds, raise_err=True)
-
-        models_to_eval: list[tuple[str, Callable[[], BaseRanker]]] = [
-            ("B1_Discover_Incumbent", lambda: B1_Discover_Incumbent()),
-            ("B2_FunRank_Hashed", lambda: B2_FunRank_Hashed()),
-            (
-                "E1_SingleStack",
-                lambda: E1_SingleStack(mode="two_head_bt", use_pairwise=True, use_cached_traits=False),
-            ),
-        ]
-
+        models_to_eval = _model_factories(tier1=tier1, retrieval=True)
         ranks_by_model: dict[str, list[int]] = {m: [] for m, _ in models_to_eval}
         sizes_by_model: dict[str, list[int]] = {m: [] for m, _ in models_to_eval}
         old_1450_needle_eligible: list[int] = []
         fold_needle_counts: list[int] = []
+        fold_sizes: list[int | None] = []
 
         for f in range(n_folds):
             tr_items = [items[i] for i in range(len(items)) if folds[i] != f]
             va_items = [items[i] for i in range(len(items)) if folds[i] == f]
-            needles = [it for it in va_items if (it.canonical_grade or "").lower() == "great"]
+            needles = [
+                it for it in va_items if (it.canonical_grade or "").lower() == "great"
+            ]
             fold_needle_counts.append(len(needles))
             if not needles:
+                fold_sizes.append(None)
                 continue
-            tr_clusters = {it.story_cluster_id for it in tr_items if it.story_cluster_id}
-            needle_ids = {it.atom_id for it in needles}
-            needle_clusters = {it.story_cluster_id for it in needles if it.story_cluster_id}
-            hay_candidates = [
-                c for c in ungraded_pool
-                if c.story_cluster_id not in tr_clusters
-                and c.atom_id not in needle_ids
-                and c.story_cluster_id not in needle_clusters
+            if len(needles) >= max_haystack:
+                raise ValueError("haystack cap leaves no room for ungraded background")
+            hay_bg = ungraded_pool[: max_haystack - len(needles)]
+            # Uniform key format and a label-independent order prevent the
+            # presence or position of a historical judgment from identifying a hit.
+            combined = [
+                *hay_bg,
+                *(replace(_blind_item(it), item_key=None) for it in needles),
             ]
-            max_bg = max(0, max_haystack - len(needles))
-            hay_bg = hay_candidates[:max_bg]
-            combined = hay_bg + needles
-            combined_size = len(combined)
-
-            for it in needles:
-                old_1450_needle_eligible.append(int(it.old_1450_eligible == 1))
-
-            tr_pairs = _filter_non_leaking_pairs(pairs, va_items)
+            combined = [replace(it, cv_fold=None) for it in combined]
+            combined.sort(key=lambda it: _sha256_hex(it.atom_id))
+            _check_items(combined, graded=False)
+            fold_sizes.append(len(combined))
+            old_1450_needle_eligible.extend(
+                int(it.old_1450_eligible == 1) for it in needles
+            )
+            tr_pairs = _filter_non_leaking_pairs(pairs, va_items, membership=membership)
             for name, factory in models_to_eval:
                 model = factory()
                 model.fit(tr_items, tr_pairs)
                 preds = model.predict(combined)
+                _validate_scores(combined, preds)
                 order = sorted(
-                    preds,
-                    key=lambda sc: (-sc.utility_score, _sha256_hex(sc.atom_id)),
+                    preds, key=lambda sc: (-sc.utility_score, _sha256_hex(sc.atom_id))
                 )
-                rank_lookup: dict[str, int] = {}
-                for rank_1idx, sc in enumerate(order, start=1):
-                    if sc.atom_id in needle_ids and sc.atom_id not in rank_lookup:
-                        rank_lookup[sc.atom_id] = rank_1idx
+                ranks = {sc.atom_id: rank for rank, sc in enumerate(order, start=1)}
                 for it in needles:
-                    r = rank_lookup.get(it.atom_id, combined_size)
-                    ranks_by_model[name].append(r)
-                    sizes_by_model[name].append(combined_size)
+                    ranks_by_model[name].append(ranks[it.atom_id])
+                    sizes_by_model[name].append(len(combined))
 
         n_needles = len(old_1450_needle_eligible)
         old_eligible_cnt = sum(old_1450_needle_eligible)
         result = {
             "status": "ok",
             "created_at": _utc_now_iso(),
+            "evidence": "retrospective_development_retrieval",
             "max_haystack": max_haystack,
+            "folds": fold_meta,
+            "use_tier1": tier1,
+            "use_cached_traits": False,
+            "eligible_catalog_size": len(catalog),
+            "excluded_exposed_or_related": len(catalog) - len(unexposed),
+            "excluded_duplicate_background": len(unexposed) - len(ungraded_pool),
+            "preference_endpoints": len({it.atom_id for it in endpoints}),
             "ungraded_pool_size": len(ungraded_pool),
+            "fold_haystack_sizes": fold_sizes,
             "n_needles_evaluated": n_needles,
             "fold_needle_counts": fold_needle_counts,
             "old_1450_comparison": {
                 "n_needles": n_needles,
                 "n_old_1450_eligible": old_eligible_cnt,
                 "recall": float(old_eligible_cnt / n_needles) if n_needles else None,
-                "drop_rate": float((n_needles - old_eligible_cnt) / n_needles) if n_needles else None,
+                "drop_rate": (
+                    float((n_needles - old_eligible_cnt) / n_needles)
+                    if n_needles
+                    else None
+                ),
             },
             "models": {
-                name: _summarize_haystack_ranks(ranks_by_model[name], sizes_by_model[name])
+                name: _summarize_haystack_ranks(
+                    ranks_by_model[name], sizes_by_model[name]
+                )
                 for name, _ in models_to_eval
             },
         }
         if save_to_db:
             _save_run_metadata(conn, "losco_89_great_benchmark", result)
-        return result
-    finally:
-        conn.close()
-
-
-def run_characterized_pool_cv_benchmark(
-    warehouse_db_path: Path,
-    *,
-    include_sealed: bool = False,
-    save_to_db: bool = True,
-) -> dict[str, Any]:
-    """Unconfounded 5-fold CV strictly inside items with cached Gemini Decision 2 traits.
-
-    Zero missingness difference between positives and negatives, isolating the true
-    predictive lift of continuous Gemini Decision 2 rubric traits.
-    """
-    db_path = Path(warehouse_db_path)
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    try:
-        ds = load_training_dataset(conn, include_sealed=include_sealed)
-        all_items: list[MarketItem] = ds["items"]
-        all_pairs: list[PairwisePair] = ds["pairs"]
-
-        items = [it for it in all_items if (it.cached_8_traits_json or "").strip()]
-        kept_ids = {it.atom_id for it in items}
-        pairs = [p for p in all_pairs if p.winner.atom_id in kept_ids and p.loser.atom_id in kept_ids]
-
-        if len(items) < 20:
-            result = {
-                "status": "insufficient_data",
-                "n_items": len(items),
-                "n_pairs": len(pairs),
-                "models": {},
-                "comparisons": {},
-            }
-            if save_to_db:
-                _save_run_metadata(conn, "characterized_pool_cv_benchmark", result)
-            return result
-
-        folds, fold_meta = _build_leak_free_folds(items, n_folds=5)
-        n_folds = fold_meta["n_folds"]
-        _check_zero_leakage(items, folds, n_folds, raise_err=True)
-
-        factories: list[tuple[str, Callable[[], BaseRanker]]] = [
-            ("B1_Discover_Incumbent", lambda: B1_Discover_Incumbent()),
-            ("B2_FunRank_Hashed", lambda: B2_FunRank_Hashed()),
-            (
-                "E1_SingleStack_NoTraits",
-                lambda: E1_SingleStack(mode="two_head_bt", use_pairwise=True, use_cached_traits=False),
-            ),
-            (
-                "E1_SingleStack_WithGeminiTraits",
-                lambda: E1_SingleStack(mode="two_head_bt", use_pairwise=True, use_cached_traits=True),
-            ),
-        ]
-        oof_scores_by_model: dict[str, dict[int, ScoreOutput]] = {name: {} for name, _ in factories}
-        fold_metrics_by_model: dict[str, list[dict[str, Any]]] = {name: [] for name, _ in factories}
-
-        for f in range(n_folds):
-            tr_idxs = [i for i in range(len(items)) if folds[i] != f]
-            va_idxs = [i for i in range(len(items)) if folds[i] == f]
-            tr_items = [items[i] for i in tr_idxs]
-            va_items = [items[i] for i in va_idxs]
-            tr_pairs = _filter_non_leaking_pairs(pairs, va_items)
-
-            for name, factory in factories:
-                model = factory()
-                model.fit(tr_items, tr_pairs)
-                preds = model.predict(va_items)
-                for idx, sc in zip(va_idxs, preds):
-                    oof_scores_by_model[name][idx] = sc
-                fm = _compute_slice_metrics(va_items, preds, k=20)
-                fm["fold"] = f
-                fold_metrics_by_model[name].append(fm)
-
-        model_reports: dict[str, Any] = {}
-        pooled_top20_keys: dict[str, set[str]] = {}
-        great_keys = {it.effective_key() for it in items if (it.canonical_grade or "").lower() == "great"}
-        for name, _ in factories:
-            ordered_preds = [oof_scores_by_model[name][i] for i in range(len(items))]
-            pooled = _compute_slice_metrics(items, ordered_preds, k=20)
-            model_reports[name] = {
-                "pooled_oof": pooled,
-                "per_fold": fold_metrics_by_model[name],
-            }
-            ranked_keys = [
-                sc.item_key
-                for sc in sorted(ordered_preds, key=lambda x: (-x.utility_score, _sha256_hex(x.item_key)))[:20]
-            ]
-            pooled_top20_keys[name] = set(ranked_keys)
-
-        auc_with = model_reports["E1_SingleStack_WithGeminiTraits"]["pooled_oof"]["roc_auc_great_vs_keep"]
-        auc_no = model_reports["E1_SingleStack_NoTraits"]["pooled_oof"]["roc_auc_great_vs_keep"]
-        auc_all_with = model_reports["E1_SingleStack_WithGeminiTraits"]["pooled_oof"]["roc_auc_great_vs_all"]
-        auc_all_no = model_reports["E1_SingleStack_NoTraits"]["pooled_oof"]["roc_auc_great_vs_all"]
-
-        result = {
-            "status": "ok",
-            "created_at": _utc_now_iso(),
-            "n_items": len(items),
-            "n_great": len(great_keys),
-            "n_pairs": len(pairs),
-            "folds": fold_meta,
-            "models": model_reports,
-            "comparisons": {
-                "WithGeminiTraits_vs_NoTraits": {
-                    "delta_roc_auc_great_vs_keep": (
-                        float(auc_with - auc_no) if (auc_with is not None and auc_no is not None) else None
-                    ),
-                    "delta_roc_auc_great_vs_all": (
-                        float(auc_all_with - auc_all_no)
-                        if (auc_all_with is not None and auc_all_no is not None)
-                        else None
-                    ),
-                    "exact_test_top20_raw": exact_discordant_permutation_test(
-                        pooled_top20_keys["E1_SingleStack_WithGeminiTraits"],
-                        pooled_top20_keys["E1_SingleStack_NoTraits"],
-                        great_keys,
-                    ),
-                }
-            },
-        }
-        if save_to_db:
-            _save_run_metadata(conn, "characterized_pool_cv_benchmark", result)
         return result
     finally:
         conn.close()

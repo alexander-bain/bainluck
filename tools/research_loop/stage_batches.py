@@ -9,54 +9,68 @@ separate private answer-key JSONs and unblinded markdown previews into an
 from __future__ import annotations
 
 import json
+import os
 import random
 import sqlite3
+import tempfile
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from .combo_engine import (
     _atom_fam,
     _atom_prob,
     _build_candidate,
     _load_valid_atoms,
-    _sanitize_copy,
     forbidden_pair,
+    subject_tokens,
 )
 from .schema import ComboCandidate, sha256_json, sha256_text
 
-BATCH_1_ID = "batch_1_singles_50_v1"
-BATCH_2_ID = "batch_2_combos_50_v2"
+COLD_ID = "cold_preview_b1_b0_v1"
+FIXED_MODELS = ("B0_Random", "B1_Discover_Incumbent")
+BATCH_1_ID = "proposal_batch_1_v2"
+BATCH_2_ID = "proposal_batch_2_v3"
 SEED_BATCH_1 = 2026122101
 SEED_BATCH_2 = 2026122102
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_FORBIDDEN_PARENT_DIRS = (
-    _REPO_ROOT.resolve(),
-    Path("/Users/bain/bainluck").resolve(),
-)
+_FORBIDDEN_PARENT_DIRS = (_REPO_ROOT.resolve(),)
 
 
 def _ensure_outside_git_repo(out_dir: Path) -> None:
     resolved = out_dir.resolve()
     for root in _FORBIDDEN_PARENT_DIRS:
         if resolved == root or root in resolved.parents:
-            raise ValueError(
-                f"Refusing to stage blinded decks/keys inside git repo: {resolved} (root: {root})"
-            )
+            raise ValueError("Refusing to stage blinded decks or keys inside git")
     # Also walk up to make sure no ancestor is a .git directory housing our output inside a repo
     cur = resolved
     while cur != cur.parent:
-        if (cur / ".git").exists():
-            raise ValueError(
-                f"Refusing to stage blinded decks/keys inside git working tree: {resolved} (.git at {cur})"
-            )
+        if cur.name == ".git" or (cur / ".git").exists():
+            raise ValueError("Refusing to stage blinded decks or keys inside git")
         cur = cur.parent
 
 
+def _write_once(path: Path, payload: str) -> None:
+    """Publish an immutable private file with no overwrite window, even after a crash."""
+    _ensure_outside_git_repo(path)
+    if path.is_symlink():
+        raise ValueError("unsafe staging destination")
+    raw = payload.encode("utf-8")
+    with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
+        tmp.write(raw)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        try:
+            os.link(tmp.name, path)
+        except FileExistsError:
+            if not path.is_file() or path.read_bytes() != raw:
+                raise ValueError("different frozen payload already exists")
+
+
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _item_atom_id(item: dict[str, Any]) -> str:
@@ -81,67 +95,71 @@ def _select_batch_1_singles(
     single_rankings: dict[str, list[dict[str, Any]]],
     atom_map: dict[str, dict[str, Any]],
     rng: random.Random,
+    *,
+    fixed_baseline: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, float]]:
     """Select 50 stratified singles for Batch 1 across 5 acquisition arms."""
-    e1_rows = single_rankings.get("E1_SingleStack") or []
     b1_rows = single_rankings.get("B1_Discover_Incumbent") or []
-    b2_rows = single_rankings.get("B2_FunRank_Hashed") or []
+    lead_rows = (
+        b1_rows if fixed_baseline else single_rankings.get("E1_SingleStack") or []
+    )
     b0_rows = single_rankings.get("B0_Random") or list(atom_map.values())
 
     rank_idx = _build_ranking_index(single_rankings)
     used_atoms: set[str] = set()
     used_clusters: set[str] = set()
     used_twins: set[str] = set()
+    used_subjects: set[str] = set()
     selected: list[dict[str, Any]] = []
     arm_propensities: dict[str, float] = {}
 
-    def _can_take(aid: str, *, allow_dup_cluster: bool = False) -> bool:
+    def _can_take(aid: str) -> bool:
         if not aid or aid in used_atoms or aid not in atom_map:
             return False
         a = atom_map[aid]
         tw = str(a.get("twin_equivalence_id") or "")
         if tw and tw in used_twins:
             return False
-        cl = str(a.get("story_cluster_id") or "")
-        if not allow_dup_cluster and cl and cl in used_clusters:
-            return False
-        return True
+        cl = str(a.get("exposure_component") or a.get("story_cluster_id") or "")
+        return not ((cl and cl in used_clusters) or used_subjects & subject_tokens(a))
 
-    def _take(aid: str, arm: str, propensity: float, sub_tag: str = "") -> None:
+    def _take(aid: str, arm: str, sub_tag: str = "", propensity: float = 1.0) -> None:
         a = atom_map[aid]
         used_atoms.add(aid)
+        used_subjects.update(subject_tokens(a))
         if a.get("twin_equivalence_id"):
             used_twins.add(str(a["twin_equivalence_id"]))
         if a.get("story_cluster_id"):
-            used_clusters.add(str(a["story_cluster_id"]))
+            used_clusters.add(str(a.get("exposure_component") or a["story_cluster_id"]))
         selected.append(
             {
                 "atom_id": aid,
                 "acquisition_arm": arm,
                 "sub_tag": sub_tag,
-                "sampling_propensity": round(max(0.001, min(1.0, propensity)), 5),
+                "sampling_propensity": propensity,
                 "atom": a,
             }
         )
 
     # 1. exploit_e1 (14)
-    e1_pool = [_item_atom_id(r) for r in e1_rows]
-    target_exploit = 14
+    e1_pool = [_item_atom_id(r) for r in lead_rows]
+    target_exploit = 20 if fixed_baseline else 14
+    exploit_arm = "fixed_incumbent" if fixed_baseline else "exploit_e1"
     taken = 0
     for aid in e1_pool:
         if taken >= target_exploit:
             break
         if _can_take(aid):
-            _take(aid, "exploit_e1", min(1.0, target_exploit / max(1, min(len(e1_pool), 40))), "top_e1")
+            _take(aid, exploit_arm, "top_b1" if fixed_baseline else "top_e1")
             taken += 1
-    arm_propensities["exploit_e1"] = round(target_exploit / max(1, min(len(e1_pool), 40)), 5)
+    arm_propensities[exploit_arm] = 1.0
 
     # 2. blind_spot_sleeper (10): excluded by old_1450_eligible==0 OR discover_rank > 200
     sleeper_longshots: list[str] = []
     sleeper_zero_vol: list[str] = []
     sleeper_fields: list[str] = []
     sleeper_other: list[str] = []
-    for r in e1_rows:
+    for r in lead_rows:
         aid = _item_atom_id(r)
         if aid not in atom_map:
             continue
@@ -159,13 +177,8 @@ def _select_batch_1_singles(
             sleeper_zero_vol.append(aid)
         elif a.get("atom_kind") == "field_market":
             sleeper_fields.append(aid)
-        else:
-            sleeper_other.append(aid)
+        sleeper_other.append(aid)
 
-    sleeper_total_pool = max(
-        1, len(sleeper_longshots) + len(sleeper_zero_vol) + len(sleeper_fields) + len(sleeper_other)
-    )
-    sleeper_prop = min(1.0, 10.0 / sleeper_total_pool)
     taken = 0
     for bucket, quota, tag in (
         (sleeper_longshots, 4, "longshot_lt5pct"),
@@ -178,22 +191,21 @@ def _select_batch_1_singles(
             if taken >= 10 or btaken >= quota:
                 break
             if _can_take(aid):
-                _take(aid, "blind_spot_sleeper", sleeper_prop, tag)
+                _take(aid, "blind_spot_sleeper", tag)
                 taken += 1
                 btaken += 1
-    arm_propensities["blind_spot_sleeper"] = round(sleeper_prop, 5)
+    arm_propensities["blind_spot_sleeper"] = 1.0
 
     # 3. discover_incumbent (10)
-    b1_pool = [_item_atom_id(r) for r in b1_rows]
-    b1_prop = min(1.0, 10.0 / max(1, min(len(b1_pool), 40)))
+    b1_pool = [] if fixed_baseline else [_item_atom_id(r) for r in b1_rows]
     taken = 0
     for aid in b1_pool:
         if taken >= 10:
             break
         if _can_take(aid):
-            _take(aid, "discover_incumbent", b1_prop, "top_b1")
+            _take(aid, "discover_incumbent", "top_b1")
             taken += 1
-    arm_propensities["discover_incumbent"] = round(b1_prop, 5)
+    arm_propensities["discover_incumbent"] = 1.0
 
     # 4. disagreement_uncertainty (10): 5 maximal E1 vs B2 disagreements + 5 near p_great_given_playable ~ 0.50
     e1_map = rank_idx.get("E1_SingleStack", {})
@@ -218,14 +230,13 @@ def _select_batch_1_singles(
         uncertainties.append((abs(p_cond - 0.50), aid))
     uncertainties.sort(key=lambda x: x[0])
 
-    disc_prop = min(1.0, 10.0 / max(1, len(disagreements) + len(uncertainties)))
     taken = 0
     d_taken = 0
     for _diff, aid in disagreements:
         if d_taken >= 5:
             break
         if _can_take(aid):
-            _take(aid, "disagreement_uncertainty", disc_prop, "e1_vs_b2_disagreement")
+            _take(aid, "disagreement_uncertainty", "e1_vs_b2_disagreement")
             taken += 1
             d_taken += 1
     u_taken = 0
@@ -233,49 +244,48 @@ def _select_batch_1_singles(
         if u_taken >= 5 or taken >= 10:
             break
         if _can_take(aid):
-            _take(aid, "disagreement_uncertainty", disc_prop, "p_great_near_050")
+            _take(aid, "disagreement_uncertainty", "p_great_near_050")
             taken += 1
             u_taken += 1
-    arm_propensities["disagreement_uncertainty"] = round(disc_prop, 5)
+    arm_propensities["disagreement_uncertainty"] = 1.0
 
-    # 5. random_control (6): stratified across macro_domain / atom_kind
-    valid_pool = [_item_atom_id(r) for r in b0_rows if _item_atom_id(r) in atom_map]
-    if not valid_pool:
-        valid_pool = list(atom_map.keys())
-    rng.shuffle(valid_pool)
-    ctrl_prop = min(1.0, 6.0 / max(1, len(valid_pool)))
-    seen_strata: set[str] = set()
-    taken = 0
-    # First pass: distinct macro_domain strata
-    for aid in valid_pool:
-        if taken >= 6:
-            break
-        stratum = str(atom_map[aid].get("macro_domain") or atom_map[aid].get("atom_kind") or "other")
-        if stratum in seen_strata:
+    # Each targeted arm is deterministic conditional on the input catalog. For the
+    # remaining arm, sample uniformly without replacement from distinct story units.
+    # The logged probability targets these representatives, not the entire catalog.
+    represented: set[str] = set()
+    valid_pool = []
+    reserved_subjects = set()
+    for aid in sorted({_item_atom_id(r) for r in b0_rows}):
+        if not _can_take(aid):
             continue
-        if _can_take(aid):
-            seen_strata.add(stratum)
-            _take(aid, "random_control", ctrl_prop, f"stratum:{stratum}")
-            taken += 1
-    # Second pass: fill remaining random_control
-    for aid in valid_pool:
-        if taken >= 6:
-            break
-        if _can_take(aid):
-            _take(aid, "random_control", ctrl_prop, "random_fill")
-            taken += 1
-    arm_propensities["random_control"] = round(ctrl_prop, 5)
-
-    # Final backfill up to 50 if any arm came up short on a tiny warehouse
-    all_fallback = e1_pool + b1_pool + valid_pool
-    for allow_dup in (False, True):
-        for aid in all_fallback:
-            if len(selected) >= 50:
-                break
-            if _can_take(aid, allow_dup_cluster=allow_dup):
-                _take(aid, "random_control", ctrl_prop, "backfill")
+        unit = (
+            atom_map[aid].get("exposure_component") or atom_map[aid]["story_cluster_id"]
+        )
+        subjects = subject_tokens(atom_map[aid])
+        if unit in represented or subjects & reserved_subjects:
+            continue
+        reserved_subjects.update(subjects)
+        represented.add(unit)
+        valid_pool.append(aid)
+    n = min(50 - len(selected), len(valid_pool))
+    if n:
+        prob = n / len(valid_pool)
+        for aid in rng.sample(valid_pool, n):
+            _take(aid, "random_control", "uniform_remaining_cluster", prob)
+        arm_propensities["random_control"] = prob
 
     return selected[:50], arm_propensities
+
+
+def _matches_leg(a, b, method):
+    metric = "familiarity_score" if method == "fam" else "p_market"
+    if any(v.get(metric) is None or v.get("volume_24h") is None for v in (a, b)):
+        return False
+    score, margin = (_atom_fam, 0.5) if method == "fam" else (_atom_prob, 0.05)
+    volume = (float(a.get("volume_24h") or 0) + 1) / (
+        float(b.get("volume_24h") or 0) + 1
+    )
+    return 0.25 <= volume <= 4 and abs(score(a) - score(b)) <= margin
 
 
 def _build_matched_random_controls(
@@ -293,11 +303,15 @@ def _build_matched_random_controls(
         return controls
 
     def _no_bridge(a: dict[str, Any], b: dict[str, Any]) -> bool:
-        if a.get("primary_entity") and a.get("primary_entity") == b.get("primary_entity"):
+        if a.get("primary_entity") and a.get("primary_entity") == b.get(
+            "primary_entity"
+        ):
             return False
         if a.get("geo_anchor") and a.get("geo_anchor") == b.get("geo_anchor"):
             return False
-        if a.get("predicate_family") and a.get("predicate_family") == b.get("predicate_family"):
+        if a.get("predicate_family") and a.get("predicate_family") == b.get(
+            "predicate_family"
+        ):
             return False
         if (
             a.get("salient_unit")
@@ -308,45 +322,51 @@ def _build_matched_random_controls(
         veto, _ = forbidden_pair(a, b)
         return not veto
 
-    # 1. Matched on familiarity / standalone quality tier
-    high_fam = [a for a in atoms if _atom_fam(a) >= 2.2]
-    if len(high_fam) < 6:
-        high_fam = list(atoms)
-    rng.shuffle(high_fam)
-    tries = 0
-    while len(controls) < n_fam_matched and tries < 400:
-        tries += 1
-        a, b = rng.sample(high_fam, 2)
-        if not _no_bridge(a, b):
-            continue
-        cand = _build_candidate("matched_random_control", [a, b], group_cohesion=0.25)
-        if cand.combo_id not in used_combo_ids and all(c.combo_id != cand.combo_id for c in controls):
-            controls.append(cand)
-            used_combo_ids.add(cand.combo_id)
-
-    # 2. Matched on probability band alone
-    target_bands = [
-        (min(c.probabilities), max(c.probabilities)) for c in anchor_combos[: max(1, n_prob_matched)]
+    # Sample distinct ingredients near the anchor pair on its actual probability
+    # or familiarity and activity. Never use the full pool on a match failure.
+    used = {aid for c in anchor_combos for aid in c.atom_ids}
+    by_id = {a["atom_id"]: a for a in atoms}
+    anchors = [
+        c
+        for c in anchor_combos
+        if len(c.atom_ids) == 2 and all(aid in by_id for aid in c.atom_ids)
     ]
-    if not target_bands:
-        target_bands = [(0.25, 0.45), (0.02, 0.08), (0.40, 0.60)]
-    pool = list(atoms)
-    rng.shuffle(pool)
-    for p_lo, p_hi in target_bands:
-        if len(controls) >= n_fam_matched + n_prob_matched:
+    rng.shuffle(anchors)
+    remaining = {"fam": n_fam_matched, "prob": n_prob_matched}
+    for anchor in anchors:
+        if not any(remaining.values()):
             break
-        band_atoms = [a for a in pool if abs(_atom_prob(a) - (p_lo + p_hi) / 2.0) <= 0.12]
-        if len(band_atoms) < 2:
-            band_atoms = pool
-        for _ in range(150):
-            a, b = rng.sample(band_atoms, 2)
-            if not _no_bridge(a, b):
+        for method in ("fam", "prob"):
+            if not remaining[method]:
                 continue
-            cand = _build_candidate("matched_random_control", [a, b], group_cohesion=0.15)
-            if cand.combo_id not in used_combo_ids and all(c.combo_id != cand.combo_id for c in controls):
-                controls.append(cand)
-                used_combo_ids.add(cand.combo_id)
+            pools = []
+            for aid in anchor.atom_ids:
+                target = by_id[aid]
+                pools.append(
+                    [
+                        a
+                        for a in atoms
+                        if a["atom_id"] not in used and _matches_leg(a, target, method)
+                    ]
+                )
+            if not all(pools):
+                continue
+            for _ in range(100):
+                a, b = (rng.choice(pool) for pool in pools)
+                if a["atom_id"] == b["atom_id"] or not _no_bridge(a, b):
+                    continue
+                c = _build_candidate(
+                    "matched_random_control", [a, b], group_cohesion=0.1
+                )
+                if c is None or c.combo_id in used_combo_ids:
+                    continue
+                controls.append(c)
+                used.update(c.atom_ids)
+                remaining[method] -= 1
                 break
+            else:
+                continue
+            break
 
     return controls
 
@@ -356,81 +376,128 @@ def _select_batch_2_combos(
     control_combo_candidates: list[ComboCandidate] | None,
     all_atoms: list[dict[str, Any]],
     rng: random.Random,
+    *,
+    require_verified: bool = False,
 ) -> list[dict[str, Any]]:
-    """Select 50 combinations for Batch 2 v2 across exact generator quotas."""
-    by_gen: dict[str, list[ComboCandidate]] = {}
-    for c in combo_candidates:
-        by_gen.setdefault(c.generator, []).append(c)
+    """No repeated story or ingredient across separately presented combinations."""
+    selected = []
+    used: set[tuple[str, str]] = set()
+    by_id = {a["atom_id"]: a for a in all_atoms}
+    seen = set()
 
-    selected: list[dict[str, Any]] = []
-    used_combo_ids: set[str] = set()
-    atom_uses: Counter[str] = Counter()
+    # The Tier 2 pass can reject the pair that originally anchored a control.
+    # Re-match against the actual blind slate and lock the one-to-one links.
+    matched = set()
 
-    def _take_from(pool: list[ComboCandidate], quota: int, arm_name: str, sub_tag: str = "") -> int:
-        taken = 0
-        prop = round(min(1.0, quota / max(1, len(pool))), 5)
-        # Prefer disjoint atoms first, then relax up to 2 uses if needed.
-        for max_use in (1, 2, 5):
-            for c in pool:
-                if taken >= quota:
-                    return taken
-                if c.combo_id in used_combo_ids:
-                    continue
-                if any(atom_uses[aid] >= max_use for aid in c.atom_ids):
-                    continue
-                used_combo_ids.add(c.combo_id)
-                for aid in c.atom_ids:
-                    atom_uses[aid] += 1
-                selected.append(
-                    {
-                        "candidate": c,
-                        "acquisition_arm": arm_name,
-                        "sub_tag": sub_tag or c.generator,
-                        "sampling_propensity": prop,
-                    }
+    def match_control(control):
+        if len(control.atom_ids) != 2:
+            return None
+        for item in selected:
+            anchor = item["candidate"]
+            if (
+                anchor.combo_id in matched
+                or len(anchor.atom_ids) != 2
+                or anchor.generator == "matched_random_control"
+            ):
+                continue
+            for method in ("fam", "prob"):
+                for order in (anchor.atom_ids, anchor.atom_ids[::-1]):
+                    if all(
+                        _matches_leg(by_id[a], by_id[b], method)
+                        for a, b in zip(control.atom_ids, order, strict=True)
+                    ):
+                        matched.add(anchor.combo_id)
+                        return {"anchor": anchor.combo_id, "method": method}
+        return None
+
+    def take(pool: list[ComboCandidate], n: int, arm: str) -> None:
+        count = 0
+        for c in pool:
+            if count >= n:
+                break
+            if c.combo_id in seen or any(k not in by_id for k in c.atom_ids):
+                continue
+            marks = {
+                (field, by_id[k][field])
+                for k in c.atom_ids
+                for field in (
+                    "atom_id",
+                    "twin_equivalence_id",
+                    "entailment_group_id",
+                    "exposure_component",
+                    "story_cluster_id",
+                    "alias_subject_id",
                 )
-                taken += 1
-        return taken
+                if by_id[k].get(field)
+            }
+            marks.update(
+                ("subject", s) for k in c.atom_ids for s in subject_tokens(by_id[k])
+            )
+            if used & marks:
+                continue
+            match = None
+            if arm == "matched_random_control":
+                match = match_control(c)
+                if not match:
+                    continue
+            seen.add(c.combo_id)
+            used.update(marks)
+            selected.append(
+                {
+                    "candidate": c,
+                    "match": match,
+                    "acquisition_arm": arm,
+                    "sub_tag": c.generator,
+                    "sampling_propensity": 1.0,
+                }
+            )
+            count += 1
 
-    _take_from(by_gen.get("G2_persona_crossroads", []), 10, "G2_persona_crossroads")
-    _take_from(by_gen.get("G3_civic_collision", []), 8, "G3_civic_collision")
-    _take_from(by_gen.get("G4_numeric_rhyme", []), 6, "G4_numeric_rhyme")
-    _take_from(by_gen.get("G5a_contested_yardstick", []), 5, "G5_orthogonal_yardstick", "G5a_contested")
-    _take_from(by_gen.get("G5b_longshot_yardstick", []), 5, "G5_orthogonal_yardstick", "G5b_longshot")
-    g1_combined = sorted(
-        by_gen.get("G1_parallel_family", []) + by_gen.get("G1b_multi_honor", []),
-        key=lambda c: (-c.score, -c.w1_score),
+    # Keep rarer mechanisms first. Honor the control quota, even on short supply.
+    quotas = (
+        ("G4", 6),
+        ("G6", 6),
+        ("G3", 6),
+        ("G2", 8),
+        ("G1b", 4),
+        ("G1_", 6),
+        ("G5", 8),
     )
-    _take_from(g1_combined, 10, "G1_parallel_family", "G1_or_G1b")
-
-    # Controls (6: 3 matched on familiarity/score + 3 matched on probability band)
-    ctrl_pool = list(control_combo_candidates or [])
-    if len(ctrl_pool) < 6:
-        gen_ctrls = _build_matched_random_controls(
-            all_atoms,
-            [item["candidate"] for item in selected],
-            set(used_combo_ids),
-            rng,
-            n_fam_matched=3,
-            n_prob_matched=3,
+    for prefix, n in quotas:
+        take(
+            [c for c in combo_candidates if c.generator.startswith(prefix)],
+            n,
+            prefix.rstrip("_"),
         )
-        ctrl_pool.extend(gen_ctrls)
-    _take_from(ctrl_pool, 6, "matched_random_control")
-
-    # Backfill up to 50 from best remaining candidates if any bucket was short
-    if len(selected) < 50:
-        _take_from(combo_candidates, 50 - len(selected), "backfill")
-
-    return selected[:50]
+    controls = [
+        c
+        for c in [*(control_combo_candidates or []), *combo_candidates]
+        if c.generator == "matched_random_control"
+    ]
+    if not require_verified and len(controls) < 6:
+        controls.extend(
+            _build_matched_random_controls(
+                all_atoms, [x["candidate"] for x in selected], seen, rng
+            )
+        )
+    take(controls, 6, "matched_random_control")
+    return selected
 
 
 def _render_batch_1_preview_md(
-    key_entries: list[dict[str, Any]], manifest_sha: str, seed: int
+    key_entries: list[dict[str, Any]],
+    manifest_sha: str,
+    seed: int,
+    batch_id: str = BATCH_1_ID,
 ) -> str:
     lines = [
-        "# Batch 1 Preview — 50 Singles (Unblinded Inspection Copy)",
+        (
+            "# Fixed B1/B0 cold preview only"
+            if batch_id == COLD_ID
+            else "# Batch 1 Preview — 50 Singles (Unblinded Inspection Copy)"
+        ),
         "",
-        f"- **Batch ID**: `{BATCH_1_ID}`",
+        f"- **Batch ID**: `{batch_id}`",
         f"- **Shuffle seed**: `{seed}`",
         f"- **Manifest SHA-256**: `{manifest_sha}`",
         f"- **Count**: {len(key_entries)}",
@@ -439,7 +506,9 @@ def _render_batch_1_preview_md(
         "",
     ]
     for e in key_entries:
-        p_str = f"{e['p_market']*100:.1f}%" if e.get("p_market") is not None else "n/a"
+        p_str = (
+            f"{e['p_market'] * 100:.1f}%" if e.get("p_market") is not None else "n/a"
+        )
         lines.append(
             f"### #{e['position']:02d} — `{e['acquisition_arm']}`"
             + (f" ({e['sub_tag']})" if e.get("sub_tag") else "")
@@ -473,7 +542,7 @@ def _render_batch_2_preview_md(
         "",
     ]
     for e in key_entries:
-        prob_str = " vs ".join(f"{p*100:.1f}%" for p in e["probabilities"])
+        prob_str = " vs ".join(f"{p * 100:.1f}%" for p in e["probabilities"])
         lines.append(
             f"### #{e['position']:02d} — `{e['generator']}` ({e['acquisition_arm']})"
         )
@@ -486,7 +555,7 @@ def _render_batch_2_preview_md(
         )
         lines.append("- **Legs**:")
         for t, p in zip(e["titles"], e["probabilities"]):
-            lines.append(f"  - {t} ({p*100:.1f}%)")
+            lines.append(f"  - {t} ({p * 100:.1f}%)")
         lines.append("")
     return "\n".join(lines)
 
@@ -498,25 +567,121 @@ def stage_batches_1_and_2(
     single_rankings: dict[str, list[dict[str, Any]]],
     combo_candidates: list[ComboCandidate],
     control_combo_candidates: list[ComboCandidate] | None = None,
+    require_verified: bool = False,
+    fixed_baseline: bool = False,
+    grader_id: str | None = None,
 ) -> dict[str, Any]:
-    """Stage Batch 1 (50 singles) and Batch 2 (50 combos v2) with pre-grade logging."""
+    """Stage proposals, never human assignments.
+
+    Separate cold preview v1, pre-registered without grades: select the first
+    20 B1 picks, next 10 eligible B1 blind spots and 20 uniform remaining
+    story representatives. Rank the same 50 with B1 and independently seeded
+    B0. This estimates neither learned E1 lift nor the live Discover feed.
+    Uses distinct IDs, files and metadata from the five prospective studies.
+    """
+    single_id = COLD_ID if fixed_baseline else BATCH_1_ID
+    single_models = (
+        FIXED_MODELS
+        if fixed_baseline
+        else (*FIXED_MODELS, "B2_FunRank_Hashed", "E1_SingleStack")
+    )
+    if fixed_baseline and (
+        set(single_rankings) != set(FIXED_MODELS)
+        or combo_candidates
+        or control_combo_candidates
+    ):
+        raise ValueError("Cold preview accepts only B1 and B0")
     _ensure_outside_git_repo(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    _ensure_outside_git_repo(warehouse_db_path)
+    if require_verified:
+        from .combo_verification import verified_combinations
+
+        combo_candidates = verified_combinations(warehouse_db_path, combo_candidates)
+        control_combo_candidates = verified_combinations(
+            warehouse_db_path, control_combo_candidates or []
+        )
+    out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     frozen_at = _utc_now_iso()
 
-    conn = sqlite3.connect(str(warehouse_db_path))
+    conn = sqlite3.connect(warehouse_db_path.resolve().as_uri() + "?mode=rw", uri=True)
     conn.row_factory = sqlite3.Row
     try:
-        all_atoms = _load_valid_atoms(conn)
-        atom_map = {a["atom_id"]: a for a in all_atoms}
+        conn.execute("BEGIN IMMEDIATE")
+        from .prospective import _get, _study, record_proposal
+
+        evaluated = (
+            set()
+            if fixed_baseline
+            else {i for i in (1, 2) if _get(conn, _study(i) + ":result") is not None}
+        )
+        # Stage proposals only. E independently checks live eligibility, display,
+        # previous offers, retired and game exclusions before the final freeze.
+        from .exposure import offer_components
+
+        seen_clusters, components = offer_components(conn, grader_id)
+
+        def eligible(a: dict[str, Any]) -> bool:
+            return (
+                not a["is_sealed_eval"]
+                and not a["event_linked"]
+                and a["story_cluster_id"] not in seen_clusters
+            )
+
+        all_atoms = (
+            []
+            if fixed_baseline
+            else [
+                a
+                for a in _load_valid_atoms(conn, require_semantics=require_verified)
+                if eligible(a)
+            ]
+        )
+        rows = conn.execute(
+            """SELECT m.*,s.primary_entity,s.macro_domain,s.familiarity_score
+          FROM market_atoms m LEFT JOIN atom_semantics s ON s.atom_id=m.atom_id
+          WHERE m.book_valid AND m.taste_valid AND NOT m.is_sealed_eval
+          AND m.cv_fold BETWEEN 0 AND 4 AND m.event_linked=0
+          AND m.story_cluster_id <> '' AND m.story_cluster_id NOT IN (SELECT value FROM json_each(?))
+          AND m.atom_kind IN ('binary_market','field_market')""",
+            (json.dumps([x for x in seen_clusters if x]),),
+        )
+        atom_map = {
+            a["atom_id"]: dict(a, exposure_component=components[a["story_cluster_id"]])
+            for a in rows
+            if a["story_cluster_id"] not in seen_clusters
+        }
+        for name in single_models:
+            coverage = {_item_atom_id(r) for r in single_rankings.get(name, [])}
+            atom_map = {k: v for k, v in atom_map.items() if k in coverage}
 
         rng1 = random.Random(SEED_BATCH_1)
         rng2 = random.Random(SEED_BATCH_2)
 
-        b1_selected, _ = _select_batch_1_singles(single_rankings, atom_map, rng1)
-        b2_selected = _select_batch_2_combos(
-            combo_candidates, control_combo_candidates, all_atoms, rng2
+        b1_selected, _ = _select_batch_1_singles(
+            single_rankings, atom_map, rng1, fixed_baseline=fixed_baseline
         )
+        if 1 in evaluated:
+            b1_selected = []
+        taken_clusters = {x["atom"]["exposure_component"] for x in b1_selected}
+        taken_subjects = {t for x in b1_selected for t in subject_tokens(x["atom"])}
+        all_atoms = [
+            a
+            for a in all_atoms
+            if components[a["story_cluster_id"]] not in taken_clusters
+            and not taken_subjects & subject_tokens(a)
+        ]
+        for a in all_atoms:
+            a["exposure_component"] = components[a["story_cluster_id"]]
+        b2_selected = _select_batch_2_combos(
+            combo_candidates,
+            control_combo_candidates,
+            all_atoms,
+            rng2,
+            require_verified=require_verified,
+        )
+
+        if 2 in evaluated:
+            b2_selected = []
 
         # Deterministically shuffle both decks before assigning blind positions
         rng1.shuffle(b1_selected)
@@ -530,10 +695,10 @@ def stage_batches_1_and_2(
             aid = item["atom_id"]
             a = item["atom"]
             card_id = f"B1-{pos:02d}"
-            title_safe = _sanitize_copy(str(a.get("raw_title") or ""), strip_pct=True)
-            context_safe = _sanitize_copy(
-                str(a.get("macro_domain") or "").replace("_", " ").title(), strip_pct=True
-            )
+            title_safe = str(a.get("raw_title") or "")
+            context_safe = str(a.get("macro_domain") or "").replace("_", " ").title()
+            if "%" in context_safe:
+                raise ValueError("unexpected quote in category")
             b1_blind_cards.append(
                 {
                     "card_id": card_id,
@@ -560,9 +725,15 @@ def stage_batches_1_and_2(
                     "acquisition_arm": item["acquisition_arm"],
                     "sub_tag": item["sub_tag"],
                     "sampling_propensity": item["sampling_propensity"],
-                    "rank_e1": rank_idx.get("E1_SingleStack", {}).get(aid, (None, {}))[0],
-                    "rank_b1": rank_idx.get("B1_Discover_Incumbent", {}).get(aid, (None, {}))[0],
-                    "rank_b2": rank_idx.get("B2_FunRank_Hashed", {}).get(aid, (None, {}))[0],
+                    "rank_e1": rank_idx.get("E1_SingleStack", {}).get(aid, (None, {}))[
+                        0
+                    ],
+                    "rank_b1": rank_idx.get("B1_Discover_Incumbent", {}).get(
+                        aid, (None, {})
+                    )[0],
+                    "rank_b2": rank_idx.get("B2_FunRank_Hashed", {}).get(
+                        aid, (None, {})
+                    )[0],
                     "rank_b0": rank_idx.get("B0_Random", {}).get(aid, (None, {}))[0],
                 }
             )
@@ -577,10 +748,8 @@ def stage_batches_1_and_2(
                     "card_id": card_id,
                     "position": pos,
                     "target_kind": "combination",
-                    "prompt": _sanitize_copy(c.prompt, strip_pct=True),
-                    "headline": _sanitize_copy(c.headline, strip_pct=True),
-                    "context_line": _sanitize_copy(c.context_line, strip_pct=True),
-                    "member_titles": [_sanitize_copy(t, strip_pct=True) for t in c.titles],
+                    "prompt": c.prompt,
+                    "member_titles": list(c.titles),
                     "grade_buttons": ["great", "keep", "dull", "fix", "drop"],
                 }
             )
@@ -589,6 +758,7 @@ def stage_batches_1_and_2(
                     "card_id": card_id,
                     "position": pos,
                     "combo_id": c.combo_id,
+                    "match": item["match"],
                     "generator": c.generator,
                     "acquisition_arm": item["acquisition_arm"],
                     "sub_tag": item["sub_tag"],
@@ -610,7 +780,7 @@ def stage_batches_1_and_2(
             )
 
         b1_manifest_sha = sha256_json(
-            {"batch_id": BATCH_1_ID, "seed": SEED_BATCH_1, "cards": b1_blind_cards}
+            {"batch_id": single_id, "seed": SEED_BATCH_1, "cards": b1_blind_cards}
         )
         b2_manifest_sha = sha256_json(
             {"batch_id": BATCH_2_ID, "seed": SEED_BATCH_2, "cards": b2_blind_cards}
@@ -618,26 +788,20 @@ def stage_batches_1_and_2(
 
         # Log pre-grade prospective_predictions rows for ALL active models
         pred_rows: list[tuple[Any, ...]] = []
-        single_models = [
-            "B0_Random",
-            "B1_Discover_Incumbent",
-            "B2_FunRank_Hashed",
-            "E1_SingleStack",
-        ]
         for model_id in single_models:
             m_map = rank_idx.get(model_id, {})
             for entry in b1_key_entries:
                 aid = entry["atom_id"]
-                rank_val, row = m_map.get(aid, (999999, {}))
+                rank_val, row = m_map[aid]
                 util = float(row.get("utility_score") or row.get("score") or 0.0)
                 p_play = row.get("p_playable")
                 p_great = row.get("p_great")
                 pred_grade = row.get("predicted_grade")
-                pred_id = sha256_text(f"{BATCH_1_ID}|{model_id}|{aid}")[:24]
+                pred_id = sha256_text(f"{single_id}|{model_id}|{aid}")[:24]
                 pred_rows.append(
                     (
                         pred_id,
-                        BATCH_1_ID,
+                        single_id,
                         model_id,
                         frozen_at,
                         b1_manifest_sha,
@@ -660,7 +824,9 @@ def stage_batches_1_and_2(
         b2_sorted_by_score = sorted(
             b2_key_entries, key=lambda e: (-float(e["score"]), e["combo_id"])
         )
-        combo_rank_map = {e["combo_id"]: i for i, e in enumerate(b2_sorted_by_score, start=1)}
+        combo_rank_map = {
+            e["combo_id"]: i for i, e in enumerate(b2_sorted_by_score, start=1)
+        }
         for entry in b2_key_entries:
             cid = entry["combo_id"]
             pred_id = sha256_text(f"{BATCH_2_ID}|M_combo_prior_v1|{cid}")[:24]
@@ -686,129 +852,114 @@ def stage_batches_1_and_2(
                 )
             )
 
-        conn.executemany(
-            """
-            INSERT INTO prospective_predictions (
-                prediction_id, batch_id, model_id, frozen_at, manifest_sha256,
-                target_kind, target_key, p_playable, p_great, utility_score,
-                predicted_grade, w1_score, w1_vector_json, rank_in_universe,
-                acquisition_arm, sampling_propensity, generator
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(prediction_id) DO UPDATE SET
-                frozen_at = excluded.frozen_at,
-                manifest_sha256 = excluded.manifest_sha256,
-                p_playable = excluded.p_playable,
-                p_great = excluded.p_great,
-                utility_score = excluded.utility_score,
-                predicted_grade = excluded.predicted_grade,
-                w1_score = excluded.w1_score,
-                w1_vector_json = excluded.w1_vector_json,
-                rank_in_universe = excluded.rank_in_universe,
-                acquisition_arm = excluded.acquisition_arm,
-                sampling_propensity = excluded.sampling_propensity,
-                generator = excluded.generator
-            """,
-            pred_rows,
-        )
+        # Never lock an underfilled study. Tier 2 can finish independently of
+        # singles, and a completed singles study must survive the later refit.
+        pending = {}
+        publish = []
+        logged = 0
+        for i, batch, entries, cards in (
+            (1, single_id, b1_key_entries, b1_blind_cards),
+            (2, BATCH_2_ID, b2_key_entries, b2_blind_cards),
+        ):
+            if i == 2 and fixed_baseline:
+                continue
+            if i in evaluated:
+                pending[f"batch_{i}"] = {
+                    "status": "evaluated",
+                    "count": len(_get(conn, _study(i))["cards"]),
+                }
+                continue
+            arms = dict(Counter(e["acquisition_arm"] for e in entries))
+            if len(cards) != 50 or (
+                i == 1 and arms.get("random_control") != (20 if fixed_baseline else 6)
+            ):
+                pending[f"batch_{i}"] = {
+                    "status": "underfilled",
+                    "count": len(cards),
+                    "arm_counts": arms,
+                }
+                continue
+            original = conn.execute(
+                "SELECT * FROM prospective_predictions WHERE batch_id=? ORDER BY prediction_id",
+                (batch,),
+            ).fetchall()
+            stamp = original[0]["frozen_at"] if original else frozen_at
+            rows = sorted(row for row in pred_rows if row[1] == batch)
+            digest = sha256_json(
+                [entries, stamp, [list(row[:3] + row[4:]) for row in rows]]
+            )
+            rows = [row[:3] + (stamp, digest) + row[5:] for row in rows]
+            if original:
+                if [tuple(row) for row in original] != rows:
+                    raise ValueError(
+                        "incompatible earlier proposal; preserve its forecasts"
+                    )
+            else:
+                conn.executemany(
+                    "INSERT INTO prospective_predictions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    rows,
+                )
+                logged += len(rows)
+            proposal = record_proposal(conn, batch, entries, cards, stamp)
+            publish.append((i, batch, entries, cards, arms, stamp, digest, proposal))
         conn.commit()
     finally:
         conn.close()
 
-    # Write blinded decks, private answer keys, and previews outside git repo
-    b1_blind_path = out_dir / "batch_1_singles_blind_deck.json"
-    b1_key_path = out_dir / "batch_1_singles_private_key.json"
-    b1_preview_path = out_dir / "BATCH_1_PREVIEW.md"
-
-    b2_blind_path = out_dir / "batch_2_combos_blind_deck.json"
-    b2_key_path = out_dir / "batch_2_combos_private_key.json"
-    b2_preview_path = out_dir / "BATCH_2_PREVIEW.md"
-
-    b1_blind_path.write_text(
-        json.dumps(
-            {
-                "batch_id": BATCH_1_ID,
-                "frozen_at": frozen_at,
-                "manifest_sha256": b1_manifest_sha,
-                "count": len(b1_blind_cards),
-                "cards": b1_blind_cards,
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    b1_key_path.write_text(
-        json.dumps(
-            {
-                "batch_id": BATCH_1_ID,
-                "frozen_at": frozen_at,
-                "shuffle_seed": SEED_BATCH_1,
-                "manifest_sha256": b1_manifest_sha,
-                "entries": b1_key_entries,
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    b1_preview_path.write_text(
-        _render_batch_1_preview_md(b1_key_entries, b1_manifest_sha, SEED_BATCH_1),
-        encoding="utf-8",
-    )
-
-    b2_blind_path.write_text(
-        json.dumps(
-            {
-                "batch_id": BATCH_2_ID,
-                "frozen_at": frozen_at,
-                "manifest_sha256": b2_manifest_sha,
-                "count": len(b2_blind_cards),
-                "cards": b2_blind_cards,
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    b2_key_path.write_text(
-        json.dumps(
-            {
-                "batch_id": BATCH_2_ID,
-                "frozen_at": frozen_at,
-                "shuffle_seed": SEED_BATCH_2,
-                "manifest_sha256": b2_manifest_sha,
-                "entries": b2_key_entries,
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    b2_preview_path.write_text(
-        _render_batch_2_preview_md(b2_key_entries, b2_manifest_sha, SEED_BATCH_2),
-        encoding="utf-8",
-    )
-
-    return {
-        "frozen_at": frozen_at,
-        "predictions_logged": len(pred_rows),
-        "batch_1": {
-            "batch_id": BATCH_1_ID,
-            "count": len(b1_blind_cards),
-            "manifest_sha256": b1_manifest_sha,
-            "arm_counts": dict(Counter(e["acquisition_arm"] for e in b1_key_entries)),
-            "blind_deck_path": str(b1_blind_path),
-            "private_key_path": str(b1_key_path),
-            "preview_path": str(b1_preview_path),
-        },
-        "batch_2": {
-            "batch_id": BATCH_2_ID,
-            "count": len(b2_blind_cards),
-            "manifest_sha256": b2_manifest_sha,
-            "arm_counts": dict(Counter(e["acquisition_arm"] for e in b2_key_entries)),
-            "generator_counts": dict(Counter(e["generator"] for e in b2_key_entries)),
-            "blind_deck_path": str(b2_blind_path),
-            "private_key_path": str(b2_key_path),
-            "preview_path": str(b2_preview_path),
-        },
-    }
+    result = {"predictions_logged": logged, **pending}
+    for i, batch, entries, cards, arms, stamp, digest, proposal in publish:
+        name, seed, render = (
+            ("singles", SEED_BATCH_1, _render_batch_1_preview_md)
+            if i == 1
+            else ("combos", SEED_BATCH_2, _render_batch_2_preview_md)
+        )
+        prefix = COLD_ID if fixed_baseline else f"proposal_batch_{i}_{name}"
+        blind_path = out_dir / f"{prefix}_blind_deck.json"
+        key_path = out_dir / f"{prefix}_private_key.json"
+        preview_path = out_dir / (
+            f"{COLD_ID}.md" if fixed_baseline else f"proposal_BATCH_{i}_PREVIEW.md"
+        )
+        info = {
+            "batch_id": batch,
+            "frozen_at": stamp,
+            "manifest_sha256": digest,
+            "count": len(cards),
+        }
+        _write_once(
+            blind_path,
+            json.dumps({**info, "cards": cards}, indent=2, ensure_ascii=False),
+        )
+        _write_once(
+            key_path,
+            json.dumps(
+                {
+                    **info,
+                    "shuffle_seed": seed,
+                    "proposal_sha256": proposal,
+                    "entries": entries,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+        )
+        _write_once(
+            preview_path,
+            (
+                render(entries, digest, seed, COLD_ID)
+                if fixed_baseline
+                else render(entries, digest, seed)
+            ),
+        )
+        result[f"batch_{i}"] = {
+            **info,
+            "status": "cold_preview" if fixed_baseline else "proposed",
+            "arm_counts": arms,
+            "blind_deck_path": str(blind_path),
+            "private_key_path": str(key_path),
+            "preview_path": str(preview_path),
+        }
+        if i == 2:
+            result["batch_2"]["generator_counts"] = dict(
+                Counter(e["generator"] for e in entries)
+            )
+    return result

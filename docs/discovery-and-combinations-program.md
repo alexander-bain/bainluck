@@ -46,6 +46,11 @@ flowchart TD
 - Populates `atom_semantics` with Tier-1 structured frames, dense embeddings, continuous `0–4` anchored psychometric traits, and `unaided_prior_p` (exposed as `unaided_prior_pct` in presentation/eval reports).
 
 ### Layer 1 — Standalone Discovery
+
+The outer test holds out whole connected stories. Within each training partition, B2 supplies raw logits for E1 through a second grouped split. A comparison enters an inner fit only if both sides are outside its held fold. Unlabeled endpoints receive out-of-fold features too. A third split for calibration refits the stack inside each calibration training set. Full-training probes score previously unseen candidates only. The benchmark pairs stacked and unstacked variants on exactly the same graded items.
+
+Keep historical cached probabilities on their original 0–1 scale. The characterized test requires every one of the eight traits for every admitted item. The ordinary catalog model uses `use_cached_traits=False`. New rubric scores always use 0–4, including scores between zero and one. The dense variant requires complete coverage with one model, one admitted field set and one vector dimension. Partial rows stay outside the ranking features.
+
 - **Two-Head scorer**: learns `P(Playable)` separately from `P(Great | Playable)`, preventing unplayable noise from dominating high-taste discrimination.
 - **Bradley-Terry preference model**: fits pairwise rankings from blind head-to-head judgments so tie-breaking and top-end ordering use relative preference signal without arbitrary score compression.
 - **Submodular Top-20 selector**: optimizes marginal utility under topic, entity, and story-cluster diversity constraints (preventing ten variants of one headline from crowding the slate).
@@ -113,10 +118,11 @@ Historical grading surfaces encoded raw button labels differently from canonical
    - We resolve aliases into canonical `alias_subject_id` keys and compute connected components so every twin, entailment rung, and alias variant shares one `story_cluster_id`.
 2. **85% / 15% Cluster Partition**:
    - **85% Development Pool**: divided into **5-Fold Cluster-CV** (`cv_fold` in `0..4`, `is_sealed_eval = 0`). All feature tuning, threshold selection, Two-Head fitting, Bradley-Terry fitting, and synergy weighting happen strictly inside out-of-fold CV.
+   - Snapshot succession requires the previous membership registry. The next snapshot inherits existing assignments even if a new twin sorts first. Conflicting merges stop the import. Legacy inventories remain unchanged. The development reader quarantines whole components connected to sealed stories through aliases, parents, twins or threshold ladders. Coverage after quarantine can differ substantially from the nominal split.
    - **15% Sealed Cluster Vault** (`cv_fold = NULL`, `is_sealed_eval = 1`): frozen clusters untouched during model selection. Once a vault cluster informs a design change, it permanently graduates to development and a fresh snapshot supplies the next vault.
 
 ### Core Evaluation Estimators
-- **LOSCO (Leave-One-Story-Cluster-Out) Needle-in-a-Haystack Retrieval**: holds out one entire story cluster at a time and measures whether candidate generators recover valid partner atoms across the open catalog at matched proposal budgets.
+- **LOSCO (Leave-One-Story-Cluster-Out) Needle-in-a-Haystack Retrieval**: measures the ranks of held-out Great singles against eligible, unjudged background items. Report coverage and the actual size of each candidate pool. Compute chance recall per target before averaging. A missing forecast invalidates the comparison.
 - **Hajek IPW (Inverse Probability Weighting)**: de-biases exploration/exploitation arms using logged `sampling_propensity` values (`w_i = 1 / p_i`, self-normalized by $\sum w_i$) so high-score arms cannot appear better purely because they were sampled more often.
 - **Exact Discordant Permutation Test**: compares paired models or combo-vs-component duels by permuting discordant outcomes only, producing exact p-values without large-sample normal approximations when batch counts are modest.
 - **Isolated Lift Decomposition**: holds everything else constant so every reported gain attributes to exactly one layer:
@@ -129,11 +135,11 @@ Historical grading surfaces encoded raw button labels differently from canonical
 
 ## 5. The Five-Batch Human Grading Curriculum
 
-Human attention is the scarcest resource in the loop. Rather than collecting unfocused ratings, we run **5 structured batches of 50 cards each** (250 cards total per cycle), logging optional 1-tap post-grade combination failure chips and showing a post-vote odds flash after the grader locks their choice.
+This is a planned curriculum. The command line validates proposals and receipts offline. Only Builder E can confirm delivery through the grading inbox. Optional failure reasons and any post-vote reveal belong to that surface. They stay separate from taste labels.
 
 | Batch | Size | Name | Composition & Decision Unlocked |
 |---|---|---|---|
-| **1** | 50 cards | **Standalone Multi-Arm Calibration** | Stratified mix of (a) exploitation picks, (b) Discover blind-spot sleepers (including field legs and `<5%` longshots), (c) live Discover incumbent picks, (d) model-disagreement pairs, and (e) uniform random baseline with logged `sampling_propensity`. Unlocks Hajek-IPW standalone evaluation and Two-Head calibration. |
+| **1** | 50 cards | **Standalone Multi-Arm Calibration** | Stratified mix of (a) exploitation picks, (b) Discover blind-spot sleepers (including longshots), (c) live Discover incumbent picks, (d) model-disagreement pairs, and (e) uniform random baseline with logged `sampling_propensity`. Unlocks Hajek-IPW standalone evaluation and Two-Head calibration. |
 | **2** | 50 cards | **Combination Archetype Tournament** | Balanced draw across operators `G1`, `G1b`, `G2`, `G3`, `G4`, `G5`, and `G6` plus a popularity-matched random-pair control under Stage 0 anti-redundancy filtering. Identifies which relational families actually earn reader interest before investing in heavy synergy tuning. |
 | **3** | 50 cards | **Component Singles + Synergy Duel** | Separate blind judgments of component singles paired with blind whole-vs-strongest-part duels (order-balanced, ties allowed). Directly measures *Great pairs where neither part was Great* and isolates true synergy from "one star carried a bystander." |
 | **4** | 50 cards | **Wording, Difficulty & Cardinality Factorial** | Holds underlying atoms fixed while varying copy style (`shown_wording_style`), intuition-inversion difficulty framing, and card cardinality (pair vs compact set). Isolates presentation lift from retrieval and ranking lift. |
@@ -149,45 +155,76 @@ To keep compute bounded while covering the full open catalog, AI work splits str
 
 | Tier | Models & Inputs | Outputs | Gating Metric |
 |---|---|---|---|
-| **Tier 1 — Full Open Catalog** | `gemini-embedding-001` (dense vector per canonical proposition) + `gemini-decision-2` (`AtomFrame` extraction & psychometric rubric) | `atom_semantics`: canonical frame slots (`primary_entity`, `geo_anchor`, `predicate_family`, `salient_number`, `salient_unit`, `horizon_bucket`), dense `embedding_f32`, continuous `0–4` anchored psychometric scores (familiarity, stakes, vivid scene, turning point, opposing reasons, rooting interest, novelty, curiosity, conversation, intuition, specificity, surprise), and `unaided_prior_p` (`unaided_prior_pct`). | **Spearman $\rho$** (rank correlation) and **Quadratic Weighted Kappa (QWK)** on human-labeled ordinal/continuous development folds—**not** a brittle 95% binary exact-match bar that penalizes adjacent `2` vs `3` ratings as total failures. |
+| **Tier 1 — Full Open Catalog** | `gemini-embedding-001` (dense vector per canonical proposition) + `gemini-decision-2` (continuous rubric and prior) plus a pinned Flash Lite model for structured slots | `atom_semantics`: canonical frame slots (`primary_entity`, `geo_anchor`, `predicate_family`, `salient_number`, `salient_unit`, `horizon_bucket`), dense `embedding_f32`, continuous `0–4` anchored psychometric scores (familiarity, stakes, vivid scene, turning point, opposing reasons, rooting interest, novelty, curiosity, conversation, intuition, specificity, surprise), and `unaided_prior_p` (`unaided_prior_pct`). | **Spearman $\rho$** (rank correlation) and **Quadratic Weighted Kappa (QWK)** on human-labeled ordinal/continuous development folds—**not** a brittle 95% binary exact-match bar that penalizes adjacent `2` vs `3` ratings as total failures. |
 | **Tier 2 — Shortlist Only** | Stronger reasoning/writing pass run **strictly** on top Stage-0-filtered relational candidates and final card slates | Evidence-backed factual-link verification (verify / abstain / mark numerical coincidence for `G5`), plus copy-linted card drafts (`prompt`, `headline`, `bridge_reason`, `context_line`). | Zero unsupported factual claims admitted on audited links; copy linter passes deterministically; human blind preference on Batch 3/4/5 duels. |
 
 Every external model call reserves budget atomically in `spend_ledger` before execution and settles `charged_micros` on completion. No model call ever runs on a reader page load.
 
 ---
 
-## 7. Exact Crash-Resumption Runbook
+## 7. Cloud runbook
 
-All work lives on branch **`research/discovery-combo-engine-20261221`**. Every stage is idempotent and checkpointed in SQLite (`run_metadata` + `spend_ledger` + `prospective_predictions`), so an interrupted run resumes cleanly without repeating completed API calls or corrupting splits.
-
-### Cloud Handoff Split (Zero Laptop Dependency)
-
-| Stage | Owner / Lane | Responsibility | Artifact Handed Off |
-|---|---|---|---|
-| **1. Option A — Local Sprint** | Local research worktree | Bootstrap warehouse schema, ingest snapshot + historical judgments with safe decoding, build alias-aware `story_cluster_id` splits, verify Stage 0 quotient and dry-run pipeline tests. | Clean branch push + reproducible SQLite schema/CLI on `research/discovery-combo-engine-20261221`. |
-| **2. Cloud Research Loop** | **Astra 6.3 / Builder B** | Execute Tier-1 embeddings/frames under `spend_ledger` caps, fit Layer 1 Two-Head + BT & Layer 2 synergy models across 5-Fold Cluster-CV, freeze `prospective_predictions` manifests, and compile Batch 1–5 slates. | Frozen batch manifests with `manifest_sha256`, CV scorecards, and updated `/evals`-safe aggregate totals. |
-| **3. Grading Surface** | **Builder E (`/grade`)** | Render frozen Batch 1–5 slates blindly with order balancing, surface-safe decoding, optional 1-tap combo failure chips, and post-vote odds flash. Export completed `unified_judgments` rows back to the warehouse. | Exported judgment slice linked to `as_of_snapshot_id` and `batch_id`. |
-| **4. Snapshots & Baseline** | **Atlas / Speed** | Capture timestamped catalog exports plus live Discover incumbent scores/ranks and performance baselines so comparisons stay synchronized to the same instant. | Immutable `catalog_snapshots` entry + `source_db_sha256`. |
-| **5. Independent Verification** | **Checker** | Verify split hygiene (zero cross-fold `story_cluster_id` leaks), confirm `manifest_sha256` predates grading timestamps, audit surface decoding (`label_fun_choice`, `label_claim` exclusion), confirm `/evals` copy bans and zero privacy leaks. | Signed verification comment on the tracking issue (totals only). |
-
-### Resumable CLI Workflow (`tools/research_loop/cli.py`)
-
-**Implemented today (one-command offline run)** from repo root of `research/discovery-combo-engine-20261221`:
+Run at the repository root in Cloud. Use a private directory outside every checkout for the catalog, workflow state, grader selection, assignment plans and all exports. Use the project Python environment with NumPy, SciPy and HTTPX. No laptop service is required. A fresh catalog contains no historical answers. Transfer the original historical evidence through the approved private channel before asking for an historical comparison.
 
 ```bash
-git checkout research/discovery-combo-engine-20261221
-PYTHONDONTWRITEBYTECODE=1 python3.12 -B -m tools.research_loop.cli run-all \
-  --catalog /path/to/dec19_catalog.sqlite \
-  --out-dir /path/to/private-output-dir-outside-git
+umask 077
+loop=(python -m tools.research_loop.cli)
+"${loop[@]}" prepare --out-dir "$STATE" --catalog "$CATALOG" --as-of "$CAPTURED_AT"
+"${loop[@]}" status --out-dir "$STATE"
+"${loop[@]}" prepare --out-dir "$STATE" --catalog "$CATALOG" --as-of "$CAPTURED_AT" \
+  --sources "$SOURCE_MAP" --grader-file "$GRADER"
+"${loop[@]}" evaluate --out-dir "$STATE" --benchmark all --grader-file "$GRADER" --resume
 ```
 
-The `run-all` entrypoint writes `research_warehouse.sqlite`, `run_summary.json`, blinded Batch 1 / Batch 2 decks, private keys, and unblinded preview markdown strictly outside the git working tree. It runs: cached Gemini trait loading → permissive catalog atomization → multi-surface judgment reconciliation → deterministic `AtomFrame` extraction → leak-free 5-fold `story_cluster_id` CV → unconfounded within-characterized-pool CV → LOSCO Needle-in-a-Haystack retrieval → full non-sealed model fitting & catalog scoring → Stage 0 + `G1..G5` combination generation → historical pair redundancy audit → prospective prediction freezing & batch staging.
+Use the exact UTC capture time and an explicit JSON map of available historical sources. See `reconcile._default_sources_config` for supported keys. Keep each grader in a separate analysis. Claims, ambiguous formats, reconstructed wording, unknown identities, stale snapshots and repeated responses cannot supply first-exposure evidence. Review admission counts before interpreting scores. A pending or underfilled comparison supplies no lift estimate.
 
-**Planned cloud subcommands (Astra 6.3 / Builder B follow-on on this branch)** — wire resumable per-stage checkpoints around the existing library modules (`gemini_adapter.py`, `bainluck_export_v2.py`, `eval_harness.py`, `stage_batches.py`):
+For a later inventory, use a new directory with `prepare --prior-warehouse "$PREVIOUS_DB"`. Preserve the original database and its journals. Missing membership receipts or inconsistent ancestry stop the import. Child inventories have no shared budget ledger and cannot run paid stages.
 
-- `status` — inspect persisted `run_metadata` & `spend_ledger` checkpoints
-- `extract-semantics --resume` — run Tier-1 `gemini-embedding-001` & continuous `0–4` rubric + Tier-2 top-300 factual-link verifier under atomic `spend_ledger` caps
-- `freeze-batch --batch N --size 50` — emit SHA-256-locked Batches 3–5 manifests
-- `evaluate --batch N` — compute Hajek IPW + exact discordant permutation tests once graded exports return
+### Paid stages
 
-> **Crash-resume rule.** Never delete the private warehouse SQLite DB or `spend_ledger` to retry a failed step. Inspect `run_metadata` and `spend_ledger` first, keep `--out-dir` strictly outside git, and never publish private market titles, IDs, grades, or spend figures in docs, PRs, `/evals`, or GitHub issues. If a sealed vault cluster is ever inspected during debugging, mark it `is_sealed_eval = 0` immediately and re-freeze a new vault from a later snapshot before making any claim.
+Only an authorized Cloud run can invoke these commands. Supply the research key or fallback Gemini key through the environment. Reuse the same run identifier and warehouse across every retry. Check status between stages. Stop at the authorized limits. An ambiguous provider response retains its reservation until reconciled.
+
+```bash
+paid=(--out-dir "$STATE" --run-id "$RUN" --paid --resume)
+"${loop[@]}" extract-semantics "${paid[@]}" --pilot-only
+"${loop[@]}" extract-semantics "${paid[@]}" --embeddings-only
+"${loop[@]}" extract-semantics "${paid[@]}"
+"${loop[@]}" verify-combos "${paid[@]}"
+```
+
+The two-pass pilot uses 200 distinct development stories. Each field needs Spearman correlation at least 0.72 and quadratic weighted kappa at least 0.70. A change to pilot membership requires a new decision and preserves the prior result. Requests reuse exact settled responses. Slot extraction treats malformed results as unverified. Embeddings publish as a complete column. The remaining admitted features publish together after coverage checks.
+
+Use `--development-panel 512` with extraction and verification to exercise a bounded, matched subset independently. These are research-only records. The panel shares the same ledger and snapshot verification limit. Its verdicts cannot authorize a grading assignment. The full route requires complete Tier 1 and allows at most 300 Stage 0 survivors including controls and any already reserved panel slots. G5 is a numerical coincidence. A model verdict alone cannot establish a real-world relationship.
+
+The read-only `retrieval_audit.family_retrieval(conn)` test compares signed hashed text, dense cosine and their equal sum. It uses one fixed query per source family and excludes twins, threshold ladders, game-risk rows and held-out components. It checks whether any other family member appears among five neighbors. A separate mean reciprocal rank captures how early that first match appears. The source family is hidden from every scorer. This measures retrieval only. It gives no evidence about human preference.
+
+### Proposals, grading and refits
+
+```bash
+"${loop[@]}" evaluate --out-dir "$STATE" --benchmark all --grader-file "$GRADER" --resume
+"${loop[@]}" run-all --out-dir "$STATE" --catalog "$CATALOG" --as-of "$CAPTURED_AT" \
+  --grader-file "$GRADER" --resume
+"${loop[@]}" freeze-batch --out-dir "$STATE" --batch "$NUMBER" --plan "$PLAN"
+# Only after Builder E returns the completed, matching assignment
+"${loop[@]}" evaluate --out-dir "$STATE" --batch "$NUMBER" --grades "$EXPORT"
+```
+
+1. An offline proposal contains unoffered candidates. With no history, `propose-baseline` tests the Discover and random arms in a separate preview. That preview cannot become Batch 1.
+2. Before freezing, E and Checker independently verify the exact grader, identity, wording, ordered answers, exclusions, prior offers, visibility, retirement and blind presentation. See the private input schemas enforced by `prospective.py` and the synthetic fixtures in `backend/tests/test_research_prospective.py`. The manifest binds the ordered display and first forecast contents. Its digest checks integrity. It cannot establish who supplied a receipt.
+3. Only E offers cards through `/grade`. The first committed freeze must precede every offer. Never overwrite the original forecast on a retry. Later batches require completed prerequisites and their own checked plans. Grade the entire question separately from its members. Keep ties and presentation preferences separate from ordinal grades.
+4. A matching completed export joins the warehouse once. Repeat the offline run with the same private grader file for refitting. Retrospective evaluation excludes the prospective responses. Log actual inclusion probabilities and limit Hájek estimates to supported populations. Report shared and discordant counts with exact tests on equal, distinct top lists. Report a deterministic grade call separately from any probability forecast.
+5. Keep all records, keys and detailed metrics in the private warehouse. Public reports contain approved aggregates and architecture only. Never attach a deck, forecast, raw grade or billing history to a PR, issue or public page.
+
+### Handoff checks
+
+Use the gated CLI for enrichment. The older combined command now delegates to that CLI. A partial extraction cannot be used to fit a trait model. The small development panel keeps its original verification specification for exact replay. Full verification uses a separate versioned check of the event definitions specific to each operator. Matching two explicit numerical thresholds is distinct from matching two quoted odds.
+
+The research checkout cannot publish assignments. For studies 1 and 2, supply a fresh private draft assignment name in the checked plan. On a single SQLite snapshot, E can check the frozen blind projection with `push_to_grade.bound_payload(conn, batch, blind_deck)`. It rechecks the ordered display, proposal, manifest and first forecasts. The legacy preview helpers do not verify assignments. Never use them to offer cards.
+
+Finish and evaluate study 1 before study 2. Each study 2 reviewer must bind a fresh check to the complete study 1 result using `prior_result_sha256` in their receipt. This is the canonical JSON digest of the stored result record. A change to either review or the proposed order requires a new review. The text projection keeps proposition thresholds and rejects overflow. It cannot demonstrate that a reader shows structured Play choices. E and Checker must verify the intended reader before offering. No other outstanding set is part of this handoff.
+
+### Retrieval diagnostics
+
+Run `retrieval_audit.family_retrieval(conn)` on the read-only Cloud warehouse. The fourth arm reranks the nearest five dense results by the sum of dense and signed text similarities. Set `alternate=True` to query from the second member in each family. These are correlated checks on the same families. Members sharing a mutually exclusive event cannot form a playable pair even if retrieval succeeds.
+
+The parallel group generator also searches within the structured event cohort, retains the nearby-probability window and checks every ingredient against the same redundancy rules. `retrieval_audit.parallel_supply(conn)` compares the original window to this extension on identical development items with complete inputs. It counts retained proposals before diversity selection and verification. These proposals may overlap. They cannot count as distinct assignments or as evidence of appeal.

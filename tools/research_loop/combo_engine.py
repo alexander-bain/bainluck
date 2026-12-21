@@ -11,16 +11,25 @@ Implements:
 
 from __future__ import annotations
 
+import heapq
 import itertools
 import json
 import math
+import operator
+import random
 import re
 import sqlite3
+import sys
+import unicodedata
+from array import array
 from collections import Counter, defaultdict
+from contextlib import closing
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
+from .gemini_adapter import has_number_literal
 from .schema import ComboCandidate, sha256_text
+from .split_guard import excluded_stories
 
 # ---------------------------------------------------------------------------
 # Copy-ban & lexical constants
@@ -191,15 +200,47 @@ def _token_jaccard(t1: str, t2: str) -> float:
     return len(s1 & s2) / len(s1 | s2)
 
 
-def _award_body(text: str) -> Optional[str]:
+def _award_body(text: str) -> str | None:
     for name, pat in _AWARD_BODY_PATTERNS:
         if pat.search(text):
             return name
     return None
 
 
-def _norm_entity(val: Optional[str]) -> str:
+def _norm_entity(val: str | None) -> str:
     return (val or "").strip().lower()
+
+
+def _subject_name(value):
+    normalized = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return "".join(ch for ch in normalized if ch.isalnum())
+
+
+def subject_tokens(member: dict[str, Any]) -> frozenset[str]:
+    """Bind both the warehouse alias and normalized display spelling.
+
+    A punctuation variant cannot create another contender or get another
+    exposure. The display name remains useful when either alias is missing.
+    """
+    return frozenset(
+        token
+        for key in ("alias_subject_id", "primary_entity")
+        if (token := _subject_name(member.get(key))) and token != "unknown"
+    )
+
+
+def _subject(member):
+    return _subject_name(member.get("alias_subject_id")) or _subject_name(member.get("primary_entity"))
+
+
+def _distinct_subjects(members):
+    seen = set()
+    for m in members:
+        tokens = subject_tokens(m)
+        if seen & tokens:
+            return False
+        seen.update(tokens)
+    return True
 
 
 def _sanitize_copy(text: str, *, strip_pct: bool = False) -> str:
@@ -302,7 +343,7 @@ def _short_phrase(m: dict[str, Any]) -> str:
     return s
 
 
-def _format_geo(geo_key: Optional[str]) -> str:
+def _format_geo(geo_key: str | None) -> str:
     if not geo_key:
         return "the same place"
     if geo_key in _GEO_DISPLAY_OVERRIDES:
@@ -311,26 +352,26 @@ def _format_geo(geo_key: Optional[str]) -> str:
     return tail
 
 
-def _format_salient_num(unit: Optional[str], val: Optional[float]) -> str:
+def _format_salient_num(unit: str | None, val: float | None) -> str:
     if val is None or not unit:
         return "the same number"
     is_int = abs(val - round(val)) < 1e-6
     if unit == "usd_per_unit":
-        return f"${int(round(val))}" if is_int else f"${val:.2f}"
+        return f"${round(val)}" if is_int else f"${val:.2f}"
     if unit == "usd_major_milestone":
         if val >= 1e12:
             t = val / 1e12
-            return f"${int(round(t))}T" if abs(t - round(t)) < 1e-6 else f"${t:.1f}T"
+            return f"${round(t)}T" if abs(t - round(t)) < 1e-6 else f"${t:.1f}T"
         if val >= 1e9:
             b = val / 1e9
-            return f"${int(round(b))}B" if abs(b - round(b)) < 1e-6 else f"${b:.1f}B"
+            return f"${round(b)}B" if abs(b - round(b)) < 1e-6 else f"${b:.1f}B"
         if val >= 1e6:
             mm = val / 1e6
-            return f"${int(round(mm))}M" if abs(mm - round(mm)) < 1e-6 else f"${mm:.1f}M"
-        return f"${int(round(val)):,}"
+            return f"${round(mm)}M" if abs(mm - round(mm)) < 1e-6 else f"${mm:.1f}M"
+        return f"${round(val):,}"
     if unit == "usd_price":
-        return f"${int(round(val)):,}" if is_int else f"${val:,.2f}"
-    label_num = f"{int(round(val)):,}" if is_int else f"{val:g}"
+        return f"${round(val):,}" if is_int else f"${val:,.2f}"
+    label_num = f"{round(val):,}" if is_int else f"{val:g}"
     unit_map = {
         "touchdowns": "touchdowns",
         "home_runs": "home runs",
@@ -378,6 +419,16 @@ def _atom_prior(m: dict[str, Any]) -> float:
 # ---------------------------------------------------------------------------
 
 
+def _is_frame(m: dict[str, Any]) -> bool:
+    return str(m.get("model_version") or "").startswith("tier1:")
+
+
+def _honor(m: dict[str, Any]) -> str | None:
+    if _is_frame(m):
+        return _norm_entity(m.get("secondary_entity"))
+    return _award_body(_display_title(m))
+
+
 def forbidden_pair(
     a: dict[str, Any],
     b: dict[str, Any],
@@ -418,20 +469,23 @@ def forbidden_pair(
     title_b = _display_title(b)
 
     # Sports hierarchy & subset entailment on the same team
-    if pe_a and pe_a == pe_b:
+    same_subject = bool(subject_tokens(a) & subject_tokens(b))
+    if same_subject:
         et_a = a.get("primary_entity_type")
         et_b = b.get("primary_entity_type")
-        if et_a == "sports_team" or et_b == "sports_team":
-            a_hier = (pred_a in _SPORTS_HIERARCHY_PREDICATES) or bool(_SPORTS_HIERARCHY_RE.search(title_a))
-            b_hier = (pred_b in _SPORTS_HIERARCHY_PREDICATES) or bool(_SPORTS_HIERARCHY_RE.search(title_b))
+        if {et_a, et_b} & {"sports_team", "team"}:
+            a_hier = (pred_a in _SPORTS_HIERARCHY_PREDICATES) or (not _is_frame(a) and bool(_SPORTS_HIERARCHY_RE.search(title_a)))
+            b_hier = (pred_b in _SPORTS_HIERARCHY_PREDICATES) or (not _is_frame(b) and bool(_SPORTS_HIERARCHY_RE.search(title_b)))
             if a_hier and b_hier:
                 return True, "sports_hierarchy_entailment"
 
+        if allow_parallel_same_predicate and pred_a != "award_win":
+            return True, "same_entity_same_predicate"
         # Same (primary_entity, predicate_family) across dates or numeric thresholds
         if pred_a and pred_a == pred_b and pred_a not in ("general", "sports_general"):
             if allow_parallel_same_predicate and pred_a == "award_win":
-                aw_a = _award_body(title_a)
-                aw_b = _award_body(title_b)
+                aw_a = _honor(a)
+                aw_b = _honor(b)
                 if aw_a and aw_b and aw_a != aw_b:
                     pass  # G1b multi-honor distinct award bodies allowed!
                 else:
@@ -443,17 +497,17 @@ def forbidden_pair(
     jacc = _token_jaccard(title_a, title_b)
     if jacc > 0.48:
         is_parallel_g1 = (
-            allow_parallel_same_predicate and pe_a and pe_b and pe_a != pe_b and pred_a == pred_b
+            allow_parallel_same_predicate and pe_a and pe_b and not same_subject and pred_a == pred_b
         )
         is_distinct_award_g1b = (
             allow_parallel_same_predicate
             and pe_a
-            and pe_a == pe_b
+            and same_subject
             and pred_a == "award_win"
             and pred_b == "award_win"
-            and bool(_award_body(title_a))
-            and bool(_award_body(title_b))
-            and _award_body(title_a) != _award_body(title_b)
+            and bool(_honor(a))
+            and bool(_honor(b))
+            and _honor(a) != _honor(b)
         )
         if is_parallel_g1 or is_distinct_award_g1b:
             pass
@@ -468,6 +522,22 @@ def forbidden_pair(
 # ---------------------------------------------------------------------------
 
 
+# Neutral wording is identical across arms. Only the verifier receives the
+# precise proposition to test. A retrieval score is never evidence of a link.
+_FRAME_CLAIMS = {
+    "G1_parallel_family": "Distinct subjects face the same test over comparable periods.",
+    "G1b_cross_format": "Distinct subjects face the same test across formats and comparable periods.",
+    "G1b_multi_honor": "One subject competes for the same honor at distinct award bodies.",
+    "G2_persona_crossroads": "The same subject faces two distinct, non-nested outcomes.",
+    "G3_civic_collision": "The outcomes explicitly involve the same place in distinct domains.",
+    "G4_numeric_rhyme": "The same numeric threshold and unit appear for distinct subjects.",
+    "G5a_contested_yardstick": "Numerical coincidence only. No factual connection claimed.",
+    "G5b_longshot_yardstick": "Numerical coincidence only. No factual connection claimed.",
+    "G6_llm_scout": "The options describe a specific shared tension with different stakes or outcomes. No causal claim.",
+    "matched_random_control": "",
+}
+
+
 def compile_combo_card(
     generator: str, members: list[dict[str, Any]]
 ) -> tuple[str, str, str, str]:
@@ -479,6 +549,11 @@ def compile_combo_card(
     gen = generator or ""
     if not members:
         return ("", "", "", "")
+
+    if all(_is_frame(m) for m in members):
+        degree = "more" if len(members) == 2 else "most"
+        prompt = f"Which of these is {degree} likely to happen?"
+        return prompt, "Pick the likeliest outcome", _FRAME_CLAIMS[gen], ""
 
     if gen == "G1_parallel_family":
         pred = members[0].get("predicate_family") or ""
@@ -521,14 +596,14 @@ def compile_combo_card(
         prompt = f"In {geo_label}, which happens first: {_short_phrase(a)} — or {_short_phrase(b)}?"
         headline = f"{geo_label}: {dom_a} meets {dom_b}"
         bridge = f"Shared civic anchor ({geo_label}) colliding {dom_a} with {dom_b}."
-        ctx = f"Same hometown, two totally different headlines."
+        ctx = "Same hometown, two totally different headlines."
     elif gen == "G4_numeric_rhyme" and len(members) >= 2:
         a, b = members[0], members[1]
         num_label = _format_salient_num(a.get("salient_unit"), a.get("salient_number"))
         prompt = f"Same {num_label} bar — which is more likely: {_short_phrase(a)} or {_short_phrase(b)}?"
         headline = f"The {num_label} showdown"
         bridge = f"Exact salient numeric rhyme ({num_label}) across unrelated subjects."
-        ctx = f"Two unrelated milestones sharing one number people recognize instantly."
+        ctx = "Two unrelated milestones sharing one number people recognize instantly."
     elif gen in ("G5_orthogonal_yardstick", "G5a_contested_yardstick", "G5b_longshot_yardstick") and len(members) >= 2:
         a, b = members[0], members[1]
         dom_a = _MACRO_DISPLAY.get(a.get("macro_domain") or "", "One world")
@@ -546,8 +621,8 @@ def compile_combo_card(
     elif gen == "G6_llm_scout" and len(members) >= 2:
         a, b = members[0], members[1]
         prompt = f"Which happens: {_short_phrase(a)} — or {_short_phrase(b)}?"
-        headline = f"{str(a.get('primary_entity') or 'Story A')} vs {str(b.get('primary_entity') or 'Story B')}"
-        bridge = str(a.get("_g6_bridge") or "Scouted editorial pairing with distinct underlying outcomes.")
+        headline = f"{a.get('primary_entity') or 'Story A'!s} vs {b.get('primary_entity') or 'Story B'!s}"
+        bridge = _FRAME_CLAIMS[gen]
         ctx = "Side-by-side comparison across two independent storylines."
     elif gen == "matched_random_control" and len(members) >= 2:
         a, b = members[0], members[1]
@@ -606,6 +681,7 @@ def compute_w1_forecast(
     structured_gens = {
         "G1_parallel_family",
         "G1b_multi_honor",
+        "G1b_cross_format",
         "G2_persona_crossroads",
         "G3_civic_collision",
         "G4_numeric_rhyme",
@@ -656,6 +732,14 @@ def compute_w1_forecast(
 # ---------------------------------------------------------------------------
 
 
+class _SingleScores(dict):
+    """Calculate the pool threshold once, rather than sorting it for each pair."""
+
+    def __init__(self, scores):
+        super().__init__(scores)
+        self.cutoff = max(0.30, heapq.nlargest(150, scores.values())[-1]) if len(scores) >= 150 else 0.30
+
+
 def _build_candidate(
     generator: str,
     members: list[dict[str, Any]],
@@ -663,19 +747,16 @@ def _build_candidate(
     single_scores: dict[str, float] | None = None,
     group_cohesion: float = 1.0,
     odd_member_out_penalty: float = 0.0,
-    g6_bridge: Optional[str] = None,
 ) -> ComboCandidate:
-    if g6_bridge:
-        members = [dict(m, _g6_bridge=g6_bridge) if i == 0 else m for i, m in enumerate(members)]
-
     ordered = sorted(members, key=lambda m: (str(m.get("atom_id") or "")))
     atom_ids = tuple(str(m["atom_id"]) for m in ordered)
     combo_id = f"{generator}:{sha256_text('|'.join(atom_ids))[:14]}"
 
-    # Present members sorted slightly nicely (higher familiarity/stakes first for pairs)
-    display_members = sorted(
-        members, key=lambda m: (-_atom_fam(m), -_atom_stakes(m), str(m.get("atom_id")))
-    )
+    # Stable blind shuffle. The IDs in a key must have the same order as
+    # titles and probabilities, including when the inputs were reversed.
+    display_members = list(ordered)
+    random.Random(combo_id).shuffle(display_members)
+    atom_ids = tuple(str(m["atom_id"]) for m in display_members)
     titles = tuple(_display_title(m) for m in display_members)
     probs = tuple(round(_atom_prob(m), 4) for m in display_members)
     entities = tuple(str(m.get("primary_entity") or "Unknown") for m in display_members)
@@ -686,23 +767,14 @@ def _build_candidate(
 
     fams = [_atom_fam(m) for m in display_members]
     stakes = [_atom_stakes(m) for m in display_members]
-    priors = [_atom_prior(m) for m in display_members]
     fam_floor = min(fams)
     fam_mean = sum(fams) / len(fams)
 
-    probs_desc = sorted([_atom_prob(m) for m in display_members], reverse=True)
-    if len(display_members) >= 3:
-        prob_tension = math.exp(-abs(probs_desc[0] - probs_desc[1]) / 0.12)
-    else:
-        prob_tension = math.exp(-abs(probs_desc[0] - probs_desc[1]) / 0.12)
-
-    # Intuition inversion: unaided prior ordering disagrees with market ordering on top two members
-    intuition_inversion = 0
-    if len(display_members) >= 2:
-        pa, pb = _atom_prob(display_members[0]), _atom_prob(display_members[1])
-        ra, rb = priors[0], priors[1]
-        if (pa - pb) * (ra - rb) < -0.0005:
-            intuition_inversion = 1
+    # Score the top two leaders regardless of the display shuffle.
+    leader, runner_up = sorted(ordered, key=_atom_prob, reverse=True)[:2]
+    gap = _atom_prob(leader) - _atom_prob(runner_up)
+    prob_tension = math.exp(-gap / 0.12)
+    intuition_inversion = int(gap * (_atom_prior(leader) - _atom_prior(runner_up)) < -0.0005)
 
     stakes_contrast = max(stakes) - min(stakes)
     pols = [int(m.get("polarity") or 0) for m in display_members]
@@ -711,8 +783,7 @@ def _build_candidate(
     # ordinary_ingredients: 1 if every leg is outside standalone top-150 / < 0.30 standalone score
     ordinary_ingredients = 1
     if single_scores:
-        top_cutoff = sorted(single_scores.values(), reverse=True)[149] if len(single_scores) >= 150 else 0.30
-        threshold = max(0.30, top_cutoff)
+        threshold = (single_scores if isinstance(single_scores, _SingleScores) else _SingleScores(single_scores)).cutoff
         for m in display_members:
             sc = single_scores.get(str(m["atom_id"]))
             if sc is not None and sc >= threshold:
@@ -735,6 +806,7 @@ def _build_candidate(
         "G5a_contested_yardstick": 0.78,
         "G1_parallel_family": 0.82,
         "G1b_multi_honor": 0.80,
+        "G1b_cross_format": 0.80,
         "G6_llm_scout": 0.86,
         "matched_random_control": 0.10,
     }.get(generator, 0.50)
@@ -807,11 +879,18 @@ def _build_candidate(
 # ---------------------------------------------------------------------------
 
 
-def _load_valid_atoms(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def _excluded_json(conn):
+    # Pass one bound value to SQLite even when many stories are quarantined.
+    return json.dumps(sorted(story for story in excluded_stories(conn) if story))
+
+
+def _load_valid_atoms(
+    conn: sqlite3.Connection, *, require_semantics: bool = False
+) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
         SELECT
-            m.atom_id, m.market_id, m.source, m.external_id, m.parent_group_id,
+            m.atom_id, m.snapshot_id, m.market_id, m.source, m.external_id, m.parent_group_id,
             m.atom_kind, m.raw_title, m.canonical_proposition, m.category,
             m.llm_sport_category, m.p_market, m.volume_24h, m.lifetime_volume,
             m.event_linked, m.outcome_count, m.days_to_resolution,
@@ -822,16 +901,28 @@ def _load_valid_atoms(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             s.geo_anchor, s.geo_state, s.macro_domain, s.life_domain,
             s.predicate_family, s.polarity, s.salient_number, s.salient_unit,
             s.horizon_bucket, s.is_arbitrary_line, s.familiarity_score,
-            s.stakes_score, s.unaided_prior_p
+            s.stakes_score, s.unaided_prior_p, s.model_version, s.extra_json,
+            CASE WHEN ? THEN s.embedding_f32 END AS embedding_f32
         FROM market_atoms m
         LEFT JOIN atom_semantics s ON s.atom_id = m.atom_id
         WHERE m.book_valid = 1
+          AND m.is_sealed_eval = 0
+          AND m.event_linked = 0
+          AND m.atom_kind IN ('binary_market', 'field_outcome_leg')
+          AND m.story_cluster_id <> ''
+          AND m.story_cluster_id NOT IN (SELECT value FROM json_each(?))
           AND m.taste_valid = 1
           AND m.p_market IS NOT NULL
           AND m.p_market >= 0.002
           AND m.p_market <= 0.998
-        """
-    ).fetchall()
+          AND (? = 0 OR (s.model_version LIKE 'tier1:%'
+                          AND s.model_version NOT LIKE 'tier1:development-%'))
+        ORDER BY m.atom_id
+        """,
+        (require_semantics, _excluded_json(conn), require_semantics),
+    )
+    if require_semantics:
+        return _frame_pool(rows)
     out = [dict(r) for r in rows]
     return [
         a for a in out
@@ -900,7 +991,7 @@ def _gen_g1_parallel_family(
         # One best atom per primary_entity
         by_ent: dict[str, dict[str, Any]] = {}
         for a in clean:
-            ek = _norm_entity(a.get("primary_entity"))
+            ek = _subject(a)
             prev = by_ent.get(ek)
             if prev is None or (_atom_fam(a), float(a.get("volume_24h") or 0.0)) > (
                 _atom_fam(prev),
@@ -930,7 +1021,7 @@ def _gen_g1_parallel_family(
                     if len(window) < k:
                         continue
                     grp = window[:k]
-                    if not _all_pairs_valid(grp, allow_parallel_same_predicate=True):
+                    if not _distinct_subjects(grp) or not _all_pairs_valid(grp, allow_parallel_same_predicate=True):
                         continue
                     ps = sorted([_atom_prob(m) for m in grp], reverse=True)
                     p1, p2 = ps[0], ps[1]
@@ -966,7 +1057,7 @@ def _gen_g1b_multi_honor(
     limit: int = 250,
 ) -> list[ComboCandidate]:
     out: list[ComboCandidate] = []
-    for _ent, bucket in idx_entity.items():
+    for bucket in idx_entity.values():
         awards: dict[str, dict[str, Any]] = {}
         for a in bucket:
             if a.get("predicate_family") != "award_win" or _atom_fam(a) < 1.8:
@@ -1003,7 +1094,7 @@ def _gen_g2_persona_crossroads(
 ) -> list[ComboCandidate]:
     out: list[ComboCandidate] = []
     arrest_count = 0
-    for _ent, bucket in idx_entity.items():
+    for bucket in idx_entity.values():
         if len(bucket) < 2:
             continue
         clean = [
@@ -1086,9 +1177,9 @@ def _gen_g3_civic_collision(
             by_dom[a.get("macro_domain") or "general"].append(a)
         if len(by_dom) < 2:
             continue
-        for d in by_dom:
-            by_dom[d].sort(key=lambda x: (-_atom_fam(x), -_atom_stakes(x)))
-            by_dom[d] = by_dom[d][:8]
+        for d, bucket in by_dom.items():
+            bucket.sort(key=lambda x: (-_atom_fam(x), -_atom_stakes(x)))
+            by_dom[d] = bucket[:8]
 
         geo_added = 0
         dom_keys = sorted(by_dom.keys())
@@ -1288,14 +1379,12 @@ def _gen_g6_llm_scout(
             continue
         if not _all_pairs_valid(members):
             continue
-        bridge = prop.get("bridge_reason") or prop.get("reason")
         out.append(
             _build_candidate(
                 "G6_llm_scout",
                 members,
                 single_scores=single_scores,
                 group_cohesion=0.88,
-                g6_bridge=str(bridge) if bridge else None,
             )
         )
     return out
@@ -1306,28 +1395,416 @@ def _gen_g6_llm_scout(
 # ---------------------------------------------------------------------------
 
 
-def generate_and_rank_combinations(
-    warehouse_db_path: Path,
-    *,
-    max_candidates: int = 2000,
-    top_k: int = 60,
-    single_scores: dict[str, float] | None = None,
-    g6_proposals: list[dict[str, Any]] | None = None,
-) -> list[ComboCandidate]:
-    """Generate, score, and diversity-select top combinations from the warehouse."""
-    conn = sqlite3.connect(str(warehouse_db_path))
-    conn.row_factory = sqlite3.Row
+def _dot(a, b):
+    return sum(map(operator.mul, a, b))
+
+
+def _frame_pool(rows):
+    """Admit only released frames with finite, compatible dense vectors.
+
+    Never fill a missing semantic slot from the old title classifier. Holdouts,
+    unusable fields, and failed / partial extraction rows cannot be witnesses.
+    """
+    atoms = []
+    versions = set()
+    for row in rows:
+        a = dict(row)
+        raw = a.pop("embedding_f32")
+        if not _is_frame(a) or not raw or len(raw) % 4 or a["cv_fold"] not in range(5):
+            continue
+        extra = json.loads(a.pop("extra_json") or "{}")
+        admitted = set(extra.get("tier1_admitted_fields", []))
+        required = {
+            "primary_entity",
+            "predicate_family",
+            "life_domain",
+            "horizon_bucket",
+        }
+        if extra.get("tier1_slots_abstained") or "tier1_admitted_fields" not in extra or any(
+            _norm_entity(a.get(k)) in {"", "unknown", "none", "other"} for k in required
+        ):
+            continue
+        for key, slot in (
+            ("familiarity_score", "familiarity_0_4"),
+            ("is_arbitrary_line", "is_arbitrary_line_0_4"),
+            ("unaided_prior_p", "unaided_prior_pct"),
+            ("stakes_score", "stakes_0_4"),
+        ):
+            if slot not in admitted:
+                a[key] = None
+        if a["is_arbitrary_line"] is not None and a["is_arbitrary_line"] > 2:
+            continue
+        # A bare field answer is not a self-contained proposition.
+        if a["atom_kind"] == "field_outcome_leg" and (
+            not a["canonical_proposition"]
+            or a["canonical_proposition"] == a["raw_title"]
+        ):
+            continue
+        if not _display_title(a) or _COPY_BAN_WORDS_RE.search(_display_title(a)):
+            continue
+        v = array("f", raw)
+        if sys.byteorder != "little":
+            v.byteswap()
+        norm = math.sqrt(_dot(v, v))
+        if not math.isfinite(norm) or not norm:
+            continue
+        a["_vector"], a["_norm"] = v, norm
+        a["_number_key"] = _number_key(a)
+        a["_frame_sha"] = sha256_text(json.dumps(extra, sort_keys=True))
+        versions.add((a["snapshot_id"], a["model_version"], len(v)))
+        atoms.append(a)
+    if len(versions) > 1:
+        raise ValueError("Cannot compare frames across snapshots, models or dimensions")
+    return atoms
+
+
+def _cosine(a, b):
+    score = _dot(a["_vector"], b["_vector"]) / (a["_norm"] * b["_norm"])
+    return max(-1.0, min(1.0, score))
+
+
+def _dense_neighbors(atoms):
+    """Nine exact cross-predicate neighbors per anchor, with bounded memory.
+
+    Sparse sign sketches miss nearby candidates and can select duplicates.
+    Stream cosine blocks instead. Exclude same-predicate and same-story items
+    before taking the best nine. Stage 0 still checks every selected pair.
+    """
+    if len(atoms) < 2:
+        return
+    ordered = sorted(atoms, key=lambda a: a["atom_id"])
     try:
-        all_atoms = _load_valid_atoms(conn)
-    finally:
-        conn.close()
+        import numpy as np
+    except ImportError:
+        # Small offline fixtures can exercise the same selection without NumPy.
+        for a in ordered:
+            others = (
+                b for b in ordered
+                if b["predicate_family"] != a["predicate_family"]
+                and b["story_cluster_id"] != a["story_cluster_id"]
+            )
+            for b in heapq.nlargest(9, others, key=lambda other: _cosine(a, other)):
+                yield a, b
+        return
 
-    if len(all_atoms) < 2:
+    mat = np.asarray([a["_vector"] for a in ordered], dtype=np.float32)
+    mat /= np.linalg.norm(mat, axis=1, keepdims=True)
+    predicates = np.unique([a["predicate_family"] for a in ordered], return_inverse=True)[1]
+    stories = np.unique([a["story_cluster_id"] for a in ordered], return_inverse=True)[1]
+    for start in range(0, len(ordered), 64):
+        block = mat[start : start + 64] @ mat.T
+        for i, row in enumerate(block, start):
+            row[(stories == stories[i]) | (predicates == predicates[i])] = -np.inf
+            # Partition for speed, then resolve ties by stable atom order.
+            cutoff = np.partition(row, -min(len(row), 9))[-min(len(row), 9)]
+            possible = np.flatnonzero((row >= cutoff) & np.isfinite(row))
+            for j in possible[np.argsort(-row[possible], kind="stable")[:9]]:
+                yield ordered[i], ordered[j]
+
+
+def _number_key(a):
+    """Match exact visible quantities. A threshold, never a displayed price forecast."""
+    number, unit = a.get("salient_number"), _norm_entity(a.get("salient_unit"))
+    if (
+        not unit
+        or unit in {"unknown", "none", "other"}
+        or number is None
+        or not math.isfinite(number)
+    ):
+        return None
+    if not has_number_literal(_display_title(a), number):
+        return None
+    if unit in {"usd", "usd_per_unit", "usd_price", "usd_major_milestone"}:
+        unit = "usd"
+    return unit, number
+
+
+def _indices_for(a):
+    entities = sorted(subject_tokens(a))
+    pred, horizon = a["predicate_family"], a["horizon_bucket"]
+    if pred not in _PREDICATE_G1_BLOCKLIST:
+        yield "G1_parallel_family", (pred, a["life_domain"], horizon, a["polarity"])
+    for ent in entities:
+        if pred == "award_win" and _honor(a):
+            yield "G1b_multi_honor", (ent, horizon)
+        yield "G2_persona_crossroads", ent
+    for key in ("geo_anchor", "geo_state"):
+        geo = _norm_entity(a[key])
+        if geo and geo not in {"none", "unknown", "other"}:
+            yield "G3_civic_collision", (key, geo)
+    if a["_number_key"]:
+        yield "G4_numeric_rhyme", a["_number_key"]
+    if 0.22 <= _atom_prob(a) <= 0.78:
+        yield "G5a_contested_yardstick", horizon
+    if 0.008 <= _atom_prob(a) <= 0.12:
+        yield "G5b_longshot_yardstick", horizon
+
+
+def _frame_match(generator, members):
+    """Recheck every relation at admission, even externally proposed pairs."""
+    if not 2 <= len(members) <= 5 or generator not in _FRAME_CLAIMS:
+        return False
+    if len(members) > 2 and not generator.startswith("G1"):
+        return False
+    if len({m["atom_id"] for m in members}) != len(members):
+        return False
+    if len({_display_title(m).casefold() for m in members}) != len(members):
+        return False
+    probs = sorted((round(_atom_prob(a), 4) for a in members), reverse=True)
+    if probs[0] == probs[1]:
+        return False
+    predicates = {a["predicate_family"] for a in members}
+    domains = {a["life_domain"] for a in members}
+    if generator not in {"G2_persona_crossroads", "G1b_multi_honor"} and not _distinct_subjects(members):
+        return False
+    a, b = members[:2]
+    if generator != "G6_llm_scout":
+        shared = set.intersection(*(set(_indices_for(m)) for m in members))
+        if generator == "matched_random_control":
+            return (
+                all(gen.startswith("G5") for gen, _ in shared) and len(predicates) == 2
+            )
+        slot = generator
+        if generator in {"G1_parallel_family", "G1b_cross_format"}:
+            if (len({m["atom_kind"] for m in members}) > 1) != (
+                generator == "G1b_cross_format"
+            ):
+                return False
+            slot = "G1_parallel_family"
+        if not any(gen == slot for gen, _ in shared):
+            return False
+        if generator.startswith("G5"):
+            width = 0.035 if generator.startswith("G5a") else 0.030
+            return (
+                probs[0] - probs[1] <= width
+                and len(domains) == 2
+                and len(predicates) == 2
+                and all(gen.startswith("G5") for gen, _ in shared)
+            )
+    opposite = (a["polarity"] or 0) * (b["polarity"] or 0) == -1
+    if generator == "G1b_multi_honor":
+        return len({_honor(m) for m in members}) == len(members)
+    if generator == "G2_persona_crossroads":
+        return len(predicates) == 2 and (len(domains) == 2 or opposite)
+    if generator == "G3_civic_collision":
+        return len(domains) == 2 and len(predicates) == 2
+    if generator == "G6_llm_scout":
+        return len(predicates) == 2 and (
+            opposite or abs(_atom_stakes(a) - _atom_stakes(b)) >= 1.0
+        )
+    return True
+
+
+def _retain_parallel(pool, limit=500):
+    """Give an unseen subject its best group before adding more variations."""
+    if len(pool) <= limit:
+        return pool
+    seen = set()
+    leaders, repeats = [], []
+    for ids, value in sorted(pool.items(), key=lambda it: (-it[1][0], it[0])):
+        subjects = {s for a in value[2] for s in subject_tokens(a)}
+        if subjects - seen:
+            leaders.append((ids, value))
+            seen.update(subjects)
+        else:
+            repeats.append((ids, value))
+        if len(leaders) == limit:
+            break
+    return dict((leaders + repeats)[:limit])
+
+
+def _frame_candidates(atoms, single_scores, g6_proposals, *, hybrid=True):
+    """Slot joins and dense retrieval. Bound both fan-out and retained proposals."""
+    by_id = {a["atom_id"]: a for a in atoms}
+    index = defaultdict(list)
+    for a in atoms:
+        for key in _indices_for(a):
+            index[key].append(a)
+
+    # Retain the highest-priority proposals per relation over the entire
+    # catalog. Only these pay for copy compilation and the detailed rubric.
+    best = defaultdict(dict)
+
+    def propose(gen, group):
+        if not _frame_match(gen, group):
+            return
+        ids = tuple(sorted(a["atom_id"] for a in group))
+        pool = best[gen]
+        if ids in pool:
+            return
+        if not _all_pairs_valid(
+            group, allow_parallel_same_predicate=gen.startswith("G1")
+        ):
+            return
+        similarity = min(_cosine(a, b) for a, b in itertools.combinations(group, 2))
+        if gen == "G6_llm_scout" and similarity <= 0:
+            return
+        # Cross-domain yardsticks benefit from distance, not paraphrases.
+        cohesion = (1 + (-similarity if gen.startswith("G5") else similarity)) / 2
+        p1, p2 = sorted((_atom_prob(a) for a in group), reverse=True)[:2]
+        priority = (
+            min(map(_atom_fam, group)) / 4 + cohesion + math.exp(-(p1 - p2) / 0.12)
+        )
+        pool[ids] = (priority, cohesion, group)
+        if len(pool) >= 1000:
+            if hybrid and gen.startswith("G1"):
+                best[gen] = _retain_parallel(pool)
+            else:
+                best[gen] = dict(heapq.nlargest(500, pool.items(), key=lambda kv: kv[1][0]))
+
+    for (gen, _), bucket in index.items():
+        if len(bucket) < 2:
+            continue
+        # Keep the close-probability search. For parallel lineups also
+        # search across the cohort, even when the closest analogy is far
+        # away in price. Replaying an earlier research panel is immutable.
+        bucket.sort(key=lambda a: (_atom_prob(a), a["atom_id"]))
+        windows = ((a, bucket[i + 1 : i + 5]) for i, a in enumerate(bucket[:-1]))
+        if not gen.startswith("G1"):
+            for a, neighbors in windows:
+                for b in neighbors:
+                    propose(gen, [a, b])
+            continue
+        local = (
+            (a, sorted(neighbors, key=lambda b: -_cosine(a, b)))
+            for a, neighbors in windows
+        )
+        extended = ()
+        if hybrid and len(bucket) > 2:
+            from .parallel_neighbors import parallel_neighbors
+            extended = parallel_neighbors(bucket)
+        for a, neighbors in itertools.chain(local, extended):
+            group = [a]
+            for b in neighbors:
+                if len(group) == 5:
+                    break
+                relation = gen
+                if (
+                    gen == "G1_parallel_family"
+                    and len({m["atom_kind"] for m in [*group, b]}) > 1
+                ):
+                    relation = "G1b_cross_format"
+                if not _frame_match(relation, group + [b]):
+                    continue
+                if not _all_pairs_valid(
+                    [*group, b], allow_parallel_same_predicate=True
+                ):
+                    continue
+                group.append(b)
+                propose(relation, list(group))
+    for a, b in _dense_neighbors(atoms):
+        propose("G6_llm_scout", [a, b])
+    for prop in g6_proposals or []:
+        ids = prop.get("atom_ids") or []
+        if len(ids) == 2 and all(aid in by_id for aid in ids):
+            # Untrusted notes or claimed causal links are never forwarded.
+            propose("G6_llm_scout", [by_id[aid] for aid in ids])
+
+    results = []
+    for gen, pool in best.items():
+        if hybrid and gen.startswith("G1"):
+            pool = _retain_parallel(pool)
+        for _, cohesion, members in heapq.nlargest(
+            500, pool.values(), key=lambda x: x[0]
+        ):
+            results.append(
+                _build_candidate(
+                    gen, members, single_scores=single_scores, group_cohesion=cohesion
+                )
+            )
+    return results
+
+
+def _semantic_atoms(conn, development_panel=0):
+    if not development_panel:
+        return _load_valid_atoms(conn, require_semantics=True)
+    from .semantics import development_rows
+
+    rows = development_rows(conn, size=development_panel)
+    excluded = excluded_stories(conn)
+    return _frame_pool(
+        row
+        for row in rows
+        if row["model_version"].startswith("tier1:development-")
+        and row["is_sealed_eval"] == 0
+        and row["story_cluster_id"] not in excluded
+        and row["book_valid"] == row["taste_valid"] == 1
+        and row["event_linked"] == 0
+        and row["atom_kind"] in {"binary_market", "field_outcome_leg"}
+        and row["p_market"] is not None
+        and 0.002 <= row["p_market"] <= 0.998
+    )
+
+
+def _available_slots(conn, snapshot, development_panel):
+    """Every shortlisted card counts against one shared snapshot limit."""
+    table = "tier2_shortlists" if development_panel else "tier2_development_shortlists"
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+    ).fetchone():
+        return 300
+    allocated = conn.execute(
+        f"SELECT COALESCE(sum(size),0) FROM {table} WHERE snapshot=?", (snapshot,)
+    ).fetchone()[0]
+    return 300 - allocated
+
+
+def semantic_shortlist(
+    path: Path, *, limit: int = 300, development_panel: int = 0
+) -> list[ComboCandidate]:
+    """Blind Stage 0 pool, including matched control slots within the cap."""
+    from .stage_batches import _build_matched_random_controls
+
+    if not 1 <= limit <= 300:
+        raise ValueError("Tier 2 requires a shortlist of at most 300")
+    with closing(sqlite3.connect(str(path))) as conn:
+        conn.row_factory = sqlite3.Row
+        atoms = _pick_representative_per_twin(_semantic_atoms(conn, development_panel))
+        if not atoms:
+            return []
+        limit = min(
+            limit, _available_slots(conn, atoms[0]["snapshot_id"], development_panel)
+        )
+    if limit <= 0:
         return []
+    reserved = min(12, limit // 5)
+    proposals = _rank_atoms(
+        atoms, require_semantics=True, top_k=limit, hybrid=not development_panel
+    )
+    if not reserved or not proposals:
+        return proposals
+    # Protect a core of anchors before filling the tail. Reserving every
+    # proposed leg first can leave no eligible legs for matched controls.
+    core = proposals[:min(limit - reserved, max(1, len(proposals) // 3))]
+    controls = _build_matched_random_controls(
+        atoms,
+        core,
+        {c.combo_id for c in proposals},
+        random.Random(472),
+        n_fam_matched=reserved // 2,
+        n_prob_matched=reserved - reserved // 2,
+    )
+    by_id = {a["atom_id"]: a for a in atoms}
+    exposures = Counter()
+    used = set()
+    admitted = []
+    for c in core + controls + proposals[len(core):]:
+        if len(admitted) == limit:
+            break
+        group = [by_id[k] for k in c.atom_ids]
+        subjects = {t for m in group for t in subject_tokens(m)}
+        if used.intersection(c.atom_ids) or any(exposures[t] >= 2 for t in subjects):
+            continue
+        if c.generator == "matched_random_control" and not _frame_match(c.generator, group):
+            continue
+        admitted.append(c)
+        used.update(c.atom_ids)
+        exposures.update(subjects)
+    return admitted
 
-    atom_map = {a["atom_id"]: a for a in all_atoms}
-    rep_atoms = _pick_representative_per_twin(all_atoms)
 
+def _legacy_candidates(rep_atoms, atom_map, single_scores, g6_proposals):
+    """Deterministic offline baseline only, never admitted to Tier 2."""
     # Build 5 inverted indices
     idx_predicate: dict[str, list[dict[str, Any]]] = defaultdict(list)
     idx_entity: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -1338,7 +1815,7 @@ def generate_and_rank_combinations(
         pred = (a.get("predicate_family") or "").strip()
         if pred:
             idx_predicate[pred].append(a)
-        ent = _norm_entity(a.get("primary_entity"))
+        ent = _subject_name(a.get("primary_entity"))
         if ent:
             idx_entity[ent].append(a)
         ga = a.get("geo_anchor")
@@ -1355,22 +1832,115 @@ def generate_and_rank_combinations(
 
     # Run all 6+ operators
     candidates: list[ComboCandidate] = []
-    candidates.extend(_gen_g1_parallel_family(idx_predicate, single_scores=single_scores))
+    candidates.extend(
+        _gen_g1_parallel_family(idx_predicate, single_scores=single_scores)
+    )
     candidates.extend(_gen_g1b_multi_honor(idx_entity, single_scores=single_scores))
-    candidates.extend(_gen_g2_persona_crossroads(idx_entity, single_scores=single_scores))
+    candidates.extend(
+        _gen_g2_persona_crossroads(idx_entity, single_scores=single_scores)
+    )
     candidates.extend(_gen_g3_civic_collision(idx_geo, single_scores=single_scores))
-    candidates.extend(_gen_g4_numeric_rhyme(idx_salient_num, single_scores=single_scores))
-    candidates.extend(_gen_g5_orthogonal_yardstick(rep_atoms, single_scores=single_scores))
-    candidates.extend(_gen_g6_llm_scout(atom_map, g6_proposals, single_scores=single_scores))
+    candidates.extend(
+        _gen_g4_numeric_rhyme(idx_salient_num, single_scores=single_scores)
+    )
+    candidates.extend(
+        _gen_g5_orthogonal_yardstick(rep_atoms, single_scores=single_scores)
+    )
+    candidates.extend(
+        _gen_g6_llm_scout(atom_map, g6_proposals, single_scores=single_scores)
+    )
 
-    # Deduplicate by exact atom_id tuple keeping highest score
+    return candidates
+
+
+def generate_and_rank_combinations(
+    warehouse_db_path: Path,
+    *,
+    max_candidates: int = 2000,
+    top_k: int = 60,
+    single_scores: dict[str, float] | None = None,
+    g6_proposals: list[dict[str, Any]] | None = None,
+    require_semantics: bool | None = None,
+) -> list[ComboCandidate]:
+    """Use Tier 1 when published. The offline legacy path cannot enter Tier 2."""
+    conn = sqlite3.connect(str(warehouse_db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        if require_semantics is None:
+            require_semantics = bool(
+                conn.execute(
+                    "SELECT 1 FROM atom_semantics WHERE model_version LIKE 'tier1:%' LIMIT 1"
+                ).fetchone()
+            )
+        all_atoms = _load_valid_atoms(conn, require_semantics=require_semantics)
+    finally:
+        conn.close()
+
+    return _rank_atoms(
+        all_atoms,
+        max_candidates=max_candidates,
+        top_k=top_k,
+        single_scores=single_scores,
+        g6_proposals=g6_proposals,
+        require_semantics=require_semantics,
+    )
+
+
+def _rank_atoms(
+    all_atoms,
+    *,
+    max_candidates=2000,
+    top_k=60,
+    single_scores=None,
+    g6_proposals=None,
+    require_semantics=True,
+    hybrid=True,
+):
+    if len(all_atoms) < 2:
+        return []
+
+    atom_map = {a["atom_id"]: a for a in all_atoms}
+    rep_atoms = _pick_representative_per_twin(all_atoms)
+
+    if single_scores:
+        single_scores = _SingleScores(single_scores)
+    if require_semantics:
+        candidates = _frame_candidates(rep_atoms, single_scores, g6_proposals, hybrid=hybrid)
+    else:
+        candidates = _legacy_candidates(
+            rep_atoms, atom_map, single_scores, g6_proposals
+        )
+
+    # Prefer specific typed links over a generic scout on the same ingredients.
     best_by_key: dict[tuple[str, ...], ComboCandidate] = {}
     for c in candidates:
-        prev = best_by_key.get(c.atom_ids)
-        if prev is None or c.score > prev.score:
-            best_by_key[c.atom_ids] = c
+        if c.generator not in {"G2_persona_crossroads", "G1b_multi_honor"} and not _distinct_subjects(
+            atom_map[aid] for aid in c.atom_ids
+        ):
+            continue
+        key = tuple(sorted(c.atom_ids))
+        prev = best_by_key.get(key)
+        if prev is None or (
+            (not require_semantics or c.generator != "G6_llm_scout")
+            and c.score > prev.score
+        ):
+            best_by_key[key] = c
 
-    ranked = sorted(best_by_key.values(), key=lambda c: (-c.score, -c.w1_score, c.combo_id))
+    ranked = sorted(
+        best_by_key.values(), key=lambda c: (-c.score, -c.w1_score, c.combo_id)
+    )
+    if require_semantics:
+        # Reserve the leading candidates in each operator before global cuts.
+        # Otherwise an abundant family can crowd out every rarer arm.
+        counts = Counter()
+        leaders, rest = [], []
+        for c in ranked:
+            counts[c.generator] += 1
+            target = (
+                leaders if counts[c.generator] <= top_k // len(_FRAME_CLAIMS) else rest
+            )
+            target.append(c)
+        ranked = leaders + rest
     ranked = ranked[:max_candidates]
 
     # Diversity selection: soft cap max_appearances_per_entity = 2 in top 50,
@@ -1393,7 +1963,7 @@ def generate_and_rank_combinations(
                 continue
             if any(atom_counts[aid] >= max_atom for aid in c.atom_ids):
                 continue
-            unique_ents = {_norm_entity(e) for e in c.entities if _norm_entity(e) and _norm_entity(e) != "unknown"}
+            unique_ents = {t for aid in c.atom_ids for t in subject_tokens(atom_map[aid])}
             if any(ent_counts[e] >= max_ent for e in unique_ents):
                 continue
             selected.append(c)
@@ -1408,16 +1978,7 @@ def generate_and_rank_combinations(
     _try_pass(max_ent=2, max_atom=1, enforce_gen_cap=True)
     # Pass 2: drop generator cap, keep strict entity & atom caps
     _try_pass(max_ent=2, max_atom=1, enforce_gen_cap=False)
-    # Pass 3: relax entity/atom caps slightly only if pool is small
-    _try_pass(max_ent=4, max_atom=2, enforce_gen_cap=False)
-    # Pass 4: fill remaining by score if requested top_k still not reached
-    for c in ranked:
-        if len(selected) >= top_k:
-            break
-        if c.combo_id not in selected_ids:
-            selected.append(c)
-            selected_ids.add(c.combo_id)
-
+    # A shortage cannot justify a repeated ingredient or a third exposure.
     return selected
 
 
@@ -1436,7 +1997,7 @@ def audit_historical_combos_redundancy(
         if not ids and row.get("atom_ids_json"):
             try:
                 ids = json.loads(row["atom_ids_json"])
-            except Exception:
+            except (TypeError, ValueError):
                 ids = []
         if isinstance(ids, (list, tuple)):
             for aid in ids:
@@ -1444,6 +2005,7 @@ def audit_historical_combos_redundancy(
                     atom_ids.add(aid)
 
     atom_map: dict[str, dict[str, Any]] = {}
+    excluded = _excluded_json(conn)
     id_list = sorted(atom_ids)
     for i in range(0, len(id_list), 900):
         sub = id_list[i : i + 900]
@@ -1452,12 +2014,15 @@ def audit_historical_combos_redundancy(
             f"""
             SELECT m.atom_id, m.parent_group_id, m.raw_title, m.canonical_proposition,
                    m.twin_equivalence_id, m.entailment_group_id, m.story_cluster_id,
-                   s.primary_entity, s.primary_entity_type, s.predicate_family
+                   s.primary_entity, s.primary_entity_type, s.predicate_family,
+                   m.alias_subject_id, s.model_version, s.secondary_entity
             FROM market_atoms m
             LEFT JOIN atom_semantics s ON s.atom_id = m.atom_id
-            WHERE m.atom_id IN ({ph})
+            WHERE m.atom_id IN ({ph}) AND m.is_sealed_eval=0 AND m.event_linked=0
+              AND m.story_cluster_id <> ''
+              AND m.story_cluster_id NOT IN (SELECT value FROM json_each(?))
             """,
-            sub,
+            (*sub, excluded),
         ).fetchall()
         for r in rows:
             atom_map[r[0]] = {
@@ -1471,6 +2036,9 @@ def audit_historical_combos_redundancy(
                 "primary_entity": r[7],
                 "primary_entity_type": r[8],
                 "predicate_family": r[9],
+                "alias_subject_id": r[10],
+                "model_version": r[11],
+                "secondary_entity": r[12],
             }
 
     total_checked = 0
@@ -1484,14 +2052,19 @@ def audit_historical_combos_redundancy(
         if not ids and row.get("atom_ids_json"):
             try:
                 ids = json.loads(row["atom_ids_json"])
-            except Exception:
+            except (TypeError, ValueError):
                 ids = []
         if not isinstance(ids, (list, tuple)):
             continue
-        members = [atom_map[aid] for aid in ids if aid in atom_map]
-        if len(members) < 2:
+        if len(ids) < 2:
             continue
         total_checked += 1
+        if any(aid not in atom_map for aid in ids):
+            # Assignment-level exclusion. Do not read or sample withheld content.
+            reason_counts["ineligible_or_missing"] += 1
+            vetoed_combos += 1
+            continue
+        members = [atom_map[aid] for aid in ids]
         reasons: list[str] = []
         for a, b in itertools.combinations(members, 2):
             veto, reason = forbidden_pair(a, b)
@@ -1511,7 +2084,14 @@ def audit_historical_combos_redundancy(
                     }
                 )
 
+    ineligible = reason_counts["ineligible_or_missing"]
+    measurable = total_checked - ineligible
+    redundant = vetoed_combos - ineligible
     return {
+        "ineligible_or_missing": ineligible,
+        "measurable_combos": measurable,
+        "redundant_combos": redundant,
+        "redundancy_rate": round(redundant / measurable, 4) if measurable else None,
         "total_combos_checked": total_checked,
         "vetoed_combos": vetoed_combos,
         "veto_rate": round(vetoed_combos / max(1, total_checked), 4),
@@ -1522,11 +2102,12 @@ def audit_historical_combos_redundancy(
 
 
 # ---------------------------------------------------------------------------
-# Supervised E2_ComboRanker (trained on real graded combinations!)
+# Offline combination ranker. Evaluation requires disjoint held-out questions.
 # ---------------------------------------------------------------------------
 
 _COMBO_GENS = (
     "G1_parallel_family",
+    "G1b_cross_format",
     "G1b_multi_honor",
     "G2_persona_crossroads",
     "G3_civic_collision",
@@ -1566,85 +2147,44 @@ def _combo_feature_vector(
 
 
 class E2_ComboRanker:
-    """L2-regularized ridge synergy ranker fitted on live combination grades."""
+    """Regularized experimental ranker for a Great whole-question grade."""
 
     def __init__(self, *, l2: float = 2.0) -> None:
         self.l2 = l2
         self.weights: list[float] = []
         self.bias: float = 0.5
-        self.cv_r2_or_auc: float | None = None
-
-    def _target(self, answer: str) -> float:
-        return {"great": 1.0, "keep": 0.55, "fix": 0.40, "dull": 0.0, "drop": 0.0}.get(
-            (answer or "").strip().lower(), 0.0
-        )
 
     def fit(self, labeled_rows: list[dict[str, Any]]) -> dict[str, Any]:
-        if len(labeled_rows) < 6:
-            return {"status": "insufficient_data", "n": len(labeled_rows)}
-        X = [
-            _combo_feature_vector(
-                str(r.get("generator") or ""),
-                r.get("feature_dict") or {},
-                float(r.get("w1_score") or 0.0),
-            )
-            for r in labeled_rows
-        ]
-        y = [self._target(str(r.get("answer") or "")) for r in labeled_rows]
-        d = len(X[0])
-        n = len(X)
-        # Solve closed-form ridge (X^T X + l2 I) w = X^T (y - mean) via numpy if present
-        y_mean = sum(y) / n
-        try:
-            import numpy as np  # type: ignore
+        """Fit only. No in-sample or full-label centered validation score."""
+        import numpy as np
+        self.weights, self.bias = [], 0.5
+        if any(r.get("surface")=="label_claim" or r.get("is_sealed_eval")
+               or r.get("answer") not in ("great","keep","fix","dull","drop")
+               for r in labeled_rows) or len({r.get("grader_id") for r in labeled_rows})>1:
+            raise ValueError("invalid or mixed combination judgments")
+        y = np.array([float(r["answer"]=="great") for r in labeled_rows])
+        if len(y)<6 or not 0<y.sum()<len(y):
+            return {"status":"insufficient_data","n":len(y)}
+        x = np.asarray([_combo_feature_vector(
+            r["generator"],r.get("feature_dict") or {},float(r["w1_score"])
+        ) for r in labeled_rows],dtype=np.float64)
+        if not np.all(np.isfinite(x)):
+            raise ValueError("invalid combination features")
+        mid = x.mean(axis=0)
+        x -= mid
+        weights = np.linalg.solve(x.T @ x + self.l2*np.eye(x.shape[1]), x.T @ (y-y.mean()))
+        self.weights = weights.tolist()
+        self.bias = float(y.mean() - mid @ weights)
+        return {"status":"ok", "n":len(y), "n_great":int(y.sum())}
 
-            Xn = np.asarray(X, dtype=np.float64)
-            yn = np.asarray(y, dtype=np.float64) - y_mean
-            A = Xn.T @ Xn + self.l2 * np.eye(d, dtype=np.float64)
-            b = Xn.T @ yn
-            w = np.linalg.solve(A, b)
-            self.weights = [float(v) for v in w]
-            self.bias = float(y_mean)
-
-            # Quick leave-one-out ranking AUC (great vs non-great)
-            y_bin = [1 if str(r.get("answer") or "").lower() == "great" else 0 for r in labeled_rows]
-            loo_preds: list[float] = []
-            for i in range(n):
-                mask = [j for j in range(n) if j != i]
-                Xm = Xn[mask]
-                ym = yn[mask]
-                wm = np.linalg.solve(Xm.T @ Xm + self.l2 * np.eye(d), Xm.T @ ym)
-                loo_preds.append(float(Xn[i] @ wm + y_mean))
-            n_pos = sum(y_bin)
-            n_neg = n - n_pos
-            if n_pos > 0 and n_neg > 0:
-                wins = 0.0
-                for i in range(n):
-                    if y_bin[i] != 1:
-                        continue
-                    for j in range(n):
-                        if y_bin[j] != 0:
-                            continue
-                        if loo_preds[i] > loo_preds[j]:
-                            wins += 1.0
-                        elif loo_preds[i] == loo_preds[j]:
-                            wins += 0.5
-                self.cv_r2_or_auc = wins / float(n_pos * n_neg)
-        except Exception:
-            self.weights = [0.0] * d
-            self.bias = y_mean
-        return {
-            "status": "ok",
-            "n": n,
-            "n_great": sum(1 for r in labeled_rows if str(r.get("answer") or "").lower() == "great"),
-            "loo_auc_great": round(self.cv_r2_or_auc, 4) if self.cv_r2_or_auc is not None else None,
-        }
+    def _raw(self, generator, features, w1):
+        values = _combo_feature_vector(generator, features, w1)
+        return self.bias + sum(w*x for w,x in zip(self.weights,values,strict=True))
 
     def score(self, cand: ComboCandidate) -> float:
         if not self.weights:
             return cand.score
-        x = _combo_feature_vector(cand.generator, cand.feature_dict, float(cand.w1_score))
-        raw = self.bias + sum(wi * xi for wi, xi in zip(self.weights, x))
+        raw = self._raw(cand.generator, cand.feature_dict, float(cand.w1_score))
         return max(0.0, min(1.0, float(raw)))
 
     def rerank(self, candidates: list[ComboCandidate], *, alpha: float = 0.55) -> list[ComboCandidate]:

@@ -1,0 +1,551 @@
+"""Offline invariants on invented fixtures. No secrets or provider calls."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import sys
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from tools.research_loop.combo_engine import (
+    _build_candidate,
+    _load_valid_atoms,
+    generate_and_rank_combinations,
+    semantic_shortlist,
+)
+from tools.research_loop.combo_verification import (
+    verified_bindings,
+    verified_combinations,
+    verified_display_sha,
+    verify_combinations,
+)
+from tools.research_loop.gemini_adapter import SpendCapExceeded, pack_embedding_f32
+from tools.research_loop.schema import init_warehouse, sha256_json
+
+
+@pytest.fixture
+def db(tmp_path):
+    path = tmp_path / "warehouse.sqlite"
+    with closing(init_warehouse(path)) as conn, conn:
+        conn.execute("INSERT INTO catalog_snapshots VALUES ('s','t','x',0,0,NULL)")
+    return path
+
+
+def atom(
+    db,
+    title,
+    subject,
+    *,
+    pred="launch",
+    domain="culture",
+    p=0.35,
+    stakes=2,
+    geo=None,
+    number=None,
+    unit=None,
+    horizon="month",
+    vector=(1, 1, 0),
+    secondary=None,
+    cluster=None,
+    sealed=0,
+    kind="binary_market",
+):
+    with closing(sqlite3.connect(db)) as conn, conn:
+        key = str(conn.execute("SELECT COUNT(*) FROM market_atoms").fetchone()[0])
+        conn.execute(
+            """INSERT INTO market_atoms
+              (atom_id,snapshot_id,source,external_id,atom_kind,raw_title,
+               canonical_proposition,p_market,book_valid,taste_valid,
+               twin_equivalence_id,entailment_group_id,story_cluster_id,cv_fold,is_sealed_eval)
+               VALUES (?,'s','fixture',?,?,?,?,?,1,1,?,?,?,?,?)""",
+            (
+                key,
+                key,
+                kind,
+                title.split(" — ")[0],
+                title,
+                p,
+                key,
+                key,
+                cluster or key,
+                None if sealed else 1,
+                sealed,
+            ),
+        )
+        conn.execute(
+            """INSERT INTO atom_semantics
+              (atom_id,model_version,primary_entity,predicate_family,life_domain,
+               horizon_bucket,geo_anchor,salient_number,salient_unit,secondary_entity,
+               familiarity_score,stakes_score,extra_json,embedding_f32)
+               VALUES (?,'tier1:fixture',?,?,?,?,?,?,?,?,3,?,?,?)""",
+            (
+                key,
+                subject,
+                pred,
+                domain,
+                horizon,
+                geo,
+                number,
+                unit,
+                secondary,
+                stakes,
+                json.dumps(
+                    {"tier1_admitted_fields": ["familiarity_0_4", "stakes_0_4"]}
+                ),
+                pack_embedding_f32(vector),
+            ),
+        )
+    return key
+
+
+def ranked(db, **kwargs):
+    return generate_and_rank_combinations(db, require_semantics=True, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "generator",
+    ["G1_", "G1b_cross", "G1b_multi", "G2_", "G3_", "G4_", "G5a_", "G5b_", "G6_"],
+)
+def test_typed_retrieval(db, generator):
+    if generator in {"G1_", "G1b_cross"}:
+        if generator == "G1b_cross":
+            atom(db, "North — Which vessels launch?", "North", kind="field_outcome_leg")
+        else:
+            atom(db, "North launches", "North")
+        atom(db, "South launches", "South", p=0.37)
+        if generator == "G1_":
+            atom(db, "West launches", "West", p=0.39)
+    elif generator == "G1b_multi":
+        atom(db, "Quartz honored at Lark", "Quartz", pred="award_win", secondary="Lark")
+        atom(
+            db,
+            "Quartz wins the Dawn trophy",
+            "Quartz",
+            pred="award_win",
+            secondary="Dawn",
+            p=0.42,
+        )
+    elif generator == "G2_":
+        atom(db, "North opens a theater", "North")
+        atom(
+            db,
+            "North reaches the final",
+            "North",
+            p=0.4,
+            pred="qualify",
+            domain="sports",
+        )
+    elif generator == "G3_":
+        atom(db, "North premieres in Lark", "North", geo="Lark")
+        atom(
+            db, "Rain in Lark", "Rain", p=0.4, pred="rain", domain="weather", geo="Lark"
+        )
+    elif generator == "G4_":
+        atom(db, "North costs $5 per day", "North", number=5, unit="usd_per_unit")
+        atom(
+            db,
+            "South exceeds $5.00",
+            "South",
+            number=5,
+            unit="usd_price",
+            p=0.4,
+            pred="threshold",
+        )
+    elif generator.startswith("G5"):
+        p = 0.06 if generator == "G5b_" else 0.36
+        atom(db, "North opens", "North", p=p)
+        atom(db, "Sky wins", "Sky", p=p + 0.01, pred="qualify", domain="sports")
+    elif generator == "G6_":
+        atom(db, "North opens", "North", stakes=1)
+        atom(db, "Sky leaves", "Sky", p=0.46, pred="exit", stakes=4)
+
+    cards = ranked(db)
+    assert cards and cards[0].generator.startswith(generator)
+    assert cards == ranked(db)
+    assert "%" not in cards[0].prompt
+    if generator == "G6_":
+        assert cards[0].feature_dict["group_cohesion"] == 1
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute(
+                "UPDATE atom_semantics SET embedding_f32=? WHERE atom_id='0'",
+                (pack_embedding_f32([-1, -1, 0]),),
+            )
+        assert not ranked(db)
+
+
+def test_no_wrong_threshold_or_untrusted_bridge(db):
+    x = atom(db, "North costs $5.001 per day", "North", number=5.001, unit="usd")
+    y = atom(
+        db, "South exceeds $5", "South", number=5, unit="usd", pred="threshold", p=0.4
+    )
+    assert not ranked(db)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE atom_semantics SET salient_number=5 WHERE atom_id=?", (x,))
+    assert not ranked(db)
+    assert not ranked(db, g6_proposals=[{"atom_ids": [x, y], "reason": "made up"}])
+
+
+def test_no_sealed_cluster_invalid_embeddings_or_legacy_fallback(db):
+    atom(db, "Nor launches", "Nor", cluster="reserved")
+    atom(db, "Hidden", "Hidden", cluster="reserved", sealed=1)
+    atom(db, "South sails", "South", p=0.39)
+    atom(db, "East sails", "East", p=0.40, vector=(0, 0, 0))
+    atom(db, "Other", "Other", p=0.4, horizon="year")
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "UPDATE atom_semantics SET model_version='legacy' WHERE atom_id='4'"
+        )
+    assert not ranked(db)
+
+
+class Adapter:
+    def __init__(self, status="verified", failure=None):
+        self.calls = []
+        self.status = status
+        self.failure = failure
+
+    async def verify_shortlist_combinations(self, combos, *, model):
+        [combo] = combos
+        self.calls.append(combo)
+        if self.failure:
+            raise self.failure
+        assert len(combo["titles"]) == len(combo["evidence"])
+        assert "atom_ids" not in combo and "probabilities" not in combo
+        return [
+            {"combo_id": combo["combo_id"], "status": self.status, "truth_valid": True}
+        ]
+
+
+def check(db, cards, adapter, **kwargs):
+    return asyncio.run(verify_combinations(db, cards, adapter=adapter, **kwargs))
+
+
+def test_binding_is_exact_and_cached(db):
+    atom(db, "North launches", "North")
+    atom(db, "South launches", "South", p=0.39)
+    [card] = semantic_shortlist(db)
+    adapter = Adapter()
+    bad = replace(card, bridge_reason="a forged numerical claim")
+    result = check(db, [bad, card], adapter)
+    assert result["verified"] == result["excluded"] == 1
+    assert check(db, [card], adapter, resume=True)["cached"] == 1
+    assert len(adapter.calls) == 1
+    assert verified_combinations(db, [bad]) == []
+    assert verified_combinations(db, [card]) == [card]
+    key = card.combo_id, card.atom_ids
+    assert verified_bindings(db) == {key: "verified"}
+    assert verified_display_sha(db) == {
+        key: sha256_json({"prompt": card.prompt, "member_titles": list(card.titles)})
+    }
+    assert verified_bindings(db, model="different") == {}
+    with closing(sqlite3.connect(db)) as conn, conn:
+        for aid, title, p in zip(card.atom_ids, card.titles, card.probabilities):
+            assert (title, p) == conn.execute(
+                "SELECT raw_title,p_market FROM market_atoms WHERE atom_id=?", (aid,)
+            ).fetchone()
+        conn.execute("UPDATE market_atoms SET p_market=p_market+0.000001")
+    assert not verified_bindings(db)
+
+
+@pytest.mark.parametrize("status", ["abstain", "rejected", "coincidence", "unknown"])
+def test_do_not_promote_invalid_factual_verdict(db, status):
+    atom(db, "North launches", "North")
+    atom(db, "South launches", "South", p=0.39)
+    check(db, ranked(db), Adapter(status))
+    assert not verified_bindings(db)
+
+
+def test_coincidence_and_controls_make_no_requests(db):
+    atom(db, "North opens", "North")
+    atom(db, "Sky wins", "Sky", p=0.37, pred="qualify", domain="sports")
+    [coincidence] = ranked(db)
+    atom(db, "Cloud jumps", "Cloud", p=0.5, pred="jump", domain="sports")
+    with closing(init_warehouse(db)) as conn:
+        atoms = _load_valid_atoms(conn, require_semantics=True)
+    control = _build_candidate("matched_random_control", [atoms[0], atoms[2]])
+    adapter = Adapter()
+    result = check(db, [coincidence, control], adapter)
+    assert result["coincidence"] == result["control"] == 1
+    assert not adapter.calls
+
+
+def test_resume_after_cap_but_never_repeat_uncertain_request(db):
+    atom(db, "North launches", "North")
+    atom(db, "South launches", "South", p=0.39)
+    cards = ranked(db)
+    with pytest.raises(SpendCapExceeded):
+        check(db, cards, Adapter(failure=SpendCapExceeded()))
+    with pytest.raises(TimeoutError):
+        check(db, cards, Adapter(failure=TimeoutError()), resume=True)
+    adapter = Adapter()
+    assert check(db, cards, adapter, resume=True)["pending"] == 1
+    assert not adapter.calls and not verified_bindings(db)
+    with pytest.raises(ValueError):
+        check(db, cards, adapter, limit=301)
+
+
+def test_parallel_subject_identity_all_six_orders(db):
+    from itertools import permutations
+
+    from tools.research_loop.combo_engine import (
+        _frame_candidates,
+        _gen_g1_parallel_family,
+        forbidden_pair,
+    )
+
+    for i, name in enumerate(("Lark Co.", "Lark-Co", "Cobalt")):
+        atom(db, f"{name} launches", name, p=0.3 + 0.02 * i)
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute(
+            "UPDATE market_atoms SET alias_subject_id=CASE WHEN atom_id='2' THEN 'a' ELSE 'b' END"
+        )
+        members = _load_valid_atoms(conn, require_semantics=True)
+    assert forbidden_pair(*members[:2], allow_parallel_same_predicate=True)[0]
+    for ordered in permutations(members):
+        legacy = _gen_g1_parallel_family({"launch": list(ordered)}, single_scores=None)
+        semantic = _frame_candidates(list(ordered), None, None)
+        assert semantic
+        for card in legacy + semantic:
+            assert not {"0", "1"}.issubset(card.atom_ids)
+            assert len(card.atom_ids) == 2
+
+
+@pytest.mark.parametrize("semantics", [False, True])
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("Lark Co", "Lark Co", "Lark Co"),
+        ("Lark Co.", "Lark-Co", "LarkCo"),
+        ("Lark Company", "Company Lark", "LC"),
+    ],
+)
+def test_alias_exposure_cap_all_24_proposal_orders(db, monkeypatch, names, semantics):
+    from itertools import permutations
+
+    from tools.research_loop import combo_engine
+
+    for i, name in enumerate((*names, "Fourth")):
+        atom(db, f"{name} launches {i}", name, pred=f"launch{i}", p=0.25 + i * 0.01)
+        atom(db, f"Partner {i} wins", f"Partner {i}", pred="trophy", p=0.45, stakes=4)
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute(
+            "UPDATE market_atoms SET alias_subject_id='shared' WHERE atom_id IN ('0','2','4')"
+        )
+        members = _load_valid_atoms(conn, require_semantics=semantics)
+    cards = [
+        replace(_build_candidate("G6_llm_scout", members[i : i + 2]), score=1 - i / 10)
+        for i in range(0, 8, 2)
+    ]
+    for ordered in permutations(cards):
+        monkeypatch.setattr(
+            combo_engine,
+            "_frame_candidates" if semantics else "_legacy_candidates",
+            lambda *args, result=ordered, **kwargs: result,
+        )
+        ranked_cards = generate_and_rank_combinations(
+            db, require_semantics=semantics, top_k=3
+        )
+        assert len(ranked_cards) == 3 and cards[3] in ranked_cards
+        assert (
+            len(
+                generate_and_rank_combinations(db, require_semantics=semantics, top_k=4)
+            )
+            == 3
+        )
+
+
+def test_alias_quarantine_precedes_verification_and_audit(db):
+    from tools.research_loop.combo_engine import audit_historical_combos_redundancy
+
+    x = atom(db, "North opens", "North")
+    y = atom(db, "South opens", "South", p=0.37)
+    [card] = ranked(db)
+    atom(db, "Reserved", "Northern", sealed=1)
+    with closing(init_warehouse(db)) as conn, conn:
+        conn.execute(
+            "UPDATE market_atoms SET alias_subject_id='quarantined' WHERE atom_id IN ('0','2')"
+        )
+        result = audit_historical_combos_redundancy(conn, [{"atom_ids": [x, y]}])
+    assert result["ineligible_or_missing"] == 1
+    assert result["measurable_combos"] == result["redundant_combos"] == 0
+    assert result["redundancy_rate"] is None
+    assert not result["sample_vetoed"]
+    adapter = Adapter()
+    assert not ranked(db)
+    assert check(db, [card], adapter)["shortlisted"] == 0 and not adapter.calls
+
+
+def test_resume_never_expands_shortlist(db):
+    atom(db, "North opens", "North")
+    atom(db, "South opens", "South", p=0.39)
+    atom(db, "Blue sails", "Blue", pred="sail", p=0.2)
+    atom(db, "Red sails", "Red", pred="sail", p=0.19)
+    cards = ranked(db)
+    assert len(cards) == 2
+    adapter = Adapter()
+    assert check(db, cards, adapter, limit=1)["checked"] == 1
+    with pytest.raises(ValueError, match="shortlist changed"):
+        check(db, cards, adapter, resume=True)
+    assert len(adapter.calls) == 1
+
+
+def test_panel_receipts_are_isolated_and_share_snapshot_limit(db, monkeypatch):
+    from tools.research_loop import semantics
+    from tools.research_loop.combo_engine import _available_slots
+
+    atom(db, "North opens", "North")
+    atom(db, "South opens", "South", p=0.39)
+    atom(db, "Sky exits", "Sky", pred="exit", domain="sports", p=0.7)
+    with closing(init_warehouse(db)) as conn:
+        panel = _load_valid_atoms(conn)
+        for row in panel:
+            row.update(
+                model_version="tier1:development-512-v1",
+                book_valid=1,
+                taste_valid=1,
+                embedding_f32=pack_embedding_f32([1, 1, 0]),
+            )
+
+    def fake_rows(conn, size):
+        assert size == 512
+        return panel
+
+    monkeypatch.setattr(semantics, "development_rows", fake_rows)
+    [card] = semantic_shortlist(db, development_panel=512)
+    from tools.research_loop.combo_engine import _frame_pool
+
+    framed = _frame_pool(panel)
+    control = _build_candidate("matched_random_control", [framed[0], framed[2]])
+    adapter = Adapter(status="abstain")
+    result = check(db, [card, control], adapter, development_panel=512)
+    assert result["abstain"] == result["control"] == 1
+    assert (
+        check(db, [card, control], adapter, resume=True, development_panel=512)[
+            "cached"
+        ]
+        == 2
+    )
+    assert len(adapter.calls) == 1
+    with closing(init_warehouse(db)) as conn, conn:
+        assert _available_slots(conn, "s", 0) == 298
+        assert (
+            conn.execute("SELECT count(*) FROM tier2_development_verdicts").fetchone()[
+                0
+            ]
+            == 2
+        )
+        assert not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='tier2_verdicts'"
+        ).fetchone()
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM atom_semantics WHERE model_version='tier1:fixture'"
+            ).fetchone()[0]
+            == 3
+        )
+        # Model a near-full reservation. Refuse before calls, including on retry.
+        conn.execute("UPDATE tier2_development_shortlists SET size=299")
+    assert not verified_bindings(db) and not verified_combinations(db, [card, control])
+    assert len(semantic_shortlist(db)) <= 1
+    with pytest.raises(ValueError, match="Shared Tier 2"):
+        check(db, [card, control], adapter)
+    assert len(adapter.calls) == 1
+
+
+def test_verified_panel_is_never_assignment_evidence(db, monkeypatch):
+    from tools.research_loop import semantics
+
+    atom(db, "North opens", "North")
+    atom(db, "South opens", "South", p=0.39)
+    with closing(init_warehouse(db)) as conn:
+        panel = _load_valid_atoms(conn)
+    for row in panel:
+        row.update(
+            model_version="tier1:development-512-v1",
+            book_valid=1,
+            taste_valid=1,
+            embedding_f32=pack_embedding_f32([1, 1, 0]),
+        )
+    monkeypatch.setattr(semantics, "development_rows", lambda conn, size: panel)
+    cards = semantic_shortlist(db, development_panel=512)
+    assert check(db, cards, Adapter(), development_panel=512)["verified"] == 1
+    assert not verified_bindings(db)
+    assert not verified_display_sha(db)
+    assert not verified_combinations(db, cards)
+
+
+def test_scout_recovers_nearest_cross_predicate_outside_local_price_window():
+    from tools.research_loop.combo_engine import _dense_neighbors
+
+    rows = [
+        {
+            "atom_id": str(i),
+            "story_cluster_id": str(i),
+            "predicate_family": str(i),
+            "_vector": [1.0, float(i)],
+            "_norm": (1.0 + i * i) ** 0.5,
+        }
+        for i in range(50)
+    ]
+    rows[1]["predicate_family"] = "0"
+    rows[2]["story_cluster_id"] = "0"
+    rows[-1].update(_vector=[1.0, 0.1], _norm=1.01**0.5)
+
+    def neighbors(items):
+        return [b["atom_id"] for a, b in _dense_neighbors(items) if a["atom_id"] == "0"]
+
+    expected = ["49", *map(str, range(3, 11))]
+    assert neighbors(rows) == neighbors(rows[::-1]) == expected
+
+
+def test_parallel_neighbors_reorder_only_the_nearest_five():
+    from tools.research_loop.parallel_neighbors import parallel_neighbors
+
+    # The exact member text outside the shortlist must not displace an in-pool candidate.
+    bucket = [
+        {
+            "atom_id": str(i),
+            "canonical_proposition": "event type"
+            if i in (0, 2, 6)
+            else f"unrelated {i}",
+            "_vector": [1.0, i * 0.1],
+        }
+        for i in range(7)
+    ]
+
+    def lookup(rows):
+        return {
+            a["atom_id"]: [b["atom_id"] for b in rest]
+            for a, rest in parallel_neighbors(rows)
+        }
+
+    result = lookup(bucket)
+    assert result == lookup(list(reversed(bucket)))
+    assert result["0"][0] == "2"
+    assert sorted(result["0"]) == list("12345")
+    assert all(
+        a not in others and len(set(others)) == 5 for a, others in result.items()
+    )
+
+
+def test_retain_best_parallel_candidate_per_new_subject():
+    from tools.research_loop.combo_engine import _retain_parallel
+
+    def entry(priority, *subjects):
+        return priority, 0.8, [{"primary_entity": s} for s in subjects]
+
+    pool = {
+        ("a", "b"): entry(3, "X", "Y"),
+        ("c", "d"): entry(2, "Y", "x."),
+        ("e", "f"): entry(1, "Z", "W"),
+    }
+    assert list(_retain_parallel(pool, 2)) == [("a", "b"), ("e", "f")]

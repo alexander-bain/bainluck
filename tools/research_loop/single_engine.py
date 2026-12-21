@@ -29,9 +29,11 @@ import struct
 import sys
 import unicodedata
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
+
+from .split_guard import story_components, subject_key
 
 try:
     import numpy as np  # type: ignore
@@ -437,6 +439,13 @@ class MarketItem:
     slate_id: str = ""
     sampling_propensity: float | None = None
 
+    split_component_id: str = ""
+    snapshot_id: str = ""
+    market_id: int | None = None
+    snapshot_exported_at: str = ""
+    model_version: str = ""
+    extra_json: str | None = None
+
     def effective_key(self) -> str:
         return self.item_key or self.atom_id
 
@@ -468,6 +477,11 @@ class MarketItem:
             atom_id=atom_id,
             raw_title=raw_title,
             canonical_proposition=canon,
+            snapshot_id=str(get("snapshot_id") or ""),
+            market_id=get("market_id"),
+            snapshot_exported_at=str(get("snapshot_exported_at") or ""),
+            model_version=str(get("model_version") or ""),
+            extra_json=get("extra_json"),
             source=str(get("source") or ""),
             external_id=str(get("external_id") or ""),
             parent_group_id=get("parent_group_id"),
@@ -600,6 +614,8 @@ def populate_discover_rank_pcts(items: Sequence[MarketItem], total_ranked: int |
 # ---------------------------------------------------------------------------
 
 _ATOM_SELECT_COLS = """
+    ma.snapshot_id, ma.market_id, sem.model_version, sem.extra_json,
+    (SELECT exported_at FROM catalog_snapshots cs WHERE cs.snapshot_id=ma.snapshot_id) AS snapshot_exported_at,
     ma.atom_id, ma.source, ma.external_id, ma.parent_group_id, ma.atom_kind,
     ma.raw_title, ma.canonical_proposition, ma.rules_text, ma.category,
     ma.llm_sport_category, ma.p_market, ma.bid_ask_spread, ma.lifetime_volume,
@@ -627,6 +643,7 @@ def fetch_atoms_by_ids(conn: sqlite3.Connection, atom_ids: Sequence[str]) -> dic
     unique_ids = sorted(set(a for a in atom_ids if a))
     if not unique_ids:
         return {}
+    blocked, roots = story_components(conn)
     out: dict[str, MarketItem] = {}
     chunk_size = 800
     for i in range(0, len(unique_ids), chunk_size):
@@ -635,13 +652,16 @@ def fetch_atoms_by_ids(conn: sqlite3.Connection, atom_ids: Sequence[str]) -> dic
         sql = (
             f"SELECT {_ATOM_SELECT_COLS} FROM market_atoms ma "
             f"LEFT JOIN atom_semantics sem ON sem.atom_id = ma.atom_id "
-            f"WHERE ma.atom_id IN ({placeholders})"
+            f"WHERE ma.is_sealed_eval=0 AND ma.atom_id IN ({placeholders})"
         )
-        for row in conn.execute(sql, chunk):
-            d = dict(zip(row.keys(), row)) if isinstance(row, sqlite3.Row) else {}
-            if not d:
+        cursor = conn.execute(sql, chunk)
+        columns = [col[0] for col in cursor.description]
+        for row in cursor:
+            d = dict(zip(columns, row))
+            if d["story_cluster_id"] in blocked:
                 continue
             item = MarketItem.from_mapping(d)
+            item.split_component_id = roots[item.story_cluster_id]
             out[item.atom_id] = item
     return out
 
@@ -659,8 +679,10 @@ def fetch_catalog_atoms(
         clauses.append("ma.book_valid = 1")
     if taste_valid_only:
         clauses.append("ma.taste_valid = 1")
-    if not include_sealed:
-        clauses.append("ma.is_sealed_eval = 0")
+    if include_sealed:
+        raise ValueError("Development ranking cannot read the sealed vault")
+    clauses.append("ma.is_sealed_eval = 0")
+    blocked, roots = story_components(conn)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = (
         f"SELECT {_ATOM_SELECT_COLS} FROM market_atoms ma "
@@ -668,11 +690,16 @@ def fetch_catalog_atoms(
         f"{where_sql}"
     )
     items: list[MarketItem] = []
-    for row in conn.execute(sql):
-        d = {k: row[k] for k in row.keys()}
-        items.append(MarketItem.from_mapping(d))
+    cursor = conn.execute(sql)
+    columns = [col[0] for col in cursor.description]
+    for row in cursor:
+        d = dict(zip(columns, row))
+        if d["story_cluster_id"] not in blocked:
+            item = MarketItem.from_mapping(d)
+            item.split_component_id = roots[item.story_cluster_id]
+            items.append(item)
     total_ranked_row = conn.execute(
-        "SELECT MAX(discover_rank) FROM market_atoms WHERE discover_rank IS NOT NULL"
+        "SELECT MAX(discover_rank) FROM market_atoms WHERE is_sealed_eval=0 AND discover_rank IS NOT NULL"
     ).fetchone()
     total_ranked = int(total_ranked_row[0]) if total_ranked_row and total_ranked_row[0] else None
     populate_discover_rank_pcts(items, total_ranked=total_ranked)
@@ -683,30 +710,38 @@ def load_training_dataset(
     conn: sqlite3.Connection,
     *,
     include_sealed: bool = False,
+    grader_id: str | None = None,
+    include_completed_refit: bool = False,
 ) -> dict[str, Any]:
     """Load founder judgments joined to ``market_atoms`` and ``atom_semantics``.
 
     Filters ``is_founder = 1``, separates ``ordinal_5`` from ``pairwise_pref``,
     excludes ``label_claim`` / ``claim_truth_excluded`` / ``group_vs_single`` and
-    repeat swaps, and strictly excludes ``is_sealed_eval = 1`` unless
-    ``include_sealed=True``.
+    repeat swaps. This training loader never reads sealed judgments.
     """
+    from .grade_checks import eligible_judgments
+
+    if include_sealed:
+        raise ValueError("Training on the sealed vault is forbidden")
     conn.row_factory = sqlite3.Row
-    sealed_clause = "" if include_sealed else "AND is_sealed_eval = 0"
+    if include_completed_refit and not grader_id:
+        raise ValueError("Refitting on completed batches requires an exact grader")
     rows = conn.execute(
-        f"""
+        """
         SELECT *
         FROM unified_judgments
         WHERE is_founder = 1
           AND judgment_type IN ('ordinal_5', 'pairwise_pref')
-          AND target_kind IN ('single_atom', 'combination')
+          AND target_kind = 'single_atom' AND surface != 'label_claim'
           AND target_kind != 'claim'
           AND judgment_type != 'claim_truth_excluded'
           AND judgment_type != 'label_claim'
           AND is_repeat_swap = 0
-          {sealed_clause}
-        ORDER BY judgment_uid
-        """
+          AND is_sealed_eval = 0
+          AND (retrospective_cv_only = 1 OR ?)
+          AND (? IS NULL OR grader_id = ?)
+        ORDER BY graded_at, judgment_uid
+        """, (int(include_completed_refit), grader_id, grader_id)
     ).fetchall()
 
     needed_atom_ids: list[str] = []
@@ -720,8 +755,31 @@ def load_training_dataset(
         needed_atom_ids.extend(right_ids)
 
     atom_map = fetch_atoms_by_ids(conn, needed_atom_ids)
+    rejected: Counter[str] = Counter()
+    eligible = eligible_judgments(
+        (row for row in parsed_rows if row[0]["retrospective_cv_only"] == 1),
+        atom_map, grader_id=grader_id, rejection_counts=rejected,
+    )
+    if include_completed_refit:
+        from .grade_checks import eligible_refit_judgments
+        from .prospective import completed_for_refit
+
+        extra = eligible_refit_judgments(
+            [row for row in parsed_rows if row[0]["retrospective_cv_only"] == 0],
+            atom_map, grader_id=grader_id, assigned_uids=completed_for_refit(conn, grader_id),
+            rejection_counts=rejected,
+        )
+        seen = {tuple(sorted(l + r)) for _, l, r in eligible}
+        for entry in extra:
+            target = tuple(sorted(entry[1] + entry[2]))
+            if target not in seen:
+                eligible.append(entry)
+                seen.add(target)
+            else:
+                rejected["duplicate_target"] += 1
+    parsed_rows = eligible
     total_ranked_row = conn.execute(
-        "SELECT MAX(discover_rank) FROM market_atoms WHERE discover_rank IS NOT NULL"
+        "SELECT MAX(discover_rank) FROM market_atoms WHERE is_sealed_eval=0 AND discover_rank IS NOT NULL"
     ).fetchone()
     total_ranked = int(total_ranked_row[0]) if total_ranked_row and total_ranked_row[0] else None
     populate_discover_rank_pcts(list(atom_map.values()), total_ranked=total_ranked)
@@ -753,10 +811,6 @@ def load_training_dataset(
             item.surface = str(d.get("surface") or "")
             item.slate_id = str(d.get("slate_id") or "")
             item.sampling_propensity = _safe_float(d.get("sampling_propensity"))
-            if d.get("story_cluster_id"):
-                item.story_cluster_id = str(d["story_cluster_id"])
-            if d.get("cv_fold") is not None:
-                item.cv_fold = int(d["cv_fold"])
             ordinal_items.append(item)
         elif jtype == "pairwise_pref" and tkind == "single_atom":
             if len(left_ids) != 1 or len(right_ids) != 1:
@@ -771,10 +825,10 @@ def load_training_dataset(
                 skipped_sealed_atom += 1
                 continue
             ans = str(d.get("canonical_grade") or d.get("raw_grade") or "").strip().lower()
-            if ans in {"both", "neither", "tie", "skip", ""}:
+            if ans not in {"left", "right", "a", "b"}:
                 skipped_non_decisive_pair += 1
                 continue
-            if ans in {"right", "b", "right_preferred", "lose", "loser"}:
+            if ans in {"right", "b"}:
                 winner, loser = item_r, item_l
             else:
                 winner, loser = item_l, item_r
@@ -795,6 +849,7 @@ def load_training_dataset(
         "pairs": pairwise_pairs,
         "atom_map": atom_map,
         "stats": {
+            "rejections": dict(rejected),
             "ordinal_count": len(ordinal_items),
             "pairwise_count": len(pairwise_pairs),
             "grade_counts": dict(grade_counts),
@@ -950,22 +1005,9 @@ class B2_FunRank_Hashed(BaseRanker):
         self.lr = lr
         self.l2 = l2
         self.weights: dict[str, float] = {"intercept": 0.0}
-        self._trait_fields: tuple[str, ...] = ()
 
     @staticmethod
-    def _extract_traits(item: MarketItem) -> dict[str, int]:
-        d = _parse_json_dict(item.cached_8_traits_json)
-        out: dict[str, int] = {}
-        for f in FUN_RANK_FIELDS:
-            if f in d and d[f] is not None:
-                try:
-                    val = float(d[f])
-                    out[f] = 1 if val >= 0.5 else 0
-                except (TypeError, ValueError):
-                    pass
-        return out
-
-    def _vectorize(self, item: MarketItem, trait_fields: tuple[str, ...]) -> dict[str, float]:
+    def _vectorize(item: MarketItem) -> dict[str, float]:
         v: dict[str, float] = {}
         title = item.canonical_proposition or item.raw_title
         for k, x in _fun_rank_embedding(title).items():
@@ -973,16 +1015,6 @@ class B2_FunRank_Hashed(BaseRanker):
         if item.rules_text:
             for k, x in _fun_rank_embedding(item.rules_text).items():
                 v["r" + k] = 1.25 * x
-        if trait_fields:
-            traits = self._extract_traits(item)
-            if set(traits) >= set(trait_fields):
-                vals = {f: traits[f] - 0.5 for f in trait_fields}
-                v.update(vals)
-                for i in range(len(trait_fields)):
-                    fa = trait_fields[i]
-                    for j in range(i + 1, len(trait_fields)):
-                        fb = trait_fields[j]
-                        v[fa + "+" + fb] = vals[fa] * vals[fb]
         if item.p_market is not None and 0.0 < item.p_market < 1.0:
             v["p"] = item.p_market - 0.5
             v["edge"] = abs(item.p_market - 0.5) - 0.25
@@ -993,23 +1025,19 @@ class B2_FunRank_Hashed(BaseRanker):
         train_items: Sequence[MarketItem],
         pairwise_pairs: Sequence[PairwisePair] | None = None,
     ) -> "B2_FunRank_Hashed":
-        # Admit trait fields present on ALL training items (matching fun_rank contract)
+        # The stack probe must never see selection into a partially characterized pool.
+        _check_training(train_items, pairwise_pairs or ())
         valid_items = [it for it in train_items if it.canonical_grade]
         if not valid_items:
             self.weights = {"intercept": 0.0}
             return self
-
-        common_traits = set(FUN_RANK_FIELDS)
-        for it in valid_items:
-            common_traits &= set(self._extract_traits(it).keys())
-        self._trait_fields = tuple(f for f in FUN_RANK_FIELDS if f in common_traits)
 
         examples: list[tuple[dict[str, float], float]] = []
         n_great = 0
         for it in valid_items:
             y = 1.0 if (it.canonical_grade or "").lower() == "great" else 0.0
             n_great += int(y)
-            vec = self._vectorize(it, self._trait_fields)
+            vec = self._vectorize(it)
             vec["intercept"] = 1.0
             examples.append((vec, y))
 
@@ -1017,8 +1045,8 @@ class B2_FunRank_Hashed(BaseRanker):
             for pair in pairwise_pairs:
                 if pair.winner.story_cluster_id and pair.winner.story_cluster_id == pair.loser.story_cluster_id:
                     continue
-                vw = self._vectorize(pair.winner, self._trait_fields)
-                vl = self._vectorize(pair.loser, self._trait_fields)
+                vw = self._vectorize(pair.winner)
+                vl = self._vectorize(pair.loser)
                 diff = dict(vw)
                 for k, x in vl.items():
                     diff[k] = diff.get(k, 0.0) - x
@@ -1029,6 +1057,26 @@ class B2_FunRank_Hashed(BaseRanker):
         w: dict[str, float] = {
             "intercept": math.log((1.0 + n_great) / (1.0 + n_not))
         }
+        # Same batch updates in sparse form for nested cross-fitting.
+        if _HAS_SCIPY and _HAS_NUMPY:
+            cols = {"intercept": 0}
+            indices, data, offsets = [], [], [0]
+            for row, _ in examples:
+                for key, val in row.items():
+                    indices.append(cols.setdefault(key, len(cols)))
+                    data.append(val)
+                offsets.append(len(data))
+            matrix = sparse.csr_matrix((data, indices, offsets), shape=(n, len(cols)))
+            yvec = np.array([y for _, y in examples])
+            weights = np.zeros(len(cols))
+            weights[0] = w["intercept"]
+            for _ in range(self.steps):
+                pred = 1 / (1 + np.exp(-np.clip(matrix @ weights, -50, 50)))
+                gradient = matrix.T @ (yvec - pred) / n
+                gradient[1:] -= self.l2 * weights[1:]
+                weights += self.lr * gradient
+            self.weights = dict(zip(cols, weights.tolist()))
+            return self
         # Exact batch gradient descent loop mirroring fun_rank.fit
         for _ in range(self.steps):
             grad: dict[str, float] = defaultdict(float)
@@ -1047,14 +1095,17 @@ class B2_FunRank_Hashed(BaseRanker):
         self.weights = w
         return self
 
-    def _score_item(self, item: MarketItem) -> float:
-        v = self._vectorize(item, self._trait_fields)
+    def decision_function(self, item: MarketItem) -> float:
+        v = self._vectorize(item)
         z = self.weights.get("intercept", 0.0)
         for k, x in v.items():
             wk = self.weights.get(k)
             if wk:
                 z += wk * x
-        return _sigmoid_scalar(z)
+        return z
+
+    def _score_item(self, item: MarketItem) -> float:
+        return _sigmoid_scalar(self.decision_function(item))
 
     def predict(self, items: Sequence[MarketItem]) -> list[ScoreOutput]:
         out: list[ScoreOutput] = []
@@ -1150,7 +1201,7 @@ class _TfidfSvdEncoder:
             k = min(self.n_components, n_docs - 1, v_dim - 1)
             if k >= 2:
                 try:
-                    u, s, vt = svds(mat, k=k)
+                    u, s, vt = svds(mat, k=k, random_state=0)
                     order = np.argsort(-s)
                     s = s[order]
                     vt = vt[order]
@@ -1459,23 +1510,125 @@ def _fit_platt_scaling(logits: Sequence[float], labels: Sequence[float]) -> tupl
     return a, b
 
 
+def _identity_tokens(item: MarketItem) -> Iterable[tuple[str, str]]:
+    for field in ("atom_id", "story_cluster_id", "split_component_id", "twin_equivalence_id",
+                  "entailment_group_id", "parent_group_id", "alias_subject_id", "item_key"):
+        value = getattr(item, field)
+        if value:
+            yield field, subject_key(value) if field == "alias_subject_id" else str(value)
+    if item.source and item.external_id:
+        yield "market", json.dumps([item.source, item.external_id])
+    if item.normalized_title():
+        yield "title", item.normalized_title()
+
+
 def _make_group_folds(items: Sequence[MarketItem], n_folds: int = 5) -> list[int]:
-    """Deterministic cluster-grouped fold assignment for inner CV."""
-    clusters: dict[str, list[int]] = defaultdict(list)
-    for idx, it in enumerate(items):
-        clusters[it.story_cluster_id or it.atom_id].append(idx)
-    if len(clusters) < 2:
-        return [i % max(1, min(n_folds, len(items))) for i in range(len(items))]
-    actual_k = min(n_folds, len(clusters))
-    sorted_clusters = sorted(clusters.items(), key=lambda kv: (-len(kv[1]), _sha256_hex(kv[0])))
-    fold_sizes = [0] * actual_k
-    out = [0] * len(items)
-    for _, idxs in sorted_clusters:
-        target = min(range(actual_k), key=lambda f: (fold_sizes[f], f))
-        for i in idxs:
-            out[i] = target
-        fold_sizes[target] += len(idxs)
-    return out
+    """Split connected identities, including transitive aliases. Never split a singleton."""
+    if n_folds < 1:
+        raise ValueError("Positive fold count required")
+    parent = list(range(len(items)))
+    seen = {}
+
+    def root(i):
+        while i != parent[i]:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, item in enumerate(items):
+        for token in _identity_tokens(item):
+            parent[root(i)] = root(seen.setdefault(token, i))
+    groups = defaultdict(list)
+    for i in range(len(items)):
+        groups[root(i)].append(i)
+    sizes = [0] * n_folds
+    result = [0] * len(items)
+    for group in sorted(groups.values(), key=lambda g: (-len(g), _sha256_hex(min(items[i].atom_id for i in g)))):
+        f = min(range(n_folds), key=sizes.__getitem__)
+        sizes[f] += len(group)
+        for i in group:
+            result[i] = f
+    return result
+
+
+def _check_training(items, pairs):
+    for item in [*items, *(it for p in pairs for it in (p.winner, p.loser))]:
+        if item.is_sealed_eval or item.surface == "label_claim":
+            raise ValueError("Invalid training item (sealed or claim)")
+
+
+def _playable_labels(items):
+    # Reuse the same feature extractor for a separate playable-vs-dull
+    # probe. A fix or drop is not an observation of this binary target.
+    return [
+        replace(it, canonical_grade="great" if it.ordinal_target > 0 else "dull")
+        for it in items if it.ordinal_target in (0, 1, 2)
+    ]
+
+
+def _cross_fit_b2(items, pairs, *, playable=False):
+    # Include comparison-only endpoints in the identity graph. A preference
+    # is usable iff both of its endpoints are outside the validation fold.
+    all_items = [*items, *(it for p in pairs for it in (p.winner, p.loser))]
+    folds = _make_group_folds(all_items)
+    fold = {it.atom_id: f for it, f in zip(all_items, folds)}
+    result = {}
+    for held in sorted(set(folds)):
+        train = [it for it in items if fold[it.atom_id] != held]
+        preferences = [p for p in pairs
+                       if held not in (fold[p.winner.atom_id], fold[p.loser.atom_id])]
+        model = B2_FunRank_Hashed().fit(
+            _playable_labels(train) if playable else train,
+            [] if playable else preferences,
+        )
+        for it in all_items:
+            if fold[it.atom_id] == held and it.atom_id not in result:
+                result[it.atom_id] = model.decision_function(it)
+    return result
+
+
+def _valid_number(x, ceiling):
+    return type(x) in (int, float) and math.isfinite(x) and 0 <= x <= ceiling
+
+
+def complete_cached_traits(item: MarketItem) -> bool:
+    values = _parse_json_dict(item.cached_8_traits_json)
+    return all(_valid_number(values.get(k), 1) for k in FUN_RANK_FIELDS)
+
+
+def _tier_fields(item):
+    fields = _parse_json_dict(item.extra_json).get("tier1_admitted_fields")
+    if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
+        return ()
+    return tuple(sorted(set(fields)))
+
+
+def _tier_column(field):
+    if field == "unaided_prior_pct":
+        return "unaided_prior_p"
+    key = field.removesuffix("_0_4")
+    return key if key == "is_arbitrary_line" else key + "_score"
+
+
+def complete_tier1(items: Sequence[MarketItem]) -> bool:
+    if not items or not items[0].model_version.startswith("tier1:"):
+        return False
+    fields = _tier_fields(items[0])
+    dim = len(items[0].embedding_f32 or b"")
+    allowed = {*UNIFORM_PSYCH_FIELDS, *PARTIAL_CACHED_TRAIT_FIELDS, "unaided_prior_p"}
+    if not fields or not dim or any(_tier_column(f) not in allowed for f in fields):
+        return False
+    for item in items:
+        if item.model_version != items[0].model_version or _tier_fields(item) != fields:
+            return False
+        vec = _unpack_f32(item.embedding_f32)
+        if not vec or len(vec) * 4 != dim or not any(vec) or not all(map(math.isfinite, vec)):
+            return False
+        for field in fields:
+            col = _tier_column(field)
+            if not _valid_number(getattr(item, col), 1 if col == "unaided_prior_p" else 4):
+                return False
+    return True
 
 
 def _category_prior(item: MarketItem) -> float:
@@ -1523,7 +1676,10 @@ class E1_SingleStack(BaseRanker):
         mode: str = "two_head_bt",
         use_pairwise: bool = True,
         use_cached_traits: bool = False,
-        use_b2_oof_stack: bool = True,
+        use_b2_stack: bool = True,
+        use_b2_oof_stack: bool | None = None,
+        use_tier1: bool = False,
+        calibrate: bool = True,
         l2_sem: float = 0.8,
         l2_head: float = 1.5,
         pairwise_weight: float = 0.7,
@@ -1535,7 +1691,15 @@ class E1_SingleStack(BaseRanker):
         self.mode = mode
         self.use_pairwise = use_pairwise
         self.use_cached_traits = use_cached_traits
-        self.use_b2_oof_stack = use_b2_oof_stack
+        self.use_b2_stack = use_b2_stack if use_b2_oof_stack is None else use_b2_oof_stack
+        self.use_b2_oof_stack = self.use_b2_stack
+        self.use_tier1 = use_tier1
+        self.calibrate = calibrate
+        self._tier_fields = ()
+        self._tier_version = ""
+        self._b2_model = B2_FunRank_Hashed() if self.use_b2_stack else None
+        self._b2_playable = B2_FunRank_Hashed() if self.use_b2_stack else None
+        self._b2_oof: dict[str, float] = {}
         self.l2_sem = l2_sem
         self.l2_head = l2_head
         self.pairwise_weight = pairwise_weight
@@ -1549,7 +1713,6 @@ class E1_SingleStack(BaseRanker):
         self._use_dense_embeddings: bool = False
         self._dense_dim: int = 0
         self._tfidf = _TfidfSvdEncoder(n_components=svd_components)
-        self._b2_model: B2_FunRank_Hashed | None = None
         self._sem_playable_w: Any = None
         self._sem_playable_b: float = 0.0
         self._sem_great_w: Any = None
@@ -1570,7 +1733,7 @@ class E1_SingleStack(BaseRanker):
         self._train_emb_cache: dict[str, tuple[float, float, list[float]]] = {}
 
     def _fit_semantic_representation(
-        self, train_items: Sequence[MarketItem]
+        self, train_items: Sequence[MarketItem], folds: Sequence[int]
     ) -> tuple[list[float], list[float], list[list[float]]]:
         """Compute leak-free OOF ``sem_playable``, ``sem_great`` log-odds + top-16 dims."""
         n = len(train_items)
@@ -1578,9 +1741,9 @@ class E1_SingleStack(BaseRanker):
             return [], [], []
 
         # Decide whether dense embeddings (e.g. 768-d gemini-embedding-001) are populated
-        unpacked = [_unpack_f32(it.embedding_f32) for it in train_items]
+        unpacked = [_unpack_f32(it.embedding_f32) for it in train_items] if self.use_tier1 else []
         populated = [v for v in unpacked if v is not None]
-        if len(populated) >= max(10, int(0.8 * n)) and _HAS_NUMPY:
+        if self.use_tier1:
             dim = len(populated[0])
             if all(len(v) == dim for v in populated):
                 self._use_dense_embeddings = True
@@ -1595,7 +1758,7 @@ class E1_SingleStack(BaseRanker):
                 k = min(self.keep_svd_dims, n - 1, dim - 1)
                 if k >= 2 and _HAS_SCIPY and svds is not None:
                     try:
-                        _, s, vt = svds(X_sem, k=k)
+                        _, s, vt = svds(X_sem, k=k, random_state=0)
                         order = np.argsort(-s)
                         self._emb_svd_vt = vt[order].astype(np.float64)
                     except Exception:
@@ -1628,7 +1791,6 @@ class E1_SingleStack(BaseRanker):
             ]
         grt_sw = [train_items[i].sample_weight for i in grt_idx]
 
-        folds = _make_group_folds(train_items, n_folds=5)
         n_folds = max(folds) + 1 if folds else 1
 
         oof_play = [0.0] * n
@@ -1640,14 +1802,21 @@ class E1_SingleStack(BaseRanker):
                 val_idxs = [i for i in range(n) if folds[i] == f]
                 if not val_idxs:
                     continue
-                X_val = _row_slice(X_sem, val_idxs)
+                if self._use_dense_embeddings:
+                    X_probe = X_sem
+                else:
+                    # Even the probe vocabulary and IDF exclude the inner validation set.
+                    enc = _TfidfSvdEncoder(n_components=0)
+                    enc.fit([t for i, t in enumerate(texts) if folds[i] != f])
+                    X_probe = enc.transform(texts)
+                X_val = _row_slice(X_probe, val_idxs)
 
                 tr_p = [i for i in play_idx if folds[i] != f]
                 if len(tr_p) >= 6:
                     yp = [1.0 if (train_items[i].ordinal_target or 0) >= 1 else 0.0 for i in tr_p]
                     swp = [train_items[i].sample_weight for i in tr_p]
                     if 0.0 < sum(yp) < len(yp):
-                        wp, bp = _fit_logistic_sparse_or_dense(_row_slice(X_sem, tr_p), yp, l2=l2_sem_eff, sample_weights=swp)
+                        wp, bp = _fit_logistic_sparse_or_dense(_row_slice(X_probe, tr_p), yp, l2=l2_sem_eff, sample_weights=swp)
                         for idx, z in zip(val_idxs, _predict_logit(X_val, wp, bp)):
                             oof_play[idx] = z
 
@@ -1662,7 +1831,7 @@ class E1_SingleStack(BaseRanker):
                         ]
                     swg = [train_items[i].sample_weight for i in tr_g]
                     if 0.0 < sum(yg) < len(yg):
-                        wg, bg = _fit_logistic_sparse_or_dense(_row_slice(X_sem, tr_g), yg, l2=l2_sem_eff, sample_weights=swg)
+                        wg, bg = _fit_logistic_sparse_or_dense(_row_slice(X_probe, tr_g), yg, l2=l2_sem_eff, sample_weights=swg)
                         for idx, z in zip(val_idxs, _predict_logit(X_val, wg, bg)):
                             oof_great[idx] = z
 
@@ -1733,8 +1902,8 @@ class E1_SingleStack(BaseRanker):
         sem_play: float,
         sem_great: float,
         svd_dims: Sequence[float],
-        b2_play_logit: float = 0.0,
-        b2_great_logit: float = 0.0,
+        b2_logit: float = 0.0,
+        b2_playable: float = 0.0,
     ) -> list[float]:
         names: list[str] = []
         vals: list[float] = []
@@ -1743,12 +1912,12 @@ class E1_SingleStack(BaseRanker):
             names.append(name)
             vals.append(float(val) if math.isfinite(val) else 0.0)
 
-        # 1. Semantic OOF features + stacked B2_FunRank_Hashed OOF logits + top SVD/embedding dims
+        # 1. Semantic OOF features + top SVD/embedding dims
         add("oof_sem_playable", sem_play)
         add("oof_sem_great", sem_great)
-        if self.use_b2_oof_stack:
-            add("oof_b2_playable_logit", b2_play_logit)
-            add("oof_b2_great_logit", b2_great_logit)
+        if self.use_b2_stack:
+            add("oof_b2_great_logit", b2_logit)
+            add("oof_b2_playable_logit", b2_playable)
         for j in range(self.keep_svd_dims):
             add(f"sem_dim_{j}", svd_dims[j] if j < len(svd_dims) else 0.0)
 
@@ -1756,8 +1925,10 @@ class E1_SingleStack(BaseRanker):
         p_raw = item.p_market
         missing_price = 1.0 if (p_raw is None or not (0.0 <= p_raw <= 1.0)) else 0.0
         p = 0.5 if missing_price else max(0.001, min(0.999, float(p_raw)))
-        fam_val = item.familiarity_score
-        fam_norm = (fam_val / 4.0) if (fam_val is not None and fam_val > 1.0) else (fam_val if fam_val is not None else 0.5)
+        cached = _parse_json_dict(item.cached_8_traits_json) if self.use_cached_traits else {}
+        traits = {f.removesuffix("_0_4"): getattr(item, _tier_column(f)) / 4
+                  for f in self._tier_fields if f != "unaided_prior_pct"}
+        fam_norm = traits.get("familiarity", cached.get("familiarity", 0.5))
         is_tail = 1.0 if (not missing_price and p < 0.08) else 0.0
         fam_proxy_high = (
             1.0
@@ -1772,29 +1943,20 @@ class E1_SingleStack(BaseRanker):
         add("is_iconic_longshot", 1.0 if (is_tail > 0.5 and fam_proxy_high > 0.5) else 0.0)
 
         # 3. Intuition gap
-        if item.unaided_prior_p is not None and 0.0 < item.unaided_prior_p < 1.0:
-            prior = float(item.unaided_prior_p)
-            prior_missing = 0.0
-        else:
-            prior = _category_prior(item)
-            prior_missing = 1.0
+        prior = item.unaided_prior_p if "unaided_prior_pct" in self._tier_fields else _category_prior(item)
         surprise_gap = abs(p - prior)
         add("unaided_prior_p", prior)
-        add("unaided_prior_missing", prior_missing)
         add("surprise_gap", surprise_gap)
         add("kl_surprise", _binary_kl(p, prior))
 
-        # 4. Uniform 100%-coverage semantic frame features (zero missingness leakage)
-        fam_raw = getattr(item, "familiarity_score", None)
-        stakes_raw = getattr(item, "stakes_score", None)
-        arb_raw = getattr(item, "is_arbitrary_line", None)
-        fam_u = (float(fam_raw) / 4.0) if (fam_raw is not None and float(fam_raw) > 1.0) else (float(fam_raw) if fam_raw is not None else 0.4)
-        stakes_u = (float(stakes_raw) / 4.0) if (stakes_raw is not None and float(stakes_raw) > 1.0) else (float(stakes_raw) if stakes_raw is not None else 0.4)
-        arb_u = (float(arb_raw) / 4.0) if (arb_raw is not None and float(arb_raw) > 1.0) else (float(arb_raw) if arb_raw is not None else 0.0)
-        add("familiarity_score", fam_u)
-        add("stakes_score", stakes_u)
-        add("is_arbitrary_line", arb_u)
-        add("ix_surprise_gap_x_familiarity", surprise_gap * fam_u)
+        # 4. Feature availability is a model choice, never a row-level feature.
+        for field in sorted(traits):
+            add("tier1_" + field, traits[field])
+        if self.use_cached_traits:
+            for field in FUN_RANK_FIELDS:
+                add("cached_" + field, cached[field])
+        if traits or cached:
+            add("ix_surprise_gap_x_familiarity", surprise_gap * fam_norm)
 
         md = (item.macro_domain or "").strip().lower()
         for dom_name in _MACRO_DOMAINS:
@@ -1802,27 +1964,6 @@ class E1_SingleStack(BaseRanker):
         pred_f = (item.predicate_family or "").strip().lower()
         add("is_founder_12_predicate", 1.0 if pred_f in _FOUNDER_12_PREDICATES else 0.0)
         add("is_sports_general_pred", 1.0 if pred_f == "sports_general" else 0.0)
-
-        # Partial cached Gemini Decision 2 traits (ONLY included inside unconfounded pool CV)
-        if self.use_cached_traits:
-            trait_vals: dict[str, float] = {}
-            missing_count = 0
-            for pf in PARTIAL_CACHED_TRAIT_FIELDS:
-                raw_v = getattr(item, pf, None)
-                if raw_v is None:
-                    missing_count += 1
-                    add(pf, 0.0)
-                    add(f"{pf}_missing", 1.0)
-                    trait_vals[pf] = 0.5
-                else:
-                    fv = float(raw_v)
-                    norm_v = fv / 4.0 if fv > 1.0 else fv
-                    add(pf, norm_v)
-                    add(f"{pf}_missing", 0.0)
-                    trait_vals[pf] = norm_v
-            add("psych_missing_frac", missing_count / float(len(PARTIAL_CACHED_TRAIT_FIELDS)))
-            add("ix_familiarity_x_novelty", fam_u * trait_vals["novelty_score"])
-            add("ix_turning_point_x_vivid_scene", trait_vals["turning_point_score"] * trait_vals["vivid_scene_score"])
 
         # 5. Market structure & dynamics
         vol24 = max(0.0, float(item.volume_24h or 0.0))
@@ -1880,13 +2021,67 @@ class E1_SingleStack(BaseRanker):
             return np.asarray(scaled, dtype=np.float64)
         return scaled
 
+    def _validate_features(self, items, *, fitting=False):
+        if self.use_cached_traits and not all(map(complete_cached_traits, items)):
+            raise ValueError("Incomplete cached traits: require all eight continuous fields")
+        if self.use_tier1:
+            if not _HAS_NUMPY or not complete_tier1(items):
+                raise ValueError("Incomplete Tier 1 features or missing NumPy")
+            fields = _tier_fields(items[0])
+            version = items[0].model_version
+            if fitting:
+                self._tier_fields, self._tier_version = fields, version
+            elif (fields != self._tier_fields or version != self._tier_version
+                  or len(items[0].embedding_f32) != self._dense_dim * 4):
+                raise ValueError("Tier 1 feature schema changed between training and prediction")
+
+    def _calibration(self, items, pairs, fold):
+        # Fitting Platt on a second split of the *same* level-one scores leaks
+        # a held label into other rows. Refit the entire pipeline inside each split.
+        play_logits, play_y, great_logits, great_y = [], [], [], []
+        for f in sorted({fold[it.atom_id] for it in items}):
+            train = [it for it in items if fold[it.atom_id] != f]
+            valid = [it for it in items if fold[it.atom_id] == f]
+            if len(train) < 6:
+                continue
+            inner = E1_SingleStack(
+                mode=self.mode, use_pairwise=self.use_pairwise,
+                use_cached_traits=self.use_cached_traits, use_b2_stack=self.use_b2_stack,
+                use_tier1=self.use_tier1, l2_sem=self.l2_sem, l2_head=self.l2_head,
+                pairwise_weight=self.pairwise_weight, svd_components=self.svd_components,
+                keep_svd_dims=self.keep_svd_dims, calibrate=False,
+            ).fit(train, [p for p in pairs if f not in (fold[p.winner.atom_id], fold[p.loser.atom_id])])
+            for it, score in zip(valid, inner.predict(valid)):
+                if it.ordinal_target in (0, 1, 2) and inner._head_play_w is not None:
+                    play_logits.append(score.raw_logit_playable)
+                    play_y.append(float(it.ordinal_target >= 1))
+                if (it.ordinal_target in (1, 2) or self.mode == "single_binary") and inner._head_great_w is not None:
+                    great_logits.append(score.raw_logit_great_cond)
+                    great_y.append(float(it.canonical_grade == "great"))
+        self._platt_play = _fit_platt_scaling(play_logits, play_y)
+        self._platt_great = _fit_platt_scaling(great_logits, great_y)
+
     def fit(
         self,
         train_items: Sequence[MarketItem],
         pairwise_pairs: Sequence[PairwisePair] | None = None,
     ) -> "E1_SingleStack":
         if not train_items:
-            return self
+            raise ValueError("No training items")
+        pairwise_pairs = list(pairwise_pairs or ()) if self.use_pairwise and self.mode == "two_head_bt" else []
+        _check_training(train_items, pairwise_pairs)
+        all_rows = [*train_items, *(ep for pair in pairwise_pairs for ep in (pair.winner, pair.loser))]
+        self._validate_features(all_rows, fitting=True)
+        fold = {it.atom_id: f for it, f in zip(all_rows, _make_group_folds(all_rows))}
+        if self.use_b2_stack:
+            self._b2_oof = _cross_fit_b2(train_items, pairwise_pairs)
+            play_oof = _cross_fit_b2(train_items, pairwise_pairs, playable=True)
+            self._b2_model.fit(train_items, pairwise_pairs)
+            self._b2_playable.fit(_playable_labels(train_items), [])
+        self._tfidf = _TfidfSvdEncoder(n_components=self.svd_components)
+        self._emb_svd_vt = None
+        self._discover_max = 100.0
+        self._platt_play = self._platt_great = (1.0, 0.0)
         self.feature_names = []
         disc_vals = [
             float(it.discover_incumbent_score)
@@ -1897,83 +2092,38 @@ class E1_SingleStack(BaseRanker):
             disc_vals.sort()
             self._discover_max = max(1.0, disc_vals[int(0.95 * (len(disc_vals) - 1))])
 
-        oof_play, oof_great, svd_dims = self._fit_semantic_representation(train_items)
-
-        # Leak-free inner-fold OOF stacking of B2_FunRank_Hashed (8192-bucket word/bigram/char-4gram)
-        folds = _make_group_folds(train_items, n_folds=5)
-        n_folds = max(folds) + 1 if folds else 1
-        oof_b2_play = [0.0] * len(train_items)
-        oof_b2_great = [0.0] * len(train_items)
-        if self.use_b2_oof_stack:
-            if n_folds >= 2:
-                for f in range(n_folds):
-                    tr_b2 = [train_items[i] for i in range(len(train_items)) if folds[i] != f]
-                    va_idxs = [i for i in range(len(train_items)) if folds[i] == f]
-                    va_b2 = [train_items[i] for i in va_idxs]
-                    if not va_b2 or len(tr_b2) < 6:
-                        continue
-                    va_clusters = {it.story_cluster_id for it in va_b2 if it.story_cluster_id}
-                    tr_pairs_b2 = [
-                        p for p in (pairwise_pairs or [])
-                        if p.winner.story_cluster_id not in va_clusters
-                        and p.loser.story_cluster_id not in va_clusters
-                    ]
-                    m_b2 = B2_FunRank_Hashed()
-                    m_b2.fit(tr_b2, tr_pairs_b2)
-                    for idx, sc in zip(va_idxs, m_b2.predict(va_b2)):
-                        oof_b2_play[idx] = _logit_scalar(sc.p_playable)
-                        oof_b2_great[idx] = _logit_scalar(sc.p_great_given_playable)
-            full_b2 = B2_FunRank_Hashed()
-            full_b2.fit(train_items, pairwise_pairs)
-            self._b2_model = full_b2
-        else:
-            self._b2_model = None
-
+        # Pair-only items need cross-fitted semantic probes too. Never use a
+        # comparison endpoint's incidental ordinal metadata as a training label.
+        probe_rows = list(train_items)
+        by_atom = {it.atom_id: i for i, it in enumerate(train_items)}
+        for pair in pairwise_pairs:
+            for ep in (pair.winner, pair.loser):
+                if ep.atom_id not in by_atom:
+                    by_atom[ep.atom_id] = len(probe_rows)
+                    probe_rows.append(replace(ep, canonical_grade=None, ordinal_target=None))
+        oof_play, oof_great, svd_dims = self._fit_semantic_representation(
+            probe_rows, [fold[it.atom_id] for it in probe_rows]
+        )
         raw_rows = [
             self._build_feature_row(
-                it, oof_play[i], oof_great[i], svd_dims[i], oof_b2_play[i], oof_b2_great[i]
+                it, oof_play[i], oof_great[i], svd_dims[i],
+                self._b2_oof[it.atom_id] if self.use_b2_stack else 0.0,
+                play_oof[it.atom_id] if self.use_b2_stack else 0.0,
             )
-            for i, it in enumerate(train_items)
+            for i, it in enumerate(probe_rows)
         ]
-        self._fit_scaler(raw_rows)
+        self._fit_scaler(raw_rows[:len(train_items)])
         X_all = self._scale_matrix(raw_rows)
-
-        # Prepare pairwise difference matrix (for Head 1B)
         X_pair_diff: Any = []
         pair_weights: list[float] = []
-        if self.use_pairwise and pairwise_pairs and self.mode == "two_head_bt":
-            # Map any training item already transformed so we reuse OOF semantic logits
-            tr_by_atom: dict[str, int] = {it.atom_id: i for i, it in enumerate(train_items)}
-            unseen_pair_items: list[MarketItem] = []
-            unseen_map: dict[str, int] = {}
-            for pair in pairwise_pairs:
-                for ep in (pair.winner, pair.loser):
-                    if ep.atom_id not in tr_by_atom and ep.atom_id not in unseen_map:
-                        unseen_map[ep.atom_id] = len(unseen_pair_items)
-                        unseen_pair_items.append(ep)
-            unseen_scaled: Any = []
-            if unseen_pair_items:
-                u_sp, u_sg, u_svd = self._transform_semantic(unseen_pair_items)
-                if self.use_b2_oof_stack and self._b2_model is not None:
-                    u_b2 = self._b2_model.predict(unseen_pair_items)
-                    u_b2p = [_logit_scalar(sc.p_playable) for sc in u_b2]
-                    u_b2g = [_logit_scalar(sc.p_great_given_playable) for sc in u_b2]
-                else:
-                    u_b2p = [0.0] * len(unseen_pair_items)
-                    u_b2g = [0.0] * len(unseen_pair_items)
-                u_raw = [
-                    self._build_feature_row(ep, u_sp[i], u_sg[i], u_svd[i], u_b2p[i], u_b2g[i])
-                    for i, ep in enumerate(unseen_pair_items)
-                ]
-                unseen_scaled = self._scale_matrix(u_raw)
-
+        if pairwise_pairs:
             diff_rows: list[list[float]] = []
             for pair in pairwise_pairs:
                 w_id, l_id = pair.winner.atom_id, pair.loser.atom_id
                 if w_id == l_id:
                     continue
-                vw = X_all[tr_by_atom[w_id]] if w_id in tr_by_atom else unseen_scaled[unseen_map[w_id]]
-                vl = X_all[tr_by_atom[l_id]] if l_id in tr_by_atom else unseen_scaled[unseen_map[l_id]]
+                vw = X_all[by_atom[w_id]]
+                vl = X_all[by_atom[l_id]]
                 diff_rows.append([float(a - b) for a, b in zip(vw, vl)])
                 pair_weights.append(float(pair.weight))
             if diff_rows:
@@ -1985,21 +2135,6 @@ class E1_SingleStack(BaseRanker):
         play_sw = [train_items[i].sample_weight for i in play_idx]
 
         if self.mode == "two_head_bt" and len(play_idx) >= 4 and 0.0 < sum(play_y) < len(play_y):
-            oof_play_logits: list[float] = []
-            oof_play_y: list[float] = []
-            if n_folds >= 2:
-                for f in range(n_folds):
-                    tr = [i for i in play_idx if folds[i] != f]
-                    va = [i for i in play_idx if folds[i] == f]
-                    if not va or len(tr) < 4:
-                        continue
-                    yt = [1.0 if (train_items[i].ordinal_target or 0) >= 1 else 0.0 for i in tr]
-                    swt = [train_items[i].sample_weight for i in tr]
-                    if 0.0 < sum(yt) < len(yt):
-                        w, b = _fit_logistic_sparse_or_dense(_row_slice(X_all, tr), yt, l2=self.l2_head, sample_weights=swt)
-                        oof_play_logits.extend(_predict_logit(_row_slice(X_all, va), w, b))
-                        oof_play_y.extend([1.0 if (train_items[i].ordinal_target or 0) >= 1 else 0.0 for i in va])
-            self._platt_play = _fit_platt_scaling(oof_play_logits, oof_play_y)
             self._head_play_w, self._head_play_b = _fit_logistic_sparse_or_dense(
                 _row_slice(X_all, play_idx), play_y, l2=self.l2_head, sample_weights=play_sw
             )
@@ -2020,32 +2155,6 @@ class E1_SingleStack(BaseRanker):
         grt_sw = [train_items[i].sample_weight for i in grt_idx]
 
         if len(grt_idx) >= 4 and 0.0 < sum(grt_y) < len(grt_y):
-            oof_g_logits: list[float] = []
-            oof_g_y: list[float] = []
-            if n_folds >= 2:
-                for f in range(n_folds):
-                    tr = [i for i in grt_idx if folds[i] != f]
-                    va = [i for i in grt_idx if folds[i] == f]
-                    if not va or len(tr) < 4:
-                        continue
-                    if self.mode == "two_head_bt":
-                        yt = [1.0 if train_items[i].ordinal_target == 2 else 0.0 for i in tr]
-                        yv = [1.0 if train_items[i].ordinal_target == 2 else 0.0 for i in va]
-                    else:
-                        yt = [
-                            1.0 if (train_items[i].canonical_grade == "great" or train_items[i].ordinal_target == 2) else 0.0
-                            for i in tr
-                        ]
-                        yv = [
-                            1.0 if (train_items[i].canonical_grade == "great" or train_items[i].ordinal_target == 2) else 0.0
-                            for i in va
-                        ]
-                    swt = [train_items[i].sample_weight for i in tr]
-                    if 0.0 < sum(yt) < len(yt):
-                        w, b = _fit_logistic_sparse_or_dense(_row_slice(X_all, tr), yt, l2=self.l2_head, sample_weights=swt)
-                        oof_g_logits.extend(_predict_logit(_row_slice(X_all, va), w, b))
-                        oof_g_y.extend(yv)
-            self._platt_great = _fit_platt_scaling(oof_g_logits, oof_g_y)
             if self.mode == "two_head_bt" and len(pair_weights) > 0:
                 self._head_great_w, self._head_great_b = _fit_joint_bt_logistic(
                     _row_slice(X_all, grt_idx),
@@ -2063,21 +2172,19 @@ class E1_SingleStack(BaseRanker):
         else:
             self._head_great_w, self._head_great_b = None, 0.0
             self._platt_great = (1.0, 0.0)
+        if self.calibrate:
+            self._calibration(train_items, pairwise_pairs, fold)
         return self
 
     def predict(self, items: Sequence[MarketItem]) -> list[ScoreOutput]:
         if not items:
             return []
+        self._validate_features(items)
         sp, sg, svd_dims = self._transform_semantic(items)
-        if self.use_b2_oof_stack and self._b2_model is not None:
-            b2_preds = self._b2_model.predict(items)
-            b2_p = [_logit_scalar(sc.p_playable) for sc in b2_preds]
-            b2_g = [_logit_scalar(sc.p_great_given_playable) for sc in b2_preds]
-        else:
-            b2_p = [0.0] * len(items)
-            b2_g = [0.0] * len(items)
         raw_rows = [
-            self._build_feature_row(it, sp[i], sg[i], svd_dims[i], b2_p[i], b2_g[i])
+            self._build_feature_row(it, sp[i], sg[i], svd_dims[i],
+                                    self._b2_model.decision_function(it) if self.use_b2_stack else 0.0,
+                                    self._b2_playable.decision_function(it) if self.use_b2_stack else 0.0)
             for i, it in enumerate(items)
         ]
         X = self._scale_matrix(raw_rows)
@@ -2195,9 +2302,11 @@ def select_diverse_topk(
     entity_counts: Counter[str] = Counter()
     used_indices: set[int] = set()
 
-    # Bound candidate scan for speed while remaining exact on large catalogs
-    scan_limit = min(len(pool), max(k * 25, 500))
-    working = pool[:scan_limit]
+    # Descending raw score is an upper bound on the penalized gain. This also
+    # allows filling a slate with eligible items beyond a long near-duplicate run.
+    working = pool
+    def aliases(sc):
+        return {v for v in (subject_key(sc.alias_subject_id), subject_key(sc.primary_entity)) if v}
 
     while len(selected) < k and len(used_indices) < len(working):
         best_idx = -1
@@ -2208,7 +2317,9 @@ def select_diverse_topk(
             cid = sc.story_cluster_id or sc.atom_id
             if cluster_counts[cid] >= max_per_story_cluster:
                 continue
-            if sc.alias_subject_id and alias_counts[sc.alias_subject_id] >= max_per_alias_subject:
+            if sc.utility_score <= best_gain:
+                break
+            if any(alias_counts[token] >= max_per_alias_subject for token in aliases(sc)):
                 continue
             pf = (sc.predicate_family or "").strip().lower()
             if pf and pf not in ("general", "sports_general") and pred_counts[pf] >= max_per_predicate_family:
@@ -2229,8 +2340,7 @@ def select_diverse_topk(
         chosen = working[best_idx]
         selected.append(chosen)
         cluster_counts[chosen.story_cluster_id or chosen.atom_id] += 1
-        if chosen.alias_subject_id:
-            alias_counts[chosen.alias_subject_id] += 1
+        alias_counts.update(aliases(chosen))
         pf_c = (chosen.predicate_family or "").strip().lower()
         if pf_c and pf_c not in ("general", "sports_general"):
             pred_counts[pf_c] += 1
