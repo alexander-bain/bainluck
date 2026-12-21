@@ -887,10 +887,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     if (!graderKey || !batchId.startsWith("label-drafts-")) return;
     const mapKey = `${graderKey}\0${batchId}`;
     const prev = maxPrivateDraftProgressRef.current.get(mapKey);
-    const nextCompleted = prev ? Math.max(prev.completed_count, completedCount) : completedCount;
+    const clampedIncoming = Math.min(totalItems, completedCount);
+    const nextCompleted = prev ? Math.max(prev.completed_count, clampedIncoming) : clampedIncoming;
     maxPrivateDraftProgressRef.current.set(mapKey, {
-      completed_count: Math.min(totalItems, nextCompleted),
-      total_items: totalItems,
+      completed_count: nextCompleted,
+      total_items: prev ? Math.max(prev.total_items, totalItems) : totalItems,
     });
   };
   const getMaxPrivateDraftProgress = (graderKey: string | null, batchId: string) => {

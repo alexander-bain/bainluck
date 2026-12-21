@@ -891,4 +891,110 @@ describe("#16276 write-boundary account verification on token change", () => {
       await flush(6);
     }
   });
+
+  it("retains highest confirmed progress through a temporary total shrink (Checker 7905276474)", async () => {
+    const PD_BATCH_ID = "label-drafts-test-shrink";
+    const cases = [
+      { openPos: 50, seenHigh: 50, shrinkCompleted: 48, shrinkTotal: 49 },
+      { openPos: 25, seenHigh: 25, shrinkCompleted: 23, shrinkTotal: 24 },
+      { openPos: 2, seenHigh: 2, shrinkCompleted: 0, shrinkTotal: 1 },
+      { openPos: 50, seenHigh: 50, shrinkCompleted: 49, shrinkTotal: 49 },
+      { openPos: 25, seenHigh: 50, shrinkCompleted: 23, shrinkTotal: 24 },
+    ];
+    for (const c of cases) {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      mockAuth.secret = "tok-acct-1";
+      const startCompleted = c.openPos - 1;
+      const pdSummary = {
+        batch_id: PD_BATCH_ID,
+        surface: SURFACE,
+        question_kind: "keep_fix_drop",
+        title: "Daily drafts · shrink",
+        short_label: "Daily drafts",
+        total_items: 50,
+        completed_count: startCompleted,
+        example_count: 0,
+        used_for: "Private test.",
+        start_here: true,
+      };
+      const pdDetail = {
+        ...pdSummary,
+        already_completed: startCompleted,
+        grader: "user:101",
+        examples: [],
+        instructions: [],
+        choices: CHOICES,
+        items: Array.from({ length: 50 - startCompleted }, (_, i) => ({
+          item_key: `draft-shrink-${c.openPos + i}`,
+          position: c.openPos + i,
+          kind: "keep_fix_drop",
+          prompt: "Rate this card.",
+          card: {
+            title: `Will Harbor Club ${c.openPos + i} host a race?`,
+            category: "sports",
+            date_line: "",
+            layout: "bare",
+            preview_rows: [],
+            what_to_check: [],
+            footer_note: null,
+          },
+        })),
+      };
+
+      let listMode: "normal" | "high" | "shrink" = "normal";
+      read.mockImplementation(async (url: string) => {
+        if (url === batchDetailPath(PD_BATCH_ID) || url.includes(`/batch/${PD_BATCH_ID}`)) {
+          return pdDetail;
+        }
+        if (listMode === "high") {
+          return { grader: "user:101", batches: [{ ...pdSummary, completed_count: c.seenHigh }] };
+        }
+        if (listMode === "shrink") {
+          return { grader: "user:101", batches: [{ ...pdSummary, completed_count: c.shrinkCompleted, total_items: c.shrinkTotal }] };
+        }
+        return { grader: "user:101", batches: [pdSummary] };
+      });
+
+      window.history.replaceState({}, "", `/grade/label?batch=${PD_BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+      );
+      await act(async () => { openBtn?.click(); });
+      await flush(10);
+      for (let i = 0; i < 4; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+        );
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(6);
+      }
+
+      // 1) Renewal sees higher completion -> blocks
+      listMode = "high";
+      mockAuth.secret = "tok-acct-1-high";
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(8);
+      expect(container.textContent).toContain("This set changed or is no longer open for this account. Return to Labeling to reload.");
+
+      // 2) Second renewal temporarily shrinks total below seenHigh -> stays blocked
+      listMode = "shrink";
+      mockAuth.secret = "tok-acct-1-shrink";
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(8);
+
+      // 3) Reload inbox returns stale normal count (startCompleted / 50) -> MUST STAY BLOCKED (0 writes)
+      listMode = "normal";
+      const reloadBtn = container.querySelector('[data-testid="private-draft-reload-inbox"]') as HTMLButtonElement;
+      await act(async () => { reloadBtn.click(); });
+      await flush(10);
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(8);
+      expect(write).toHaveBeenCalledTimes(0);
+    }
+  });
 });
