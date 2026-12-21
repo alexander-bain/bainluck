@@ -525,7 +525,7 @@ final class DailyGameViewModel12619: ObservableObject {
                 || restoredAccountFetchedDayPT != day
                 || (completedTodayLocally && restoredAccountIncludesDayPT != day)
             if needsAccountRead {
-                _ = await restoreAccountResult(for: pack)
+                _ = await restoreAccountResult(for: pack, expectedPackVersion: edition?.packVersion)
             }
         } else {
             await reloadIfPacificDayChanged(date: date)
@@ -619,16 +619,26 @@ final class DailyGameViewModel12619: ObservableObject {
         }
     }
 
-    private func restoreAccountResult(for pack: DailyGamePack12619) async -> Bool {
+    private func restoreAccountResult(
+        for pack: DailyGamePack12619,
+        expectedPackVersion: String?
+    ) async -> Bool {
         let capturedLoadID = loadID
         while let owner = accountUserID {
             let response = try? await accountAPI.fetchAccountDaily15290(dayPT: pack.id)
-            guard loadID == capturedLoadID, edition?.pack.id == pack.id, !Task.isCancelled, !isPracticeReplay else { return false }
+            guard loadID == capturedLoadID,
+                  edition?.pack.id == pack.id,
+                  edition?.packVersion == expectedPackVersion,
+                  !Task.isCancelled,
+                  !isPracticeReplay else { return false }
             guard accountUserID == owner else { continue }
             guard let response else {
                 return false
             }
-            let restoredCompletion = response.dailyGame?.completion(for: pack)
+            let restoredCompletion = response.dailyGame?.completion(
+                for: pack,
+                expectedPackVersion: expectedPackVersion
+            )
             let serverClaimsToday = response.dailyPlayed == true || response.dailyGame != nil
             let unusableTodayGame = serverClaimsToday && restoredCompletion == nil
             applyAccountStats(from: response, defaultDayPT: pack.id, excludeUnusableToday: unusableTodayGame)
@@ -638,7 +648,8 @@ final class DailyGameViewModel12619: ObservableObject {
             }
             if result.clientGameId == DailyGameAccountSyncBuilder15290.stableClientGameId(dayPT: pack.id),
                let local = tracker.loadLocalCompletion(for: pack.id),
-               local.answers == saved.answers {
+               local.answers == saved.answers,
+               local.packVersion == saved.packVersion {
                 return false
             }
             restoredAccountGame = result
@@ -675,7 +686,13 @@ final class DailyGameViewModel12619: ObservableObject {
             playedPackVersion = loaded.packVersion
             let dayPT = loaded.pack.id
             lastAttemptedDayPT = loaded.day ?? dayPT
-            if restoreSavedCompletion, await restoreAccountResult(for: loaded.pack) {
+            if restoreSavedCompletion,
+               await restoreAccountResult(for: loaded.pack, expectedPackVersion: loaded.packVersion) {
+                return
+            }
+            guard loadID == request,
+                  edition?.pack.id == loaded.pack.id,
+                  edition?.packVersion == loaded.packVersion else {
                 return
             }
             if restoreSavedCompletion,

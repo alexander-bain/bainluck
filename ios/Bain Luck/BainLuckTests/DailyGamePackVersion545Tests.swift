@@ -1078,4 +1078,410 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         XCTAssertEqual(recorder.calls[1].submission.packVersion, "pv-displayed")
         XCTAssertFalse(store.hasSubmitted(groupCode: "mixed545gr", dayPT: "2026-12-21"))
     }
+
+    // MARK: - Coordinator 7908523434 / 7908586612 & Checker 7908681873 regressions
+
+    func testStaleCommitSendNameDoesNotSaveNameOrMarkAskAnsweredWithoutOrWithNewerSuccess() async {
+        // Case A: First commitSendName15642 superseded by load -> late nested 409 must not save name or mark ask answered.
+        let storeA = makeIsolatedStore()
+        let freshBoard = makeBoardResponse(groupCode: "stale545na", nickname: "FreshPlayer", packVersion: "pv-v2")
+        var contA: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
+        let vmA = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in freshBoard },
+            submitter: { _, _ in
+                try await withCheckedThrowingContinuation { cont in
+                    contA = cont
+                }
+            }
+        )
+
+        let staleTaskA = Task {
+            await vmA.commitSendName15642(
+                dayPT: "2026-12-21",
+                answers: [0, 1, 64],
+                stepTimes: [10, 12, 14],
+                incomingGroupCode: "stale545na",
+                rawName: "OldName",
+                store: storeA,
+                packVersion: "pv-v1"
+            )
+        }
+        await Task.yield()
+        await vmA.load(groupCode: "stale545na", day: "2026-12-21")
+        contA?.resume(
+            throwing: APIError.httpError(
+                statusCode: 409,
+                body: #"{"detail":{"reason":"daily_pack_changed","day":"2026-12-21","message":"Today's game was updated."}}"#
+            )
+        )
+        let resA = await staleTaskA.value
+        XCTAssertFalse(resA.posted)
+        XCTAssertFalse(resA.blockedByNameError)
+        XCTAssertNil(storeA.boardName, "Stale invalidated commitSendName15642 must not save OldName")
+        XCTAssertFalse(storeA.hasAnsweredSendNameAsk, "Stale invalidated commitSendName15642 must not mark ask answered")
+        XCTAssertFalse(vmA.lastSubmitWasPackChanged)
+        XCTAssertNil(vmA.submissionError)
+        XCTAssertEqual(vmA.state, .loaded(freshBoard))
+
+        // Case B: Newer successful commitSendName15642 completes before the stale reply arrives.
+        let storeB = makeIsolatedStore()
+        let newerBoard = makeBoardResponse(groupCode: "stale545nb", nickname: "NewName", entryId: 888, packVersion: "pv-v2")
+        var callB = 0
+        var contB: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
+        let vmB = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in freshBoard },
+            submitter: { _, _ in
+                callB += 1
+                if callB == 1 {
+                    return try await withCheckedThrowingContinuation { cont in
+                        contB = cont
+                    }
+                }
+                return newerBoard
+            }
+        )
+
+        let staleTaskB = Task {
+            await vmB.commitSendName15642(
+                dayPT: "2026-12-21",
+                answers: [0, 1, 64],
+                stepTimes: [10, 12, 14],
+                incomingGroupCode: "stale545nb",
+                rawName: "OldName",
+                store: storeB,
+                packVersion: "pv-v1"
+            )
+        }
+        await Task.yield()
+        let newerRes = await vmB.commitSendName15642(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "stale545nb",
+            rawName: "NewName",
+            store: storeB,
+            packVersion: "pv-v2"
+        )
+        XCTAssertTrue(newerRes.posted)
+        XCTAssertEqual(storeB.boardName, "NewName")
+
+        contB?.resume(
+            throwing: APIError.httpError(
+                statusCode: 409,
+                body: #"{"detail":{"reason":"daily_pack_changed","day":"2026-12-21","message":"Today's game was updated."}}"#
+            )
+        )
+        let staleResB = await staleTaskB.value
+        XCTAssertFalse(staleResB.posted)
+        XCTAssertEqual(storeB.boardName, "NewName", "Late stale reply must not clobber newer saved name")
+        XCTAssertEqual(vmB.state, .loaded(newerBoard), "Late stale reply must not clobber newer board")
+        XCTAssertFalse(vmB.lastSubmitWasPackChanged)
+        XCTAssertNil(vmB.submissionError)
+    }
+
+    func testReadBeforeSubmitKeepsNewerSubmittedBoardInBothCompletionOrders() async {
+        let olderBoard = makeBoardResponse(groupCode: "order545gr", nickname: "EarlierPlayer", entryId: 10, packVersion: "pv-v2")
+        let submittedBoard = DailyGameGroupBoardResponse12619(
+            day: "2026-12-21",
+            editionCode: "2026-12-21",
+            groupCode: "order545gr",
+            entries: olderBoard.entries + [
+                DailyGameGroupBoardEntry12619(
+                    entryId: 11,
+                    nickname: "NewEntry",
+                    answers: [0, 1, 64],
+                    stepTimes: [10, 12, 14],
+                    points: 180,
+                    totalTimeSeconds: 36
+                )
+            ],
+            entryId: 11,
+            entryKey: "key-11",
+            packVersion: "pv-v2"
+        )
+
+        // Order 1: GET starts first, POST finishes first, older GET returns last -> newer board stays.
+        var getCont: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
+        let vm1 = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in
+                try await withCheckedThrowingContinuation { cont in
+                    getCont = cont
+                }
+            },
+            submitter: { _, _ in submittedBoard }
+        )
+        let getTask = Task { await vm1.load(groupCode: "order545gr", day: "2026-12-21") }
+        await Task.yield()
+        let posted1 = await vm1.submit(
+            groupCode: "order545gr",
+            submission: DailyGameGroupEntrySubmission12619(
+                day: "2026-12-21",
+                nickname: "NewEntry",
+                answers: [0, 1, 64],
+                stepTimes: [10, 12, 14],
+                packVersion: "pv-v2"
+            )
+        )
+        XCTAssertTrue(posted1)
+        XCTAssertEqual(vm1.state, .loaded(submittedBoard))
+        getCont?.resume(returning: olderBoard)
+        await getTask.value
+        XCTAssertEqual(vm1.state, .loaded(submittedBoard), "Older in-flight GET must not overwrite newer submitted board")
+        XCTAssertFalse(vm1.isRefreshing)
+
+        // Order 2: GET finishes first, POST finishes second -> newer board stays.
+        let vm2 = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in olderBoard },
+            submitter: { _, _ in submittedBoard }
+        )
+        await vm2.load(groupCode: "order545gr", day: "2026-12-21")
+        let posted2 = await vm2.submit(
+            groupCode: "order545gr",
+            submission: DailyGameGroupEntrySubmission12619(
+                day: "2026-12-21",
+                nickname: "NewEntry",
+                answers: [0, 1, 64],
+                stepTimes: [10, 12, 14],
+                packVersion: "pv-v2"
+            )
+        )
+        XCTAssertTrue(posted2)
+        XCTAssertEqual(vm2.state, .loaded(submittedBoard))
+    }
+
+    func testAccountRestoreRequiresMatchingPackVersionAndPreservesPartialAndHistory() async throws {
+        let packB = DailyGamePack12619(
+            id: "2026-12-21",
+            code: "2026-12-21",
+            asOf: "2026-12-21T09:00:00Z",
+            perRound: 1,
+            steps: makeThreeCardPack().steps,
+            coinTaps: [0, 1, nil],
+            topics: makeThreeCardPack().topics,
+            cards: [
+                DailyGameCard12619(
+                    id: "inv-c1",
+                    kind: .side,
+                    topic: "Sports",
+                    emoji: "🏀",
+                    prompt: "Invented side card one revised",
+                    short: "Inv1",
+                    context: "Invented context",
+                    answer: 1,
+                    tapOptions: makeThreeCardPack().cards[0].tapOptions
+                ),
+                DailyGameCard12619(
+                    id: "inv-c2",
+                    kind: .side,
+                    topic: "News",
+                    emoji: "🗞️",
+                    prompt: "Invented side card two revised",
+                    short: "Inv2",
+                    context: "Invented context",
+                    answer: 0,
+                    tapOptions: makeThreeCardPack().cards[1].tapOptions
+                ),
+                DailyGameCard12619(
+                    id: "inv-c3",
+                    kind: .chance,
+                    topic: "Tech",
+                    emoji: "💻",
+                    prompt: "Invented slider card three revised",
+                    short: "Inv3",
+                    context: "Invented context",
+                    answer: 10
+                ),
+            ]
+        )
+
+        // Verify builder encodes pack_version inside meta_json with zero top-level extra fields.
+        let payload = DailyGameAccountSyncBuilder15290.buildDailyPayload(
+            pack: packB,
+            dayPT: "2026-12-21",
+            answers: [1, 0, 10],
+            stepTimes: [5, 5, 5],
+            boardEntryId: nil,
+            groupCode: nil,
+            source: "live",
+            packVersion: "pv-v2"
+        )
+        let enc = JSONEncoder()
+        enc.keyEncodingStrategy = .convertToSnakeCase
+        let dict = try XCTUnwrap(JSONSerialization.jsonObject(with: try enc.encode(payload)) as? [String: Any])
+        XCTAssertNil(dict["pack_version"])
+        XCTAssertEqual((dict["meta_json"] as? [String: Any])?["pack_version"] as? String, "pv-v2")
+
+        let makeAccountJSON: (String?) -> Data = { metaVersion in
+            let metaField = metaVersion.map { #""pack_version":"\#($0)","group_code":null"# } ?? #""group_code":null"#
+            return Data(#"""
+            {
+              "day_pt": "2026-12-21",
+              "daily_played": true,
+              "daily_days_played": 4,
+              "daily_streak": 3,
+              "daily_game": {
+                "day_pt": "2026-12-21",
+                "client_game_id": "web-daily-2026-12-21",
+                "edition_code": "2026-12-21",
+                "board_entry_id": 55,
+                "step_times": [5, 5, 5],
+                "meta_json": { \#(metaField) },
+                "answers": [
+                  {"card_index": 0, "card_id": "inv-c1", "guess_value": 0},
+                  {"card_index": 1, "card_id": "inv-c2", "guess_value": 1},
+                  {"card_index": 2, "card_id": "inv-c3", "guess_value": 64}
+                ]
+              }
+            }
+            """#.utf8)
+        }
+
+        let editionB = DailyGameEdition12619(
+            day: "2026-12-21",
+            todayDay: "2026-12-21",
+            isToday: true,
+            editionCode: "2026-12-21",
+            frozenAt: "2026-12-21T09:00:00Z",
+            pack: packB,
+            packVersion: "pv-v2"
+        )
+
+        // Both mismatched ("pv-v1") and missing (nil) account games must NOT displace packB's partial.
+        for badVersion in ["pv-v1", nil] as [String?] {
+            let tracker = makeIsolatedTracker()
+            tracker.saveInProgress(
+                DailyGameReturnPing12619.CompletionSnapshot(
+                    dayPT: "2026-12-21",
+                    answers: [1],
+                    timedOutIndices: [],
+                    stepTimes: [4, 0, 0],
+                    packVersion: "pv-v2"
+                ),
+                cardIDs: packB.cards.map(\.id)
+            )
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [Call545AccountOrigin.self]
+            Call545AccountOrigin.handler = { _ in (200, makeAccountJSON(badVersion)) }
+            let api = APIClient(session: URLSession(configuration: config))
+
+            let vm = DailyGameViewModel12619(loader: { editionB }, tracker: tracker, runClockLoop: false)
+            await vm.refreshForPlayDoor(accountUserID: "user-545", api: api)
+            XCTAssertNotEqual(vm.phase, .finished, "Unverified/mismatched account game (\(badVersion ?? "nil")) must not displace B partial")
+            XCTAssertEqual(vm.answers, [1])
+            XCTAssertEqual(vm.playedPackVersion, "pv-v2")
+            XCTAssertEqual(vm.restoredAccountDaysPlayed, 3, "Prior days history preserved without counting unverified today")
+        }
+
+        // Control: matching meta_json.pack_version == "pv-v2" restores cleanly.
+        let matchTracker = makeIsolatedTracker()
+        let matchConfig = URLSessionConfiguration.ephemeral
+        matchConfig.protocolClasses = [Call545AccountOrigin.self]
+        Call545AccountOrigin.handler = { _ in (200, makeAccountJSON("pv-v2")) }
+        let matchAPI = APIClient(session: URLSession(configuration: matchConfig))
+        let matchVM = DailyGameViewModel12619(loader: { editionB }, tracker: matchTracker, runClockLoop: false)
+        await matchVM.refreshForPlayDoor(accountUserID: "user-545", api: matchAPI)
+        XCTAssertEqual(matchVM.phase, .finished)
+        XCTAssertEqual(matchVM.playedPackVersion, "pv-v2")
+        XCTAssertEqual(matchVM.restoredAccountDaysPlayed, 4)
+    }
+
+    func testLateAccountReadAfterPacificRolloverDoesNotLoadOldDayPartialUnderNewDay() async {
+        let tracker = makeIsolatedTracker()
+        let packA = makeThreeCardPack(day: "2026-12-20")
+        let editionA = DailyGameEdition12619(
+            day: "2026-12-20",
+            todayDay: "2026-12-20",
+            isToday: true,
+            editionCode: "2026-12-20",
+            frozenAt: "2026-12-20T08:00:00Z",
+            pack: packA,
+            packVersion: "pv-a"
+        )
+        let editionB = makeEdition(day: "2026-12-21", packVersion: "pv-b")
+        // Save a partial run on day A.
+        tracker.saveInProgress(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: "2026-12-20",
+                answers: [0],
+                timedOutIndices: [],
+                stepTimes: [5, 0, 0],
+                packVersion: "pv-a"
+            ),
+            cardIDs: packA.cards.map(\.id)
+        )
+
+        let gateA = DispatchSemaphore(value: 0)
+        let enteredA = DispatchSemaphore(value: 0)
+        let holdLock = NSLock()
+        var didHoldA = false
+        var loadCall = 0
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Call545AccountOrigin.self]
+        Call545AccountOrigin.handler = { req in
+            let day = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "day" })?.value
+            if day == "2026-12-20" {
+                let shouldHold: Bool = {
+                    holdLock.lock()
+                    defer { holdLock.unlock() }
+                    guard !didHoldA else { return false }
+                    didHoldA = true
+                    return true
+                }()
+                if shouldHold {
+                    enteredA.signal()
+                    _ = gateA.wait(timeout: .now() + 5)
+                }
+            }
+            return (200, Data(#"{"day_pt":"\#(day ?? "")","daily_played":false,"daily_days_played":0,"daily_streak":0}"#.utf8))
+        }
+        let api = APIClient(session: URLSession(configuration: config))
+
+        let vm = DailyGameViewModel12619(
+            loader: {
+                loadCall += 1
+                return loadCall == 1 ? editionA : editionB
+            },
+            tracker: tracker,
+            runClockLoop: false
+        )
+        let df = ISO8601DateFormatter()
+        let dateA = df.date(from: "2026-12-20T20:00:00Z")!
+        let dateB = df.date(from: "2026-12-21T09:00:00Z")!
+
+        let taskA = Task { await vm.refreshForPlayDoor(accountUserID: "user-roll", date: dateA, api: api) }
+        let waitResult = await Task.detached { enteredA.wait(timeout: .now() + 5) }.value
+        XCTAssertEqual(waitResult, .success, "Day A account read must be held before advancing to day B")
+        // Advance PT day to B and finish loading B while A's account read is still held.
+        await vm.refreshForPlayDoor(accountUserID: "user-roll", date: dateB, api: api)
+        XCTAssertEqual(vm.edition?.pack.id, "2026-12-21")
+        XCTAssertEqual(vm.playedPackVersion, "pv-b")
+        XCTAssertTrue(vm.answers.isEmpty)
+
+        // Release day A's held account read; outer load(A) must NOT restore A's partial under B.
+        gateA.signal()
+        await taskA.value
+        XCTAssertEqual(vm.edition?.pack.id, "2026-12-21")
+        XCTAssertEqual(vm.playedPackVersion, "pv-b")
+        XCTAssertTrue(vm.answers.isEmpty, "Late account read after PT rollover must not load day A partial under day B")
+    }
+}
+
+private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, Data))?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let (status, body) = Self.handler?(request) ?? (404, Data())
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: status,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
