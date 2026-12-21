@@ -4757,6 +4757,153 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             }
         }
     }
+
+    func testCachedReturnToGroupBAfterFailedGroupARefreshStaysClear545() async {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func inc() { lock.lock(); value += 1; lock.unlock() }
+            func get() -> Int { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        final class Flag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = false
+            func set(_ v: Bool) { lock.lock(); value = v; lock.unlock() }
+            func get() -> Bool { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var entered = false
+            private var released = false
+            private var enterCont: CheckedContinuation<Void, Never>?
+            private var releaseCont: CheckedContinuation<Void, Never>?
+            func markEntered() {
+                lock.lock()
+                entered = true
+                let c = enterCont
+                enterCont = nil
+                lock.unlock()
+                c?.resume()
+            }
+            func waitEntered() async {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    if entered { lock.unlock(); cont.resume() }
+                    else { enterCont = cont; lock.unlock() }
+                }
+            }
+            func release() {
+                lock.lock()
+                released = true
+                let c = releaseCont
+                releaseCont = nil
+                lock.unlock()
+                c?.resume()
+            }
+            func waitRelease() async {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    if released { lock.unlock(); cont.resume() }
+                    else { releaseCont = cont; lock.unlock() }
+                }
+            }
+        }
+
+        let dayPT = "2026-12-21"
+        let groupA = "cache545a"
+        let groupB = "cache545b"
+        func makeEntry(id: Int, name: String, points: Int, steps: [Int]) -> DailyGamePublicBoardEntry12619 {
+            DailyGamePublicBoardEntry12619(
+                entryId: id, rank: 1, nickname: name, points: points,
+                stepPoints: steps, stepLabels: ["Easy", "Med", "Hard"], totalTimeSeconds: 30
+            )
+        }
+        let peer = makeEntry(id: 909, name: "Mina", points: 80, steps: [20, 30, 30])
+        let driftedA = makeEntry(id: 101, name: "SoraA", points: 999, steps: [30, 30, 40])
+
+        for order in ["A_first", "B_first"] {
+            let store = makeIsolatedStore()
+            store.saveConfirmedSelfSnapshot(
+                DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                    groupCode: groupA, day: dayPT, packVersion: "pv-1",
+                    entryId: 101, nickname: "SoraA", points: 100, stepPoints: [30, 30, 40]
+                )
+            )
+            store.saveConfirmedSelfSnapshot(
+                DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                    groupCode: groupB, day: dayPT, packVersion: "pv-1",
+                    entryId: 202, nickname: "SoraB", points: 120, stepPoints: [40, 40, 40]
+                )
+            )
+            let gate = Gate()
+            let failA = Flag()
+            let bReads = Counter()
+            let vm = DailyGamePublicBoardViewModel12619(
+                loader: { _, _, _, entryId in
+                    if entryId == 101 {
+                        if failA.get() {
+                            throw URLError(.notConnectedToInternet)
+                        }
+                        if order == "B_first" {
+                            gate.markEntered()
+                            await gate.waitRelease()
+                        }
+                        return DailyGamePublicBoardResponse12619(
+                            day: dayPT, editionCode: dayPT, totalCount: 2, page: 1, totalPages: 1,
+                            entries: [peer], me: driftedA
+                        )
+                    }
+                    bReads.inc()
+                    // Successful B read with no self row or matching entry (clear and cached).
+                    return DailyGamePublicBoardResponse12619(
+                        day: dayPT, editionCode: dayPT, totalCount: 1, page: 1, totalPages: 1,
+                        entries: [peer], me: nil
+                    )
+                },
+                snapshotStore: store
+            )
+
+            if order == "A_first" {
+                vm.setActiveGroupCode545(groupA, day: dayPT, entryId: 101)
+                await vm.load(day: dayPT, page: 1, entryId: 101, groupCode: groupA)
+                vm.setActiveGroupCode545(groupB, day: dayPT, entryId: 202)
+                await vm.load(day: dayPT, page: 1, entryId: 202, groupCode: groupB)
+            } else {
+                vm.setActiveGroupCode545(groupA, day: dayPT, entryId: 101)
+                let taskA = Task { await vm.load(day: dayPT, page: 1, entryId: 101, groupCode: groupA) }
+                await gate.waitEntered()
+                vm.setActiveGroupCode545(groupB, day: dayPT, entryId: 202)
+                await vm.load(day: dayPT, page: 1, entryId: 202, groupCode: groupB)
+                gate.release()
+                await taskA.value
+            }
+
+            XCTAssertTrue(vm.hasConflict545(day: dayPT, groupCode: groupA), "\(order): A must hold conflict")
+            XCTAssertFalse(vm.hasConflict545(day: dayPT, groupCode: groupB), "\(order): B must be clear before returning to A")
+
+            // Return to A and fail A's refresh.
+            failA.set(true)
+            vm.setActiveGroupCode545(groupA, day: dayPT, entryId: 101)
+            await vm.load(day: dayPT, page: 1, entryId: 101, groupCode: groupA)
+            XCTAssertTrue(vm.hasConflict545(day: dayPT, groupCode: groupA), "\(order): failed A refresh must keep A's conflict")
+
+            // Reactivate B and call loadIfNeeded (cache hit — zero new reads).
+            let bReadsBeforeCacheHit = bReads.get()
+            vm.setActiveGroupCode545(groupB, day: dayPT, entryId: 202)
+            await vm.loadIfNeeded(day: dayPT, page: 1, entryId: 202, groupCode: groupB)
+            XCTAssertEqual(bReads.get(), bReadsBeforeCacheHit, "\(order): loadIfNeeded must hit cache without a new B read")
+            XCTAssertFalse(vm.lastLoadDetectedConflict545, "\(order): cached B must not inherit A's lastLoadDetectedConflict545")
+            XCTAssertFalse(vm.hasConflict545(day: dayPT, groupCode: groupB), "\(order): cached B must stay clear after failed A refresh")
+            XCTAssertNotEqual(vm.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage, "\(order): cached B must not show A's pack-changed warning")
+            XCTAssertTrue(vm.hasConflict545(day: dayPT, groupCode: groupA), "\(order): A must retain its conflict")
+
+            // Explicit B read keeps B clear and A conflicted.
+            await vm.load(day: dayPT, page: 1, entryId: 202, groupCode: groupB)
+            XCTAssertEqual(bReads.get(), bReadsBeforeCacheHit + 1, "\(order): explicit load must read B once")
+            XCTAssertFalse(vm.hasConflict545(day: dayPT, groupCode: groupB), "\(order): explicit B read stays clear")
+            XCTAssertTrue(vm.hasConflict545(day: dayPT, groupCode: groupA), "\(order): explicit B read preserves A's conflict")
+        }
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {

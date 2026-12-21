@@ -41,6 +41,15 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         activeGroupCode545 = groupCode
         activeEntryId545 = entryId
         hasExplicitActiveGroup545 = true
+        let conflictDay = (day?.isEmpty == false ? day : nil) ?? trackedDay
+        if let conflictDay, !conflictDay.isEmpty {
+            let groupConflicted = conflictedDayGroups545.contains("\(conflictDay)|\(groupCode ?? "")")
+                || conflictedDayGroups545.contains("\(conflictDay)|")
+            lastLoadDetectedConflict545 = groupConflicted
+            if !groupConflicted && refreshError == DailyGameGroupBoardViewModel12619.dailyPackChangedMessage {
+                refreshError = nil
+            }
+        }
         if let day, !day.isEmpty {
             reconcileLoadedBoardWithSnapshots(
                 day: day,
