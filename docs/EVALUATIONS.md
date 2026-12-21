@@ -55,9 +55,9 @@ See [`docs/discovery-and-combinations-program.md`](discovery-and-combinations-pr
 
 - **Permissive atom pool.** Search the full open catalog (`binary_market`, `field_market`, and individual `field_outcome_leg` atoms) rather than pre-cutting to short `"Will"` titles or a high-volume subset—keeping multi-outcome field legs, `<5%` iconic longshots, and low-rank sleepers eligible for both standalone discovery and pairing.
 - **Stage 0 anti-redundancy quotient.** Before any relational generator proposes a pair, collapse equivalent twins, entailed ladder rungs, and duplicate phrasings so combination budgets buy genuinely distinct juxtapositions rather than mirrors of one outcome.
-- **Alias-aware cluster splitting.** Resolve name aliases into connected `story_cluster_id` components across both the 5-Fold Cluster-CV development pool (85%) and the sealed Cluster Vault (15%), eliminating the alias double-counting risk identified in Call 462.
-- **Continuous repeatability and trait gating.** Evaluate continuous `0–4` anchored psychometric traits and `unaided_prior_p` with **Spearman $\rho$** and **Quadratic Weighted Kappa (QWK)** rather than a brittle 95% binary exact-match bar, tracking rerun drift separately from agreement with human labels.
-- **Prospective pre-offer forecast logging.** Freeze each model's predictions, probabilities, and W1 5-button forecast vector (`prospective_predictions`, SHA-256 manifest-locked) *before* any card is offered for human grading, keeping retrieval lift, ranking lift, and presentation lift cleanly separated.
+- **Alias-aware cluster splitting.** Inherit prior split assignments, quarantine stories connected to the vault and check both sides of every preference. Fit B2 within each training fold before using its raw logit in E1.
+- **Continuous repeatability and trait gating.** Require 200 matched development stories, Spearman correlation of at least 0.72 and quadratic weighted kappa of at least 0.70 per field. Keep partially observed traits out of scoring. Source-family retrieval tests measure relatedness separately from human judgments.
+- **Prospective pre-offer forecasts.** Bind each prediction and the exact ordered display in a SHA-256 manifest before the first offer. Keep W1 rubric checks distinct from calibrated probabilities. Compare one grader’s first answers on the same eligible pool. Show distinct list sizes, shared hits and discordant counts. Test retrieval, ranking and presentation separately.
 
 ## The rest of the scorecard
 

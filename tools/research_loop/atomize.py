@@ -17,15 +17,19 @@ from __future__ import annotations
 
 import collections
 import datetime
+import hashlib
 import json
 import math
 import re
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from .schema import init_warehouse, sha256_file, sha256_text
+from .checkpoints import StageError, warehouse_path
+from .schema import init_warehouse, sha256_file, sha256_json, sha256_text
+from .split_guard import subject_key
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2] / "backend"
 if str(_BACKEND_DIR) not in sys.path:
@@ -231,6 +235,12 @@ class _UnionFind:
         self.parent = list(range(n))
         self.rank = [0] * n
 
+    def add(self) -> int:
+        pos = len(self.parent)
+        self.parent.append(pos)
+        self.rank.append(0)
+        return pos
+
     def find(self, x: int) -> int:
         p = self.parent
         while p[x] != x:
@@ -410,14 +420,136 @@ def _trigrams_for_text(norm_text: str) -> frozenset[str]:
     return frozenset(f"{toks[i]} {toks[i+1]} {toks[i+2]}" for i in range(len(toks) - 2))
 
 
+def _identity_digests(atom):
+    """Use the same normalized wording and subject keys as scoring and admission."""
+    from .single_engine import normalized_text
+
+    for field, value in (
+        ("atom", atom["atom_id"]),
+        ("venue", [atom["source"], atom["external_id"]]),
+        ("parent", atom["parent_group_id"]),
+        ("twin", atom["twin_equivalence_id"]),
+        ("entailment", atom["entailment_group_id"]),
+        ("alias", subject_key(atom["alias_subject_id"])),
+        ("wording", normalized_text(atom["canonical_proposition"])),
+    ):
+        if value:
+            yield bytes.fromhex(sha256_json([field, value]))
+
+
+def _registry_digest(conn):
+    digest = hashlib.sha256()
+    for row in conn.execute(
+        "SELECT snapshot_id,atom_id,story_cluster_id,cv_fold,is_sealed_eval FROM market_atoms ORDER BY atom_id"
+    ):
+        digest.update(json.dumps(tuple(row)).encode())
+    for key, cluster, fold, sealed in conn.execute(
+        "SELECT identity_digest,story_cluster_id,cv_fold,is_sealed_eval FROM story_membership ORDER BY identity_digest"
+    ):
+        digest.update(key)
+        digest.update(json.dumps([cluster, fold, sealed]).encode())
+    return digest.hexdigest()
+
+
+def _inherit_splits(path, uf, positions, as_of):
+    """Only read opaque membership and structural metadata from the prior inventory."""
+    with closing(
+        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    ) as conn:
+        conn.execute("BEGIN")
+        snapshot = conn.execute(
+            "SELECT snapshot_id, exported_at FROM catalog_snapshots"
+        ).fetchall()
+        previous_time = _parse_dt(snapshot[0][1]) if len(snapshot) == 1 else None
+        if previous_time is None or previous_time > as_of:
+            raise StageError("Require a single predecessor no later than this snapshot")
+        receipt = conn.execute(
+            "SELECT value_json FROM run_metadata WHERE key='story_membership_v1'"
+        ).fetchone()
+        if not receipt or json.loads(receipt[0]) != _registry_digest(conn):
+            raise StageError("Missing or invalid predecessor split registry")
+        previous = {}
+        for key, cid, fold, sealed in conn.execute(
+            "SELECT identity_digest,story_cluster_id,cv_fold,is_sealed_eval FROM story_membership"
+        ):
+            if cid not in previous:
+                previous[cid] = (uf.add(), fold, sealed)
+            pos, stored_fold, stored_seal = previous[cid]
+            if (stored_fold, stored_seal) != (fold, sealed):
+                raise StageError("Inconsistent prior story assignment")
+            positions[key] = pos
+        if not previous:
+            raise StageError("Empty predecessor split registry")
+        for cid, fold, sealed in conn.execute(
+            "SELECT DISTINCT story_cluster_id,cv_fold,is_sealed_eval FROM market_atoms"
+        ):
+            if cid not in previous or previous[cid][1:] != (fold, sealed):
+                raise StageError(
+                    "Predecessor inventory no longer matches its split registry"
+                )
+        return snapshot[0][0], previous
+
+
+def _assign_stories(atoms, mkt_indices, uf, prior_warehouse, as_of):
+    """Keep historical components connected even if their old bridge disappears."""
+    positions = {}
+    predecessor, previous = None, {}
+    if prior_warehouse is not None:
+        predecessor, previous = _inherit_splits(prior_warehouse, uf, positions, as_of)
+
+    market_position = {
+        atoms[idx]["market_id"]: pos for pos, idx in enumerate(mkt_indices)
+    }
+    for atom in atoms:
+        pos = market_position[atom["market_id"]]
+        for key in _identity_digests(atom):
+            uf.union(pos, positions.setdefault(key, pos))
+
+    # Several previous components may merge only if their original folds agree.
+    # Reject a bridge before any writes. This includes a dev/vault collision.
+    splits = {}
+    for cid, (pos, fold, sealed) in sorted(previous.items()):
+        root = uf.find(pos)
+        assigned = splits.setdefault(root, (cid, fold, sealed))
+        if assigned[1:] != (fold, sealed):
+            raise StageError("New identity connects incompatible previous splits")
+
+    anchors = {}
+    for pos, idx in enumerate(mkt_indices):
+        root = uf.find(pos)
+        aid = atoms[idx]["atom_id"]
+        anchors[root] = min(anchors.get(root, aid), aid)
+    for root, anchor in anchors.items():
+        if root not in splits:
+            cid = f"cl_{sha256_text(anchor)[:12]}"
+            splits[root] = (cid, *_cluster_split(cid))
+    for atom in atoms:
+        root = uf.find(market_position[atom["market_id"]])
+        atom["story_cluster_id"], atom["cv_fold"], atom["is_sealed_eval"] = splits[root]
+
+    # The full historical map survives absences and later reappearances.
+    rows = ((key, *splits[uf.find(pos)]) for key, pos in positions.items())
+    return predecessor, rows
+
+
 def atomize_catalog(
     catalog_db_path: Path,
     warehouse_db_path: Path,
     *,
     as_of_iso: str = "2026-12-19T23:22:55+00:00",
     gemini_traits_by_title: dict[str, dict[str, float]] | None = None,
+    prior_warehouse: Path | None = None,
 ) -> dict[str, Any]:
-    """Read the full SQLite catalog and emit market_atoms + cached atom_semantics."""
+    """Create one immutable inventory. Supply its predecessor to carry earlier splits.
+
+    The only transitive state carried over is opaque identity membership. The
+    predecessor is never mutated or used to initialize a new spend allowance.
+    """
+    warehouse_db_path = warehouse_path(warehouse_db_path)
+    if prior_warehouse is not None:
+        prior_warehouse = warehouse_path(prior_warehouse)
+        if warehouse_db_path == prior_warehouse:
+            raise StageError("Use a fresh destination for a successor snapshot")
     as_of_dt = _parse_dt(as_of_iso)
     if as_of_dt is None:
         raise ValueError(f"Invalid as_of_iso: {as_of_iso!r}")
@@ -426,7 +558,7 @@ def atomize_catalog(
     cat_sha = sha256_file(catalog_db_path)
     snapshot_id = f"snap_{cat_sha[:12]}"
 
-    cat = sqlite3.connect(str(catalog_db_path))
+    cat = sqlite3.connect(catalog_db_path.resolve().as_uri() + "?mode=ro", uri=True)
     cat.row_factory = sqlite3.Row
     try:
         mcols = {r[1] for r in cat.execute("PRAGMA table_info(markets)").fetchall()}
@@ -706,34 +838,11 @@ def atomize_catalog(
     # Fast Union-Find story clustering over market-level atoms (legs inherit parent market cluster).
     mkt_indices = [i for i, a in enumerate(atoms) if a["atom_kind"] in ("binary_market", "field_market")]
     uf = _UnionFind(len(mkt_indices))
-    by_twin: dict[str, int] = {}
-    by_entail: dict[str, int] = {}
-    by_group: dict[str, int] = {}
     trigram_sets: list[frozenset[str]] = []
     trigram_index: dict[tuple[str, str], list[int]] = collections.defaultdict(list)
 
     for pos, a_idx in enumerate(mkt_indices):
         a = atoms[a_idx]
-        tid = a["twin_equivalence_id"]
-        if tid in by_twin:
-            uf.union(pos, by_twin[tid])
-        else:
-            by_twin[tid] = pos
-
-        eid = a["entailment_group_id"]
-        if eid in by_entail:
-            uf.union(pos, by_entail[eid])
-        else:
-            by_entail[eid] = pos
-
-        gid = a["parent_group_id"]
-        if gid:
-            # Skip single-market Kalshi auto-groups equal to external_id (no extra merging needed)
-            if gid in by_group:
-                uf.union(pos, by_group[gid])
-            else:
-                by_group[gid] = pos
-
         tgs = _trigrams_for_text(a["_cluster_norm"])
         trigram_sets.append(tgs)
         cat_k = a["_cluster_cat"]
@@ -758,41 +867,13 @@ def atomize_catalog(
                 if inter * 5 >= 3 * (len(su) + len(sv) - inter):  # Jaccard >= 0.60
                     uf.union(u, v)
 
-    # Canonical cluster IDs based on smallest atom_id in each connected component.
-    comp_anchor: dict[int, str] = {}
-    for pos, a_idx in enumerate(mkt_indices):
-        root = uf.find(pos)
-        aid = atoms[a_idx]["atom_id"]
-        if root not in comp_anchor or aid < comp_anchor[root]:
-            comp_anchor[root] = aid
-
-    market_id_to_cluster: dict[int, tuple[str, int | None, int]] = {}
-    cluster_split_cache: dict[str, tuple[int | None, int]] = {}
-    distinct_clusters: set[str] = set()
-    sealed_clusters: set[str] = set()
-
-    for pos, a_idx in enumerate(mkt_indices):
-        a = atoms[a_idx]
-        root = uf.find(pos)
-        cid = f"cl_{sha256_text(comp_anchor[root])[:12]}"
-        if cid not in cluster_split_cache:
-            cluster_split_cache[cid] = _cluster_split(cid)
-        fold, sealed = cluster_split_cache[cid]
-        a["story_cluster_id"] = cid
-        a["cv_fold"] = fold
-        a["is_sealed_eval"] = sealed
-        market_id_to_cluster[int(a["market_id"])] = (cid, fold, sealed)
-        distinct_clusters.add(cid)
-        if sealed:
-            sealed_clusters.add(cid)
-
-    # Legs inherit parent market cluster & split.
-    for a in atoms:
-        if a["atom_kind"] == "field_outcome_leg":
-            cid, fold, sealed = market_id_to_cluster[int(a["market_id"])]
-            a["story_cluster_id"] = cid
-            a["cv_fold"] = fold
-            a["is_sealed_eval"] = sealed
+    if not mkt_indices:
+        raise StageError("Cannot commit an empty inventory")
+    predecessor, membership = _assign_stories(
+        atoms, mkt_indices, uf, prior_warehouse, as_of_dt
+    )
+    distinct_clusters = {a["story_cluster_id"] for a in atoms}
+    sealed_clusters = {a["story_cluster_id"] for a in atoms if a["is_sealed_eval"]}
 
     # Persist into warehouse SQLite.
     conn = init_warehouse(warehouse_db_path)
@@ -843,9 +924,33 @@ def atomize_catalog(
                 )
 
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if any(
+                conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+                for table in (
+                    "catalog_snapshots",
+                    "market_atoms",
+                    "atom_semantics",
+                    "unified_judgments",
+                    "prospective_predictions",
+                    "spend_ledger",
+                )
+            ):
+                raise StageError(
+                    "Immutable inventory. Use a new warehouse and prior_warehouse"
+                )
+            conn.execute("""CREATE TABLE story_membership (
+                identity_digest BLOB PRIMARY KEY CHECK(length(identity_digest)=32),
+                story_cluster_id TEXT NOT NULL,
+                cv_fold INTEGER,
+                is_sealed_eval INTEGER NOT NULL,
+                CHECK ((is_sealed_eval=1 AND cv_fold IS NULL) OR
+                       (is_sealed_eval=0 AND cv_fold IS NOT NULL AND cv_fold BETWEEN 0 AND 4))
+            ) WITHOUT ROWID""")
+            conn.executemany("INSERT INTO story_membership VALUES(?,?,?,?)", membership)
             conn.execute(
                 """
-                INSERT OR REPLACE INTO catalog_snapshots
+                INSERT INTO catalog_snapshots
                 (snapshot_id, exported_at, source_db_sha256, total_markets, total_outcomes, notes)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
@@ -859,13 +964,13 @@ def atomize_catalog(
                 ),
             )
             conn.executemany(
-                f"INSERT OR REPLACE INTO market_atoms({','.join(atom_cols)}) VALUES({atom_placeholders})",
+                f"INSERT INTO market_atoms({','.join(atom_cols)}) VALUES({atom_placeholders})",
                 [tuple(a[c] for c in atom_cols) for a in atoms],
             )
             if sem_rows:
                 conn.executemany(
                     """
-                    INSERT OR REPLACE INTO atom_semantics(
+                    INSERT INTO atom_semantics(
                         atom_id, model_version,
                         familiarity_score, stakes_score, novelty_score, curiosity_score,
                         conversation_score, intuition_score, specificity_score, surprise_score,
@@ -900,8 +1005,17 @@ def atomize_catalog(
                 "used_feed_market_quality": _HAS_FMQ,
             }
             now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            if predecessor is not None:
+                conn.execute(
+                    "INSERT INTO run_metadata VALUES(?,?,?)",
+                    ("prior_snapshot_id", json.dumps(predecessor), now_iso),
+                )
             conn.execute(
-                "INSERT OR REPLACE INTO run_metadata(key, value_json, updated_at) VALUES(?, ?, ?)",
+                "INSERT INTO run_metadata VALUES(?,?,?)",
+                ("story_membership_v1", json.dumps(_registry_digest(conn)), now_iso),
+            )
+            conn.execute(
+                "INSERT INTO run_metadata(key, value_json, updated_at) VALUES(?, ?, ?)",
                 ("atomize_summary", json.dumps(summary, sort_keys=True), now_iso),
             )
         return summary

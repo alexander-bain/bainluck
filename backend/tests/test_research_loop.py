@@ -31,7 +31,6 @@ from tools.research_loop.combo_engine import (
 from tools.research_loop.eval_harness import (
     exact_discordant_permutation_test,
     hajek_ipw_estimate,
-    run_single_cv_benchmark,
 )
 from tools.research_loop.frame_extractor import populate_atom_semantics
 from tools.research_loop.gemini_adapter import (
@@ -50,7 +49,6 @@ from tools.research_loop.single_engine import (
     PairwisePair,
     select_diverse_topk,
 )
-from tools.research_loop.stage_batches import stage_batches_1_and_2
 
 _FIXTURE_AS_OF = "2026-06-15T12:00:00+00:00"
 _FIXTURE_FUTURE = "2027-06-30T00:00:00+00:00"
@@ -501,6 +499,163 @@ def test_single_engine_no_cached_trait_missingness_leakage() -> None:
     for a, b in zip(p_clean, p_leaky):
         assert a.utility_score == pytest.approx(b.utility_score, abs=1e-10)
         assert a.p_great == pytest.approx(b.p_great, abs=1e-10)
+
+
+def _probe_rows(n=30):
+    return [
+        MarketItem(
+            atom_id=f"unit-{i}", story_cluster_id=f"story-{i}",
+            raw_title=f"Example event {i}", canonical_proposition=f"Example event {i}",
+            canonical_grade=("dull", "keep", "great")[i % 3], ordinal_target=i % 3,
+        )
+        for i in range(n)
+    ]
+
+
+def test_b2_stack_excludes_transitive_alias_and_preference_endpoints(monkeypatch):
+    from dataclasses import replace
+    from tools.research_loop import single_engine as engine
+
+    items = _probe_rows()
+    items[0].alias_subject_id = "subject-1"
+    items[1].alias_subject_id = "Subject 1"
+    items[1].twin_equivalence_id = items[2].twin_equivalence_id = "twin"
+    hidden = replace(items[2], atom_id="pair-only", story_cluster_id="elsewhere")
+    pairs = [PairwisePair("comparison", hidden, items[6])]
+    fold = engine._make_group_folds([*items, hidden])
+    assert fold[0] == fold[1] == fold[2] == fold[-1]
+    assert engine._make_group_folds(items[:3]) == [0, 0, 0]
+    assert set(engine._cross_fit_b2(items[:3], []).values()) == {0.0}
+
+    original_fit = engine.B2_FunRank_Hashed.fit
+    original_logit = engine.B2_FunRank_Hashed.decision_function
+    scored = set()
+
+    def fit(self, train, preferences):
+        union = [*train, *(it for p in preferences for it in (p.winner, p.loser))]
+        self.seen = {token for it in union for token in engine._identity_tokens(it)}
+        return original_fit(self, train, preferences)
+
+    def score(self, item):
+        assert self.seen.isdisjoint(engine._identity_tokens(item))
+        scored.add(item.atom_id)
+        return original_logit(self, item)
+
+    monkeypatch.setattr(engine.B2_FunRank_Hashed, "fit", fit)
+    monkeypatch.setattr(engine.B2_FunRank_Hashed, "decision_function", score)
+    model = E1_SingleStack(calibrate=False).fit(items, pairs)
+    assert "oof_b2_great_logit" in model.feature_names
+    assert scored == {it.atom_id for it in [*items, hidden]}
+    # Both the held grade and a comparison involving its alias change.
+    # The held raw logit must be invariant. An in-sample fit would change.
+    updated = [replace(items[0], ordinal_target=2, canonical_grade="great"), *items[1:]]
+    alternate = engine._cross_fit_b2(updated, [PairwisePair("flip", items[6], hidden)])
+    assert alternate[items[0].atom_id] == pytest.approx(model._b2_oof[items[0].atom_id])
+    assert min(model._b2_oof.values()) < 0  # raw logits, not probabilities
+
+
+def test_partial_cache_and_dense_versions_fail_closed():
+    from dataclasses import replace
+    from tools.research_loop.single_engine import FUN_RANK_FIELDS, complete_tier1
+
+    rows = _probe_rows()
+    cache = json.dumps(dict.fromkeys(FUN_RANK_FIELDS, 0.25))
+    full = [replace(r, cached_8_traits_json=cache) for r in rows]
+    model = E1_SingleStack(use_cached_traits=True, calibrate=False).fit(full)
+    assert len([f for f in model.feature_names if f.startswith("cached_")]) == 8
+    assert not any("missing" in f and "price" not in f for f in model.feature_names)
+    with pytest.raises(ValueError, match="cached"):
+        model.predict([rows[-1]])
+    with pytest.raises(ValueError, match="cached"):
+        model.fit(full, [PairwisePair("absent", rows[-1], full[1])])
+    with pytest.raises(ValueError, match="cached"):
+        model.fit([*full, replace(rows[-1], cached_8_traits_json=cache.replace("0.25", "NaN"))])
+    dense = [
+        replace(r, model_version="tier1:fixture", familiarity_score=0.5,
+                extra_json=json.dumps({"tier1_admitted_fields": ["familiarity_0_4"]}),
+                embedding_f32=pack_embedding_f32([1, 2, 3]))
+        for r in rows
+    ]
+    assert complete_tier1(dense)
+    for bad in (dict(embedding_f32=None), dict(familiarity_score=None),
+                dict(model_version="tier1:other"), dict(extra_json="{}"),
+                dict(embedding_f32=pack_embedding_f32([1, 2]))):
+        assert not complete_tier1([*dense[:-1], replace(dense[-1], **bad)])
+    with pytest.raises(ValueError, match="Tier 1"):
+        E1_SingleStack(use_tier1=True).fit([*dense, rows[-1]])
+    with pytest.raises(ValueError, match="sealed"):
+        E1_SingleStack().fit(rows, [PairwisePair("bad", rows[0], replace(rows[1], is_sealed_eval=1))])
+
+
+def test_quarantine_transitive_vault_overlap_without_changing_originals():
+    from tools.research_loop.split_guard import excluded_stories
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE market_atoms(story_cluster_id, is_sealed_eval, alias_subject_id, twin_equivalence_id)")
+        rows = [("A", 1, "name X", "t1"), ("B", 0, "Name.X", "t2"),
+                ("C", 0, "name Y", "t2"), ("D", 0, "name Z", "t3")]
+        conn.executemany("INSERT INTO market_atoms VALUES(?,?,?,?)", rows)
+        assert excluded_stories(conn) == {"A", "B", "C"}
+        assert conn.execute("SELECT * FROM market_atoms").fetchall() == rows
+    finally:
+        conn.close()
+
+
+def test_source_family_retrieval_has_equal_denominators(monkeypatch):
+    from tools.research_loop import retrieval_audit as audit
+    pytest.importorskip("scipy")
+    rows = _probe_rows(10)
+    for i, row in enumerate(rows):
+        row.parent_group_id = f"family-{i // 2}"
+        row.cv_fold = i // 2
+        row.embedding_f32 = pack_embedding_f32([float(j == i // 2) for j in range(5)])
+    monkeypatch.setattr(audit, "fetch_catalog_atoms", lambda _: rows)
+    summary = audit.family_retrieval(None, k=1)
+    assert summary["families"] == 5
+    assert summary["pool"] == 10
+    assert summary["arms"]["dense"]["hits"] == 5
+    assert summary["expected_random_hits"] == pytest.approx(5 / 9)
+    rows.reverse()
+    assert audit.family_retrieval(None, k=1) == summary
+    rows[-1].embedding_f32 = None
+    assert audit.family_retrieval(None, k=1)["status"] == "pending_embeddings"
+
+
+def test_diversity_selector_fills_past_a_long_repeated_subject_run():
+    from tools.research_loop.single_engine import ScoreOutput
+
+    for overlap in [481, 499, 500]:
+        rows = []
+        for i in range(519):
+            identity = str(i)
+            alias = identity if overlap <= i < overlap + 19 else "repeat"
+            rows.append(
+                ScoreOutput(
+                    atom_id=identity,
+                    item_key=identity,
+                    utility_score=1.0 - i / 1000,
+                    p_playable=0.6,
+                    p_great_given_playable=0.4,
+                    p_great=0.24,
+                    predicted_grade="keep",
+                    blind_spot_score=0.0,
+                    alias_subject_id=alias,
+                )
+            )
+        selected = select_diverse_topk(rows)
+        assert len(selected) == len({it.alias_subject_id for it in selected}) == 20
+
+
+def test_uniform_tier1_scale_preserves_order_below_one():
+    model = E1_SingleStack(use_tier1=True, calibrate=False)
+    model._tier_fields = ("familiarity_0_4", "stakes_0_4")
+    rows = _probe_rows(3)
+    values = (0.5, 1.0, 1.2)
+    for item, value in zip(rows, values):
+        item.familiarity_score = item.stakes_score = value
+        row = model._build_feature_row(item, 0, 0, [])
+        for field in ("tier1_stakes", "tier1_familiarity"):
+            assert row[model.feature_names.index(field)] == pytest.approx(value / 4)
 
 
 def test_e1_b2_oof_stack_and_push_to_grade_schema() -> None:

@@ -15,22 +15,12 @@ import datetime
 import json
 import re
 import sqlite3
-import sys
 from pathlib import Path
 from typing import Any
 
 from .schema import init_warehouse, sha256_json, sha256_text
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_DEFAULT_DEV_ROOT = Path("/Users/bain/bainluck-dev")
-_DEFAULT_PRIVATE_852 = Path("/Users/bain/.bainluck/private/852")
-_DEFAULT_EXCEPTIONAL = _DEFAULT_DEV_ROOT / "builder-b-cu-daily-20261212" / "dec17" / "exceptional"
-_DEFAULT_FINDERS = _DEFAULT_DEV_ROOT / "builder-b-cu-daily-20261212" / "dec16" / "finders"
-_DEFAULT_EXPORTS_1216 = _DEFAULT_DEV_ROOT / "exports" / "2026-12-16"
-_DEFAULT_EXPORTS_1213_CATALOG = _DEFAULT_DEV_ROOT / "exports" / "2026-12-13" / "catalog"
-
-FOUNDER_GRADERS = frozenset({"alex", "alex bain", "user:364"})
-
 TRAIT_NAMES = (
     "familiarity",
     "stakes",
@@ -92,13 +82,41 @@ _COMPARE_RAW_TO_CANON = {
     "b": "b",
 }
 _DISCOVER_VALID = frozenset({"shareable", "interesting", "neither", "dull", "great"})
-_CLAIM_VALID = frozenset({"true", "cant_tell", "false"})
+_CLAIM_RAW = {"shareable": "true", "interesting": "cant_tell", "neither": "false"}
+_CLAIM_VALID = frozenset(_CLAIM_RAW.values())
+
+# Frozen outside tests interleave four independently labelled tasks. Same
+# storage slot, different semantics. Already-decoded exports use the values.
+_OUTSIDE_RAW = {
+    "discover_single": {
+        "shareable": "shareable",
+        "interesting": "interesting",
+        "neither": "neither",
+    },
+    "grouping_judge": {"shareable": "amazing", "interesting": "fine", "neither": "no"},
+    "keep_fix_drop": {
+        "great": "great",
+        "shareable": "keep",
+        "interesting": "fix",
+        "dull": "dull",
+        "neither": "drop",
+    },
+    "compare_pair": {"shareable": "a", "interesting": "tie", "neither": "b"},
+}
+_OUTSIDE_TARGETS = {
+    "discover_single": ("discover_single", "single_atom"),
+    "grouping_judge": ("grouping_judge", "combination"),
+    "keep_fix_drop": ("ordinal_5", "game_card"),
+    "compare_pair": ("pairwise_pref", "combination"),
+}
 
 
 def decode_grade(surface: str, raw_grade: str) -> str:
     """Decode a raw grade value using the explicit bijection for ``surface``."""
-    s = (surface or "").strip().lower()
-    g = (raw_grade or "").strip().lower()
+    if not isinstance(surface, str) or not isinstance(raw_grade, str):
+        raise TypeError("Grades and surfaces must be strings")
+    s = surface.strip().lower()
+    g = raw_grade.strip().lower()
     if s == "label_triage" or s.startswith("label-triage"):
         if g not in _TRIAGE_RAW_TO_CANON:
             raise ValueError(f"Unknown label_triage grade: {raw_grade!r}")
@@ -115,28 +133,33 @@ def decode_grade(surface: str, raw_grade: str) -> str:
         if g not in _CLAIM_VALID:
             raise ValueError(f"Unknown label_claim grade: {raw_grade!r}")
         return g
-    if s == "discover" or s.startswith("label-outside-test"):
+    if s == "discover":
         if g not in _DISCOVER_VALID:
             raise ValueError(f"Unknown discover grade: {raw_grade!r}")
         return g
-    if g in _TRIAGE_RAW_TO_CANON:
+    if s == "label_private_draft" and g in _TRIAGE_RAW_TO_CANON:
         return _TRIAGE_RAW_TO_CANON[g]
-    raise ValueError(f"Unsupported surface/grade: {surface!r} / {raw_grade!r}")
+    raise ValueError("Unsupported surface or grade")
 
 
 def _canonical_json_bytes(obj: Any) -> bytes:
     return (
-        json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
+        json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        + "\n"
     ).encode("utf-8")
 
 
 def _gemini_payload(title: str) -> dict[str, Any]:
     text = _GEMINI_INSTRUCTION + "\n" + json.dumps(title, ensure_ascii=False)
     questions = {
-        field: dict(type="choice", instructions=inst, criteria=_GEMINI_CHOICES.copy())
+        field: {
+            "type": "choice",
+            "instructions": inst,
+            "criteria": _GEMINI_CHOICES.copy(),
+        }
         for field, inst in _GEMINI_RUBRIC.items()
     }
-    return dict(model="gemini-decision-2", input=text, questions=questions)
+    return {"model": "gemini-decision-2", "input": text, "questions": questions}
 
 
 def _extract_continuous_traits(answers: dict[str, Any]) -> dict[str, float] | None:
@@ -163,16 +186,38 @@ def _title_hash(title: str) -> str:
 
 def _norm_title(title: str) -> str:
     t = (title or "").strip().lower()
-    t = t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
+    t = (
+        t.replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
     t = re.sub(r"[®™]", "", t)
     t = re.sub(r"[^a-z0-9\s]", " ", t)
     return re.sub(r"\s+", " ", t).strip()
 
 
-def _is_founder(grader_id: str | None) -> int:
-    if not grader_id:
+def _grader(row: dict[str, Any]) -> str:
+    """Unknown or contradictory identities cannot become founder grades."""
+    values = [row[k] for k in ("grader", "grader_id") if k in row]
+    if not values or not all(
+        isinstance(value, str) and value.strip() == value and value for value in values
+    ):
+        return "unknown"
+    return values[0] if len(set(values)) == 1 else "unknown"
+
+
+def _verified_founder(row: dict[str, Any], founder_id: str | None) -> int:
+    identity = _grader(row)
+    if identity.casefold() in ("unknown", "grader:unknown"):
         return 0
-    return 1 if grader_id.strip().lower() in FOUNDER_GRADERS else 0
+    if founder_id is not None and identity != founder_id:
+        return 0
+    if any(type(row[k]) is not bool for k in ("is_founder", "expert") if k in row):
+        return 0
+    if "is_founder" in row:
+        return int(row["is_founder"] and row.get("expert", True))
+    return int(identity == founder_id and row.get("expert") is True)
 
 
 def _cluster_split(cluster_id: str) -> tuple[int | None, int]:
@@ -184,7 +229,9 @@ def _cluster_split(cluster_id: str) -> tuple[int | None, int]:
     return fold, 0
 
 
-def _ordinal_flags(canonical_grade: str, judgment_type: str) -> tuple[int | None, int, int]:
+def _ordinal_flags(
+    canonical_grade: str, judgment_type: str
+) -> tuple[int | None, int, int]:
     if judgment_type != "ordinal_5":
         return None, 0, 0
     if canonical_grade == "great":
@@ -228,7 +275,7 @@ def _load_catalog_title_lookups(
 
 def load_cached_gemini_traits(
     *,
-    exceptional_dir: Path = _DEFAULT_EXCEPTIONAL,
+    exceptional_dir: Path | None = None,
     catalog_db_path: Path | None = None,
     atom_ids_by_key: dict[str, str] | None = None,
     atom_ids_by_title_hash: dict[str, str] | None = None,
@@ -239,6 +286,8 @@ def load_cached_gemini_traits(
     and ``fun:{source}:{ext_id}``. Continuous floats take precedence over binary 0/1
     fallbacks from ``features.lock`` files.
     """
+    if exceptional_dir is None:
+        return {}
     traits_by_title_hash: dict[str, dict[str, float]] = {}
     traits_by_key: dict[str, dict[str, float]] = {}
     binary_fallback_by_title_hash: dict[str, dict[str, float]] = {}
@@ -263,11 +312,15 @@ def load_cached_gemini_traits(
                     continue
                 th = _title_hash(title)
                 try:
-                    req_d = sha256_text(_canonical_json_bytes(_gemini_payload(title)).decode("utf-8"))
-                except Exception:
-                    continue
+                    req_d = sha256_text(
+                        _canonical_json_bytes(_gemini_payload(title)).decode("utf-8")
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Invalid cached trait request") from exc
                 for j in (1, 2, 3):
-                    tok = sha256_text(_canonical_json_bytes([pin_c, i, j, req_d]).decode("utf-8"))
+                    tok = sha256_text(
+                        _canonical_json_bytes([pin_c, i, j, req_d]).decode("utf-8")
+                    )
                     p = char_dir / f"{tok}.json"
                     if p.exists():
                         data = json.loads(p.read_text(encoding="utf-8"))
@@ -281,12 +334,16 @@ def load_cached_gemini_traits(
         # Binary fallback from features-1556.json (for any pilot items not in characterize/*.json)
         f1556 = char_dir / "features-1556.json"
         if f1556.exists() and init_path.exists():
-            init_map = {k: t for k, t in json.loads(init_path.read_text(encoding="utf-8"))}
+            init_map = {
+                k: t for k, t in json.loads(init_path.read_text(encoding="utf-8"))
+            }
             fdoc = json.loads(f1556.read_text(encoding="utf-8"))
             for k, tdict in fdoc.items():
                 if not isinstance(tdict, dict):
                     continue
-                vec = {tr: float(tdict.get(tr, 0.0)) for tr in TRAIT_NAMES if tr in tdict}
+                vec = {
+                    tr: float(tdict.get(tr, 0.0)) for tr in TRAIT_NAMES if tr in tdict
+                }
                 if len(vec) == len(TRAIT_NAMES):
                     binary_fallback_by_key[k] = vec
                     title = init_map.get(k)
@@ -298,7 +355,9 @@ def load_cached_gemini_traits(
     cu_dev_path = _REPO_ROOT / "backend" / "data" / "evals" / "cu_dev_200_v1.json"
     if rg1.exists() and cu_dev_path.exists():
         g1 = json.loads(rg1.read_text(encoding="utf-8"))
-        dev_mkts = json.loads(cu_dev_path.read_text(encoding="utf-8")).get("markets", [])
+        dev_mkts = json.loads(cu_dev_path.read_text(encoding="utf-8")).get(
+            "markets", []
+        )
         for m in dev_mkts:
             mid_s = str(m.get("market_id"))
             title = m.get("title")
@@ -312,11 +371,15 @@ def load_cached_gemini_traits(
                 vec = {tr: 1.0 if entry[tr] == "yes" else 0.0 for tr in TRAIT_NAMES}
                 binary_fallback_by_title_hash.setdefault(th, vec)
                 if m.get("source") and m.get("external_id"):
-                    binary_fallback_by_key.setdefault(f"fun:{m['source']}:{m['external_id']}", vec)
+                    binary_fallback_by_key.setdefault(
+                        f"fun:{m['source']}:{m['external_id']}", vec
+                    )
 
     # 3. dec17/exceptional/traits-ideas/cache/*.json (207 continuous vectors)
     ti_dir = exceptional_dir / "traits-ideas"
-    guess_ideas_path = _REPO_ROOT / "backend" / "data" / "labeling" / "guess_ideas_852.json"
+    guess_ideas_path = (
+        _REPO_ROOT / "backend" / "data" / "labeling" / "guess_ideas_852.json"
+    )
     if ti_dir.exists():
         plan_p = ti_dir / "plan.lock"
         cache_d = ti_dir / "cache"
@@ -337,10 +400,12 @@ def load_cached_gemini_traits(
                         continue
                     try:
                         tok = sha256_text(
-                            _canonical_json_bytes([pin_ti, fk, _gemini_payload(title)]).decode("utf-8")
+                            _canonical_json_bytes(
+                                [pin_ti, fk, _gemini_payload(title)]
+                            ).decode("utf-8")
                         )
-                    except Exception:
-                        continue
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("Invalid cached trait request") from exc
                     cp = cache_d / f"{tok}.json"
                     if cp.exists():
                         data = json.loads(cp.read_text(encoding="utf-8"))
@@ -384,10 +449,12 @@ def load_cached_gemini_traits(
                     continue
                 try:
                     tok = sha256_text(
-                        _canonical_json_bytes([pin_tn, fk, _gemini_payload(title)]).decode("utf-8")
+                        _canonical_json_bytes(
+                            [pin_tn, fk, _gemini_payload(title)]
+                        ).decode("utf-8")
                     )
-                except Exception:
-                    continue
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Invalid cached trait request") from exc
                 cp = cache_d / f"{tok}.json"
                 if cp.exists():
                     data = json.loads(cp.read_text(encoding="utf-8"))
@@ -469,8 +536,8 @@ def _build_historical_lookups(
         for page in sorted(exports_1213_catalog.glob("futures-browse-page-*.json")):
             try:
                 doc = json.loads(page.read_text(encoding="utf-8"))
-            except Exception:
-                continue
+            except (OSError, ValueError) as exc:
+                raise ValueError("Invalid historical catalog page") from exc
             for item in doc.get("items") or []:
                 mid = item.get("id")
                 name = item.get("name")
@@ -511,8 +578,7 @@ def _load_warehouse_atom_lookups(
     by_norm_title: dict[str, tuple[str, str, int | None, int]] = {}
 
     # Prefer market-level atoms (binary_market / field_market) over field_outcome_leg for matching.
-    rows = conn.execute(
-        """
+    rows = conn.execute("""
         SELECT atom_id, source, external_id, market_id, atom_kind, raw_title,
                canonical_proposition, story_cluster_id, cv_fold, is_sealed_eval
           FROM market_atoms
@@ -521,10 +587,14 @@ def _load_warehouse_atom_lookups(
                     WHEN 'field_market' THEN 1
                     ELSE 2
                   END
-        """
-    ).fetchall()
+        """).fetchall()
     for r in rows:
-        info = (r["atom_id"], r["story_cluster_id"], r["cv_fold"], int(r["is_sealed_eval"]))
+        info = (
+            r["atom_id"],
+            r["story_cluster_id"],
+            r["cv_fold"],
+            int(r["is_sealed_eval"]),
+        )
         if r["atom_kind"] in ("binary_market", "field_market"):
             fk = f"fun:{r['source']}:{r['external_id']}"
             by_fun_key.setdefault(fk, info)
@@ -584,7 +654,13 @@ def _resolve_item_to_cluster(
                 resolved_mids.append(mid)
 
     if cluster_info is not None:
-        return resolved_atoms, resolved_mids, cluster_info[1], cluster_info[2], cluster_info[3]
+        return (
+            resolved_atoms,
+            resolved_mids,
+            cluster_info[1],
+            cluster_info[2],
+            cluster_info[3],
+        )
 
     # Deterministic fallback cluster for historical/unmatched items.
     basis = _norm_title(titles[0]) if titles else item_key.lower().strip()
@@ -609,14 +685,22 @@ def _extract_market_ids_from_key(item_key: str) -> list[int]:
 
 def _compute_retest_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Compute founder test-retest agreement within each ordinal surface across distinct slates/dates."""
-    by_surface_item: dict[tuple[str, str], list[dict[str, Any]]] = collections.defaultdict(list)
+    by_surface_item: dict[tuple[str, str], list[dict[str, Any]]] = (
+        collections.defaultdict(list)
+    )
     for r in rows:
-        if r["is_founder"] == 1 and r["judgment_type"] == "ordinal_5" and r["target_kind"] == "single_atom":
+        if (
+            r["is_founder"] == 1
+            and r["judgment_type"] == "ordinal_5"
+            and r["target_kind"] == "single_atom"
+        ):
             aids = json.loads(r["atom_ids_json"])
             key = f"atom:{aids[0]}" if aids else f"key:{r['item_key']}"
             by_surface_item[(r["surface"], key)].append(r)
 
-    def _stats_for_surface(surface: str, playable_set: frozenset[str]) -> dict[str, Any]:
+    def _stats_for_surface(
+        surface: str, playable_set: frozenset[str]
+    ) -> dict[str, Any]:
         pair_total = 0
         exact_agree = 0
         playable_agree = 0
@@ -662,14 +746,20 @@ def _compute_retest_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
         return {
             "items_retested": items_with_retest,
             "retest_pairs": pair_total,
-            "exact_agreement": round(exact_agree / pair_total, 4) if pair_total else None,
-            "playable_agreement": round(playable_agree / pair_total, 4) if pair_total else None,
+            "exact_agreement": (
+                round(exact_agree / pair_total, 4) if pair_total else None
+            ),
+            "playable_agreement": (
+                round(playable_agree / pair_total, 4) if pair_total else None
+            ),
             "playable_cohens_kappa": kappa,
             "confusion": dict(sorted(conf.items())),
         }
 
     triage_stats = _stats_for_surface("label_triage", frozenset({"great", "keep"}))
-    discover_stats = _stats_for_surface("discover", frozenset({"shareable", "interesting", "great"}))
+    discover_stats = _stats_for_surface(
+        "discover", frozenset({"shareable", "interesting", "great"})
+    )
     return {
         **triage_stats,
         "by_surface": {
@@ -679,17 +769,196 @@ def _compute_retest_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _default_sources_config() -> dict[str, Any]:
+def _default_sources_config() -> dict[str, None]:
+    """Allowed historical source names. All inputs are explicitly supplied."""
+    return dict.fromkeys(
+        (
+            "practice_round1",
+            "practice_round2",
+            "practice_852_dir",
+            "new_picks_practice",
+            "comparisons_861",
+            "ranking_grades",
+            "answers_export",
+            "exceptional_dir",
+            "exports_1213_catalog",
+        )
+    )
+
+
+def _export_rows(
+    doc: dict[str, Any], field: str, *, require_page: bool = False
+) -> list[dict[str, Any]]:
+    """Reject partial or inconsistent exports before any judgment is written."""
+    if not isinstance(doc, dict) or not isinstance(doc.get(field), list):
+        raise TypeError("Missing export rows")
+    rows = doc[field]
+    if not all(isinstance(row, dict) for row in rows):
+        raise ValueError("Malformed export rows")
+    if "count" in doc and (type(doc["count"]) is not int or doc["count"] != len(rows)):
+        raise ValueError("Invalid export count")
+    if (require_page or {"total", "offset", "limit", "has_more"} & doc.keys()) and (
+        any(type(doc.get(k)) is not int for k in ("count", "total", "offset", "limit"))
+        or doc.get("has_more") is not False
+        or doc["offset"] != 0
+        or doc["total"] != len(rows)
+        or doc["limit"] < max(1, len(rows))
+    ):
+        raise ValueError("Expected a complete, unpaginated export")
+    return rows
+
+
+def _checked_answer(row: dict[str, Any], slots: dict[str, str]) -> tuple[str, str]:
+    """Source-specific DB decode. A canonical export must round-trip unchanged."""
+    answer = row.get("answer", row.get("grade"))
+    if not isinstance(answer, str) or answer not in slots.values():
+        raise ValueError("Invalid canonical answer for this card kind")
+    if any(row[k] != answer for k in ("grade", "canonical_grade") if k in row):
+        raise ValueError("Conflicting exported grades")
+    if "raw_grade" not in row:
+        return answer, answer
+    raw = row["raw_grade"]
+    if not isinstance(raw, str) or slots.get(raw) != answer:
+        raise ValueError("Raw and canonical grades disagree")
+    return raw, answer
+
+
+def _outside_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """Export-only mixed-set evidence. Never reinterpret as Discovery training."""
+    shown = row.get("shown") or row.get("served_card") or {}
+    if not isinstance(shown, dict):
+        raise TypeError("Malformed outside snapshot")
+    kind = row.get("kind", shown.get("kind"))
+    if (
+        not isinstance(kind, str)
+        or kind not in _OUTSIDE_RAW
+        or shown.get("kind", kind) != kind
+    ):
+        raise ValueError("Missing or conflicting outside card kind")
+    raw, grade = _checked_answer(row, _OUTSIDE_RAW[kind])
+    judgment, target = _OUTSIDE_TARGETS[kind]
     return {
-        "practice_round1": _DEFAULT_FINDERS / "singles-reading" / "practice-only.json",
-        "practice_round2": _DEFAULT_FINDERS / "trial847" / "run" / "reference-check.json",
-        "practice_852_dir": _DEFAULT_PRIVATE_852,
-        "new_picks_practice": _DEFAULT_PRIVATE_852 / "new-picks-practice-2026-12-18.json",
-        "comparisons_861": _DEFAULT_PRIVATE_852 / "comparisons-861-2026-12-18.json",
-        "ranking_grades": _DEFAULT_EXPORTS_1216 / "ranking_grades.json",
-        "answers_export": _DEFAULT_EXPORTS_1216 / "answers-export.json",
-        "exceptional_dir": _DEFAULT_EXCEPTIONAL,
-        "exports_1213_catalog": _DEFAULT_EXPORTS_1213_CATALOG,
+        "surface": "label_outside_100",
+        "population_regime": f"outside_{kind}",
+        "judgment_type": judgment,
+        "target_kind": target,
+        "raw_grade": raw,
+        "canonical_grade": grade,
+        "shown_wording_style": kind,
+    }
+
+
+def _served_card(row: dict[str, Any], kind: str) -> dict[str, Any]:
+    """Only the actual served snapshot can establish a single's wording."""
+    saved = row.get("served_card") or row.get("served_card_json")
+    if kind == "compare_pair" and saved is None:
+        saved = row.get("shown")
+    position = row.get("position")
+    if (
+        not isinstance(saved, dict)
+        or "snapshot" in saved
+        or saved.get("item_key") != row.get("item_key")
+        or saved.get("kind") != kind
+        or type(position) is not int
+        or not 1 <= position <= 500
+        or type(saved.get("position")) is not int
+        or saved["position"] != position
+        or not isinstance(saved.get("card"), dict)
+    ):
+        return {}
+    return saved
+
+
+def _displayed_single(row: dict[str, Any]) -> dict[str, str] | None:
+    card = _served_card(row, "keep_fix_drop").get("card", {})
+    title = card.get("title")
+    if isinstance(title, str) and title.strip():
+        return {"title": title}
+    return None
+
+
+def _comparison_fields(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep ordered assignment evidence. Do not infer identity from the text."""
+    if row.get("surface", "label_fun_choice") != "label_fun_choice":
+        return None
+    saved = _served_card(row, "compare_pair")
+    evidence = saved.get("comparison")
+    card = saved.get("card", {})
+    kind = card.get("comparison_kind")
+    if (
+        not isinstance(evidence, dict)
+        or kind not in ("market", "presentation")
+        or evidence.get("kind") != kind
+    ):
+        return None
+    shown = {
+        "kind": kind,
+        "repeat_of": evidence.get("repeat_of"),
+        "comparison_omit": evidence.get("comparison_omit"),
+    }
+    for role, slot in (("left", "card_a"), ("right", "card_b")):
+        side = card.get(slot)
+        keys = evidence.get(role + "_keys")
+        if not isinstance(side, dict) or side.get("label") != role.title():
+            return None
+        titles = side.get("titles")
+        if (
+            not isinstance(titles, list)
+            or not titles
+            or not isinstance(keys, list)
+            or len(keys) != len(titles)
+            or not all(isinstance(s, str) and s.strip() for s in titles + keys)
+            or (
+                kind == "market"
+                and (side.get("prompt") or titles != [side.get("title")])
+            )
+        ):
+            return None
+        shown[role] = titles
+        shown[role + "_keys"] = keys
+
+    left, right = shown["left_keys"], shown["right_keys"]
+    if any(not k.startswith("fun:") for k in left + right):
+        return None
+    if any(len(set(side)) != len(side) for side in (left, right)):
+        return None
+    detail = row.get("detail") or {}
+    if not isinstance(detail, dict):
+        return None
+    omissions = [
+        container["comparison_omit"]
+        for container in (row, detail, evidence)
+        if container.get("comparison_omit") is not None
+    ]
+    if kind == "market":
+        if left == right or omissions:
+            return None
+    else:
+        single, group = sorted((left, right), key=len)
+        if len(single) != 1 or not 2 <= len(group) <= 5 or single[0] not in group:
+            return None
+        if omissions:
+            if len(group) < 3 or any(
+                type(i) is not int or i != omissions[0] or not 1 <= i <= len(group)
+                for i in omissions
+            ):
+                return None
+            shown["comparison_omit"] = omissions[0]
+            shown["omitted_member_key"] = group[omissions[0] - 1]
+    # The web export already decoded the button. "neither" here is
+    # genuinely neither, whereas the same DB code would mean both.
+    raw, canonical = _checked_answer(row, _FUN_CHOICE_RAW_TO_CANON)
+    shown["grade_encoding"] = "raw_db" if "raw_grade" in row else "canonical"
+    return {
+        "surface": "label_fun_choice",
+        "judgment_type": "pairwise_pref" if kind == "market" else "group_vs_single",
+        "target_kind": "single_atom" if kind == "market" else "combination",
+        "raw_grade": raw,
+        "canonical_grade": canonical,
+        "titles": shown["left"],
+        "shown_text": shown,
+        "shown_wording_style": kind,
+        "is_repeat_swap": int(shown["repeat_of"] is not None),
     }
 
 
@@ -698,9 +967,14 @@ def reconcile_all_grades(
     catalog_db_path: Path,
     *,
     sources_config: dict[str, Any] | None = None,
+    founder_id: str | None = None,
 ) -> dict[str, Any]:
     """Load, decode, deduplicate, cluster-map, and persist all judgment sources."""
-    cfg = {**_default_sources_config(), **(sources_config or {})}
+    # A path below the warehouse file is guaranteed to have no input.
+    cfg = {
+        key: (sources_config or {}).get(key) or Path(warehouse_db_path) / key
+        for key in _default_sources_config()
+    }
     conn = init_warehouse(warehouse_db_path)
     try:
         hist = _build_historical_lookups(
@@ -710,13 +984,17 @@ def reconcile_all_grades(
         )
         atom_by_key, atom_by_mid, atom_by_title = _load_warehouse_atom_lookups(conn)
 
-        snapshot_row = conn.execute(
-            "SELECT snapshot_id FROM catalog_snapshots ORDER BY exported_at DESC LIMIT 1"
-        ).fetchone()
-        default_snapshot_id = snapshot_row["snapshot_id"] if snapshot_row else None
+        snapshots = []
+        for snapshot in conn.execute(
+            "SELECT exported_at, snapshot_id FROM catalog_snapshots"
+        ):
+            ts = datetime.datetime.fromisoformat(snapshot["exported_at"])
+            if ts.tzinfo is not None:
+                snapshots.append((ts, snapshot["snapshot_id"]))
+        snapshots.sort(reverse=True)
 
         records: list[dict[str, Any]] = []
-        dedupe_keys: set[tuple[str, str, str, str, str]] = set()
+        dedupe_keys: set[str] = set()
         sources_loaded: dict[str, int] = {}
 
         def _add_record(
@@ -732,67 +1010,90 @@ def reconcile_all_grades(
             raw_grade: str,
             canonical_grade: str,
             titles: list[str] | None = None,
-            right_titles: list[str] | None = None,
             market_ids: list[int] | None = None,
             shown_text: Any = None,
             shown_wording_style: str | None = None,
             failure_tag: str | None = None,
             is_repeat_swap: int = 0,
             source_file: str,
-            is_founder_override: int | None = None,
+            is_founder: int = 0,
             retrospective_cv_only: int = 1,
+            as_of_snapshot_id: str | None = None,
         ) -> bool:
-            dedupe_k = (surface, slate_id, grader_id, item_key, (graded_at or "")[:19])
-            if dedupe_k in dedupe_keys:
+            # Distinct answers in the same second must survive for conflict checks.
+            identity = [
+                surface,
+                slate_id,
+                grader_id,
+                item_key,
+                raw_grade,
+                graded_at or "",
+                source_file,
+            ]
+            # Preserve existing identifiers for the historical source files.
+            if shown_text and population_regime.startswith(
+                ("comparisons_", "inbox_", "served_")
+            ):
+                identity.extend([shown_text, as_of_snapshot_id, is_founder])
+            uid = sha256_json(identity)[:32]
+            if uid in dedupe_keys:
                 return False
-            dedupe_keys.add(dedupe_k)
+            dedupe_keys.add(uid)
+            if as_of_snapshot_id is None and isinstance(graded_at, str):
+                try:
+                    instant = datetime.datetime.fromisoformat(graded_at)
+                    as_of_snapshot_id = next(
+                        (key for at, key in snapshots if at <= instant), None
+                    )
+                except (ValueError, TypeError):
+                    pass  # malformed or timezone-ambiguous dates remain unbound
 
             titles_list = [t for t in (titles or []) if t]
             if not titles_list and item_key in hist["key_to_title"]:
                 titles_list = [hist["key_to_title"][item_key]]
             mids_list = list(market_ids or _extract_market_ids_from_key(item_key))
 
-            atom_ids, resolved_mids, cluster_id, cv_fold, is_sealed = _resolve_item_to_cluster(
-                item_key,
-                mids_list,
-                titles_list,
-                atom_by_key,
-                atom_by_mid,
-                atom_by_title,
-                hist,
-            )
-
             right_atom_ids: list[str] | None = None
-            if right_titles:
-                r_atoms, _, _, _, _ = _resolve_item_to_cluster(
-                    f"{item_key}:right",
-                    [],
-                    right_titles,
-                    atom_by_key,
-                    atom_by_mid,
-                    atom_by_title,
-                    hist,
+            if surface == "label_fun_choice":
+                # Preserve side order even when a presentation shares an anchor.
+                # Titles alone never supply the identity of either side.
+                left_keys, right_keys = (
+                    shown_text["left_keys"],
+                    shown_text["right_keys"],
                 )
-                right_atom_ids = r_atoms
+                all_keys = left_keys + right_keys
+                atom_ids, right_atom_ids, resolved_mids = [], [], []
+                cluster_id, cv_fold, is_sealed = "unmatched", None, 0
+                if all(k in atom_by_key for k in all_keys):
+                    atom_ids = [atom_by_key[k][0] for k in left_keys]
+                    right_atom_ids = [atom_by_key[k][0] for k in right_keys]
+                    cluster_id, cv_fold = atom_by_key[left_keys[0]][1:3]
+                    is_sealed = max(atom_by_key[k][3] for k in all_keys)
+                    if all(k in hist["key_to_id"] for k in all_keys):
+                        resolved_mids = [hist["key_to_id"][k] for k in all_keys]
+            else:
+                atom_ids, resolved_mids, cluster_id, cv_fold, is_sealed = (
+                    _resolve_item_to_cluster(
+                        item_key,
+                        mids_list,
+                        titles_list,
+                        atom_by_key,
+                        atom_by_mid,
+                        atom_by_title,
+                        hist,
+                    )
+                )
 
             ord_target, playable_if_fixed, unsuitable = _ordinal_flags(
                 canonical_grade, judgment_type
             )
-            founder = (
-                int(is_founder_override)
-                if is_founder_override is not None
-                else _is_founder(grader_id)
-            )
-            uid = sha256_json(
-                [surface, slate_id, grader_id, item_key, raw_grade, graded_at or "", source_file]
-            )[:32]
             records.append(
                 {
                     "judgment_uid": uid,
                     "grader_id": grader_id,
-                    "is_founder": founder,
+                    "is_founder": is_founder,
                     "graded_at": graded_at,
-                    "as_of_snapshot_id": default_snapshot_id,
+                    "as_of_snapshot_id": as_of_snapshot_id,
                     "surface": surface,
                     "slate_id": slate_id,
                     "population_regime": population_regime,
@@ -800,9 +1101,19 @@ def reconcile_all_grades(
                     "target_kind": target_kind,
                     "item_key": item_key,
                     "atom_ids_json": json.dumps(atom_ids),
-                    "right_atom_ids_json": json.dumps(right_atom_ids) if right_atom_ids is not None else None,
-                    "market_ids_json": json.dumps(resolved_mids) if resolved_mids else None,
-                    "shown_text_json": json.dumps(shown_text, ensure_ascii=False) if shown_text is not None else None,
+                    "right_atom_ids_json": (
+                        json.dumps(right_atom_ids)
+                        if right_atom_ids is not None
+                        else None
+                    ),
+                    "market_ids_json": (
+                        json.dumps(resolved_mids) if resolved_mids else None
+                    ),
+                    "shown_text_json": (
+                        json.dumps(shown_text, ensure_ascii=False)
+                        if shown_text is not None
+                        else None
+                    ),
                     "shown_wording_style": shown_wording_style,
                     "raw_grade": raw_grade,
                     "canonical_grade": canonical_grade,
@@ -830,8 +1141,8 @@ def reconcile_all_grades(
             for k, g in d1.items():
                 cg = decode_grade("label_triage", str(g))
                 if _add_record(
-                    grader_id="user:364",
-                    graded_at="2026-12-16T00:00:00+00:00",
+                    grader_id="unknown",
+                    graded_at=None,
                     surface="label_triage",
                     slate_id="practice-round1-dec16",
                     population_regime="practice_round1",
@@ -840,8 +1151,9 @@ def reconcile_all_grades(
                     item_key=k,
                     raw_grade=str(g),
                     canonical_grade=cg,
-                    titles=[hist["key_to_title"][k]] if k in hist["key_to_title"] else None,
-                    shown_text={"title": hist["key_to_title"][k]} if k in hist["key_to_title"] else None,
+                    titles=(
+                        [hist["key_to_title"][k]] if k in hist["key_to_title"] else None
+                    ),
                     source_file=str(p1),
                 ):
                     n += 1
@@ -855,8 +1167,8 @@ def reconcile_all_grades(
             for k, g in d2.items():
                 cg = decode_grade("label_triage", str(g))
                 if _add_record(
-                    grader_id="user:364",
-                    graded_at="2026-12-16T12:00:00+00:00",
+                    grader_id="unknown",
+                    graded_at=None,
                     surface="label_triage",
                     slate_id="practice-round2-dec16",
                     population_regime="practice_round2",
@@ -865,8 +1177,9 @@ def reconcile_all_grades(
                     item_key=k,
                     raw_grade=str(g),
                     canonical_grade=cg,
-                    titles=[hist["key_to_title"][k]] if k in hist["key_to_title"] else None,
-                    shown_text={"title": hist["key_to_title"][k]} if k in hist["key_to_title"] else None,
+                    titles=(
+                        [hist["key_to_title"][k]] if k in hist["key_to_title"] else None
+                    ),
                     source_file=str(p2),
                 ):
                     n += 1
@@ -888,7 +1201,7 @@ def reconcile_all_grades(
                     slate = row.get("set") or doc.get("batch_id") or pf.stem
                     title = hist["key_to_title"].get(k)
                     if _add_record(
-                        grader_id=str(row.get("grader") or "user:364"),
+                        grader_id=_grader(row),
                         graded_at=row.get("time"),
                         surface="label_triage",
                         slate_id=slate,
@@ -899,8 +1212,11 @@ def reconcile_all_grades(
                         raw_grade=ans,
                         canonical_grade=cg,
                         titles=[title] if title else None,
-                        shown_text={"title": title, "note": row.get("note")} if title else {"note": row.get("note")},
+                        shown_text=(
+                            {"note": row.get("note")} if row.get("note") else None
+                        ),
                         source_file=str(pf),
+                        is_founder=_verified_founder(row, founder_id),
                     ):
                         n += 1
             sources_loaded["practice_852_ideas"] = n
@@ -914,10 +1230,14 @@ def reconcile_all_grades(
                 k = row["item_key"]
                 ans = str(row["answer"])
                 cg = decode_grade("label_triage", ans)
-                slate = row.get("set") or doc.get("batch_id") or "label-exceptional-baseline-v1"
+                slate = (
+                    row.get("set")
+                    or doc.get("batch_id")
+                    or "label-exceptional-baseline-v1"
+                )
                 title = hist["key_to_title"].get(k)
                 if _add_record(
-                    grader_id=str(row.get("grader") or "user:364"),
+                    grader_id=_grader(row),
                     graded_at=row.get("time"),
                     surface="label_triage",
                     slate_id=slate,
@@ -928,101 +1248,136 @@ def reconcile_all_grades(
                     raw_grade=ans,
                     canonical_grade=cg,
                     titles=[title] if title else None,
-                    shown_text={"title": title, "note": row.get("note")} if title else {"note": row.get("note")},
+                    shown_text={"note": row.get("note")} if row.get("note") else None,
                     source_file=str(p4),
+                    is_founder=_verified_founder(row, founder_id),
                 ):
                     n += 1
             sources_loaded["practice_852_new_picks"] = n
 
-        # Source 5: comparisons-861-2026-12-18.json (50 label_fun_choice pairwise rows)
+        # Source 5 and any choice rows in the inbox exports.
         p5 = Path(cfg["comparisons_861"])
         repeat_swap_count = 0
         comparison_kind_counts: dict[str, int] = collections.Counter()
-        decoded_mismatch_count = 0
+        unverified_choices = 0
+
+        def _add_comparison(row: dict[str, Any], source: Path) -> bool:
+            nonlocal repeat_swap_count, unverified_choices
+            if source == p5 and (
+                row.get("surface") != "label_fun_choice"
+                or "raw_grade" not in row
+                or row.get("source", "ranking_grades") != "ranking_grades"
+            ):
+                raise ValueError("Expected a raw grading export for comparisons")
+            _checked_answer(row, _FUN_CHOICE_RAW_TO_CANON)
+            fields = _comparison_fields(row)
+            if fields is None:
+                unverified_choices += 1
+                return False
+            kind = fields["shown_wording_style"]
+            regime = (
+                "comparisons_861"
+                if source == p5 and "raw_grade" in row
+                else "inbox_choice"
+            )
+            if not _add_record(
+                grader_id=_grader(row),
+                graded_at=row.get("graded_at") or row.get("time"),
+                as_of_snapshot_id=row.get("as_of_snapshot_id"),
+                slate_id=str(row.get("slate_id") or row.get("set") or ""),
+                population_regime=f"{regime}_{kind}",
+                item_key=str(row.get("item_key") or ""),
+                source_file=str(source),
+                is_founder=_verified_founder(row, founder_id),
+                **fields,
+            ):
+                return False
+            comparison_kind_counts[kind] += 1
+            repeat_swap_count += fields["is_repeat_swap"]
+            return True
+
         if p5.exists():
             doc = json.loads(p5.read_text(encoding="utf-8"))
-            grades = sorted(
-                doc.get("grades") or [],
-                key=lambda r: (r.get("graded_at") or "", r.get("row_id") or 0),
+            sources_loaded["comparisons_861"] = sum(
+                _add_comparison(row, p5)
+                for row in _export_rows(doc, "grades", require_page=True)
             )
-            seen_unordered_pairs: set[tuple[str, ...]] = set()
-            n = 0
-            for row in grades:
-                raw_g = str(row.get("raw_grade") or "")
-                decoded = decode_grade("label_fun_choice", raw_g)
-                if row.get("grade") and str(row["grade"]).lower() != decoded:
-                    decoded_mismatch_count += 1
-                shown = row.get("shown") or {}
-                card = shown.get("card") or {}
-                comp_kind = str(card.get("comparison_kind") or "market")
-                comparison_kind_counts[comp_kind] += 1
-                left_titles = list((card.get("card_a") or {}).get("titles") or [])
-                right_titles = list((card.get("card_b") or {}).get("titles") or [])
-                if not left_titles and (card.get("card_a") or {}).get("title"):
-                    left_titles = [card["card_a"]["title"]]
-                if not right_titles and (card.get("card_b") or {}).get("title"):
-                    right_titles = [card["card_b"]["title"]]
-                pair_sig = tuple(
-                    sorted(
-                        [
-                            "|".join(sorted(_norm_title(t) for t in left_titles)),
-                            "|".join(sorted(_norm_title(t) for t in right_titles)),
-                        ]
-                    )
-                )
-                is_swap = 1 if pair_sig in seen_unordered_pairs else 0
-                if is_swap:
-                    repeat_swap_count += 1
-                seen_unordered_pairs.add(pair_sig)
 
-                t_kind = "combination" if comp_kind == "presentation" else "single_atom"
-                if _add_record(
-                    grader_id=str(row.get("grader_id") or "user:364"),
-                    graded_at=row.get("graded_at"),
-                    surface="label_fun_choice",
-                    slate_id=str(row.get("slate_id") or "label-fun-choice-v1"),
-                    population_regime=f"comparisons_861_{comp_kind}",
-                    judgment_type="pairwise_pref",
-                    target_kind=t_kind,
-                    item_key=str(row["item_key"]),
-                    raw_grade=raw_g,
-                    canonical_grade=decoded,
-                    titles=left_titles,
-                    right_titles=right_titles,
-                    shown_text={"left": left_titles, "right": right_titles, "kind": comp_kind},
-                    shown_wording_style=comp_kind,
-                    is_repeat_swap=is_swap,
-                    source_file=str(p5),
-                    is_founder_override=1 if row.get("expert") else None,
-                ):
-                    n += 1
-            sources_loaded["comparisons_861"] = n
+        def _add_mixed_or_claim(row: dict[str, Any], source: Path) -> int | None:
+            slate = str(row.get("set") or row.get("slate_id") or "")
+            surface = row.get("surface")
+            if slate.startswith("label-claim") or surface == "label_claim":
+                raw, answer = _checked_answer(row, _CLAIM_RAW)
+                fields = {
+                    "surface": "label_claim",
+                    "judgment_type": "claim_truth_excluded",
+                    "target_kind": "claim",
+                    "population_regime": "claim_truth_excluded",
+                    "raw_grade": raw,
+                    "canonical_grade": answer,
+                }
+            elif (
+                slate.startswith("label-outside-test") or surface == "label_outside_100"
+            ):
+                fields = _outside_fields(row)
+            else:
+                return None
+            if surface is not None and surface != fields["surface"]:
+                raise ValueError("Inconsistent export surface and slate")
+            return int(
+                _add_record(
+                    **fields,
+                    grader_id=_grader(row),
+                    is_founder=_verified_founder(row, founder_id),
+                    graded_at=row.get("graded_at") or row.get("time"),
+                    as_of_snapshot_id=row.get("as_of_snapshot_id"),
+                    slate_id=slate,
+                    item_key=row["item_key"],
+                    source_file=str(source),
+                )
+            )
 
         # Source 6: ranking_grades.json (228 discover slate grades)
         p6 = Path(cfg["ranking_grades"])
         if p6.exists():
             doc = json.loads(p6.read_text(encoding="utf-8"))
             n = 0
-            for row in doc.get("grades") or []:
+            for row in _export_rows(doc, "grades"):
+                special = _add_mixed_or_claim(row, p6)
+                if special is not None:
+                    n += special
+                    continue
                 surf = str(row.get("surface") or "discover")
-                raw_g = str(row["grade"])
+                if surf == "label_fun_choice":
+                    n += _add_comparison(row, p6)
+                    continue
+                raw_g = str(row.get("raw_grade", row["grade"]))
                 cg = decode_grade(surf, raw_g)
+                if "raw_grade" in row and cg != row["grade"]:
+                    raise ValueError("Raw and canonical grades disagree")
                 ik = str(row["item_key"])
                 t_kind = "combination" if ik.startswith("bundle:") else "single_atom"
                 if _add_record(
-                    grader_id=str(row.get("grader") or "Alex Bain"),
+                    grader_id=_grader(row),
                     graded_at=row.get("graded_at"),
+                    as_of_snapshot_id=row.get("as_of_snapshot_id"),
                     surface=surf,
                     slate_id=str(row.get("slate_id") or "discover"),
-                    population_regime="discover_slate",
+                    population_regime=(
+                        "served_triage" if surf == "label_triage" else "discover_slate"
+                    ),
                     judgment_type="ordinal_5",
                     target_kind=t_kind,
                     item_key=ik,
                     raw_grade=raw_g,
                     canonical_grade=cg,
-                    shown_text={"note": row.get("note"), "position": row.get("position")},
+                    shown_text=(
+                        _displayed_single(row)
+                        if surf == "label_triage"
+                        else {"note": row.get("note"), "position": row.get("position")}
+                    ),
                     source_file=str(p6),
-                    is_founder_override=1 if row.get("expert") else None,
+                    is_founder=_verified_founder(row, founder_id),
                 ):
                     n += 1
             sources_loaded["ranking_grades_discover"] = n
@@ -1032,29 +1387,27 @@ def reconcile_all_grades(
         if p7.exists():
             doc = json.loads(p7.read_text(encoding="utf-8"))
             n = 0
-            for row in doc.get("rows") or []:
-                set_name = str(row.get("set") or "unknown")
+            for row in _export_rows(doc, "rows"):
+                special = _add_mixed_or_claim(row, p7)
+                if special is not None:
+                    n += special
+                    continue
+                set_name = str(row.get("set") or row.get("slate_id") or "unknown")
                 ik = str(row["item_key"])
                 ans = str(row["answer"])
-                grader = str(row.get("grader") or "unknown")
+                grader = _grader(row)
 
-                if set_name.startswith("label-claim"):
-                    surf = "label_claim"
-                    jtype = "claim_truth_excluded"
-                    tkind = "claim"
-                    regime = "claim_truth_excluded"
-                    cg = decode_grade(surf, ans)
-                elif set_name.startswith("label-compare"):
+                if (
+                    set_name.startswith("label-fun-choice")
+                    or row.get("surface") == "label_fun_choice"
+                ):
+                    n += _add_comparison(row, p7)
+                    continue
+                if set_name.startswith("label-compare"):
                     surf = "label_compare"
                     jtype = "pairwise_pref"
                     tkind = "combination"
                     regime = "inbox_compare"
-                    cg = decode_grade(surf, ans)
-                elif set_name.startswith("label-outside-test"):
-                    surf = "discover"
-                    jtype = "ordinal_5"
-                    tkind = "single_atom"
-                    regime = "discover_slate"
                     cg = decode_grade(surf, ans)
                 elif set_name.startswith("label-game-cards"):
                     surf = "label_triage"
@@ -1062,7 +1415,7 @@ def reconcile_all_grades(
                     tkind = "game_card"
                     regime = "inbox_game_cards"
                     cg = decode_grade(surf, ans)
-                elif set_name.startswith("label-rodeo") or set_name.startswith("label-card-lines"):
+                elif set_name.startswith(("label-rodeo", "label-card-lines")):
                     surf = "label_triage"
                     jtype = "ordinal_5"
                     tkind = "combination"
@@ -1075,9 +1428,12 @@ def reconcile_all_grades(
                     regime = "inbox_triage"
                     cg = decode_grade(surf, ans)
 
+                if "raw_grade" in row and decode_grade(surf, row["raw_grade"]) != cg:
+                    raise ValueError("Raw and canonical grades disagree")
                 if _add_record(
                     grader_id=grader,
                     graded_at=row.get("time"),
+                    as_of_snapshot_id=row.get("as_of_snapshot_id"),
                     surface=surf,
                     slate_id=set_name,
                     population_regime=regime,
@@ -1086,13 +1442,18 @@ def reconcile_all_grades(
                     item_key=ik,
                     raw_grade=ans,
                     canonical_grade=cg,
-                    shown_text={"note": row.get("note")} if row.get("note") else None,
+                    shown_text=(
+                        _displayed_single(row)
+                        if surf == "label_triage"
+                        else {"note": row.get("note")} if row.get("note") else None
+                    ),
                     source_file=str(p7),
+                    is_founder=_verified_founder(row, founder_id),
                 ):
                     n += 1
             sources_loaded["answers_export"] = n
 
-        # Persist cleanly (replace unified_judgments inside one transaction).
+        # Idempotent append. Partial exports must never erase earlier judgments.
         cols = [
             "judgment_uid",
             "grader_id",
@@ -1127,36 +1488,44 @@ def reconcile_all_grades(
         ]
         placeholders = ",".join("?" for _ in cols)
         with conn:
-            conn.execute("DELETE FROM unified_judgments")
             conn.executemany(
-                f"INSERT OR REPLACE INTO unified_judgments({','.join(cols)}) VALUES({placeholders})",
+                f"INSERT INTO unified_judgments({','.join(cols)}) VALUES({placeholders}) "
+                "ON CONFLICT(judgment_uid) DO NOTHING",
                 [tuple(r[c] for c in cols) for r in records],
             )
 
+            # Private import diagnostics only. Never aggregate different judges,
+            # protected folds, repeat checks or claim labels into taste summaries.
+            descriptive = [
+                r
+                for r in records
+                if r["is_founder"]
+                and not r["is_sealed_eval"]
+                and not r["is_repeat_swap"]
+                and r["target_kind"] == "single_atom"
+                and r["surface"] not in ("label_claim", "label_outside_100")
+                and r["as_of_snapshot_id"]
+            ]
+            if len({r["grader_id"] for r in descriptive}) > 1:
+                descriptive = []
             grade_dist = dict(
                 collections.Counter(
-                    f"{r['surface']}:{r['canonical_grade']}" for r in records
+                    f"{r['surface']}:{r['canonical_grade']}" for r in descriptive
                 ).most_common()
             )
             regime_dist = dict(
-                collections.Counter(r["population_regime"] for r in records).most_common()
+                collections.Counter(
+                    r["population_regime"] for r in records
+                ).most_common()
             )
             unique_markets = len(
-                {
-                    aid
-                    for r in records
-                    for aid in json.loads(r["atom_ids_json"])
-                }
-                | {
-                    r["item_key"]
-                    for r in records
-                    if not json.loads(r["atom_ids_json"])
-                }
+                {aid for r in records for aid in json.loads(r["atom_ids_json"])}
+                | {r["item_key"] for r in records if not json.loads(r["atom_ids_json"])}
             )
             matched_atom_rows = sum(
                 1 for r in records if json.loads(r["atom_ids_json"])
             )
-            retest_stats = _compute_retest_stats(records)
+            retest_stats = _compute_retest_stats(descriptive) if descriptive else {}
             summary = {
                 "total_rows_loaded": len(records),
                 "unique_items_or_atoms": unique_markets,
@@ -1165,10 +1534,11 @@ def reconcile_all_grades(
                 "regime_distribution": regime_dist,
                 "grade_distribution": grade_dist,
                 "comparisons": {
-                    "total": sources_loaded.get("comparisons_861", 0),
+                    "total": sum(comparison_kind_counts.values()),
                     "by_kind": dict(comparison_kind_counts),
                     "repeat_swaps": repeat_swap_count,
-                    "decoded_mismatch_count": decoded_mismatch_count,
+                    "decoded_mismatch_count": 0,  # Mismatches abort the whole import.
+                    "unverified_choices": unverified_choices,
                 },
                 "claim_truth_excluded_rows": sum(
                     1 for r in records if r["judgment_type"] == "claim_truth_excluded"
@@ -1177,13 +1547,25 @@ def reconcile_all_grades(
                 "sealed_eval_rows": sum(1 for r in records if r["is_sealed_eval"] == 1),
                 "retest_stats": retest_stats,
                 "decoded_checks": {
-                    "fun_choice_neither_maps_to_both": decode_grade("label_fun_choice", "neither") == "both",
-                    "fun_choice_dull_maps_to_neither": decode_grade("label_fun_choice", "dull") == "neither",
-                    "triage_shareable_maps_to_keep": decode_grade("label_triage", "shareable") == "keep",
-                    "compare_neither_maps_to_b": decode_grade("label_compare", "neither") == "b",
+                    "fun_choice_neither_maps_to_both": decode_grade(
+                        "label_fun_choice", "neither"
+                    )
+                    == "both",
+                    "fun_choice_dull_maps_to_neither": decode_grade(
+                        "label_fun_choice", "dull"
+                    )
+                    == "neither",
+                    "triage_shareable_maps_to_keep": decode_grade(
+                        "label_triage", "shareable"
+                    )
+                    == "keep",
+                    "compare_neither_maps_to_b": decode_grade(
+                        "label_compare", "neither"
+                    )
+                    == "b",
                 },
             }
-            now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            now_iso = datetime.datetime.now(datetime.UTC).isoformat()
             conn.execute(
                 "INSERT OR REPLACE INTO run_metadata(key, value_json, updated_at) VALUES(?, ?, ?)",
                 ("reconcile_summary", json.dumps(summary, sort_keys=True), now_iso),
