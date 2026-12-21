@@ -160,6 +160,24 @@ final class DailyGameBoardAutoSenderCall211 {
                     ?? candidateNickname
                 let resolvedEntryId = matched?.entryId ?? board.entryId
                 lastAcceptedBoard = board
+                if let snapshotRow = board.entries.first(where: { entry in
+                    if let resolvedEntryId {
+                        return entry.entryId == resolvedEntryId
+                    }
+                    return entry.nickname.caseInsensitiveCompare(finalNickname) == .orderedSame
+                }) {
+                    store.saveConfirmedSelfSnapshot(
+                        DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                            groupCode: board.groupCode,
+                            day: board.day,
+                            packVersion: board.packVersion,
+                            entryId: snapshotRow.entryId,
+                            nickname: snapshotRow.nickname,
+                            points: snapshotRow.points,
+                            stepPoints: snapshotRow.stepPoints
+                        )
+                    )
+                }
                 store.recordSubmitted(
                     groupCode: code,
                     dayPT: trimmedDay,

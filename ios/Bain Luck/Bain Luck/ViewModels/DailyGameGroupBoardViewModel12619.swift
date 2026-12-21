@@ -48,12 +48,14 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     private let submitter: @Sendable (String, DailyGameGroupEntrySubmission12619) async throws -> DailyGameGroupBoardResponse12619
     private let renamer: EntryRenamer
     private let nowProvider: @Sendable () -> Date
+    private let snapshotStore: DailyGameGroupStore12619
 
     init(
         loader: (@Sendable (String, String?) async throws -> DailyGameGroupBoardResponse12619)? = nil,
         submitter: (@Sendable (String, DailyGameGroupEntrySubmission12619) async throws -> DailyGameGroupBoardResponse12619)? = nil,
         renamer: EntryRenamer? = nil,
-        nowProvider: @escaping @Sendable () -> Date = { Date() }
+        nowProvider: @escaping @Sendable () -> Date = { Date() },
+        snapshotStore: DailyGameGroupStore12619 = .shared
     ) {
         self.loader = loader ?? { groupCode, day in
             try await APIClient.shared.fetchDailyGameGroupBoard12619(groupCode: groupCode, day: day)
@@ -70,6 +72,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             )
         }
         self.nowProvider = nowProvider
+        self.snapshotStore = snapshotStore
     }
 
     var rankedRows: [DailyGameGroupBoardLogic12619.RankedRow] {
@@ -112,6 +115,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             let board = try await loader(groupCode, requestedDay)
             guard currentRequest == requestNumber else { return }
             let confirmed = confirmedSelfSnapshots[Self.snapshotKey(groupCode: groupCode, day: requestedDay)]
+                ?? snapshotStore.confirmedSelfSnapshot(groupCode: groupCode, dayPT: requestedDay)
             if Self.isConflictingLaterBoardRead545(incoming: board, confirmed: confirmed) {
                 refreshError = Self.dailyPackChangedMessage
                 if !hasExistingBoardForGroup {
@@ -502,13 +506,13 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         store: DailyGameGroupStore12619,
         generator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode,
         packVersion: String? = nil
-    ) async -> (groupCode: String, nickname: String, posted: Bool, blockedByNameError: Bool, packChanged: Bool, clientError: Bool, staleIgnored: Bool) {
+    ) async -> (groupCode: String, nickname: String, posted: Bool, blockedByNameError: Bool, packChanged: Bool, clientError: Bool, staleIgnored: Bool, wasRename: Bool) {
         guard DailyGameChallengeLink639A.isAllowedNicknameChars(rawName),
               let cleanedName = DailyGameChallengeLink639A.cleanNickname(rawName),
               cleanedName.lowercased() != "you" else {
             lastSubmitWasNameRefusal = true
             submissionError = DailyGameCopy12619.sendNameInvalidError
-            return (incomingGroupCode ?? "", "", false, true, false, true, false)
+            return (incomingGroupCode ?? "", "", false, true, false, true, false, false)
         }
         let validIncoming = incomingGroupCode.flatMap {
             DailyGameGroupBoardLogic12619.isValidGroupCode($0) ? $0 : nil
@@ -527,18 +531,18 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 packVersion: packVersion
             )
             if res.staleIgnored {
-                return (res.groupCode, store.boardName ?? "", false, false, false, false, true)
+                return (res.groupCode, store.boardName ?? "", false, false, false, false, true, false)
             }
             if res.posted {
                 store.markSendNameAskAnswered()
             }
-            return (res.groupCode, store.boardName ?? cleanedName, res.posted, res.blockedByNameError, res.packChanged, res.clientError, false)
+            return (res.groupCode, store.boardName ?? cleanedName, res.posted, res.blockedByNameError, res.packChanged, res.clientError, false, false)
         }
 
         if store.hasSubmitted(groupCode: code, dayPT: dayPT),
            let entryId = store.submittedEntryId(groupCode: code, dayPT: dayPT),
            let entryKey = store.submittedEntryKey(groupCode: code, dayPT: dayPT) {
-            return await performEntryRename(
+            let rename = await performEntryRename(
                 groupCode: code,
                 dayPT: dayPT,
                 entryId: entryId,
@@ -546,6 +550,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 cleanedName: cleanedName,
                 store: store
             )
+            return (rename.groupCode, rename.nickname, rename.posted, rename.blockedByNameError, rename.packChanged, rename.clientError, rename.staleIgnored, true)
         }
 
         if store.hasSubmitted(groupCode: code, dayPT: dayPT) {
@@ -553,10 +558,10 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             store.markSendNameAskAnswered()
             store.recordSubmitted(groupCode: code, dayPT: dayPT, nickname: cleanedName)
             submissionError = nil
-            return (code, cleanedName, true, false, false, false, false)
+            return (code, cleanedName, true, false, false, false, false, true)
         }
 
-        return (code, cleanedName, false, false, false, false, false)
+        return (code, cleanedName, false, false, false, false, false, true)
     }
 
     /// Renames today's existing stand-in entry inline (`You are on this group's board as Player XXXX` -> `Save`, Ruling `858: A`).
@@ -677,6 +682,13 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         lastSubmitWasPackChanged = false
     }
 
+    func clearSubmissionErrorIfMatching(submitGeneration expectedGeneration: Int) {
+        guard submitGeneration == expectedGeneration else { return }
+        submissionError = nil
+        lastSubmitWasNameRefusal = false
+        lastSubmitWasPackChanged = false
+    }
+
     func invalidatePendingSubmissions() {
         submitGeneration += 1
         boardRefreshGeneration += 1
@@ -684,6 +696,9 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         submissionError = nil
         lastSubmitWasNameRefusal = false
         lastSubmitWasPackChanged = false
+        for snapshot in confirmedSelfSnapshots.values {
+            snapshotStore.clearConfirmedSelfSnapshot(groupCode: snapshot.groupCode, dayPT: snapshot.day)
+        }
         confirmedSelfSnapshots.removeAll()
     }
 
@@ -699,7 +714,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             return entry.nickname.caseInsensitiveCompare(nickname) == .orderedSame
         }
         guard let matched else { return }
-        confirmedSelfSnapshots[Self.snapshotKey(groupCode: board.groupCode, day: board.day)] = ConfirmedSelfBoardSnapshot545(
+        let snapshot = ConfirmedSelfBoardSnapshot545(
             groupCode: board.groupCode,
             day: board.day,
             packVersion: board.packVersion,
@@ -708,6 +723,19 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             points: matched.points,
             stepPoints: matched.stepPoints
         )
+        confirmedSelfSnapshots[Self.snapshotKey(groupCode: board.groupCode, day: board.day)] = snapshot
+        snapshotStore.saveConfirmedSelfSnapshot(snapshot)
+        if case .loaded(let existing) = state,
+           existing.groupCode == board.groupCode,
+           existing.day == board.day,
+           Self.isConflictingLaterBoardRead545(incoming: existing, confirmed: snapshot) {
+            requestNumber += 1
+            requestedBoard = (board.groupCode, board.day)
+            state = .loaded(board)
+            isRefreshing = false
+            lastRefreshedAt = nowProvider()
+            refreshError = nil
+        }
     }
 
     /// Detects a later group board read that conflicts with the player's already-confirmed self row

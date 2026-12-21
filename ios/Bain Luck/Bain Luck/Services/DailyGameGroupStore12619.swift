@@ -18,6 +18,7 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         static let senderNicknames = "bl_12619_group_sender_nicknames"
         static let sendNameAsked = "bainluck_guess_send_name_asked_v1"
         static let multiPlayerPairs = "bl_12619_group_multi_pairs"
+        static let confirmedSelfSnapshots = "bl_12619_group_confirmed_snapshots_545"
     }
 
     private let defaults: UserDefaults
@@ -309,6 +310,95 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
                 stored.removeFirst(stored.count - 60)
             }
             defaults.set(stored, forKey: DefaultsName.multiPlayerPairs)
+        }
+        lock.unlock()
+    }
+
+    func saveConfirmedSelfSnapshot(_ snapshot: DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545) {
+        let trimmedDay = snapshot.day.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard DailyGameGroupBoardLogic12619.isValidGroupCode(snapshot.groupCode), !trimmedDay.isEmpty else { return }
+        let token = "\(trimmedDay)|\(snapshot.groupCode)"
+        var payload: [String: Any] = [
+            "groupCode": snapshot.groupCode,
+            "day": trimmedDay,
+            "nickname": snapshot.nickname,
+            "points": snapshot.points,
+            "stepPoints": snapshot.stepPoints,
+        ]
+        if let packVersion = snapshot.packVersion {
+            payload["packVersion"] = packVersion
+        }
+        if let entryId = snapshot.entryId {
+            payload["entryId"] = entryId
+        }
+        lock.lock()
+        var map = (defaults.dictionary(forKey: DefaultsName.confirmedSelfSnapshots) as? [String: [String: Any]]) ?? [:]
+        map[token] = payload
+        if map.count > 60 {
+            let storedPairs = Set(defaults.stringArray(forKey: DefaultsName.submittedPairs) ?? [])
+            map = map.filter { $0.key == token || storedPairs.contains($0.key) }
+            if map.count > 60 {
+                for key in map.keys.sorted() where key != token && map.count > 60 {
+                    map.removeValue(forKey: key)
+                }
+            }
+        }
+        defaults.set(map, forKey: DefaultsName.confirmedSelfSnapshots)
+        lock.unlock()
+    }
+
+    func confirmedSelfSnapshot(
+        groupCode: String,
+        dayPT: String
+    ) -> DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545? {
+        let trimmedDay = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode), !trimmedDay.isEmpty else { return nil }
+        let token = "\(trimmedDay)|\(groupCode)"
+        lock.lock()
+        let map = defaults.dictionary(forKey: DefaultsName.confirmedSelfSnapshots) as? [String: [String: Any]]
+        let raw = map?[token]
+        lock.unlock()
+        guard let raw,
+              let storedGroup = raw["groupCode"] as? String,
+              let storedDay = raw["day"] as? String,
+              let nickname = raw["nickname"] as? String,
+              let points = raw["points"] as? Int,
+              let stepPoints = raw["stepPoints"] as? [Int] else {
+            return nil
+        }
+        return DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+            groupCode: storedGroup,
+            day: storedDay,
+            packVersion: raw["packVersion"] as? String,
+            entryId: raw["entryId"] as? Int,
+            nickname: nickname,
+            points: points,
+            stepPoints: stepPoints
+        )
+    }
+
+    func clearConfirmedSelfSnapshot(groupCode: String, dayPT: String) {
+        let trimmedDay = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !groupCode.isEmpty, !trimmedDay.isEmpty else { return }
+        let token = "\(trimmedDay)|\(groupCode)"
+        lock.lock()
+        if var map = defaults.dictionary(forKey: DefaultsName.confirmedSelfSnapshots) as? [String: [String: Any]],
+           map.removeValue(forKey: token) != nil {
+            defaults.set(map, forKey: DefaultsName.confirmedSelfSnapshots)
+        }
+        lock.unlock()
+    }
+
+    func clearConfirmedSelfSnapshots(dayPT: String) {
+        let trimmedDay = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedDay.isEmpty else { return }
+        let prefix = "\(trimmedDay)|"
+        lock.lock()
+        if var map = defaults.dictionary(forKey: DefaultsName.confirmedSelfSnapshots) as? [String: [String: Any]] {
+            let filtered = map.filter { !$0.key.hasPrefix(prefix) }
+            if filtered.count != map.count {
+                defaults.set(filtered, forKey: DefaultsName.confirmedSelfSnapshots)
+            }
         }
         lock.unlock()
     }

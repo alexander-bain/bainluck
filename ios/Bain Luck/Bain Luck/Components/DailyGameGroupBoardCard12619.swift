@@ -493,7 +493,7 @@ struct DailyGameGroupBoardCard12619: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(DS.blueReadable)
-        .disabled(isJoiningFriend)
+        .disabled(isJoiningFriend || isSubmittingAutoScore || isChallengeBusy || vm.isSubmitting)
         .accessibilityIdentifier("dailyGame12619.groupBoard.joinSubmit")
     }
 }

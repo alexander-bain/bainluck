@@ -173,7 +173,9 @@ struct DailyGameView12619: View {
         self.onGoogleSignIn = onGoogleSignIn
         self.onRequestSignIn = onRequestSignIn
         self.onRequestReminder = onRequestReminder
-        self._groupBoardVM = StateObject(wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619())
+        self._groupBoardVM = StateObject(
+            wrappedValue: groupBoardVM ?? DailyGameGroupBoardViewModel12619(snapshotStore: groupStore)
+        )
         self._publicBoardVM = StateObject(wrappedValue: publicBoardVM ?? DailyGamePublicBoardViewModel12619())
         self._boardReportController = StateObject(wrappedValue: boardReportController ?? .shared)
         self._cardRatingController = StateObject(wrappedValue: cardRatingController ?? DailyGameCardRatingController15018())
@@ -2408,6 +2410,7 @@ struct DailyGameView12619: View {
                         boardPostError = nil
                         boardAutoSender.invalidatePendingSubmissions()
                         groupBoardVM.clearSubmissionError()
+                        groupStore.clearConfirmedSelfSnapshots(dayPT: vm.edition?.day ?? pack.id)
                         Task { await vm.startFreshAfterPackChange() }
                     }
                     .frame(minHeight: 44, alignment: .leading)
@@ -4199,6 +4202,35 @@ struct DailyGameView12619: View {
             return
         }
         guard result.posted else {
+            if !result.wasRename, !result.clientError, !result.groupCode.isEmpty {
+                let action = Self.challengeSendAction545(
+                    groupCode: result.groupCode,
+                    nickname: result.nickname,
+                    posted: false,
+                    blockedByNameError: false,
+                    packChanged: false,
+                    clientError: false,
+                    staleIgnored: false,
+                    errorMessage: groupBoardVM.submissionError
+                )
+                if case .offerInviteWithRetry(let code, let nickname, let retryError) = action {
+                    keptGroupCodeState = code
+                    boardPostPackChangedMessage = nil
+                    boardPostError = retryError
+                    sendNameError15642 = nil
+                    sendNameAskOrigin15642 = nil
+                    activeBoardNicknameState = nickname
+                    let shareText = DailyGameCopy12619.challengeShareText(
+                        score: vm.totalPoints,
+                        maxScore: vm.maxPossiblePoints,
+                        playerName: nickname,
+                        day: dayPT,
+                        groupCode: code
+                    )
+                    pendingShareItem = DailyGameShareItem12619(text: shareText, dayPT: dayPT)
+                    return
+                }
+            }
             sendNameError15642 = groupBoardVM.submissionError ?? "Could not update your name right now."
             return
         }
@@ -4526,6 +4558,7 @@ struct DailyGameView12619: View {
             }
         }
         let expectedPackVersion = vm.playedPackVersion
+        let submitGenBeforeAutoSend = groupBoardVM.submitGeneration
         let outcome = await boardAutoSender.sendFinishedGame(
             dayPT: dayPT,
             answers: cleanAnswers,
@@ -4533,7 +4566,8 @@ struct DailyGameView12619: View {
             incomingGroupCode: incoming,
             packVersion: expectedPackVersion
         )
-        guard vm.phase == .finished, vm.playedPackVersion == expectedPackVersion else { return }
+        guard vm.phase == .finished,
+              vm.playedPackVersion == expectedPackVersion else { return }
 
         let syncedCode: String
         let syncedNickname: String?
@@ -4565,6 +4599,7 @@ struct DailyGameView12619: View {
 
         boardPostPackChangedMessage = nil
         boardPostError = nil
+        groupBoardVM.clearSubmissionErrorIfMatching(submitGeneration: submitGenBeforeAutoSend)
         keptGroupCodeState = syncedCode
         activeBoardNicknameState = syncedNickname
         canReloadExistingBoard = true
@@ -4611,6 +4646,10 @@ struct DailyGameView12619: View {
 
     @MainActor
     private func joinFriendBoard(rawInput: String, pack: DailyGamePack12619) async -> String? {
+        guard !vm.isPracticeReplay,
+              !isPostingFinishedScore,
+              !isPreparingChallenge,
+              !groupBoardVM.isSubmitting else { return nil }
         guard let parsed = DailyGameGroupBoardLogic12619.parseJoinInput(rawInput) else {
             return DailyGameCopy12619.boardJoinInvalidError
         }
@@ -4621,6 +4660,9 @@ struct DailyGameView12619: View {
             pastedEarlierBoard = earlier
             return nil
         }
+        isPostingFinishedScore = true
+        defer { isPostingFinishedScore = false }
+        boardAutoSender.invalidatePendingSubmissions()
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let result = await groupBoardVM.autoAddFinishedScoreDetailed(
             dayPT: dayPT,

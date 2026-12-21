@@ -1,4 +1,6 @@
 import Foundation
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Bain_Luck
 
@@ -1704,7 +1706,8 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         let store503 = makeIsolatedStore()
         store503.saveBoardName("Casey")
         let vm503 = DailyGameGroupBoardViewModel12619(
-            submitter: { _, _ in throw APIError.httpError(statusCode: 503, body: "Unavailable") }
+            submitter: { _, _ in throw APIError.httpError(statusCode: 503, body: "Unavailable") },
+            snapshotStore: store503
         )
         let send503 = await vm503.prepareChallengeSendDetailed(
             dayPT: "2026-12-21",
@@ -1768,6 +1771,50 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         if case .alreadySent(_, _) = secondRetry {} else {
             XCTFail("Expected .alreadySent on second retry, got \(secondRetry)")
         }
+
+        // RETRY_ACCEPTED_BUT_ERROR_REMAINS: successful retry clears the matching failed attempt's
+        // submissionError on the VM/card without erasing a newer error (higher submitGeneration).
+        XCTAssertEqual(vm503.submissionError, "Could not add your score right now.")
+        let submitGenBeforeRetry = vm503.submitGeneration
+        let cardHostBefore = hostForMeasurement(
+            DailyGameGroupBoardCard12619(vm: vm503, groupCode: "send503grp", day: "2026-12-21")
+        )
+        cardHostBefore.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        cardHostBefore.view.layoutIfNeeded()
+        XCTAssertEqual(vm503.submissionError, "Could not add your score right now.")
+
+        vm503.clearSubmissionErrorIfMatching(submitGeneration: submitGenBeforeRetry)
+        XCTAssertNil(vm503.submissionError, "Matching retry recovery must clear stale submissionError rendered on DailyGameGroupBoardCard12619")
+        let cardHostAfter = hostForMeasurement(
+            DailyGameGroupBoardCard12619(vm: vm503, groupCode: "send503grp", day: "2026-12-21")
+        )
+        cardHostAfter.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        cardHostAfter.view.layoutIfNeeded()
+        XCTAssertNil(vm503.submissionError)
+
+        // Newer failed attempt bumps submitGeneration; stale recovery generation must NOT erase it.
+        let newerErrVM = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in throw APIError.httpError(statusCode: 503, body: "Unavailable") },
+            snapshotStore: makeIsolatedStore()
+        )
+        let staleGen = newerErrVM.submitGeneration
+        let newerRes = await newerErrVM.prepareChallengeSendDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "newerr503g",
+            boardName: "Casey",
+            store: makeIsolatedStore(),
+            packVersion: "pv-played"
+        )
+        XCTAssertFalse(newerRes.posted)
+        XCTAssertEqual(newerErrVM.submissionError, "Could not add your score right now.")
+        newerErrVM.clearSubmissionErrorIfMatching(submitGeneration: staleGen)
+        XCTAssertEqual(
+            newerErrVM.submissionError,
+            "Could not add your score right now.",
+            "Older retry recovery must never erase a newer attempt's submissionError"
+        )
 
         // 2. Skip + 503 -> .offerInviteWithRetry (654 B preserved) with zero recorded post.
         let storeSkip503 = makeIsolatedStore()
@@ -2290,6 +2337,315 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         await vm.load(groupCode: "id545match", day: "2026-12-21")
         XCTAssertEqual(vm.state, .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage))
         XCTAssertEqual(vm.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+    }
+
+    // MARK: - Coordinator 7911441479 / 7911517187 & Checker 7911508286 regressions
+
+    func testRemountAlreadySentLoadsPersistedConfirmedSnapshotAndRejectsConflictingGet() async {
+        func makeBoard(packVersion: String?, points: Int = 180, stepPoints: [Int] = [60, 60, 60]) -> DailyGameGroupBoardResponse12619 {
+            DailyGameGroupBoardResponse12619(
+                day: "2026-12-21",
+                editionCode: "2026-12-21",
+                groupCode: "remnt545gr",
+                entries: [
+                    DailyGameGroupBoardEntry12619(
+                        entryId: 333,
+                        nickname: "Casey",
+                        answers: [0, 1, 64],
+                        stepTimes: [10, 12, 14],
+                        points: points,
+                        stepPoints: stepPoints,
+                        totalTimeSeconds: 36
+                    )
+                ],
+                entryId: 333,
+                entryKey: "key-333",
+                packVersion: packVersion
+            )
+        }
+
+        let store = makeIsolatedStore()
+        let accepted = makeBoard(packVersion: "pv-v1", points: 180, stepPoints: [60, 60, 60])
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: makeIsolatedTracker(),
+            submitter: { _, _ in accepted },
+            codeGenerator: { "remnt545gr" },
+            playerNumberGenerator: { 4801 }
+        )
+        let firstOutcome = await sender.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            preferredNickname: "Casey",
+            incomingGroupCode: "remnt545gr",
+            packVersion: "pv-v1"
+        )
+        guard case .sent = firstOutcome else {
+            XCTFail("Expected .sent, got \(firstOutcome)")
+            return
+        }
+
+        // Remount: autoSender reports .alreadySent (skips snapshot recording in view), and a brand-new
+        // DailyGameGroupBoardViewModel12619 is created sharing the same DailyGameGroupStore12619.
+        let remountOutcome = await sender.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            preferredNickname: "Casey",
+            incomingGroupCode: "remnt545gr",
+            packVersion: "pv-v1"
+        )
+        guard case .alreadySent = remountOutcome else {
+            XCTFail("Expected .alreadySent on remount, got \(remountOutcome)")
+            return
+        }
+
+        var nextLoad = accepted
+        let remountedVM = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in nextLoad },
+            submitter: { _, _ in accepted },
+            snapshotStore: store
+        )
+        await remountedVM.load(groupCode: "remnt545gr", day: "2026-12-21")
+        XCTAssertEqual(remountedVM.state, .loaded(accepted))
+        XCTAssertNil(remountedVM.refreshError)
+
+        let conflicts: [(String, DailyGameGroupBoardResponse12619)] = [
+            ("equalTotalAlteredSteps", makeBoard(packVersion: "pv-v1", points: 180, stepPoints: [50, 70, 60])),
+            ("higherTotal", makeBoard(packVersion: "pv-v1", points: 200, stepPoints: [70, 70, 60])),
+            ("lowerTotal", makeBoard(packVersion: "pv-v1", points: 150, stepPoints: [50, 50, 50])),
+            ("versionMismatch", makeBoard(packVersion: "pv-v2", points: 180, stepPoints: [60, 60, 60])),
+        ]
+        for (label, badBoard) in conflicts {
+            nextLoad = badBoard
+            await remountedVM.load(groupCode: "remnt545gr", day: "2026-12-21")
+            XCTAssertEqual(remountedVM.state, .loaded(accepted), "[\(label)] remounted VM must retain aligned board")
+            XCTAssertEqual(remountedVM.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage, "[\(label)] expected conflict error")
+        }
+
+        // Clearing the day removes persisted snapshots without throwing.
+        store.clearConfirmedSelfSnapshots(dayPT: "2026-12-21")
+        XCTAssertNil(store.confirmedSelfSnapshot(groupCode: "remnt545gr", dayPT: "2026-12-21"))
+    }
+
+    func testAutoReadFirstConflictingGetReplacedByAcceptedAutoPostSnapshot() async {
+        func makeBoard(packVersion: String?, points: Int, stepPoints: [Int]) -> DailyGameGroupBoardResponse12619 {
+            DailyGameGroupBoardResponse12619(
+                day: "2026-12-21",
+                editionCode: "2026-12-21",
+                groupCode: "readf545gr",
+                entries: [
+                    DailyGameGroupBoardEntry12619(
+                        entryId: 444,
+                        nickname: "Casey",
+                        answers: [0, 1, 64],
+                        stepTimes: [10, 12, 14],
+                        points: points,
+                        stepPoints: stepPoints,
+                        totalTimeSeconds: 36
+                    )
+                ],
+                entryId: 444,
+                entryKey: "key-444",
+                packVersion: packVersion
+            )
+        }
+
+        let store = makeIsolatedStore()
+        let conflicting = makeBoard(packVersion: "pv-v2", points: 180, stepPoints: [50, 70, 60])
+        let accepted = makeBoard(packVersion: "pv-v1", points: 180, stepPoints: [60, 60, 60])
+        var nextLoad = conflicting
+        let vm = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in nextLoad },
+            submitter: { _, _ in accepted },
+            snapshotStore: store
+        )
+
+        // Conflicting GET arrives first on idle VM and lands in .loaded(conflicting).
+        await vm.load(groupCode: "readf545gr", day: "2026-12-21")
+        XCTAssertEqual(vm.state, .loaded(conflicting))
+
+        // Accepted auto 201 records confirmed snapshot -> must replace the conflicting .loaded board.
+        vm.recordConfirmedSelfSnapshot(board: accepted, entryId: 444, nickname: "Casey")
+        XCTAssertEqual(vm.state, .loaded(accepted))
+        XCTAssertNil(vm.refreshError)
+
+        // Subsequent conflicting GET is rejected while keeping the accepted 201 board visible.
+        nextLoad = conflicting
+        await vm.load(groupCode: "readf545gr", day: "2026-12-21")
+        XCTAssertEqual(vm.state, .loaded(accepted))
+        XCTAssertEqual(vm.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
+    }
+
+    func testFirstNamePostOrdinaryFailureRoutesTo654BWhileRenameAnd4xxStayBlocked() async {
+        // 1. First-name POST (unsubmitted group) + 503 -> wasRename == false, clientError == false, 654 B invite with retry.
+        let storeFirst503 = makeIsolatedStore()
+        let vm503 = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in throw APIError.httpError(statusCode: 503, body: "Unavailable") },
+            renamer: { _, _, _, _ in throw APIError.httpError(statusCode: 503, body: "Unavailable") },
+            snapshotStore: storeFirst503
+        )
+        let first503 = await vm503.commitSendName15642Detailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "fname503gr",
+            rawName: "Casey",
+            store: storeFirst503,
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(first503.posted)
+        XCTAssertFalse(first503.wasRename)
+        XCTAssertFalse(first503.clientError)
+        XCTAssertFalse(first503.blockedByNameError)
+        XCTAssertFalse(first503.packChanged)
+        XCTAssertFalse(storeFirst503.hasSubmitted(groupCode: "fname503gr", dayPT: "2026-12-21"))
+        XCTAssertFalse(storeFirst503.hasAnsweredSendNameAsk)
+        let first503Action = DailyGameView12619.challengeSendAction545(
+            groupCode: first503.groupCode,
+            nickname: first503.nickname,
+            posted: first503.posted,
+            blockedByNameError: first503.blockedByNameError,
+            packChanged: first503.packChanged,
+            clientError: first503.clientError,
+            staleIgnored: first503.staleIgnored,
+            errorMessage: vm503.submissionError
+        )
+        XCTAssertEqual(
+            first503Action,
+            .offerInviteWithRetry(
+                groupCode: "fname503gr",
+                nickname: "Casey",
+                retryError: "Could not add your score right now."
+            )
+        )
+
+        // 2. Rename of existing submitted entry + 503 -> wasRename == true (must NOT take 654 B invite path).
+        let storeRename = makeIsolatedStore()
+        storeRename.recordSubmitted(
+            groupCode: "rname503gr",
+            dayPT: "2026-12-21",
+            nickname: "Player 4901",
+            entryId: 501,
+            entryKey: "key-501"
+        )
+        let rename503 = await vm503.commitSendName15642Detailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "rname503gr",
+            rawName: "Casey",
+            store: storeRename,
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(rename503.posted)
+        XCTAssertTrue(rename503.wasRename)
+        XCTAssertFalse(rename503.clientError)
+
+        // 3. First-name POST + 422 nickname_refused -> blocked, no share.
+        let storeRefused = makeIsolatedStore()
+        let vmRefused = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in throw APIError.httpError(statusCode: 422, body: Self.nicknameRefused422Body) },
+            snapshotStore: storeRefused
+        )
+        let refused = await vmRefused.commitSendName15642Detailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "fnref545gr",
+            rawName: "Casey",
+            store: storeRefused,
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(refused.posted)
+        XCTAssertFalse(refused.wasRename)
+        XCTAssertTrue(refused.blockedByNameError)
+        XCTAssertTrue(refused.clientError)
+
+        // 4. First-name POST + 422 EXTRA_FORBIDDEN -> clientError == true, no share.
+        let storeExtra = makeIsolatedStore()
+        let vmExtra = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in throw APIError.httpError(statusCode: 422, body: #"{"detail":[{"type":"extra_forbidden","msg":"Extra inputs are not permitted"}]}"#) },
+            snapshotStore: storeExtra
+        )
+        let extra = await vmExtra.commitSendName15642Detailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "fnext545gr",
+            rawName: "Casey",
+            store: storeExtra,
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(extra.posted)
+        XCTAssertFalse(extra.wasRename)
+        XCTAssertFalse(extra.blockedByNameError)
+        XCTAssertTrue(extra.clientError)
+
+        // 5. First-name POST + 409 daily_pack_changed -> packChanged == true, no share.
+        let storePack = makeIsolatedStore()
+        let vmPack = DailyGameGroupBoardViewModel12619(
+            submitter: { _, _ in
+                throw APIError.httpError(
+                    statusCode: 409,
+                    body: #"{"detail":{"reason":"daily_pack_changed","day":"2026-12-21","message":"Today's game was updated."}}"#
+                )
+            },
+            snapshotStore: storePack
+        )
+        let packErr = await vmPack.commitSendName15642Detailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "fnpck545gr",
+            rawName: "Casey",
+            store: storePack,
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(packErr.posted)
+        XCTAssertFalse(packErr.wasRename)
+        XCTAssertTrue(packErr.packChanged)
+        XCTAssertTrue(packErr.clientError)
+    }
+
+    func testRetryJoinOverlapInvalidatesHeldAutoRetryWithoutDoublePostOrOverwrite() async {
+        let store = makeIsolatedStore()
+        var holdContinuation: CheckedContinuation<DailyGameGroupBoardResponse12619, Error>?
+        let retryEntered = expectation(description: "retry POST entered")
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: makeIsolatedTracker(),
+            submitter: { _, _ in
+                retryEntered.fulfill()
+                return try await withCheckedThrowingContinuation { cont in
+                    holdContinuation = cont
+                }
+            },
+            codeGenerator: { "hold545grp" },
+            playerNumberGenerator: { 4951 }
+        )
+
+        let heldRetry = Task {
+            await sender.sendFinishedGame(
+                dayPT: "2026-12-21",
+                answers: [0, 1, 64],
+                stepTimes: [10, 12, 14],
+                incomingGroupCode: "hold545grp",
+                packVersion: "pv-v1"
+            )
+        }
+        await fulfillment(of: [retryEntered], timeout: 2.0)
+
+        // Join invalidates pending auto-submissions before posting to the target group.
+        sender.invalidatePendingSubmissions()
+        let lateReply = makeBoardResponse(groupCode: "hold545grp", nickname: "Player 4951", packVersion: "pv-v1")
+        holdContinuation?.resume(returning: lateReply)
+
+        let retryOutcome = await heldRetry.value
+        XCTAssertEqual(retryOutcome, .staleIgnored)
+        XCTAssertFalse(store.hasSubmitted(groupCode: "hold545grp", dayPT: "2026-12-21"))
+        XCTAssertNil(sender.lastAcceptedBoard)
     }
 }
 
