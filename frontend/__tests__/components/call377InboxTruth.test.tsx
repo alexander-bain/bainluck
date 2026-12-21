@@ -144,13 +144,18 @@ describe("Call 377 (#14562) — inbox readiness, active grader identity, and emp
         return jsonRes({ tally: [{ grader: "Devon", kid: false, today: 10 }] });
       }
       if (url.includes("/api/admin/ranking/pair-picks")) {
-        return jsonRes({ slate_id: "2026-12-15", picks: [{ pair: "p1", grader: "Devon" }] });
+        return jsonRes({
+          slate_id: "2026-12-15",
+          current_grader: "user:101",
+          picks: [{ pair: "p1", grader: "user:101" }],
+        });
       }
       if (url.includes("/api/admin/ranking/pair")) {
         return jsonRes({
           slate_id: "2026-12-15",
           pair: "p1",
           captured_at: "2026-12-15T15:15:00Z",
+          already_picked: true,
           left: [{ card: {} }],
           right: [{ card: {} }],
         });
@@ -490,7 +495,7 @@ describe("Call 377 (#14562) — inbox readiness, active grader identity, and emp
     global.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/api/admin/ranking/pair-picks")) {
-        return jsonRes({ choice: "left", already_picked: false });
+        return jsonRes({ status: "ok", choice: "left", already_picked: false });
       }
       if (url.includes("/api/admin/ranking/pair")) {
         return jsonRes({
@@ -691,5 +696,48 @@ describe("Call 377 (#14562) — inbox readiness, active grader identity, and emp
     noEmailPageEl.remove();
     devonInboxEl.remove();
     devonPageEl.remove();
+  });
+
+  it("Call 528: signed-in account mode keeps pair waiting when response lacks both current_grader and already_picked", async () => {
+    localStorage.setItem("bainluck_grader_name", "Devon");
+    mockAuthState.mode = "account";
+    mockAuthState.email = "owner@example.com";
+    mockAuthState.accessLevel = "owner";
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonRes({ grader: "owner@example.com", batches: [] });
+      }
+      if (url.includes("/api/admin/ranking/pair-picks")) {
+        return jsonRes({ slate_id: "2026-12-15", picks: [{ pair: "p1", grader: "Devon" }] });
+      }
+      if (url.includes("/api/admin/ranking/pair")) {
+        return jsonRes({
+          slate_id: "2026-12-15",
+          pair: "p1",
+          captured_at: "2026-12-15T15:15:00Z",
+          left: [{ card: {} }],
+          right: [{ card: {} }],
+        });
+      }
+      return jsonRes({}, false, 404);
+    }) as unknown as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(React.createElement(UnifiedLabelPage));
+    });
+    await flushEffects();
+
+    const pairRow = container.querySelector('[data-testid="label-inbox-waiting"] [data-testid="label-inbox-other-pair"]');
+    expect(pairRow).not.toBeNull();
+    expect(pairRow?.textContent).toContain("1 left");
+
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
   });
 });

@@ -28,6 +28,7 @@ export interface PairDeck {
   captured_at?: string | null;
   left: PairSide[];
   right: PairSide[];
+  already_picked?: boolean;
 }
 
 export const MORNING_NOT_READY_MESSAGE =

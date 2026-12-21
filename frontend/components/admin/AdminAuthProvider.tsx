@@ -6,6 +6,7 @@ import {
   useState,
   useEffect,
   useCallback,
+  useRef,
   type ReactNode,
 } from "react";
 
@@ -24,6 +25,7 @@ import {
   accessLevelMeets,
   hasStoredAccountSession,
   probeAccessSession,
+  readAccessWhoami,
   type AdminAccessLevel,
   type AdminRequiredLevel,
 } from "@/lib/adminAccountSession";
@@ -40,10 +42,14 @@ interface AdminAuthContextValue {
   mode: AdminAuthMode;
   /** The signed-in admin's email as the SERVER resolved it, or null. Display only. */
   email: string | null;
+  /** Stable per-sign-in identifier preserved across token refresh (even when email is null). */
+  accountSessionId?: number | null;
   /** Resolved display name for the signed-in account, or null. Display only. */
   displayName?: string | null;
   /** Resolved server access level (`reader`..`owner` or `token`), if known. */
   accessLevel?: AdminAccessLevel | null;
+  /** True while a changed account token is waiting for server identity verification. */
+  credentialPending?: boolean;
   clearSecret: (opts?: { rejected?: boolean }) => void;
 }
 
@@ -74,18 +80,57 @@ export default function AdminAuthProvider({
   }>({ signedIn: false, email: null });
   const [probeTick, setProbeTick] = useState(0);
   const [checking, setChecking] = useState(true);
+  const [credentialPending, setCredentialPending] = useState(false);
+  const resolvedUserIdRef = useRef<number | null>(null);
+  const probeGenRef = useRef(0);
+  const refreshGenRef = useRef(0);
+  const authSecretRef = useRef(auth.secret);
+  authSecretRef.current = auth.secret;
 
-  const clearSecret = useCallback(
-    (opts?: { rejected?: boolean }) => setAuth(adminAuthClear(opts)),
-    []
-  );
+  const clearSecret = useCallback((opts?: { rejected?: boolean }) => {
+    probeGenRef.current += 1;
+    refreshGenRef.current += 1;
+    resolvedUserIdRef.current = null;
+    setCredentialPending(false);
+    setAuth(adminAuthClear(opts));
+  }, []);
 
   const recheckAccess = useCallback(() => {
+    probeGenRef.current += 1;
+    refreshGenRef.current += 1;
+    resolvedUserIdRef.current = null;
+    setCredentialPending(false);
     setChecking(true);
+    setAuth((prev) => (prev.mode === "account" ? ADMIN_AUTH_INITIAL : prev));
     setProbeTick((t) => t + 1);
   }, []);
 
+  // Always listen for cross-tab fallback session changes — even while
+  // `checking === true` — so a switch-back or sign-out during an in-flight
+  // probe immediately invalidates that superseded probe.
   useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === BACKEND_AUTH_KEY ||
+        event.key === SIGNED_IN_MARKER ||
+        event.key === null
+      ) {
+        recheckAccess();
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [recheckAccess]);
+
+  useEffect(() => {
+    const myProbeGen = ++probeGenRef.current;
+    refreshGenRef.current += 1;
+    resolvedUserIdRef.current = null;
+    setCredentialPending(false);
+    setChecking(true);
+    setAuth((prev) => (prev.mode === "account" ? ADMIN_AUTH_INITIAL : prev));
     // SECURITY (Queue #252 Item 3, C-ADHOC-4): admin token is in-memory only.
     // It is NEVER written to localStorage or sessionStorage — it lives in
     // React state for this tab session and is lost on reload by design (that's
@@ -135,8 +180,21 @@ export default function AdminAuthProvider({
             (await import("@/lib/firebase")).getIdTokenAfterAuthReady(),
           whoami: (token) => adminFetchJSON("/api/admin/access-levels/me", token),
         });
-        if (!cancelled) {
+        if (!cancelled && myProbeGen === probeGenRef.current) {
           if (session && accessLevelMeets(session.accessLevel, minLevel)) {
+            const liveToken = await (
+              await import("@/lib/firebase")
+            )
+              .getIdToken()
+              .catch(() => null);
+            if (cancelled || myProbeGen !== probeGenRef.current) return;
+            if (liveToken !== session.token) {
+              // Credential changed (switch-back or sign-out) while this probe
+              // was in flight: discard the superseded response and re-probe.
+              recheckAccess();
+              return;
+            }
+            resolvedUserIdRef.current = session.userId;
             setPendingAccount({ signedIn: false, email: null });
             setAuth(
               adminAuthAccount(
@@ -147,6 +205,7 @@ export default function AdminAuthProvider({
               )
             );
           } else {
+            resolvedUserIdRef.current = null;
             const signedIn = Boolean(session || authUserUid);
             setPendingAccount({
               signedIn,
@@ -163,14 +222,17 @@ export default function AdminAuthProvider({
         // no prompt and no error. The prompt is the safe resting state; the
         // account path is an optimisation on top of it, and an optimisation
         // must never be able to take the fallback down with it.
-        if (!cancelled) setChecking(false);
+        if (!cancelled && myProbeGen === probeGenRef.current) setChecking(false);
       }
     })();
 
     return () => {
       cancelled = true;
+      probeGenRef.current += 1;
+      refreshGenRef.current += 1;
+      setCredentialPending(false);
     };
-  }, [minLevel, authUserUid, authUserEmail, probeTick]);
+  }, [minLevel, authUserUid, authUserEmail, probeTick, recheckAccess]);
 
   // #5952: keep the account token fresh. A Firebase ID token expires in an
   // hour and /admin is a tab that stays open all day; without this the
@@ -179,16 +241,50 @@ export default function AdminAuthProvider({
   // so this is almost always free. `adminAuthRefreshToken` is a no-op unless
   // the tab is actually on the account path.
   useEffect(() => {
-    if (auth.mode !== "account" || !auth.secret) return;
+    if (checking || auth.mode !== "account" || !authSecretRef.current) return;
     let cancelled = false;
 
     const refresh = async () => {
+      const myRefreshGen = ++refreshGenRef.current;
       try {
         const token = await (await import("@/lib/firebase")).getIdToken();
-        if (!cancelled) setAuth((prev) => adminAuthRefreshToken(prev, token));
+        if (cancelled) return;
+        if (!token) {
+          recheckAccess();
+          return;
+        }
+        if (myRefreshGen !== refreshGenRef.current) return;
+        if (token === authSecretRef.current) {
+          setCredentialPending(false);
+          return;
+        }
+        // A different credential was observed: freeze the current form and any
+        // pending retries immediately while identity verification is in flight.
+        setCredentialPending(true);
+        const body = await adminFetchJSON("/api/admin/access-levels/me", token);
+        if (cancelled) return;
+        const refreshed = readAccessWhoami(body, token);
+        const isSameAccountAuthorized = Boolean(
+          refreshed &&
+            accessLevelMeets(refreshed.accessLevel, minLevel) &&
+            refreshed.userId !== null &&
+            refreshed.userId === resolvedUserIdRef.current,
+        );
+        if (!isSameAccountAuthorized) {
+          // Different account, missing user id, or unauthorized credential:
+          // immediately unmount A and re-probe even if a newer refresh is still
+          // pending, so A cannot submit or retry while the second lookup hangs.
+          recheckAccess();
+          return;
+        }
+        if (myRefreshGen === refreshGenRef.current) {
+          setAuth((prev) => adminAuthRefreshToken(prev, token));
+          setCredentialPending(false);
+        }
       } catch {
-        // A failed refresh is not a failed session: the current token is still
-        // valid until it is not, and the server is the one that decides.
+        // A failed refresh probe is never allowed to swap credentials;
+        // re-probe if the active token cannot be verified.
+        if (!cancelled) recheckAccess();
       }
     };
 
@@ -199,11 +295,13 @@ export default function AdminAuthProvider({
     window.addEventListener("online", refresh);
     return () => {
       cancelled = true;
+      refreshGenRef.current += 1;
+      setCredentialPending(false);
       clearInterval(timer);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
     };
-  }, [auth.mode, auth.secret]);
+  }, [checking, authUserUid, auth.mode, minLevel, recheckAccess]);
 
   if (checking) {
     return (
@@ -239,8 +337,10 @@ export default function AdminAuthProvider({
         secret: auth.secret,
         mode: auth.mode,
         email: auth.email,
+        accountSessionId: auth.accountSessionId ?? null,
         displayName: auth.displayName ?? null,
         accessLevel: auth.accessLevel ?? null,
+        credentialPending,
         clearSecret,
       }}
     >

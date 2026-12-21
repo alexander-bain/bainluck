@@ -160,6 +160,7 @@ describe("#5952 the tab's credential state", () => {
       secret: TOKEN,
       mode: "account",
       email: ALEX,
+      accountSessionId: expect.any(Number),
       rejected: false,
     });
   });
@@ -173,10 +174,13 @@ describe("#5952 the tab's credential state", () => {
   it("a refreshed token replaces the bearer, keeping the session", () => {
     const before = adminAuthAccount(TOKEN, ALEX);
     const after = adminAuthRefreshToken(before, "a-fresher-token");
+    const nextSignIn = adminAuthAccount(TOKEN, ALEX);
 
     expect(after.secret).toBe("a-fresher-token");
     expect(after.mode).toBe("account");
     expect(after.email).toBe(ALEX);
+    expect(after.accountSessionId).toBe(before.accountSessionId);
+    expect(nextSignIn.accountSessionId).not.toBe(before.accountSessionId);
   });
 
   it("a refresh NEVER upgrades a typed secret into an account session", () => {

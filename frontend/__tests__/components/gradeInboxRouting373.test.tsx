@@ -516,10 +516,22 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
         });
       }
       if (url.includes("/api/admin/ranking/pair-picks")) {
-        return jsonRes({ slate_id: "2026-12-14", surface: "morning_pair", picks: [{ pair: "p1", grader: "Devon" }] });
+        return jsonRes({
+          slate_id: "2026-12-14",
+          surface: "morning_pair",
+          current_grader: "user:101",
+          picks: [{ pair: "p1", grader: "user:101" }],
+        });
       }
       if (url.includes("/api/admin/ranking/pair")) {
-        return jsonRes({ slate_id: "2026-12-14", pair: "p1", captured_at: "2026-12-14T15:15:00Z", left: [{ card: {} }], right: [{ card: {} }] });
+        return jsonRes({
+          slate_id: "2026-12-14",
+          pair: "p1",
+          captured_at: "2026-12-14T15:15:00Z",
+          already_picked: true,
+          left: [{ card: {} }],
+          right: [{ card: {} }],
+        });
       }
       if (url.includes("/api/admin/ranking/grouping-deck")) {
         throw new Error("groupings deck should not be probed");
@@ -738,5 +750,67 @@ describe("Call 371 item 2 & Call 373 item 2 (#14562) — one inbox at /grade", (
       root.unmount();
     });
     container.remove();
+  });
+
+  it("Call 528: signed-in account mode keeps pair waiting for another grader or legacy response missing both identity fields", async () => {
+    localStorage.setItem("bainluck_grader_name", "Devon");
+    mockAuthState = {
+      secret: "tok-owner",
+      mode: "account",
+      email: "owner@example.com",
+      displayName: "Owner",
+      accessLevel: "owner",
+      clearSecret: jest.fn(),
+    };
+
+    for (const pairPicksBody of [
+      { slate_id: "2026-12-14", surface: "morning_pair", current_grader: "user:202", picks: [{ pair: "p1", grader: "user:101" }] },
+      { slate_id: "2026-12-14", surface: "morning_pair", picks: [{ pair: "p1", grader: "Devon" }] },
+    ]) {
+      const jsonRes = (body: unknown, ok = true, status = 200) =>
+        ({
+          ok,
+          status,
+          json: async () => body,
+          text: async () => JSON.stringify(body),
+        }) as unknown as Response;
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/admin/ranking/label/batches")) {
+          return jsonRes({ grader: "owner@example.com", batches: [] });
+        }
+        if (url.includes("/api/admin/ranking/pair-picks")) {
+          return jsonRes(pairPicksBody);
+        }
+        if (url.includes("/api/admin/ranking/pair")) {
+          return jsonRes({
+            slate_id: "2026-12-14",
+            pair: "p1",
+            captured_at: "2026-12-14T15:15:00Z",
+            left: [{ card: {} }],
+            right: [{ card: {} }],
+          });
+        }
+        return jsonRes({}, false, 404);
+      }) as unknown as typeof fetch;
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(React.createElement(UnifiedLabelPage));
+      });
+      await flushEffects();
+      await flushEffects();
+
+      const pairRow = container.querySelector('[data-testid="label-inbox-waiting"] [data-testid="label-inbox-other-pair"]');
+      expect(pairRow).not.toBeNull();
+      expect(pairRow?.textContent).toContain("1 left");
+
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
   });
 });

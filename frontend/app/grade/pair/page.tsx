@@ -7,7 +7,7 @@
  * answers left, right or no difference, saved per slate and pair.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import GradeUsedForNotice from "@/components/ranking/GradeUsedForNotice";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
@@ -64,11 +64,50 @@ function Column({ side, label }: { side: PairSide[]; label: string }) {
 }
 
 function PairSession() {
-  const { secret, clearSecret } = useAdminAuth();
+  const { secret, mode, email, accountSessionId, credentialPending: rawCredentialPending, clearSecret } = useAdminAuth();
+  const credentialPending = Boolean(rawCredentialPending);
+  const credentialPendingRef = useRef(credentialPending);
+  credentialPendingRef.current = credentialPending;
+  const pendingAuthWaitersRef = useRef<Array<{ resolve: () => void; reject: (err: unknown) => void }>>([]);
+  const isAccountMode = mode === "account";
+  const secretRef = useRef(secret);
+  secretRef.current = secret;
+  const sessionKey = isAccountMode
+    ? accountSessionId != null
+      ? `account-session:${accountSessionId}`
+      : email
+        ? `account:${email}`
+        : `account-token:${secret}`
+    : `secret:${secret}`;
+  const sessionGenRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rejectPendingAuthWaiters = () => {
+    const waiters = pendingAuthWaitersRef.current.splice(0);
+    for (const w of waiters) {
+      w.reject(new DOMException("Session changed", "AbortError"));
+    }
+  };
+  const clearRetryTimer = () => {
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    rejectPendingAuthWaiters();
+  };
+  useEffect(() => {
+    if (!credentialPending && pendingAuthWaitersRef.current.length > 0) {
+      const waiters = pendingAuthWaitersRef.current.splice(0);
+      for (const w of waiters) {
+        w.resolve();
+      }
+    }
+  }, [credentialPending]);
   const [ref, setRef] = useState<{ slate: string | null; pair: string | null } | null | undefined>(undefined);
   const [deck, setDeck] = useState<PairDeck | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [grader, setGrader] = useState("");
+  const [showLegacyNameInput, setShowLegacyNameInput] = useState(false);
+  const lastCheckedHeaderNameRef = useRef<string>("");
   const [saved, setSaved] = useState<PairChoice | null>(null);
   const [saving, setSaving] = useState(false);
   // Amendment 2: asked before the columns, stored with the pick.
@@ -80,17 +119,61 @@ function PairSession() {
 
   useEffect(() => {
     setRef(pairTargetFromSearch(window.location.search));
+  }, []);
+
+  useEffect(() => {
+    if (isAccountMode) {
+      setGrader("");
+      setShowLegacyNameInput(false);
+      return;
+    }
     try {
-      setGrader(localStorage.getItem(GRADER_KEY) || "");
+      const stored = localStorage.getItem(GRADER_KEY) || "";
+      setGrader(stored);
+      // Keep any remembered name visible and correctable for a legacy deck with no verified pick.
+      setShowLegacyNameInput(true);
     } catch {
       // storage unavailable: the grader types a name
+      setShowLegacyNameInput(true);
     }
+  }, [isAccountMode, sessionKey]);
+
+  useEffect(() => {
+    return () => {
+      sessionGenRef.current += 1;
+      clearRetryTimer();
+    };
   }, []);
 
   useEffect(() => {
     if (!ref) return;
     let cancelled = false;
-    adminFetchJSON<PairDeck>(pairPath(ref.slate, ref.pair), secret)
+    sessionGenRef.current += 1;
+    clearRetryTimer();
+    setSaving(false);
+    setDeck(null);
+    setError(null);
+    setSaved(null);
+    setAlreadyPicked(false);
+    setOpened(null);
+    setTab("left");
+    setSeenRight(false);
+
+    let legacyHeaderName = "";
+    if (!isAccountMode) {
+      try {
+        legacyHeaderName = normalizeGraderName(localStorage.getItem(GRADER_KEY) || "");
+      } catch {
+        legacyHeaderName = "";
+      }
+    }
+    lastCheckedHeaderNameRef.current = legacyHeaderName;
+    const readInit =
+      !isAccountMode && legacyHeaderName
+        ? { headers: { "X-Grader-Name": encodeURIComponent(legacyHeaderName) } }
+        : undefined;
+
+    adminFetchJSON<PairDeck>(pairPath(ref.slate, ref.pair), secretRef.current, readInit)
       .then((d) => {
         if (cancelled) return;
         // Defense in depth: the bare morning link never shows yesterday's slate.
@@ -99,6 +182,7 @@ function PairSession() {
           return;
         }
         setDeck(d);
+        setAlreadyPicked(d.already_picked === true);
       })
       .catch((e: unknown) => {
         if (cancelled) return;
@@ -109,45 +193,138 @@ function PairSession() {
       });
     return () => {
       cancelled = true;
+      sessionGenRef.current += 1;
+      clearRetryTimer();
     };
-  }, [ref, secret, clearSecret]);
+  }, [ref, sessionKey, isAccountMode, clearSecret]);
 
   const pick = async (choice: PairChoice) => {
-    const name = normalizeGraderName(grader);
-    if (!deck || !name || saving || opened === null || saved || alreadyPicked) return;
+    const legacyName = isAccountMode ? "" : normalizeGraderName(grader);
+    if (!deck || (!isAccountMode && !legacyName) || saving || opened === null || saved || alreadyPicked || credentialPendingRef.current) return;
+    const myGen = sessionGenRef.current;
     setSaving(true);
     setError(null);
     try {
-      try {
-        localStorage.setItem(GRADER_KEY, name);
-      } catch {
-        // not remembered; nothing else changes
+      const rememberLegacyName = () => {
+        if (!isAccountMode && legacyName) {
+          try {
+            localStorage.setItem(GRADER_KEY, legacyName);
+          } catch {
+            // not remembered; nothing else changes
+          }
+        }
+      };
+      if (!isAccountMode && legacyName !== lastCheckedHeaderNameRef.current) {
+        const rechecked = await adminFetchJSON<PairDeck>(
+          pairPath(deck.slate_id, deck.pair),
+          secretRef.current,
+          { headers: { "X-Grader-Name": encodeURIComponent(legacyName) } },
+        );
+        if (myGen !== sessionGenRef.current) return;
+        if (rechecked?.slate_id === deck.slate_id && rechecked?.pair === deck.pair) {
+          lastCheckedHeaderNameRef.current = legacyName;
+          if (rechecked.already_picked === true) {
+            rememberLegacyName();
+            setOpened(null);
+            setAlreadyPicked(true);
+            return;
+          }
+        }
       }
       const body = JSON.stringify({
         slate_id: deck.slate_id,
         pair: deck.pair,
-        grader: name,
+        grader: legacyName,
         choice,
         opened_discover_today: opened === true,
       });
       const res = await saveWithOneRetry(
-        () => adminFetch("/api/admin/ranking/pair-picks", secret, { method: "POST", headers: { "Content-Type": "application/json" }, body }),
-        (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        () => {
+          if (myGen !== sessionGenRef.current) {
+            throw new DOMException("Session changed", "AbortError");
+          }
+          return adminFetch("/api/admin/ranking/pair-picks", secretRef.current, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body,
+          });
+        },
+        (ms) =>
+          new Promise<void>((resolve, reject) => {
+            if (myGen !== sessionGenRef.current) {
+              reject(new DOMException("Session changed", "AbortError"));
+              return;
+            }
+            clearRetryTimer();
+            retryTimerRef.current = setTimeout(() => {
+              retryTimerRef.current = null;
+              if (myGen !== sessionGenRef.current) {
+                reject(new DOMException("Session changed", "AbortError"));
+                return;
+              }
+              if (credentialPendingRef.current) {
+                pendingAuthWaitersRef.current.push({
+                  resolve: () => {
+                    if (myGen !== sessionGenRef.current) {
+                      reject(new DOMException("Session changed", "AbortError"));
+                      return;
+                    }
+                    resolve();
+                  },
+                  reject,
+                });
+                return;
+              }
+              resolve();
+            }, ms);
+          }),
       );
+      if (myGen !== sessionGenRef.current) return;
       if (res.status === 409) {
-        // The refused choice is not what was saved; say only that the first stands.
-        setAlreadyPicked(true);
+        const rawText = await res.text().catch(() => "");
+        if (myGen !== sessionGenRef.current) return;
+        let detail = "";
+        try {
+          const parsed = JSON.parse(rawText) as { detail?: unknown };
+          if (typeof parsed?.detail === "string") detail = parsed.detail;
+        } catch {
+          detail = "";
+        }
+        if (detail === "already picked") {
+          // Only a verified earlier choice can show completion; other 409s stay errors.
+          // Never display an unconfirmed local radio answer beside verified completion.
+          rememberLegacyName();
+          setOpened(null);
+          setAlreadyPicked(true);
+          return;
+        }
+        setError(`Not saved (409): ${(detail || rawText).slice(0, 200)}`);
         return;
       }
       if (!res.ok) {
-        setError(`Not saved (${res.status}): ${(await res.text()).slice(0, 200)}`);
+        const errText = (await res.text()).slice(0, 200);
+        if (myGen !== sessionGenRef.current) return;
+        setError(`Not saved (${res.status}): ${errText}`);
         return;
       }
+      if (res.status === 204) {
+        if (myGen !== sessionGenRef.current) return;
+        setError("Could not verify your pick. Try again.");
+        return;
+      }
+      const okPayload = (await res.json().catch(() => null)) as { status?: unknown; detail?: unknown } | null;
+      if (myGen !== sessionGenRef.current) return;
+      if (!okPayload || okPayload.status !== "ok" || okPayload.detail != null) {
+        setError("Could not verify your pick. Try again.");
+        return;
+      }
+      rememberLegacyName();
       setSaved(choice);
     } catch {
+      if (myGen !== sessionGenRef.current) return;
       setError("Not saved: the network dropped. Try again.");
     } finally {
-      setSaving(false);
+      if (myGen === sessionGenRef.current) setSaving(false);
     }
   };
 
@@ -157,7 +334,7 @@ function PairSession() {
   if (error && !deck) return <Shell><p className="text-sm text-text-secondary">{error}</p></Shell>;
   if (!deck) return <Shell><p className="text-sm text-text-muted animate-pulse">Loading the two card lists…</p></Shell>;
 
-  const canPick = !!normalizeGraderName(grader) && opened !== null && !saved && !alreadyPicked && !saving;
+  const canPick = (isAccountMode || !!normalizeGraderName(grader)) && opened !== null && !saved && !alreadyPicked && !saving && !credentialPending;
   const captureDay = formatCaptureDayPt(deck.captured_at);
   const count = deck.left.length;
   const countWord = count === 10 ? "ten" : String(count);
@@ -182,26 +359,39 @@ function PairSession() {
           ? "Pick first, then grade Step 2 (the deck) and Step 3 (extra set, if any)."
           : "Pick first, then grade this slate's deck."}
       </p>
-      {!normalizeGraderName(grader) && (
+      {!isAccountMode && showLegacyNameInput && (
         <input
-          className="mt-3 w-full max-w-sm rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
+          className="mt-3 w-full max-w-sm rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary disabled:opacity-50"
           placeholder="Your name"
           value={grader}
           maxLength={40}
-          onChange={(e) => setGrader(e.target.value)}
+          disabled={saving || saved !== null || alreadyPicked}
+          onChange={(e) => {
+            if (!saving && !saved && !alreadyPicked) setGrader(e.target.value);
+          }}
         />
       )}
-      <fieldset className="mt-3 text-sm text-text-primary">
-        <legend className="font-semibold">Have you already opened Discover today?</legend>
-        <div className="mt-1 flex gap-4">
-          {[["yes", true], ["no", false]].map(([label, value]) => (
-            <label key={String(label)} className="flex items-center gap-2">
-              <input type="radio" name="opened" checked={opened === value} onChange={() => setOpened(value as boolean)} />
-              {label === "yes" ? "Yes" : "No"}
-            </label>
-          ))}
-        </div>
-      </fieldset>
+      {!alreadyPicked && (
+        <fieldset className="mt-3 text-sm text-text-primary">
+          <legend className="font-semibold">Have you already opened Discover today?</legend>
+          <div className="mt-1 flex gap-4">
+            {[["yes", true], ["no", false]].map(([label, value]) => (
+              <label key={String(label)} className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="opened"
+                  checked={opened === value}
+                  disabled={saving || saved !== null || alreadyPicked}
+                  onChange={() => {
+                    if (!saving && !saved && !alreadyPicked) setOpened(value as boolean);
+                  }}
+                />
+                {label === "yes" ? "Yes" : "No"}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
 
       {/* Phone: the two lists take turns at full size. */}
       <div className="mt-3 flex gap-2 md:hidden" role="tablist">

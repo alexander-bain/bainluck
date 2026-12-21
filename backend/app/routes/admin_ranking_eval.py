@@ -1778,19 +1778,31 @@ async def get_pair(
         raise HTTPException(status_code=404, detail=f"no pair {pair!r} for this slate")
     served, candidate = _pair_sides(row, list(keys))
     left, right = (candidate, served) if candidate_on_left(row["slate_id"], pair) else (served, candidate)
-    return {
+    payload: dict[str, Any] = {
         "slate_id": row["slate_id"],
         "pair": pair,
         "captured_at": row.get("captured_at"),
         "left": left,
         "right": right,
     }
+    resolved_grader = _resolve_label_grader(request, None)
+    if resolved_grader:
+        earlier = (await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == SURFACE_PAIR,
+                RankingGrade.slate_id == row["slate_id"],
+                RankingGrade.item_key == f"pair:{pair}",
+                RankingGrade.grader == resolved_grader,
+            )
+        )).scalars().all()
+        payload["already_picked"] = bool(earlier)
+    return payload
 
 
 class PairPickIn(BaseModel):
     slate_id: str = Field(..., min_length=1, max_length=64)
     pair: str = Field(..., min_length=1, max_length=64)
-    grader: str = Field(..., min_length=1, max_length=40)
+    grader: str = Field("", max_length=40)
     choice: str
     # Amendment 2 of the pass rule: whether he had already opened Discover that
     # morning, stored with the pick in a fixed form the read-back parses.
@@ -1799,6 +1811,22 @@ class PairPickIn(BaseModel):
 
 #: The fixed note a pick carries, e.g. ``opened_discover_today=no``.
 OPENED_NOTE = "opened_discover_today={}"
+
+_PAIR_PICK_LOCKS: dict[tuple[str, str, str], asyncio.Lock] = {}
+
+
+def _pair_pick_lock(slate_id: str, pair: str, grader: str) -> asyncio.Lock:
+    key = (slate_id, pair, grader)
+    lock = _PAIR_PICK_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _PAIR_PICK_LOCKS[key] = lock
+    return lock
+
+
+def _pair_pick_advisory_key(slate_id: str, pair: str, grader: str) -> int:
+    digest = hashlib.sha256(f"pair-pick:{slate_id}:{pair}:{grader}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
 
 
 @router.post("/pair-picks")
@@ -1810,14 +1838,21 @@ async def post_pair_pick(
 ) -> dict:
     """Saves the pick as what it means (candidate, served or none), per slate,
     pair and grader. The response says only "ok", never which side won."""
+    from app.routes.admin_utils import account_access_level
+
     _check_admin_secret(secret, request=request)
     if not ranking_snapshots_enabled():
         raise HTTPException(status_code=409, detail="RANKING_SNAPSHOTS is off")
     if body.choice not in PAIR_CHOICES:
         raise HTTPException(status_code=422, detail=f"choice must be one of {PAIR_CHOICES}")
-    grader = " ".join(body.grader.split())
-    if not grader:
-        raise HTTPException(status_code=422, detail="grader needs a name")
+    if account_access_level(request) is not None:
+        grader = _resolve_label_grader(request, None)
+        if not grader:
+            raise HTTPException(status_code=403, detail="authenticated grader required")
+    else:
+        grader = " ".join(body.grader.split())
+        if not grader:
+            raise HTTPException(status_code=422, detail="grader needs a name")
     explicit_pair = load_pairs().get(body.slate_id, {}).get(body.pair)
     pair_card: dict[str, Any]
     missing_reason = "card_unavailable"
@@ -1851,37 +1886,50 @@ async def post_pair_pick(
             # Explicit-pair unit tests may omit a stored slate snapshot; record missing-snapshot marker.
             pair_card = None
             missing_reason = "pair_slate_unavailable"
-    # The first saved pick stands: a pick made again after grading that morning's
-    # deck is no longer blind.
-    earlier = (await db.execute(
-        select(RankingGrade).where(
-            RankingGrade.surface == SURFACE_PAIR,
-            RankingGrade.slate_id == body.slate_id,
-            RankingGrade.item_key == f"pair:{body.pair}",
-            RankingGrade.grader == grader,
+    # The first saved pick stands: serialize concurrent checks+inserts per
+    # (slate_id, pair, grader) in-process and with pg_advisory_xact_lock on Postgres.
+    async with _pair_pick_lock(body.slate_id, body.pair, grader):
+        bind = getattr(db, "bind", None)
+        if bind is None and callable(getattr(db, "get_bind", None)):
+            try:
+                bind = db.get_bind()
+            except Exception:
+                bind = None
+        dialect = getattr(bind, "dialect", None)
+        if getattr(dialect, "name", None) == "postgresql":
+            await db.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"),
+                {"key": _pair_pick_advisory_key(body.slate_id, body.pair, grader)},
+            )
+        earlier = (await db.execute(
+            select(RankingGrade).where(
+                RankingGrade.surface == SURFACE_PAIR,
+                RankingGrade.slate_id == body.slate_id,
+                RankingGrade.item_key == f"pair:{body.pair}",
+                RankingGrade.grader == grader,
+            )
+        )).scalars().all()
+        if earlier:
+            raise HTTPException(status_code=409, detail="already picked")
+        if body.choice == "none":
+            meaning = "none"
+        else:
+            left_is_candidate = candidate_on_left(body.slate_id, body.pair)
+            meaning = "candidate" if (body.choice == "left") == left_is_candidate else "served"
+        grade_row = build_ranking_grade(
+            slate_id=body.slate_id,
+            surface=SURFACE_PAIR,
+            grader=grader,
+            expert=True,
+            position=1,
+            item_key=f"pair:{body.pair}",
+            grade=_PAIR_TO_DB_GRADE[meaning],
+            note=OPENED_NOTE.format("yes" if body.opened_discover_today else "no"),
+            served_card=pair_card,
+            missing_reason=missing_reason,
         )
-    )).scalars().all()
-    if earlier:
-        raise HTTPException(status_code=409, detail="already picked")
-    if body.choice == "none":
-        meaning = "none"
-    else:
-        left_is_candidate = candidate_on_left(body.slate_id, body.pair)
-        meaning = "candidate" if (body.choice == "left") == left_is_candidate else "served"
-    grade_row = build_ranking_grade(
-        slate_id=body.slate_id,
-        surface=SURFACE_PAIR,
-        grader=grader,
-        expert=True,
-        position=1,
-        item_key=f"pair:{body.pair}",
-        grade=_PAIR_TO_DB_GRADE[meaning],
-        note=OPENED_NOTE.format("yes" if body.opened_discover_today else "no"),
-        served_card=pair_card,
-        missing_reason=missing_reason,
-    )
-    db.add(grade_row)
-    await db.commit()
+        db.add(grade_row)
+        await db.commit()
     return {"status": "ok"}
 
 
@@ -1919,7 +1967,13 @@ async def get_pair_picks(
             "opened_discover_today": {"yes": True, "no": False}.get(opened),
             "graded_at": r.graded_at.isoformat() if r.graded_at else None,
         })
-    return {"slate_id": slate_id, "surface": SURFACE_PAIR, "picks": picks}
+    resolved_grader = _resolve_label_grader(request, None)
+    return {
+        "slate_id": slate_id,
+        "surface": SURFACE_PAIR,
+        "picks": picks,
+        "current_grader": resolved_grader or None,
+    }
 
 
 # ── #11937: 100 frozen blind size-pairs ("which of these two is bigger?") ──

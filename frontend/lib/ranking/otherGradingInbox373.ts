@@ -210,8 +210,17 @@ async function probeMorningRoutine(secret: string, graderName: string): Promise<
   });
 }
 
-async function probePair(secret: string, graderName: string): Promise<OtherGradingRow | null> {
-  const deck = await adminFetchJSON<PairDeck>("/api/admin/ranking/pair", secret).catch((err) => {
+export async function probePair(
+  secret: string,
+  graderName: string,
+  accountMode: boolean = false,
+): Promise<OtherGradingRow | null> {
+  const cleanLegacyGrader = graderName.trim();
+  const pairInit =
+    !accountMode && cleanLegacyGrader
+      ? { headers: { "X-Grader-Name": encodeURIComponent(cleanLegacyGrader) } }
+      : undefined;
+  const deck = await adminFetchJSON<PairDeck>("/api/admin/ranking/pair", secret, pairInit).catch((err) => {
     if (isNotReadyOrNotFoundError(err)) return null;
     throw err;
   });
@@ -221,19 +230,35 @@ async function probePair(secret: string, graderName: string): Promise<OtherGradi
   }
   if (deck.left.length === 0 || deck.right.length === 0) return null;
   if (!isCapturedTodayPt(deck.captured_at)) return null;
-  const picksRes = await adminFetchJSON<{ picks?: PairPickRow[] }>(
+  const picksRes = await adminFetchJSON<{ picks?: PairPickRow[]; current_grader?: string | null }>(
     `/api/admin/ranking/pair-picks?slate_id=${encodeURIComponent(deck.slate_id)}&days=7`,
     secret,
   );
   if (!picksRes || !Array.isArray(picksRes.picks)) {
     throw new Error("Unexpected /api/admin/ranking/pair-picks payload");
   }
-  const targetGrader = graderName.trim().toLowerCase();
-  const alreadyPicked = picksRes.picks.some(
-    (p) =>
-      p.pair === deck.pair &&
-      (!targetGrader || (p.grader || "").trim().toLowerCase() === targetGrader),
-  );
+  const serverGrader =
+    typeof picksRes.current_grader === "string"
+      ? picksRes.current_grader.trim().toLowerCase()
+      : "";
+  const targetGrader = cleanLegacyGrader.toLowerCase();
+  let alreadyPicked = false;
+  if (serverGrader) {
+    alreadyPicked = picksRes.picks.some(
+      (p) =>
+        p.pair === deck.pair &&
+        (p.grader || "").trim().toLowerCase() === serverGrader,
+    );
+  } else if (accountMode) {
+    // Account mode never falls back to a remembered local name.
+    alreadyPicked = deck.already_picked === true;
+  } else if (targetGrader) {
+    alreadyPicked = picksRes.picks.some(
+      (p) =>
+        p.pair === deck.pair &&
+        (p.grader || "").trim().toLowerCase() === targetGrader,
+    );
+  }
   return formatProgressRow({
     id: "pair",
     title: "Side-by-side pairs",
@@ -477,7 +502,7 @@ export async function loadWaitingAdminGradingRows(
   return allSettledWithinDeadline(
     [
       { promise: probeMorningRoutine(secret, graderName) },
-      { promise: probePair(secret, graderName) },
+      { promise: probePair(secret, graderName, accessLevel === "admin" || accessLevel === "owner") },
       { promise: probeScout(secret) },
       {
         promise: probeStaticBlindDeck({

@@ -30,6 +30,8 @@ export interface AdminAuthState {
   mode: AdminAuthMode;
   /** The email the SERVER resolved, for display only. Never sent, never trusted. */
   email: string | null;
+  /** Stable per-sign-in identifier preserved across token refresh (even when email is null). */
+  accountSessionId?: number | null;
   /** Resolved account display name, for display only. */
   displayName?: string | null;
   /** Resolved server access level (`reader`..`owner` or `token`), display/UI hint only. */
@@ -37,6 +39,8 @@ export interface AdminAuthState {
   /** True when the prompt is showing because the server refused the last one. */
   rejected: boolean;
 }
+
+let nextAccountSessionId = 1;
 
 /** The opening state: no credential, and no accusation about a previous one. */
 export const ADMIN_AUTH_INITIAL: AdminAuthState = {
@@ -55,10 +59,13 @@ export function adminAuthAccount(
   accessLevel?: AdminAuthAccessLevel | null,
   displayName?: string | null
 ): AdminAuthState {
+  const accountSessionId = nextAccountSessionId;
+  nextAccountSessionId += 1;
   return {
     secret: token,
     mode: "account",
     email,
+    accountSessionId,
     ...(displayName !== undefined ? { displayName } : {}),
     ...(accessLevel !== undefined ? { accessLevel } : {}),
     rejected: false,
