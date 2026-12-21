@@ -1,0 +1,313 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import AdminAuthProvider, { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import CloverCompanion from "@/components/grade/CloverCompanion";
+import OwnerArenaCockpit from "@/components/grade/OwnerArenaCockpit";
+import TasteArenaDuel from "@/components/grade/TasteArenaDuel";
+import { adminFetchJSON } from "@/lib/adminFetch";
+import { setDiscoverLearningGate } from "@/lib/discoverInteractions";
+import {
+  formatCents,
+  type ArenaStateResponse,
+  type DuelVerdict,
+  type IssueTag,
+  type NextDuelResponse,
+  type OwnerHelperRow,
+  type OwnerOverviewResponse,
+  type TurnResponse,
+} from "@/lib/tasteArena/types";
+
+export default function TasteArenaPage() {
+  // Mandatory GA4 hooks BEFORE any conditional return.
+  usePageTracking({ pageType: "admin_grade" });
+  useScrollDepth({ pageType: "admin_grade" });
+  useEngagementTime({ pageType: "admin_grade" });
+
+  useEffect(() => {
+    setDiscoverLearningGate(() => false);
+    return () => setDiscoverLearningGate(null);
+  }, []);
+
+  return (
+    <AdminAuthProvider minLevel="labeler">
+      <TasteArenaShell />
+    </AdminAuthProvider>
+  );
+}
+
+function TasteArenaShell() {
+  const { secret, accessLevel } = useAdminAuth();
+  const [arena, setArena] = useState<ArenaStateResponse | null>(null);
+  const [duel, setDuel] = useState<NextDuelResponse | null>(null);
+  const [guessA, setGuessA] = useState<number | string | null>(null);
+  const [guessB, setGuessB] = useState<number | string | null>(null);
+  const [selectedTags, setSelectedTags] = useState<IssueTag[]>([]);
+  const [result, setResult] = useState<TurnResponse | null>(null);
+  const [xpPulse, setXpPulse] = useState<number | null>(null);
+  const [stageUp, setStageUp] = useState(false);
+  const [walletPulse, setWalletPulse] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [cockpitOpen, setCockpitOpen] = useState(false);
+  const [overview, setOverview] = useState<OwnerOverviewResponse | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const duelStartRef = useRef<number>(Date.now());
+
+  const isOwner = Boolean(arena?.is_owner || accessLevel === "owner");
+
+  const loadDuel = useCallback(async () => {
+    setGuessA(null);
+    setGuessB(null);
+    setSelectedTags([]);
+    setResult(null);
+    setStageUp(false);
+    setXpPulse(null);
+    setWalletPulse(null);
+    try {
+      const next = await adminFetchJSON<NextDuelResponse>(
+        "/api/admin/taste-arena/next-duel",
+        secret,
+        { cache: "no-store" },
+      );
+      setDuel(next);
+      duelStartRef.current = Date.now();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load the next duel.");
+    }
+  }, [secret]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    Promise.all([
+      adminFetchJSON<ArenaStateResponse>("/api/admin/taste-arena/state", secret, {
+        cache: "no-store",
+      }),
+      adminFetchJSON<NextDuelResponse>("/api/admin/taste-arena/next-duel", secret, {
+        cache: "no-store",
+      }),
+    ])
+      .then(([stateRes, duelRes]) => {
+        if (cancelled) return;
+        setArena(stateRes);
+        setDuel(duelRes);
+        duelStartRef.current = Date.now();
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "Could not load Taste Arena.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [secret]);
+
+  const handleToggleTag = (tag: IssueTag) => {
+    setSelectedTags((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
+    );
+  };
+
+  const handleSubmitVerdict = useCallback(
+    async (verdict: DuelVerdict) => {
+      if (!duel || submitting || result) return;
+      setSubmitting(true);
+      setError(null);
+      try {
+        const res = await adminFetchJSON<TurnResponse>(
+          "/api/admin/taste-arena/turn",
+          secret,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              duel_id: duel.duel_id,
+              card_a_id: duel.card_a.id,
+              card_b_id: duel.card_b.id,
+              guess_a: guessA,
+              guess_b: guessB,
+              verdict,
+              issue_tags: selectedTags,
+              play_ms: Math.max(0, Date.now() - duelStartRef.current),
+            }),
+          },
+        );
+        setResult(res);
+        setXpPulse(res.xp_gained);
+        setStageUp(res.stage_up);
+        setWalletPulse(res.earned_cents > 0 ? res.earned_cents : null);
+        setArena((prev) => ({
+          clover: res.clover_state,
+          wallet: res.wallet,
+          is_owner: prev?.is_owner ?? false,
+        }));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not save this round.");
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [duel, guessA, guessB, result, secret, selectedTags, submitting],
+  );
+
+  const loadOwnerOverview = useCallback(async () => {
+    setOverviewLoading(true);
+    setOverviewError(null);
+    try {
+      const res = await adminFetchJSON<OwnerOverviewResponse>(
+        "/api/admin/taste-arena/owner/overview",
+        secret,
+        { cache: "no-store" },
+      );
+      setOverview(res);
+    } catch (err) {
+      setOverviewError(err instanceof Error ? err.message : "Could not load overview.");
+    } finally {
+      setOverviewLoading(false);
+    }
+  }, [secret]);
+
+  const handleOpenCockpit = () => {
+    setCockpitOpen(true);
+    void loadOwnerOverview();
+  };
+
+  const handleUpdateRate = async (userId: number, rateCents: number) => {
+    await adminFetchJSON("/api/admin/taste-arena/owner/helper-rate", secret, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_id: userId, rate_cents: rateCents }),
+    });
+    await loadOwnerOverview();
+  };
+
+  const handleMarkPaid = async (helper: OwnerHelperRow, amountCents: number) => {
+    await adminFetchJSON("/api/admin/taste-arena/owner/mark-paid", secret, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        user_id: helper.user_id,
+        amount_cents: amountCents,
+        note: "Recorded from Taste Arena cockpit",
+      }),
+    });
+    await loadOwnerOverview();
+  };
+
+  const rateLabel = arena ? formatCents(arena.wallet.rate_cents) : "$0.25";
+
+  return (
+    <div className="min-h-screen bg-surface-deep px-3 py-5 md:px-6">
+      <main className="mx-auto max-w-[1000px] space-y-4">
+        {/* Top bar */}
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Link
+                href="/grade"
+                className="text-xs font-medium text-text-secondary hover:text-text-primary"
+              >
+                ← Grading
+              </Link>
+              <span className="text-text-muted">/</span>
+              <h1 className="text-lg font-semibold text-text-primary">Taste Arena</h1>
+            </div>
+            <p className="mt-0.5 text-xs text-text-secondary">
+              Play both cards, pick which one is better, earn{" "}
+              <span className="font-mono font-semibold text-text-primary tabular-nums">
+                {rateLabel}
+              </span>{" "}
+              a duel.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {arena && (
+              <div
+                data-testid="wallet-pill"
+                className="flex items-center gap-2 rounded-full border border-surface-border bg-surface-card px-3 py-1.5 shadow-card"
+              >
+                <span className="text-[11px] font-medium text-text-secondary">Wallet</span>
+                <span className="font-mono text-xs font-bold text-text-primary tabular-nums">
+                  {formatCents(arena.wallet.unpaid_balance_cents)}
+                </span>
+                {walletPulse ? (
+                  <span className="rounded-full bg-accent-live/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-live tabular-nums">
+                    +{formatCents(walletPulse)}
+                  </span>
+                ) : null}
+              </div>
+            )}
+
+            {isOwner && (
+              <button
+                type="button"
+                data-testid="open-cockpit-btn"
+                onClick={handleOpenCockpit}
+                className="rounded-full border border-surface-border bg-surface-card px-3.5 py-1.5 text-xs font-semibold text-text-primary shadow-card transition-colors hover:border-accent-brand"
+              >
+                Impact &amp; Helpers
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Clover companion */}
+        {arena?.clover && (
+          <CloverCompanion
+            clover={arena.clover}
+            xpGainPulse={xpPulse}
+            stageUp={stageUp}
+          />
+        )}
+
+        {error && (
+          <div className="rounded-card border border-accent-danger/30 bg-accent-danger/10 px-4 py-3 text-sm text-accent-danger">
+            {error}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="rounded-card border border-surface-border bg-surface-card p-8 text-center text-sm text-text-muted">
+            Dealing your next duel…
+          </div>
+        ) : duel ? (
+          <TasteArenaDuel
+            duelId={duel.duel_id}
+            cardA={duel.card_a}
+            cardB={duel.card_b}
+            guessA={guessA}
+            guessB={guessB}
+            selectedTags={selectedTags}
+            result={result}
+            submitting={submitting}
+            onGuessA={setGuessA}
+            onGuessB={setGuessB}
+            onToggleTag={handleToggleTag}
+            onSubmitVerdict={(v) => void handleSubmitVerdict(v)}
+            onNextDuel={() => void loadDuel()}
+          />
+        ) : null}
+
+        <OwnerArenaCockpit
+          open={cockpitOpen}
+          overview={overview}
+          loading={overviewLoading}
+          error={overviewError}
+          onClose={() => setCockpitOpen(false)}
+          onUpdateRate={handleUpdateRate}
+          onMarkPaid={handleMarkPaid}
+        />
+      </main>
+    </div>
+  );
+}

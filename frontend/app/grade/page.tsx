@@ -87,12 +87,35 @@ function GradeEntryRouter() {
       new URLSearchParams(combinedSearch).get("morning") === "1",
   );
   if (!showMorningRoutine) {
-    return <UnifiedLabelPage />;
+    return (
+      <>
+        <TasteArenaEntryPill />
+        <UnifiedLabelPage />
+      </>
+    );
   }
   return (
     <AdminAuthProvider>
+      <TasteArenaEntryPill />
       <GradeSession />
     </AdminAuthProvider>
+  );
+}
+
+function TasteArenaEntryPill() {
+  return (
+    <div className="bg-surface-deep px-4 pt-3">
+      <div className="mx-auto flex max-w-md justify-center">
+        <Link
+          href="/grade/arena"
+          className="inline-flex items-center gap-2 rounded-full border border-accent-brand/40 bg-surface-card px-3.5 py-1.5 text-xs font-semibold text-text-primary shadow-card transition-colors hover:border-accent-brand hover:bg-accent-brand/10"
+        >
+          <span>🍀</span>
+          <span>Try Taste Arena — play &amp; judge duels with Clover</span>
+          <span className="text-accent-brand">→</span>
+        </Link>
+      </div>
+    </div>
   );
 }
 

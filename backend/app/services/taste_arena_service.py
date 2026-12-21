@@ -1,0 +1,1150 @@
+"""Taste Arena & Clover companion backend service.
+
+Play First, Judge Second:
+- Serves paired Card A vs Card B duels from open FuturesMarkets (with a clean
+  fallback deck when the DB is sparse or empty) WITHOUT revealing probabilities.
+- Grades turns into ``ranking_grades`` (``surface="taste_arena_duel"``).
+- Persists per-user Clover companion state, streaks, wallet balances, and
+  payout records in ``durable_state_snapshots`` via ``DurableEnvelope``
+  (``taste-arena-profile:{uid}`` and ``taste-arena-config:global``).
+- Generates a crisp, 1-sentence dry wire-service quip from Gemini 3.5 Flash Lite
+  (bounded ``<= 1.5s`` via ``x-goog-api-key`` header, never echoed) with an
+  instant deterministic fallback bank when offline/missing/timed out.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import os
+import random
+import secrets
+from collections import Counter, OrderedDict
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+from zoneinfo import ZoneInfo
+
+import httpx
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.models import (
+    Event,
+    FuturesMarket,
+    FuturesOutcome,
+    RankingGrade,
+    User,
+)
+from app.services.durable_snapshots import (
+    PUBLISH_STATUS_DURABLE,
+    publish_snapshot,
+    read_snapshot,
+)
+from app.utils.durable_state import DurableEnvelope
+
+logger = logging.getLogger(__name__)
+
+PT = ZoneInfo("America/Los_Angeles")
+
+TASTE_ARENA_SURFACE = "taste_arena_duel"
+PROFILE_SCHEMA_VERSION = "taste-arena-profile/v1"
+CONFIG_SCHEMA_VERSION = "taste-arena-config/v1"
+CONFIG_IDENTITY = "taste-arena-config:global"
+PROFILE_MAX_AGE_S = 365 * 86400 * 5
+
+DEFAULT_HELPER_RATE_CENTS = 25
+DEFAULT_OWNER_RATE_CENTS = 0
+MIN_RATE_CENTS = 0
+MAX_RATE_CENTS = 500
+
+VALID_VERDICTS: tuple[str, ...] = (
+    "a_better",
+    "b_better",
+    "both_great",
+    "both_dull",
+)
+VALID_ISSUE_TAGS: frozenset[str] = frozenset(
+    {
+        "confusing_wording",
+        "too_niche",
+        "too_obvious",
+        "forced_pairing",
+        "stale_odds",
+    }
+)
+
+# Mapped onto Postgres ck_ranking_grades_grade:
+# ('shareable', 'interesting', 'neither', 'dull', 'great')
+VERDICT_TO_RANKING_GRADE: dict[str, str] = {
+    "a_better": "interesting",
+    "b_better": "interesting",
+    "both_great": "great",
+    "both_dull": "dull",
+}
+
+CLOVER_STAGES: tuple[dict[str, Any], ...] = (
+    {"stage": 1, "name": "Sprout Scout", "min_xp": 0, "next_xp": 120},
+    {"stage": 2, "name": "Clover Kit", "min_xp": 120, "next_xp": 320},
+    {"stage": 3, "name": "Line Hound", "min_xp": 320, "next_xp": 650},
+    {"stage": 4, "name": "Odds Whisperer", "min_xp": 650, "next_xp": 1100},
+    {"stage": 5, "name": "Golden Oracle", "min_xp": 1100, "next_xp": None},
+)
+
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_ENDPOINT = (
+    f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+)
+GEMINI_TIMEOUT_S = 1.5
+
+# Bounded process-local pending duel cache so probabilities never leave the
+# server prior to POST /turn. Multi-dyno callers also fall back to DB lookup
+# (or the deterministic fallback deck) when a duel id isn't in local memory.
+_MAX_PENDING_DUELS = 500
+_PENDING_DUELS: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+# Fallback cards keep Taste Arena genuinely playable even on a sparse local DB.
+_FALLBACK_CARDS: tuple[dict[str, Any], ...] = (
+    {
+        "id": 900001,
+        "title": "Next US Fed rate cut before July?",
+        "category": "Economics",
+        "date_line": "Resolves Jun 30",
+        "kind": "binary",
+        "options": [
+            {"label": "Yes", "pct": 62},
+            {"label": "No", "pct": 38},
+        ],
+    },
+    {
+        "id": 900002,
+        "title": "Any NFL team finishes the regular season 17-0?",
+        "category": "Sports",
+        "date_line": "Season long",
+        "kind": "binary",
+        "options": [
+            {"label": "Yes", "pct": 6},
+            {"label": "No", "pct": 94},
+        ],
+    },
+    {
+        "id": 900003,
+        "title": "Who wins NBA Sixth Man of the Year?",
+        "category": "Sports",
+        "date_line": "Awards night",
+        "kind": "multi",
+        "options": [
+            {"label": "Naz Reid", "pct": 34},
+            {"label": "Payton Pritchard", "pct": 28},
+            {"label": "Malik Monk", "pct": 19},
+            {"label": "Ty Jerome", "pct": 11},
+        ],
+    },
+    {
+        "id": 900004,
+        "title": "New York hits 90°F before May 15?",
+        "category": "Weather",
+        "date_line": "Spring watch",
+        "kind": "binary",
+        "options": [
+            {"label": "Yes", "pct": 29},
+            {"label": "No", "pct": 71},
+        ],
+    },
+    {
+        "id": 900005,
+        "title": "Which film leads Best Picture odds next month?",
+        "category": "Entertainment",
+        "date_line": "Awards season",
+        "kind": "multi",
+        "options": [
+            {"label": "The Brutalist II", "pct": 39},
+            {"label": "Night Freight", "pct": 24},
+            {"label": "Harbor Lights", "pct": 21},
+            {"label": "Paper Kingdom", "pct": 16},
+        ],
+    },
+    {
+        "id": 900006,
+        "title": "First commercial supersonic passenger flight clears FAA review this year?",
+        "category": "Tech",
+        "date_line": "Year-end",
+        "kind": "binary",
+        "options": [
+            {"label": "Yes", "pct": 18},
+            {"label": "No", "pct": 82},
+        ],
+    },
+    {
+        "id": 900007,
+        "title": "Who wins the Masters this spring?",
+        "category": "Golf",
+        "date_line": "Augusta · Apr",
+        "kind": "multi",
+        "options": [
+            {"label": "Scottie Scheffler", "pct": 23},
+            {"label": "Rory McIlroy", "pct": 14},
+            {"label": "Xander Schauffele", "pct": 9},
+            {"label": "Bryson DeChambeau", "pct": 8},
+        ],
+    },
+    {
+        "id": 900008,
+        "title": "Will a top-4 seed get swept in Round 1 of the NBA playoffs?",
+        "category": "Sports",
+        "date_line": "Playoffs · Apr",
+        "kind": "binary",
+        "options": [
+            {"label": "Yes", "pct": 31},
+            {"label": "No", "pct": 69},
+        ],
+    },
+)
+_FALLBACK_BY_ID: dict[int, dict[str, Any]] = {c["id"]: c for c in _FALLBACK_CARDS}
+
+_DETERMINISTIC_QUIPS: dict[str, tuple[str, ...]] = {
+    "spot_on": (
+        "Dead center — the market barely moved past your read.",
+        "Clover takes notes: your radar is tuned to the decimal.",
+        "Surgical guess. Even the ticker stayed quiet.",
+        "Within spitting distance of consensus. Clean work.",
+    ),
+    "plot_twist": (
+        "Bold swing — the crowd lives in a different postcode.",
+        "Plot twist logged. The field saw something wilder than you did.",
+        "Big gap on the board. Worth remembering when the dust settles.",
+        "Controversial read. Clover loves a healthy disagreement.",
+    ),
+    "both_dull": (
+        "Mercifully buried. Less noise for the morning feed.",
+        "Noted — flat cards do not earn front-page ink.",
+        "Dull pair retired. Clover is fetching sharper matchups.",
+    ),
+    "both_great": (
+        "Two keepers in one round. Good problem to have.",
+        "Strong slate. Clover banked both for the front row.",
+    ),
+    "streak": (
+        "Streak still breathing — steady instincts beat lucky ones.",
+        "Another clean turn on the board. Clover approves the rhythm.",
+    ),
+    "default": (
+        "Recorded and revealed. One more sharper read for Discover.",
+        "Board updated. Your pick helps surface what actually grabs people.",
+        "Clean round. Real preferences beat guesswork every day.",
+    ),
+}
+
+
+def profile_identity(user_id: int) -> str:
+    return f"taste-arena-profile:{int(user_id)}"
+
+
+def today_pt_str(now: Optional[datetime] = None) -> str:
+    stamp = now or datetime.now(timezone.utc)
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(PT).date().isoformat()
+
+
+def mask_email(email: Optional[str]) -> str:
+    cleaned = (email or "").strip().lower()
+    if "@" not in cleaned:
+        return "helper"
+    local, domain = cleaned.split("@", 1)
+    if len(local) <= 2:
+        masked_local = local[:1] + "…"
+    else:
+        masked_local = f"{local[:2]}…{local[-1]}"
+    return f"{masked_local}@{domain}"
+
+
+def compute_clover_stage(xp: int) -> dict[str, Any]:
+    safe_xp = max(0, int(xp))
+    current = CLOVER_STAGES[0]
+    for stage in CLOVER_STAGES:
+        if safe_xp >= stage["min_xp"]:
+            current = stage
+    return {
+        "stage": int(current["stage"]),
+        "stage_name": str(current["name"]),
+        "min_xp": int(current["min_xp"]),
+        "next_stage_xp": current["next_xp"],
+    }
+
+
+def _default_profile() -> dict[str, Any]:
+    return {
+        "xp": 0,
+        "streak": 0,
+        "last_played_day": None,
+        "duels_today": 0,
+        "duels_total": 0,
+        "daily_counts": {},
+        "earned_today_cents": 0,
+        "unpaid_balance_cents": 0,
+        "lifetime_paid_cents": 0,
+        "last_active_at": None,
+        "mood": "curious",
+        "last_quip": "Two cards, zero spoilers. Guess first, judge second.",
+        "recent_payouts": [],
+        "checks_seen": 0,
+        "checks_attentive": 0,
+    }
+
+
+def _normalize_profile(raw: Any, *, today_str: str) -> dict[str, Any]:
+    base = _default_profile()
+    if isinstance(raw, dict):
+        for key in base:
+            if key in raw and raw[key] is not None:
+                base[key] = deepcopy(raw[key])
+    if not isinstance(base["daily_counts"], dict):
+        base["daily_counts"] = {}
+    if not isinstance(base["recent_payouts"], list):
+        base["recent_payouts"] = []
+    if base["last_played_day"] != today_str:
+        base["duels_today"] = int(base["daily_counts"].get(today_str, 0))
+        base["earned_today_cents"] = 0
+        # Keep streak if played yesterday PT; otherwise reset on next display
+        if base["last_played_day"]:
+            try:
+                last_d = datetime.fromisoformat(str(base["last_played_day"])).date()
+                today_d = datetime.fromisoformat(today_str).date()
+                if (today_d - last_d).days > 1:
+                    base["streak"] = 0
+            except ValueError:
+                base["streak"] = 0
+    return base
+
+
+def _default_config() -> dict[str, Any]:
+    return {
+        "default_rate_cents": DEFAULT_HELPER_RATE_CENTS,
+        "owner_rate_cents": DEFAULT_OWNER_RATE_CENTS,
+        "helper_rates": {},
+    }
+
+
+def _rate_for_user(config: dict[str, Any], user_id: int, level: str) -> int:
+    rates = config.get("helper_rates") if isinstance(config.get("helper_rates"), dict) else {}
+    key = str(int(user_id))
+    if key in rates:
+        try:
+            return max(MIN_RATE_CENTS, min(MAX_RATE_CENTS, int(rates[key])))
+        except (TypeError, ValueError):
+            pass
+    if level == "owner":
+        return max(
+            MIN_RATE_CENTS,
+            min(MAX_RATE_CENTS, int(config.get("owner_rate_cents", DEFAULT_OWNER_RATE_CENTS))),
+        )
+    return max(
+        MIN_RATE_CENTS,
+        min(MAX_RATE_CENTS, int(config.get("default_rate_cents", DEFAULT_HELPER_RATE_CENTS))),
+    )
+
+
+async def load_config(db: AsyncSession) -> dict[str, Any]:
+    read = await read_snapshot(
+        db,
+        CONFIG_IDENTITY,
+        expected_version=CONFIG_SCHEMA_VERSION,
+        max_age_s=PROFILE_MAX_AGE_S,
+    )
+    if read.ok and read.envelope and isinstance(read.envelope.payload, dict):
+        merged = _default_config()
+        merged.update(read.envelope.payload)
+        if not isinstance(merged.get("helper_rates"), dict):
+            merged["helper_rates"] = {}
+        return merged
+    return _default_config()
+
+
+async def save_config(db: AsyncSession, config: dict[str, Any]) -> dict[str, Any]:
+    envelope = DurableEnvelope.build(
+        identity=CONFIG_IDENTITY,
+        schema_version=CONFIG_SCHEMA_VERSION,
+        payload=config,
+        source="taste_arena",
+    )
+    res = await publish_snapshot(db, envelope)
+    if res["status"] not in PUBLISH_STATUS_DURABLE:
+        logger.warning("taste_arena config publish returned %s", res["status"])
+    return config
+
+
+async def load_profile(
+    db: AsyncSession, user_id: int, *, today_str: Optional[str] = None
+) -> dict[str, Any]:
+    day = today_str or today_pt_str()
+    read = await read_snapshot(
+        db,
+        profile_identity(user_id),
+        expected_version=PROFILE_SCHEMA_VERSION,
+        max_age_s=PROFILE_MAX_AGE_S,
+    )
+    if read.ok and read.envelope and isinstance(read.envelope.payload, dict):
+        return _normalize_profile(read.envelope.payload, today_str=day)
+    return _default_profile()
+
+
+async def save_profile(
+    db: AsyncSession, user_id: int, profile: dict[str, Any]
+) -> dict[str, Any]:
+    envelope = DurableEnvelope.build(
+        identity=profile_identity(user_id),
+        schema_version=PROFILE_SCHEMA_VERSION,
+        payload=profile,
+        source="taste_arena",
+    )
+    res = await publish_snapshot(db, envelope)
+    if res["status"] not in PUBLISH_STATUS_DURABLE:
+        logger.warning(
+            "taste_arena profile publish returned %s for user %s",
+            res["status"],
+            user_id,
+        )
+    return profile
+
+
+def format_clover_state(profile: dict[str, Any]) -> dict[str, Any]:
+    xp = int(profile.get("xp", 0))
+    stage_info = compute_clover_stage(xp)
+    return {
+        "xp": xp,
+        "stage": stage_info["stage"],
+        "stage_name": stage_info["stage_name"],
+        "min_xp": stage_info["min_xp"],
+        "next_stage_xp": stage_info["next_stage_xp"],
+        "streak": int(profile.get("streak", 0)),
+        "duels_today": int(profile.get("duels_today", 0)),
+        "duels_total": int(profile.get("duels_total", 0)),
+        "mood": str(profile.get("mood") or "curious"),
+        "last_quip": str(profile.get("last_quip") or ""),
+    }
+
+
+def format_wallet(profile: dict[str, Any], *, rate_cents: int) -> dict[str, Any]:
+    return {
+        "rate_cents": int(rate_cents),
+        "earned_today_cents": int(profile.get("earned_today_cents", 0)),
+        "unpaid_balance_cents": int(profile.get("unpaid_balance_cents", 0)),
+        "lifetime_paid_cents": int(profile.get("lifetime_paid_cents", 0)),
+        "recent_payouts": list(profile.get("recent_payouts", []))[-10:],
+    }
+
+
+async def get_arena_state(
+    db: AsyncSession, *, user_id: int, level: str
+) -> dict[str, Any]:
+    day = today_pt_str()
+    profile = await load_profile(db, user_id, today_str=day)
+    config = await load_config(db)
+    rate_cents = _rate_for_user(config, user_id, level)
+    return {
+        "clover": format_clover_state(profile),
+        "wallet": format_wallet(profile, rate_cents=rate_cents),
+        "is_owner": level == "owner",
+    }
+
+
+def _store_pending_duel(duel_id: str, data: dict[str, Any]) -> None:
+    _PENDING_DUELS[duel_id] = data
+    _PENDING_DUELS.move_to_end(duel_id)
+    while len(_PENDING_DUELS) > _MAX_PENDING_DUELS:
+        _PENDING_DUELS.popitem(last=False)
+
+
+def _format_date_line(market: FuturesMarket) -> str:
+    if market.resolution_date:
+        dt = market.resolution_date
+        return f"Resolves {dt.strftime('%b')} {dt.day}"
+    if market.commence_time:
+        dt = market.commence_time
+        return f"Starts {dt.strftime('%b')} {dt.day}"
+    return "Open market"
+
+
+def _format_category(market: FuturesMarket) -> str:
+    raw = (market.llm_sport_category or market.llm_league or market.category or "Markets").strip()
+    if not raw:
+        return "Markets"
+    return raw.replace("_", " ").title()
+
+
+def _build_card_record_from_market(
+    market: FuturesMarket, outcomes: list[FuturesOutcome]
+) -> Optional[dict[str, Any]]:
+    valid: list[tuple[str, int]] = []
+    for outcome in outcomes:
+        prob = outcome.current_probability
+        if prob is None:
+            continue
+        try:
+            fprob = float(prob)
+        except (TypeError, ValueError):
+            continue
+        if fprob <= 0 or fprob >= 1:
+            continue
+        pct = max(1, min(99, round(fprob * 100)))
+        name = (outcome.name or "").strip()
+        if not name:
+            continue
+        valid.append((name, pct))
+    if not valid:
+        return None
+    valid.sort(key=lambda pair: pair[1], reverse=True)
+    # Binary when 1 Yes/No outcome or 2 outcomes summing near 100
+    if len(valid) == 1:
+        yes_pct = valid[0][1]
+        options = [
+            {"label": "Yes", "pct": yes_pct},
+            {"label": "No", "pct": max(1, min(99, 100 - yes_pct))},
+        ]
+        kind = "binary"
+    elif len(valid) == 2 and valid[0][0].lower() in ("yes", "no"):
+        yes_row = next((p for p in valid if p[0].lower() == "yes"), valid[0])
+        no_pct = max(1, min(99, 100 - yes_row[1]))
+        options = [{"label": "Yes", "pct": yes_row[1]}, {"label": "No", "pct": no_pct}]
+        kind = "binary"
+    else:
+        top = valid[:4]
+        options = [{"label": name[:60], "pct": pct} for name, pct in top]
+        kind = "multi" if len(options) >= 3 else "binary"
+    return {
+        "id": int(market.id),
+        "title": (market.name or "").strip()[:160],
+        "category": _format_category(market)[:40],
+        "date_line": _format_date_line(market)[:40],
+        "kind": kind,
+        "options": options,
+    }
+
+
+def _strip_odds_for_client(card: dict[str, Any]) -> dict[str, Any]:
+    """Ensure NO probabilities leave the server before the player guesses."""
+    return {
+        "id": int(card["id"]),
+        "title": str(card["title"]),
+        "category": str(card["category"]),
+        "date_line": str(card["date_line"]),
+        "kind": str(card["kind"]),
+        "options": [{"label": str(opt["label"])} for opt in card["options"]],
+    }
+
+
+async def _load_live_candidate_cards(
+    db: AsyncSession, *, exclude_ids: set[int]
+) -> list[dict[str, Any]]:
+    try:
+        stmt = (
+            select(FuturesMarket)
+            .where(FuturesMarket.status == "open")
+            .order_by(FuturesMarket.volume_24h.desc().nullslast(), FuturesMarket.id.desc())
+            .limit(40)
+        )
+        res = await db.execute(stmt)
+        markets = list(res.scalars().all())
+        if not markets:
+            return []
+        market_ids = [int(m.id) for m in markets if int(m.id) not in exclude_ids]
+        if not market_ids:
+            market_ids = [int(m.id) for m in markets]
+        out_res = await db.execute(
+            select(FuturesOutcome).where(FuturesOutcome.market_id.in_(market_ids))
+        )
+        grouped: dict[int, list[FuturesOutcome]] = {}
+        for outcome in out_res.scalars().all():
+            grouped.setdefault(int(outcome.market_id), []).append(outcome)
+        cards: list[dict[str, Any]] = []
+        for market in markets:
+            mid = int(market.id)
+            if mid not in grouped:
+                continue
+            built = _build_card_record_from_market(market, grouped[mid])
+            if built and built["title"]:
+                cards.append(built)
+        return cards
+    except Exception as exc:  # noqa: BLE001 — fall back cleanly if DB sparse/unavailable
+        logger.debug("taste_arena live card query failed, using fallback deck: %s", exc)
+        return []
+
+
+async def build_next_duel(db: AsyncSession, *, user_id: int) -> dict[str, Any]:
+    graded_ids: set[int] = set()
+    try:
+        res = await db.execute(
+            select(RankingGrade.item_key)
+            .where(RankingGrade.surface == TASTE_ARENA_SURFACE)
+            .order_by(RankingGrade.graded_at.desc())
+            .limit(60)
+        )
+        for key in res.scalars().all():
+            if not key or ":" not in key:
+                continue
+            for part in key.split(":"):
+                if part.isdigit():
+                    graded_ids.add(int(part))
+    except Exception:  # noqa: BLE001
+        pass
+
+    live_cards = await _load_live_candidate_cards(db, exclude_ids=graded_ids)
+    pool = live_cards if len(live_cards) >= 2 else list(_FALLBACK_CARDS)
+    unseen = [c for c in pool if c["id"] not in graded_ids]
+    source_pool = unseen if len(unseen) >= 2 else pool
+    chosen = random.sample(source_pool, 2) if len(source_pool) >= 2 else [
+        _FALLBACK_CARDS[0],
+        _FALLBACK_CARDS[1],
+    ]
+    card_a, card_b = chosen[0], chosen[1]
+    duel_id = f"duel_{secrets.token_hex(8)}"
+    is_check = random.random() < 0.15
+
+    _store_pending_duel(
+        duel_id,
+        {
+            "card_a": card_a,
+            "card_b": card_b,
+            "is_check": is_check,
+            "user_id": int(user_id),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+
+    # Note: is_check is intentionally NEVER returned to the client.
+    return {
+        "duel_id": duel_id,
+        "card_a": _strip_odds_for_client(card_a),
+        "card_b": _strip_odds_for_client(card_b),
+    }
+
+
+async def _resolve_card_for_turn(
+    db: AsyncSession, card_id: int, cached: Optional[dict[str, Any]]
+) -> dict[str, Any]:
+    if cached and int(cached.get("id", -1)) == int(card_id):
+        return cached
+    if card_id in _FALLBACK_BY_ID:
+        return _FALLBACK_BY_ID[card_id]
+    try:
+        m_res = await db.execute(
+            select(FuturesMarket).where(FuturesMarket.id == int(card_id))
+        )
+        market = m_res.scalar_one_or_none()
+        if market is not None:
+            o_res = await db.execute(
+                select(FuturesOutcome).where(FuturesOutcome.market_id == int(card_id))
+            )
+            built = _build_card_record_from_market(market, list(o_res.scalars().all()))
+            if built is not None:
+                return built
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("taste_arena card lookup failed for %s: %s", card_id, exc)
+    # Deterministic safe placeholder if a card vanished between fetch and turn.
+    return {
+        "id": int(card_id),
+        "title": f"Market #{card_id}",
+        "category": "Markets",
+        "date_line": "Open market",
+        "kind": "binary",
+        "options": [{"label": "Yes", "pct": 50}, {"label": "No", "pct": 50}],
+    }
+
+
+def _score_guess(card: dict[str, Any], guess: Any) -> tuple[int, Optional[int], str]:
+    """Return ``(actual_pct, accuracy_pts_off, reveal_line)``."""
+    options = card.get("options") or [{"label": "Yes", "pct": 50}, {"label": "No", "pct": 50}]
+    leader = max(options, key=lambda o: int(o["pct"]))
+    leader_label = str(leader["label"])
+    leader_pct = int(leader["pct"])
+
+    if card.get("kind") == "binary":
+        yes_opt = next((o for o in options if str(o["label"]).lower() == "yes"), options[0])
+        actual_pct = int(yes_opt["pct"])
+        if isinstance(guess, (int, float)):
+            g_pct = max(0, min(100, int(round(guess))))
+            diff = abs(g_pct - actual_pct)
+            if diff <= 8:
+                line = f"Spot on · {diff} pts off — market is {actual_pct}% Yes."
+            elif diff <= 20:
+                line = f"Close read · {diff} pts off — market is {actual_pct}% Yes."
+            else:
+                line = f"Plot twist · {diff} pts off — market is {actual_pct}% Yes."
+            return actual_pct, diff, line
+        return actual_pct, None, f"Market sits at {actual_pct}% Yes."
+
+    # Multi-option: guess is the contender label string
+    actual_pct = leader_pct
+    if isinstance(guess, str) and guess.strip():
+        picked = guess.strip().lower()
+        match = next(
+            (o for o in options if str(o["label"]).strip().lower() == picked),
+            None,
+        )
+        picked_pct = int(match["pct"]) if match else 0
+        diff = abs(leader_pct - picked_pct)
+        if match and picked == leader_label.lower():
+            line = f"Nailed the favorite · {leader_label} leads at {leader_pct}%."
+        else:
+            line = f"Plot twist · {diff} pts off — {leader_label} leads at {leader_pct}%."
+        return actual_pct, diff, line
+    return actual_pct, None, f"{leader_label} leads at {leader_pct}%."
+
+
+def _deterministic_quip(
+    *,
+    accuracy_a_pts: Optional[int],
+    accuracy_b_pts: Optional[int],
+    verdict: str,
+    streak: int,
+    duel_id: str,
+) -> str:
+    diffs = [d for d in (accuracy_a_pts, accuracy_b_pts) if d is not None]
+    if diffs and min(diffs) <= 8:
+        bucket = "spot_on"
+    elif diffs and max(diffs) >= 28:
+        bucket = "plot_twist"
+    elif verdict == "both_dull":
+        bucket = "both_dull"
+    elif verdict == "both_great":
+        bucket = "both_great"
+    elif streak >= 3:
+        bucket = "streak"
+    else:
+        bucket = "default"
+    choices = _DETERMINISTIC_QUIPS[bucket]
+    idx = int(hashlib.sha256(duel_id.encode("utf-8")).hexdigest(), 16) % len(choices)
+    return choices[idx]
+
+
+def _pick_mood(
+    *,
+    accuracy_a_pts: Optional[int],
+    accuracy_b_pts: Optional[int],
+    verdict: str,
+    streak: int,
+) -> str:
+    diffs = [d for d in (accuracy_a_pts, accuracy_b_pts) if d is not None]
+    if diffs and min(diffs) <= 8:
+        return "delighted"
+    if diffs and max(diffs) >= 28:
+        return "roasted"
+    if streak >= 3:
+        return "streak"
+    if verdict == "both_dull":
+        return "roasted"
+    return "curious"
+
+
+async def generate_clover_quip(
+    *,
+    card_a_title: str,
+    card_b_title: str,
+    verdict: str,
+    accuracy_a_pts: Optional[int],
+    accuracy_b_pts: Optional[int],
+    streak: int,
+    duel_id: str,
+    enable_llm_quip: bool = True,
+) -> str:
+    fallback = _deterministic_quip(
+        accuracy_a_pts=accuracy_a_pts,
+        accuracy_b_pts=accuracy_b_pts,
+        verdict=verdict,
+        streak=streak,
+        duel_id=duel_id,
+    )
+    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if not enable_llm_quip or not api_key:
+        return fallback
+
+    prompt = (
+        "You are Clover, the dry, witty, wire-service companion inside Bain Luck "
+        "(a probability discovery app — zero betting slang, never mention odds prices or dollar volume). "
+        "React in ONE crisp sentence (max 16 words) to a player completing a Card A vs Card B duel.\n"
+        f"Card A: {card_a_title[:100]} (off by {accuracy_a_pts} pts)\n"
+        f"Card B: {card_b_title[:100]} (off by {accuracy_b_pts} pts)\n"
+        f"Verdict: {verdict}, Streak: {streak}."
+    )
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"maxOutputTokens": 48, "temperature": 0.7},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=GEMINI_TIMEOUT_S) as client:
+            resp = await asyncio.wait_for(
+                client.post(
+                    GEMINI_ENDPOINT,
+                    headers={
+                        "x-goog-api-key": api_key,
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                ),
+                timeout=GEMINI_TIMEOUT_S,
+            )
+        if resp.status_code != 200:
+            return fallback
+        data = resp.json()
+        text = (
+            data.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "")
+        )
+        cleaned = " ".join(str(text).split()).strip().strip('"')
+        if not cleaned or len(cleaned) > 160:
+            return fallback
+        return cleaned
+    except Exception:  # noqa: BLE001 — never fail a turn over a companion quip
+        return fallback
+
+
+async def submit_duel_turn(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    user_email: str,
+    user_display_name: str,
+    level: str,
+    duel_id: str,
+    card_a_id: int,
+    card_b_id: int,
+    guess_a: Any,
+    guess_b: Any,
+    verdict: str,
+    issue_tags: list[str],
+    play_ms: int,
+    enable_llm_quip: bool = True,
+) -> dict[str, Any]:
+    pending = _PENDING_DUELS.pop(duel_id, None) or {}
+    is_check = bool(pending.get("is_check", False))
+    card_a = await _resolve_card_for_turn(db, card_a_id, pending.get("card_a"))
+    card_b = await _resolve_card_for_turn(db, card_b_id, pending.get("card_b"))
+
+    actual_a, acc_a, reveal_line_a = _score_guess(card_a, guess_a)
+    actual_b, acc_b, reveal_line_b = _score_guess(card_b, guess_b)
+
+    clean_tags = sorted({t for t in issue_tags if t in VALID_ISSUE_TAGS})
+    safe_play_ms = max(0, min(600_000, int(play_ms or 0)))
+
+    day = today_pt_str()
+    profile = await load_profile(db, user_id, today_str=day)
+    config = await load_config(db)
+    rate_cents = _rate_for_user(config, user_id, level)
+
+    old_stage = compute_clover_stage(int(profile.get("xp", 0)))["stage"]
+
+    # XP formula: +20 base, +10 if both guessed, +15 spot-on bonus, +10 streak bonus
+    xp_gained = 20
+    if guess_a is not None and guess_b is not None:
+        xp_gained += 10
+    if any(d is not None and d <= 8 for d in (acc_a, acc_b)):
+        xp_gained += 15
+
+    last_day = profile.get("last_played_day")
+    if last_day == day:
+        streak = max(1, int(profile.get("streak", 0)) + 1)
+    elif last_day:
+        try:
+            prev_d = datetime.fromisoformat(str(last_day)).date()
+            curr_d = datetime.fromisoformat(day).date()
+            streak = int(profile.get("streak", 0)) + 1 if (curr_d - prev_d).days == 1 else 1
+        except ValueError:
+            streak = 1
+    else:
+        streak = 1
+
+    if streak >= 2:
+        xp_gained += 10
+
+    new_xp = int(profile.get("xp", 0)) + xp_gained
+    new_stage = compute_clover_stage(new_xp)["stage"]
+    stage_up = new_stage > old_stage
+
+    mood = _pick_mood(
+        accuracy_a_pts=acc_a,
+        accuracy_b_pts=acc_b,
+        verdict=verdict,
+        streak=streak,
+    )
+    quip = await generate_clover_quip(
+        card_a_title=str(card_a["title"]),
+        card_b_title=str(card_b["title"]),
+        verdict=verdict,
+        accuracy_a_pts=acc_a,
+        accuracy_b_pts=acc_b,
+        streak=streak,
+        duel_id=duel_id,
+        enable_llm_quip=enable_llm_quip,
+    )
+
+    daily_counts = dict(profile.get("daily_counts") or {})
+    daily_counts[day] = int(daily_counts.get(day, 0)) + 1
+    # Keep last 30 days of daily counts bounded
+    if len(daily_counts) > 30:
+        for old_key in sorted(daily_counts.keys())[:-30]:
+            daily_counts.pop(old_key, None)
+
+    earned_cents = int(rate_cents)
+    checks_seen = int(profile.get("checks_seen", 0))
+    checks_attentive = int(profile.get("checks_attentive", 0))
+    if is_check:
+        checks_seen += 1
+        if safe_play_ms >= 800 and (guess_a is not None or guess_b is not None):
+            checks_attentive += 1
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    profile.update(
+        {
+            "xp": new_xp,
+            "streak": streak,
+            "last_played_day": day,
+            "duels_today": int(daily_counts[day]),
+            "duels_total": int(profile.get("duels_total", 0)) + 1,
+            "daily_counts": daily_counts,
+            "earned_today_cents": int(profile.get("earned_today_cents", 0)) + earned_cents,
+            "unpaid_balance_cents": int(profile.get("unpaid_balance_cents", 0)) + earned_cents,
+            "last_active_at": now_iso,
+            "mood": mood,
+            "last_quip": quip,
+            "checks_seen": checks_seen,
+            "checks_attentive": checks_attentive,
+        }
+    )
+
+    grader_name = (user_display_name or user_email or f"user_{user_id}").strip()[:40]
+    served_card_payload = {
+        "duel_id": duel_id,
+        "user_id": int(user_id),
+        "card_a_id": int(card_a_id),
+        "card_b_id": int(card_b_id),
+        "card_a_title": str(card_a["title"])[:160],
+        "card_b_title": str(card_b["title"])[:160],
+        "guess_a": guess_a,
+        "guess_b": guess_b,
+        "actual_a": actual_a,
+        "actual_b": actual_b,
+        "surprise_a": acc_a,
+        "surprise_b": acc_b,
+        "verdict": verdict,
+        "issue_tags": clean_tags,
+        "play_ms": safe_play_ms,
+        "is_check": is_check,
+        "earned_cents": earned_cents,
+    }
+    grade_row = RankingGrade(
+        slate_id=duel_id[:64],
+        surface=TASTE_ARENA_SURFACE,
+        grader=grader_name,
+        expert=level in ("admin", "owner"),
+        position=1,
+        item_key=f"{card_a_id}:{card_b_id}"[:120],
+        grade=VERDICT_TO_RANKING_GRADE[verdict],
+        note=(",".join(clean_tags) or None)[:300] if clean_tags else None,
+        served_card_json=served_card_payload,
+    )
+    db.add(grade_row)
+    try:
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001
+        await db.rollback()
+        logger.warning("taste_arena RankingGrade write failed: %s", exc)
+        raise
+
+    await save_profile(db, user_id, profile)
+
+    return {
+        "actual_a": actual_a,
+        "actual_b": actual_b,
+        "options_a": card_a.get("options", []),
+        "options_b": card_b.get("options", []),
+        "reveal_line_a": reveal_line_a,
+        "reveal_line_b": reveal_line_b,
+        "accuracy_a_pts": acc_a,
+        "accuracy_b_pts": acc_b,
+        "earned_cents": earned_cents,
+        "xp_gained": xp_gained,
+        "stage_up": stage_up,
+        "clover_state": format_clover_state(profile),
+        "wallet": format_wallet(profile, rate_cents=rate_cents),
+        "quip": quip,
+    }
+
+
+async def get_owner_overview(db: AsyncSession) -> dict[str, Any]:
+    day = today_pt_str()
+    today_d = datetime.fromisoformat(day).date()
+    week_days = {(today_d - timedelta(days=i)).isoformat() for i in range(7)}
+
+    by_surface: dict[str, int] = {}
+    try:
+        s_res = await db.execute(
+            select(RankingGrade.surface, func.count(RankingGrade.id)).group_by(
+                RankingGrade.surface
+            )
+        )
+        for surface, count in s_res.all():
+            by_surface[str(surface)] = int(count)
+    except Exception:  # noqa: BLE001
+        pass
+
+    duel_rows: list[dict[str, Any]] = []
+    try:
+        d_res = await db.execute(
+            select(RankingGrade.served_card_json)
+            .where(RankingGrade.surface == TASTE_ARENA_SURFACE)
+            .order_by(RankingGrade.graded_at.desc())
+            .limit(500)
+        )
+        for payload in d_res.scalars().all():
+            if isinstance(payload, dict):
+                duel_rows.append(payload)
+    except Exception:  # noqa: BLE001
+        pass
+
+    surprise_samples: list[int] = []
+    tag_counts: Counter[str] = Counter()
+    for row in duel_rows:
+        for key in ("surprise_a", "surprise_b"):
+            val = row.get(key)
+            if isinstance(val, (int, float)):
+                surprise_samples.append(int(val))
+        tags = row.get("issue_tags")
+        if isinstance(tags, list):
+            for tag in tags:
+                if tag in VALID_ISSUE_TAGS:
+                    tag_counts[tag] += 1
+
+    mean_surprise = (
+        round(sum(surprise_samples) / len(surprise_samples), 1)
+        if surprise_samples
+        else None
+    )
+
+    open_markets = 0
+    total_events = 0
+    try:
+        m_count = await db.execute(
+            select(func.count(FuturesMarket.id)).where(FuturesMarket.status == "open")
+        )
+        open_markets = int(m_count.scalar_one() or 0)
+        e_count = await db.execute(select(func.count(Event.id)))
+        total_events = int(e_count.scalar_one() or 0)
+    except Exception:  # noqa: BLE001
+        pass
+
+    config = await load_config(db)
+    helpers: list[dict[str, Any]] = []
+    try:
+        u_res = await db.execute(
+            select(User)
+            .where(User.access_level.in_(("labeler", "admin", "owner")))
+            .order_by(User.id.asc())
+        )
+        users = list(u_res.scalars().all())
+    except Exception:  # noqa: BLE001
+        users = []
+
+    for user in users:
+        uid = int(user.id)
+        level = str(getattr(user, "access_level", "labeler") or "labeler").lower()
+        profile = await load_profile(db, uid, today_str=day)
+        daily_counts = profile.get("daily_counts") or {}
+        duels_7d = sum(
+            int(v) for k, v in daily_counts.items() if k in week_days
+        )
+        checks_seen = int(profile.get("checks_seen", 0))
+        checks_attentive = int(profile.get("checks_attentive", 0))
+        attentiveness_pct = (
+            round(100 * checks_attentive / checks_seen) if checks_seen > 0 else 100
+        )
+        helpers.append(
+            {
+                "user_id": uid,
+                "display_name": (getattr(user, "display_name", None) or "").strip() or mask_email(user.email),
+                "email_masked": mask_email(user.email),
+                "access_level": level,
+                "duels_today": int(profile.get("duels_today", 0)),
+                "duels_7d": duels_7d,
+                "duels_total": int(profile.get("duels_total", 0)),
+                "attentiveness_pct": attentiveness_pct,
+                "rate_cents": _rate_for_user(config, uid, level),
+                "unpaid_balance_cents": int(profile.get("unpaid_balance_cents", 0)),
+                "lifetime_paid_cents": int(profile.get("lifetime_paid_cents", 0)),
+                "last_active_at": profile.get("last_active_at"),
+                "payouts": list(profile.get("recent_payouts", []))[-5:],
+            }
+        )
+
+    return {
+        "impact": {
+            "grades_by_surface": by_surface,
+            "total_grades": sum(by_surface.values()),
+            "duels_completed": by_surface.get(TASTE_ARENA_SURFACE, len(duel_rows)),
+            "mean_surprise_pts": mean_surprise,
+            "issue_tags": {tag: int(tag_counts.get(tag, 0)) for tag in sorted(VALID_ISSUE_TAGS)},
+            "pipeline_counts": {
+                "open_markets": open_markets,
+                "tracked_events": total_events,
+                "taste_arena_duels": by_surface.get(TASTE_ARENA_SURFACE, len(duel_rows)),
+            },
+        },
+        "helpers": helpers,
+    }
+
+
+async def update_helper_rate(
+    db: AsyncSession, *, helper_user_id: int, rate_cents: int
+) -> dict[str, Any]:
+    bounded = max(MIN_RATE_CENTS, min(MAX_RATE_CENTS, int(rate_cents)))
+    config = await load_config(db)
+    helper_rates = dict(config.get("helper_rates") or {})
+    helper_rates[str(int(helper_user_id))] = bounded
+    config["helper_rates"] = helper_rates
+    await save_config(db, config)
+    return {
+        "status": "ok",
+        "user_id": int(helper_user_id),
+        "rate_cents": bounded,
+    }
+
+
+async def mark_helper_paid(
+    db: AsyncSession,
+    *,
+    helper_user_id: int,
+    amount_cents: int,
+    note: Optional[str],
+    owner_user_id: int,
+) -> dict[str, Any]:
+    day = today_pt_str()
+    profile = await load_profile(db, helper_user_id, today_str=day)
+    unpaid = int(profile.get("unpaid_balance_cents", 0))
+    if amount_cents <= 0:
+        raise ValueError("Payout amount must be positive")
+    paid_cents = min(int(amount_cents), unpaid) if unpaid > 0 else int(amount_cents)
+    new_unpaid = max(0, unpaid - paid_cents)
+    new_lifetime = int(profile.get("lifetime_paid_cents", 0)) + paid_cents
+    record = {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "amount_cents": paid_cents,
+        "note": (note or "").strip()[:120] or "Recorded payout",
+        "recorded_by": int(owner_user_id),
+    }
+    payouts = list(profile.get("recent_payouts", []))
+    payouts.append(record)
+    profile["unpaid_balance_cents"] = new_unpaid
+    profile["lifetime_paid_cents"] = new_lifetime
+    profile["recent_payouts"] = payouts[-20:]
+    await save_profile(db, helper_user_id, profile)
+    return {
+        "status": "ok",
+        "user_id": int(helper_user_id),
+        "paid_cents": paid_cents,
+        "unpaid_balance_cents": new_unpaid,
+        "lifetime_paid_cents": new_lifetime,
+        "payout": record,
+    }
