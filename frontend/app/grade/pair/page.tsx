@@ -202,13 +202,15 @@ function PairSession() {
     setSaving(true);
     setError(null);
     try {
-      if (!isAccountMode) {
-        try {
-          localStorage.setItem(GRADER_KEY, legacyName);
-        } catch {
-          // not remembered; nothing else changes
+      const rememberLegacyName = () => {
+        if (!isAccountMode && legacyName) {
+          try {
+            localStorage.setItem(GRADER_KEY, legacyName);
+          } catch {
+            // not remembered; nothing else changes
+          }
         }
-      }
+      };
       const body = JSON.stringify({
         slate_id: deck.slate_id,
         pair: deck.pair,
@@ -271,6 +273,7 @@ function PairSession() {
         if (detail === "already picked") {
           // Only a verified earlier choice can show completion; other 409s stay errors.
           // Never display an unconfirmed local radio answer beside verified completion.
+          rememberLegacyName();
           setOpened(null);
           setAlreadyPicked(true);
           return;
@@ -295,6 +298,7 @@ function PairSession() {
         setError("Could not verify your pick. Try again.");
         return;
       }
+      rememberLegacyName();
       setSaved(choice);
     } catch {
       if (myGen !== sessionGenRef.current) return;
@@ -337,11 +341,14 @@ function PairSession() {
       </p>
       {!isAccountMode && showLegacyNameInput && (
         <input
-          className="mt-3 w-full max-w-sm rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
+          className="mt-3 w-full max-w-sm rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary disabled:opacity-50"
           placeholder="Your name"
           value={grader}
           maxLength={40}
-          onChange={(e) => setGrader(e.target.value)}
+          disabled={saving || saved !== null || alreadyPicked}
+          onChange={(e) => {
+            if (!saving && !saved && !alreadyPicked) setGrader(e.target.value);
+          }}
         />
       )}
       {!alreadyPicked && (

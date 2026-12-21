@@ -750,4 +750,142 @@ describe("Call 528: Discover pair authenticated binding and verified completion"
     // No unconfirmed radio may remain displayed beside completion.
     expect(container.querySelectorAll("input[name='opened']").length).toBe(0);
   });
+
+  it("locks legacy name during held save, 429 retry, and confirmation; persists only on verified save or already picked (Coordinator 7896425409, Checker 7896473984)", async () => {
+    const setNameValue = (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    const resetLegacy = () => {
+      mockAuth.mode = "secret";
+      mockAuth.secret = "legacy-secret";
+      mockAuth.email = null;
+      mockAuth.accessLevel = "token";
+      localStorage.clear();
+      mockFetchJSON.mockReset();
+      mockFetch.mockReset();
+      mockFetchJSON.mockResolvedValue(makeDeck({ already_picked: false }));
+    };
+
+    const remount = async () => {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(PairPage));
+      });
+      await flush();
+    };
+
+    // 1) Held first response: input disabled during save & confirmation; cannot mutate A -> B
+    resetLegacy();
+    let resolveHeld: ((r: Response) => void) | null = null;
+    mockFetch.mockImplementationOnce(() => new Promise((r) => { resolveHeld = r; }));
+    await remount();
+    const input1 = container.querySelector('input[placeholder="Your name"]') as HTMLInputElement;
+    expect(input1).not.toBeNull();
+    await act(async () => { setNameValue(input1, "Maya"); });
+    await act(async () => { clickRadio(container, "No"); });
+    await act(async () => { clickButton(container, "Left is better"); });
+    expect(input1.disabled).toBe(true);
+    expect(localStorage.getItem("bainluck_grader_name")).toBeNull();
+    await act(async () => { setNameValue(input1, "Devon"); });
+    await act(async () => { resolveHeld?.(jsonResponse({ status: "ok" }, 200)); });
+    await flush();
+    expect(input1.disabled).toBe(true);
+    expect(input1.value).toBe("Maya");
+    expect(localStorage.getItem("bainluck_grader_name")).toBe("Maya");
+    expect(JSON.parse(String(mockFetch.mock.calls[0][2]?.body)).grader).toBe("Maya");
+    expect(container.textContent).toContain("Saved: Left is better.");
+
+    // 2) 80 ms 429 retry: input disabled during wait & after confirmation; both requests carry Maya
+    resetLegacy();
+    const rl = {
+      ok: false,
+      status: 429,
+      headers: { get: () => "0.08" },
+      clone: () => ({ json: async () => ({ retry_after: 0.08 }) }),
+      text: async () => JSON.stringify({ detail: "busy", retry_after: 0.08 }),
+      json: async () => ({ detail: "busy", retry_after: 0.08 }),
+    } as unknown as Response;
+    mockFetch.mockResolvedValueOnce(rl).mockResolvedValueOnce(jsonResponse({ status: "ok" }, 200));
+    await remount();
+    const input2 = container.querySelector('input[placeholder="Your name"]') as HTMLInputElement;
+    await act(async () => { setNameValue(input2, "Maya"); });
+    await act(async () => { clickRadio(container, "No"); });
+    await act(async () => { clickButton(container, "Left is better"); });
+    expect(input2.disabled).toBe(true);
+    await act(async () => { setNameValue(input2, "Devon"); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 140)); });
+    await flush();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(mockFetch.mock.calls[0][2]?.body)).grader).toBe("Maya");
+    expect(JSON.parse(String(mockFetch.mock.calls[1][2]?.body)).grader).toBe("Maya");
+    expect(input2.value).toBe("Maya");
+    expect(input2.disabled).toBe(true);
+    expect(localStorage.getItem("bainluck_grader_name")).toBe("Maya");
+
+    // 3) Verified 409 "already picked": input disabled, visible value stays Maya, stored Maya
+    resetLegacy();
+    mockFetch.mockResolvedValueOnce(jsonResponse({ detail: "already picked" }, 409));
+    await remount();
+    const input3 = container.querySelector('input[placeholder="Your name"]') as HTMLInputElement;
+    await act(async () => { setNameValue(input3, "Maya"); });
+    await act(async () => { clickRadio(container, "No"); });
+    await act(async () => { clickButton(container, "Left is better"); });
+    await flush();
+    expect(input3.disabled).toBe(true);
+    expect(input3.value).toBe("Maya");
+    expect(localStorage.getItem("bainluck_grader_name")).toBe("Maya");
+    expect(container.textContent).toContain("Already picked for this morning. The first pick stands.");
+
+    // 4) 503 failure does NOT persist attempted name; typing Devon and remounting keeps name field visible
+    resetLegacy();
+    mockFetch.mockResolvedValueOnce(jsonResponse({ detail: "unavailable" }, 503));
+    await remount();
+    const input4 = container.querySelector('input[placeholder="Your name"]') as HTMLInputElement;
+    await act(async () => { setNameValue(input4, "Maya"); });
+    await act(async () => { clickRadio(container, "No"); });
+    await act(async () => { clickButton(container, "Left is better"); });
+    await flush();
+    expect(localStorage.getItem("bainluck_grader_name")).toBeNull();
+    expect(input4.disabled).toBe(false);
+    await act(async () => { setNameValue(input4, "Devon"); });
+
+    // Remount before resubmitting: input stays visible and X-Grader-Name is NOT stale Maya
+    mockFetchJSON.mockReset();
+    mockFetchJSON.mockResolvedValue(makeDeck({ already_picked: false }));
+    await remount();
+    const inputAfterRemount = container.querySelector('input[placeholder="Your name"]') as HTMLInputElement | null;
+    expect(inputAfterRemount).not.toBeNull();
+    expect(mockFetchJSON.mock.calls[0]?.[2]).toBeUndefined();
+    mockFetch.mockResolvedValueOnce(jsonResponse({ status: "ok" }, 200));
+    await act(async () => { setNameValue(inputAfterRemount!, "Devon"); });
+    await act(async () => { clickRadio(container, "No"); });
+    await act(async () => { clickButton(container, "Left is better"); });
+    await flush();
+    expect(JSON.parse(String(mockFetch.mock.calls[1][2]?.body)).grader).toBe("Devon");
+    expect(localStorage.getItem("bainluck_grader_name")).toBe("Devon");
+
+    // 5) Account mode control: name field stays hidden and sends empty grader
+    mockAuth.mode = "account";
+    mockAuth.secret = "token-owner";
+    mockAuth.email = "maya@example.com";
+    mockAuth.accessLevel = "owner";
+    mockAuth.accountSessionId = 9;
+    localStorage.clear();
+    mockFetchJSON.mockReset();
+    mockFetch.mockReset();
+    mockFetchJSON.mockResolvedValue(makeDeck({ already_picked: false }));
+    mockFetch.mockResolvedValueOnce(jsonResponse({ status: "ok" }, 200));
+    await remount();
+    expect(container.querySelector('input[placeholder="Your name"]')).toBeNull();
+    await act(async () => { clickRadio(container, "No"); });
+    await act(async () => { clickButton(container, "Left is better"); });
+    await flush();
+    expect(JSON.parse(String(mockFetch.mock.calls[0][2]?.body)).grader).toBe("");
+  });
 });
