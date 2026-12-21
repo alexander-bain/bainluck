@@ -345,6 +345,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [privateDraftIdentityMissing, setPrivateDraftIdentityMissing] = useState(false);
   const [reloadingPrivateDraftIdentity, setReloadingPrivateDraftIdentity] = useState(false);
   const [privateDraftBlockedChoice, setPrivateDraftBlockedChoice] = useState<string | null>(null);
+  const privateDraftRecoveryBlockedRef = useRef(false);
   const [staleWordingReload, setStaleWordingReload] = useState(false);
   const staleWordingReloadRef = useRef(staleWordingReload);
   staleWordingReloadRef.current = staleWordingReload;
@@ -895,31 +896,64 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           ? res.grader.trim()
           : null;
       listingGraderRef.current = nextListingGrader;
+      const nextExpected = resolvePrivateDraftExpectedGrader(
+        batchDetail,
+        nextListingGrader,
+        isAccountLabeler,
+        grader ?? "",
+      );
+      const entry = (res?.batches ?? []).find((b) => b.batch_id === batchDetail.batch_id);
+      const expectedCompleted = batchDetail.already_completed + itemIdx;
+      const currentItemKey = batchDetail.items[itemIdx]?.item_key;
       if (
-        resolvePrivateDraftExpectedGrader(
-          batchDetail,
-          nextListingGrader,
-          isAccountLabeler,
-          grader ?? "",
-        )
+        !nextExpected ||
+        !entry ||
+        entry.total_items !== batchDetail.total_items ||
+        entry.completed_count >= entry.total_items ||
+        entry.completed_count !== expectedCompleted ||
+        !currentItemKey
       ) {
-        setPrivateDraftIdentityMissing(false);
-        setError(null);
-      } else {
+        privateDraftRecoveryBlockedRef.current = true;
         setPrivateDraftIdentityMissing(true);
-        setError("Could not verify your account for this set. Reload the inbox before saving.");
+        setError("This set changed or is no longer open for this account. Return to Labeling to reload.");
+        return;
       }
+      const freshDetail = await read<UnifiedBatchDetailResponse>(
+        batchDetailPath(batchDetail.batch_id),
+        secret,
+        labelRequestInit(isAccountLabeler ? null : grader),
+      );
+      const freshItems = freshDetail?.items ?? [];
+      const freshMatchesCurrent = freshItems[0]?.item_key === currentItemKey;
+      const freshExpected = freshDetail
+        ? resolvePrivateDraftExpectedGrader(
+            freshDetail,
+            nextListingGrader,
+            isAccountLabeler,
+            grader ?? "",
+          )
+        : null;
+      if (!freshMatchesCurrent || !freshExpected || freshExpected !== nextExpected) {
+        privateDraftRecoveryBlockedRef.current = true;
+        setPrivateDraftIdentityMissing(true);
+        setError("This set changed or is no longer open for this account. Return to Labeling to reload.");
+        return;
+      }
+      privateDraftRecoveryBlockedRef.current = false;
+      setPrivateDraftIdentityMissing(false);
+      setError(null);
     } catch (e: unknown) {
       if (!local && isAdminAuthError(e)) {
         clearSecret({ rejected: true });
         return;
       }
+      privateDraftRecoveryBlockedRef.current = true;
       setPrivateDraftIdentityMissing(true);
       setError("Could not verify your account for this set. Reload the inbox before saving.");
     } finally {
       setReloadingPrivateDraftIdentity(false);
     }
-  }, [batchDetail, secret, reloadingPrivateDraftIdentity, read, listPath, isAccountLabeler, grader, local, clearSecret]);
+  }, [batchDetail, secret, reloadingPrivateDraftIdentity, read, listPath, isAccountLabeler, grader, itemIdx, local, clearSecret]);
 
   useEffect(() => {
     if (accessLevel !== "owner" || !secret) {
@@ -1876,17 +1910,25 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         return;
       }
 
-      const hasUsablePrivateDraftIdentity = () =>
+      const originalExpectedGrader = isPrivateDraft
+        ? resolvePrivateDraftExpectedGrader(
+            batchDetail,
+            listingGraderRef.current,
+            isAccountLabeler,
+            grader,
+          )
+        : null;
+      const matchesOriginalPrivateDraftIdentity = () =>
         !isPrivateDraft ||
-        Boolean(
+        (!privateDraftRecoveryBlockedRef.current &&
+          originalExpectedGrader !== null &&
           resolvePrivateDraftExpectedGrader(
             batchDetail,
             listingGraderRef.current,
             isAccountLabeler,
             grader,
-          ),
-        );
-      if (!hasUsablePrivateDraftIdentity()) {
+          ) === originalExpectedGrader);
+      if (!matchesOriginalPrivateDraftIdentity()) {
         setPrivateDraftIdentityMissing(true);
         setPrivateDraftBlockedChoice(answer);
         setError("Could not verify your account for this set. Reload the inbox before saving.");
@@ -2020,7 +2062,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               }),
             sleep,
             startWait,
-            () => thisSave === saveRequest.current && hasUsablePrivateDraftIdentity(),
+            () => thisSave === saveRequest.current && matchesOriginalPrivateDraftIdentity(),
           );
         }
         clearNotice();
@@ -2031,7 +2073,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           }
           return;
         }
-        if (!hasUsablePrivateDraftIdentity()) {
+        if (!matchesOriginalPrivateDraftIdentity()) {
           setPrivateDraftIdentityMissing(true);
           setPrivateDraftBlockedChoice(answer);
           setError("Could not verify your account for this set. Reload the inbox before saving.");
@@ -2111,20 +2153,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           recordLateIdeasNoteNotSaved(answerPayload);
           return;
         }
-        const privateDraftExpectedGrader = resolvePrivateDraftExpectedGrader(
-          batchDetail,
-          listingGraderRef.current,
-          isAccountLabeler,
-          grader,
-        );
+        if (!matchesOriginalPrivateDraftIdentity()) {
+          setPrivateDraftIdentityMissing(true);
+          setPrivateDraftBlockedChoice(answer);
+          setError("Could not verify your account for this set. Reload the inbox before saving.");
+          return;
+        }
         if ((inInbox || comparing || isPrivateDraft) && (answerPayload?.status !== "ok" || answerPayload.batch_id !== batchDetail.batch_id ||
             (comparing && (answerPayload.surface !== FUN_SURFACE || (answerPayload.comparison_omit ?? null) !== comparisonOmit)) ||
             (isPrivateDraft && (
               answerPayload.surface !== "label_triage" ||
               answerPayload.expert !== true ||
-              !privateDraftExpectedGrader ||
+              !originalExpectedGrader ||
               typeof answerPayload.grader !== "string" ||
-              answerPayload.grader.trim() !== privateDraftExpectedGrader
+              answerPayload.grader.trim() !== originalExpectedGrader
             )) ||
             answerPayload.item_key !== item.item_key || answerPayload.position !== item.position ||
             answerPayload.answer !== answer)) {
@@ -2134,6 +2176,12 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         const nextIdx = itemIdx + 1;
         let verifiedPrivateDraftSummary: UnifiedLabelSummaryResponse | null = null;
         if (isPrivateDraft && nextIdx >= batchDetail.items.length) {
+          if (!matchesOriginalPrivateDraftIdentity()) {
+            setPrivateDraftIdentityMissing(true);
+            setPrivateDraftBlockedChoice(answer);
+            setError("Could not verify your account for this set. Reload the inbox before saving.");
+            return;
+          }
           try {
             const summaryRes = await read<UnifiedLabelSummaryResponse>(
               batchSummaryPath(batchDetail.batch_id),
@@ -2141,7 +2189,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               labelRequestInit(isAccountLabeler ? null : grader),
             );
             if (thisSave !== saveRequest.current) return;
-            if (!isValidPrivateDraftSummary(summaryRes, batchDetail, privateDraftExpectedGrader)) {
+            if (!matchesOriginalPrivateDraftIdentity()) {
+              setPrivateDraftIdentityMissing(true);
+              setPrivateDraftBlockedChoice(answer);
+              setError("Could not verify your account for this set. Reload the inbox before saving.");
+              return;
+            }
+            if (!isValidPrivateDraftSummary(summaryRes, batchDetail, originalExpectedGrader)) {
               setError("Could not verify completion. Try again or reload the inbox.");
               return;
             }
@@ -2345,6 +2399,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
 
   useEffect(() => {
     if (stage === "intro") {
+      privateDraftRecoveryBlockedRef.current = false;
       setReconcilingIdeasSave(false);
       setPrivateDraftIdentityMissing(false);
       setPrivateDraftBlockedChoice(null);

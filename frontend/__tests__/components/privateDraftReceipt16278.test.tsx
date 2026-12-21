@@ -1113,4 +1113,275 @@ describe("#16278 private draft receipt verification", () => {
     expect(container.textContent).toContain("50 of 50 cards finished");
     expect(container.textContent).not.toContain("Could not verify completion");
   });
+
+  it("pins original expected grader across A->B/invalid changes during 429 retry, held response, JSON parse, summary read, and blocks stale Reload inbox recovery (Coordinator 7896546328, Checker 7896668989)", async () => {
+    const IDENTITY_ERR = "Could not verify your account for this set. Reload the inbox before saving.";
+    const CHANGED_ERR = "This set changed or is no longer open for this account. Return to Labeling to reload.";
+
+    const openWithPendingListing = async (mode: 1 | 50) => {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      let deferList = false;
+      let deferDetail = false;
+      let resolvePendingList: ((v: unknown) => void) | null = null;
+      let resolvePendingDetail: ((v: unknown) => void) | null = null;
+      let summaryImpl: (() => Promise<unknown>) | null = null;
+      read.mockImplementation(async (url: string) => {
+        if (url === batchSummaryPath(BATCH_ID) || url.includes("/summary")) {
+          if (summaryImpl) return summaryImpl();
+          return {
+            batch_id: BATCH_ID,
+            surface: SURFACE,
+            total_items: 50,
+            completed_count: 50,
+            done_count: 50,
+            grader: "user:101",
+            grader_expert: true,
+            used_for: "Private test.",
+            labelers: [],
+            other_labeler_count: 0,
+            peer_overlap_items: 0,
+            peer_matched_items: 0,
+            peer_agreement_rate: null,
+            answer_counts: { great: 0, keep: 50, fix: 0, dull: 0, drop: 0 },
+            check_performance: {
+              planted_seen: 0,
+              planted_caught: 0,
+              known_clean_seen: 0,
+              known_clean_kept: 0,
+              passed: null,
+            },
+          };
+        }
+        if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+          if (deferDetail) {
+            deferDetail = false;
+            return new Promise((r) => { resolvePendingDetail = r; });
+          }
+          return makeDetail(mode);
+        }
+        if (deferList) {
+          deferList = false;
+          return new Promise((r) => { resolvePendingList = r; });
+        }
+        return {
+          grader: "user:101",
+          batches: [
+            {
+              batch_id: BATCH_ID,
+              surface: SURFACE,
+              question_kind: "keep_fix_drop",
+              title: "Daily drafts · test-50",
+              short_label: "Daily drafts",
+              total_items: 50,
+              completed_count: mode === 1 ? 0 : 49,
+              example_count: 0,
+              used_for: "Private test.",
+              start_here: true,
+            },
+          ],
+        };
+      });
+
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+      await act(async () => {
+        root!.render(React.createElement(LabelPage));
+      });
+      await flush(10);
+      deferDetail = true;
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        (b.textContent?.trim() ?? "").startsWith(mode === 1 ? "Start cards" : "Continue"),
+      );
+      await act(async () => { openBtn?.click(); });
+      deferList = true;
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await act(async () => { resolvePendingDetail?.(makeDetail(mode)); });
+      await flush(10);
+      for (let i = 0; i < 4; i++) {
+        const startBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+          /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""),
+        );
+        if (!startBtn) break;
+        await act(async () => { startBtn.click(); });
+        await flush(6);
+      }
+      return {
+        resolveList: (grader: unknown, batches?: unknown[]) =>
+          resolvePendingList?.({
+            ...(grader !== undefined ? { grader } : {}),
+            batches: batches ?? [
+              {
+                batch_id: BATCH_ID,
+                surface: SURFACE,
+                question_kind: "keep_fix_drop",
+                title: "Daily drafts · test-50",
+                short_label: "Daily drafts",
+                total_items: 50,
+                completed_count: mode === 1 ? 0 : 49,
+                example_count: 0,
+                used_for: "Private test.",
+                start_here: true,
+              },
+            ],
+          }),
+        setSummaryImpl: (fn: (() => Promise<unknown>) | null) => { summaryImpl = fn; },
+      };
+    };
+
+    // 1) A -> valid B during 429 retry wait: 0 retries sent, never completes
+    const s1 = await openWithPendingListing(50);
+    let p1Started!: () => void;
+    const p1P = new Promise<void>((r) => { p1Started = r; });
+    write.mockImplementationOnce(async () => {
+      p1Started();
+      return {
+        ok: false,
+        status: 429,
+        headers: { get: (k: string) => (k.toLowerCase() === "retry-after" ? "0.15" : null) },
+        text: async () => JSON.stringify({ detail: "busy", retry_after: 0.15 }),
+        json: async () => ({ detail: "busy", retry_after: 0.15 }),
+      } as unknown as Response;
+    });
+    await act(async () => { clickButton(container, "Keep"); });
+    await p1P;
+    await act(async () => { s1.resolveList("user:B"); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 250)); });
+    await flush(10);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain("50 of 50 cards finished");
+
+    // 2) A -> valid B while initial response is held (no 429): valid B receipt never advances
+    const s2 = await openWithPendingListing(1);
+    let resolvePost2!: (r: Response) => void;
+    write.mockImplementationOnce(() => new Promise((r) => { resolvePost2 = r; }));
+    await act(async () => { clickButton(container, "Keep"); });
+    await act(async () => { s2.resolveList("user:B"); });
+    await act(async () => { resolvePost2(jsonRes(validReceipt(1, "keep", { grader: "user:B" }))); });
+    await flush(10);
+    expect(container.textContent).not.toContain("Will Harbor Club 2 announce");
+
+    // 3) A -> valid B while res.json() is held (no 429): valid A receipt still never advances
+    const s3 = await openWithPendingListing(1);
+    let resolveJson3!: (v: unknown) => void;
+    write.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: async () => "",
+      json: () => new Promise((r) => { resolveJson3 = r; }),
+    } as unknown as Response);
+    await act(async () => { clickButton(container, "Keep"); });
+    await flush(4);
+    await act(async () => { s3.resolveList("user:B"); });
+    await act(async () => { resolveJson3(validReceipt(1, "keep", { grader: "user:101" })); });
+    await flush(10);
+    expect(container.textContent).not.toContain("Will Harbor Club 2 announce");
+
+    // 4) A -> valid B or invalid identity while summary read is held after A's receipt: never completes
+    for (const bad of ["user:B", null, undefined, "", "   ", 123] as unknown[]) {
+      const s4 = await openWithPendingListing(50);
+      let resolveSummary4!: (v: unknown) => void;
+      s4.setSummaryImpl(() => new Promise((r) => { resolveSummary4 = r; }));
+      write.mockResolvedValueOnce(jsonRes(validReceipt(50, "keep", { grader: "user:101" })));
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(6);
+      await act(async () => { s4.resolveList(bad); });
+      await act(async () => {
+        resolveSummary4({
+          batch_id: BATCH_ID,
+          surface: SURFACE,
+          total_items: 50,
+          completed_count: 50,
+          done_count: 50,
+          grader: "user:101",
+          grader_expert: true,
+          used_for: "Private test.",
+          labelers: [],
+          other_labeler_count: 0,
+          peer_overlap_items: 0,
+          peer_matched_items: 0,
+          peer_agreement_rate: null,
+          answer_counts: { great: 0, keep: 50, fix: 0, dull: 0, drop: 0 },
+          check_performance: {
+            planted_seen: 0,
+            planted_caught: 0,
+            known_clean_seen: 0,
+            known_clean_kept: 0,
+            passed: null,
+          },
+        });
+      });
+      await flush(10);
+      expect(container.textContent).not.toContain("50 of 50 cards finished");
+    }
+
+    // 5) Reload inbox returning valid grader but empty batches or completed_count=50 keeps clicks blocked (0 writes)
+    for (const badBatches of [
+      [],
+      [{
+        batch_id: BATCH_ID,
+        surface: SURFACE,
+        question_kind: "keep_fix_drop",
+        title: "Daily drafts · test-50",
+        short_label: "Daily drafts",
+        total_items: 50,
+        completed_count: 50,
+        example_count: 0,
+        used_for: "Private test.",
+        start_here: true,
+      }],
+    ]) {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      let phase: "initial" | "reload" = "initial";
+      read.mockImplementation(async (url: string) => {
+        if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+          return makeDetail(50);
+        }
+        return phase === "initial"
+          ? {
+              grader: null,
+              batches: [{
+                batch_id: BATCH_ID,
+                surface: SURFACE,
+                question_kind: "keep_fix_drop",
+                title: "Daily drafts · test-50",
+                short_label: "Daily drafts",
+                total_items: 50,
+                completed_count: 49,
+                example_count: 0,
+                used_for: "Private test.",
+                start_here: true,
+              }],
+            }
+          : { grader: "user:101", batches: badBatches };
+      });
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      const openBtn5 = Array.from(container.querySelectorAll("button")).find((b) =>
+        (b.textContent?.trim() ?? "").startsWith("Continue"),
+      );
+      await act(async () => { openBtn5?.click(); });
+      await flush(10);
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(6);
+      expect(write).toHaveBeenCalledTimes(0);
+      expect(container.textContent).toContain(IDENTITY_ERR);
+      phase = "reload";
+      const reloadBtn5 = container.querySelector('[data-testid="private-draft-reload-inbox"]') as HTMLButtonElement;
+      await act(async () => { reloadBtn5.click(); });
+      await flush(8);
+      expect(write).toHaveBeenCalledTimes(0);
+      expect(container.textContent).toContain(CHANGED_ERR);
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(6);
+      expect(write).toHaveBeenCalledTimes(0);
+    }
+  });
 });
