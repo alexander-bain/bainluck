@@ -8739,6 +8739,7 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                         except Exception:
                             break
                 except Exception:
+                    # Shutdown flush is best-effort and bounded to 1.0s; proceed to task cleanup.
                     pass
                 finally:
                     if not _flush_task.done():

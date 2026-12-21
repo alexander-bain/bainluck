@@ -11610,6 +11610,7 @@ async def test_ws_shutdown_flush_raising_or_hanging_never_blocks_exit():
             "                        except Exception:\n"
             "                            break\n"
             "                except Exception:\n"
+            "                    # Shutdown flush is best-effort and bounded to 1.0s; proceed to task cleanup.\n"
             "                    pass\n"
             "                finally:\n"
             "                    if not _flush_task.done():\n"

@@ -4853,6 +4853,7 @@ async def _run_kalshi_ws_consumer(*, sessions, prices):
                         except Exception:
                             break
                 except Exception:
+                    # Shutdown flush is best-effort and bounded to 1.0s; proceed to task cleanup.
                     pass
                 finally:
                     if not _flush_task.done():

@@ -193,6 +193,7 @@ async def ping_heartbeat_fail_async(
         try:
             loop.call_soon_threadsafe(_finish, bool(ok))
         except RuntimeError:
+            # Event loop already closed after timeout or cancellation; late reply stays unconfirmed.
             pass
 
     thread = threading.Thread(
