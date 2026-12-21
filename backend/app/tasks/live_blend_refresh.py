@@ -11261,17 +11261,21 @@ class LiveBlendRefresher:
             # 01:24Z: a 593 ms claim-lock wait made a 1.4 s receipt wait). Each
             # item is its own atomic ledger call either way; a failure still
             # costs only its own chunk's preview frames.
-            prepared: list = []
+            chunks: list[list] = []
             chunk: list = []
             for item in items:
                 if (len(chunk) >= PREVIEW_PUBLISH_CHUNK
                         and _frame_event(item) != _frame_event(chunk[-1])):
-                    prepared.extend(await self._prepare_ledger_previews(chunk))
+                    chunks.append(chunk)
                     chunk = []
                 chunk.append(item)
             if chunk:
-                prepared.extend(await self._prepare_ledger_previews(chunk))
-            return prepared
+                chunks.append(chunk)
+            if len(chunks) > 1:
+                prepared: list = []
+                for part in chunks:
+                    prepared.extend(await self._prepare_ledger_previews(part))
+                return prepared
         send_before = min((item["send_before"] for item in idle), default=None)
         from app.utils.market_quote_push import _checkout
 
@@ -11378,16 +11382,20 @@ class LiveBlendRefresher:
             # of hundreds of serial ledger round trips). One event's consecutive
             # frames stay in one chunk; each item is still prepared and sent
             # under the lock, so per-item ordering is unchanged.
+            chunks: list[list] = []
             chunk: list = []
             for frame in frames:
                 if (len(chunk) >= PREVIEW_PUBLISH_CHUNK
                         and _frame_event(frame) != _frame_event(chunk[-1])):
-                    await self._publish_previews(chunk)
+                    chunks.append(chunk)
                     chunk = []
                 chunk.append(frame)
             if chunk:
-                await self._publish_previews(chunk)
-            return
+                chunks.append(chunk)
+            if len(chunks) > 1:
+                for part in chunks:
+                    await self._publish_previews(part)
+                return
         import json
 
         from app.utils.blend_preview import FENCE_PUBLISH_SCRIPT, fence_owner_key
