@@ -1723,7 +1723,7 @@ def _normalize_active_live_count(value: Any) -> Optional[int]:
 
 async def _read_active_live_markets_by_venue_async(session=None) -> dict[str, int]:
     """Count distinct live, non-completed events with open markets per venue."""
-    from sqlalchemy import func, or_, select
+    from sqlalchemy import func, select
 
     from app.models.models import Event, FuturesMarket
 
@@ -1738,10 +1738,7 @@ async def _read_active_live_markets_by_venue_async(session=None) -> dict[str, in
             FuturesMarket.source.in_(PREVIEW_AUTHORITY_HEALTH_SOURCES),
             Event.status == "live",
             Event.completed_at.is_(None),
-            or_(
-                FuturesMarket.status.is_(None),
-                FuturesMarket.status != "resolved",
-            ),
+            FuturesMarket.status == "open",
         )
         .group_by(FuturesMarket.source)
     )

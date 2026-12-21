@@ -22813,30 +22813,120 @@ def test_d889_quiet_markets_and_reset_between_games_never_false_page():
 
 @pytest.mark.asyncio
 async def test_d889_read_active_live_markets_by_venue_query_counts_only_live_open_events():
-    class _Result:
-        def __init__(self, rows):
-            self._rows = rows
+    from sqlalchemy import Column, DateTime, Integer, MetaData, String, Table, create_engine, insert
 
-        def all(self):
-            return self._rows
+    meta = MetaData()
+    events_tbl = Table(
+        "events",
+        meta,
+        Column("id", Integer, primary_key=True),
+        Column("status", String(20)),
+        Column("completed_at", DateTime(timezone=True), nullable=True),
+    )
+    markets_tbl = Table(
+        "futures_markets",
+        meta,
+        Column("id", Integer, primary_key=True),
+        Column("event_id", Integer),
+        Column("source", String(30)),
+        Column("status", String(20), nullable=True),
+    )
+    engine = create_engine("sqlite:///:memory:")
+    meta.create_all(engine)
 
-    captured: list = []
+    class _SyncAsAsyncSession:
+        def __init__(self, conn):
+            self._conn = conn
 
-    class _Session:
         async def execute(self, stmt):
-            captured.append(str(stmt))
-            return _Result([("kalshi", 3), ("polymarket", 1), ("other", 9)])
+            return self._conn.execute(stmt)
 
-    counts = await _read_active_live_markets_by_venue_async(session=_Session())
-    assert counts == {"kalshi": 3, "polymarket": 1}
-    assert len(captured) == 1
-    sql_text = captured[0].lower()
-    assert "events.status" in sql_text
-    assert "events.completed_at is null" in sql_text
-    assert "futures_markets.source" in sql_text
-    assert "futures_markets.status" in sql_text
-    assert "distinct" in sql_text
-    assert "group by" in sql_text
+    # Case 1: Only suspended, closed, resolved, NULL markets on live events;
+    # plus open markets on completed, scheduled, and non-DNPL events -> ALL 0.
+    with engine.begin() as conn:
+        conn.execute(
+            insert(events_tbl),
+            [
+                {"id": 1, "status": "live", "completed_at": None},
+                {"id": 2, "status": "live", "completed_at": None},
+                {"id": 3, "status": "live", "completed_at": None},
+                {"id": 4, "status": "live", "completed_at": None},
+                {"id": 5, "status": "live", "completed_at": T0},
+                {"id": 6, "status": "scheduled", "completed_at": None},
+            ],
+        )
+        conn.execute(
+            insert(markets_tbl),
+            [
+                # Only suspended on live event 1
+                {"id": 101, "event_id": 1, "source": "kalshi", "status": "suspended"},
+                {"id": 102, "event_id": 1, "source": "polymarket", "status": "suspended"},
+                # Only closed on live event 2
+                {"id": 103, "event_id": 2, "source": "kalshi", "status": "closed"},
+                {"id": 104, "event_id": 2, "source": "polymarket", "status": "closed"},
+                # Only resolved on live event 3
+                {"id": 105, "event_id": 3, "source": "kalshi", "status": "resolved"},
+                {"id": 106, "event_id": 3, "source": "polymarket", "status": "resolved"},
+                # Only NULL status on live event 4
+                {"id": 107, "event_id": 4, "source": "kalshi", "status": None},
+                {"id": 108, "event_id": 4, "source": "polymarket", "status": None},
+                # Non-DNPL open market on live event 1
+                {"id": 109, "event_id": 1, "source": "other", "status": "open"},
+                # Open markets on completed/scheduled events
+                {"id": 110, "event_id": 5, "source": "kalshi", "status": "open"},
+                {"id": 111, "event_id": 6, "source": "polymarket", "status": "open"},
+            ],
+        )
+        counts_quiet = await _read_active_live_markets_by_venue_async(
+            session=_SyncAsAsyncSession(conn)
+        )
+    assert counts_quiet == {"kalshi": 0, "polymarket": 0}
+
+    # Feed those real counts into the evaluator with fresh zero receipts over 301s:
+    # MUST stay quiet_period_ok and never page.
+    r_init = evaluate_dnpl_alert(
+        _quiet_health(),
+        {"kalshi": _d889_receipt("kalshi", T0), "polymarket": _d889_receipt("polymarket", T0)},
+        {},
+        now=T0,
+        active_live_markets=counts_quiet,
+    )
+    t_301 = T0 + timedelta(seconds=301)
+    r_301 = evaluate_dnpl_alert(
+        _quiet_health(),
+        {
+            "kalshi": _d889_receipt("kalshi", t_301),
+            "polymarket": _d889_receipt("polymarket", t_301),
+        },
+        r_init["next_state"],
+        now=t_301,
+        active_live_markets=counts_quiet,
+    )
+    assert r_301["status"] == "ok"
+    assert r_301["category"] == "quiet_period_ok"
+    assert r_301["immediate_page"] is False
+
+    # Case 2: One open + one suspended (+ extra open) on the same live event -> distinct count = 1.
+    with engine.begin() as conn:
+        conn.execute(
+            insert(events_tbl),
+            [{"id": 7, "status": "live", "completed_at": None}],
+        )
+        conn.execute(
+            insert(markets_tbl),
+            [
+                {"id": 201, "event_id": 7, "source": "kalshi", "status": "open"},
+                {"id": 202, "event_id": 7, "source": "kalshi", "status": "suspended"},
+                {"id": 203, "event_id": 7, "source": "kalshi", "status": "open"},
+                {"id": 204, "event_id": 7, "source": "polymarket", "status": "open"},
+                {"id": 205, "event_id": 7, "source": "polymarket", "status": "suspended"},
+            ],
+        )
+        counts_mixed = await _read_active_live_markets_by_venue_async(
+            session=_SyncAsAsyncSession(conn)
+        )
+    assert counts_mixed == {"kalshi": 1, "polymarket": 1}
+    engine.dispose()
 
 
 def test_d889_read_active_live_markets_by_venue_fails_safe_on_error(monkeypatch):
