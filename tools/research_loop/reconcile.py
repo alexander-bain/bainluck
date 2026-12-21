@@ -1260,6 +1260,7 @@ def reconcile_all_grades(
         repeat_swap_count = 0
         comparison_kind_counts: dict[str, int] = collections.Counter()
         unverified_choices = 0
+        exposures = set()
 
         def _add_comparison(row: dict[str, Any], source: Path) -> bool:
             nonlocal repeat_swap_count, unverified_choices
@@ -1270,6 +1271,18 @@ def reconcile_all_grades(
             ):
                 raise ValueError("Expected a raw grading export for comparisons")
             _checked_answer(row, _FUN_CHOICE_RAW_TO_CANON)
+            # An exposure survives a sealed partner, an unmatched partner or a
+            # failed wording check. This index has no answer or holdout label.
+            original = _served_card(row, "compare_pair").get("comparison")
+            for evidence in (row, original):
+                if not isinstance(evidence, dict):
+                    continue
+                for side in ("left_keys", "right_keys"):
+                    keys = evidence.get(side)
+                    if isinstance(keys, list):
+                        for key in keys:
+                            if isinstance(key, str) and key in atom_by_key:
+                                exposures.add((_grader(row), atom_by_key[key][0]))
             fields = _comparison_fields(row)
             if fields is None:
                 unverified_choices += 1
@@ -1488,6 +1501,12 @@ def reconcile_all_grades(
         ]
         placeholders = ",".join("?" for _ in cols)
         with conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS comparison_exposure(
+                grader_id TEXT NOT NULL, atom_id TEXT NOT NULL,
+                PRIMARY KEY(grader_id,atom_id)) WITHOUT ROWID""")
+            conn.executemany(
+                "INSERT OR IGNORE INTO comparison_exposure VALUES(?,?)", sorted(exposures)
+            )
             conn.executemany(
                 f"INSERT INTO unified_judgments({','.join(cols)}) VALUES({placeholders}) "
                 "ON CONFLICT(judgment_uid) DO NOTHING",

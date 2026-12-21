@@ -1,0 +1,161 @@
+"""Reproduce the side, complement and visible-date checks with invented rows."""
+
+import sqlite3
+import sys
+from collections import Counter
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from app.utils.graded_card import rendered_card_percents
+
+from tests.test_research_loop import _build_fixture_catalog
+from tools.research_loop import atomize
+from tools.research_loop.card_faces import (
+    check_frozen_faces,
+    from_market,
+    horizon,
+    leg_index,
+    visible_key,
+)
+from tools.research_loop.schema import init_warehouse
+from tools.research_loop.split_guard import excluded_stories
+
+
+def _cases(i):
+    p = (505 + 10 * (i % 45)) / 1000
+    other = (1000 - round(p * 1000)) / 1000
+    named = [("Amber", 0.37), ("Cobalt", 0.63)]
+    binary = [("Yes", 0.37), ("No", 0.63)]
+    return {
+        "named": named,
+        "unpriced_tail": named + [("Violet", None)],
+        "no_only": [("Yes", None), ("No", 0.63)],
+        "ordinary": binary,
+        "reversed": binary[::-1],
+        "zero": [("Amber", p), ("Cobalt", other), ("Violet", 0.0)],
+        "tiny": [("Amber", p), ("Cobalt", other), ("Violet", 0.005)],
+        "ambiguous": [("Amber", 0.37), ("No", 0.63)],
+        "missing": [("Amber", 0.37), ("Cobalt", None)],
+        "duplicate": [("Yes", 0.37), ("YES", 0.63)],
+    }
+
+
+@pytest.mark.parametrize("venue", ["kalshi", "polymarket"])
+def test_atomized_choices_survive_reader_compilation(tmp_path, venue):
+    catalog = _build_fixture_catalog(tmp_path / "fixture.sqlite")
+    wh = tmp_path / "warehouse.sqlite"
+    with closing(sqlite3.connect(catalog)) as db, db:
+        db.execute("DELETE FROM outcomes")
+        db.execute("DELETE FROM markets")
+        examples = {}
+        for i in range(100):
+            for name, outcomes in _cases(i).items():
+                idx = len(examples) + 1
+                examples[idx] = name, outcomes
+                db.execute(
+                    """INSERT INTO markets VALUES(?,?,?,?, 'culture', NULL, 'binary',
+                       NULL,'true',0,'open','2000-09-17',NULL,0,NULL)""",
+                    (idx, venue, str(idx), f"Which dye wins contest {idx}?"),
+                )
+                db.executemany(
+                    "INSERT INTO outcomes VALUES(?,?,?,?,?,NULL,NULL,NULL)",
+                    [
+                        (idx, 10 * idx + j, str(j), label, p)
+                        for j, (label, p) in enumerate(outcomes)
+                    ],
+                )
+    atomize.atomize_catalog(catalog, wh, as_of_iso="2000-01-01T00:00:00Z")
+    with closing(init_warehouse(wh)) as conn:
+        excluded = excluded_stories(conn)
+        legs = leg_index(conn, excluded)
+        seen, cards = Counter(), []
+        for item in conn.execute(
+            "SELECT * FROM market_atoms WHERE atom_kind!='field_outcome_leg'"
+        ):
+            atom = dict(item)
+            name, outcomes = examples[atom["market_id"]]
+            if name in ("ambiguous", "missing", "duplicate"):
+                assert atom["book_valid"] == 0
+                continue
+            if atom["story_cluster_id"] in excluded or seen[name] == 50:
+                continue
+            assert atom["book_valid"] == 1
+            face = from_market(atom, legs)
+            rows = face["preview_rows"]
+            assert face["date_line"] == "Sep 17, 2000"
+            if name in ("ordinary", "reversed", "no_only"):
+                assert atom["atom_kind"] == "binary_market"
+                assert [(r["label"], r["percent"]) for r in rows] == [
+                    ("Yes", 37),
+                    ("No", 63),
+                ]
+            else:
+                assert atom["atom_kind"] == "field_market"
+                expected = sorted(outcomes[:2], key=lambda r: -r[1])
+                assert [r["label"] for r in rows] == [r[0] for r in expected]
+                assert [r["percent"] for r in rows] == rendered_card_percents(
+                    [r[1] for r in expected]
+                )
+                assert sum(r["percent"] for r in rows) == 100
+            seen[name] += 1
+            cards.append(
+                {
+                    "atom_ids": [atom["atom_id"]],
+                    "right_atom_ids": [],
+                    "display": {"face": face, "prompt": atom["raw_title"]},
+                }
+            )
+        assert len(seen) == 7 and set(seen.values()) == {50}
+        check_frozen_faces(conn, cards, excluded, 1)
+        # A previous inventory cannot supply evidence for which side it priced.
+        conn.execute(
+            "UPDATE run_metadata SET value_json=json_remove(value_json,'$.outcome_policy') WHERE key='atomize_summary'"
+        )
+        with pytest.raises(ValueError, match="source outcome sides"):
+            check_frozen_faces(conn, cards, excluded, 1)
+
+
+def test_visible_key_matches_reader_across_pacific_calendar():
+    def visible(label):
+        return visible_key(
+            {
+                "face": {
+                    "category": "Science",
+                    "date_line": label,
+                    "prompt_text": "What?",
+                    "footer_note": None,
+                    "preview_rows": [],
+                }
+            }
+        )
+
+    previous_day = 0
+    for month in range(1, 13):
+        base = datetime(2000, month, 17, tzinfo=UTC)
+        day = f"{base:%b} 17, 2000"
+        prior = f"{base:%b} 16, 2000"
+        for label in (
+            base.date().isoformat(),
+            base.isoformat(),
+            base.strftime("%Y-%m-%dT00:00:00.000Z"),
+        ):
+            assert visible(label) == visible(day)
+        # On the 17th in 2000, daylight saving time covers April to October.
+        offset = 7 if 4 <= month <= 10 else 8
+        for half in range(1, 48):
+            instant = base + timedelta(minutes=30 * half)
+            expected = prior if half < 2 * offset else day
+            previous_day += int(expected == prior)
+            label = instant.isoformat().replace("+00:00", "Z")
+            assert horizon({"resolution_date": label}) == expected
+            assert visible(label) == visible(expected)
+            assert visible(label) != visible(day if expected == prior else prior)
+    assert previous_day == 166
+    assert visible("2000-01-16T16:00:00-08:00") == visible("Jan 16, 2000")
+    assert visible("2000-01-17T14:00:00Z") == visible("Jan 17, 2000")
+    assert visible("2000-01-17T01:00:00Z") != visible("Jan 17, 2000")

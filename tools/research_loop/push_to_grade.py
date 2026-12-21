@@ -121,8 +121,11 @@ def verify_handoff(conn, batch, blind_deck):
     _design(conn, path, plan, cards, batch)
     if batch <= 2:
         _project(cards, plan["assignment_id"], combo=batch == 2, frozen=True)
+    for c in cards:
+        display = c["display"]
+        sides = (display["left"], display["right"]) if c["right_atom_ids"] else (display,)
         _require(
-            all({"source", "layout"} <= c["display"]["face"].keys() for c in cards),
+            all({"source", "layout"} <= side["face"].keys() for side in sides),
             "delivery requires explicit reader presentation",
         )
     receipt = _handoff(conn, study, create=True)

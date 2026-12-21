@@ -35,7 +35,7 @@ from .single_engine import (
     load_training_dataset,
     select_diverse_topk,
 )
-from .split_guard import subject_key
+from .split_guard import subject_keys
 
 # ---------------------------------------------------------------------------
 # Statistical primitives
@@ -503,10 +503,7 @@ def _compute_slice_metrics(
         subjects: list[set[str]] = []
         n_known = 0
         for it, _ in slice_rows:
-            names = {
-                subject_key(it.alias_subject_id),
-                subject_key(it.primary_entity),
-            } - {""}
+            names = subject_keys(it.alias_subject_id) | subject_keys(it.primary_entity)
             if not names:
                 continue
             n_known += 1

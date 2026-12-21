@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import re
+from datetime import datetime
 from unicodedata import normalize
+from zoneinfo import ZoneInfo
 
 from app.utils.daily_label_set import is_placeholder_card_text
 from app.utils.graded_card import rendered_card_percents, rendered_percent
@@ -114,6 +116,29 @@ def topic(record):
     raise ValueError("missing reader category")
 
 
+# Match the grading client's calendar rule. This owner-only study freezes
+# en-US/Pacific copy, independent of the Cloud machine's time zone and locale.
+_READER_ZONE = ZoneInfo("America/Los_Angeles")
+_MONTHS = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+]
+_ISO_DATE = re.compile(
+    r"\b[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2}))?\b"
+)
+
+
 def horizon(record):
     value = record.get("resolution_date")
     if not isinstance(value, str):
@@ -122,9 +147,24 @@ def horizon(record):
         instant = datetime.fromisoformat(value)
     except ValueError:
         raise ValueError("invalid resolution horizon") from None
-    if instant.tzinfo:
-        instant = instant.astimezone(timezone.utc)
-    return f"{instant:%b} {instant.day}, {instant.year}"
+    # Bare calendar dates and declared UTC midnight retain their written day.
+    # An offset timestamp that merely *converts* to midnight remains an instant.
+    if len(value) > 10:
+        if instant.tzinfo is None:
+            raise ValueError("missing resolution time zone")
+        if not re.fullmatch(r"T00:00:00(?:\.0+)?(?:Z|\+00:00)", value[10:]):
+            instant = instant.astimezone(_READER_ZONE)
+    return f"{_MONTHS[instant.month - 1]} {instant.day}, {instant.year}"
+
+
+def _visible_date(value):
+    def replace(match):
+        try:
+            return horizon({"resolution_date": match[0]})
+        except ValueError:
+            return match[0]
+
+    return _ISO_DATE.sub(replace, value or "")
 
 
 def _p(p):
@@ -254,9 +294,11 @@ def compile_face(display, *, combo, frozen=True):
     else:
         date = horizon(display)
         if "contenders" in display:
+            contenders = display["contenders"]
+            percents = rendered_card_percents([_p(r["p_market"]) for r in contenders])
             rows = [
-                _row(option_label(r["label"]), rendered_percent(_p(r["p_market"])))
-                for r in display["contenders"]
+                _row(option_label(r["label"]), pct)
+                for r, pct in zip(contenders, percents, strict=True)
             ]
         else:
             p = _p(display.get("p_market"))
@@ -294,10 +336,27 @@ def combo_face(prompt, titles, atoms):
     )
 
 
+def _check_outcome_policy(conn):
+    # Historical imports retained a maximum price without its outcome label.
+    # Preserve their state for replay, but require a fresh source compilation
+    # before any of those snapshots can supply a new display.
+    if conn.execute(
+        """SELECT 1 FROM catalog_snapshots s
+           WHERE s.total_outcomes>0 AND NOT EXISTS (
+             SELECT 1 FROM run_metadata WHERE key='atomize_summary'
+               AND json_extract(value_json,'$.snapshot_id')=s.snapshot_id
+               AND json_extract(value_json,'$.source_db_sha256')=s.source_db_sha256
+               AND json_extract(value_json,'$.outcome_policy')='explicit_sides_v1'
+           ) LIMIT 1"""
+    ).fetchone():
+        raise ValueError("source outcome sides need verification in a fresh warehouse")
+
+
 def leg_index(conn, excluded):
     """Only named, priced, unexposed legs of the exact same source field."""
     from collections import defaultdict
 
+    _check_outcome_policy(conn)
     by_market = defaultdict(list)
     for snapshot, source, market, title, price, story in conn.execute(
         """SELECT snapshot_id,source,market_id,raw_title,p_market,story_cluster_id
@@ -348,7 +407,11 @@ def _observed_face(display, items):
 
 def check_frozen_faces(conn, cards, excluded, batch):
     """Validate every displayed side at freeze and again at offer."""
-    legs = leg_index(conn, excluded) if batch in (1, 3, 5) else {}
+    if batch in (1, 3, 5):
+        legs = leg_index(conn, excluded)
+    else:
+        _check_outcome_policy(conn)
+        legs = {}
     for row in cards:
         display = row["display"]
         sides = [(None, display, row["atom_ids"])]
@@ -408,10 +471,10 @@ def visible_key(display):
         return " ".join(normalize("NFKC", value or "").casefold().split())
 
     return (
-        *(
-            text(face[k])
-            for k in ("category", "date_line", "prompt_text", "footer_note")
-        ),
+        text(face["category"]),
+        text(_visible_date(face["date_line"])),
+        text(face["prompt_text"]),
+        text(face["footer_note"]),
         tuple(
             (text(r["label"]), r["percent"], text(r["display_value"]))
             for r in face["preview_rows"]

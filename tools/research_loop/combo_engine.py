@@ -28,7 +28,7 @@ from typing import Any
 
 from .gemini_adapter import has_number_literal
 from .schema import ComboCandidate, sha256_text
-from .split_guard import excluded_stories, subject_key
+from .split_guard import excluded_stories, subject_key, subject_keys
 
 # ---------------------------------------------------------------------------
 # Copy-ban & lexical constants
@@ -223,7 +223,7 @@ def subject_tokens(member: dict[str, Any]) -> frozenset[str]:
     return frozenset(
         token
         for key in ("alias_subject_id", "primary_entity")
-        if (token := _subject_name(member.get(key))) and token != "unknown"
+        for token in subject_keys(member.get(key)) if token != "unknown"
     )
 
 
@@ -2003,7 +2003,11 @@ def _rank_atoms(
     atom_counts: Counter[str] = Counter()
     gen_counts: Counter[str] = Counter()
 
-    per_gen_soft_cap = max(6, top_k // 5)
+    # The offline fallback has no protected operator shortlist. Give each
+    # operator one opportunity before filling remaining slots by score.
+    # This prevents a second generic juxtaposition consuming the last
+    # eligible ingredient for a more specific link on a small catalog.
+    per_gen_soft_cap = max(6, top_k // 5) if require_semantics else 1
 
     def _try_pass(max_ent: int, max_atom: int, enforce_gen_cap: bool) -> None:
         for c in ranked:

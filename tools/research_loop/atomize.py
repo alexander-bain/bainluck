@@ -1,8 +1,8 @@
 """Atomize the full Bain Luck SQLite catalog into the research-loop warehouse.
 
 Emits three atom kinds:
-  - binary_market:      1- or 2-outcome markets (including short non-'Will' titles)
-  - field_market:       multi-outcome one-winner markets (>= 3 priced outcomes)
+  - binary_market:      explicit Yes/No propositions with at least one priced side
+  - field_market:       named fields, including two-way races
   - field_outcome_leg:  top-12 non-generic priced legs (0.015 <= p <= 0.95) per clean field
 
 Enforces permissive book_valid & taste_valid (NO volume_24h > 0 or 5%-95% cutoff),
@@ -29,7 +29,7 @@ from typing import Any
 
 from .checkpoints import StageError, warehouse_path
 from .schema import init_warehouse, sha256_file, sha256_json, sha256_text
-from .split_guard import subject_key
+from .split_guard import QUESTION_START_RE as _QUESTION_START_RE, subject_key, subject_keys
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2] / "backend"
 if str(_BACKEND_DIR) not in sys.path:
@@ -58,10 +58,6 @@ TRAIT_NAMES = (
     "intuition",
     "specificity",
     "surprise",
-)
-
-_QUESTION_START_RE = re.compile(
-    r"^(?:will|does|do|is|can|has|are|would|have)\s", re.IGNORECASE
 )
 
 _CRYPTO_RE = re.compile(
@@ -266,7 +262,7 @@ def _parse_dt(raw: str | None) -> datetime.datetime | None:
     if s.endswith("Z"):
         s = s[:-1] + "+00:00"
     # Postgres format "2026-12-19 23:22:55+00" -> add :00 if tz lacks minutes
-    if re.search(r"[+-]\d{2}$", s):
+    if len(s) > 10 and re.search(r"[+-]\d{2}$", s):
         s = s + ":00"
     s = s.replace(" ", "T", 1) if " " in s and "T" not in s else s
     try:
@@ -429,13 +425,14 @@ def _identity_digests(atom):
     alias = atom["alias_subject_id"] or ""
     if alias.casefold().startswith("ent_"):
         yield bytes.fromhex(sha256_json(["alias", "ent" + subject_key(alias)]))
+    for key in sorted(subject_keys(alias)):
+        yield bytes.fromhex(sha256_json(["alias", key]))
     for field, value in (
         ("atom", atom["atom_id"]),
         ("venue", [atom["source"], atom["external_id"]]),
         ("parent", atom["parent_group_id"]),
         ("twin", atom["twin_equivalence_id"]),
         ("entailment", atom["entailment_group_id"]),
-        ("alias", subject_key(atom["alias_subject_id"])),
         ("wording", normalized_text(atom["canonical_proposition"])),
     ):
         if value:
@@ -492,6 +489,15 @@ def _inherit_splits(path, uf, positions, as_of):
                 raise StageError(
                     "Predecessor inventory no longer matches its split registry"
                 )
+        # Older registries stored only the full generated noun phrase. Carry
+        # forward the additional conservative aliases without moving a split.
+        for alias, cid in conn.execute(
+            "SELECT DISTINCT alias_subject_id,story_cluster_id FROM market_atoms WHERE alias_subject_id IS NOT NULL"
+        ):
+            pos = previous[cid][0]
+            for subject in subject_keys(alias):
+                digest = bytes.fromhex(sha256_json(["alias", subject]))
+                uf.union(pos, positions.setdefault(digest, pos))
         return snapshot[0][0], previous
 
 
@@ -641,8 +647,17 @@ def atomize_catalog(
         entail_id = _make_entailment_group_id(title, group_id)
         alias_id = _make_alias_subject_id(title)
 
-        # Determine atom kind: binary_market (<= 2 outcomes) vs field_market (>= 3 priced outcomes).
-        is_field = len(priced) >= 3
+        # Source labels determine the side, even if an outcome is unpriced.
+        # Two named contestants are still a field. Never infer Yes from rank.
+        labels = [name.strip().casefold() for name in outcome_names]
+        unique_labels = set(labels)
+        binary_labels = {"yes", "no"}
+        is_field = not unique_labels.issubset(binary_labels)
+        ambiguous = (
+            not labels or "" in unique_labels or len(unique_labels) != len(labels)
+            or (is_field and not unique_labels.isdisjoint(binary_labels))
+            or any(p is not None and not 0 <= p <= 1 for _, _, p in outs)
+        )
         is_yes_no = False
         p_market: float | None = None
         field_top2_closeness: float | None = None
@@ -653,13 +668,17 @@ def atomize_catalog(
         if is_field:
             atom_kind = "field_market"
             probs_desc = sorted([p for _, _, p in priced], reverse=True)
-            p1 = probs_desc[0]
+            p1 = probs_desc[0] if probs_desc else 0.0
             p2 = probs_desc[1] if len(probs_desc) > 1 else 0.0
-            p_market = p1
+            p_market = p1 if probs_desc else None
             field_top2_closeness = round(p2 / p1, 6) if p1 > 0 else None
             field_entropy = _compute_shannon_entropy_norm(probs_desc)
             prob_sum = sum(probs_desc)
-            if is_crypto:
+            if ambiguous:
+                book_valid, book_reason = 0, "ambiguous_labels_or_prices"
+            elif len(priced) < 2:
+                book_valid, book_reason = 0, "insufficient_priced_contenders"
+            elif is_crypto:
                 book_valid, book_reason = 0, "crypto"
             elif past_stale:
                 book_valid, book_reason = 0, "past_or_stale"
@@ -672,7 +691,9 @@ def atomize_catalog(
         else:
             atom_kind = "binary_market"
             yes_no_map = {n.strip().lower(): p for _, n, p in priced}
-            if "yes" in yes_no_map and "no" in yes_no_map:
+            if ambiguous:
+                book_valid, book_reason = 0, "ambiguous_labels_or_prices"
+            elif "yes" in yes_no_map and "no" in yes_no_map:
                 is_yes_no = True
                 p_yes, p_no = yes_no_map["yes"], yes_no_map["no"]
                 p_market = p_yes
@@ -682,8 +703,8 @@ def atomize_catalog(
             elif len(priced) == 1 and "yes" in yes_no_map:
                 is_yes_no = True
                 p_market = yes_no_map["yes"]
-            elif priced:
-                p_market = max(p for _, _, p in priced)
+            elif "no" in yes_no_map:
+                p_market = 1.0 - yes_no_map["no"]
             else:
                 p_market = None
 
@@ -991,6 +1012,7 @@ def atomize_catalog(
                 "total_markets": len(markets),
                 "total_outcomes": total_outcomes,
                 "total_atoms": len(atoms),
+                "outcome_policy": "explicit_sides_v1",
                 "atom_counts_by_kind": dict(kind_counts),
                 "old_1450_eligible": old_1450_count,
                 "book_and_taste_valid_atoms": valid_both_count,

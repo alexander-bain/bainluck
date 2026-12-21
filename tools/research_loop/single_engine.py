@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from .split_guard import story_components, subject_key
+from .split_guard import story_components, subject_keys
 
 try:
     import numpy as np  # type: ignore
@@ -1512,13 +1512,13 @@ def _fit_platt_scaling(logits: Sequence[float], labels: Sequence[float]) -> tupl
 
 def _identity_tokens(item: MarketItem) -> Iterable[tuple[str, str]]:
     for field in ("atom_id", "story_cluster_id", "split_component_id", "twin_equivalence_id",
-                  "entailment_group_id", "parent_group_id", "alias_subject_id", "item_key"):
+                  "entailment_group_id", "parent_group_id", "item_key"):
         value = getattr(item, field)
         if value:
-            yield field, subject_key(value) if field == "alias_subject_id" else str(value)
-    primary = subject_key(item.primary_entity)
-    if primary and primary != "unknown":
-        yield "alias_subject_id", primary
+            yield field, str(value)
+    for name in sorted(subject_keys(item.alias_subject_id) | subject_keys(item.primary_entity)):
+        if name != "unknown":
+            yield "alias_subject_id", name
     if item.source and item.external_id:
         yield "market", json.dumps([item.source, item.external_id])
     if item.normalized_title():
@@ -2321,7 +2321,7 @@ def select_diverse_topk(
     # allows filling a slate with eligible items beyond a long near-duplicate run.
     working = pool
     def aliases(sc):
-        return {v for v in (subject_key(sc.alias_subject_id), subject_key(sc.primary_entity)) if v}
+        return subject_keys(sc.alias_subject_id) | subject_keys(sc.primary_entity)
 
     while len(selected) < k and len(used_indices) < len(working):
         best_idx = -1

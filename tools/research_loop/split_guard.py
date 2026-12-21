@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import unicodedata
+
+QUESTION_START_RE = re.compile(
+    r"^(?:will|does|do|is|can|has|are|would|have)\s", re.IGNORECASE
+)
 
 
 def subject_key(value: str | None) -> str:
@@ -12,6 +17,23 @@ def subject_key(value: str | None) -> str:
     # is not part of the subject supplied by the semantic extractor.
     text = text.removeprefix("ent_")
     return "".join(ch for ch in text if ch.isalnum())
+
+
+def subject_keys(value: str | None) -> set[str]:
+    """Keep full identities and possible subjects of generated question phrases.
+
+    The existing atomizer can include a leading auxiliary in a three-word
+    phrase. Never drop the original token or shorten two-word proper names.
+    These alternate keys are for exclusion only, never a factual link.
+    """
+    name = unicodedata.normalize("NFKC", value or "").casefold().strip()
+    keys = {subject_key(name)}
+    if name.startswith("ent_"):
+        phrase = name[4:].replace("_", " ")
+        tail = QUESTION_START_RE.sub("", phrase, count=1)
+        if tail != phrase and len(tail.split()) >= 2:
+            keys.add(subject_key(tail))
+    return keys - {""}
 
 
 def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str, str]]:
@@ -82,8 +104,10 @@ def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str
             ("twin", twin),
             ("ladder", rung),
             ("event", event),
-            ("subject", subject_key(alias)),
-            ("subject", subject_key(primary)),
+            *(
+                ("subject", x)
+                for x in sorted(subject_keys(alias) | subject_keys(primary))
+            ),
         ):
             if token and (tag != "subject" or token != "unknown"):
                 parent[root(story)] = root(first.setdefault((tag, token), story))
@@ -105,6 +129,19 @@ def story_components(conn: sqlite3.Connection) -> tuple[frozenset[str], dict[str
                        SELECT canonical_proposition FROM market_atoms
                        WHERE event_linked<>0 AND trim(canonical_proposition)<>''
                      )"""
+            )
+        )
+    if {"event_linked", "twin_equivalence_id"} <= columns:
+        # The atomizer already gives punctuation, case and spacing variants
+        # one twin key. Mark only linked twins with an unlinked counterpart.
+        held.update(
+            row[0]
+            for row in conn.execute(
+                """SELECT DISTINCT story_cluster_id FROM market_atoms
+               WHERE event_linked=0 AND twin_equivalence_id IN (
+                 SELECT twin_equivalence_id FROM market_atoms
+                 WHERE event_linked<>0 AND trim(twin_equivalence_id)<>''
+               )"""
             )
         )
     blocked = {root(story) for story in held}

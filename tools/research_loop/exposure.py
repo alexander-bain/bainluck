@@ -28,6 +28,51 @@ def offer_components(
                 raise ValueError("unresolved prior exposure")
             seen.add(stories[aid])
 
+    # Comparison eligibility is a property of the whole. Prior exposure is
+    # a property of each individual member. Never read a sealed outcome.
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='comparison_exposure' AND type='table'"
+    ).fetchone():
+        add_members(
+            [
+                r[0]
+                for r in conn.execute(
+                    """SELECT atom_id FROM comparison_exposure WHERE
+               ? IS NULL OR grader_id=? OR lower(grader_id) IN ('unknown','grader:unknown')""",
+                    (grader_id, grader_id),
+                )
+            ]
+        )
+    # Historical warehouses predate this index. Match exact identity fields
+    # only, including partially resolved sides. Do not select answers or titles.
+    old_keys = set()
+    for left, right, lkeys, rkeys in conn.execute(
+        """SELECT atom_ids_json, right_atom_ids_json,
+             json_extract(shown_text_json,'$.left_keys'),
+             json_extract(shown_text_json,'$.right_keys')
+           FROM unified_judgments WHERE surface='label_fun_choice'
+             AND (? IS NULL OR grader_id=? OR lower(grader_id) IN ('unknown','grader:unknown'))""",
+        (grader_id, grader_id),
+    ):
+        for value in (left, right):
+            if value is not None:
+                add_members(json.loads(value))
+        for value in (lkeys, rkeys):
+            if value is not None:
+                keys = json.loads(value)
+                if not isinstance(keys, list) or not all(
+                    isinstance(k, str) for k in keys
+                ):
+                    raise ValueError("unresolved prior comparison")
+                old_keys.update(keys)
+    if old_keys:
+        for source, external, story in conn.execute(
+            """SELECT source,external_id,story_cluster_id FROM market_atoms
+               WHERE atom_kind IN ('binary_market','field_market')"""
+        ):
+            if f"fun:{source}:{external}" in old_keys:
+                seen.add(story)
+
     # Only the checked parent whole is intentionally revisited in Batch 3.
     # Every unrelated offer still blocks a child, including a right-side alias.
     if component_parent is not None and (

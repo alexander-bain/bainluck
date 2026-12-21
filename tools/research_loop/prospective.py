@@ -402,20 +402,36 @@ def component_sample(cards, budget=50):
 
 def _check_challenger_combos(path, cards):
     """A challenger whole needs its own verified wording and ordered options."""
+    from .combo_engine import _FRAME_CLAIMS
     from .combo_verification import verified_bindings, verified_display_sha
 
     required = set()
     for card in cards:
         left = card["discover_side"] == "right"
         members = card["atom_ids" if left else "right_atom_ids"]
-        if len(members) > 1:
+        arm = card["acquisition_arm"]
+        generator = card.get("generator")
+        _require(not card.get("match"), "control is not a challenger")
+        if len(members) == 1:
+            _require(
+                arm == "exploit_e1" and generator in (None, "E1_SingleStack"),
+                "invalid standalone challenger arm",
+            )
+        else:
+            _require(
+                generator in _FRAME_CLAIMS
+                and generator != "matched_random_control"
+                and arm
+                == ("G5" if generator.startswith("G5") else generator.split("_")[0]),
+                "invalid combination challenger arm",
+            )
             shown = card["display"]["left" if left else "right"]
             digest = sha256_json({k: v for k, v in shown.items() if k != "face"})
-            required.add((tuple(members), digest))
+            required.add((generator, tuple(members), digest))
     if required:
         statuses = verified_bindings(path)
         approved = {
-            (key[1], digest)
+            (key[0].partition(":")[0], key[1], digest)
             for key, digest in verified_display_sha(path).items()
             if statuses.get(key) in {"verified", "coincidence"}
         }
@@ -449,8 +465,22 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
         return {components[k] for f, k in marks if f == "story_cluster_id"}
 
     used = set()
+    block_by_group = {}
     for c in cards:
         left, right = groups(c["atom_ids"]), groups(c["right_atom_ids"])
+        if batch == 4:
+            # Repeated measures are intentional *within* an experimental
+            # block only. Each reference is its own independent unit.
+            unit = (
+                ("reference", c["card_id"])
+                if c["acquisition_arm"] == "reference"
+                else ("factorial", c.get("block_id"))
+            )
+            for group in left | right:
+                _require(
+                    block_by_group.setdefault(group, unit) == unit,
+                    "related factorial blocks",
+                )
         if batch == 5:
             _require(left.isdisjoint(right), "overlapping duel")
         if distinct:
@@ -658,7 +688,27 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
         # Six eight-cell blocks plus two independent reference cards at n=50.
         anchors = [c for c in cards if c["acquisition_arm"] == "reference"]
         _require(len(anchors) == len(cards) % 8 and len(cards) >= 8)
+        from .combo_engine import _display_title
+
         for c in cards:
+            shown = c["display"]
+            signature = visible_key(shown)
+            _require(signature not in displays, "identical factorial conditions")
+            displays.add(signature)
+            expected = [
+                _display_title(
+                    dict(
+                        conn.execute(
+                            "SELECT raw_title,canonical_proposition,atom_kind FROM market_atoms WHERE atom_id=?",
+                            (aid,),
+                        ).fetchone()
+                    )
+                )
+                for aid in c["atom_ids"]
+            ]
+            _require(
+                shown.get("member_titles") == expected, "unordered factorial labels"
+            )
             if c["acquisition_arm"] == "reference":
                 _require(not c.get("block_id") and len(c["atom_ids"]) >= 2)
                 continue
@@ -667,9 +717,6 @@ def _design(conn, path, plan, cards, batch, *, as_of=None):
                 and _text(c.get("shown_wording_style"))
                 and _text(c.get("difficulty"))
             )
-            digest = sha256_json(c["display"])
-            _require(digest not in displays, "identical factorial conditions")
-            displays.add(digest)
             atom_ids = tuple(c["atom_ids"])
             _require(len(atom_ids) >= 2)
             cells = blocks[c["block_id"]]

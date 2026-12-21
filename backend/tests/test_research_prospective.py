@@ -110,7 +110,8 @@ def export(path, batch, grades):
             pro._handoff(conn, study, create=True)
         else:
             blind = pro._read(path.parent / f"study_{batch}_blind.json")
-            if batch <= 2 and "source" not in blind["cards"][0]["display"]["face"]:
+            first = blind["cards"][0]["display"]
+            if "source" not in first.get("left", first)["face"]:
                 # The old adapter can replay past exports, but cannot issue
                 # a new offer. Supply a synthetic historical receipt here.
                 with pytest.raises(ValueError, match="explicit reader presentation"):
@@ -449,6 +450,8 @@ def test_factorial_and_same_snapshot_discover(warehouse, tmp_path, graded_compon
         c = card(i + 1, [str(22 + i)], [str(24 + i)])
         c.update(
             discover_side=side,
+            acquisition_arm="exploit_e1",
+            generator="E1_SingleStack",
             discover_position=2 * i + 1,
             discover_snapshot_id="fixture",
             discover_display_sha256=sha256_json(c["display"][side]),
@@ -493,7 +496,11 @@ def test_factorial_and_same_snapshot_discover(warehouse, tmp_path, graded_compon
 
     with closing(init_warehouse(warehouse)) as conn:
         blind = pro._read(tmp_path / "study_5_blind.json")
-        assert verify_handoff(conn, 5, blind)["count"] == 2
+        if "source" in blind["cards"][0]["display"]["left"]["face"]:
+            assert verify_handoff(conn, 5, blind)["count"] == 2
+        else:
+            with pytest.raises(ValueError, match="explicit reader presentation"):
+                verify_handoff(conn, 5, blind)
         blind["cards"].reverse()
         with pytest.raises(ValueError, match="changed blind display"):
             verify_handoff(conn, 5, blind)
@@ -1270,10 +1277,12 @@ def test_multi_challenger_requires_ordered_verified_question(monkeypatch, side):
     challenger = "right" if side == "left" else "left"
     duel = {
         "discover_side": side,
+        "acquisition_arm": "G2",
+        "generator": "G2_persona_crossroads",
         "atom_ids" if side == "right" else "right_atom_ids": ["a", "b"],
         "display": {challenger: shown},
     }
-    key = ("test", ("a", "b"))
+    key = ("G2_persona_crossroads:test", ("a", "b"))
     digest = sha256_json(shown)
     monkeypatch.setattr(cv, "verified_display_sha", lambda _: {key: digest})
     for verdict in ("verified", "coincidence"):
@@ -1286,3 +1295,69 @@ def test_multi_challenger_requires_ordered_verified_question(monkeypatch, side):
     monkeypatch.setattr(cv, "verified_bindings", lambda _: {key: "control"})
     with pytest.raises(ValueError, match="unverified challenger"):
         pro._check_challenger_combos(None, [duel])
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_neither_controls_nor_unknown_methods_count_as_challengers(side):
+    duel = card(1, ["1"], ["2"])
+    duel.update(
+        discover_side=side, generator="E1_SingleStack", acquisition_arm="exploit_e1"
+    )
+    pro._check_challenger_combos(None, [duel])
+    for field in ("generator", "acquisition_arm"):
+        for value in ("matched_random_control", "reference", "unknown"):
+            with pytest.raises(ValueError, match="challenger arm"):
+                pro._check_challenger_combos(None, [{**duel, field: value}])
+
+
+def test_factorial_requires_independent_visible_treatments(
+    warehouse, graded_components
+):
+    from copy import deepcopy
+
+    cards = []
+    for block in range(6):
+        members = [str(30 + 3 * block + i) for i in range(3)]
+        for style in ("a", "b"):
+            for level in ("easy", "hard"):
+                for size in (2, 3):
+                    row = card(len(cards) + 1, members[:size])
+                    row.update(
+                        shown_wording_style=style,
+                        difficulty=level,
+                        block_id=f"block-{block}",
+                    )
+                    row["display"]["prompt"] = f"item {style} {level} {size}"
+                    _face(row["display"])
+                    cards.append(row)
+    with closing(init_warehouse(warehouse)) as conn:
+
+        def design(rows):
+            pro._design(conn, warehouse, make_plan(4, cards=rows), rows, 4)
+
+        design(cards)
+        hidden = deepcopy(cards)
+        for row in hidden:
+            d = row["display"]
+            d["context_line"] = d["prompt"]
+            d["prompt"] = "Same visible prompt"
+            _face(d)
+        with pytest.raises(ValueError, match="identical factorial"):
+            design(hidden)
+        swapped = deepcopy(cards)
+        for row in swapped:
+            row["display"]["member_titles"].reverse()
+            _face(row["display"])
+        with pytest.raises(ValueError, match="unordered factorial"):
+            design(swapped)
+        recycled = deepcopy(cards)
+        for i, row in enumerate(recycled):
+            row["atom_ids"] = cards[i % 8]["atom_ids"]
+            row["display"] = dict(cards[i % 8]["display"], context_line=str(i))
+        with pytest.raises(ValueError, match="related factorial"):
+            design(recycled)
+        conn.execute(
+            "UPDATE market_atoms SET alias_subject_id='same' WHERE atom_id IN ('30','33')"
+        )
+        with pytest.raises(ValueError, match="related factorial"):
+            design(cards)

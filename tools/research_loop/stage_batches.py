@@ -186,10 +186,10 @@ def _select_batch_1_singles(
         if not is_blind_spot:
             continue
         p = a.get("p_market")
-        v24 = float(a.get("volume_24h") or 0.0)
+        v24 = a.get("volume_24h")
         if p is not None and float(p) < 0.05:
             sleeper_longshots.append(aid)
-        elif v24 <= 0.0:
+        elif type(v24) in (float, int) and v24 == 0:
             sleeper_zero_vol.append(aid)
         elif a.get("atom_kind") == "field_market":
             sleeper_fields.append(aid)
@@ -440,27 +440,43 @@ def _select_batch_2_combos(
 
     # The Tier 2 pass can reject the pair that originally anchored a control.
     # Re-match against the actual blind slate and lock the one-to-one links.
-    matched = set()
+    # Each control has at most one anchor. A flexible earlier control
+    # can move to another valid anchor to accommodate a constrained one.
+    # Never change which real questions were selected, or relax tolerances.
+    matched = {}
 
-    def match_control(control):
+    def match_control(control, visited):
         if len(control.atom_ids) != 2:
             return None
         for item in selected:
             anchor = item["candidate"]
             if (
-                anchor.combo_id in matched
+                anchor.combo_id in visited
                 or len(anchor.atom_ids) != 2
                 or anchor.generator == "matched_random_control"
             ):
                 continue
-            for method in ("fam", "prob"):
-                for order in (anchor.atom_ids, anchor.atom_ids[::-1]):
-                    if all(
-                        _matches_leg(by_id[a], by_id[b], method)
-                        for a, b in zip(control.atom_ids, order, strict=True)
-                    ):
-                        matched.add(anchor.combo_id)
-                        return {"anchor": anchor.combo_id, "method": method}
+            method = next((
+                metric for metric in ("fam", "prob")
+                if any(
+                    all(_matches_leg(by_id[a], by_id[b], metric)
+                        for a, b in zip(control.atom_ids, order, strict=True))
+                    for order in (anchor.atom_ids, anchor.atom_ids[::-1])
+                )
+            ), None)
+            if not method:
+                continue
+            visited.add(anchor.combo_id)
+            if anchor.combo_id in matched:
+                earlier, link = matched[anchor.combo_id]
+                moved = match_control(earlier, visited)
+                if not moved:
+                    continue
+                link.update(moved)
+                matched[link["anchor"]] = (earlier, link)
+            link = {"anchor": anchor.combo_id, "method": method}
+            matched[anchor.combo_id] = (control, link)
+            return link
         return None
 
     def take(pool: list[ComboCandidate], n: int, arm: str) -> None:
@@ -490,7 +506,7 @@ def _select_batch_2_combos(
                 continue
             match = None
             if arm == "matched_random_control":
-                match = match_control(c)
+                match = match_control(c, set())
                 if not match:
                     continue
             seen.add(c.combo_id)

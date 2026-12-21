@@ -11,15 +11,46 @@ import math
 import sqlite3
 from collections import defaultdict
 
-from .parallel_neighbors import rerank
 from .schema import sha256_text
 from .single_engine import _fun_rank_embedding, _sha256_hex, fetch_catalog_atoms
 
 
 def _compare(left, right):
-    wins = sum(a and not b for a, b in zip(left, right))
-    losses = sum(b and not a for a, b in zip(left, right))
+    wins = sum(a > b for a, b in zip(left, right, strict=True))
+    losses = sum(b > a for a, b in zip(left, right, strict=True))
     return {"wins": wins, "losses": losses, "net": wins - losses}
+
+
+def _credit(scores, relevant, k, *, reranked=None):
+    """Expected first hit, hit at k and reciprocal rank under uniform ties.
+
+    If a dense tie crosses k, a fixed-size reranking shortlist would depend
+    on the ID order. The caller retains the dense tie for that query.
+    """
+    import numpy as np
+
+    target = scores[list(relevant)]
+    best = target.max()
+    ahead = int(np.count_nonzero(scores > best))
+    size = int(np.count_nonzero(scores == best))
+    good = int(np.count_nonzero(target == best))
+    if reranked is not None and ahead < k:
+        # A fully determined shortlist. No candidate below k can outrank
+        # a shortlisted sibling, even if its lexical score would be higher.
+        top, values = reranked
+        mask = np.asarray([i in relevant for i in top])
+        return _credit(values, np.flatnonzero(mask), k)
+    first = good / size if ahead == 0 else 0.0
+    draws = min(size, max(0, k - ahead))
+    hit = 1 - math.comb(size - good, draws) / math.comb(size, draws)
+    # Probability that the first sibling occupies each rank in the tie.
+    survival = 1.0
+    rr = 0.0
+    for offset in range(size - good + 1):
+        probability = survival * good / (size - offset)
+        rr += probability / (ahead + offset + 1)
+        survival -= probability
+    return first, hit, rr, size > 1
 
 
 def family_retrieval(
@@ -97,7 +128,7 @@ def family_retrieval(
         twins.add(twin)
         ladders.add(ladder)
         titles.add(title)
-    # Stable position, never grade or source order, breaks score ties.
+    # Pick one anchor per family. Never resolve a score tie by its position.
     labels = defaultdict(list)
     for i, x in enumerate(rows):
         if x.parent_group_id:
@@ -136,6 +167,8 @@ def family_retrieval(
     # Candidate local density is a text-only statistic. Estimate on demand
     # for the shortlist and cache scalars, never a catalog-square matrix.
     density = {}
+    ties = defaultdict(int)
+    boundary_ties = 0
 
     def neighbor_mean(top):
         pending = [j for j in top if j not in density]
@@ -156,29 +189,29 @@ def family_retrieval(
         semantic = dense[queries] @ dense.T
         for (i, truth), word, vector in zip(part, text, semantic, strict=True):
             vector[i] = word[i] = -np.inf
-            dense_order = np.argsort(-vector, kind="stable")
             blend = word + vector
-            # Keep the dense shortlist intact. Rerank only these candidates
-            # using the same equal-weight score. Preserve all ranks below k.
-            reranked = dense_order.copy()
-            reranked[:k] = rerank(dense_order[:k], vector, word)
-            # Experimental only. Discount generic neighbors which appear
-            # close to many titles. Do not change production retrieval.
-            top = dense_order[:k]
-            adjusted = 2 * vector[top] + word[top] - 0.5 * neighbor_mean(top)
-            local = dense_order.copy()
-            local[:k] = top[np.argsort(-adjusted, kind="stable")]
-            for name, order in (
-                ("hashed", np.argsort(-word, kind="stable")),
-                ("dense", dense_order),
-                ("equal_blend", np.argsort(-blend, kind="stable")),
-                ("dense_then_blend", reranked),
-                ("local_density", local),
+            order = np.argsort(-vector, kind="stable")
+            crossing = vector[order[k - 1]] == vector[order[k]]
+            boundary_ties += int(crossing)
+            top = order[:k]
+            hybrid = local = None
+            if not crossing:
+                hybrid = (top, blend[top])
+                local = (top, 2 * vector[top] + word[top] - 0.5 * neighbor_mean(top))
+            for name, scores, shortlist in (
+                ("hashed", word, None),
+                ("dense", vector, None),
+                ("equal_blend", blend, None),
+                ("dense_then_blend", vector, hybrid),
+                ("local_density", vector, local),
             ):
-                rank = next(pos for pos, j in enumerate(order, 1) if j in truth)
-                first[name].append(rank == 1)
-                hits[name].append(rank <= k)
-                rr[name].append(1 / rank)
+                one, hit, reciprocal, tied = _credit(
+                    scores, truth, k, reranked=shortlist
+                )
+                first[name].append(one)
+                hits[name].append(hit)
+                rr[name].append(reciprocal)
+                ties[name] += int(tied)
     expected = sum(
         1 - math.comb(len(rows) - 1 - len(rest), k) / math.comb(len(rows) - 1, k)
         for _, rest in targets
@@ -190,12 +223,15 @@ def family_retrieval(
         "pool": len(rows),
         "k": k,
         "expected_random_hits": expected,
+        "boundary_ties": boundary_ties,
+        "tie_policy": "uniform_credit_dense_at_ambiguous_boundary",
         "arms": {
             name: {
-                "hits": sum(v),
-                "first": sum(first[name]),
-                "hit_rate": sum(v) / len(v),
-                "mrr": sum(rr[name]) / len(v),
+                "tied_queries": ties[name],
+                "hits": math.fsum(v),
+                "first": math.fsum(first[name]),
+                "hit_rate": math.fsum(v) / len(v),
+                "mrr": math.fsum(rr[name]) / len(v),
             }
             for name, v in hits.items()
         },
