@@ -2435,6 +2435,7 @@ export default function ChanceGame({
   // When the card in front of the current player was shown, to time the decision.
   const shownAt = useRef<{ at: string; time: number }>({ at: "", time: 0 });
   const savedKeysRef = useRef<Set<string>>(new Set());
+  const boardRecoveryGenRef = useRef(0);
   const autoSubmittedRef = useRef<string | null>(null);
   const resultsBoardTrackedRef = useRef(false);
   const justFinishedRef = useRef(false);
@@ -3468,13 +3469,47 @@ export default function ChanceGame({
     // Only fall back to exact-answer matching when the restored ID is absent from this group board,
     // and require a unique match so another player with identical guesses is never absorbed.
     // Never recover while a group join is pending or after a name refusal.
+    const currentAttributionUid = auth?.isAuthenticated ? (auth.user?.uid || "signed-in") : null;
+    const isAuthBusy = Boolean(auth?.isLoading);
+    const explicitOwnSubForAttr =
+      !hydratedFromAccount && groupCode && !isAuthBusy && primary.guesses.length === pack.cards.length && primary.guesses.every((g) => typeof g === "number")
+        ? (() => {
+            const ans = primary.guesses.map((g) => (typeof g === "number" ? g : 0));
+            const rTimes = pack.steps.map((_, s) =>
+              Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(primary.times[s] ?? 0))),
+            );
+            const sub = loadSavedDailySubmission(
+              pack.id,
+              buildDailySubmissionFingerprint(ans, rTimes, playedPackVersionRef.current),
+              currentAttributionUid,
+            );
+            return sub?.groupCode === groupCode ? sub : null;
+          })()
+        : null;
+    const canGuessMatch =
+      hydratedFromAccount ||
+      (isUnnamedSolo &&
+        !boardNickname &&
+        !isAuthBusy &&
+        saveStatus !== "saving" &&
+        saveStatus !== "error" &&
+        !saveInFlightRef.current &&
+        (Boolean(explicitOwnSubForAttr) ||
+          (currentAttributionUid === null && groupCode !== null && joinedGroups.includes(groupCode))));
     const shouldRecoverByGuesses =
       (!knownPrimaryId || !storedHasKnownPrimaryId) &&
       !pendingJoinBoard &&
       !refusedBoardName &&
-      (hydratedFromAccount || (isUnnamedSolo && !boardNickname));
+      canGuessMatch;
     const exactGuessMatches = shouldRecoverByGuesses
       ? storedEntries.filter((s) => {
+          if (
+            !hydratedFromAccount &&
+            explicitOwnSubForAttr?.entryId &&
+            s.entryId !== explicitOwnSubForAttr.entryId
+          ) {
+            return false;
+          }
           if (!entriesShareAllGuesses(primary, s)) return false;
           if (storedEntryConflictsWithLocal(s, primary)) return false;
           return pack.steps.every((_, idx) => {
@@ -3498,7 +3533,7 @@ export default function ChanceGame({
       }
     }
     return { accountMatchedOwnServerIds: ids, accountMatchedOwnNames: names };
-  }, [game.here, storedEntries, hydratedFromAccount, isUnnamedSolo, boardEntryId, boardNickname, refusedBoardName, pendingJoinBoard, pack, storedEntryConflictsWithLocal, entriesShareAllGuesses]);
+  }, [game.here, storedEntries, hydratedFromAccount, isUnnamedSolo, boardEntryId, boardNickname, refusedBoardName, pendingJoinBoard, pack, storedEntryConflictsWithLocal, entriesShareAllGuesses, auth?.isAuthenticated, auth?.isLoading, auth?.user?.uid, groupCode, joinedGroups, saveStatus]);
   const ownEntryIdSet = useMemo(() => {
     const ids = new Set<number>(ownBoardEntryIds);
     for (const id of legacyMatchedOwnServerIds) ids.add(id);
@@ -4403,6 +4438,10 @@ export default function ChanceGame({
         return;
       }
 
+      const startRecoveryGen = boardRecoveryGenRef.current;
+      const playerRecoveredByRead = (playerKey: string) =>
+        boardRecoveryGenRef.current !== startRecoveryGen &&
+        savedKeysRef.current.has(`${code}:${playerKey}`);
       saveInFlightRef.current = true;
       inFlightSaveOwnerRef.current = startOwnerUid;
       setSaveStatus("saving");
@@ -4446,7 +4485,8 @@ export default function ChanceGame({
                   : null;
                 if (
                   reqGen !== submitGenRef.current ||
-                  (startOwnerUid !== null && completionOwnerUid !== startOwnerUid)
+                  (startOwnerUid !== null && completionOwnerUid !== startOwnerUid) ||
+                  playerRecoveredByRead("you")
                 ) {
                   return;
                 }
@@ -4573,6 +4613,9 @@ export default function ChanceGame({
                   markPackChanged();
                   return;
                 }
+                if (playerRecoveredByRead("you")) {
+                  return;
+                }
                 if (err instanceof GuessApiError && err.status === 409 && attempt < 4) {
                   taken.add(candidateNick.toLowerCase());
                   candidateNick = pickAvailableDefaultBoardName(candidateNick, taken);
@@ -4607,7 +4650,8 @@ export default function ChanceGame({
               : null;
             if (
               reqGen !== submitGenRef.current ||
-              (startOwnerUid !== null && completionOwnerUid !== startOwnerUid)
+              (startOwnerUid !== null && completionOwnerUid !== startOwnerUid) ||
+              playerRecoveredByRead(submittedKey)
             ) {
               return;
             }
@@ -4744,7 +4788,7 @@ export default function ChanceGame({
               markPackChanged();
               return;
             }
-            if (joinedGroupsRef.current.includes(code) || Boolean(groupEntriesRef.current[code])) {
+            if (playerRecoveredByRead(submittedKey)) {
               return;
             }
             if (err instanceof GuessApiError && (err.status === 409 || (err.status < 500 && err.reason === "nickname_refused"))) {
@@ -5066,7 +5110,7 @@ export default function ChanceGame({
 
   // If the stored board already contains this phone's identical answers, no add button is needed.
   useEffect(() => {
-    if (isLegacyPack || (!pendingJoinBoard && saveStatus !== "error") || !groupCode || storedEntries.length === 0) return;
+    if (isLegacyPack || saveStatus === "conflict" || refusedBoardName || (!pendingJoinBoard && saveStatus !== "error") || !groupCode || storedEntries.length === 0) return;
     if (auth?.isLoading || latestAuthRef.current?.isLoading) return;
     const codeSavedMeta = groupEntries[groupCode];
     const firstPlayer = game.here[0];
@@ -5092,30 +5136,44 @@ export default function ChanceGame({
           })()
         : null;
     const matchedEntries: Array<{ local: PlayerEntry; server: PlayerEntry }> = [];
+    const usedServerEntryIds = new Set<number>();
     const allStored =
       game.here.length > 0 &&
-      game.here.every((p) => {
+      game.here.every((p, idx) => {
         const key = p.name.trim().toLowerCase();
         const isUnnamed = key === "you";
+        const isPrimary = idx === 0;
         const targetEntryId =
-          p.entryId ?? (isUnnamed ? (codeSavedMeta?.entryId ?? savedSub?.entryId ?? boardEntryId) : null);
-        const targetNickname = isUnnamed
-          ? (codeSavedMeta?.nickname ?? savedSub?.nickname ?? boardNickname)
-          : p.name;
+          p.entryId ??
+          (isPrimary && isUnnamed
+            ? (codeSavedMeta?.entryId ?? savedSub?.entryId ?? boardEntryId)
+            : codeSavedMeta?.playerEntryIds?.[key] ?? null);
+        const targetNickname =
+          isPrimary && isUnnamed
+            ? (codeSavedMeta?.nickname ?? savedSub?.nickname ?? boardNickname)
+            : isUnnamed
+              ? null
+              : p.name;
         const match = storedEntries.find((s) => {
+          if (typeof s.entryId === "number" && usedServerEntryIds.has(s.entryId)) {
+            return false;
+          }
           if (targetEntryId) {
             return s.entryId === targetEntryId;
           }
           if (!targetNickname) return false;
           if (s.name.toLowerCase() !== targetNickname.trim().toLowerCase()) return false;
-          return pack.steps.every((_, idx) => {
-            const localT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(p.times[idx] ?? 0)));
-            const matchT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(s.times[idx] ?? 0)));
+          return pack.steps.every((_, stepIdx) => {
+            const localT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(p.times[stepIdx] ?? 0)));
+            const matchT = Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(s.times[stepIdx] ?? 0)));
             return localT === matchT;
           });
         });
-        if (!match || !match.guesses.every((val, idx) => val === p.guesses[idx])) return false;
+        if (!match || !match.guesses.every((val, gIdx) => val === p.guesses[gIdx])) return false;
         if (storedEntryConflictsWithLocal(match, p)) return false;
+        if (typeof match.entryId === "number") {
+          usedServerEntryIds.add(match.entryId);
+        }
         matchedEntries.push({ local: p, server: match });
         return true;
       });
@@ -5175,6 +5233,10 @@ export default function ChanceGame({
         : [...joinedGroupsRef.current, groupCode];
       joinedGroupsRef.current = nextJoined;
       setJoinedGroups(nextJoined);
+      for (const m of matchedEntries) {
+        savedKeysRef.current.add(`${groupCode}:${m.local.name.trim().toLowerCase()}`);
+      }
+      boardRecoveryGenRef.current += 1;
       if (!isLegacyPack && gameRef.current.phase === "results") {
         saveGame({
           packId: pack.id,
@@ -5198,7 +5260,7 @@ export default function ChanceGame({
       pendingJoinBoardRef.current = false;
       setPendingJoinBoard(false);
     }
-  }, [isLegacyPack, pendingJoinBoard, saveStatus, auth?.isLoading, groupCode, groupEntries, boardEntryId, boardNickname, storedEntries, game.here, pack, storedEntryConflictsWithLocal, rememberOwnEntryIds, rememberOwnedGroupReceipt, linkSenderName, linkSenderEntryId]);
+  }, [isLegacyPack, pendingJoinBoard, saveStatus, refusedBoardName, auth?.isLoading, groupCode, groupEntries, boardEntryId, boardNickname, storedEntries, game.here, pack, storedEntryConflictsWithLocal, rememberOwnEntryIds, rememberOwnedGroupReceipt, linkSenderName, linkSenderEntryId]);
 
   useEffect(() => {
     if (!hydrated || isLegacyPack || !auth || auth.isLoading) return;
@@ -5884,6 +5946,7 @@ export default function ChanceGame({
         } else {
           savedKeysRef.current.add(`${code}:you`);
         }
+        boardRecoveryGenRef.current += 1;
         setSaveError(null);
         setSaveStatus("saved");
         saveStatusRef.current = "saved";

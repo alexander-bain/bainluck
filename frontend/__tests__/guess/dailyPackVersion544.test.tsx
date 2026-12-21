@@ -7829,20 +7829,14 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
             await flushUi(4);
 
             if (order === "early-add-503-then-read") {
-              const addBtn = Array.from(host.querySelectorAll("button")).find((b) =>
-                /add.*score|join/i.test(b.textContent || ""),
-              ) as HTMLButtonElement | undefined;
-              if (addBtn) {
-                expect(addBtn.disabled).toBe(false);
-                await act(async () => {
-                  addBtn.click();
-                });
-                await flushUi(6);
-                expect(postedGroups).toHaveLength(1);
-              } else {
-                // Automatic recovery already restored without exposing an Add button.
-                expect(postedGroups).toHaveLength(0);
-              }
+              const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+              expect(addBtn).not.toBeNull();
+              expect(addBtn!.disabled).toBe(false);
+              await act(async () => {
+                addBtn!.click();
+              });
+              await flushUi(6);
+              expect(postedGroups).toHaveLength(1);
             }
 
             if (releaseRead) (releaseRead as () => void)();
@@ -7910,7 +7904,13 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
       root = createRoot(host);
 
       // Reopen as account B with empty local state, retained link, and account A's row present on board.
+      // Hold account B's POST so we can verify account B NEVER requests A's entry_id or displays A's rank while held.
       postedGroups.length = 0;
+      const requestedPublicEntryIds: string[] = [];
+      let releaseBetaPost: (() => void) | null = null;
+      const betaPostGate = new Promise<void>((resolve) => {
+        releaseBetaPost = resolve;
+      });
       window.localStorage.clear();
       saveBetCheckAnswer("no");
       mockAuthState = {
@@ -7924,6 +7924,7 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
         const url = typeof input === "string" ? input : input.toString();
         if (url.includes("/api/guess/groups/") && init?.method === "POST") {
           postedGroups.push(url);
+          await betaPostGate;
           return mockJsonResponse(201, {
             entry_id: 722,
             entry_key: "key-722",
@@ -7931,6 +7932,11 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
             group_code: linkGroup,
             entries: [],
           });
+        }
+        if (url.includes("/api/guess/public-board") || url.includes("/api/guess/board")) {
+          const parsed = new URL(url, "https://example.com");
+          const eid = parsed.searchParams.get("entry_id");
+          if (eid) requestedPublicEntryIds.push(eid);
         }
         return mockJsonResponse(200, {
           group_code: linkGroup,
@@ -7960,9 +7966,228 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
       await flushUi(6);
       await playTapZeroRun();
       expect(postedGroups).toHaveLength(1);
+      // While B's POST is held, B must NOT request A's entry_id (711).
+      expect(requestedPublicEntryIds).not.toContain("711");
+      if (releaseBetaPost) (releaseBetaPost as () => void)();
+      await flushUi(8);
       const betaGame = loadGame(PACK_DAY);
       expect(betaGame?.boardEntryId).not.toBe(711);
       expect(betaGame?.boardNickname).not.toBe("AlphaName");
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 30000);
+
+  test("SECOND_PLAYER_ERROR_NOT_SWALLOWED: accepting player 1 then rejecting player 2 surfaces 409/422/503 instead of sticking on Saving", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      for (const errStatus of [409, 422, 503] as const) {
+        const groupCode = `GRP-P2-${errStatus}`;
+        const p1 = makeCompletedEntry(PACK_DAY, "Maya");
+        const p2 = makeCompletedEntry(PACK_DAY, "Devon");
+        const answers = p1.guesses.map((g) => (typeof g === "number" ? g : 0));
+        const times = PACK_DAY.steps.map(() => 5);
+        let postCount = 0;
+
+        window.localStorage.clear();
+        saveBetCheckAnswer("no");
+        saveGame({
+          packId: PACK_DAY.id,
+          packVersion: "pv-a",
+          phase: "results",
+          index: PACK_DAY.cards.length - 1,
+          turn: 0,
+          here: [p1, p2],
+          link: [],
+        });
+        mockAuthState = {
+          ...mockAuthState,
+          isAuthenticated: false,
+          isLoading: false,
+          user: null,
+          getToken: jest.fn(async () => null),
+        };
+        global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === "string" ? input : input.toString();
+          if (url.includes(`/groups/${groupCode}/entries`) && init?.method === "POST") {
+            postCount += 1;
+            const body = JSON.parse(String(init.body || "{}")) as { nickname: string };
+            if (postCount === 1) {
+              return mockJsonResponse(201, {
+                group_code: groupCode,
+                day: PACK_DAY.id,
+                pack_version: "pv-a",
+                entry_id: 901,
+                entry_key: "key-901",
+                entries: [
+                  {
+                    entry_id: 901,
+                    nickname: body.nickname,
+                    answers,
+                    step_times: times,
+                    points: totalPoints(PACK_DAY, p1),
+                    step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p1, s).points),
+                    total_time_seconds: 15,
+                  },
+                ],
+              });
+            }
+            if (errStatus === 409) {
+              return mockJsonResponse(409, { detail: "Name already used on this board.", reason: "nickname_refused" });
+            }
+            if (errStatus === 422) {
+              return mockJsonResponse(422, { detail: "Second player write refused." });
+            }
+            return mockJsonResponse(503, { detail: "Second player temporary outage." });
+          }
+          return mockJsonResponse(200, { ...makeBoard(PACK_DAY.id, groupCode), pack_version: "pv-a", entries: [] });
+        }) as unknown as typeof global.fetch;
+
+        window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${groupCode}`);
+        await act(async () => {
+          root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+        });
+        await flushUi(8);
+        const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+        if (addBtn && !addBtn.disabled) {
+          await act(async () => {
+            addBtn.click();
+          });
+          await flushUi(8);
+        }
+        expect(postCount).toBe(2);
+        const text = host.textContent || "";
+        expect(text).not.toMatch(/Saving\.\.\./);
+        expect(text).toContain("Could not save to the group board.");
+        if (errStatus === 409) {
+          expect(text).toContain("Name already used on this board.");
+        } else {
+          expect(text).toContain("Could not save your finished game right now.");
+          expect(text).toContain("Try saving again");
+        }
+        await act(async () => {
+          root.unmount();
+        });
+        root = createRoot(host);
+      }
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 30000);
+
+  test("SOLO_LATE_WRITE_AFTER_EMPTY_READ_RESTORE: ignores late 503, 409 (no second POST), and 201 (keeps restored receipt)", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      for (const outcome of [503, 409, 201] as const) {
+        const origGroup = `GRP-LATE-${outcome}`;
+        const entry = makeCompletedEntry(PACK_DAY, "You");
+        const answers = entry.guesses.map((g) => (typeof g === "number" ? g : 0));
+        const times = PACK_DAY.steps.map(() => Math.max(0, Math.min(PACK_DAY.perRound * 60, Math.round(entry.times[0] ?? 0))));
+        let postCount = 0;
+        let releaseRead: (() => void) | null = null;
+        let readReleased = false;
+        const readGate = new Promise<void>((resolve) => {
+          releaseRead = () => {
+            readReleased = true;
+            resolve();
+          };
+        });
+        let releaseWrite: (() => void) | null = null;
+        const writeGate = new Promise<void>((resolve) => {
+          releaseWrite = resolve;
+        });
+
+        window.localStorage.clear();
+        saveBetCheckAnswer("no");
+        saveSavedDailySubmission(PACK_DAY.id, {
+          fingerprint: buildDailySubmissionFingerprint(answers, times, "pv-a"),
+          groupCode: origGroup,
+          entryId: 811,
+          nickname: "MayaLate",
+          packVersion: "pv-a",
+          ownerUid: null,
+        });
+        saveGame({
+          packId: PACK_DAY.id,
+          packVersion: "pv-a",
+          phase: "results",
+          index: PACK_DAY.cards.length - 1,
+          turn: 0,
+          here: [entry],
+          link: [],
+          groupCode: null,
+          boardEntryId: null,
+          boardNickname: null,
+          joinedGroups: [],
+          groupEntries: {},
+        });
+        mockAuthState = {
+          ...mockAuthState,
+          isAuthenticated: false,
+          isLoading: false,
+          user: null,
+          getToken: jest.fn(async () => null),
+        };
+        global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === "string" ? input : input.toString();
+          if (url.includes(`/groups/${origGroup}/entries`) && init?.method === "POST") {
+            postCount += 1;
+            await writeGate;
+            if (outcome === 503) {
+              return mockJsonResponse(503, { detail: "Late solo outage" });
+            }
+            if (outcome === 409) {
+              return mockJsonResponse(409, { detail: "Nickname taken" });
+            }
+            return mockJsonResponse(201, {
+              group_code: origGroup,
+              day: PACK_DAY.id,
+              pack_version: "pv-a",
+              entry_id: 999,
+              entry_key: "key-999",
+              nickname: "WrongReplacement",
+              entries: [],
+            });
+          }
+          if (!readReleased) {
+            await readGate;
+          }
+          return mockJsonResponse(200, { ...makeBoard(PACK_DAY.id, origGroup), pack_version: "pv-a", entries: [] });
+        }) as unknown as typeof global.fetch;
+
+        window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${origGroup}`);
+        await act(async () => {
+          root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={origGroup} />);
+        });
+        await flushUi(4);
+        const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+        expect(addBtn).not.toBeNull();
+        expect(addBtn!.disabled).toBe(false);
+        await act(async () => {
+          addBtn!.click();
+        });
+        await flushUi(2);
+        expect(postCount).toBe(1);
+
+        // Resolve empty board read FIRST so auto-recovery restores the saved receipt.
+        if (releaseRead) (releaseRead as () => void)();
+        await flushUi(8);
+        // THEN resolve/reject the held solo write.
+        if (releaseWrite) (releaseWrite as () => void)();
+        await flushUi(8);
+
+        expect(postCount).toBe(1);
+        expect(host.textContent || "").not.toContain("Late solo outage");
+        const saved = loadGame(PACK_DAY);
+        expect(saved?.boardEntryId).toBe(811);
+        expect(saved?.boardNickname).toBe("MayaLate");
+        await act(async () => {
+          root.unmount();
+        });
+        root = createRoot(host);
+      }
     } finally {
       nowSpy.mockRestore();
     }
