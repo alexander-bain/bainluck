@@ -8,6 +8,7 @@ import {
   loadCombinationsStudy,
   otherCount,
   singlesStudyTruth,
+  waveFiveStudyTruth,
   waveFourStudyTruth,
   waveThreeStudyTruth,
 } from "@/lib/evals/combinationsStudy";
@@ -83,6 +84,19 @@ describe("loadCombinationsStudy", () => {
     expect(w4Truth.kind).toBe("last_run");
     expect(w4Truth.asOf).toBe(COMBINATIONS_RAW.as_of);
     expect(w4Truth.source.href).toContain("/issues/14083#issuecomment-7926566975");
+
+    const w5 = study!.wave_five_prospective;
+    expect(w5.cumulative_cards).toBe(550);
+    expect(w5.discover.overall).toEqual({ total: 50, great: 8, keep: 15, fix: 1, dull: 26, drop: 0 });
+    expect(w5.discover.ranking.great_outside_old_screen).toBe(8);
+    expect(w5.combinations.overall).toEqual({ total: 50, great: 2, keep: 8, fix: 0, dull: 40, drop: 0 });
+    expect(w5.combinations.ranking.rubric_auc_great_model).toBe(0.928);
+    expect(w5.combinations.ranking.combined_auc_great_model).toBe(0.961);
+
+    const w5Truth = waveFiveStudyTruth(study!);
+    expect(w5Truth.kind).toBe("last_run");
+    expect(w5Truth.asOf).toBe(COMBINATIONS_RAW.as_of);
+    expect(w5Truth.source.href).toContain("/issues/14083#issuecomment-7927062938");
   });
 
   it("formats aggregate percentages and small p-values accurately", () => {
@@ -210,5 +224,17 @@ describe("loadCombinationsStudy", () => {
     const badW4Cumulative = cloneRaw();
     badW4Cumulative.wave_four_prospective.cumulative_cards = 400;
     expect(loadCombinationsStudy(badW4Cumulative)).toBeNull();
+
+    const badW5Fix = cloneRaw();
+    badW5Fix.wave_five_prospective.discover.layouts.two_choice.fix = 0;
+    expect(loadCombinationsStudy(badW5Fix)).toBeNull();
+
+    const badW5Families = cloneRaw();
+    badW5Families.wave_five_prospective.combinations.families.longshot_comparisons.playable = 3;
+    expect(loadCombinationsStudy(badW5Families)).toBeNull();
+
+    const badW5Cumulative = cloneRaw();
+    badW5Cumulative.wave_five_prospective.cumulative_cards = 500;
+    expect(loadCombinationsStudy(badW5Cumulative)).toBeNull();
   });
 });

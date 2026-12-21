@@ -13,6 +13,7 @@ import {
   combinationsStudyTruth,
   greatOrKeepCount,
   otherCount,
+  waveFiveStudyTruth,
   waveFourStudyTruth,
   waveThreeStudyTruth,
   type CombinationsStudy,
@@ -243,10 +244,12 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
   const truth = combinationsStudyTruth(study);
   const w3Truth = waveThreeStudyTruth(study);
   const w4Truth = waveFourStudyTruth(study);
+  const w5Truth = waveFiveStudyTruth(study);
   const C = TOPIC_COPY.combining;
   const c = study.component_check;
   const w3 = study.wave_three_prospective;
   const w4 = study.wave_four_prospective;
+  const w5 = study.wave_five_prospective;
   const renderNum = (figTruth: FigureTruth, value: number, className = "") => (
     <Figure truth={figTruth} value={String(value)} className={className}>
       {value.toLocaleString("en-US")}
@@ -255,11 +258,13 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
   const n = (value: number, className = "") => renderNum(truth, value, className);
   const n3 = (value: number, className = "") => renderNum(w3Truth, value, className);
   const n4 = (value: number, className = "") => renderNum(w4Truth, value, className);
-  const dec4 = (value: number, className = "") => (
-    <Figure truth={w4Truth} value={String(value)} className={className}>
+  const n5 = (value: number, className = "") => renderNum(w5Truth, value, className);
+  const renderDec = (figTruth: FigureTruth, value: number, className = "") => (
+    <Figure truth={figTruth} value={String(value)} className={className}>
       {value.toFixed(3)}
     </Figure>
   );
+  const dec4 = (value: number, className = "") => renderDec(w4Truth, value, className);
   return (
     <PictureCard name="combining" scope={truth.kind} footer={<TruthChip truth={truth} />}>
       <div className="space-y-1">
@@ -395,6 +400,37 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
           {C.waveFourRubricBefore} {dec4(w4.combinations.ranking.rubric_auc_great_model, "text-text-primary")}{" "}
           {C.waveFourRubricMiddle} {dec4(w4.combinations.ranking.linear_auc_great_model, "text-text-primary")}{" "}
           {C.waveFourRubricAfter}
+        </p>
+      </div>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1.5" data-combining-wave-five="">
+        <h4 className="text-caption-strong text-text-primary">{C.waveFiveHeading}</h4>
+        <p className="text-caption text-text-secondary">
+          {C.waveFiveLeadBefore} {n5(w5.cumulative_cards, "text-text-primary")}{" "}
+          {C.waveFiveLeadAfter}
+        </p>
+        <ul className="space-y-1 text-caption text-text-secondary">
+          <li>
+            <span className="font-medium text-text-primary">{C.waveFiveDiscoverLabel}</span>{" "}
+            {n5(w5.discover.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n5(greatOrKeepCount(w5.discover.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n5(w5.discover.overall.total)} {C.waveThreeKeepOrGreat},{" "}
+            {n5(w5.discover.overall.fix, "text-text-primary")} {C.waveFiveFixLabel}.
+          </li>
+          <li>
+            <span className="font-medium text-text-primary">{C.waveFiveComboLabel}</span>{" "}
+            {n5(w5.combinations.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n5(greatOrKeepCount(w5.combinations.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n5(w5.combinations.overall.total)} {C.waveThreeKeepOrGreat}.
+          </li>
+        </ul>
+        <p className="text-micro text-text-secondary">{C.waveFiveExhaustionNote}</p>
+      </div>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1" data-combining-trajectory="">
+        <h4 className="text-caption-strong text-text-primary">{C.waveFiveTrajectoryHeading}</h4>
+        <p className="text-caption text-text-secondary">
+          {renderDec(w3Truth, w3.combinations.ranking.auc_great_model, "text-text-primary font-medium")} →{" "}
+          {renderDec(w4Truth, w4.combinations.ranking.rubric_auc_great_model, "text-text-primary font-medium")} →{" "}
+          {renderDec(w5Truth, w5.combinations.ranking.rubric_auc_great_model, "text-accent-brand font-semibold")}
         </p>
       </div>
     </PictureCard>

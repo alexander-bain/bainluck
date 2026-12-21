@@ -65,6 +65,26 @@ export const WAVE_FOUR_FAMILY_ORDER = [
 ] as const;
 export type WaveFourFamilyId = (typeof WAVE_FOUR_FAMILY_ORDER)[number];
 
+export const WAVE_FIVE_DISCOVER_GROUP_ORDER = [
+  "overlooked",
+  "top_ranked",
+  "live_top",
+  "random_control",
+] as const;
+export type WaveFiveDiscoverGroupId = (typeof WAVE_FIVE_DISCOVER_GROUP_ORDER)[number];
+
+export const WAVE_FIVE_COMBO_GROUP_ORDER = [
+  "ordinary_parts",
+  "matched_control",
+] as const;
+export type WaveFiveComboGroupId = (typeof WAVE_FIVE_COMBO_GROUP_ORDER)[number];
+
+export const WAVE_FIVE_FAMILY_ORDER = [
+  "open_ended_scout",
+  "longshot_comparisons",
+] as const;
+export type WaveFiveFamilyId = (typeof WAVE_FIVE_FAMILY_ORDER)[number];
+
 export interface BaseCombinationRound {
   total: number;
   great: number;
@@ -200,6 +220,56 @@ export interface WaveFourProspective {
   combinations: WaveFourComboProspective;
 }
 
+export interface WaveFiveDiscoverProspective {
+  overall: BaseCombinationRound;
+  groups: Record<WaveFiveDiscoverGroupId, BaseCombinationRound>;
+  layouts: Record<WaveFourLayoutId, BaseCombinationRound>;
+  ranking: {
+    auc_great_model: number;
+    auc_playable_model: number;
+    brier_great_model: number;
+    auc_great_all: number;
+    auc_playable_all: number;
+    brier_great_all: number;
+    exact_correct: number;
+    exact_total: number;
+    great_outside_old_screen: number;
+    old_screen_size: number;
+  };
+}
+
+export interface WaveFiveComboProspective {
+  overall: BaseCombinationRound;
+  groups: Record<WaveFiveComboGroupId, SinglesRoundCounts>;
+  fisher_p: {
+    ordinary_vs_control_playable: number;
+  };
+  ranking: {
+    rubric_auc_great_model: number;
+    rubric_auc_playable_model: number;
+    synergy_auc_great_model: number;
+    synergy_auc_playable_model: number;
+    synergy_brier_great_model: number;
+    combined_auc_great_model: number;
+    combined_auc_playable_model: number;
+    rubric_auc_great_all: number;
+    rubric_auc_playable_all: number;
+    synergy_auc_great_all: number;
+    synergy_auc_playable_all: number;
+    combined_auc_great_all: number;
+    combined_auc_playable_all: number;
+    exact_correct: number;
+    exact_total: number;
+  };
+  families: Record<WaveFiveFamilyId, WaveThreeFamilyCounts>;
+}
+
+export interface WaveFiveProspective {
+  cumulative_cards: number;
+  discover: WaveFiveDiscoverProspective;
+  combinations: WaveFiveComboProspective;
+}
+
 export interface CombinationsStudy {
   as_of: string;
   rounds: {
@@ -214,6 +284,7 @@ export interface CombinationsStudy {
   };
   wave_three_prospective: WaveThreeProspective;
   wave_four_prospective: WaveFourProspective;
+  wave_five_prospective: WaveFiveProspective;
 }
 
 const BASE_ROUND_KEYS = ["total", "great", "keep", "fix", "dull", "drop"];
@@ -669,6 +740,158 @@ function isWaveFourProspective(row: unknown): row is WaveFourProspective {
   return row.cumulative_cards >= row.discover.overall.total + row.combinations.overall.total;
 }
 
+function isWaveFiveDiscover(row: unknown): row is WaveFiveDiscoverProspective {
+  if (!exactFields(row, ["overall", "groups", "layouts", "ranking"])) return false;
+  if (!isBaseRound(row.overall)) return false;
+
+  if (!exactFields(row.groups, [...WAVE_FIVE_DISCOVER_GROUP_ORDER])) return false;
+  const groups = WAVE_FIVE_DISCOVER_GROUP_ORDER.map((id) => (row.groups as Record<string, unknown>)[id]);
+  if (!groups.every(isBaseRound)) return false;
+  const typedGroups = groups as BaseCombinationRound[];
+  if (
+    sumBaseField(typedGroups, "total") !== row.overall.total ||
+    sumBaseField(typedGroups, "great") !== row.overall.great ||
+    sumBaseField(typedGroups, "keep") !== row.overall.keep ||
+    sumBaseField(typedGroups, "fix") !== row.overall.fix ||
+    sumBaseField(typedGroups, "dull") !== row.overall.dull ||
+    sumBaseField(typedGroups, "drop") !== row.overall.drop
+  ) {
+    return false;
+  }
+
+  if (!exactFields(row.layouts, [...WAVE_FOUR_LAYOUT_ORDER])) return false;
+  const layouts = WAVE_FOUR_LAYOUT_ORDER.map((id) => (row.layouts as Record<string, unknown>)[id]);
+  if (!layouts.every(isBaseRound)) return false;
+  const typedLayouts = layouts as BaseCombinationRound[];
+  if (
+    sumBaseField(typedLayouts, "total") !== row.overall.total ||
+    sumBaseField(typedLayouts, "great") !== row.overall.great ||
+    sumBaseField(typedLayouts, "keep") !== row.overall.keep ||
+    sumBaseField(typedLayouts, "fix") !== row.overall.fix ||
+    sumBaseField(typedLayouts, "dull") !== row.overall.dull ||
+    sumBaseField(typedLayouts, "drop") !== row.overall.drop
+  ) {
+    return false;
+  }
+
+  if (
+    !exactFields(row.ranking, [
+      "auc_great_model",
+      "auc_playable_model",
+      "brier_great_model",
+      "auc_great_all",
+      "auc_playable_all",
+      "brier_great_all",
+      "exact_correct",
+      "exact_total",
+      "great_outside_old_screen",
+      "old_screen_size",
+    ])
+  ) {
+    return false;
+  }
+  if (
+    !isUnitFloat(row.ranking.auc_great_model) ||
+    !isUnitFloat(row.ranking.auc_playable_model) ||
+    !isUnitFloat(row.ranking.brier_great_model) ||
+    !isUnitFloat(row.ranking.auc_great_all) ||
+    !isUnitFloat(row.ranking.auc_playable_all) ||
+    !isUnitFloat(row.ranking.brier_great_all)
+  ) {
+    return false;
+  }
+  if (row.ranking.exact_total !== row.overall.total) return false;
+  if (!count(row.ranking.exact_correct, row.ranking.exact_total)) return false;
+  if (!count(row.ranking.great_outside_old_screen, row.overall.great)) return false;
+  if (!count(row.ranking.old_screen_size) || row.ranking.old_screen_size === 0) return false;
+  return true;
+}
+
+function isWaveFiveCombos(row: unknown): row is WaveFiveComboProspective {
+  if (!exactFields(row, ["overall", "groups", "fisher_p", "ranking", "families"])) return false;
+  if (!isBaseRound(row.overall)) return false;
+  if (row.overall.fix !== 0 || row.overall.drop !== 0) return false;
+
+  if (!exactFields(row.groups, [...WAVE_FIVE_COMBO_GROUP_ORDER])) return false;
+  const groups = WAVE_FIVE_COMBO_GROUP_ORDER.map((id) => (row.groups as Record<string, unknown>)[id]);
+  if (!groups.every(isSinglesRound)) return false;
+  const typedGroups = groups as SinglesRoundCounts[];
+  if (
+    sumGroupField(typedGroups, "total") !== row.overall.total ||
+    sumGroupField(typedGroups, "great") !== row.overall.great ||
+    sumGroupField(typedGroups, "keep") !== row.overall.keep ||
+    sumGroupField(typedGroups, "dull") !== row.overall.dull
+  ) {
+    return false;
+  }
+
+  if (!exactFields(row.fisher_p, ["ordinary_vs_control_playable"])) return false;
+  if (!isPositiveUnitFloat(row.fisher_p.ordinary_vs_control_playable)) return false;
+
+  if (
+    !exactFields(row.ranking, [
+      "rubric_auc_great_model",
+      "rubric_auc_playable_model",
+      "synergy_auc_great_model",
+      "synergy_auc_playable_model",
+      "synergy_brier_great_model",
+      "combined_auc_great_model",
+      "combined_auc_playable_model",
+      "rubric_auc_great_all",
+      "rubric_auc_playable_all",
+      "synergy_auc_great_all",
+      "synergy_auc_playable_all",
+      "combined_auc_great_all",
+      "combined_auc_playable_all",
+      "exact_correct",
+      "exact_total",
+    ])
+  ) {
+    return false;
+  }
+  if (
+    !isUnitFloat(row.ranking.rubric_auc_great_model) ||
+    !isUnitFloat(row.ranking.rubric_auc_playable_model) ||
+    !isUnitFloat(row.ranking.synergy_auc_great_model) ||
+    !isUnitFloat(row.ranking.synergy_auc_playable_model) ||
+    !isUnitFloat(row.ranking.synergy_brier_great_model) ||
+    !isUnitFloat(row.ranking.combined_auc_great_model) ||
+    !isUnitFloat(row.ranking.combined_auc_playable_model) ||
+    !isUnitFloat(row.ranking.rubric_auc_great_all) ||
+    !isUnitFloat(row.ranking.rubric_auc_playable_all) ||
+    !isUnitFloat(row.ranking.synergy_auc_great_all) ||
+    !isUnitFloat(row.ranking.synergy_auc_playable_all) ||
+    !isUnitFloat(row.ranking.combined_auc_great_all) ||
+    !isUnitFloat(row.ranking.combined_auc_playable_all)
+  ) {
+    return false;
+  }
+  if (row.ranking.exact_total !== row.overall.total) return false;
+  if (!count(row.ranking.exact_correct, row.ranking.exact_total)) return false;
+
+  if (!exactFields(row.families, [...WAVE_FIVE_FAMILY_ORDER])) return false;
+  const familyRows = WAVE_FIVE_FAMILY_ORDER.map((id) => (row.families as Record<string, unknown>)[id]);
+  if (!familyRows.every(isFamilyCount)) return false;
+  const typedFamilies = familyRows as WaveThreeFamilyCounts[];
+  const ordinary = (row.groups as Record<WaveFiveComboGroupId, SinglesRoundCounts>).ordinary_parts;
+  if (
+    typedFamilies.reduce((a, f) => a + f.total, 0) !== ordinary.total ||
+    typedFamilies.reduce((a, f) => a + f.great, 0) !== ordinary.great ||
+    typedFamilies.reduce((a, f) => a + f.playable, 0) !== ordinary.great + ordinary.keep
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isWaveFiveProspective(row: unknown): row is WaveFiveProspective {
+  if (!exactFields(row, ["cumulative_cards", "discover", "combinations"])) return false;
+  if (!count(row.cumulative_cards) || row.cumulative_cards === 0) return false;
+  if (!isWaveFiveDiscover(row.discover)) return false;
+  if (!isWaveFiveCombos(row.combinations)) return false;
+  return row.cumulative_cards >= row.discover.overall.total + row.combinations.overall.total;
+}
+
 /** Validate and load the committed combinations study record. Returns null if corrupt or incomplete. */
 export function loadCombinationsStudy(raw: unknown = COMBINATIONS_RAW): CombinationsStudy | null {
   if (
@@ -679,6 +902,7 @@ export function loadCombinationsStudy(raw: unknown = COMBINATIONS_RAW): Combinat
       "singles_rounds",
       "wave_three_prospective",
       "wave_four_prospective",
+      "wave_five_prospective",
     ])
   ) {
     return null;
@@ -691,6 +915,7 @@ export function loadCombinationsStudy(raw: unknown = COMBINATIONS_RAW): Combinat
     singles_rounds,
     wave_three_prospective,
     wave_four_prospective,
+    wave_five_prospective,
   } = raw;
   if (!exactFields(rounds, ["first_try", "round_one", "round_two"])) return null;
   if (!isBaseRound(rounds.first_try)) return null;
@@ -705,11 +930,20 @@ export function loadCombinationsStudy(raw: unknown = COMBINATIONS_RAW): Combinat
 
   if (!isWaveThreeProspective(wave_three_prospective)) return null;
   if (!isWaveFourProspective(wave_four_prospective)) return null;
+  if (!isWaveFiveProspective(wave_five_prospective)) return null;
   if (
     wave_four_prospective.cumulative_cards <
     wave_three_prospective.cumulative_cards +
       wave_four_prospective.discover.overall.total +
       wave_four_prospective.combinations.overall.total
+  ) {
+    return null;
+  }
+  if (
+    wave_five_prospective.cumulative_cards <
+    wave_four_prospective.cumulative_cards +
+      wave_five_prospective.discover.overall.total +
+      wave_five_prospective.combinations.overall.total
   ) {
     return null;
   }
@@ -797,6 +1031,36 @@ export function loadCombinationsStudy(raw: unknown = COMBINATIONS_RAW): Combinat
         },
       },
     },
+    wave_five_prospective: {
+      cumulative_cards: wave_five_prospective.cumulative_cards,
+      discover: {
+        overall: { ...wave_five_prospective.discover.overall },
+        groups: {
+          overlooked: { ...wave_five_prospective.discover.groups.overlooked },
+          top_ranked: { ...wave_five_prospective.discover.groups.top_ranked },
+          live_top: { ...wave_five_prospective.discover.groups.live_top },
+          random_control: { ...wave_five_prospective.discover.groups.random_control },
+        },
+        layouts: {
+          two_choice: { ...wave_five_prospective.discover.layouts.two_choice },
+          multi_row: { ...wave_five_prospective.discover.layouts.multi_row },
+        },
+        ranking: { ...wave_five_prospective.discover.ranking },
+      },
+      combinations: {
+        overall: { ...wave_five_prospective.combinations.overall },
+        groups: {
+          ordinary_parts: { ...wave_five_prospective.combinations.groups.ordinary_parts },
+          matched_control: { ...wave_five_prospective.combinations.groups.matched_control },
+        },
+        fisher_p: { ...wave_five_prospective.combinations.fisher_p },
+        ranking: { ...wave_five_prospective.combinations.ranking },
+        families: {
+          open_ended_scout: { ...wave_five_prospective.combinations.families.open_ended_scout },
+          longshot_comparisons: { ...wave_five_prospective.combinations.families.longshot_comparisons },
+        },
+      },
+    },
   };
 }
 
@@ -829,6 +1093,14 @@ export function waveFourStudyTruth(study: CombinationsStudy): FigureTruth {
     kind: "last_run",
     asOf: study.as_of,
     source: sourceLink("wave-four-prospective-receipt"),
+  };
+}
+
+export function waveFiveStudyTruth(study: CombinationsStudy): FigureTruth {
+  return {
+    kind: "last_run",
+    asOf: study.as_of,
+    source: sourceLink("wave-five-prospective-receipt"),
   };
 }
 

@@ -340,7 +340,7 @@ describe("/evals S1 renders the shell", () => {
     expect(listed.length).toBe(EVALS_SOURCES.length);
   });
 
-  it("every Wave 3 and Wave 4 figure attributes to its own wave readback comment, never Wave 2", async () => {
+  it("every Wave 3, Wave 4, and Wave 5 figure attributes to its own wave readback comment, never another wave", async () => {
     const page = await mountPage();
     const w3Nodes = [
       ...Array.from(page.querySelectorAll('[data-combining-wave-three] [data-evals-figure]')),
@@ -358,6 +358,15 @@ describe("/evals S1 renders the shell", () => {
     expect(w4Nodes.length).toBeGreaterThan(50);
     for (const fig of w4Nodes) {
       expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7926566975");
+    }
+
+    const w5Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-five] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-five"] [data-evals-figure]')),
+    ];
+    expect(w5Nodes.length).toBeGreaterThan(50);
+    for (const fig of w5Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927062938");
     }
   });
 

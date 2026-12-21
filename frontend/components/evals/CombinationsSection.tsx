@@ -6,6 +6,9 @@ import { COMBINATIONS_COPY as COPY } from "@/lib/evals/copy";
 import {
   COMBINATION_ROUND_ORDER,
   SINGLES_ROUND_ORDER,
+  WAVE_FIVE_COMBO_GROUP_ORDER,
+  WAVE_FIVE_DISCOVER_GROUP_ORDER,
+  WAVE_FIVE_FAMILY_ORDER,
   WAVE_FOUR_COMBO_GROUP_ORDER,
   WAVE_FOUR_DISCOVER_GROUP_ORDER,
   WAVE_FOUR_FAMILY_ORDER,
@@ -19,6 +22,7 @@ import {
   formatWholePercent,
   greatOrKeepCount,
   singlesStudyTruth,
+  waveFiveStudyTruth,
   waveFourStudyTruth,
   waveThreeStudyTruth,
   type CombinationsStudy,
@@ -97,6 +101,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
   const singlesTruth = singlesStudyTruth(study);
   const w3Truth = waveThreeStudyTruth(study);
   const w4Truth = waveFourStudyTruth(study);
+  const w5Truth = waveFiveStudyTruth(study);
   const c = study.component_check;
   const w3 = study.wave_three_prospective;
   const w3d = w3.discover;
@@ -104,10 +109,20 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
   const w4 = study.wave_four_prospective;
   const w4d = w4.discover;
   const w4c = w4.combinations;
+  const w5 = study.wave_five_prospective;
+  const w5d = w5.discover;
+  const w5c = w5.combinations;
   const W3 = COPY.waveThree;
   const W4 = COPY.waveFour;
+  const W5 = COPY.waveFive;
   const f3 = makeFormatters(w3Truth);
   const f4 = makeFormatters(w4Truth);
+  const f5 = makeFormatters(w5Truth);
+  const legacyMissedTotal =
+    w3d.ranking.great_outside_old_screen +
+    w4d.ranking.great_outside_old_screen +
+    w5d.ranking.great_outside_old_screen;
+  const legacyGreatTotal = w3d.overall.great + w4d.overall.great + w5d.overall.great;
 
   const componentRows: { key: string; label: string; value: number }[] = [
     { key: "checked_combinations", label: COPY.componentLabels.checkedCombinations, value: c.checked_combinations },
@@ -812,6 +827,340 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
           </div>
         </div>
 
+        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-five">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="text-caption-strong text-text-primary">{W5.heading}</h3>
+            <a
+              href={w5Truth.source.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-micro text-accent-brand hover:underline"
+            >
+              {W5.sourceLinkLabel}
+            </a>
+          </div>
+          <p className="text-caption text-text-secondary">
+            {W5.leadBefore} {f5.num(w5d.overall.total)} {W5.leadMiddle} {f5.num(w5c.overall.total)}{" "}
+            {W5.leadAfter} {f5.num(w5.cumulative_cards)} {W5.leadEnd}
+          </p>
+
+          <div className="space-y-2">
+            <h4 className="text-caption-strong text-text-primary">{W5.discoverHeading}</h4>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left" data-testid="evals-wave-five-discover">
+                <thead>
+                  <tr className="border-b border-surface-border text-micro text-text-secondary">
+                    <th scope="col" className="py-2 pr-3 font-medium">{W3.colGroup}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colTotal}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colGreat}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colKeep}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colFix}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colDull}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{W3.colPlayable}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{W3.colGreatShare}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr data-w5-discover-row="overall">
+                    <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-medium text-text-primary whitespace-nowrap">
+                      {W3.overallRow}
+                    </th>
+                    <CountCell value={w5d.overall.total} truth={w5Truth} />
+                    <CountCell value={w5d.overall.great} truth={w5Truth} />
+                    <CountCell value={w5d.overall.keep} truth={w5Truth} />
+                    <CountCell value={w5d.overall.fix} truth={w5Truth} />
+                    <CountCell value={w5d.overall.dull} truth={w5Truth} />
+                    <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                      {f5.num(greatOrKeepCount(w5d.overall))} ({f5.pct(greatOrKeepCount(w5d.overall), w5d.overall.total)})
+                    </td>
+                    <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                      {f5.pct(w5d.overall.great, w5d.overall.total)}
+                    </td>
+                  </tr>
+                  {WAVE_FIVE_DISCOVER_GROUP_ORDER.map((groupId) => {
+                    const row = w5d.groups[groupId];
+                    const playable = greatOrKeepCount(row);
+                    return (
+                      <tr key={groupId} data-w5-discover-row={groupId}>
+                        <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                          {W5.discoverGroupLabels[groupId]}
+                        </th>
+                        <CountCell value={row.total} truth={w5Truth} />
+                        <CountCell value={row.great} truth={w5Truth} />
+                        <CountCell value={row.keep} truth={w5Truth} />
+                        <CountCell value={row.fix} truth={w5Truth} />
+                        <CountCell value={row.dull} truth={w5Truth} />
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f5.num(playable)} ({f5.pct(playable, row.total)})
+                        </td>
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f5.pct(row.great, row.total)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="space-y-1.5">
+              <h5 className="text-micro font-medium text-text-secondary">{W4.layoutsHeading}</h5>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left" data-testid="evals-wave-five-layouts">
+                  <thead>
+                    <tr className="border-b border-surface-border text-micro text-text-secondary">
+                      <th scope="col" className="py-1.5 pr-3 font-medium">{W4.colLayout}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colTotal}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colGreat}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colKeep}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colFix}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colDull}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{W3.colPlayable}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {WAVE_FOUR_LAYOUT_ORDER.map((layoutId) => {
+                      const row = w5d.layouts[layoutId];
+                      const playable = greatOrKeepCount(row);
+                      return (
+                        <tr key={layoutId} data-w5-layout-row={layoutId}>
+                          <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                            {W4.layoutLabels[layoutId]}
+                          </th>
+                          <CountCell value={row.total} truth={w5Truth} />
+                          <CountCell value={row.great} truth={w5Truth} />
+                          <CountCell value={row.keep} truth={w5Truth} />
+                          <CountCell value={row.fix} truth={w5Truth} />
+                          <CountCell value={row.dull} truth={w5Truth} />
+                          <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                            {f5.num(playable)} ({f5.pct(playable, row.total)})
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-caption">
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W4.statModelAucGreat}</dt>
+                <dd className="text-text-primary font-medium">{f5.dec(w5d.ranking.auc_great_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W4.statModelAucPlayable}</dt>
+                <dd className="text-text-primary font-medium">{f5.dec(w5d.ranking.auc_playable_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W5.statBrierGreatModel}</dt>
+                <dd className="text-text-primary font-medium">{f5.dec(w5d.ranking.brier_great_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W4.statAllAucGreat}</dt>
+                <dd className="text-text-primary font-medium">{f5.dec(w5d.ranking.auc_great_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W4.statAllAucPlayable}</dt>
+                <dd className="text-text-primary font-medium">{f5.dec(w5d.ranking.auc_playable_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W5.statBrierGreatAll}</dt>
+                <dd className="text-text-primary font-medium">{f5.dec(w5d.ranking.brier_great_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W3.statExactGrade}</dt>
+                <dd className="text-text-primary font-medium">
+                  {f5.num(w5d.ranking.exact_correct)} {W3.ofWord} {f5.num(w5d.ranking.exact_total)} ({f5.wholePct(w5d.ranking.exact_correct, w5d.ranking.exact_total)})
+                </dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5 sm:col-span-2">
+                <dt className="text-micro text-text-secondary">
+                  {W5.statOldScreenWaveFiveBefore} {f5.num(w5d.ranking.old_screen_size)} {W5.statOldScreenWaveFiveAfter}
+                </dt>
+                <dd className="text-text-primary font-medium">
+                  {f5.num(w5d.ranking.great_outside_old_screen)} {W3.ofWord} {f5.num(w5d.overall.great)} ({f5.wholePct(w5d.ranking.great_outside_old_screen, w5d.overall.great)})
+                </dd>
+              </div>
+            </dl>
+            <p className="text-micro text-text-secondary">{W5.exhaustionNote}</p>
+          </div>
+
+          <div className="space-y-2">
+            <h4 className="text-caption-strong text-text-primary">{W5.combosHeading}</h4>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left" data-testid="evals-wave-five-combos">
+                <thead>
+                  <tr className="border-b border-surface-border text-micro text-text-secondary">
+                    <th scope="col" className="py-2 pr-3 font-medium">{W3.colGroup}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colTotal}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colGreat}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colKeep}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colDull}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{W3.colPlayable}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{W3.colGreatShare}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr data-w5-combo-row="overall">
+                    <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-medium text-text-primary whitespace-nowrap">
+                      {W3.overallRow}
+                    </th>
+                    <CountCell value={w5c.overall.total} truth={w5Truth} />
+                    <CountCell value={w5c.overall.great} truth={w5Truth} />
+                    <CountCell value={w5c.overall.keep} truth={w5Truth} />
+                    <CountCell value={w5c.overall.dull} truth={w5Truth} />
+                    <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                      {f5.num(greatOrKeepCount(w5c.overall))} ({f5.pct(greatOrKeepCount(w5c.overall), w5c.overall.total)})
+                    </td>
+                    <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                      {f5.pct(w5c.overall.great, w5c.overall.total)}
+                    </td>
+                  </tr>
+                  {WAVE_FIVE_COMBO_GROUP_ORDER.map((groupId) => {
+                    const row = w5c.groups[groupId];
+                    const playable = greatOrKeepCount(row);
+                    return (
+                      <tr key={groupId} data-w5-combo-row={groupId}>
+                        <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                          {W5.comboGroupLabels[groupId]}
+                        </th>
+                        <CountCell value={row.total} truth={w5Truth} />
+                        <CountCell value={row.great} truth={w5Truth} />
+                        <CountCell value={row.keep} truth={w5Truth} />
+                        <CountCell value={row.dull} truth={w5Truth} />
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f5.num(playable)} ({f5.pct(playable, row.total)})
+                        </td>
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f5.pct(row.great, row.total)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="space-y-1.5">
+              <h5 className="text-micro font-medium text-text-secondary">{W5.rankingHeading}</h5>
+              <p className="text-micro text-text-secondary">{W5.rankingNote}</p>
+              <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-caption">
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statOrdinaryVsControlPlayable}</dt>
+                  <dd className="text-text-primary font-medium">{f5.pVal(w5c.fisher_p.ordinary_vs_control_playable)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W3.statExactGrade}</dt>
+                  <dd className="text-text-primary font-medium">
+                    {f5.num(w5c.ranking.exact_correct)} {W3.ofWord} {f5.num(w5c.ranking.exact_total)} ({f5.wholePct(w5c.ranking.exact_correct, w5c.ranking.exact_total)})
+                  </dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statSynergyBrierModel}</dt>
+                  <dd className="text-text-primary font-medium">{f5.dec(w5c.ranking.synergy_brier_great_model)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statRubricGreatModel}</dt>
+                  <dd className="text-text-primary font-medium">{f5.dec(w5c.ranking.rubric_auc_great_model)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statRubricPlayableModel}</dt>
+                  <dd className="text-text-primary font-medium">{f5.dec(w5c.ranking.rubric_auc_playable_model)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statSynergyGreatModel}</dt>
+                  <dd className="text-text-primary font-medium">{f5.dec(w5c.ranking.synergy_auc_great_model)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statSynergyPlayableModel}</dt>
+                  <dd className="text-text-primary font-medium">{f5.dec(w5c.ranking.synergy_auc_playable_model)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statCombinedGreatModel}</dt>
+                  <dd className="text-accent-brand font-semibold">{f5.dec(w5c.ranking.combined_auc_great_model)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statCombinedPlayableModel}</dt>
+                  <dd className="text-text-primary font-medium">{f5.dec(w5c.ranking.combined_auc_playable_model)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statRubricGreatAll}</dt>
+                  <dd className="text-text-primary font-medium">{f5.dec(w5c.ranking.rubric_auc_great_all)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statRubricPlayableAll}</dt>
+                  <dd className="text-text-primary font-medium">{f5.dec(w5c.ranking.rubric_auc_playable_all)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statSynergyGreatAll}</dt>
+                  <dd className="text-text-primary font-medium">{f5.dec(w5c.ranking.synergy_auc_great_all)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statSynergyPlayableAll}</dt>
+                  <dd className="text-text-primary font-medium">{f5.dec(w5c.ranking.synergy_auc_playable_all)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statCombinedGreatAll}</dt>
+                  <dd className="text-text-primary font-medium">{f5.dec(w5c.ranking.combined_auc_great_all)}</dd>
+                </div>
+                <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                  <dt className="text-micro text-text-secondary">{W5.statCombinedPlayableAll}</dt>
+                  <dd className="text-text-primary font-medium">{f5.dec(w5c.ranking.combined_auc_playable_all)}</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="space-y-1.5">
+              <h5 className="text-micro font-medium text-text-secondary">{W5.familiesHeading}</h5>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left" data-testid="evals-wave-five-families">
+                  <thead>
+                    <tr className="border-b border-surface-border text-micro text-text-secondary">
+                      <th scope="col" className="py-1.5 pr-3 font-medium">{W3.colIdeaType}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colGreat}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{W3.colPlayable}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {WAVE_FIVE_FAMILY_ORDER.map((familyId) => {
+                      const row = w5c.families[familyId];
+                      return (
+                        <tr key={familyId} data-w5-family-row={familyId}>
+                          <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                            {W5.familyLabels[familyId]}
+                          </th>
+                          <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                            {f5.num(row.great)} {W3.ofWord} {f5.num(row.total)}
+                          </td>
+                          <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                            {f5.num(row.playable)} {W3.ofWord} {f5.num(row.total)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-2 rounded-lg border border-surface-border bg-surface-elevated p-4" data-testid="evals-three-wave-summary">
+          <h3 className="text-caption-strong text-text-primary">{W5.trajectoryHeading}</h3>
+          <p className="text-caption text-text-primary">
+            {W5.trajectoryWaveThree}: {f3.dec(w3c.ranking.auc_great_model)} →{" "}
+            {W5.trajectoryWaveFour}: {f4.dec(w4c.ranking.rubric_auc_great_model)} →{" "}
+            {W5.trajectoryWaveFive}: {f5.dec(w5c.ranking.rubric_auc_great_model)}
+          </p>
+          <p className="text-micro text-text-secondary">
+            {W5.statOldScreenCumulativeLabel}{" "}
+            {f3.num(w3d.ranking.great_outside_old_screen)} + {f4.num(w4d.ranking.great_outside_old_screen)} +{" "}
+            {f5.num(w5d.ranking.great_outside_old_screen)} = {f5.num(legacyMissedTotal)} {W3.ofWord}{" "}
+            {f5.num(legacyGreatTotal)} ({f5.pct(legacyMissedTotal, legacyGreatTotal)})
+          </p>
+        </div>
+
         <p className="flex flex-wrap gap-x-3 gap-y-1 text-caption text-text-secondary">
           <span>{COPY.sourcesNoteBefore}</span>
           <a
@@ -845,6 +1194,14 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
             className="text-accent-brand hover:underline"
           >
             {W4.sourceLinkLabel}
+          </a>
+          <a
+            href={w5Truth.source.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent-brand hover:underline"
+          >
+            {W5.sourceLinkLabel}
           </a>
         </p>
       </div>

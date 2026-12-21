@@ -315,6 +315,13 @@ export const EVALS_SOURCES: readonly EvalsSource[] = [
     usedBy: ["combinations-study"],
   },
   {
+    id: "wave-five-prospective-receipt",
+    label: "Wave five blind check, aggregate totals",
+    date: "2026-12-21",
+    href: `${REPO}/issues/14083#issuecomment-7927062938`,
+    usedBy: ["combinations-study"],
+  },
+  {
     id: "behavioral-taste-flywheel",
     label: "Plan to connect play and feed signals to global ranking",
     date: "2026-12-21",
