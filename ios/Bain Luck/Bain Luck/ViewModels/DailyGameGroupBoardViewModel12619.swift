@@ -21,8 +21,19 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     @Published private(set) var submissionError: String?
     @Published private(set) var lastSubmitWasNameRefusal: Bool = false
     @Published private(set) var lastSubmitWasPackChanged: Bool = false
+    nonisolated struct ConfirmedSelfBoardSnapshot545: Equatable, Sendable {
+        let groupCode: String
+        let day: String
+        let packVersion: String?
+        let entryId: Int?
+        let nickname: String
+        let points: Int
+        let stepPoints: [Int]
+    }
+
     private var lastSubmitHTTPStatusCode: Int?
-    private var submitGeneration: Int = 0
+    private(set) var submitGeneration: Int = 0
+    private var confirmedSelfSnapshot: ConfirmedSelfBoardSnapshot545?
 
     typealias EntryRenamer = @Sendable (String, Int, String, String) async throws -> DailyGameGroupBoardResponse12619
 
@@ -71,6 +82,10 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         isSubmitting = false
         let currentRequest = requestNumber
         let requestedDay = day ?? DailyGameBadge625A.pacificDayString(for: nowProvider())
+        if let confirmed = confirmedSelfSnapshot,
+           confirmed.groupCode != groupCode || confirmed.day != requestedDay {
+            confirmedSelfSnapshot = nil
+        }
         requestedBoard = (groupCode, requestedDay)
         guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
             isRefreshing = false
@@ -96,6 +111,10 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         do {
             let board = try await loader(groupCode, requestedDay)
             guard currentRequest == requestNumber else { return }
+            if Self.isConflictingLaterBoardRead545(incoming: board, confirmed: confirmedSelfSnapshot) {
+                refreshError = Self.dailyPackChangedMessage
+                return
+            }
             state = .loaded(board)
             lastRefreshedAt = nowProvider()
             refreshError = nil
@@ -165,6 +184,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
                 lastRefreshedAt = nowProvider()
                 refreshError = nil
             }
+            recordConfirmedSelfSnapshot(board: board, entryId: board.entryId, nickname: submission.nickname)
             return .loaded(board)
         } catch let APIError.httpError(code, body) {
             guard currentSubmit == submitGeneration else { return .staleIgnored }
@@ -602,6 +622,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             let updatedNick = DailyGameChallengeLink639A.cleanNickname(
                 board.entries.first(where: { $0.entryId == entryId })?.nickname
             ) ?? cleanedName
+            recordConfirmedSelfSnapshot(board: board, entryId: entryId, nickname: updatedNick)
             store.saveBoardName(updatedNick)
             store.markSendNameAskAnswered()
             store.recordSubmitted(
@@ -659,6 +680,64 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         submissionError = nil
         lastSubmitWasNameRefusal = false
         lastSubmitWasPackChanged = false
+        confirmedSelfSnapshot = nil
+    }
+
+    private func recordConfirmedSelfSnapshot(
+        board: DailyGameGroupBoardResponse12619,
+        entryId: Int?,
+        nickname: String
+    ) {
+        let matched = board.entries.first { entry in
+            if let entryId {
+                return entry.entryId == entryId
+            }
+            return entry.nickname.caseInsensitiveCompare(nickname) == .orderedSame
+        }
+        guard let matched else { return }
+        confirmedSelfSnapshot = ConfirmedSelfBoardSnapshot545(
+            groupCode: board.groupCode,
+            day: board.day,
+            packVersion: board.packVersion,
+            entryId: matched.entryId,
+            nickname: matched.nickname,
+            points: matched.points,
+            stepPoints: matched.stepPoints
+        )
+    }
+
+    /// Detects a later group board read that conflicts with the player's already-confirmed self row
+    /// (either mismatched explicit `pack_version`, changed total points, or changed step breakdown
+    /// even at an equal total).
+    static func isConflictingLaterBoardRead545(
+        incoming: DailyGameGroupBoardResponse12619,
+        confirmed: ConfirmedSelfBoardSnapshot545?
+    ) -> Bool {
+        guard let confirmed,
+              incoming.groupCode == confirmed.groupCode,
+              incoming.day == confirmed.day else {
+            return false
+        }
+        if let cv = confirmed.packVersion, let iv = incoming.packVersion, cv != iv {
+            return true
+        }
+        guard let matched = incoming.entries.first(where: { entry in
+            if let cid = confirmed.entryId {
+                return entry.entryId == cid
+            }
+            return entry.nickname.caseInsensitiveCompare(confirmed.nickname) == .orderedSame
+        }) else {
+            return false
+        }
+        if matched.points != confirmed.points {
+            return true
+        }
+        if !confirmed.stepPoints.isEmpty,
+           !matched.stepPoints.isEmpty,
+           matched.stepPoints != confirmed.stepPoints {
+            return true
+        }
+        return false
     }
 
     /// Checks that a board response carrying `pack_version` agrees with the submitted `pack_version`.

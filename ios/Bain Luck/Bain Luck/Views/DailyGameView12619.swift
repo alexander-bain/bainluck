@@ -2420,9 +2420,9 @@ struct DailyGameView12619: View {
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Retry posting my score") {
-                        Task { await autoSyncFinishedBoard(pack: pack) }
+                        Task { await autoSyncFinishedBoard(pack: pack, isExplicitRetry: true) }
                     }
-                    .disabled(isPostingFinishedScore)
+                    .disabled(isPostingFinishedScore || isPreparingChallenge)
                     .frame(minHeight: 44, alignment: .leading)
                 }
                 .accessibilityIdentifier("dailyGame12619.boardPostErrorSection")
@@ -4149,7 +4149,7 @@ struct DailyGameView12619: View {
     @MainActor
     private func saveNameAndSendChallenge15642() async {
         guard !vm.isPracticeReplay else { return }
-        guard !isPreparingChallenge else { return }
+        guard !isPreparingChallenge, !isPostingFinishedScore else { return }
         guard let pack = vm.pack else { return }
         guard DailyGameChallengeLink639A.isAllowedNicknameChars(sendNameDraft15642),
               DailyGameChallengeLink639A.cleanNickname(sendNameDraft15642) != nil else {
@@ -4211,7 +4211,22 @@ struct DailyGameView12619: View {
             groupCode: result.groupCode,
             entryId: groupStore.submittedEntryId(groupCode: result.groupCode, dayPT: dayPT)
         )
+        let expectedPackVersionBeforePublicRead = vm.playedPackVersion
+        let expectedSubmitGenBeforePublicRead = groupBoardVM.submitGeneration
+        let expectedRefreshGenBeforePublicRead = groupBoardVM.boardRefreshGeneration
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
+        guard Self.shouldQueueShareAfterPublicRead545(
+            isFinished: vm.phase == .finished,
+            currentDayPT: vm.edition?.day ?? vm.pack?.id,
+            expectedDayPT: dayPT,
+            currentPackVersion: vm.playedPackVersion,
+            expectedPackVersion: expectedPackVersionBeforePublicRead,
+            hasPackChangedMessage: boardPostPackChangedMessage != nil,
+            currentSubmitGeneration: groupBoardVM.submitGeneration,
+            expectedSubmitGeneration: expectedSubmitGenBeforePublicRead,
+            currentRefreshGeneration: groupBoardVM.boardRefreshGeneration,
+            expectedRefreshGeneration: expectedRefreshGenBeforePublicRead
+        ) else { return }
 
         let shareText = DailyGameCopy12619.challengeShareText(
             score: vm.totalPoints,
@@ -4461,9 +4476,9 @@ struct DailyGameView12619: View {
     }
 
     @MainActor
-    func autoSyncFinishedBoard(pack: DailyGamePack12619) async {
+    func autoSyncFinishedBoard(pack: DailyGamePack12619, isExplicitRetry: Bool = false) async {
         guard vm.restoredAccountGame == nil || vm.restoredAccountGame?.boardEntryId == nil else { return }
-        guard !vm.isPracticeReplay, !isPostingFinishedScore else { return }
+        guard !vm.isPracticeReplay, !isPostingFinishedScore, !isPreparingChallenge else { return }
         isPostingFinishedScore = true
         defer { isPostingFinishedScore = false }
         let dayPT = vm.edition?.day ?? pack.id
@@ -4474,7 +4489,8 @@ struct DailyGameView12619: View {
         let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode)
             ? groupCode
             : (keptGroupCodeState ?? restoredGroupCode)
-        if let incoming,
+        if !isExplicitRetry,
+           let incoming,
            isPendingJoinBoard(for: incoming, dayPT: dayPT) {
             keptGroupCodeState = incoming
             canReloadExistingBoard = true
@@ -4494,7 +4510,9 @@ struct DailyGameView12619: View {
             )
             return
         }
-        if vm.restoredAccountGame == nil && groupStore.hasSubmittedAnyBoard(dayPT: dayPT) {
+        if !isExplicitRetry,
+           vm.restoredAccountGame == nil,
+           groupStore.hasSubmittedAnyBoard(dayPT: dayPT) {
             let fallbackCode = incoming ?? groupStore.submittedGroupCodes(dayPT: dayPT).last
             if let fallbackCode,
                !groupStore.hasSubmitted(groupCode: fallbackCode, dayPT: dayPT) {
@@ -4702,10 +4720,33 @@ struct DailyGameView12619: View {
         return .showFailure(errorMessage ?? "Could not add your score right now.")
     }
 
+    nonisolated static func shouldQueueShareAfterPublicRead545(
+        isFinished: Bool,
+        currentDayPT: String?,
+        expectedDayPT: String,
+        currentPackVersion: String?,
+        expectedPackVersion: String?,
+        hasPackChangedMessage: Bool,
+        currentSubmitGeneration: Int,
+        expectedSubmitGeneration: Int,
+        currentRefreshGeneration: Int,
+        expectedRefreshGeneration: Int
+    ) -> Bool {
+        guard isFinished,
+              !hasPackChangedMessage,
+              currentDayPT == expectedDayPT,
+              currentPackVersion == expectedPackVersion,
+              currentSubmitGeneration == expectedSubmitGeneration,
+              currentRefreshGeneration == expectedRefreshGeneration else {
+            return false
+        }
+        return true
+    }
+
     @MainActor
     private func runChallengeSend(usingName rawName: String, persistExplicitName: Bool = true) async {
         guard !vm.isPracticeReplay else { return }
-        guard !isPreparingChallenge else { return }
+        guard !isPreparingChallenge, !isPostingFinishedScore else { return }
         guard let pack = vm.pack else { return }
         challengeShareFailed = false
         isPreparingChallenge = true
@@ -4806,7 +4847,22 @@ struct DailyGameView12619: View {
                 entryId: groupStore.submittedEntryId(groupCode: shareCode, dayPT: dayPT)
             )
         }
+        let expectedPackVersionBeforePublicRead = vm.playedPackVersion
+        let expectedSubmitGenBeforePublicRead = groupBoardVM.submitGeneration
+        let expectedRefreshGenBeforePublicRead = groupBoardVM.boardRefreshGeneration
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
+        guard Self.shouldQueueShareAfterPublicRead545(
+            isFinished: vm.phase == .finished,
+            currentDayPT: vm.edition?.day ?? vm.pack?.id,
+            expectedDayPT: dayPT,
+            currentPackVersion: vm.playedPackVersion,
+            expectedPackVersion: expectedPackVersionBeforePublicRead,
+            hasPackChangedMessage: boardPostPackChangedMessage != nil,
+            currentSubmitGeneration: groupBoardVM.submitGeneration,
+            expectedSubmitGeneration: expectedSubmitGenBeforePublicRead,
+            currentRefreshGeneration: groupBoardVM.boardRefreshGeneration,
+            expectedRefreshGeneration: expectedRefreshGenBeforePublicRead
+        ) else { return }
 
         let shareText = DailyGameCopy12619.challengeShareText(
             score: vm.totalPoints,

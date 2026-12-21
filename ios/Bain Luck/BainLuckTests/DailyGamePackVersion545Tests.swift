@@ -1952,6 +1952,169 @@ final class DailyGamePackVersion545Tests: XCTestCase {
             .posted(groupCode: "add545grp", nickname: "Casey")
         )
     }
+
+    // MARK: - Checker 7910541309 regressions (`RETRY_PENDING_GROUP`, `LATE_PUBLIC_READ_SHARE`, `LATER_BOARD_CONFLICT`)
+
+    func testLaterBoardReadRejectsConflictingVersionTotalOrStepsAndAcceptsUnchanged() async {
+        func makeBoard(packVersion: String?, points: Int, stepPoints: [Int]) -> DailyGameGroupBoardResponse12619 {
+            DailyGameGroupBoardResponse12619(
+                day: "2026-12-21",
+                editionCode: "2026-12-21",
+                groupCode: "conf545grp",
+                entries: [
+                    DailyGameGroupBoardEntry12619(
+                        entryId: 777,
+                        nickname: "Casey",
+                        answers: [0, 1, 64],
+                        stepTimes: [10, 12, 14],
+                        points: points,
+                        stepPoints: stepPoints,
+                        totalTimeSeconds: 36
+                    )
+                ],
+                entryId: 777,
+                entryKey: "key-777",
+                packVersion: packVersion
+            )
+        }
+
+        let confirmed = makeBoard(packVersion: "pv-v1", points: 180, stepPoints: [60, 60, 60])
+        var nextLoad = confirmed
+        let vm = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in nextLoad },
+            submitter: { _, _ in confirmed }
+        )
+
+        let posted = await vm.submit(
+            groupCode: "conf545grp",
+            submission: DailyGameGroupEntrySubmission12619(
+                day: "2026-12-21",
+                nickname: "Casey",
+                answers: [0, 1, 64],
+                stepTimes: [10, 12, 14],
+                packVersion: "pv-v1"
+            )
+        )
+        XCTAssertTrue(posted)
+        XCTAssertEqual(vm.state, .loaded(confirmed))
+
+        // 4 conflicting reads: altered steps at equal total, higher total, lower total, explicit version mismatch.
+        let conflicts: [(String, DailyGameGroupBoardResponse12619)] = [
+            ("equalTotalAlteredSteps", makeBoard(packVersion: "pv-v1", points: 180, stepPoints: [50, 70, 60])),
+            ("higherTotal", makeBoard(packVersion: "pv-v1", points: 200, stepPoints: [70, 70, 60])),
+            ("lowerTotal", makeBoard(packVersion: "pv-v1", points: 150, stepPoints: [50, 50, 50])),
+            ("versionMismatch", makeBoard(packVersion: "pv-v2", points: 180, stepPoints: [60, 60, 60])),
+        ]
+        for (label, badBoard) in conflicts {
+            nextLoad = badBoard
+            await vm.load(groupCode: "conf545grp", day: "2026-12-21")
+            XCTAssertEqual(vm.state, .loaded(confirmed), "[\(label)] conflicting later board read must not overwrite confirmed self row")
+            XCTAssertEqual(vm.refreshError, DailyGameGroupBoardViewModel12619.dailyPackChangedMessage, "[\(label)] expected conflict refreshError")
+        }
+
+        // Unchanged read is accepted cleanly.
+        nextLoad = confirmed
+        await vm.load(groupCode: "conf545grp", day: "2026-12-21")
+        XCTAssertEqual(vm.state, .loaded(confirmed))
+        XCTAssertNil(vm.refreshError)
+    }
+
+    func testLatePublicReadShareGuardBlocksStaleInvitationsAfterJoinOrStartFresh() {
+        // Unchanged state permits queueing the invitation.
+        XCTAssertTrue(
+            DailyGameView12619.shouldQueueShareAfterPublicRead545(
+                isFinished: true,
+                currentDayPT: "2026-12-21",
+                expectedDayPT: "2026-12-21",
+                currentPackVersion: "pv-v1",
+                expectedPackVersion: "pv-v1",
+                hasPackChangedMessage: false,
+                currentSubmitGeneration: 2,
+                expectedSubmitGeneration: 2,
+                currentRefreshGeneration: 1,
+                expectedRefreshGeneration: 1
+            )
+        )
+        // Join Y incremented submitGeneration -> blocked.
+        XCTAssertFalse(
+            DailyGameView12619.shouldQueueShareAfterPublicRead545(
+                isFinished: true,
+                currentDayPT: "2026-12-21",
+                expectedDayPT: "2026-12-21",
+                currentPackVersion: "pv-v1",
+                expectedPackVersion: "pv-v1",
+                hasPackChangedMessage: false,
+                currentSubmitGeneration: 3,
+                expectedSubmitGeneration: 2,
+                currentRefreshGeneration: 1,
+                expectedRefreshGeneration: 1
+            )
+        )
+        // Pack changed message set -> blocked.
+        XCTAssertFalse(
+            DailyGameView12619.shouldQueueShareAfterPublicRead545(
+                isFinished: true,
+                currentDayPT: "2026-12-21",
+                expectedDayPT: "2026-12-21",
+                currentPackVersion: "pv-v1",
+                expectedPackVersion: "pv-v1",
+                hasPackChangedMessage: true,
+                currentSubmitGeneration: 2,
+                expectedSubmitGeneration: 2,
+                currentRefreshGeneration: 1,
+                expectedRefreshGeneration: 1
+            )
+        )
+        // Start fresh moved phase off finished / bumped refreshGeneration / switched packVersion -> blocked.
+        XCTAssertFalse(
+            DailyGameView12619.shouldQueueShareAfterPublicRead545(
+                isFinished: false,
+                currentDayPT: "2026-12-21",
+                expectedDayPT: "2026-12-21",
+                currentPackVersion: "pv-v2",
+                expectedPackVersion: "pv-v1",
+                hasPackChangedMessage: false,
+                currentSubmitGeneration: 3,
+                expectedSubmitGeneration: 2,
+                currentRefreshGeneration: 2,
+                expectedRefreshGeneration: 1
+            )
+        )
+    }
+
+    func testExplicitRetryPostsToPendingGroupYWhenGroupXWasAlreadySubmitted() async {
+        let store = makeIsolatedStore()
+        store.recordSubmitted(groupCode: "prior545gr", dayPT: "2026-12-21", nickname: "Casey", entryId: 10, entryKey: "k10")
+        let recorder = SendRecorder()
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: makeIsolatedTracker(),
+            submitter: { code, submission in
+                recorder.calls.append((code, submission))
+                return self.makeBoardResponse(groupCode: code, nickname: submission.nickname, packVersion: "pv-v1")
+            },
+            codeGenerator: { "pend545yyy" },
+            playerNumberGenerator: { 4601 }
+        )
+
+        let outcome = await sender.sendFinishedGame(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "pend545yyy",
+            packVersion: "pv-v1"
+        )
+        XCTAssertEqual(recorder.calls.count, 1)
+        XCTAssertEqual(recorder.calls.first?.groupCode, "pend545yyy")
+        XCTAssertEqual(recorder.calls.first?.submission.packVersion, "pv-v1")
+        XCTAssertTrue(store.hasSubmitted(groupCode: "prior545gr", dayPT: "2026-12-21"))
+        XCTAssertTrue(store.hasSubmitted(groupCode: "pend545yyy", dayPT: "2026-12-21"))
+        if case .sent(let code, _, _) = outcome {
+            XCTAssertEqual(code, "pend545yyy")
+        } else {
+            XCTFail("Expected .sent for pending group Y retry, got \(outcome)")
+        }
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {
