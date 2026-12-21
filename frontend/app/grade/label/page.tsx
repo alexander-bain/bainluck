@@ -2104,15 +2104,18 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         return;
       }
 
-      const blockPrivateDraft = (msg = "Could not verify your account for this set. Reload the inbox before saving.") => {
+      const blockPrivateDraft = (
+        msg = "Could not verify your account for this set. Reload the inbox before saving.",
+        bumpGen = true,
+      ) => {
         privateDraftRecoveryBlockedRef.current = true;
-        privateDraftBlockGenRef.current += 1;
+        if (bumpGen) privateDraftBlockGenRef.current += 1;
         setPrivateDraftIdentityMissing(true);
         setPrivateDraftBlockedChoice(answer);
         setError(msg);
       };
       if (isPrivateDraft && (privateDraftRecoveryBlockedRef.current || reloadingPrivateDraftIdentityRef.current)) {
-        blockPrivateDraft();
+        blockPrivateDraft(undefined, false);
         return;
       }
       const existingPrivateDraftOwner =

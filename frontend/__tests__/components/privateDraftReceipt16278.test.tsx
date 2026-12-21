@@ -2013,4 +2013,126 @@ describe("#16278 private draft receipt verification", () => {
       }
     }
   });
+
+  it("allows first intact reload to recover after an early Keep click during reload list or detail wait (Checker 7905011987)", async () => {
+    const CHANGED_ERR = "This set changed or is no longer open for this account. Return to Labeling to reload.";
+    const makeDetailAt = (completed: number) => ({
+      ...makeDetail(1),
+      completed_count: completed,
+      already_completed: completed,
+      grader: "user:101",
+      items: Array.from({ length: 50 - completed }, (_, i) => ({
+        item_key: `draft-item-${completed + i + 1}`,
+        position: completed + i + 1,
+        kind: "keep_fix_drop",
+        prompt: "Rate this card.",
+        card: {
+          title: `Will Harbor Club ${completed + i + 1} announce a new arena?`,
+          category: "sports",
+          date_line: "",
+          layout: "bare",
+          preview_rows: [],
+          what_to_check: [],
+          footer_note: null,
+        },
+      })),
+    });
+
+    for (const waitPhase of ["list", "detail"] as const) {
+      await act(async () => { root?.unmount(); });
+      root = createRoot(container);
+      jest.clearAllMocks();
+      mockAuth.secret = "tok-owner";
+      let holdToken = "";
+      let deferReloadList = false;
+      let deferReloadDetail = false;
+      let resolveBgList: ((v: unknown) => void) | null = null;
+      let resolveReloadList: ((v: unknown) => void) | null = null;
+      let resolveReloadDetail: ((v: unknown) => void) | null = null;
+      read.mockImplementation(async (url: string, token?: string) => {
+        if (url === batchDetailPath(BATCH_ID) || url.includes(`/batches/${BATCH_ID}`)) {
+          if (deferReloadDetail) {
+            deferReloadDetail = false;
+            return new Promise((r) => { resolveReloadDetail = r; });
+          }
+          return makeDetailAt(0);
+        }
+        if (url.includes("/api/admin/ranking/label/batches")) {
+          if (holdToken && token === holdToken) {
+            return new Promise((r) => { resolveBgList = r; });
+          }
+          if (deferReloadList) {
+            deferReloadList = false;
+            return new Promise((r) => { resolveReloadList = r; });
+          }
+        }
+        return {
+          grader: "user:101",
+          batches: [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: 0, example_count: 0, used_for: "Private test.", start_here: true }],
+        };
+      });
+
+      window.history.replaceState({}, "", `/grade/label?batch=${BATCH_ID}`);
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(10);
+      const openBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        /^(Start cards|Continue)/.test(b.textContent?.trim() ?? ""),
+      );
+      await act(async () => { openBtn?.click(); });
+      await flush(10);
+      for (let i = 0; i < 4; i++) {
+        const sb = Array.from(container.querySelectorAll("button")).find((b) => /^(Got it|Start|Continue)/i.test(b.textContent?.trim() ?? ""));
+        if (!sb) break;
+        await act(async () => { sb.click(); });
+        await flush(6);
+      }
+
+      // Omission blocks and reveals Reload inbox
+      holdToken = "tok-owner-omit";
+      mockAuth.secret = "tok-owner-omit";
+      await act(async () => { root!.render(React.createElement(LabelPage)); });
+      await flush(4);
+      await act(async () => { resolveBgList?.({ grader: "user:101", batches: [] }); });
+      await flush(8);
+      expect(container.textContent).toContain(CHANGED_ERR);
+      holdToken = "";
+
+      // Start Reload inbox holding either list or detail; tap Keep during the wait (must send 0 writes)
+      if (waitPhase === "list") deferReloadList = true;
+      else deferReloadDetail = true;
+      const reloadBtn = container.querySelector('[data-testid="private-draft-reload-inbox"]') as HTMLButtonElement;
+      await act(async () => { reloadBtn.click(); });
+      await flush(4);
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(4);
+      expect(write).toHaveBeenCalledTimes(0);
+
+      // Resolve intact reload -> first reload MUST recover and next Keep saves once
+      const intactList = {
+        grader: "user:101",
+        batches: [{ batch_id: BATCH_ID, surface: SURFACE, question_kind: "keep_fix_drop", title: "Daily drafts · test-50", short_label: "Daily drafts", total_items: 50, completed_count: 0, example_count: 0, used_for: "Private test.", start_here: true }],
+      };
+      if (waitPhase === "list") {
+        await act(async () => { resolveReloadList?.(intactList); });
+      } else {
+        await act(async () => { resolveReloadDetail?.(makeDetailAt(0)); });
+      }
+      await flush(10);
+      expect(container.textContent).not.toContain(CHANGED_ERR);
+
+      write.mockResolvedValueOnce(jsonRes({
+        status: "ok",
+        batch_id: BATCH_ID,
+        surface: SURFACE,
+        item_key: "draft-item-1",
+        position: 1,
+        answer: "keep",
+        grader: "user:101",
+        expert: true,
+      }, 200));
+      await act(async () => { clickButton(container, "Keep"); });
+      await flush(10);
+      expect(write).toHaveBeenCalledTimes(1);
+    }
+  });
 });
