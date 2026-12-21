@@ -26,6 +26,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import threading
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -395,7 +396,7 @@ def test_promote_verified_snapshot_refuses_older_equal_and_corrupt(
     current_manifest = current_dir / "current.manifest.json"
     assert Path(m12["promoted_manifest_file"]) == current_manifest
     saved_manifest_12 = current_manifest.read_text(encoding="utf-8")
-    saved_gz_12 = current_dir / m12["output_file"]
+    saved_gz_12 = current_dir / json.loads(saved_manifest_12)["output_file"]
     saved_gz_12_bytes = saved_gz_12.read_bytes()
 
     # 2. Older valid snapshot (11:00Z) is refused; current stays untouched.
@@ -465,10 +466,210 @@ def test_promote_verified_snapshot_refuses_older_equal_and_corrupt(
         dir_13 / m13["output_file"], Path(m13["manifest_file"]), current_dir
     )
     assert promoted["as_of_utc"] == "2020-01-15T13:00:00+00:00"
+    current_data = json.loads(current_manifest.read_text(encoding="utf-8"))
     verified = exp.verify_snapshot_manifest(
-        current_dir / m13["output_file"], current_manifest
+        current_dir / current_data["output_file"], current_manifest
     )
     assert verified["as_of_utc"] == "2020-01-15T13:00:00+00:00"
+    assert list(current_dir.glob("*.tmp")) == []
+
+
+def test_promote_same_filename_interrupted_preserves_original_pair(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current_dir = tmp_path / "current"
+    same_now = datetime.datetime(2020, 1, 15, 12, 0, 0, tzinfo=datetime.timezone.utc)
+
+    # Snapshot 1 and Snapshot 2 share the EXACT same source filename (within 1s).
+    dir_1 = tmp_path / "snap_1"
+    m1 = exp.run_export(
+        dir_1,
+        csv_exporter=lambda w: _write_csv(
+            w / "market_rows.csv", _rows_with_as_of("2020-01-15T12:00:00+00:00")
+        ),
+        now_utc=same_now,
+        promote_to=current_dir,
+    )
+    dir_2 = tmp_path / "snap_2"
+    m2 = exp.run_export(
+        dir_2,
+        csv_exporter=lambda w: _write_csv(
+            w / "market_rows.csv", _rows_with_as_of("2020-01-15T12:00:01+00:00")
+        ),
+        now_utc=same_now,
+    )
+    assert m1["output_file"] == m2["output_file"]
+    assert m1["gzip_sha256"] != m2["gzip_sha256"]
+
+    current_manifest = current_dir / "current.manifest.json"
+    orig_manifest_text = current_manifest.read_text(encoding="utf-8")
+    orig_manifest_data = json.loads(orig_manifest_text)
+    orig_archive = current_dir / orig_manifest_data["output_file"]
+    orig_archive_bytes = orig_archive.read_bytes()
+
+    # Interrupt immediately before os.replace switches current.manifest.json.
+    real_replace = exp.os.replace
+
+    def _interrupt_manifest_switch(src: Path | str, dst: Path | str) -> None:
+        if Path(dst) == current_manifest:
+            raise RuntimeError("simulated interruption before manifest switch")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(exp.os, "replace", _interrupt_manifest_switch)
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        exp.promote_verified_snapshot(
+            dir_2 / m2["output_file"], Path(m2["manifest_file"]), current_dir
+        )
+
+    # Original manifest and archive bytes remain untouched and still verify cleanly.
+    assert current_manifest.read_text(encoding="utf-8") == orig_manifest_text
+    assert orig_archive.read_bytes() == orig_archive_bytes
+    verified_orig = exp.verify_snapshot_manifest(orig_archive, current_manifest)
+    assert verified_orig["as_of_utc"] == "2020-01-15T12:00:00+00:00"
+    assert list(current_dir.glob("*.tmp")) == []
+
+    # Retrying Snapshot 2 succeeds with a distinct immutable filename.
+    monkeypatch.setattr(exp.os, "replace", real_replace)
+    promoted_2 = exp.promote_verified_snapshot(
+        dir_2 / m2["output_file"], Path(m2["manifest_file"]), current_dir
+    )
+    assert promoted_2["as_of_utc"] == "2020-01-15T12:00:01+00:00"
+    assert promoted_2["output_file"] != orig_manifest_data["output_file"]
+    assert orig_archive.read_bytes() == orig_archive_bytes
+    assert list(current_dir.glob("*.tmp")) == []
+
+
+def test_promote_serialized_against_concurrent_newer_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _make_snap(subdir: str, as_of: str) -> tuple[Path, Path]:
+        d = tmp_path / subdir
+        m = exp.run_export(
+            d,
+            csv_exporter=lambda w: _write_csv(
+                w / "market_rows.csv", _rows_with_as_of(as_of)
+            ),
+            now_utc=datetime.datetime(
+                2020, 1, 15, 12, 0, 0, tzinfo=datetime.timezone.utc
+            ),
+        )
+        return d / m["output_file"], Path(m["manifest_file"])
+
+    # Order A: middle pauses after candidate verification while newer promotes first.
+    dir_a = tmp_path / "current_a"
+    s1_gz, s1_m = _make_snap("a1", "2020-01-15T12:00:00+00:00")
+    s2_gz, s2_m = _make_snap("a2", "2020-01-15T12:01:00+00:00")
+    s3_gz, s3_m = _make_snap("a3", "2020-01-15T12:02:00+00:00")
+    exp.promote_verified_snapshot(s1_gz, s1_m, dir_a)
+
+    middle_paused = threading.Event()
+    allow_middle_resume = threading.Event()
+    real_verify = exp.verify_snapshot_manifest
+    middle_tid = 0
+
+    def _pause_middle_after_verify(gz: Path, mf: Path) -> dict:
+        res = real_verify(gz, mf)
+        if (
+            threading.get_ident() == middle_tid
+            and res.get("as_of_utc") == "2020-01-15T12:01:00+00:00"
+            and not middle_paused.is_set()
+        ):
+            middle_paused.set()
+            assert allow_middle_resume.wait(timeout=5)
+        return res
+
+    monkeypatch.setattr(exp, "verify_snapshot_manifest", _pause_middle_after_verify)
+    middle_err: list[BaseException] = []
+
+    def _run_middle_a() -> None:
+        nonlocal middle_tid
+        middle_tid = threading.get_ident()
+        try:
+            exp.promote_verified_snapshot(s2_gz, s2_m, dir_a)
+        except BaseException as err:
+            middle_err.append(err)
+
+    t_mid = threading.Thread(target=_run_middle_a)
+    t_mid.start()
+    assert middle_paused.wait(timeout=5)
+    # Newer snapshot finishes while middle is paused after its initial verify.
+    exp.promote_verified_snapshot(s3_gz, s3_m, dir_a)
+    allow_middle_resume.set()
+    t_mid.join(timeout=5)
+    assert not t_mid.is_alive()
+    assert len(middle_err) == 1 and isinstance(middle_err[0], ValueError)
+    assert "not newer" in str(middle_err[0])
+
+    manifest_a = dir_a / "current.manifest.json"
+    data_a = json.loads(manifest_a.read_text(encoding="utf-8"))
+    assert data_a["as_of_utc"] == "2020-01-15T12:02:00+00:00"
+    assert real_verify(dir_a / data_a["output_file"], manifest_a)["as_of_utc"] == (
+        "2020-01-15T12:02:00+00:00"
+    )
+    assert list(dir_a.glob("*.tmp")) == []
+
+    # Order B: middle holds the lock first; newer waits on lock then promotes cleanly.
+    monkeypatch.setattr(exp, "verify_snapshot_manifest", real_verify)
+    dir_b = tmp_path / "current_b"
+    b1_gz, b1_m = _make_snap("b1", "2020-01-15T12:00:00+00:00")
+    b2_gz, b2_m = _make_snap("b2", "2020-01-15T12:01:00+00:00")
+    b3_gz, b3_m = _make_snap("b3", "2020-01-15T12:02:00+00:00")
+    exp.promote_verified_snapshot(b1_gz, b1_m, dir_b)
+
+    mid_in_lock = threading.Event()
+    release_mid = threading.Event()
+    real_replace = exp.os.replace
+    mid_b_tid = 0
+
+    def _hold_lock_on_replace(src: Path | str, dst: Path | str) -> None:
+        if threading.get_ident() == mid_b_tid and Path(dst) == dir_b / "current.manifest.json":
+            mid_in_lock.set()
+            assert release_mid.wait(timeout=5)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(exp.os, "replace", _hold_lock_on_replace)
+    order: list[str] = []
+    errors_b: list[BaseException] = []
+
+    def _run_mid_b() -> None:
+        nonlocal mid_b_tid
+        mid_b_tid = threading.get_ident()
+        try:
+            exp.promote_verified_snapshot(b2_gz, b2_m, dir_b)
+            order.append("middle")
+        except BaseException as err:
+            errors_b.append(err)
+
+    def _run_new_b() -> None:
+        try:
+            exp.promote_verified_snapshot(b3_gz, b3_m, dir_b)
+            order.append("newer")
+        except BaseException as err:
+            errors_b.append(err)
+
+    t_mb = threading.Thread(target=_run_mid_b)
+    t_mb.start()
+    assert mid_in_lock.wait(timeout=5)
+    t_nb = threading.Thread(target=_run_new_b)
+    t_nb.start()
+    # Newer must stay blocked until middle releases the lock.
+    t_nb.join(timeout=0.2)
+    assert t_nb.is_alive()
+    release_mid.set()
+    t_mb.join(timeout=5)
+    t_nb.join(timeout=5)
+    assert not errors_b
+    assert order == ["middle", "newer"]
+
+    manifest_b = dir_b / "current.manifest.json"
+    data_b = json.loads(manifest_b.read_text(encoding="utf-8"))
+    assert data_b["as_of_utc"] == "2020-01-15T12:02:00+00:00"
+    assert real_verify(dir_b / data_b["output_file"], manifest_b)["as_of_utc"] == (
+        "2020-01-15T12:02:00+00:00"
+    )
+    assert list(dir_b.glob("*.tmp")) == []
 
 
 def test_verify_snapshot_manifest_refuses_missing_v2_column(tmp_path: Path) -> None:

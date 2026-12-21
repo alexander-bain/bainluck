@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import datetime
+import fcntl
 import gzip
 import hashlib
 import json
@@ -544,6 +545,18 @@ def _parse_iso_utc(raw: str | None) -> datetime.datetime:
     return dt.astimezone(datetime.timezone.utc)
 
 
+def _immutable_archive_name(source_name: str, gzip_sha256: str) -> str:
+    digest_tag = gzip_sha256[:12]
+    if source_name.endswith(".sqlite.gz"):
+        stem = source_name[: -len(".sqlite.gz")]
+        if stem.endswith(f"-{digest_tag}"):
+            return source_name
+        return f"{stem}-{digest_tag}.sqlite.gz"
+    if source_name.endswith(f"-{digest_tag}"):
+        return source_name
+    return f"{source_name}-{digest_tag}"
+
+
 def promote_verified_snapshot(
     gz_path: Path,
     manifest_path: Path,
@@ -551,45 +564,96 @@ def promote_verified_snapshot(
 ) -> dict[str, Any]:
     """Verify a candidate snapshot and atomically promote it if strictly newer.
 
-    Refuses older, equal-timestamp, incomplete, or corrupt candidates while
-    leaving any existing valid snapshot in ``current_dir`` untouched.
+    Committed archives are immutable (content-addressed filenames linked via
+    ``os.link`` without overwrite). Distinct per-call staging files are used,
+    and freshness comparison + archive commit + manifest switch + verification
+    are serialized under an advisory file lock on ``current_dir/.promote.lock``.
     """
     candidate = verify_snapshot_manifest(gz_path, manifest_path)
     candidate_as_of = _parse_iso_utc(candidate.get("as_of_utc"))
 
-    current_manifest_path = current_dir / "current.manifest.json"
-    if current_manifest_path.exists():
-        existing_raw = json.loads(current_manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(existing_raw, dict) or not existing_raw.get("output_file"):
-            raise ValueError("Existing current.manifest.json is invalid.")
-        existing_gz_path = current_dir / str(existing_raw["output_file"])
-        existing = verify_snapshot_manifest(existing_gz_path, current_manifest_path)
-        existing_as_of = _parse_iso_utc(existing.get("as_of_utc"))
-        if candidate_as_of <= existing_as_of:
-            raise ValueError(
-                f"Candidate snapshot ({candidate_as_of.isoformat()}) is not newer "
-                f"than current promoted snapshot ({existing_as_of.isoformat()})."
-            )
-
     current_dir.mkdir(parents=True, exist_ok=True)
-    dest_gz = current_dir / gz_path.name
-    tmp_gz = current_dir / f".{gz_path.name}.tmp"
-    tmp_manifest = current_dir / ".current.manifest.json.tmp"
-    try:
-        shutil.copy2(gz_path, tmp_gz)
-        os.replace(tmp_gz, dest_gz)
-        tmp_manifest.write_text(
-            json.dumps(candidate, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        os.replace(tmp_manifest, current_manifest_path)
-    except BaseException:
-        tmp_gz.unlink(missing_ok=True)
-        tmp_manifest.unlink(missing_ok=True)
-        raise
+    lock_path = current_dir / ".promote.lock"
+    current_manifest_path = current_dir / "current.manifest.json"
+    dest_name = _immutable_archive_name(gz_path.name, candidate["gzip_sha256"])
+    dest_gz = current_dir / dest_name
 
-    promoted = verify_snapshot_manifest(dest_gz, current_manifest_path)
-    return {**promoted, "promoted_manifest_file": str(current_manifest_path)}
+    with lock_path.open("a+b") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            if current_manifest_path.exists():
+                existing_raw = json.loads(
+                    current_manifest_path.read_text(encoding="utf-8")
+                )
+                if not isinstance(existing_raw, dict) or not existing_raw.get(
+                    "output_file"
+                ):
+                    raise ValueError("Existing current.manifest.json is invalid.")
+                existing_gz_path = current_dir / str(existing_raw["output_file"])
+                existing = verify_snapshot_manifest(
+                    existing_gz_path, current_manifest_path
+                )
+                existing_as_of = _parse_iso_utc(existing.get("as_of_utc"))
+                if candidate_as_of <= existing_as_of:
+                    raise ValueError(
+                        f"Candidate snapshot ({candidate_as_of.isoformat()}) is not newer "
+                        f"than current promoted snapshot ({existing_as_of.isoformat()})."
+                    )
+
+            tmp_gz: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    dir=current_dir,
+                    prefix=f".{dest_name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tf_gz:
+                    tmp_gz = Path(tf_gz.name)
+                    with gz_path.open("rb") as src_gz:
+                        shutil.copyfileobj(src_gz, tf_gz)
+                    tf_gz.flush()
+                    os.fsync(tf_gz.fileno())
+                try:
+                    os.link(tmp_gz, dest_gz)
+                except FileExistsError:
+                    if (
+                        dest_gz.stat().st_size != candidate["output_bytes"]
+                        or _sha256_file(dest_gz) != candidate["gzip_sha256"]
+                    ):
+                        raise ValueError(
+                            f"Immutable archive path collision for {dest_name}."
+                        )
+            finally:
+                if tmp_gz is not None:
+                    tmp_gz.unlink(missing_ok=True)
+
+            promoted_manifest = {**candidate, "output_file": dest_name}
+            tmp_manifest: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=current_dir,
+                    prefix=".current.manifest.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tf_manifest:
+                    tmp_manifest = Path(tf_manifest.name)
+                    tf_manifest.write(
+                        json.dumps(promoted_manifest, indent=2, sort_keys=True) + "\n"
+                    )
+                    tf_manifest.flush()
+                    os.fsync(tf_manifest.fileno())
+                os.replace(tmp_manifest, current_manifest_path)
+            except BaseException:
+                if tmp_manifest is not None:
+                    tmp_manifest.unlink(missing_ok=True)
+                raise
+
+            promoted = verify_snapshot_manifest(dest_gz, current_manifest_path)
+            return {**promoted, "promoted_manifest_file": str(current_manifest_path)}
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def run_export(
