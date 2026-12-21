@@ -2982,8 +2982,160 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         )
         XCTAssertFalse(vm.isPackVersionRejected545(packVersion: "pv-v2", dayPT: "2026-12-21"))
 
+        // EDIT_AFTER_REJECTION: editing draft calls clearSubmissionError(), which must NOT clear
+        // the recorded pack rejection, and autoAddFinishedScoreDetailed refuses with packChanged: true.
         vm.clearSubmissionError()
+        XCTAssertTrue(
+            vm.isPackVersionRejected545(packVersion: "pv-v1", dayPT: "2026-12-21"),
+            "clearSubmissionError() must not reset rejected pack versions before Start fresh"
+        )
+        let blockedJoin = await vm.autoAddFinishedScoreDetailed(
+            dayPT: "2026-12-21",
+            answers: [0, 1, 64],
+            stepTimes: [10, 12, 14],
+            incomingGroupCode: "hldj545grp",
+            store: makeIsolatedStore(),
+            packVersion: "pv-v1"
+        )
+        XCTAssertFalse(blockedJoin.posted)
+        XCTAssertTrue(blockedJoin.packChanged)
+
+        vm.clearRejectedPackVersions545()
         XCTAssertFalse(vm.isPackVersionRejected545(packVersion: "pv-v1", dayPT: "2026-12-21"))
+    }
+
+    func testStickyPublicConflictSurvivesOverlappingReadAndNetworkError() async {
+        func makePublicBoard(entryId: Int, points: Int, stepPoints: [Int]) -> DailyGamePublicBoardResponse12619 {
+            let row = DailyGamePublicBoardEntry12619(
+                entryId: entryId,
+                rank: 1,
+                nickname: "Casey",
+                points: points,
+                stepPoints: stepPoints,
+                stepLabels: ["Easy", "Medium", "Hard"],
+                totalTimeSeconds: 36
+            )
+            return DailyGamePublicBoardResponse12619(
+                day: "2026-12-21",
+                editionCode: "2026-12-21",
+                totalCount: 1,
+                page: 1,
+                totalPages: 1,
+                entries: [row],
+                me: row
+            )
+        }
+
+        let store = makeIsolatedStore()
+        store.saveConfirmedSelfSnapshot(
+            DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                groupCode: "stky545grp",
+                day: "2026-12-21",
+                packVersion: "pv-v1",
+                entryId: 880,
+                nickname: "Casey",
+                points: 180,
+                stepPoints: [60, 60, 60]
+            )
+        )
+        let drifted = makePublicBoard(entryId: 880, points: 180, stepPoints: [50, 70, 60])
+        let aligned = makePublicBoard(entryId: 880, points: 180, stepPoints: [60, 60, 60])
+        var failNetwork = false
+        var nextBoard = drifted
+        let pubVM = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in
+                if failNetwork {
+                    throw URLError(.notConnectedToInternet)
+                }
+                return nextBoard
+            },
+            snapshotStore: store
+        )
+
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 880, groupCode: "stky545grp")
+        XCTAssertTrue(pubVM.hasConflict545(day: "2026-12-21", groupCode: "stky545grp"))
+
+        // Subsequent network failure must NOT clear the sticky conflict.
+        failNetwork = true
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 880, groupCode: "stky545grp")
+        XCTAssertTrue(pubVM.hasConflict545(day: "2026-12-21", groupCode: "stky545grp"))
+
+        // Aligned load clears the sticky conflict.
+        failNetwork = false
+        nextBoard = aligned
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 880, groupCode: "stky545grp")
+        XCTAssertFalse(pubVM.hasConflict545(day: "2026-12-21", groupCode: "stky545grp"))
+
+        // Conflict clears cleanly on explicit clearConflicts545() (Start fresh).
+        nextBoard = drifted
+        await pubVM.load(day: "2026-12-21", page: 1, entryId: 880, groupCode: "stky545grp")
+        XCTAssertTrue(pubVM.hasConflict545(day: "2026-12-21", groupCode: "stky545grp"))
+        pubVM.clearConflicts545()
+        XCTAssertFalse(pubVM.hasConflict545(day: "2026-12-21", groupCode: "stky545grp"))
+    }
+
+    func testFreshRunGenerationRequiresNewPostEvenWithoutPackVersionAndCatchUpRespectsVersion() async {
+        let store = makeIsolatedStore()
+        store.saveKeptGroupCode("frgen545gr")
+        store.recordSubmitted(
+            groupCode: "frgen545gr",
+            dayPT: "2026-12-21",
+            nickname: "Casey",
+            entryId: 910,
+            entryKey: "key-910",
+            packVersion: nil
+        )
+        XCTAssertTrue(store.hasSubmitted(groupCode: "frgen545gr", dayPT: "2026-12-21", packVersion: nil))
+
+        // Start fresh bumps freshRunGeneration; prior receipt/entryId stay intact, but new run is NOT marked submitted.
+        store.bumpFreshRunGeneration(dayPT: "2026-12-21")
+        XCTAssertEqual(store.submittedEntryId(groupCode: "frgen545gr", dayPT: "2026-12-21"), 910)
+        XCTAssertFalse(store.hasSubmitted(groupCode: "frgen545gr", dayPT: "2026-12-21", packVersion: nil))
+
+        // App-open catch-up must NOT skip a distinct-version saved game because of an older receipt.
+        let storeCU = makeIsolatedStore()
+        storeCU.saveKeptGroupCode("cuver545gr")
+        storeCU.recordSubmitted(
+            groupCode: "cuver545gr",
+            dayPT: "2026-12-21",
+            nickname: "Casey",
+            entryId: 920,
+            entryKey: "key-920",
+            packVersion: "pv-old"
+        )
+        let trackerCU = makeIsolatedTracker()
+        trackerCU.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: "2026-12-21",
+                answers: [0, 1, 64],
+                timedOutIndices: [],
+                stepTimes: [10, 12, 14],
+                packVersion: "pv-new"
+            )
+        )
+        let recorder = SendRecorder()
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: storeCU,
+            tracker: trackerCU,
+            submitter: { code, submission in
+                recorder.calls.append((code, submission))
+                return self.makeBoardResponse(groupCode: code, nickname: submission.nickname, entryId: 921, packVersion: "pv-new")
+            },
+            codeGenerator: { "cuver545gr" },
+            playerNumberGenerator: { 5201 }
+        )
+        let catchUpOutcome = await DailyGameAppOpenCatchUpCall211.runIfNeeded(
+            dayPT: "2026-12-21",
+            store: storeCU,
+            tracker: trackerCU,
+            sender: sender,
+            packLoader: { _ in self.makeEdition(day: "2026-12-21", packVersion: "pv-new") }
+        )
+        XCTAssertEqual(recorder.calls.count, 1, "App-open catch-up must post pv-new instead of skipping on pv-old receipt")
+        XCTAssertEqual(recorder.calls.first?.submission.packVersion, "pv-new")
+        if case .sent = catchUpOutcome {} else {
+            XCTFail("Expected .sent for distinct-version catch-up, got \(catchUpOutcome)")
+        }
     }
 }
 

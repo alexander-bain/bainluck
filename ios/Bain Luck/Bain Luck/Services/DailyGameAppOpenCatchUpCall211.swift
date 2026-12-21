@@ -30,12 +30,14 @@ enum DailyGameAppOpenCatchUpCall211 {
             }
         }
         if let keptCode = store.keptGroupCode,
-           store.hasSubmitted(groupCode: keptCode, dayPT: targetDay) {
+           store.hasSubmitted(groupCode: keptCode, dayPT: targetDay, packVersion: saved.packVersion) {
             let existingNickname = store.submittedNickname(groupCode: keptCode, dayPT: targetDay)
                 ?? store.effectiveBoardName()
             return .alreadySent(groupCode: keptCode, nickname: existingNickname)
         }
-        if let submittedCode = store.submittedGroupCodes(dayPT: targetDay).last {
+        if let submittedCode = store.submittedGroupCodes(dayPT: targetDay).last(where: {
+            store.hasSubmitted(groupCode: $0, dayPT: targetDay, packVersion: saved.packVersion)
+        }) {
             let existingNickname = store.submittedNickname(groupCode: submittedCode, dayPT: targetDay)
                 ?? store.effectiveBoardName()
             return .alreadySent(groupCode: submittedCode, nickname: existingNickname)

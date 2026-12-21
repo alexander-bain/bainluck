@@ -25,8 +25,24 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     private var requestNumber = 0
     private var trackedDay: String?
     private var lastLoadedRequestKey: String?
+    private var conflictedDayGroups545: Set<String> = []
     private let loader: @Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619
     private let snapshotStore: DailyGameGroupStore12619
+
+    func hasConflict545(day: String, groupCode: String? = nil) -> Bool {
+        if lastLoadDetectedConflict545 {
+            return true
+        }
+        if conflictedDayGroups545.contains("\(day)|\(groupCode ?? "")") {
+            return true
+        }
+        return conflictedDayGroups545.contains("\(day)|")
+    }
+
+    func clearConflicts545() {
+        lastLoadDetectedConflict545 = false
+        conflictedDayGroups545.removeAll()
+    }
 
     init(
         loader: (@Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619)? = nil,
@@ -116,6 +132,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         ) {
             state = .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
             refreshError = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
+            conflictedDayGroups545.insert("\(day)|\(groupCode ?? "")")
             lastLoadDetectedConflict545 = true
             isRefreshing = false
         }
@@ -137,7 +154,8 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)|\(groupCode ?? "")"
         requestNumber += 1
         let currentRequest = requestNumber
-        lastLoadDetectedConflict545 = false
+        let conflictKey = "\(requestedDay)|\(groupCode ?? "")"
+        lastLoadDetectedConflict545 = conflictedDayGroups545.contains(conflictKey) || conflictedDayGroups545.contains("\(requestedDay)|")
         let hasExistingBoard: Bool = {
             if case .loaded(let board) = state { return board.day == requestedDay }
             return false
@@ -164,6 +182,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                 entryId: entryId,
                 groupCode: groupCode
             ) {
+                conflictedDayGroups545.insert("\(response.day)|\(groupCode ?? "")")
                 lastLoadDetectedConflict545 = true
                 refreshError = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
                 if !hasExistingBoard {
@@ -187,6 +206,11 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             state = .loaded(response)
             lastLoadedRequestKey = requestKey
             refreshError = nil
+            conflictedDayGroups545.remove("\(response.day)|\(groupCode ?? "")")
+            if groupCode == nil {
+                conflictedDayGroups545.remove("\(response.day)|")
+            }
+            lastLoadDetectedConflict545 = false
         } catch {
             guard currentRequest == requestNumber else { return }
             if hasExistingBoard {

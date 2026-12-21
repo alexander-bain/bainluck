@@ -319,7 +319,8 @@ struct DailyGameView12619: View {
                         await publicBoardVM.load(
                             day: currentBoardDayPT,
                             page: currentPublicBoardPage,
-                            entryId: currentPlayerPublicBoardEntryId
+                            entryId: currentPlayerPublicBoardEntryId,
+                            groupCode: activeGroupBoardCode
                         )
                     }
                 }
@@ -2416,6 +2417,9 @@ struct DailyGameView12619: View {
                         boardPostError = nil
                         boardAutoSender.invalidatePendingSubmissions()
                         groupBoardVM.clearSubmissionError()
+                        groupBoardVM.clearRejectedPackVersions545()
+                        publicBoardVM.clearConflicts545()
+                        groupStore.bumpFreshRunGeneration(dayPT: vm.edition?.day ?? pack.id)
                         Task { await vm.startFreshAfterPackChange() }
                     }
                     .frame(minHeight: 44, alignment: .leading)
@@ -2938,6 +2942,11 @@ struct DailyGameView12619: View {
             return false
         }
         if vm.restoredAccountGame?.boardEntryId != nil {
+            return true
+        }
+        if vm.restoredAccountGame != nil,
+           DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode),
+           groupCode == code {
             return true
         }
         return groupStore.hasSubmittedAnyBoard(dayPT: day)
@@ -4241,7 +4250,12 @@ struct DailyGameView12619: View {
         defer { isPreparingChallenge = false }
 
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
-        let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
+        let restoredGroupCode = DailyGameGroupBoardLogic12619.isValidGroupCode(vm.restoredAccountGame?.metaJson?.groupCode)
+            ? vm.restoredAccountGame?.metaJson?.groupCode
+            : nil
+        let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode)
+            ? groupCode
+            : (restoredGroupCode ?? keptGroupCodeState)
         let result = await groupBoardVM.commitSendName15642Detailed(
             dayPT: dayPT,
             answers: cleanAnswers,
@@ -4328,7 +4342,7 @@ struct DailyGameView12619: View {
             entryId: currentPlayerPublicBoardEntryId,
             groupCode: result.groupCode
         )
-        if publicBoardVM.lastLoadDetectedConflict545 {
+        if publicBoardVM.hasConflict545(day: dayPT, groupCode: result.groupCode) {
             boardPostPackChangedMessage = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
             boardPostError = nil
             boardNamePromptPurpose = nil
@@ -4943,7 +4957,12 @@ struct DailyGameView12619: View {
 
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
-        let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
+        let restoredGroupCode = DailyGameGroupBoardLogic12619.isValidGroupCode(vm.restoredAccountGame?.metaJson?.groupCode)
+            ? vm.restoredAccountGame?.metaJson?.groupCode
+            : nil
+        let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode)
+            ? groupCode
+            : (restoredGroupCode ?? keptGroupCodeState)
         let action: ChallengeSendAction545
         if persistExplicitName {
             let result = await groupBoardVM.prepareChallengeSendDetailed(
@@ -5052,7 +5071,7 @@ struct DailyGameView12619: View {
             entryId: currentPlayerPublicBoardEntryId,
             groupCode: shareCode
         )
-        if publicBoardVM.lastLoadDetectedConflict545 {
+        if publicBoardVM.hasConflict545(day: dayPT, groupCode: shareCode) {
             boardPostPackChangedMessage = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
             boardPostError = nil
             boardNamePromptPurpose = nil

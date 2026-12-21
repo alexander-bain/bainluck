@@ -338,6 +338,12 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         store: DailyGameGroupStore12619,
         packVersion: String? = nil
     ) async -> (posted: Bool, blockedByNameError: Bool, packChanged: Bool, clientError: Bool, staleIgnored: Bool) {
+        if isPackVersionRejected545(packVersion: packVersion, dayPT: dayPT) {
+            lastSubmitWasPackChanged = true
+            lastSubmitWasNameRefusal = false
+            submissionError = Self.dailyPackChangedMessage
+            return (false, false, true, true, false)
+        }
         guard DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
             submissionError = "That group link looks invalid."
             return (false, false, false, true, false)
@@ -435,6 +441,12 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         playerNumberGenerator: () -> Int = { Int.random(in: 1000...9999) },
         packVersion: String? = nil
     ) async -> (groupCode: String, nickname: String, posted: Bool, blockedByNameError: Bool, packChanged: Bool, clientError: Bool, staleIgnored: Bool) {
+        if isPackVersionRejected545(packVersion: packVersion, dayPT: dayPT) {
+            lastSubmitWasPackChanged = true
+            lastSubmitWasNameRefusal = false
+            submissionError = Self.dailyPackChangedMessage
+            return (incomingGroupCode ?? "", "", false, false, true, true, false)
+        }
         let validIncoming = incomingGroupCode.flatMap {
             DailyGameGroupBoardLogic12619.isValidGroupCode($0) ? $0 : nil
         }
@@ -550,6 +562,12 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         generator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode,
         packVersion: String? = nil
     ) async -> (groupCode: String, nickname: String, posted: Bool, blockedByNameError: Bool, packChanged: Bool, clientError: Bool, staleIgnored: Bool, wasRename: Bool) {
+        if isPackVersionRejected545(packVersion: packVersion, dayPT: dayPT) {
+            lastSubmitWasPackChanged = true
+            lastSubmitWasNameRefusal = false
+            submissionError = Self.dailyPackChangedMessage
+            return (incomingGroupCode ?? "", "", false, false, true, true, false, false)
+        }
         guard DailyGameChallengeLink639A.isAllowedNicknameChars(rawName),
               let cleanedName = DailyGameChallengeLink639A.cleanNickname(rawName),
               cleanedName.lowercased() != "you" else {
@@ -724,6 +742,9 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         submissionError = nil
         lastSubmitWasNameRefusal = false
         lastSubmitWasPackChanged = false
+    }
+
+    func clearRejectedPackVersions545() {
         rejectedPackVersions545.removeAll()
         rejectedUnversionedDays545.removeAll()
     }

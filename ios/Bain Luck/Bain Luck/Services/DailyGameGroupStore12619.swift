@@ -20,6 +20,8 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         static let multiPlayerPairs = "bl_12619_group_multi_pairs"
         static let confirmedSelfSnapshots = "bl_12619_group_confirmed_snapshots_545"
         static let submittedPackVersions = "bl_12619_group_submitted_pack_versions_545"
+        static let freshRunGenerations = "bl_12619_group_fresh_run_generations_545"
+        static let submittedRunGenerations = "bl_12619_group_submitted_run_generations_545"
     }
 
     private let defaults: UserDefaults
@@ -206,8 +208,43 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         return confirmedSelfSnapshot(groupCode: groupCode, dayPT: dayPT)?.packVersion
     }
 
+    func freshRunGeneration(dayPT: String) -> Int {
+        let trimmedDay = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedDay.isEmpty else { return 0 }
+        lock.lock()
+        let map = defaults.dictionary(forKey: DefaultsName.freshRunGenerations) as? [String: Int]
+        let value = map?[trimmedDay] ?? 0
+        lock.unlock()
+        return value
+    }
+
+    func bumpFreshRunGeneration(dayPT: String) {
+        let trimmedDay = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedDay.isEmpty else { return }
+        lock.lock()
+        var map = (defaults.dictionary(forKey: DefaultsName.freshRunGenerations) as? [String: Int]) ?? [:]
+        map[trimmedDay] = (map[trimmedDay] ?? 0) + 1
+        if map.count > 60 {
+            for key in map.keys.sorted() where key != trimmedDay && map.count > 60 {
+                map.removeValue(forKey: key)
+            }
+        }
+        defaults.set(map, forKey: DefaultsName.freshRunGenerations)
+        lock.unlock()
+    }
+
     func hasSubmitted(groupCode: String, dayPT: String, packVersion: String?) -> Bool {
         guard hasSubmitted(groupCode: groupCode, dayPT: dayPT) else {
+            return false
+        }
+        let token = "\(dayPT)|\(groupCode)"
+        lock.lock()
+        let runGenMap = defaults.dictionary(forKey: DefaultsName.submittedRunGenerations) as? [String: Int]
+        let freshMap = defaults.dictionary(forKey: DefaultsName.freshRunGenerations) as? [String: Int]
+        let recordedRunGen = runGenMap?[token] ?? 0
+        let currentRunGen = freshMap?[dayPT.trimmingCharacters(in: .whitespacesAndNewlines)] ?? 0
+        lock.unlock()
+        guard recordedRunGen == currentRunGen else {
             return false
         }
         guard let expected = packVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -303,6 +340,15 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
             }
             defaults.set(versionMap, forKey: DefaultsName.submittedPackVersions)
         }
+        let trimmedDay = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
+        let freshMap = (defaults.dictionary(forKey: DefaultsName.freshRunGenerations) as? [String: Int]) ?? [:]
+        var runGenMap = (defaults.dictionary(forKey: DefaultsName.submittedRunGenerations) as? [String: Int]) ?? [:]
+        runGenMap[token] = freshMap[trimmedDay] ?? 0
+        if runGenMap.count > 60 {
+            let keep = Set(stored)
+            runGenMap = runGenMap.filter { keep.contains($0.key) }
+        }
+        defaults.set(runGenMap, forKey: DefaultsName.submittedRunGenerations)
         lock.unlock()
     }
 
