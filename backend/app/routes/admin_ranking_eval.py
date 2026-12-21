@@ -4268,6 +4268,7 @@ class UnifiedLabelAnswerIn(BaseModel):
     item_key: str = Field(..., min_length=1, max_length=120)
     answer: str = Field(..., min_length=1, max_length=32)
     note: str | None = Field(None, max_length=300)
+    revise: bool = False
 
 
 @router.post("/label/search-preview")
@@ -4752,11 +4753,15 @@ async def post_unified_label_answer(
 
     allowed_categories = await _caller_allowed_categories(db, request)
     if body.batch_id == fun_choices.BATCH:
+        if body.revise:
+            raise HTTPException(422, "Revising a previous answer is not supported for this set.")
         _label_owner(request)
         return await choice_service.submit(db, request, body)
     if body.comparison_omit is not None:
         raise HTTPException(422, "Only a group comparison accepts a marked member.")
     if body.batch_id.startswith(cu_inbox_types.PREFIX):
+        if body.revise:
+            raise HTTPException(422, "Revising a previous answer is not supported for this set.")
         return await cu_inbox_service.submit(db, request, body, allowed_categories)
     if body.played_reason is not None:
         raise HTTPException(422, "This assignment has no card rating.")
@@ -4810,20 +4815,45 @@ async def post_unified_label_answer(
         else bool(body.expert)
     )
 
-    grade = build_ranking_grade(
-        slate_id=body.batch_id,
-        surface=surface,
-        grader=grader,
-        expert=is_expert,
-        position=body.position,
-        item_key=body.item_key,
-        grade=encoded_grade,
-        note=(body.note or "").strip() or None,
-        served_card=item,
-    )
-    credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
-    db.add(grade)
-    await cu_inbox_service.commit_answer(db)
+    note = (body.note or "").strip() or None
+    credit: dict[str, Any] = {}
+    existing: RankingGrade | None = None
+    if body.revise:
+        if item.get("is_check") or item.get("check_kind") in ("planted", "known_clean"):
+            raise HTTPException(status_code=422, detail="Check cards cannot be revised.")
+        existing = (
+            await db.execute(
+                select(RankingGrade)
+                .where(
+                    RankingGrade.surface == surface,
+                    RankingGrade.slate_id == body.batch_id,
+                    RankingGrade.grader == grader,
+                    RankingGrade.item_key == body.item_key,
+                )
+                .order_by(RankingGrade.id.desc())
+                .limit(1)
+            )
+        ).scalars().first()
+    if existing is not None:
+        if existing.grade != encoded_grade or existing.note != note:
+            existing.grade = encoded_grade
+            existing.note = note
+            await cu_inbox_service.commit_answer(db)
+    else:
+        grade = build_ranking_grade(
+            slate_id=body.batch_id,
+            surface=surface,
+            grader=grader,
+            expert=is_expert,
+            position=body.position,
+            item_key=body.item_key,
+            grade=encoded_grade,
+            note=note,
+            served_card=item,
+        )
+        credit = await cu_inbox_service.ordinary_credit(db, request, body, item, grade)
+        db.add(grade)
+        await cu_inbox_service.commit_answer(db)
 
     item_kinds = (
         {str(it["item_key"]): str(it.get("kind") or "") for it in mixed}

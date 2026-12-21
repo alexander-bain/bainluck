@@ -487,7 +487,27 @@ async def submit(db: AsyncSession, uid: int, body: Any) -> dict:
     prior = grades.get(body.item_key)
     if prior is not None:
         if (prior["grade"], prior["note"]) != (body.answer, note):
-            raise HTTPException(409, "Draft already graded.", headers=PRIVATE)
+            if not body.revise:
+                raise HTTPException(409, "Draft already graded.", headers=PRIVATE)
+            existing = (
+                await db.execute(
+                    select(RankingGrade)
+                    .where(
+                        RankingGrade.surface == SURFACE,
+                        RankingGrade.slate_id == body.batch_id,
+                        RankingGrade.grader == f"user:{uid}",
+                        RankingGrade.expert.is_(True),
+                        RankingGrade.item_key == body.item_key,
+                    )
+                    .order_by(RankingGrade.id.desc())
+                    .limit(1)
+                )
+            ).scalars().first()
+            if existing is None:
+                raise HTTPException(409, "Draft already graded.", headers=PRIVATE)
+            existing.grade = code
+            existing.note = note
+            await inbox.commit_answer(db)
     else:
         db.add(
             build_ranking_grade(

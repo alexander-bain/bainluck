@@ -203,6 +203,13 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const { elapsed, waitForResult } = useVisibleLabelTime(visibleItem ? `${batchDetail?.batch_id}:${visibleItem.item_key}` : null);
   const [sessionSaved, setSessionSaved] = useState(0);
   const [sessionSkipped, setSessionSkipped] = useState(0);
+  const [sessionHistory, setSessionHistory] = useState<
+    Array<{ itemIdx: number; itemKey: string; answer: string; note: string }>
+  >([]);
+  const [sessionAnswers, setSessionAnswers] = useState<
+    Record<string, { answer: string; note: string }>
+  >({});
+  const canUseBack = !inInbox && !comparing && !searchTask && !played;
   const sessionTally = `${sessionSaved} saved${sessionSkipped ? ` · ${sessionSkipped} skipped` : ""}`;
   const [dailyStatusMessage, setDailyStatusMessage] = useState<string | null>(null);
   const [dailyStreak, setDailyStreak] = useState<number>(0);
@@ -532,6 +539,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       setGrader(cleanName);
       setSessionSaved(0);
       setSessionSkipped(0);
+      setSessionHistory([]);
+      setSessionAnswers({});
       setComparisonOmit(null);
       summaryRequest.current += 1;
       setSummary(null);
@@ -658,6 +667,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
       try {
         const outgoingNote = answer === "fix" ? formatFixReasonNote(fixTag, fixNote, note) : note.trim();
+        const isRevision = canUseBack && Boolean(sessionAnswers[item.item_key]);
         const payloadBody: Record<string, unknown> = {
           batch_id: batchDetail.batch_id,
           expert: effectiveExpert,
@@ -665,6 +675,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           item_key: item.item_key,
           answer,
           note: inInbox || comparing || answer === "skip" ? null : outgoingNote || null,
+          ...(isRevision ? { revise: true } : {}),
           ...(comparing && comparisonOmit !== null ? { comparison_omit: comparisonOmit } : {}),
           ...(played && playedReason ? { played_reason: playedReason } : {}),
           ...(searchTask && preview && answer !== "skip" ? { preview_receipt: preview.receipt } : {}),
@@ -736,8 +747,22 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setNoteOpen(false);
         setPendingFix(false);
         if (comparing) setComparisonOmit(null);
+        if (canUseBack) {
+          setSessionAnswers((prev) => ({
+            ...prev,
+            [item.item_key]: { answer, note: outgoingNote },
+          }));
+          setSessionHistory((prev) => {
+            const top = prev[prev.length - 1];
+            const entry = { itemIdx, itemKey: item.item_key, answer, note: outgoingNote };
+            if (top && top.itemKey === item.item_key) {
+              return [...prev.slice(0, -1), entry];
+            }
+            return [...prev, entry];
+          });
+        }
         if (inInbox && answer === "skip") setSessionSkipped((s) => s + 1);
-        else setSessionSaved((s) => s + 1);
+        else if (!isRevision) setSessionSaved((s) => s + 1);
         const nextIdx = itemIdx + 1;
         if (nextIdx >= batchDetail.items.length) {
           setBatches((prev) =>
@@ -759,8 +784,29 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setSaving(false);
       }
     },
-    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings],
+    [batchDetail, grader, isAccountLabeler, saving, itemIdx, effectiveExpert, fixNote, note, secret, startWait, clearNotice, clearSecret, loadSummary, inInbox, comparing, comparisonOmit, elapsed, searchTask, played, local, showEarnings, canUseBack, sessionAnswers],
   );
+
+  const canStepBack = canUseBack && !saving && !pendingFix && sessionHistory.length > 0;
+
+  const handleStepBack = useCallback(() => {
+    if (!canUseBack || saving || sessionHistory.length === 0) return;
+    const previous = sessionHistory[sessionHistory.length - 1];
+    setSessionHistory((prev) => prev.slice(0, -1));
+    setItemIdx(previous.itemIdx);
+    const saved = sessionAnswers[previous.itemKey];
+    const restoredNote = saved?.note ?? previous.note ?? "";
+    setNote(restoredNote);
+    setNoteOpen(restoredNote.length > 0);
+    setFixNote("");
+    setPendingFix(false);
+    setError(null);
+    setLastCheckFeedback(null);
+    if (stage === "summary") {
+      summaryRequest.current += 1;
+      setStage("batch");
+    }
+  }, [canUseBack, saving, sessionHistory, sessionAnswers, stage]);
 
   const handleChoiceTrigger = useCallback(
     (choiceValue: string) => {
@@ -792,6 +838,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const target = e.target as HTMLElement | null;
       if (e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if ((e.key === "Backspace" || e.key === "z" || e.key === "Z") && canStepBack) {
+        e.preventDefault();
+        handleStepBack();
+        return;
+      }
       const idx = CHOICE_KEY_HINTS.indexOf(e.key);
       if (idx >= 0 && idx < activeChoices.length) {
         e.preventDefault();
@@ -800,7 +851,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [stage, batchDetail, itemIdx, pendingFix, handleChoiceTrigger, inInbox, searchTask, played]);
+  }, [stage, batchDetail, itemIdx, pendingFix, handleChoiceTrigger, inInbox, searchTask, played, canStepBack, handleStepBack]);
 
   const cleanName = isAccountLabeler
     ? accountDisplayName
@@ -1533,6 +1584,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         ? (skipIndex >= 0 ? skipIndex - 1 : activeChoices.length - 1)
         : -1;
     const priorAnswer = item.prior_answer ?? item.saved_answer ?? item.owner_answer ?? null;
+    const revisingAnswer = canUseBack ? (sessionAnswers[item.item_key]?.answer ?? null) : null;
 
     return (
       <Shell balance={balance}>
@@ -1558,7 +1610,24 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           />
         </div>
 
-        <div className="mb-3 flex justify-end">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          {canUseBack ? (
+            <button
+              type="button"
+              data-testid="label-back-button"
+              disabled={!canStepBack}
+              onClick={handleStepBack}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-semibold text-text-primary transition-colors [@media(hover:hover)]:hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <span aria-hidden="true">←</span>
+              <span>Back</span>
+              <span className="hidden sm:inline-flex h-5 w-5 items-center justify-center rounded border border-surface-border bg-surface-elevated text-[11px] font-mono text-text-secondary-strong">
+                Z
+              </span>
+            </button>
+          ) : (
+            <span />
+          )}
           <button
             type="button"
             data-testid="label-how-to-answer-link"
@@ -1633,7 +1702,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               </div>
             )}
 
-            {priorAnswer && (
+            {revisingAnswer && (
+              <p
+                data-testid="label-revising-banner"
+                role="status"
+                className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-accent-brand/40 bg-accent-brand/10 px-3 py-2 text-xs text-text-primary"
+              >
+                <span className="font-medium">Revising previous grade:</span>
+                <span className={`rounded border px-2 py-0.5 font-semibold ${answerBadgeClass(revisingAnswer)}`}>
+                  {formatAnswerLabel(revisingAnswer)}
+                </span>
+              </p>
+            )}
+
+            {priorAnswer && !revisingAnswer && (
               <p
                 data-testid="label-prior-answer"
                 className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-text-secondary-strong"
@@ -1732,6 +1814,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                       choice={c}
                       shortcut={CHOICE_KEY_HINTS[idx]}
                       compact={useTwoByTwo}
+                      selected={revisingAnswer === c.value}
                       fullWidth={useTwoByTwo && ((inInbox && c.value === "skip") || idx === oddAnswerFullWidthIdx)}
                       disabled={saving || activeItemNoWords || (c.value === "typed" && !note.trim())}
                       onClick={() => handleChoiceTrigger(c.value)}
@@ -1892,6 +1975,16 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         </p>
 
         <div className="mt-5 space-y-2.5">
+          {canUseBack && sessionHistory.length > 0 && batchDetail && batchDetail.items.length > 0 && (
+            <button
+              type="button"
+              data-testid="label-summary-back-button"
+              onClick={handleStepBack}
+              className="w-full min-h-[44px] rounded-xl border border-surface-border bg-surface-card px-4 py-2.5 text-sm font-semibold text-text-primary transition-colors [@media(hover:hover)]:hover:bg-surface-elevated"
+            >
+              Back to last card
+            </button>
+          )}
           {nextWaitingBatch && (
             <>
               <button
@@ -1968,6 +2061,7 @@ function ChoiceButton({
   shortcut,
   fullWidth,
   compact = false,
+  selected = false,
   disabled,
   onClick,
 }: {
@@ -1975,16 +2069,21 @@ function ChoiceButton({
   shortcut?: string;
   fullWidth?: boolean;
   compact?: boolean;
+  selected?: boolean;
   disabled?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
-      aria-pressed={false}
+      aria-pressed={Boolean(selected)}
       disabled={disabled}
       onClick={onClick}
-      className={`flex w-full min-w-0 justify-between rounded-xl border border-surface-border bg-surface-card text-left shadow-sm transition-colors [@media(hover:hover)]:hover:bg-surface-elevated active:bg-surface-elevated disabled:opacity-50 ${
+      className={`flex w-full min-w-0 justify-between rounded-xl border text-left shadow-sm transition-colors [@media(hover:hover)]:hover:bg-surface-elevated active:bg-surface-elevated disabled:opacity-50 ${
+        selected
+          ? "border-accent-brand bg-accent-brand/10"
+          : "border-surface-border bg-surface-card"
+      } ${
         compact
           ? "h-full min-h-[56px] items-start gap-2 px-3 py-2.5"
           : "min-h-[56px] items-center gap-3 px-4 py-3"
@@ -1992,11 +2091,16 @@ function ChoiceButton({
     >
       <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         <div
-          className={`whitespace-normal font-semibold text-text-primary [overflow-wrap:anywhere] ${
+          className={`flex flex-wrap items-center gap-1.5 whitespace-normal font-semibold text-text-primary [overflow-wrap:anywhere] ${
             compact ? "text-sm leading-tight" : "text-base leading-snug"
           }`}
         >
-          {choice.label}
+          <span>{choice.label}</span>
+          {selected && (
+            <span className="inline-flex items-center rounded border border-accent-brand/40 bg-surface-card px-1.5 py-0.5 text-[11px] font-semibold text-accent-brand">
+              Current
+            </span>
+          )}
         </div>
         <div
           className={`whitespace-normal text-xs text-text-secondary-strong [overflow-wrap:anywhere] ${

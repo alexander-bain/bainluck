@@ -715,3 +715,108 @@ async def test_owner_archive_unanswered_50_draft_batch_and_guards(setup, monkeyp
             assert batch_b in [b["batch_id"] for b in (await c.get(list_url)).json()["batches"]]
 
     assert db.query(RankingGrade).count() == 1
+
+
+@pytest.mark.asyncio
+async def test_revise_private_draft_grade_updates_in_place_and_keeps_guards(setup):
+    """#16314: revise=True updates an existing draft grade in place without duplicating rows
+    or altering graded_at / served_card_json; revise=False conflicts and archived batches still 409."""
+    db, _, _ = setup
+    batch = "label-drafts-revise-16314"
+    payload = invented(2)
+    payload["batch_id"] = batch
+    assert (await upload(payload)).status_code == 200
+    first_key = payload["drafts"][0]["draft_id"]
+
+    batch_arch = "label-drafts-revise-arch-50"
+    arch_payload = _fifty_drafts(batch_arch, "ra", layout="rows", source="guess")
+    assert (await upload(arch_payload)).status_code == 200
+
+    async with client("o") as c:
+        # revise=True with no prior row inserts cleanly (count == 1).
+        first = await c.post(
+            WRITE,
+            json={
+                "batch_id": batch,
+                "item_key": first_key,
+                "position": 1,
+                "answer": "great",
+                "note": "initial note",
+                "revise": True,
+            },
+        )
+        assert first.status_code == 200, first.text
+        assert first.json()["answer"] == "great"
+        assert db.query(RankingGrade).count() == 1
+        row_before = db.query(RankingGrade).filter_by(slate_id=batch, item_key=first_key).one()
+        orig_id = row_before.id
+        orig_graded_at = row_before.graded_at
+        orig_served_card = row_before.served_card_json
+
+        # Conflicting resubmit without revise=True still returns 409.
+        conflict = await c.post(
+            WRITE,
+            json={
+                "batch_id": batch,
+                "item_key": first_key,
+                "position": 1,
+                "answer": "drop",
+            },
+        )
+        assert conflict.status_code == 409
+        assert "already graded" in conflict.json()["detail"].lower()
+
+        # Revising with revise=True updates in place, preserving id, graded_at, served_card_json.
+        revised = await c.post(
+            WRITE,
+            json={
+                "batch_id": batch,
+                "item_key": first_key,
+                "position": 1,
+                "answer": "drop",
+                "note": "revised note",
+                "revise": True,
+            },
+        )
+        assert revised.status_code == 200, revised.text
+        assert revised.json()["answer"] == "drop"
+
+        db.expire_all()
+        assert db.query(RankingGrade).count() == 1
+        row_after = db.query(RankingGrade).filter_by(slate_id=batch, item_key=first_key).one()
+        assert row_after.id == orig_id
+        assert row_after.graded_at == orig_graded_at
+        assert row_after.served_card_json == orig_served_card
+        assert row_after.note == "revised note"
+
+        # Export returns exactly 1 row with the revised grade.
+        exported = (await c.get(f"{ROOT}/answers-export?batch_id={batch}")).json()
+        assert exported["count"] == 1
+        assert exported["rows"][0]["item_key"] == first_key
+        assert exported["rows"][0]["answer"] == "drop"
+
+        # Summary reflects the revised grade count without double counting.
+        summary = (await c.get(f"{ROOT}/summary?batch_id={batch}")).json()
+        assert summary["done_count"] == 1
+        assert summary["answer_counts"].get("drop") == 1
+        assert summary["answer_counts"].get("great", 0) == 0
+
+        # Detail with include_completed reflects the revised grade.
+        detail = (await c.get(f"{ROOT}/batch/{batch}?include_completed=1")).json()
+        d0 = next(it for it in detail["items"] if it["item_key"] == first_key)
+        assert d0.get("saved_answer") in (None, "drop")
+
+        # Archived batch still refuses revise=True with 409.
+        assert (await c.post(f"{ROOT}/drafts/{batch_arch}/archive")).status_code == 200
+        arch_rev = await c.post(
+            WRITE,
+            json={
+                "batch_id": batch_arch,
+                "item_key": "ra-0",
+                "position": 1,
+                "answer": "keep",
+                "revise": True,
+            },
+        )
+        assert arch_rev.status_code == 409
+        assert "archived" in arch_rev.json()["detail"].lower()
