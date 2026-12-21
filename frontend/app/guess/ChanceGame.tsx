@@ -2940,9 +2940,9 @@ export default function ChanceGame({
           player.guesses.every((g) => typeof g === "number");
         if (!pComplete) continue;
         const isUnnamed = player.name.trim().toLowerCase() === "you";
-        const targetEntryId =
-          player.entryId ??
-          (isUnnamed ? (codeMeta?.entryId ?? fallbackEntryId) : null);
+        const targetEntryId = isUnnamed
+          ? (codeMeta?.entryId ?? fallbackEntryId ?? player.entryId ?? null)
+          : (player.entryId ?? null);
         if (!targetEntryId) continue;
         const ownRow = entries.find((e) => e.entry_id === targetEntryId);
         if (!ownRow) continue;
@@ -3124,11 +3124,16 @@ export default function ChanceGame({
             targetGroupMeta?.entryId ?? (matchesSingleGroupFallback ? (effectiveLocal.boardEntryId ?? null) : null);
           const restoredEntryKey =
             targetGroupMeta?.entryKey ?? (matchesSingleGroupFallback ? (effectiveLocal.boardEntryKey ?? null) : null);
+          const restoredHere = effectiveLocal.here.map((p, idx) =>
+            idx === 0 && p.name.trim().toLowerCase() === "you"
+              ? { ...p, entryId: restoredEntryId ?? undefined }
+              : p,
+          );
           const restoredResultsGame: Game = {
             phase: "results",
             index: effectiveLocal.index,
             turn: effectiveLocal.turn,
-            here: effectiveLocal.here,
+            here: restoredHere,
             link: localLinks,
           };
           gameRef.current = restoredResultsGame;
@@ -4234,15 +4239,20 @@ export default function ChanceGame({
                   ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
                 });
                 if (finalId) {
+                  localInteractionGenRef.current += 1;
                   rememberOwnEntryIds([finalId]);
                   setSavedEntryIds((prev) => ({
                     ...prev,
                     you: finalId,
                     [finalNick.trim().toLowerCase()]: finalId,
                   }));
+                  const nextHere = gameRef.current.here.map((p, idx) =>
+                    idx === 0 ? { ...p, entryId: finalId } : p,
+                  );
+                  gameRef.current = { ...gameRef.current, here: nextHere };
                   setGame((g) => ({
                     ...g,
-                    here: g.here.map((p, idx) => (idx === 0 && !p.entryId ? { ...p, entryId: finalId } : p)),
+                    here: g.here.map((p, idx) => (idx === 0 ? { ...p, entryId: finalId } : p)),
                   }));
                 }
                 if (!isLegacyPack && gameRef.current.phase === "results") {
@@ -4758,11 +4768,12 @@ export default function ChanceGame({
           setJoinedGroups(nextJoined);
         }
         const prevMeta = groupEntriesRef.current[accountGroupCode];
+        const sameEntryMeta = prevMeta && prevMeta.entryId === accountEntryId ? prevMeta : undefined;
         const nextMeta: SavedGroupBoardEntry = {
           entryId: accountEntryId,
-          entryKey: prevMeta?.entryKey ?? null,
-          nickname: prevMeta?.nickname ?? null,
-          ...(prevMeta?.answers ? { answers: prevMeta.answers } : {}),
+          entryKey: sameEntryMeta?.entryKey ?? null,
+          nickname: sameEntryMeta?.nickname ?? null,
+          ...(sameEntryMeta?.answers ? { answers: sameEntryMeta.answers } : {}),
         };
         groupEntriesRef.current = { ...groupEntriesRef.current, [accountGroupCode]: nextMeta };
         setGroupEntries((prev) => ({ ...prev, [accountGroupCode]: nextMeta }));
@@ -4882,6 +4893,7 @@ export default function ChanceGame({
           syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${resp.daily_game.board_entry_id ?? 0}`;
           setDailyAccountSyncPending(false);
           if (
+            saveInFlightRef.current ||
             localInteractionGenRef.current !== startInteractionGen ||
             (startedOnHome && gameRef.current.phase !== "home")
           ) {
@@ -5410,6 +5422,7 @@ export default function ChanceGame({
 
   const retrySave = useCallback(() => {
     if (!groupCode || saveInFlightRef.current || saveStatusRef.current === "pack_changed") return;
+    localInteractionGenRef.current += 1;
     autoSubmittedRef.current = null;
     setSaveStatus("idle");
     setSaveError(null);
