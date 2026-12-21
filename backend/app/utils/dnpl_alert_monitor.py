@@ -437,7 +437,8 @@ local function ratchet_evidence(target, donor, cur_is_donor)
         local has_rfr = type(d_src.rejected_future_receipt_at) == 'string' and d_src.rejected_future_receipt_at ~= ''
         local has_llba = type(d_src.last_live_blend_at) == 'string' and d_src.last_live_blend_at ~= ''
         local has_ams = type(d_src.active_markets_since) == 'string' and d_src.active_markets_since ~= ''
-        if has_lf or has_rr or has_rw or has_rfl or has_rfr or has_llba or has_ams then
+        local has_asf = (d_src.active_silence_failed == true)
+        if has_lf or has_rr or has_rw or has_rfl or has_rfr or has_llba or has_ams or has_asf then
           local t_src = (type(t_sources[src]) == 'table') and t_sources[src] or {}
           local best_lf = max_iso(t_src.last_failure_at, d_src.last_failure_at)
           if best_lf ~= nil then
@@ -465,6 +466,9 @@ local function ratchet_evidence(target, donor, cur_is_donor)
           end
           if (type(t_src.active_markets_since) ~= 'string' or t_src.active_markets_since == '') and has_ams then
             t_src.active_markets_since = d_src.active_markets_since
+          end
+          if has_asf then
+            t_src.active_silence_failed = true
           end
           t_sources[src] = t_src
           changed = true
@@ -1369,6 +1373,7 @@ def _merge_acked_outage_state(
         old_rfl = cur_src.get("rejected_future_live_at")
         old_rfr = cur_src.get("rejected_future_receipt_at")
         old_llba = cur_src.get("last_live_blend_at")
+        old_asf = cur_src.get("active_silence_failed") is True
         old_oe = cur_src.get("last_observed_failure_end")
         old_oi = str(cur_src.get("last_observed_failure_id") or "")
         old_ow = cur_src.get("observed_failure_windows")
@@ -1403,6 +1408,8 @@ def _merge_acked_outage_state(
             cur_src["last_live_blend_at"] = best_llba
         else:
             cur_src.pop("last_live_blend_at", None)
+        if old_asf or inc_src.get("active_silence_failed") is True:
+            cur_src["active_silence_failed"] = True
         merged_ow = _merge_cur_and_nxt_windows(
             src,
             old_ow,
@@ -2168,7 +2175,6 @@ def _evaluate_source(
     future_live_marker_at: Optional[datetime] = None,
     active_live_markets: Optional[int] = None,
     outage_category: Optional[str] = None,
-    alert_category: Optional[str] = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     if not isinstance(src_health, dict):
         return (
@@ -2405,11 +2411,7 @@ def _evaluate_source(
 
     prev_active_silence = (
         outage_opened_at is not None
-        and (
-            outage_category == "active_market_silence"
-            or alert_category == "active_market_silence"
-            or prev_src.get("active_silence_failed") is True
-        )
+        and prev_src.get("active_silence_failed") is True
     )
     new_failure_ts: Optional[datetime] = None
     if source_stop_at is not None and stop_active:
@@ -2471,6 +2473,8 @@ def _evaluate_source(
         next_src["rejected_future_receipt_at"] = effective_rejected_future_receipt_at.isoformat()
     else:
         next_src.pop("rejected_future_receipt_at", None)
+    if active_market_silence:
+        next_src["active_silence_failed"] = True
     if effective_last_live_blend_at is not None:
         next_src["last_live_blend_at"] = effective_last_live_blend_at.isoformat()
     else:
@@ -2792,7 +2796,6 @@ def evaluate_dnpl_alert(
 
     active_markets_map = active_live_markets if isinstance(active_live_markets, dict) else {}
     prev_outage_cat = prev.get("outage_category") if prev_active else None
-    prev_alert_cat = prev.get("alert_category") if prev_active else None
     src_results: dict[str, dict[str, Any]] = {}
     next_sources: dict[str, dict[str, Any]] = {}
     for src in PREVIEW_AUTHORITY_HEALTH_SOURCES:
@@ -2807,7 +2810,6 @@ def evaluate_dnpl_alert(
             future_live_marker_at=(future_live_markers or {}).get(src),
             active_live_markets=_normalize_active_live_count(active_markets_map.get(src)),
             outage_category=prev_outage_cat if isinstance(prev_outage_cat, str) else None,
-            alert_category=prev_alert_cat if isinstance(prev_alert_cat, str) else None,
         )
         src_results[src] = res
         next_sources[src] = ns
