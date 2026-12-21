@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 
@@ -165,10 +166,42 @@ async def ping_heartbeat_fail_async(
     fallback_env_var: str | None = None,
     timeout_s: float = _DEFAULT_TIMEOUT_S,
 ) -> bool:
-    """Async wrapper running :func:`ping_heartbeat_fail` in a worker thread."""
-    return await asyncio.to_thread(
-        ping_heartbeat_fail,
-        env_var,
-        fallback_env_var=fallback_env_var,
-        timeout_s=timeout_s,
+    """Run :func:`ping_heartbeat_fail` on a dedicated daemon thread.
+
+    Avoids queueing behind a saturated default ``asyncio.to_thread`` executor
+    when an independent fail-only alert must fire during degraded shutdown.
+    """
+    raw = os.getenv(env_var, "").strip()
+    if not raw and fallback_env_var:
+        raw = os.getenv(fallback_env_var, "").strip()
+    if not raw:
+        return False
+
+    loop = asyncio.get_running_loop()
+    result_fut: asyncio.Future[bool] = loop.create_future()
+
+    def _finish(value: bool) -> None:
+        if not loop.is_closed() and not result_fut.done():
+            result_fut.set_result(value)
+
+    def _worker() -> None:
+        ok = ping_heartbeat_fail(
+            env_var,
+            fallback_env_var=fallback_env_var,
+            timeout_s=timeout_s,
+        )
+        try:
+            loop.call_soon_threadsafe(_finish, bool(ok))
+        except RuntimeError:
+            pass
+
+    thread = threading.Thread(
+        target=_worker,
+        name="heartbeat-fail-ping",
+        daemon=True,
     )
+    thread.start()
+    try:
+        return bool(await asyncio.wait_for(result_fut, timeout=max(0.05, float(timeout_s))))
+    except asyncio.TimeoutError:
+        return False

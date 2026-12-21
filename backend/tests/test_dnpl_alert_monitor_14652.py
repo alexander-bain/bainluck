@@ -21385,3 +21385,199 @@ def test_coordinator_7903444914_unpersisted_shutdown_failure_reports_independent
         assert await rcpt_inert.flush_pending_failure(timeout_s=0.5) is False
 
     asyncio.run(_run_inert())
+
+
+def test_checker_7903682848_unpersisted_alert_not_starved_by_saturated_default_executor(monkeypatch):
+    """Checker 7903682848: fail-only alert must not queue behind a saturated default executor."""
+    import asyncio
+    import concurrent.futures
+    import contextlib
+    import threading
+    import time
+
+    from app.utils import preview_receipt as pr_mod
+    from app.utils.preview_receipt import PreviewReceipt
+
+    monkeypatch.setenv(UNPERSISTED_ALERT_HEARTBEAT_ENV_VAR, "https://hb.example/err")
+
+    def _mk_snap(src: str, ts: datetime, *, err: int = 0, ref: int = 0, pub: int = 10, com: int = 5, fid: str = "") -> dict:
+        ws = ts - timedelta(seconds=60)
+        return {
+            "source": src,
+            "window_start": ws.isoformat(),
+            "window_end": ts.isoformat(),
+            "window_end_ms": int(round(ts.timestamp() * 1000)),
+            "window_s": 60.0,
+            "published": pub,
+            "committed": com,
+            "preview_errors": err,
+            "authority_refused": ref,
+            "revoked": 0,
+            "unpreviewed": 0,
+            "emitted_at": ts.isoformat(),
+            "emitted_at_ms": int(round(ts.timestamp() * 1000)),
+            "dyno": "worker-ws.1",
+            "partial": False,
+            "failure_id": fid,
+        }
+
+    class _FakeResp:
+        status = 200
+
+        def geturl(self) -> str:
+            return "https://hb.example/err/fail"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    t0 = T0.replace(microsecond=0)
+
+    async def _run_case(feed: str, kind: str, cancel_count: int) -> None:
+        loop = asyncio.get_running_loop()
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=9)
+        loop.set_default_executor(executor)
+
+        blockers_started = 0
+        blockers_lock = threading.Lock()
+        all_eight_held = threading.Event()
+        release_blockers = threading.Event()
+        write_in_ninth = threading.Event()
+        release_write = threading.Event()
+        blocker_tasks: list[asyncio.Task] = []
+        write_tasks: list[asyncio.Task] = []
+        http_calls: list[str] = []
+        attempts: list[int] = []
+
+        def _hold_slot() -> None:
+            nonlocal blockers_started
+            with blockers_lock:
+                blockers_started += 1
+                if blockers_started == 8:
+                    all_eight_held.set()
+            release_blockers.wait(timeout=5.0)
+
+        def _fake_open(req, timeout=None):
+            http_calls.append(req.full_url)
+            return _FakeResp()
+
+        async def _fake_write(snapshot, *, timeout_s=0.5):
+            attempts.append(len(attempts) + 1)
+            if len(attempts) == 1:
+                return False
+
+            def _blocked_sync_write() -> bool:
+                write_in_ninth.set()
+                release_write.wait(timeout=5.0)
+                return False
+
+            wt = asyncio.create_task(asyncio.to_thread(_blocked_sync_write))
+            write_tasks.append(wt)
+            try:
+                return bool(await asyncio.wait_for(asyncio.shield(wt), timeout=timeout_s))
+            except asyncio.TimeoutError:
+                return False
+
+        monkeypatch.setattr(hb_mod._NO_REDIRECT_OPENER, "open", _fake_open)
+        monkeypatch.setattr(pr_mod, "_write_preview_receipt_snapshot", _fake_write)
+
+        try:
+            for _ in range(8):
+                blocker_tasks.append(asyncio.create_task(asyncio.to_thread(_hold_slot)))
+            eight_deadline = time.monotonic() + 2.0
+            while not all_eight_held.is_set() and time.monotonic() < eight_deadline:
+                await asyncio.sleep(0.002)
+            assert all_eight_held.is_set(), (feed, kind, cancel_count)
+
+            rcpt = PreviewReceipt(feed, lambda: {})
+            snap = _mk_snap(
+                feed,
+                t0 + timedelta(seconds=25),
+                err=1 if kind == "preview_errors" else 0,
+                ref=1 if kind == "authority_refused" else 0,
+                pub=0 if kind == "committed_only_fallback" else 10,
+                com=5,
+                fid=f"starved-{feed}-{kind}-{cancel_count}",
+            )
+            assert await rcpt._write_tracked_snapshot(snap, timeout_s=0.5) is False
+
+            cleanup_events: list[str] = []
+
+            async def _shutdown_harness():
+                interrupted = None
+                preview_receipt = rcpt
+                preview_receipt.close()
+                _flush_fail = getattr(preview_receipt, "flush_pending_failure", None)
+                if _flush_fail is not None:
+                    _flush_deadline = time.monotonic() + 1.0
+                    _flush_task = asyncio.create_task(_flush_fail())
+                    try:
+                        await asyncio.wait_for(asyncio.shield(_flush_task), timeout=1.0)
+                    except asyncio.CancelledError as exc:
+                        interrupted = interrupted or exc
+                        while not _flush_task.done():
+                            _rem = _flush_deadline - time.monotonic()
+                            if _rem <= 0:
+                                break
+                            try:
+                                await asyncio.wait_for(asyncio.shield(_flush_task), timeout=_rem)
+                            except asyncio.TimeoutError:
+                                break
+                            except asyncio.CancelledError:
+                                continue
+                            except Exception:
+                                break
+                    except Exception:
+                        pass
+                    finally:
+                        if not _flush_task.done():
+                            _flush_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError, Exception):
+                                await _flush_task
+                cleanup_events.append("cleanup_done")
+                if interrupted is not None:
+                    raise interrupted
+
+            t_start = time.monotonic()
+            t = asyncio.create_task(_shutdown_harness())
+            # Wait briefly (non-blocking) for the 9th slot to be taken by the stalled Redis write.
+            wait_deadline = time.monotonic() + 2.0
+            while not write_in_ninth.is_set() and time.monotonic() < wait_deadline:
+                await asyncio.sleep(0.002)
+            assert write_in_ninth.is_set(), (feed, kind, cancel_count)
+
+            for _ in range(cancel_count):
+                t.cancel()
+                await asyncio.sleep(0.003)
+
+            raised_cancel = False
+            try:
+                await t
+            except asyncio.CancelledError:
+                raised_cancel = True
+            elapsed = time.monotonic() - t_start
+
+            assert raised_cancel is (cancel_count > 0), (feed, kind, cancel_count, raised_cancel)
+            assert cleanup_events == ["cleanup_done"], (feed, kind, cancel_count, cleanup_events)
+            assert elapsed < 1.15, (feed, kind, cancel_count, elapsed)
+            # Alert MUST have fired BEFORE releasing any of the 9 saturated default-executor threads.
+            assert http_calls == ["https://hb.example/err/fail"], (feed, kind, cancel_count, http_calls)
+            assert rcpt._pending_failure_snapshot is not None
+        finally:
+            release_blockers.set()
+            release_write.set()
+            await asyncio.gather(*blocker_tasks, *write_tasks, return_exceptions=True)
+            executor.shutdown(wait=True)
+
+        # Releasing the 9 blocked threads must produce zero duplicate callbacks.
+        assert http_calls == ["https://hb.example/err/fail"], (feed, kind, cancel_count, http_calls)
+
+    async def _run_matrix() -> None:
+        for feed in ("kalshi", "polymarket"):
+            for kind in ("preview_errors", "authority_refused", "committed_only_fallback"):
+                for cancel_count in (0, 5):
+                    await _run_case(feed, kind, cancel_count)
+
+    asyncio.run(_run_matrix())
