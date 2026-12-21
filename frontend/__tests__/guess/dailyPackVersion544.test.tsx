@@ -7523,7 +7523,7 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
             entry_key: "key-901",
             nickname: body.nickname || "Guest",
             group_code: code,
-            board: { group_code: code, day: PACK_DAY.id, entries: [] },
+            entries: [],
           });
         }
         return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
@@ -7605,7 +7605,7 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
                   entry_key: "key-511",
                   nickname: body.nickname || "Maya",
                   group_code: origGroup,
-                  board: { group_code: origGroup, day: PACK_DAY.id, entries: [] },
+                  entries: [],
                 });
               }
               if (holdBoardReads && replyMode === "delayed") {
@@ -7625,6 +7625,13 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
             await playTapZeroRun();
             const completedGame = loadGame(PACK_DAY);
             expect(completedGame).not.toBeNull();
+            expect(
+              loadSavedDailySubmission(
+                PACK_DAY.id,
+                buildDailySubmissionFingerprint(capturedAnswers, capturedTimes, version),
+                settleTo === "signed-in" ? "acct-load-1" : null,
+              ),
+            ).not.toBeNull();
             await act(async () => {
               root.unmount();
             });
@@ -7696,6 +7703,136 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
           }
         }
       }
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  test("RETAINED_URL_AND_EARLY_ADD_RECOVERY: restores receipt-only game with retained initialGroupCode without extra Add or save error after held read resolves", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    const postedGroups: string[] = [];
+    try {
+      const origGroup = "GRP-RET1";
+      let capturedAnswers: number[] = [];
+      let capturedTimes: number[] = [];
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: false,
+        isLoading: false,
+        user: null,
+        getToken: jest.fn(async () => null),
+      };
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/guess/groups/") && init?.method === "POST") {
+          const body = JSON.parse(String(init.body || "{}")) as { answers: number[]; step_times: number[]; nickname?: string };
+          postedGroups.push(url);
+          capturedAnswers = body.answers;
+          capturedTimes = body.step_times;
+          return mockJsonResponse(201, {
+            entry_id: 611,
+            entry_key: "key-611",
+            nickname: body.nickname || "MayaRet",
+            group_code: origGroup,
+            entries: [],
+          });
+        }
+        return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+      }) as unknown as typeof global.fetch;
+
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" />);
+      });
+      await flushUi(6);
+      await playTapZeroRun();
+      const completedGame = loadGame(PACK_DAY);
+      expect(completedGame).not.toBeNull();
+      const initialReceipt = loadSavedDailySubmission(
+        PACK_DAY.id,
+        buildDailySubmissionFingerprint(capturedAnswers, capturedTimes, "pv-a"),
+        null,
+      );
+      expect(initialReceipt).not.toBeNull();
+      await act(async () => {
+        root.unmount();
+      });
+      root = createRoot(host);
+
+      // Remount with URL retained as initialGroupCode, receipt-only saved state, and matching board read.
+      postedGroups.length = 0;
+      saveSavedDailySubmission(PACK_DAY.id, {
+        fingerprint: buildDailySubmissionFingerprint(capturedAnswers, capturedTimes, "pv-a"),
+        groupCode: origGroup,
+        entryId: 611,
+        nickname: "MayaRet",
+        packVersion: "pv-a",
+        ownerUid: null,
+      });
+      saveGame({
+        ...completedGame!,
+        groupCode: null,
+        boardEntryId: null,
+        boardNickname: null,
+        joinedGroups: [],
+        groupEntries: {},
+      });
+      let releaseRead: (() => void) | null = null;
+      let readReleased = false;
+      const readGate = new Promise<void>((resolve) => {
+        releaseRead = () => {
+          readReleased = true;
+          resolve();
+        };
+      });
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/guess/groups/") && init?.method === "POST") {
+          postedGroups.push(url);
+          return mockJsonResponse(503, { detail: "Simulated outage" });
+        }
+        if (!readReleased) {
+          await readGate;
+        }
+        return mockJsonResponse(200, {
+          group_code: origGroup,
+          day: PACK_DAY.id,
+          entries: [
+            {
+              entry_id: 611,
+              nickname: "MayaRet",
+              answers: capturedAnswers,
+              step_times: capturedTimes,
+              points: 100,
+              step_points: capturedAnswers.map(() => 10),
+              rank: 1,
+            },
+          ],
+          total_count: 1,
+          page: 1,
+          total_pages: 1,
+          me: null,
+        });
+      }) as unknown as typeof global.fetch;
+
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${origGroup}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={origGroup} />);
+      });
+      await flushUi(4);
+      // Resolve held read with matching row; restores cleanly with zero POSTs and no error.
+      if (releaseRead) (releaseRead as () => void)();
+      await flushUi(8);
+
+      expect(postedGroups).toHaveLength(0);
+      const restored = loadGame(PACK_DAY);
+      expect(restored?.groupCode).toBe(origGroup);
+      expect(restored?.boardEntryId).toBe(611);
+      expect(restored?.boardNickname).toBe("MayaRet");
+      expect(host.textContent).not.toContain("Simulated outage");
     } finally {
       nowSpy.mockRestore();
     }
