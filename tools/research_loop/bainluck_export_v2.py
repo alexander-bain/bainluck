@@ -14,6 +14,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -526,6 +527,71 @@ def verify_snapshot_manifest(gz_path: Path, manifest_path: Path) -> dict[str, An
     return manifest
 
 
+def _parse_iso_utc(raw: str | None) -> datetime.datetime:
+    if not raw or not isinstance(raw, str):
+        raise ValueError(f"Missing or invalid as_of_utc timestamp: {raw!r}")
+    text = raw.strip().replace(" ", "T", 1)
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    # PostgreSQL CURRENT_TIMESTAMP formats UTC offset as '+00' instead of '+00:00'.
+    text = re.sub(r"([+-]\d{2})$", r"\1:00", text)
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError(f"Invalid as_of_utc timestamp: {raw!r}") from exc
+    if dt.tzinfo is None:
+        raise ValueError(f"Naive as_of_utc timestamp is not allowed: {raw!r}")
+    return dt.astimezone(datetime.timezone.utc)
+
+
+def promote_verified_snapshot(
+    gz_path: Path,
+    manifest_path: Path,
+    current_dir: Path,
+) -> dict[str, Any]:
+    """Verify a candidate snapshot and atomically promote it if strictly newer.
+
+    Refuses older, equal-timestamp, incomplete, or corrupt candidates while
+    leaving any existing valid snapshot in ``current_dir`` untouched.
+    """
+    candidate = verify_snapshot_manifest(gz_path, manifest_path)
+    candidate_as_of = _parse_iso_utc(candidate.get("as_of_utc"))
+
+    current_manifest_path = current_dir / "current.manifest.json"
+    if current_manifest_path.exists():
+        existing_raw = json.loads(current_manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(existing_raw, dict) or not existing_raw.get("output_file"):
+            raise ValueError("Existing current.manifest.json is invalid.")
+        existing_gz_path = current_dir / str(existing_raw["output_file"])
+        existing = verify_snapshot_manifest(existing_gz_path, current_manifest_path)
+        existing_as_of = _parse_iso_utc(existing.get("as_of_utc"))
+        if candidate_as_of <= existing_as_of:
+            raise ValueError(
+                f"Candidate snapshot ({candidate_as_of.isoformat()}) is not newer "
+                f"than current promoted snapshot ({existing_as_of.isoformat()})."
+            )
+
+    current_dir.mkdir(parents=True, exist_ok=True)
+    dest_gz = current_dir / gz_path.name
+    tmp_gz = current_dir / f".{gz_path.name}.tmp"
+    tmp_manifest = current_dir / ".current.manifest.json.tmp"
+    try:
+        shutil.copy2(gz_path, tmp_gz)
+        os.replace(tmp_gz, dest_gz)
+        tmp_manifest.write_text(
+            json.dumps(candidate, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp_manifest, current_manifest_path)
+    except BaseException:
+        tmp_gz.unlink(missing_ok=True)
+        tmp_manifest.unlink(missing_ok=True)
+        raise
+
+    promoted = verify_snapshot_manifest(dest_gz, current_manifest_path)
+    return {**promoted, "promoted_manifest_file": str(current_manifest_path)}
+
+
 def run_export(
     output_dir: Path | None = None,
     *,
@@ -533,6 +599,7 @@ def run_export(
     database_url: str | None = None,
     csv_exporter: Callable[[Path], Path] | None = None,
     now_utc: datetime.datetime | None = None,
+    promote_to: Path | None = None,
 ) -> dict[str, Any]:
     os.umask(0o077)
     folder = (output_dir or Path(__file__).resolve().parent).resolve()
@@ -563,8 +630,18 @@ def run_export(
         "sqlite_sha256": sqlite_sha256,
     }
     manifest_path = write_manifest(dest_gz, manifest)
-    manifest["manifest_file"] = str(manifest_path)
-    return manifest
+    try:
+        verify_snapshot_manifest(dest_gz, manifest_path)
+    except BaseException:
+        dest_gz.unlink(missing_ok=True)
+        manifest_path.unlink(missing_ok=True)
+        raise
+
+    result = {**manifest, "manifest_file": str(manifest_path)}
+    if promote_to is not None:
+        promoted = promote_verified_snapshot(dest_gz, manifest_path, promote_to)
+        result["promoted_manifest_file"] = promoted["promoted_manifest_file"]
+    return result
 
 
 def main() -> None:

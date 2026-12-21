@@ -373,6 +373,104 @@ def test_offline_csv_pack_verify_and_atomize_parity(tmp_path: Path) -> None:
         exp.verify_snapshot_manifest(bad_gz, manifest_path)
 
 
+def _rows_with_as_of(as_of: str) -> list[list[str]]:
+    return [[as_of, *row[1:]] for row in _invented_csv_rows()]
+
+
+def test_promote_verified_snapshot_refuses_older_equal_and_corrupt(
+    tmp_path: Path,
+) -> None:
+    current_dir = tmp_path / "current"
+
+    # 1. Valid snapshot at 12:00Z promotes cleanly via run_export(promote_to=...).
+    dir_12 = tmp_path / "run_12"
+    m12 = exp.run_export(
+        dir_12,
+        csv_exporter=lambda w: _write_csv(
+            w / "market_rows.csv", _rows_with_as_of("2020-01-15 12:00:00+00")
+        ),
+        now_utc=datetime.datetime(2020, 1, 15, 12, 0, 0, tzinfo=datetime.timezone.utc),
+        promote_to=current_dir,
+    )
+    current_manifest = current_dir / "current.manifest.json"
+    assert Path(m12["promoted_manifest_file"]) == current_manifest
+    saved_manifest_12 = current_manifest.read_text(encoding="utf-8")
+    saved_gz_12 = current_dir / m12["output_file"]
+    saved_gz_12_bytes = saved_gz_12.read_bytes()
+
+    # 2. Older valid snapshot (11:00Z) is refused; current stays untouched.
+    dir_11 = tmp_path / "run_11"
+    m11 = exp.run_export(
+        dir_11,
+        csv_exporter=lambda w: _write_csv(
+            w / "market_rows.csv", _rows_with_as_of("2020-01-15T11:00:00Z")
+        ),
+        now_utc=datetime.datetime(2020, 1, 15, 11, 0, 0, tzinfo=datetime.timezone.utc),
+    )
+    with pytest.raises(ValueError, match="not newer"):
+        exp.promote_verified_snapshot(
+            dir_11 / m11["output_file"], Path(m11["manifest_file"]), current_dir
+        )
+    assert current_manifest.read_text(encoding="utf-8") == saved_manifest_12
+    assert saved_gz_12.read_bytes() == saved_gz_12_bytes
+
+    # 3. Equal-timestamp snapshot (12:00Z) is refused; current stays untouched.
+    with pytest.raises(ValueError, match="not newer"):
+        exp.promote_verified_snapshot(
+            dir_12 / m12["output_file"], Path(m12["manifest_file"]), current_dir
+        )
+    assert current_manifest.read_text(encoding="utf-8") == saved_manifest_12
+    assert saved_gz_12.read_bytes() == saved_gz_12_bytes
+
+    # 4. Newer snapshot with truncated archive is refused; current stays untouched.
+    dir_13 = tmp_path / "run_13"
+    m13 = exp.run_export(
+        dir_13,
+        csv_exporter=lambda w: _write_csv(
+            w / "market_rows.csv", _rows_with_as_of("2020-01-15T13:00:00+00:00")
+        ),
+        now_utc=datetime.datetime(2020, 1, 15, 13, 0, 0, tzinfo=datetime.timezone.utc),
+    )
+    trunc_gz = tmp_path / "trunc.sqlite.gz"
+    trunc_gz.write_bytes((dir_13 / m13["output_file"]).read_bytes()[:-4])
+    with pytest.raises(ValueError, match="Archive size mismatch"):
+        exp.promote_verified_snapshot(trunc_gz, Path(m13["manifest_file"]), current_dir)
+    assert current_manifest.read_text(encoding="utf-8") == saved_manifest_12
+    assert saved_gz_12.read_bytes() == saved_gz_12_bytes
+
+    # 5. Newer snapshot with tampered manifest count is refused; current stays untouched.
+    bad_m13 = tmp_path / "bad_13.manifest.json"
+    bad_data = json.loads(Path(m13["manifest_file"]).read_text(encoding="utf-8"))
+    bad_data["total_markets"] = 999
+    bad_m13.write_text(json.dumps(bad_data), encoding="utf-8")
+    with pytest.raises(ValueError, match="Coverage table"):
+        exp.promote_verified_snapshot(dir_13 / m13["output_file"], bad_m13, current_dir)
+    assert current_manifest.read_text(encoding="utf-8") == saved_manifest_12
+    assert saved_gz_12.read_bytes() == saved_gz_12_bytes
+
+    # 6. Incomplete CSV passed to run_export(promote_to=...) fails before replacing current.
+    incomplete_rows = _rows_with_as_of("2020-01-15T14:00:00+00:00")[:-2]
+    with pytest.raises(ValueError, match="Incomplete export"):
+        exp.run_export(
+            tmp_path / "run_14_bad",
+            csv_exporter=lambda w: _write_csv(w / "market_rows.csv", incomplete_rows),
+            now_utc=datetime.datetime(2020, 1, 15, 14, 0, 0, tzinfo=datetime.timezone.utc),
+            promote_to=current_dir,
+        )
+    assert current_manifest.read_text(encoding="utf-8") == saved_manifest_12
+    assert saved_gz_12.read_bytes() == saved_gz_12_bytes
+
+    # 7. Strictly newer valid snapshot (13:00Z) replaces current cleanly and verifies.
+    promoted = exp.promote_verified_snapshot(
+        dir_13 / m13["output_file"], Path(m13["manifest_file"]), current_dir
+    )
+    assert promoted["as_of_utc"] == "2020-01-15T13:00:00+00:00"
+    verified = exp.verify_snapshot_manifest(
+        current_dir / m13["output_file"], current_manifest
+    )
+    assert verified["as_of_utc"] == "2020-01-15T13:00:00+00:00"
+
+
 def test_verify_snapshot_manifest_refuses_missing_v2_column(tmp_path: Path) -> None:
     sqlite_path = tmp_path / "old_v1.sqlite"
     with closing(sqlite3.connect(str(sqlite_path))) as db:
