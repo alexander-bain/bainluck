@@ -47,6 +47,8 @@ export interface SavedGame {
   groupCode?: string | null;
   joinedGroups?: string[];
   groupEntries?: Record<string, SavedGroupBoardEntry>;
+  groupEntriesByOwner?: Record<string, Record<string, SavedGroupBoardEntry>>;
+  resultOwnerUid?: string | null;
   refusedBoardName?: RefusedBoardName | null;
   boardNickname?: string | null;
   boardEntryId?: number | null;
@@ -492,6 +494,46 @@ export function loadGame(pack: GamePack): SavedGame | null {
       typeof raw.boardEntryKey === "string" && raw.boardEntryKey.trim()
         ? raw.boardEntryKey.trim()
         : null;
+    const parseSavedGroupEntry = (entry: Record<string, unknown>): SavedGroupBoardEntry => {
+      const entryId =
+        typeof entry.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0
+          ? entry.entryId
+          : null;
+      const entryKey =
+        typeof entry.entryKey === "string" && entry.entryKey.trim()
+          ? entry.entryKey.trim()
+          : null;
+      const nickname =
+        typeof entry.nickname === "string" && entry.nickname.trim()
+          ? entry.nickname.trim().slice(0, 12)
+          : null;
+      const answers = Array.isArray(entry.answers)
+        ? entry.answers.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+        : undefined;
+      let playerEntryIds: Record<string, number> | undefined;
+      if (entry.playerEntryIds && typeof entry.playerEntryIds === "object" && !Array.isArray(entry.playerEntryIds)) {
+        const map = new Map<string, number>();
+        for (const [pk, pv] of Object.entries(entry.playerEntryIds as Record<string, unknown>)) {
+          if (!pk || UNSAFE_GROUP_RECORD_KEYS.has(pk)) continue;
+          if (typeof pv === "number" && Number.isInteger(pv) && pv > 0) {
+            map.set(pk, pv);
+          }
+        }
+        if (map.size > 0) playerEntryIds = Object.fromEntries(map);
+      }
+      const ownerUid =
+        typeof entry.ownerUid === "string" && entry.ownerUid.trim()
+          ? entry.ownerUid.trim()
+          : undefined;
+      return {
+        entryId,
+        entryKey,
+        nickname,
+        ...(answers && answers.length > 0 ? { answers } : {}),
+        ...(playerEntryIds ? { playerEntryIds } : {}),
+        ...(ownerUid ? { ownerUid } : {}),
+      };
+    };
     const rawGroupEntries =
       raw.groupEntries && typeof raw.groupEntries === "object"
         ? (raw.groupEntries as Record<string, Record<string, unknown>>)
@@ -500,46 +542,30 @@ export function loadGame(pack: GamePack): SavedGame | null {
     if (rawGroupEntries) {
       for (const [gCode, entry] of Object.entries(rawGroupEntries)) {
         if (!gCode || UNSAFE_GROUP_RECORD_KEYS.has(gCode) || !entry || typeof entry !== "object") continue;
-        const entryId =
-          typeof entry.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0
-            ? entry.entryId
-            : null;
-        const entryKey =
-          typeof entry.entryKey === "string" && entry.entryKey.trim()
-            ? entry.entryKey.trim()
-            : null;
-        const nickname =
-          typeof entry.nickname === "string" && entry.nickname.trim()
-            ? entry.nickname.trim().slice(0, 12)
-            : null;
-        const answers = Array.isArray(entry.answers)
-          ? entry.answers.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
-          : undefined;
-        let playerEntryIds: Record<string, number> | undefined;
-        if (entry.playerEntryIds && typeof entry.playerEntryIds === "object" && !Array.isArray(entry.playerEntryIds)) {
-          const map = new Map<string, number>();
-          for (const [pk, pv] of Object.entries(entry.playerEntryIds as Record<string, unknown>)) {
-            if (!pk || UNSAFE_GROUP_RECORD_KEYS.has(pk)) continue;
-            if (typeof pv === "number" && Number.isInteger(pv) && pv > 0) {
-              map.set(pk, pv);
-            }
-          }
-          if (map.size > 0) playerEntryIds = Object.fromEntries(map);
-        }
-        const ownerUid =
-          typeof entry.ownerUid === "string" && entry.ownerUid.trim()
-            ? entry.ownerUid.trim()
-            : undefined;
-        groupEntryMap.set(gCode, {
-          entryId,
-          entryKey,
-          nickname,
-          ...(answers && answers.length > 0 ? { answers } : {}),
-          ...(playerEntryIds ? { playerEntryIds } : {}),
-          ...(ownerUid ? { ownerUid } : {}),
-        });
+        groupEntryMap.set(gCode, parseSavedGroupEntry(entry));
       }
     }
+    const rawByOwner =
+      raw.groupEntriesByOwner && typeof raw.groupEntriesByOwner === "object" && !Array.isArray(raw.groupEntriesByOwner)
+        ? (raw.groupEntriesByOwner as Record<string, unknown>)
+        : null;
+    const byOwnerEntries: Array<[string, Record<string, SavedGroupBoardEntry>]> = [];
+    if (rawByOwner) {
+      for (const [ownerKey, bucket] of Object.entries(rawByOwner)) {
+        if (!ownerKey || UNSAFE_GROUP_RECORD_KEYS.has(ownerKey) || !bucket || typeof bucket !== "object" || Array.isArray(bucket)) continue;
+        const inner = new Map<string, SavedGroupBoardEntry>();
+        for (const [gCode, entry] of Object.entries(bucket as Record<string, unknown>)) {
+          if (!gCode || UNSAFE_GROUP_RECORD_KEYS.has(gCode) || !entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+          inner.set(gCode, parseSavedGroupEntry(entry as Record<string, unknown>));
+        }
+        if (inner.size > 0) byOwnerEntries.push([ownerKey, Object.fromEntries(inner)]);
+      }
+    }
+    const groupEntriesByOwner = byOwnerEntries.length > 0 ? Object.fromEntries(byOwnerEntries) : undefined;
+    const resultOwnerUid =
+      typeof raw.resultOwnerUid === "string" && raw.resultOwnerUid.trim()
+        ? raw.resultOwnerUid.trim()
+        : null;
     if (
       groupCode &&
       !UNSAFE_GROUP_RECORD_KEYS.has(groupCode) &&
@@ -593,6 +619,8 @@ export function loadGame(pack: GamePack): SavedGame | null {
       groupCode,
       joinedGroups,
       ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),
+      ...(groupEntriesByOwner ? { groupEntriesByOwner } : {}),
+      ...(resultOwnerUid ? { resultOwnerUid } : {}),
       ...(refusedBoardName ? { refusedBoardName } : {}),
       boardNickname,
       boardEntryId,

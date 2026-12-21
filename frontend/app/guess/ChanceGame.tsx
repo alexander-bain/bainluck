@@ -2499,8 +2499,22 @@ export default function ChanceGame({
   const [hydratedFromAccount, setHydratedFromAccount] = useState(false);
   const hydratedFromAccountRef = useRef(false);
   hydratedFromAccountRef.current = hydratedFromAccount;
+  const [resultOwnerUid, setResultOwnerUid] = useState<string | null>(null);
   const resultOwnerUidRef = useRef<string | null>(null);
+  const ownerGroupEntriesRef = useRef<Record<string, Record<string, SavedGroupBoardEntry>>>({});
   const inFlightSaveOwnerRef = useRef<string | null>(null);
+  const [accountSyncError, setAccountSyncError] = useState<string | null>(null);
+  const [accountHydrateTick, setAccountHydrateTick] = useState(0);
+  const rememberOwnedGroupReceipt = useCallback(
+    (ownerUid: string, code: string, entry: SavedGroupBoardEntry) => {
+      if (!ownerUid || !code || ownerUid === "__proto__" || ownerUid === "constructor" || ownerUid === "prototype") return;
+      const prevMap = new Map(Object.entries(ownerGroupEntriesRef.current));
+      const prevBucket = prevMap.get(ownerUid) ?? {};
+      prevMap.set(ownerUid, withSavedGroupBoardEntry(prevBucket, code, { ...entry, ownerUid }));
+      ownerGroupEntriesRef.current = Object.fromEntries(prevMap);
+    },
+    [],
+  );
   const [accountHydrateDone, setAccountHydrateDone] = useState(false);
   const [accountStreak, setAccountStreak] = useState<number>(0);
   const [myStats, setMyStats] = useState<GuessUserStatsResponse | null>(null);
@@ -2863,6 +2877,8 @@ export default function ChanceGame({
           groupCode: groupCodeRef.current,
           joinedGroups: joinedGroupsRef.current,
           groupEntries: groupEntriesRef.current,
+          ...(Object.keys(ownerGroupEntriesRef.current).length > 0 ? { groupEntriesByOwner: ownerGroupEntriesRef.current } : {}),
+          ...(resultOwnerUidRef.current ? { resultOwnerUid: resultOwnerUidRef.current } : {}),
           boardNickname: boardNicknameRef.current,
           boardEntryId: boardEntryIdRef.current,
           boardEntryKey: boardEntryKeyRef.current,
@@ -3140,6 +3156,16 @@ export default function ChanceGame({
     joinedGroupsRef.current = priorJoined;
     setGroupEntries(restoredGroupEntries);
     groupEntriesRef.current = restoredGroupEntries;
+    const restoredByOwner = new Map<string, Record<string, SavedGroupBoardEntry>>(
+      Object.entries(effectiveLocal?.groupEntriesByOwner ?? {}),
+    );
+    for (const [gCode, entry] of Object.entries(restoredGroupEntries)) {
+      if (entry.ownerUid) {
+        const prevBucket = restoredByOwner.get(entry.ownerUid) ?? {};
+        restoredByOwner.set(entry.ownerUid, withSavedGroupBoardEntry(prevBucket, gCode, entry));
+      }
+    }
+    ownerGroupEntriesRef.current = Object.fromEntries(restoredByOwner);
     const fallbackOwnedEntry = effectiveLocalGroupCode
       ? restoredGroupEntries[effectiveLocalGroupCode]
       : Object.values(restoredGroupEntries).find(
@@ -3148,7 +3174,9 @@ export default function ChanceGame({
             (e.entryId === effectiveLocal?.boardEntryId ||
               (effectiveLocal?.here[0]?.entryId && e.entryId === effectiveLocal.here[0].entryId)),
         );
-    resultOwnerUidRef.current = fallbackOwnedEntry?.ownerUid ?? null;
+    const restoredResultOwner = effectiveLocal?.resultOwnerUid ?? fallbackOwnedEntry?.ownerUid ?? null;
+    resultOwnerUidRef.current = restoredResultOwner;
+    setResultOwnerUid(restoredResultOwner);
     setShowStartBoard(false);
     setSendNameAsked(hasAnsweredSendNameAsk());
 
@@ -3296,6 +3324,7 @@ export default function ChanceGame({
       }
     } else {
       resultOwnerUidRef.current = null;
+      setResultOwnerUid(null);
       playedPackVersionRef.current = normalizePackVersion(packVersion);
       setLinkSenderName(urlSender);
       setLinkSenderEntryId(urlSenderEntryId);
@@ -3358,6 +3387,8 @@ export default function ChanceGame({
           groupCode: pendingJoinBoard || unconfirmedResultsGroup ? (joinedGroups[0] ?? null) : groupCode,
           joinedGroups,
           groupEntries,
+          ...(Object.keys(ownerGroupEntriesRef.current).length > 0 ? { groupEntriesByOwner: ownerGroupEntriesRef.current } : {}),
+          ...(resultOwnerUid ? { resultOwnerUid } : {}),
           ...(refusedBoardName ? { refusedBoardName } : {}),
           boardNickname,
           boardEntryId,
@@ -3370,7 +3401,7 @@ export default function ChanceGame({
     } else {
       setBrowserSaved(false);
     }
-  }, [game, pack.id, packChanged, groupCode, joinedGroups, groupEntries, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId]);
+  }, [game, pack.id, packChanged, groupCode, joinedGroups, groupEntries, resultOwnerUid, refusedBoardName, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId]);
 
   const card: PackCard = pack.cards[Math.min(game.index, total - 1)];
   const step = stepOf(pack, Math.min(game.index, total - 1));
@@ -4276,6 +4307,8 @@ export default function ChanceGame({
             groupCode: code,
             joinedGroups: nextJoined,
             groupEntries: groupEntriesRef.current,
+            ...(Object.keys(ownerGroupEntriesRef.current).length > 0 ? { groupEntriesByOwner: ownerGroupEntriesRef.current } : {}),
+            ...(resultOwnerUidRef.current ? { resultOwnerUid: resultOwnerUidRef.current } : {}),
             boardNickname: boardNicknameRef.current,
             boardEntryId: boardEntryIdRef.current,
             boardEntryKey: boardEntryKeyRef.current,
@@ -4386,6 +4419,9 @@ export default function ChanceGame({
                 const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, nextGroupMeta);
                 groupEntriesRef.current = nextGroupEntries;
                 setGroupEntries(nextGroupEntries);
+                if (startOwnerUid) {
+                  rememberOwnedGroupReceipt(startOwnerUid, code, nextGroupMeta);
+                }
                 setBoardNickname(finalNick);
                 boardNicknameRef.current = finalNick;
                 setBoardEntryId(finalId);
@@ -4428,6 +4464,8 @@ export default function ChanceGame({
                     groupCode: code,
                     joinedGroups: nextJoined,
                     groupEntries: nextGroupEntries,
+                    ...(Object.keys(ownerGroupEntriesRef.current).length > 0 ? { groupEntriesByOwner: ownerGroupEntriesRef.current } : {}),
+                    ...(resultOwnerUidRef.current ? { resultOwnerUid: resultOwnerUidRef.current } : {}),
                     boardNickname: finalNick,
                     boardEntryId: finalId,
                     boardEntryKey: preservedKey,
@@ -4554,6 +4592,9 @@ export default function ChanceGame({
               const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, nextGroupMeta);
               groupEntriesRef.current = nextGroupEntries;
               setGroupEntries(nextGroupEntries);
+              if (startOwnerUid) {
+                rememberOwnedGroupReceipt(startOwnerUid, code, nextGroupMeta);
+              }
               if (isPrimaryPlayer) {
                 setBoardEntryId(savedEntryId);
                 boardEntryIdRef.current = savedEntryId;
@@ -4595,6 +4636,8 @@ export default function ChanceGame({
                 groupCode: groupCodeRef.current ?? code,
                 joinedGroups: joinedGroupsRef.current,
                 groupEntries: groupEntriesRef.current,
+                ...(Object.keys(ownerGroupEntriesRef.current).length > 0 ? { groupEntriesByOwner: ownerGroupEntriesRef.current } : {}),
+                ...(resultOwnerUidRef.current ? { resultOwnerUid: resultOwnerUidRef.current } : {}),
                 boardNickname: boardNicknameRef.current,
                 boardEntryId: boardEntryIdRef.current,
                 boardEntryKey: boardEntryKeyRef.current,
@@ -4915,6 +4958,7 @@ export default function ChanceGame({
   useEffect(() => {
     if (isLegacyPack || !pendingJoinBoard || !groupCode || storedEntries.length === 0) return;
     const codeSavedMeta = groupEntries[groupCode];
+    const matchedEntries: Array<{ local: PlayerEntry; server: PlayerEntry }> = [];
     const allStored =
       game.here.length > 0 &&
       game.here.every((p) => {
@@ -4936,13 +4980,85 @@ export default function ChanceGame({
         });
         if (!match || !match.guesses.every((val, idx) => val === p.guesses[idx])) return false;
         if (storedEntryConflictsWithLocal(match, p)) return false;
+        matchedEntries.push({ local: p, server: match });
         return true;
       });
     if (allStored) {
-      setJoinedGroups((prev) => (prev.includes(groupCode) ? prev : [...prev, groupCode]));
+      const nextPlayerEntryIds: Record<string, number> = {
+        ...(codeSavedMeta?.playerEntryIds ?? {}),
+      };
+      const discoveredIds: number[] = [];
+      let nextPrimaryId = codeSavedMeta?.entryId ?? boardEntryIdRef.current ?? null;
+      let nextPrimaryNick = codeSavedMeta?.nickname ?? boardNicknameRef.current ?? null;
+      const nextHere = gameRef.current.here.map((p, idx) => {
+        const found = matchedEntries.find((m) => m.local === p);
+        const serverId = found?.server.entryId;
+        if (typeof serverId === "number" && Number.isInteger(serverId) && serverId > 0) {
+          const pKey = p.name.trim().toLowerCase();
+          nextPlayerEntryIds[pKey] = serverId;
+          discoveredIds.push(serverId);
+          if (idx === 0) {
+            nextPrimaryId = serverId;
+            if (!nextPrimaryNick && found?.server.name) {
+              nextPrimaryNick = found.server.name;
+            }
+          }
+          return { ...p, entryId: serverId };
+        }
+        return p;
+      });
+      if (discoveredIds.length > 0) {
+        rememberOwnEntryIds(discoveredIds);
+        const nextGroupMeta: SavedGroupBoardEntry = {
+          entryId: nextPrimaryId,
+          entryKey: codeSavedMeta?.entryKey ?? null,
+          nickname: nextPrimaryNick,
+          ...(codeSavedMeta?.answers ? { answers: codeSavedMeta.answers } : {}),
+          ...(Object.keys(nextPlayerEntryIds).length > 0 ? { playerEntryIds: nextPlayerEntryIds } : {}),
+          ...(codeSavedMeta?.ownerUid ? { ownerUid: codeSavedMeta.ownerUid } : {}),
+        };
+        const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, groupCode, nextGroupMeta);
+        groupEntriesRef.current = nextGroupEntries;
+        setGroupEntries(nextGroupEntries);
+        if (nextGroupMeta.ownerUid) {
+          rememberOwnedGroupReceipt(nextGroupMeta.ownerUid, groupCode, nextGroupMeta);
+        }
+        if (nextPrimaryId) {
+          setBoardEntryId(nextPrimaryId);
+          boardEntryIdRef.current = nextPrimaryId;
+        }
+        if (nextPrimaryNick) {
+          setBoardNickname(nextPrimaryNick);
+          boardNicknameRef.current = nextPrimaryNick;
+        }
+        gameRef.current = { ...gameRef.current, here: nextHere };
+        setGame((g) => ({ ...g, here: nextHere }));
+      }
+      const nextJoined = joinedGroupsRef.current.includes(groupCode)
+        ? joinedGroupsRef.current
+        : [...joinedGroupsRef.current, groupCode];
+      joinedGroupsRef.current = nextJoined;
+      setJoinedGroups(nextJoined);
+      if (!isLegacyPack && gameRef.current.phase === "results") {
+        saveGame({
+          packId: pack.id,
+          ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
+          groupCode,
+          joinedGroups: nextJoined,
+          groupEntries: groupEntriesRef.current,
+          ...(Object.keys(ownerGroupEntriesRef.current).length > 0 ? { groupEntriesByOwner: ownerGroupEntriesRef.current } : {}),
+          ...(resultOwnerUidRef.current ? { resultOwnerUid: resultOwnerUidRef.current } : {}),
+          boardNickname: boardNicknameRef.current,
+          boardEntryId: boardEntryIdRef.current,
+          boardEntryKey: boardEntryKeyRef.current,
+          linkSenderName,
+          linkSenderEntryId,
+          ...gameRef.current,
+        });
+      }
       setPendingJoinBoard(false);
     }
-  }, [isLegacyPack, pendingJoinBoard, groupCode, groupEntries, boardEntryId, boardNickname, storedEntries, game.here, pack, storedEntryConflictsWithLocal]);
+  }, [isLegacyPack, pendingJoinBoard, groupCode, groupEntries, boardEntryId, boardNickname, storedEntries, game.here, pack, storedEntryConflictsWithLocal, rememberOwnEntryIds, rememberOwnedGroupReceipt, linkSenderName, linkSenderEntryId]);
 
   useEffect(() => {
     if (!hydrated || isLegacyPack || !auth || auth.isLoading) return;
@@ -4956,6 +5072,7 @@ export default function ChanceGame({
     const startInteractionGen = localInteractionGenRef.current;
     const startedOnHome = gameRef.current.phase === "home";
     setAccountHydrateDone(false);
+    setAccountSyncError(null);
 
     const applyAccountDaily = (synced: NonNullable<Awaited<ReturnType<typeof fetchMyGuessGames>>>["daily_game"]) => {
       if (!synced) return;
@@ -5009,7 +5126,14 @@ export default function ChanceGame({
       const activeGroupCode = groupCodeRef.current || initialGroupCodeRef.current || null;
       const accountGroupCode = hydratedDaily.groupCode;
       const accountEntryId = hydratedDaily.boardEntryId;
-      const existingActiveMeta = activeGroupCode ? groupEntriesRef.current[activeGroupCode] : undefined;
+      const activeCurrentMeta = activeGroupCode ? groupEntriesRef.current[activeGroupCode] : undefined;
+      const activeOwnedBackup = activeGroupCode
+        ? (ownerGroupEntriesRef.current[authUserKey]?.[activeGroupCode] ?? null)
+        : null;
+      const existingActiveMeta =
+        activeCurrentMeta?.ownerUid === authUserKey
+          ? activeCurrentMeta
+          : (activeOwnedBackup ?? activeCurrentMeta);
       const sameAccountIndependentReceipt = Boolean(
         activeGroupCode &&
           existingActiveMeta &&
@@ -5034,6 +5158,8 @@ export default function ChanceGame({
         inFlightSaveOwnerRef.current = null;
       }
       resultOwnerUidRef.current = authUserKey;
+      setResultOwnerUid(authUserKey);
+      setAccountSyncError(null);
       hydratedFromAccountRef.current = true;
       setHydratedFromAccount(true);
       setSaved(null);
@@ -5045,7 +5171,10 @@ export default function ChanceGame({
           setJoinedGroups(nextJoined);
         }
         const prevMeta = groupEntriesRef.current[accountGroupCode];
-        const sameEntryMeta = prevMeta && prevMeta.entryId === accountEntryId ? prevMeta : undefined;
+        const ownedBackupMeta = ownerGroupEntriesRef.current[authUserKey]?.[accountGroupCode];
+        const sameEntryMeta =
+          (prevMeta && prevMeta.entryId === accountEntryId && (!prevMeta.ownerUid || prevMeta.ownerUid === authUserKey) ? prevMeta : undefined) ??
+          (ownedBackupMeta && ownedBackupMeta.entryId === accountEntryId ? ownedBackupMeta : undefined);
         const nextMeta: SavedGroupBoardEntry = {
           entryId: accountEntryId,
           entryKey: sameEntryMeta?.entryKey ?? null,
@@ -5056,8 +5185,11 @@ export default function ChanceGame({
         };
         groupEntriesRef.current = { ...groupEntriesRef.current, [accountGroupCode]: nextMeta };
         setGroupEntries((prev) => ({ ...prev, [accountGroupCode]: nextMeta }));
+        rememberOwnedGroupReceipt(authUserKey, accountGroupCode, nextMeta);
       }
-      if (sameAccountIndependentReceipt && activeGroupCode) {
+      if (sameAccountIndependentReceipt && activeGroupCode && existingActiveMeta) {
+        groupEntriesRef.current = withSavedGroupBoardEntry(groupEntriesRef.current, activeGroupCode, existingActiveMeta);
+        setGroupEntries((prev) => withSavedGroupBoardEntry(prev, activeGroupCode, existingActiveMeta));
         savedKeysRef.current.add(`${activeGroupCode}:you`);
         if (!joinedGroupsRef.current.includes(activeGroupCode)) {
           const nextJoined = [...joinedGroupsRef.current, activeGroupCode];
@@ -5083,6 +5215,10 @@ export default function ChanceGame({
             setJoinedGroups(prunedJoined);
           }
           if (activeGroupCode in groupEntriesRef.current) {
+            const doomed = groupEntriesRef.current[activeGroupCode];
+            if (doomed?.ownerUid) {
+              rememberOwnedGroupReceipt(doomed.ownerUid, activeGroupCode, doomed);
+            }
             const prunedEntries = { ...groupEntriesRef.current };
             delete prunedEntries[activeGroupCode];
             groupEntriesRef.current = prunedEntries;
@@ -5191,7 +5327,13 @@ export default function ChanceGame({
           includeAnswers: true,
           getToken: auth.getToken,
         });
-        if (cancelled || !resp) return;
+        if (cancelled) return;
+        if (!resp) {
+          if (resultOwnerUidRef.current !== null && resultOwnerUidRef.current !== authUserKey) {
+            setAccountSyncError("Could not load your saved game right now. Please try again.");
+          }
+          return;
+        }
         setAccountStreak(resp.daily_streak ?? 0);
         if (resp.daily_played && resp.daily_game) {
           syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${resp.daily_game.board_entry_id ?? 0}`;
@@ -5216,6 +5358,37 @@ export default function ChanceGame({
           return;
         }
         const currentGame = gameRef.current;
+        if (
+          resultOwnerUidRef.current !== null &&
+          resultOwnerUidRef.current !== authUserKey
+        ) {
+          const freshHome: Game = {
+            phase: "home",
+            index: 0,
+            turn: 0,
+            here: [emptyEntry(pack, "You", "here")],
+            link: currentGame.link,
+          };
+          resultOwnerUidRef.current = null;
+          setResultOwnerUid(null);
+          hydratedFromAccountRef.current = false;
+          setHydratedFromAccount(false);
+          setSaved(null);
+          pendingJoinBoardRef.current = false;
+          setPendingJoinBoard(false);
+          setBoardEntryId(null);
+          boardEntryIdRef.current = null;
+          setBoardEntryKey(null);
+          boardEntryKeyRef.current = null;
+          setBoardNickname(null);
+          boardNicknameRef.current = null;
+          setSaveStatus("idle");
+          setSaveError(null);
+          setAccountSyncError(null);
+          gameRef.current = freshHome;
+          setGame(freshHome);
+          return;
+        }
         const primary = currentGame.here[0];
         if (
           currentGame.phase === "results" &&
@@ -5267,6 +5440,13 @@ export default function ChanceGame({
         }
       } catch {
         // Offline or auth error: local game and board stay playable cleanly.
+        if (
+          !cancelled &&
+          resultOwnerUidRef.current !== null &&
+          resultOwnerUidRef.current !== authUserKey
+        ) {
+          setAccountSyncError("Could not load your saved game right now. Please try again.");
+        }
       } finally {
         if (!cancelled) setAccountHydrateDone(true);
       }
@@ -5275,7 +5455,7 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [hydrated, isLegacyPack, auth, authUserKey, pack, packVersion, loadBoard, refreshAccountStreak, refreshMyStats, rememberOwnEntryIds, hasGroupBoardDisagreement, markPackChanged]);
+  }, [hydrated, isLegacyPack, auth, authUserKey, pack, packVersion, loadBoard, refreshAccountStreak, refreshMyStats, rememberOwnEntryIds, rememberOwnedGroupReceipt, hasGroupBoardDisagreement, markPackChanged, accountHydrateTick]);
 
   useEffect(() => {
     if (isLegacyPack || !auth?.isAuthenticated || !authUserKey) {
@@ -6946,29 +7126,53 @@ export default function ChanceGame({
           />
         )}
         {!isLegacyPack && pendingJoinBoard && groupCode && (
-          <section className={PANEL} data-testid="add-my-game-panel">
-            <div className="text-sm font-black text-text-primary">
-              {isUnnamedSolo
-                ? "You already finished this day's cards."
-                : `You already finished this day's cards as ${joinNames(game.here.map((p) => p.name))}.`}
-            </div>
-            <p className="mt-1 text-sm text-text-secondary">
-              Add your game to this group&apos;s board so everyone here sees your score.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                if (isResultOwnerMismatchForCurrentAuth()) return;
-                localInteractionGenRef.current += 1;
-                void submitFinishedPlayers(groupCode, game.here);
-              }}
-              disabled={saveStatus === "saving"}
-              data-testid="add-my-game-btn"
-              className={`${PRIMARY} mt-3`}
-            >
-              Add my game to this board
-            </button>
-          </section>
+          auth?.isAuthenticated && resultOwnerUid && resultOwnerUid !== authUserKey ? (
+            accountSyncError ? (
+              <section className={PANEL} data-testid="account-sync-error" role="alert">
+                <div className="text-sm font-black text-text-primary">Could not check your saved game.</div>
+                <p className="mt-1 text-sm text-text-secondary">{accountSyncError}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountSyncError(null);
+                    setAccountHydrateTick((t) => t + 1);
+                  }}
+                  data-testid="account-sync-retry"
+                  className={`${QUIET} mt-3`}
+                >
+                  Try again
+                </button>
+              </section>
+            ) : (
+              <p className={`${PANEL} text-sm text-text-secondary`} data-testid="account-sync-loading">
+                Loading your game…
+              </p>
+            )
+          ) : (
+            <section className={PANEL} data-testid="add-my-game-panel">
+              <div className="text-sm font-black text-text-primary">
+                {isUnnamedSolo
+                  ? "You already finished this day's cards."
+                  : `You already finished this day's cards as ${joinNames(game.here.map((p) => p.name))}.`}
+              </div>
+              <p className="mt-1 text-sm text-text-secondary">
+                Add your game to this group&apos;s board so everyone here sees your score.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isResultOwnerMismatchForCurrentAuth()) return;
+                  localInteractionGenRef.current += 1;
+                  void submitFinishedPlayers(groupCode, game.here);
+                }}
+                disabled={saveStatus === "saving"}
+                data-testid="add-my-game-btn"
+                className={`${PRIMARY} mt-3`}
+              >
+                Add my game to this board
+              </button>
+            </section>
+          )
         )}
         {!isLegacyPack && saveStatus === "saving" && (
           <p className={`${PANEL} text-sm text-text-secondary`} data-testid="save-status">
