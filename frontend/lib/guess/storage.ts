@@ -15,6 +15,7 @@ export interface SavedGroupBoardEntry {
   nickname: string | null;
   answers?: number[];
   playerEntryIds?: Record<string, number>;
+  ownerUid?: string | null;
 }
 
 const UNSAFE_GROUP_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -525,12 +526,17 @@ export function loadGame(pack: GamePack): SavedGame | null {
           }
           if (map.size > 0) playerEntryIds = Object.fromEntries(map);
         }
+        const ownerUid =
+          typeof entry.ownerUid === "string" && entry.ownerUid.trim()
+            ? entry.ownerUid.trim()
+            : undefined;
         groupEntryMap.set(gCode, {
           entryId,
           entryKey,
           nickname,
           ...(answers && answers.length > 0 ? { answers } : {}),
           ...(playerEntryIds ? { playerEntryIds } : {}),
+          ...(ownerUid ? { ownerUid } : {}),
         });
       }
     }

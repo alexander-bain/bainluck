@@ -2497,6 +2497,8 @@ export default function ChanceGame({
     setRememberedSignedIn(signedIn);
   }, [auth, auth?.isAuthAvailable, auth?.isLoading, auth?.isAuthenticated]);
   const [hydratedFromAccount, setHydratedFromAccount] = useState(false);
+  const hydratedFromAccountRef = useRef(false);
+  hydratedFromAccountRef.current = hydratedFromAccount;
   const [accountHydrateDone, setAccountHydrateDone] = useState(false);
   const [accountStreak, setAccountStreak] = useState<number>(0);
   const [myStats, setMyStats] = useState<GuessUserStatsResponse | null>(null);
@@ -3070,16 +3072,39 @@ export default function ChanceGame({
     const restoredGroupEntries = effectiveLocal?.groupEntries ?? {};
     const confirmedGroupCodes = new Set<string>();
     const confirmedGroupEntries: Record<string, SavedGroupBoardEntry> = {};
-    const hasConfirmedHereEntryId = Boolean(
-      effectiveLocal?.here.some((p) => typeof p.entryId === "number" && Number.isInteger(p.entryId) && p.entryId > 0),
+    const localHere = effectiveLocal?.here ?? [];
+    const completeLocalHere = localHere.filter(
+      (p) => p.guesses.length === pack.cards.length && p.guesses.every((g) => typeof g === "number"),
     );
+    const isPositiveIntId = (value: unknown): value is number =>
+      typeof value === "number" && Number.isInteger(value) && value > 0;
+    const hasConfirmedHereEntryId =
+      completeLocalHere.length > 1
+        ? completeLocalHere.every((p) => isPositiveIntId(p.entryId))
+        : localHere.some((p) => isPositiveIntId(p.entryId));
+    const playerConfirmedInEntry = (
+      player: PlayerEntry,
+      idx: number,
+      entry: SavedGroupBoardEntry,
+    ): boolean => {
+      const pKey = player.name.trim().toLowerCase();
+      if (isPositiveIntId(entry.playerEntryIds?.[pKey])) return true;
+      if (
+        idx === 0 &&
+        isPositiveIntId(entry.entryId) &&
+        (pKey === "you" || !entry.nickname || entry.nickname.trim().toLowerCase() === pKey)
+      ) {
+        return true;
+      }
+      return false;
+    };
     const entryHasConfirmedReceipt = (entry: SavedGroupBoardEntry | undefined): boolean => {
       if (!entry) return false;
-      if (typeof entry.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0) return true;
-      if (
-        entry.playerEntryIds &&
-        Object.values(entry.playerEntryIds).some((id) => typeof id === "number" && Number.isInteger(id) && id > 0)
-      ) {
+      if (completeLocalHere.length > 1) {
+        return completeLocalHere.every((p) => playerConfirmedInEntry(p, localHere.indexOf(p), entry));
+      }
+      if (isPositiveIntId(entry.entryId)) return true;
+      if (entry.playerEntryIds && Object.values(entry.playerEntryIds).some(isPositiveIntId)) {
         return true;
       }
       return false;
@@ -3092,10 +3117,9 @@ export default function ChanceGame({
     }
     if (
       effectiveLocalGroupCode &&
-      ((typeof effectiveLocal?.boardEntryId === "number" &&
-        Number.isInteger(effectiveLocal.boardEntryId) &&
-        effectiveLocal.boardEntryId > 0) ||
-        hasConfirmedHereEntryId)
+      (completeLocalHere.length > 1
+        ? hasConfirmedHereEntryId
+        : isPositiveIntId(effectiveLocal?.boardEntryId) || hasConfirmedHereEntryId)
     ) {
       confirmedGroupCodes.add(effectiveLocalGroupCode);
     }
@@ -3144,8 +3168,14 @@ export default function ChanceGame({
       } else {
         const extra = mergeFromLink([...effectiveLocal.here, ...effectiveLocal.link], fromLink);
         const localLinks = [...effectiveLocal.link, ...extra];
+        const isPartialGroupReceipt = Boolean(
+          initialGroupCode &&
+            restoredGroupEntries[initialGroupCode] &&
+            !confirmedGroupCodes.has(initialGroupCode),
+        );
         const preserveUnconfirmedForVisit = Boolean(
           initialGroupCode &&
+            !isPartialGroupReceipt &&
             (effectiveLocal.refusedBoardName?.groupCode === initialGroupCode ||
               ((effectiveLocal.joinedGroups ?? []).length === 0 &&
                 effectiveLocalGroupCode === initialGroupCode &&
@@ -3359,10 +3389,12 @@ export default function ChanceGame({
       storedEntries.some((s) => s.entryId === knownPrimaryId);
     // Only fall back to exact-answer matching when the restored ID is absent from this group board,
     // and require a unique match so another player with identical guesses is never absorbed.
+    // Never recover while a group join is pending or after a name refusal.
     const shouldRecoverByGuesses =
       (!knownPrimaryId || !storedHasKnownPrimaryId) &&
-      (hydratedFromAccount ||
-        (isUnnamedSolo && !boardNickname && !refusedBoardName && !pendingJoinBoard));
+      !pendingJoinBoard &&
+      !refusedBoardName &&
+      (hydratedFromAccount || (isUnnamedSolo && !boardNickname));
     const exactGuessMatches = shouldRecoverByGuesses
       ? storedEntries.filter((s) => {
           if (!entriesShareAllGuesses(primary, s)) return false;
@@ -4087,6 +4119,19 @@ export default function ChanceGame({
           savedKeysRef.current.add(perGroupKey);
           return false;
         }
+        const savedPlayerEntryId =
+          !isUnnamed && !isConflictTarget ? codeSavedEntry?.playerEntryIds?.[key] : undefined;
+        if (
+          typeof savedPlayerEntryId === "number" &&
+          Number.isInteger(savedPlayerEntryId) &&
+          savedPlayerEntryId > 0 &&
+          (!codeSavedEntry?.answers ||
+            key !== gameRef.current.here[0]?.name.trim().toLowerCase() ||
+            answersMatch(p.guesses, codeSavedEntry.answers))
+        ) {
+          savedKeysRef.current.add(perGroupKey);
+          return false;
+        }
         const pAnswers = playerAnswers(p);
         const pTimes = playerRoundedTimes(p);
         const alreadyStored = storedEntries.find((s) => {
@@ -4106,7 +4151,12 @@ export default function ChanceGame({
           savedKeysRef.current.add(perGroupKey);
           return false;
         }
-        if (isUnnamed && !effectiveEntryId && !effectiveNickname) {
+        if (
+          isUnnamed &&
+          !effectiveEntryId &&
+          !effectiveNickname &&
+          !hydratedFromAccountRef.current
+        ) {
           const sameGameStored = storedEntries.find(
             (s) =>
               answersMatch(p.guesses, s.guesses) &&
@@ -4276,11 +4326,15 @@ export default function ChanceGame({
                     ? boardEntryKeyRef.current
                     : null;
                 const preservedKey = incomingKey ?? sameGroupStoredKey ?? sameActiveGroupKey ?? null;
+                const currentAuthUserKey = latestAuthRef.current?.isAuthenticated
+                  ? (latestAuthRef.current.user?.uid || "signed-in")
+                  : null;
                 const nextGroupMeta: SavedGroupBoardEntry = {
                   entryId: finalId,
                   entryKey: preservedKey,
                   nickname: finalNick,
                   answers,
+                  ...(currentAuthUserKey ? { ownerUid: currentAuthUserKey } : {}),
                 };
                 const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, nextGroupMeta);
                 groupEntriesRef.current = nextGroupEntries;
@@ -4426,12 +4480,16 @@ export default function ChanceGame({
                 ...(prevGroupMeta?.playerEntryIds ?? {}),
                 [submittedKey]: savedEntryId,
               };
+              const currentAuthUserKey = latestAuthRef.current?.isAuthenticated
+                ? (latestAuthRef.current.user?.uid || "signed-in")
+                : null;
               const nextGroupMeta: SavedGroupBoardEntry = {
                 entryId: isPrimaryPlayer || !prevGroupMeta?.entryId ? savedEntryId : prevGroupMeta.entryId,
                 entryKey: prevGroupMeta?.entryKey ?? null,
                 nickname: isPrimaryPlayer || !prevGroupMeta?.nickname ? submittedNick : prevGroupMeta.nickname,
                 ...(isPrimaryPlayer ? { answers } : prevGroupMeta?.answers ? { answers: prevGroupMeta.answers } : {}),
                 playerEntryIds: nextPlayerEntryIds,
+                ...(currentAuthUserKey ? { ownerUid: currentAuthUserKey } : {}),
               };
               const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, nextGroupMeta);
               groupEntriesRef.current = nextGroupEntries;
@@ -4459,12 +4517,31 @@ export default function ChanceGame({
               }));
             } else if (savedEntryId) {
               setRefusedBoardName(null);
+              const nextHere = gameRef.current.here.map((p) =>
+                p.name.trim().toLowerCase() === submittedKey ? { ...p, entryId: savedEntryId } : p,
+              );
+              gameRef.current = { ...gameRef.current, here: nextHere };
               setGame((g) => ({
                 ...g,
                 here: g.here.map((p) =>
                   p.name.trim().toLowerCase() === submittedKey ? { ...p, entryId: savedEntryId } : p,
                 ),
               }));
+            }
+            if (savedEntryId && !isLegacyPack && gameRef.current.phase === "results") {
+              saveGame({
+                packId: pack.id,
+                ...(playedPackVersionRef.current ? { packVersion: playedPackVersionRef.current } : {}),
+                groupCode: groupCodeRef.current ?? code,
+                joinedGroups: joinedGroupsRef.current,
+                groupEntries: groupEntriesRef.current,
+                boardNickname: boardNicknameRef.current,
+                boardEntryId: boardEntryIdRef.current,
+                boardEntryKey: boardEntryKeyRef.current,
+                linkSenderName,
+                linkSenderEntryId,
+                ...gameRef.current,
+              });
             }
             savedKeysRef.current.add(`${code}:${submittedKey}`);
           } catch (err) {
@@ -4839,14 +4916,26 @@ export default function ChanceGame({
       const activeGroupCode = groupCodeRef.current || initialGroupCodeRef.current || null;
       const accountGroupCode = hydratedDaily.groupCode;
       const accountEntryId = hydratedDaily.boardEntryId;
+      const existingActiveMeta = activeGroupCode ? groupEntriesRef.current[activeGroupCode] : undefined;
+      const sameAccountIndependentReceipt = Boolean(
+        activeGroupCode &&
+          existingActiveMeta &&
+          typeof existingActiveMeta.entryId === "number" &&
+          Number.isInteger(existingActiveMeta.entryId) &&
+          existingActiveMeta.entryId > 0 &&
+          existingActiveMeta.ownerUid &&
+          existingActiveMeta.ownerUid === authUserKey,
+      );
       const activeGroupAlreadyJoined = Boolean(
         activeGroupCode &&
-          accountGroupCode !== null &&
-          accountGroupCode === activeGroupCode &&
-          accountEntryId !== null,
+          ((accountGroupCode !== null &&
+            accountGroupCode === activeGroupCode &&
+            accountEntryId !== null) ||
+            sameAccountIndependentReceipt),
       );
       const needsAddToActiveGroup = Boolean(activeGroupCode && !activeGroupAlreadyJoined);
 
+      hydratedFromAccountRef.current = true;
       setHydratedFromAccount(true);
       setSaved(null);
       if (accountGroupCode && accountEntryId !== null) {
@@ -4863,9 +4952,19 @@ export default function ChanceGame({
           entryKey: sameEntryMeta?.entryKey ?? null,
           nickname: sameEntryMeta?.nickname ?? null,
           ...(sameEntryMeta?.answers ? { answers: sameEntryMeta.answers } : {}),
+          ...(sameEntryMeta?.playerEntryIds ? { playerEntryIds: sameEntryMeta.playerEntryIds } : {}),
+          ownerUid: authUserKey,
         };
         groupEntriesRef.current = { ...groupEntriesRef.current, [accountGroupCode]: nextMeta };
         setGroupEntries((prev) => ({ ...prev, [accountGroupCode]: nextMeta }));
+      }
+      if (sameAccountIndependentReceipt && activeGroupCode) {
+        savedKeysRef.current.add(`${activeGroupCode}:you`);
+        if (!joinedGroupsRef.current.includes(activeGroupCode)) {
+          const nextJoined = [...joinedGroupsRef.current, activeGroupCode];
+          joinedGroupsRef.current = nextJoined;
+          setJoinedGroups(nextJoined);
+        }
       }
       if (accountEntryId) {
         rememberOwnEntryIds([accountEntryId]);
