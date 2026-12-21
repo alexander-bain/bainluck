@@ -7046,4 +7046,202 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
       root = createRoot(host);
     }
   });
+
+  it("UNSAVED_RENAME_DRAFT_CLEARED_ON_ACCOUNT_SWITCH: clears account 2's unsaved Rename draft when switching back to account 1 (direct and via loading) while keeping same-account draft", async () => {
+    const groupD = "GRPDR1";
+    const e1 = makeCompletedEntry(PACK_DAY, "MayaOne");
+    const row1 = {
+      entry_id: 931,
+      nickname: "Player 3131",
+      answers: e1.guesses as number[],
+      step_times: e1.times.map((t) => Math.round(t)),
+      points: totalPoints(PACK_DAY, e1),
+      step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, e1, s).points),
+      total_time_seconds: 15,
+    };
+    const e2 = {
+      ...e1,
+      name: "You",
+      guesses: (e1.guesses as number[]).map((g) => (g === 0 ? 1 : 0)),
+      times: e1.times.map((t) => t + 1),
+    };
+    const row2 = {
+      entry_id: 932,
+      nickname: "Player 3232",
+      answers: e2.guesses as number[],
+      step_times: e2.times.map((t) => Math.round(t)),
+      points: totalPoints(PACK_DAY, e2),
+      step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, e2, s).points),
+      total_time_seconds: 25,
+    };
+
+    const runDraftCase = async (viaLoading: boolean) => {
+      window.localStorage.clear();
+      saveGame({
+        packId: PACK_DAY.id,
+        packVersion: "pv-a",
+        groupCode: groupD,
+        joinedGroups: [groupD],
+        groupEntries: {
+          [groupD]: { entryId: 931, entryKey: "k-dr-931", nickname: "Player 3131", answers: e1.guesses as number[], ownerUid: "acct-dr-1" },
+        },
+        groupEntriesByOwner: {
+          "acct-dr-1": {
+            [groupD]: { entryId: 931, entryKey: "k-dr-931", nickname: "Player 3131", answers: e1.guesses as number[], ownerUid: "acct-dr-1" },
+          },
+          "acct-dr-2": {
+            [groupD]: { entryId: 932, entryKey: "k-dr-932", nickname: "Player 3232", answers: e2.guesses as number[], ownerUid: "acct-dr-2" },
+          },
+        },
+        resultOwnerUid: "acct-dr-1",
+        boardEntryId: 931,
+        boardEntryKey: "k-dr-931",
+        boardNickname: "Player 3131",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [{ ...e1, name: "You", entryId: 931 }],
+        link: [],
+      });
+
+      let currentAcct = 1;
+      const patchCalls: Array<{ entryId: string; nickname: string }> = [];
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: true,
+        isLoading: false,
+        user: { uid: "acct-dr-1", email: "dr1@example.com" },
+        getToken: jest.fn(async () => "tok-dr-1"),
+      };
+      global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(url);
+        if (u.includes("/entries/") && init?.method === "PATCH") {
+          const body = JSON.parse(String(init.body)) as { nickname: string };
+          const id = u.split("/entries/")[1]?.split("?")[0] ?? "";
+          patchCalls.push({ entryId: id, nickname: body.nickname });
+          return mockJsonResponse(503, { detail: "unavailable" });
+        }
+        if (u.includes("/api/guess/me/games")) {
+          const targetEntry = currentAcct === 2 ? e2 : e1;
+          const targetRow = currentAcct === 2 ? row2 : row1;
+          const targetSync = buildDailySyncPayload(PACK_DAY, targetEntry, {
+            editionCode: PACK_DAY.code,
+            packVersion: "pv-a",
+            boardEntryId: targetRow.entry_id,
+            groupCode: groupD,
+            source: "device",
+          });
+          return mockJsonResponse(200, {
+            day_pt: PACK_DAY.id,
+            daily_played: true,
+            daily_streak: 1,
+            daily_game: {
+              id: currentAcct === 2 ? 2 : 1,
+              game_kind: "daily",
+              day_pt: PACK_DAY.id,
+              client_game_id: `web-daily-${PACK_DAY.id}`,
+              edition_code: PACK_DAY.code,
+              board_entry_id: targetRow.entry_id,
+              group_code: groupD,
+              score: targetSync.score,
+              correct_count: targetSync.correct_count,
+              cards_count: targetSync.cards_count,
+              avg_miss: targetSync.avg_miss,
+              step_times: targetRow.step_times,
+              meta_json: { source: "device", pack_version: "pv-a", group_code: groupD },
+              answers: targetSync.answers,
+              completed_at: `${PACK_DAY.id}T12:00:00Z`,
+            },
+            games: [],
+          });
+        }
+        if (u.includes(`/api/guess/groups/${groupD}`)) {
+          return mockJsonResponse(200, {
+            day: PACK_DAY.id,
+            edition_code: PACK_DAY.code,
+            group_code: groupD,
+            pack_version: "pv-a",
+            entries: [row1, row2],
+          });
+        }
+        return mockJsonResponse(200, { entries: [], total_count: 0, page: 1, total_pages: 1, me: null });
+      }) as unknown as typeof global.fetch;
+
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupD} />);
+      });
+      await flushUi(8);
+
+      // Switch to account 2 and type an unsaved Rename draft (plus keep it across a same-account re-render).
+      if (viaLoading) {
+        mockAuthState = { ...mockAuthState, isAuthenticated: false, isLoading: true, user: null, getToken: jest.fn(async () => null) };
+        await act(async () => {
+          root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupD} />);
+        });
+        await flushUi(3);
+      }
+      currentAcct = 2;
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: true,
+        isLoading: false,
+        user: { uid: "acct-dr-2", email: "dr2@example.com" },
+        getToken: jest.fn(async () => "tok-dr-2"),
+      };
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupD} />);
+      });
+      await flushUi(8);
+
+      const input2 = host.querySelector('[data-testid="board-name-input"]') as HTMLInputElement | null;
+      expect(input2).not.toBeNull();
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+        setter.call(input2!, "Devon");
+        input2!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      // Same-account re-render preserves draft.
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupD} />);
+      });
+      await flushUi(3);
+      expect((host.querySelector('[data-testid="board-name-input"]') as HTMLInputElement | null)?.value).toBe("Devon");
+
+      // Return to account 1 (direct or via loading).
+      if (viaLoading) {
+        mockAuthState = { ...mockAuthState, isAuthenticated: false, isLoading: true, user: null, getToken: jest.fn(async () => null) };
+        await act(async () => {
+          root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupD} />);
+        });
+        await flushUi(3);
+      }
+      currentAcct = 1;
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: true,
+        isLoading: false,
+        user: { uid: "acct-dr-1", email: "dr1@example.com" },
+        getToken: jest.fn(async () => "tok-dr-1"),
+      };
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupD} />);
+      });
+      await flushUi(8);
+
+      const input1 = host.querySelector('[data-testid="board-name-input"]') as HTMLInputElement | null;
+      const save1 = host.querySelector('[data-testid="board-save-button"]') as HTMLButtonElement | null;
+      expect(input1).not.toBeNull();
+      expect(input1!.value).toBe("");
+      expect(save1?.disabled).toBe(true);
+      expect(patchCalls).toHaveLength(0);
+    };
+
+    for (const viaLoading of [false, true]) {
+      await runDraftCase(viaLoading);
+      await act(async () => {
+        root.unmount();
+      });
+      root = createRoot(host);
+    }
+  });
 });

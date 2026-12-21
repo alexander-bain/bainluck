@@ -2566,6 +2566,8 @@ export default function ChanceGame({
       }
     }
   }, [auth, authUserKey, isLegacyPack]);
+  const prevSettledAuthUserKeyRef = useRef<string | null | undefined>(undefined);
+  const authLoadingForDraftReset = Boolean(auth?.isLoading);
   useEffect(() => {
     if (inFlightRenameOwnerRef.current !== null && inFlightRenameOwnerRef.current !== authUserKey) {
       renameReqGenRef.current += 1;
@@ -2573,7 +2575,19 @@ export default function ChanceGame({
       setRenameBusy(false);
       setRenameError(null);
     }
-  }, [authUserKey]);
+    if (authLoadingForDraftReset) return;
+    if (
+      prevSettledAuthUserKeyRef.current !== undefined &&
+      prevSettledAuthUserKeyRef.current !== authUserKey
+    ) {
+      setBoardNameDraft("");
+      setSendNameDraft("");
+      setSendNameError(null);
+      setSendNamePromptOpen(false);
+      setRenameError(null);
+    }
+    prevSettledAuthUserKeyRef.current = authUserKey;
+  }, [authUserKey, authLoadingForDraftReset]);
   const [dailyAccountSyncPending, setDailyAccountSyncPending] = useState(false);
   const [returnForecastSyncPending, setReturnForecastSyncPending] = useState(false);
   const syncedDailyKeyRef = useRef<string | null>(null);
@@ -5238,6 +5252,10 @@ export default function ChanceGame({
         inFlightRenameOwnerRef.current = null;
         setRenameBusy(false);
         setRenameError(null);
+        setBoardNameDraft("");
+        setSendNameDraft("");
+        setSendNameError(null);
+        setSendNamePromptOpen(false);
       }
       resultOwnerUidRef.current = authUserKey;
       setResultOwnerUid(authUserKey);
@@ -5483,6 +5501,10 @@ export default function ChanceGame({
           inFlightRenameOwnerRef.current = null;
           setRenameBusy(false);
           setRenameError(null);
+          setBoardNameDraft("");
+          setSendNameDraft("");
+          setSendNameError(null);
+          setSendNamePromptOpen(false);
           setSaveStatus("idle");
           setSaveError(null);
           setAccountSyncError(null);
