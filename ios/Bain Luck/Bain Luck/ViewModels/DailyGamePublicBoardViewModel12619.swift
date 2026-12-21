@@ -27,6 +27,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     private var lastLoadedRequestKey: String?
     private var conflictedDayGroups545: Set<String> = []
     private(set) var activeGroupCode545: String?
+    private var activeEntryId545: Int?
     private var hasExplicitActiveGroup545: Bool = false
     private let loader: @Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619
     private let snapshotStore: DailyGameGroupStore12619
@@ -37,6 +38,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         entryId: Int? = nil
     ) {
         activeGroupCode545 = groupCode
+        activeEntryId545 = entryId
         hasExplicitActiveGroup545 = true
         if let day, !day.isEmpty {
             reconcileLoadedBoardWithSnapshots(
@@ -45,6 +47,28 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                 groupCode: groupCode
             )
         }
+    }
+
+    private static func responseForActiveGroupCheck545(
+        _ response: DailyGamePublicBoardResponse12619,
+        activeEntryId: Int?
+    ) -> DailyGamePublicBoardResponse12619 {
+        guard let activeEntryId, let me = response.me, me.entryId != activeEntryId else {
+            return response
+        }
+        return DailyGamePublicBoardResponse12619(
+            day: response.day,
+            editionCode: response.editionCode,
+            steps: response.steps,
+            totalCount: response.totalCount,
+            page: response.page,
+            pageSize: response.pageSize,
+            totalPages: response.totalPages,
+            entries: response.entries,
+            me: nil,
+            pureLuck: response.pureLuck,
+            scoreCurve: response.scoreCurve
+        )
     }
 
     func hasConflict545(day: String, groupCode: String? = nil) -> Bool {
@@ -252,27 +276,30 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                 entryId: entryId,
                 groupCode: groupCode
             )
+            if detectedRequestConflict {
+                conflictedDayGroups545.insert(responseConflictKey)
+                if currentRequest == requestNumber || currentActiveGroup == groupCode {
+                    lastLoadDetectedConflict545 = true
+                }
+            }
+            guard currentRequest == requestNumber else { return }
+            let currentActiveEntryId: Int? = hasExplicitActiveGroup545 ? activeEntryId545 : entryId
+            let activeResponse = Self.responseForActiveGroupCheck545(response, activeEntryId: currentActiveEntryId)
             let detectedActiveConflict: Bool = {
                 guard currentActiveGroup != groupCode else { return false }
                 return Self.isConflictingPublicBoard545(
-                    incoming: response,
+                    incoming: activeResponse,
                     snapshots: daySnapshots,
-                    entryId: entryId,
+                    entryId: currentActiveEntryId,
                     groupCode: currentActiveGroup
                 )
             }()
-            if detectedRequestConflict {
-                conflictedDayGroups545.insert(responseConflictKey)
-            }
             if detectedActiveConflict {
                 conflictedDayGroups545.insert(activeConflictKey)
             }
             let detectedConflict = detectedRequestConflict || detectedActiveConflict
             if detectedConflict {
                 lastLoadDetectedConflict545 = true
-            }
-            guard currentRequest == requestNumber else { return }
-            if detectedConflict {
                 refreshError = DailyGameGroupBoardViewModel12619.dailyPackChangedMessage
                 if !hasExistingBoard {
                     state = .failed(DailyGameGroupBoardViewModel12619.dailyPackChangedMessage)
@@ -303,9 +330,9 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             let alignedForActive: Bool = {
                 guard currentActiveGroup != groupCode else { return alignedForRequest }
                 return Self.hasAlignedSelfRow545(
-                    incoming: response,
+                    incoming: activeResponse,
                     snapshots: daySnapshots,
-                    entryId: entryId,
+                    entryId: currentActiveEntryId,
                     groupCode: currentActiveGroup
                 )
             }()

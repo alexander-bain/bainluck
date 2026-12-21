@@ -4150,6 +4150,118 @@ final class DailyGamePackVersion545Tests: XCTestCase {
         XCTAssertFalse(vm3Both.hasConflict545(day: dayPT, groupCode: "grpb545x"), "Aligned B must clear B conflict")
         XCTAssertTrue(vm3Both.hasConflict545(day: dayPT, groupCode: "grpc545x"), "Unrelated group C conflict must be retained")
     }
+
+    func testDistinctIdOverlappingGroupSwitchDoesNotPoisonBInEitherCompletionOrder545() async {
+        let dayPT = "2026-12-21"
+        func makeBoard(
+            rowA: DailyGamePublicBoardEntry12619,
+            rowB: DailyGamePublicBoardEntry12619,
+            me: DailyGamePublicBoardEntry12619?
+        ) -> DailyGamePublicBoardResponse12619 {
+            DailyGamePublicBoardResponse12619(
+                day: dayPT, editionCode: dayPT, totalCount: 2, page: 1, totalPages: 1,
+                entries: [rowA, rowB], me: me
+            )
+        }
+        let orientations = [(901, 902), (902, 901)]
+        for (idA, idB) in orientations {
+            for bCompletesFirst in [true, false] {
+                let store = makeIsolatedStore()
+                store.saveConfirmedSelfSnapshot(
+                    DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                        groupCode: "grpa545d", day: dayPT, packVersion: "pv-v1",
+                        entryId: idA, nickname: "Sora", points: 180, stepPoints: [60, 60, 60]
+                    )
+                )
+                store.saveConfirmedSelfSnapshot(
+                    DailyGameGroupBoardViewModel12619.ConfirmedSelfBoardSnapshot545(
+                        groupCode: "grpb545d", day: dayPT, packVersion: "pv-v1",
+                        entryId: idB, nickname: "Mina", points: 150, stepPoints: [50, 50, 50]
+                    )
+                )
+                let rowA = DailyGamePublicBoardEntry12619(
+                    entryId: idA, rank: 1, nickname: "Sora", points: 180,
+                    stepPoints: [60, 60, 60], stepLabels: ["Easy", "Med", "Hard"], totalTimeSeconds: 22
+                )
+                let rowB = DailyGamePublicBoardEntry12619(
+                    entryId: idB, rank: 2, nickname: "Mina", points: 150,
+                    stepPoints: [50, 50, 50], stepLabels: ["Easy", "Med", "Hard"], totalTimeSeconds: 28
+                )
+                let boardA = makeBoard(rowA: rowA, rowB: rowB, me: rowA)
+                let boardB = makeBoard(rowA: rowA, rowB: rowB, me: rowB)
+                let noSelfBoard = makeBoard(rowA: rowA, rowB: rowB, me: nil)
+
+                var contA: CheckedContinuation<DailyGamePublicBoardResponse12619, Error>?
+                var contB: CheckedContinuation<DailyGamePublicBoardResponse12619, Error>?
+                var enteredACont: AsyncStream<Void>.Continuation?
+                var enteredBCont: AsyncStream<Void>.Continuation?
+                var enteredAIter = AsyncStream<Void> { enteredACont = $0 }.makeAsyncIterator()
+                var enteredBIter = AsyncStream<Void> { enteredBCont = $0 }.makeAsyncIterator()
+                var mode = "hold"
+
+                let pubVM = DailyGamePublicBoardViewModel12619(
+                    loader: { _, _, _, reqEntryId in
+                        if mode == "fail" {
+                            throw APIError.httpError(statusCode: 500, body: "offline")
+                        }
+                        if mode == "noself" {
+                            return noSelfBoard
+                        }
+                        if reqEntryId == idA {
+                            enteredACont?.yield(())
+                            return try await withCheckedThrowingContinuation { contA = $0 }
+                        } else {
+                            enteredBCont?.yield(())
+                            return try await withCheckedThrowingContinuation { contB = $0 }
+                        }
+                    },
+                    snapshotStore: store
+                )
+
+                let taskA = Task {
+                    await pubVM.load(day: dayPT, page: 1, entryId: idA, groupCode: "grpa545d")
+                }
+                _ = await enteredAIter.next()
+
+                // Switch active group to B with B's own distinct entry ID and start B's read.
+                pubVM.setActiveGroupCode545("grpb545d", day: dayPT, entryId: idB)
+                let taskB = Task {
+                    await pubVM.load(day: dayPT, page: 1, entryId: idB, groupCode: "grpb545d")
+                }
+                _ = await enteredBIter.next()
+
+                if bCompletesFirst {
+                    contB?.resume(returning: boardB)
+                    await taskB.value
+                    contA?.resume(returning: boardA)
+                    await taskA.value
+                } else {
+                    contA?.resume(returning: boardA)
+                    await taskA.value
+                    contB?.resume(returning: boardB)
+                    await taskB.value
+                }
+
+                let label = "A=\(idA)/B=\(idB)/bFirst=\(bCompletesFirst)"
+                XCTAssertEqual(pubVM.state, .loaded(boardB), "[\(label)] B must stay loaded")
+                XCTAssertNil(pubVM.refreshError, "[\(label)] distinct late A must not set refreshError on B")
+                XCTAssertFalse(pubVM.hasConflict545(day: dayPT, groupCode: "grpb545d"), "[\(label)] distinct late A must not poison B")
+                XCTAssertFalse(pubVM.lastLoadDetectedConflict545, "[\(label)] lastLoadDetectedConflict545 must stay false")
+
+                // Follow-up network error must not surface a phantom conflict on B.
+                mode = "fail"
+                await pubVM.load(day: dayPT, page: 1, entryId: idB, groupCode: "grpb545d")
+                XCTAssertEqual(pubVM.refreshError, DailyGameCopy12619.publicBoardRefreshError, "[\(label)] follow-up network error should show generic refresh error")
+                XCTAssertFalse(pubVM.hasConflict545(day: dayPT, groupCode: "grpb545d"), "[\(label)] no phantom B conflict after network error")
+
+                // Follow-up no-self read must remain conflict-free on B.
+                mode = "noself"
+                await pubVM.load(day: dayPT, page: 1, entryId: idB, groupCode: "grpb545d")
+                XCTAssertNil(pubVM.refreshError, "[\(label)] no-self read must remain clean")
+                XCTAssertFalse(pubVM.hasConflict545(day: dayPT, groupCode: "grpb545d"), "[\(label)] no phantom B conflict after no-self read")
+            }
+        }
+    }
 }
 
 private nonisolated final class Call545AccountOrigin: URLProtocol, @unchecked Sendable {
