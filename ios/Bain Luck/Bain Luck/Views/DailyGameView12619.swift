@@ -2484,22 +2484,24 @@ struct DailyGameView12619: View {
         return dayHumanEntries.allSatisfy { groupHumanEntryIds.contains($0.entryId) }
     }
 
-    private func resultGraphBoardStatus15797(forPackId packId: String) -> DailyGameResultGraphsGroupState15797 {
-        guard activeGroupBoardCode != nil else {
+    func resultGraphBoardStatus15797(forPackId packId: String) -> DailyGameResultGraphsGroupState15797 {
+        guard let activeGroupCode = activeGroupBoardCode else {
             return .noGroup
         }
         switch groupBoardVM.state {
         case .idle, .loading:
             return .loading
         case .loaded(let board):
-            return board.day == packId ? .loaded : .loading
+            return (board.groupCode == activeGroupCode && board.day == packId) ? .loaded : .loading
         case .failed:
             return .failed
         }
     }
 
-    private func activeResultGraphEntries15797(forPackId packId: String) -> [DailyGameGroupBoardEntry12619] {
-        guard case .loaded(let board) = groupBoardVM.state,
+    func activeResultGraphEntries15797(forPackId packId: String) -> [DailyGameGroupBoardEntry12619] {
+        guard let activeGroupCode = activeGroupBoardCode,
+              case .loaded(let board) = groupBoardVM.state,
+              board.groupCode == activeGroupCode,
               board.day == packId else {
             return []
         }
@@ -2520,10 +2522,14 @@ struct DailyGameView12619: View {
         )
     }
 
-    private func resolvedResultGraphSelfEntryId15797(forPackId packId: String) -> Int? {
+    func resolvedResultGraphSelfEntryId15797(forPackId packId: String) -> Int? {
+        guard let activeGroupCode = activeGroupBoardCode else {
+            return nil
+        }
         guard case .loaded(let board) = groupBoardVM.state,
+              board.groupCode == activeGroupCode,
               board.day == packId else {
-            return activeGroupBoardCode.flatMap { currentPlayerGroupEntryId(for: $0, dayPT: packId) }
+            return currentPlayerGroupEntryId(for: activeGroupCode, dayPT: packId)
         }
         return currentPlayerGroupEntryId(
             for: board.groupCode,

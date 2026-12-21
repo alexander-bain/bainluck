@@ -1,0 +1,461 @@
+import SwiftUI
+import UIKit
+import Vision
+import XCTest
+@testable import Bain_Luck
+
+/// Regression guards for Coordinator Call 548 (`#16138`, Report 352):
+/// When local name state is empty after account restore, both Daily result graphs
+/// (`Points, card by card` and `Chance of winning, card by card`) resolve the self label
+/// strictly from a verified visible self row for the same active group, day, and entry id,
+/// preserving stand-in, blocking, blank/You, no-match, and outside-group rules.
+@MainActor
+final class DailyGameRestoredGraphName548Tests: XCTestCase {
+
+    func testRestoredEmptyStoreUsesVerifiedSelfRowOnBothGraphsAndBoardBeforeAndAfterReload() async throws {
+        let edition = try Self.makeFixtureEdition()
+        let pack = edition.pack
+        let soraAnswers = [1, 0, 1, 1, 0, 1, 2, 1, 0, 2, 55, 42, 68, 71, 60]
+        let minaAnswers = [0, 0, 1, 0, 1, 2, 2, 0, 1, 1, 60, 40, 70, 65, 58]
+        let soraSteps = Self.stepTotals(pack: pack, answers: soraAnswers)
+        let minaSteps = Self.stepTotals(pack: pack, answers: minaAnswers)
+        let pureLuckRow = DailyGameStepBoardRowModel15642.pureLuck(from: pack, playerScore: soraSteps.total)
+
+        let soraEntry = DailyGameGroupBoardEntry12619(
+            entryId: 101, nickname: "Sora", answers: soraAnswers.map { Optional($0) },
+            points: soraSteps.total, stepPoints: soraSteps.points, stepLabels: soraSteps.labels, totalTimeSeconds: 42
+        )
+        let minaEntry = DailyGameGroupBoardEntry12619(
+            entryId: 201, nickname: "Mina", answers: minaAnswers.map { Optional($0) },
+            points: minaSteps.total, stepPoints: minaSteps.points, stepLabels: minaSteps.labels, totalTimeSeconds: 38
+        )
+        let pairBoard = DailyGameGroupBoardResponse12619(
+            day: edition.day, editionCode: edition.editionCode, groupCode: "pair548a",
+            entries: [soraEntry, minaEntry]
+        )
+
+        // Before and after reload with empty local name state (playerName: "You"),
+        // selfGroupEntryId = 101 must resolve "Sora" on the group board AND both graphs.
+        for stage in ["before_reload", "after_reload"] {
+            let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in pairBoard })
+            await groupVM.load(groupCode: "pair548a", day: edition.day)
+            if stage == "after_reload" {
+                await groupVM.load(groupCode: "pair548a", day: edition.day)
+            }
+
+            let boardView = ScrollView {
+                DailyGameGroupBoardCard12619(
+                    vm: groupVM,
+                    groupCode: "pair548a",
+                    day: edition.day,
+                    currentPlayerEntryId: 101,
+                    currentPlayerNickname: nil,
+                    stepNames: pack.steps.map(\.name),
+                    pureLuckRow: pureLuckRow
+                ).padding(16)
+            }
+            let boardOut = try await Self.render(boardView, size: CGSize(width: 390, height: 520), dynamicType: .large)
+            let boardAX = DailyGameAXTreeCall227.collectScrollAwareStrings(in: boardOut.host).joined(separator: " | ")
+            XCTAssertTrue(boardAX.contains("Sora"), "\(stage): group board missing Sora: \(boardAX)")
+            XCTAssertTrue(boardAX.contains("Mina"), "\(stage): group board missing Mina: \(boardAX)")
+            boardOut.window.isHidden = true
+            boardOut.window.rootViewController = nil
+
+            let model = DailyGameResultGraphsModelCall213.build(
+                pack: pack,
+                playerAnswers: soraAnswers,
+                playerName: "You",
+                coinSliders: pack.coinSliders,
+                groupEntries: pairBoard.entries,
+                selfGroupEntryId: 101,
+                groupBoardStatus: .loaded
+            )
+            XCTAssertEqual(model.playerName, "Sora", "\(stage): restored self label must be Sora, not You")
+            XCTAssertTrue(model.series.contains { $0.isSelf && $0.name == "Sora" }, "\(stage): self series missing Sora: \(model.series.map(\.name))")
+            XCTAssertTrue(model.series.contains { !$0.isSelf && $0.name == "Mina" }, "\(stage): group series missing Mina: \(model.series.map(\.name))")
+            XCTAssertFalse(model.showsAloneInGroupNote)
+
+            let graphsOut = try await Self.render(
+                ScrollView { DailyGameResultGraphsViewCall213(model: model).padding(16) },
+                size: CGSize(width: 390, height: 900),
+                dynamicType: .large
+            )
+            let cg = try XCTUnwrap(graphsOut.image.cgImage)
+            let topImg = UIImage(
+                cgImage: try XCTUnwrap(cg.cropping(to: CGRect(x: 0, y: 0, width: cg.width, height: Int(Double(cg.height) * 0.42)))),
+                scale: graphsOut.image.scale,
+                orientation: .up
+            )
+            let botImg = UIImage(
+                cgImage: try XCTUnwrap(cg.cropping(to: CGRect(x: 0, y: Int(Double(cg.height) * 0.34), width: cg.width, height: Int(Double(cg.height) * 0.45)))),
+                scale: graphsOut.image.scale,
+                orientation: .up
+            )
+            let topOCR = try Self.recognizeText(in: topImg)
+            let botOCR = try Self.recognizeText(in: botImg)
+            XCTAssertTrue(topOCR.contains("Sora") && topOCR.contains("Mina"), "\(stage): Points graph OCR missing Sora/Mina: \(topOCR)")
+            XCTAssertTrue(botOCR.contains("Sora") && botOCR.contains("Mina"), "\(stage): Chance graph OCR missing Sora/Mina: \(botOCR)")
+            if stage == "after_reload", let captureDir = ProcessInfo.processInfo.environment["CAPTURE_548_DIR"].map({ URL(fileURLWithPath: $0) }) {
+                try FileManager.default.createDirectory(at: captureDir, withIntermediateDirectories: true)
+                let combinedSize = CGSize(width: 390, height: 1180)
+                let combinedView = VStack(alignment: .leading, spacing: 12) {
+                    DailyGameGroupBoardCard12619(
+                        vm: groupVM,
+                        groupCode: "pair548a",
+                        day: edition.day,
+                        currentPlayerEntryId: 101,
+                        currentPlayerNickname: nil,
+                        stepNames: pack.steps.map(\.name),
+                        pureLuckRow: pureLuckRow
+                    )
+                    DailyGameResultGraphsViewCall213(model: model)
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 390, height: 1180, alignment: .topLeading)
+                .background(DS.surface)
+                let combinedOut = try await Self.render(combinedView, size: combinedSize, dynamicType: .large)
+                try XCTUnwrap(combinedOut.image.pngData()).write(to: captureDir.appendingPathComponent("call548-restored-graphs-after-390.png"))
+                combinedOut.window.isHidden = true
+                combinedOut.window.rootViewController = nil
+            }
+            graphsOut.window.isHidden = true
+            graphsOut.window.rootViewController = nil
+        }
+    }
+
+    func testMismatchedGroupDayAndChangedAccountControls548() async throws {
+        let edition = try Self.makeFixtureEdition()
+        let pack = edition.pack
+        let soraAnswers = [1, 0, 1, 1, 0, 1, 2, 1, 0, 2, 55, 42, 68, 71, 60]
+        let steps = Self.stepTotals(pack: pack, answers: soraAnswers)
+
+        let otherBoard = DailyGameGroupBoardResponse12619(
+            day: edition.day, editionCode: edition.editionCode, groupCode: "other548b",
+            entries: [
+                DailyGameGroupBoardEntry12619(
+                    entryId: 101, nickname: "WrongGroup", answers: soraAnswers.map { Optional($0) },
+                    points: steps.total, stepPoints: steps.points, stepLabels: steps.labels, totalTimeSeconds: 40
+                )
+            ]
+        )
+        let wrongDayBoard = DailyGameGroupBoardResponse12619(
+            day: "2026-12-19", editionCode: "OLD", groupCode: "pair548a",
+            entries: [
+                DailyGameGroupBoardEntry12619(
+                    entryId: 101, nickname: "WrongDay", answers: soraAnswers.map { Optional($0) },
+                    points: steps.total, stepPoints: steps.points, stepLabels: steps.labels, totalTimeSeconds: 40
+                )
+            ]
+        )
+
+        let suite = "Call548.Controls.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: 14, answers: soraAnswers, phase: .finished)
+
+        // Mismatched group: active groupCode is pair548a, loaded board is other548b.
+        let otherVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in otherBoard })
+        await otherVM.load(groupCode: "other548b", day: edition.day)
+        let mismatchGroupView = DailyGameView12619(
+            vm: vm, isSignedIn: true, playerName: nil, groupCode: "pair548a",
+            groupBoardVM: otherVM, groupStore: store, publicBoardVM: DailyGamePublicBoardViewModel12619()
+        )
+        XCTAssertEqual(mismatchGroupView.resultGraphBoardStatus15797(forPackId: pack.id), .loading)
+        XCTAssertTrue(mismatchGroupView.activeResultGraphEntries15797(forPackId: pack.id).isEmpty)
+        let mismatchGroupModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack, playerAnswers: soraAnswers, playerName: "You", coinSliders: pack.coinSliders,
+            groupEntries: mismatchGroupView.activeResultGraphEntries15797(forPackId: pack.id),
+            selfGroupEntryId: mismatchGroupView.resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
+            groupBoardStatus: mismatchGroupView.resultGraphBoardStatus15797(forPackId: pack.id)
+        )
+        XCTAssertEqual(mismatchGroupModel.playerName, "You")
+
+        // Mismatched day: active groupCode matches, board.day != pack.id.
+        let wrongDayVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in wrongDayBoard })
+        await wrongDayVM.load(groupCode: "pair548a", day: "2026-12-19")
+        let mismatchDayView = DailyGameView12619(
+            vm: vm, isSignedIn: true, playerName: nil, groupCode: "pair548a",
+            groupBoardVM: wrongDayVM, groupStore: store, publicBoardVM: DailyGamePublicBoardViewModel12619()
+        )
+        XCTAssertEqual(mismatchDayView.resultGraphBoardStatus15797(forPackId: pack.id), .loading)
+        XCTAssertTrue(mismatchDayView.activeResultGraphEntries15797(forPackId: pack.id).isEmpty)
+
+        // Changed account: no local receipt and no restored entry matching 101 -> stays "You".
+        let matchingBoard = DailyGameGroupBoardResponse12619(
+            day: edition.day, editionCode: edition.editionCode, groupCode: "pair548a",
+            entries: [
+                DailyGameGroupBoardEntry12619(
+                    entryId: 101, nickname: "PriorAcct", answers: soraAnswers.map { Optional($0) },
+                    points: steps.total, stepPoints: steps.points, stepLabels: steps.labels, totalTimeSeconds: 40
+                )
+            ]
+        )
+        let matchingVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in matchingBoard })
+        await matchingVM.load(groupCode: "pair548a", day: edition.day)
+        let changedAcctView = DailyGameView12619(
+            vm: vm, isSignedIn: true, accountUserId: "user-548-second", playerName: nil, groupCode: "pair548a",
+            groupBoardVM: matchingVM, groupStore: store, publicBoardVM: DailyGamePublicBoardViewModel12619()
+        )
+        XCTAssertNil(changedAcctView.resolvedResultGraphSelfEntryId15797(forPackId: pack.id))
+        let changedAcctModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack, playerAnswers: soraAnswers, playerName: "You", coinSliders: pack.coinSliders,
+            groupEntries: changedAcctView.activeResultGraphEntries15797(forPackId: pack.id),
+            selfGroupEntryId: changedAcctView.resolvedResultGraphSelfEntryId15797(forPackId: pack.id),
+            groupBoardStatus: changedAcctView.resultGraphBoardStatus15797(forPackId: pack.id)
+        )
+        XCTAssertEqual(changedAcctModel.playerName, "You")
+    }
+
+    func testConsentAnonymousBlockedNoMatchAndNonLoadedFallbacksStayYou() throws {
+        let edition = try Self.makeFixtureEdition()
+        let pack = edition.pack
+        let answers = [1, 0, 1, 1, 0, 1, 2, 1, 0, 2, 55, 42, 68, 71, 60]
+        let steps = Self.stepTotals(pack: pack, answers: answers)
+
+        func makeEntry(id: Int, nick: String) -> DailyGameGroupBoardEntry12619 {
+            DailyGameGroupBoardEntry12619(
+                entryId: id, nickname: nick, answers: answers.map { Optional($0) },
+                points: steps.total, stepPoints: steps.points, stepLabels: steps.labels, totalTimeSeconds: 40
+            )
+        }
+
+        // Stand-in Player XXXX on self row stays "You".
+        let standInModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack, playerAnswers: answers, playerName: "You", coinSliders: pack.coinSliders,
+            groupEntries: [makeEntry(id: 101, nick: "Player 4321")], selfGroupEntryId: 101, groupBoardStatus: .loaded
+        )
+        XCTAssertEqual(standInModel.playerName, "You")
+
+        // Explicit stand-in playerName stays "You" even if row has a name (anonymous preference preserved).
+        let explicitStandInModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack, playerAnswers: answers, playerName: "Player 4321", coinSliders: pack.coinSliders,
+            groupEntries: [makeEntry(id: 101, nick: "Sora")], selfGroupEntryId: 101, groupBoardStatus: .loaded
+        )
+        XCTAssertEqual(explicitStandInModel.playerName, "You")
+
+        // Blocked nickname on self row stays "You".
+        let blockedModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack, playerAnswers: answers, playerName: "You", coinSliders: pack.coinSliders,
+            groupEntries: [makeEntry(id: 101, nick: "Sora")], selfGroupEntryId: 101,
+            blockedNicknames: ["sora"], groupBoardStatus: .loaded
+        )
+        XCTAssertEqual(blockedModel.playerName, "You")
+
+        // Blank / "You" nickname on self row stays "You".
+        for bad in ["", "   ", "You", "you"] {
+            let blankModel = DailyGameResultGraphsModelCall213.build(
+                pack: pack, playerAnswers: answers, playerName: "You", coinSliders: pack.coinSliders,
+                groupEntries: [makeEntry(id: 101, nick: bad)], selfGroupEntryId: 101, groupBoardStatus: .loaded
+            )
+            XCTAssertEqual(blankModel.playerName, "You", "Expected You for selfRow nickname '\(bad)'")
+        }
+
+        // No match (nil selfGroupEntryId or ID absent in entries) stays "You".
+        let nilIdModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack, playerAnswers: answers, playerName: "You", coinSliders: pack.coinSliders,
+            groupEntries: [makeEntry(id: 201, nick: "Mina")], selfGroupEntryId: nil, groupBoardStatus: .loaded
+        )
+        XCTAssertEqual(nilIdModel.playerName, "You")
+        let missingIdModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack, playerAnswers: answers, playerName: "You", coinSliders: pack.coinSliders,
+            groupEntries: [makeEntry(id: 201, nick: "Mina")], selfGroupEntryId: 999, groupBoardStatus: .loaded
+        )
+        XCTAssertEqual(missingIdModel.playerName, "You")
+
+        // Non-loaded board statuses never resolve self name from stale entries.
+        for status in [DailyGameResultGraphsGroupState15797.noGroup, .loading, .failed] {
+            let nonLoaded = DailyGameResultGraphsModelCall213.build(
+                pack: pack, playerAnswers: answers, playerName: "You", coinSliders: pack.coinSliders,
+                groupEntries: [makeEntry(id: 101, nick: "Sora")], selfGroupEntryId: 101, groupBoardStatus: status
+            )
+            XCTAssertEqual(nonLoaded.playerName, "You", "Status \(status) must not resolve self label from group row")
+        }
+
+        // Same-name non-self entry is not duplicated once self label resolves to "Sora".
+        let dedupModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack, playerAnswers: answers, playerName: "You", coinSliders: pack.coinSliders,
+            groupEntries: [makeEntry(id: 101, nick: "Sora"), makeEntry(id: 201, nick: "Mina")],
+            selfGroupEntryId: 101, groupBoardStatus: .loaded
+        )
+        XCTAssertEqual(dedupModel.series.filter { $0.name == "Sora" }.count, 1)
+    }
+
+    func testOutsideGroupFinisherStaysOutOfGroupGraphsWhileVisibleOnEveryoneToday() async throws {
+        let edition = try Self.makeFixtureEdition()
+        let pack = edition.pack
+        let soraAnswers = [1, 0, 1, 1, 0, 1, 2, 1, 0, 2, 55, 42, 68, 71, 60]
+        let minaAnswers = [0, 0, 1, 0, 1, 2, 2, 0, 1, 1, 60, 40, 70, 65, 58]
+        let soraSteps = Self.stepTotals(pack: pack, answers: soraAnswers)
+        let minaSteps = Self.stepTotals(pack: pack, answers: minaAnswers)
+        let pureLuck = Self.stepTotals(pack: pack, answers: DailyGameWinChanceA9.coinEntry(for: pack).guesses.map { $0 ?? 0 })
+
+        let soraOnly = [
+            DailyGameGroupBoardEntry12619(
+                entryId: 101, nickname: "Sora", answers: soraAnswers.map { Optional($0) },
+                points: soraSteps.total, stepPoints: soraSteps.points, stepLabels: soraSteps.labels, totalTimeSeconds: 42
+            )
+        ]
+        let soloModel = DailyGameResultGraphsModelCall213.build(
+            pack: pack, playerAnswers: soraAnswers, playerName: "You", coinSliders: pack.coinSliders,
+            groupEntries: soraOnly, selfGroupEntryId: 101, groupBoardStatus: .loaded
+        )
+        XCTAssertEqual(soloModel.playerName, "Sora")
+        XCTAssertTrue(soloModel.showsAloneInGroupNote)
+        XCTAssertFalse(soloModel.series.contains { $0.name == "Mina" })
+
+        let pubBoard = DailyGamePublicBoardResponse12619(
+            day: edition.day, editionCode: edition.editionCode,
+            steps: [
+                DailyGamePublicBoardStep12619(name: "Easy"),
+                DailyGamePublicBoardStep12619(name: "Medium"),
+                DailyGamePublicBoardStep12619(name: "Hard"),
+            ],
+            totalCount: 2, page: 1, pageSize: 20, totalPages: 1,
+            entries: [
+                DailyGamePublicBoardEntry12619(entryId: 201, rank: 1, nickname: "Mina", points: minaSteps.total, stepPoints: minaSteps.points, stepLabels: minaSteps.labels),
+                DailyGamePublicBoardEntry12619(entryId: 101, rank: 2, nickname: "Sora", points: soraSteps.total, stepPoints: soraSteps.points, stepLabels: soraSteps.labels),
+            ],
+            me: DailyGamePublicBoardEntry12619(entryId: 101, rank: 2, nickname: "Sora", points: soraSteps.total),
+            pureLuck: DailyGamePublicBoardPureLuck12619(rank: 3, points: pureLuck.total, stepPoints: pureLuck.points, stepLabels: pureLuck.labels)
+        )
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubBoard })
+        await pubVM.load(day: edition.day, page: 1, entryId: 101)
+        let pubOut = try await Self.render(
+            ScrollView {
+                DailyGamePublicBoardCard12619(
+                    vm: pubVM, currentPlayerEntryId: 101, onPageChange: { _ in }, onRetry: {},
+                    isToday: true, groupEntryIds: [101], playerScore: soraSteps.total
+                ).padding(16)
+            },
+            size: CGSize(width: 390, height: 520),
+            dynamicType: .large
+        )
+        let pubAX = DailyGameAXTreeCall227.collectScrollAwareStrings(in: pubOut.host).joined(separator: " | ")
+        XCTAssertTrue(pubAX.contains("Sora") && pubAX.contains("Mina"))
+        pubOut.window.isHidden = true
+        pubOut.window.rootViewController = nil
+    }
+
+    // MARK: - Helpers
+
+    private struct RenderOutput {
+        let host: UIViewController
+        let window: UIWindow
+        let image: UIImage
+    }
+
+    private static func render<V: View>(
+        _ view: V,
+        size: CGSize,
+        dynamicType: DynamicTypeSize
+    ) async throws -> RenderOutput {
+        let host = hostForMeasurement(view.environment(\.colorScheme, .light), at: dynamicType)
+        let frame = CGRect(origin: .zero, size: size)
+        host.view.frame = frame
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: frame)
+        window.frame = frame
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let img = UIGraphicsImageRenderer(size: size).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        return RenderOutput(host: host, window: window, image: img)
+    }
+
+    private static func recognizeText(in image: UIImage) throws -> String {
+        guard let cg = image.cgImage else { return "" }
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+        try handler.perform([req])
+        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " | ")
+    }
+
+    private static func stepTotals(pack: DailyGamePack12619, answers: [Int]) -> (total: Int, points: [Int], labels: [String]) {
+        var total = 0
+        var points: [Int] = []
+        var labels: [String] = []
+        for s in 0..<3 {
+            let start = s * pack.perRound
+            let end = min(start + pack.perRound, pack.cards.count)
+            var stepPts = 0
+            var right = 0
+            var isTapStep = true
+            for i in start..<end {
+                let card = pack.cards[i]
+                let guess = i < answers.count ? answers[i] : nil
+                stepPts += DailyGameScoring12619.pointsFor(card, guess: guess)
+                if DailyGameScoring12619.isTap(card) {
+                    if let guess, DailyGameScoring12619.pointsFor(card, guess: guess) > 0 {
+                        right += 1
+                    }
+                } else {
+                    isTapStep = false
+                }
+            }
+            total += stepPts
+            points.append(stepPts)
+            labels.append(isTapStep ? "\(right) of \(end - start)" : "\(stepPts)")
+        }
+        return (total, points, labels)
+    }
+
+    private static func makeFixtureEdition() throws -> DailyGameEdition12619 {
+        let json = """
+        {
+          "day": "2026-12-20",
+          "today_day": "2026-12-20",
+          "is_today": true,
+          "edition_code": "R548",
+          "frozen_at": "2026-12-20T08:09:00Z",
+          "pack": {
+            "id": "2026-12-20",
+            "code": "R548",
+            "asOf": "Sun Dec 20, 12:09 AM PT",
+            "perRound": 5,
+            "steps": [
+              {"name": "Easy", "how": "Pick higher or lower."},
+              {"name": "Medium", "how": "Pick one of four."},
+              {"name": "Hard", "how": "Slide to the number."}
+            ],
+            "coinTaps": [0, 1, 0, 1, 0, 2, 1, 0, 3, 1, null, null, null, null, null],
+            "coinSliders": [null, null, null, null, null, null, null, null, null, null, 50, 50, 50, 50, 50],
+            "topics": ["Sports", "Stars", "Odd stuff"],
+            "cards": [
+              {"id":"e1","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"⚽","extras":["🥅"],"prompt":"Home side wins opener","short":"Opener","context":"Invented.","answer":24},
+              {"id":"e2","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"🏀","extras":["🏟️"],"prompt":"Road team wins series","short":"Series","context":"Invented.","answer":62},
+              {"id":"e3","kind":"side","flavor":"side","ours":false,"topic":"Odd stuff","emoji":"🛰️","extras":["🚀"],"prompt":"Launch occurs Friday","short":"Launch","context":"Invented.","answer":12},
+              {"id":"e4","kind":"side","flavor":"side","ours":false,"topic":"Stars","emoji":"🎬","extras":["🏆"],"prompt":"Film opens above mark","short":"Film","context":"Invented.","answer":70},
+              {"id":"e5","kind":"side","flavor":"side","ours":false,"topic":"Stars","emoji":"🎵","extras":["🎤"],"prompt":"Tour starts in June","short":"Tour","context":"Invented.","answer":74},
+              {"id":"m1","kind":"four","flavor":"four","ours":false,"topic":"Sports","emoji":"⛳","extras":["🏆"],"prompt":"Player wins open","short":"Open","context":"Invented.","answer":15,"options":[7,15,28,42]},
+              {"id":"m2","kind":"four","flavor":"four","ours":false,"topic":"Sports","emoji":"🏈","extras":["🏟️"],"prompt":"Seed one takes division","short":"Seed one","context":"Invented.","answer":32,"options":[11,18,26,32]},
+              {"id":"m3","kind":"four","flavor":"four","ours":false,"topic":"Odd stuff","emoji":"❄️","extras":["🌡️"],"prompt":"First snow before Friday","short":"Snow","context":"Invented.","answer":68,"options":[35,51,68,84]},
+              {"id":"m4","kind":"four","flavor":"four","ours":false,"topic":"Stars","emoji":"📺","extras":["⭐"],"prompt":"Series tops chart","short":"Chart","context":"Invented.","answer":41,"options":[10,19,24,41]},
+              {"id":"m5","kind":"four","flavor":"four","ours":false,"topic":"Odd stuff","emoji":"🚆","extras":["🗺️"],"prompt":"Ridership exceeds target","short":"Transit","context":"Invented.","answer":21,"options":[9,21,36,52]},
+              {"id":"h1","kind":"chance","flavor":"straight","ours":false,"topic":"Sports","emoji":"🏒","extras":["🥅"],"prompt":"Club reaches playoffs","short":"Playoffs","context":"Invented.","answer":64,"roastHigh":"Bullish.","roastLow":"Conservative."},
+              {"id":"h2","kind":"chance","flavor":"straight","ours":false,"topic":"Odd stuff","emoji":"⚡","extras":["🔋"],"prompt":"Grid share tops 12%","short":"Grid share","context":"Invented.","answer":38,"roastHigh":"Optimistic.","roastLow":"Cautious."},
+              {"id":"h3","kind":"chance","flavor":"straight","ours":false,"topic":"Stars","emoji":"🎮","extras":["📀"],"prompt":"Game ships 10M copies","short":"Copies","context":"Invented.","answer":73,"roastHigh":"Confident.","roastLow":"Reserved."},
+              {"id":"h4","kind":"chance","flavor":"straight","ours":false,"topic":"Sports","emoji":"⚾","extras":["🏟️"],"prompt":"Club repeats title","short":"Title","context":"Invented.","answer":77,"roastHigh":"Steady.","roastLow":"Longshot."},
+              {"id":"h5","kind":"chance","flavor":"straight","ours":false,"topic":"Odd stuff","emoji":"🌧️","extras":["☔"],"prompt":"Rain measured Friday","short":"Rain","context":"Invented.","answer":81,"roastHigh":"Wet.","roastLow":"Dry."}
+            ]
+          }
+        }
+        """
+        let data = try XCTUnwrap(json.data(using: .utf8))
+        return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
+    }
+}
