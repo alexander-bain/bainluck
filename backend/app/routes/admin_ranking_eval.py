@@ -4818,6 +4818,7 @@ async def post_unified_label_answer(
     note = (body.note or "").strip() or None
     credit: dict[str, Any] = {}
     stored_answer = answer
+    stored_note = note
     is_check_item = bool(
         item.get("is_check") or item.get("check_kind") in ("planted", "known_clean")
     )
@@ -4847,13 +4848,19 @@ async def post_unified_label_answer(
         if changed:
             await cu_inbox_service.commit_answer(db)
     elif existing_rows:
-        latest = existing_rows[0]
-        if latest.grade == encoded_grade and latest.note == note:
-            credit = await cu_inbox_service.ordinary_credit(db, request, body, item, latest)
-        elif is_check_item:
-            stored_answer = decode_label_grade(surface, latest.grade, item_kind=item_kind)
+        if is_check_item:
+            first_row = existing_rows[-1]
+            stored_answer = decode_label_grade(surface, first_row.grade, item_kind=item_kind)
+            stored_note = first_row.note
+            if first_row.grade == encoded_grade and first_row.note == note:
+                credit = await cu_inbox_service.ordinary_credit(db, request, body, item, first_row)
         else:
-            raise HTTPException(status_code=409, detail="Card already graded.")
+            latest = existing_rows[0]
+            if latest.grade == encoded_grade and latest.note == note:
+                stored_note = latest.note
+                credit = await cu_inbox_service.ordinary_credit(db, request, body, item, latest)
+            else:
+                raise HTTPException(status_code=409, detail="Card already graded.")
     else:
         grade = build_ranking_grade(
             slate_id=body.batch_id,
@@ -4912,6 +4919,7 @@ async def post_unified_label_answer(
         "item_key": body.item_key,
         "position": body.position,
         "answer": stored_answer,
+        "note": stored_note,
         "grader": grader,
         "expert": is_expert,
         "check_feedback": check_feedback,
@@ -5956,12 +5964,24 @@ async def export_unified_label_answers_with_keys(
 
     exported: list[dict[str, Any]] = []
     deduped_indices: dict[tuple[str, str, str, str], int] = {}
+    check_keys_by_batch: dict[str, set[str]] = {}
     for r in rows:
         sid = str(r.slate_id or "")
         ikey = str(r.item_key or "")
         bspec = get_batch_spec(sid) or {}
         if fun_reserved(sid, ikey):
             continue
+        if sid not in check_keys_by_batch:
+            try:
+                batch_items = get_mixed_batch_items(sid)
+            except Exception:
+                batch_items = []
+            check_keys_by_batch[sid] = {
+                str(it["item_key"])
+                for it in batch_items
+                if it.get("item_key") and (it.get("is_check") or it.get("check_kind") in ("planted", "known_clean"))
+            }
+        is_check_key = ikey in check_keys_by_batch[sid] or ikey.startswith(("triage:", "chk-"))
         item_kind = (
             outside_item_kinds.get(ikey)
             if (r.surface == SURFACE_LABEL_OUTSIDE_100 or bspec.get("surface") == SURFACE_LABEL_OUTSIDE_100)
@@ -5990,7 +6010,8 @@ async def export_unified_label_answers_with_keys(
             dedupe_key = (str(r.surface or ""), sid, str(r.grader or "").lower(), ikey)
             prev_idx = deduped_indices.get(dedupe_key)
             if prev_idx is not None:
-                exported[prev_idx] = entry
+                if not is_check_key:
+                    exported[prev_idx] = entry
             else:
                 deduped_indices[dedupe_key] = len(exported)
                 exported.append(entry)

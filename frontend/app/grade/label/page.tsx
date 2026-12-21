@@ -482,49 +482,67 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
     async (detail: UnifiedBatchDetailResponse, graderName: string) => {
       const request = ++summaryRequest.current;
       const batchId = detail.batch_id;
-      try {
-        const res = await read<UnifiedLabelSummaryResponse>(
-          batchSummaryPath(batchId),
-          activeSecret.current ?? secret,
-          batchId === FUN_CHOICE ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : graderName),
-        );
-        if (request !== summaryRequest.current) return;
-        if (batchId === FUN_CHOICE) {
-          if (res?.batch_id !== batchId || res.surface !== FUN_SURFACE ||
-              res.total_items !== detail.total_items || res.done_count !== detail.total_items) {
+      setSummary(null);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const usedSecret = activeSecret.current ?? secret;
+        try {
+          const res = await read<UnifiedLabelSummaryResponse>(
+            batchSummaryPath(batchId),
+            usedSecret,
+            batchId === FUN_CHOICE ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : graderName),
+          );
+          if (request !== summaryRequest.current) return;
+          if (!res || res.batch_id !== batchId) {
+            setSummary(null);
             setError("Could not verify these totals. Reopen this set to check your progress.");
             return;
           }
+          if (batchId === FUN_CHOICE) {
+            if (res.surface !== FUN_SURFACE ||
+                res.total_items !== detail.total_items || res.done_count !== detail.total_items) {
+              setSummary(null);
+              setError("Could not verify these totals. Reopen this set to check your progress.");
+              return;
+            }
+            setSummary(res);
+            return;
+          }
+          if (batchId.startsWith("label-cu-") && (
+              res.total_items !== detail.total_items || res.done_count !== detail.total_items ||
+              !assignedBreakdown(res, res.done_count, res.total_items))) {
+            setSummary(null);
+            setError("Could not verify the totals. Reopen this set to check your progress.");
+            return;
+          }
           setSummary(res);
+          if (res.flagged_changes) setChanges(res.flagged_changes);
+          if (res.check_score) {
+            setCheckScore(res.check_score);
+          }
+          if (typeof res.daily_streak === "number") {
+            setDailyStreak(res.daily_streak);
+          }
+          if (res.flagged_resolved_message !== undefined) {
+            setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
+          }
+          return;
+        } catch (e: unknown) {
+          if (request !== summaryRequest.current) return;
+          const freshSecret = activeSecret.current;
+          if (attempt === 0 && isAdminAuthError(e) && freshSecret && freshSecret !== usedSecret) {
+            continue;
+          }
+          setSummary(null);
+          if (batchId === FUN_CHOICE && !isAdminAuthError(e)) {
+            setError("Could not load your totals. Reopen this set to try again.");
+            return;
+          }
+          handleGradeDeckReadError(e, "Could not load batch summary", {
+            clearSecret,
+            setError,
+          });
           return;
         }
-        if (batchId.startsWith("label-cu-") && (res?.batch_id !== batchId ||
-            res.total_items !== detail.total_items || res.done_count !== detail.total_items ||
-            !assignedBreakdown(res, res.done_count, res.total_items))) {
-          setError("Could not verify the totals. Reopen this set to check your progress.");
-          return;
-        }
-        setSummary(res);
-        if (res.flagged_changes) setChanges(res.flagged_changes);
-        if (res.check_score) {
-          setCheckScore(res.check_score);
-        }
-        if (typeof res.daily_streak === "number") {
-          setDailyStreak(res.daily_streak);
-        }
-        if (res.flagged_resolved_message !== undefined) {
-          setFlaggedResolvedMessage(res.flagged_resolved_message ?? null);
-        }
-      } catch (e: unknown) {
-        if (request !== summaryRequest.current) return;
-        if (batchId === FUN_CHOICE && !isAdminAuthError(e)) {
-          setError("Could not load your totals. Reopen this set to try again.");
-          return;
-        }
-        handleGradeDeckReadError(e, "Could not load batch summary", {
-          clearSecret,
-          setError,
-        });
       }
     },
     [secret, clearSecret, isAccountLabeler, read],
@@ -761,6 +779,41 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         }
         const answerPayload = (await res.json().catch(() => null)) as UnifiedLabelAnswerResponse | null;
         if (
+          answerPayload?.status === "ok" &&
+          answerPayload.batch_id === batchDetail.batch_id &&
+          answerPayload.item_key === item.item_key &&
+          answerPayload.position === item.position &&
+          Boolean(answerPayload.check_feedback?.is_check) &&
+          typeof answerPayload.answer === "string" &&
+          choices.some((c) => c.value === answerPayload.answer) &&
+          answerPayload.answer !== answer
+        ) {
+          if (answerPayload.check_feedback?.line) {
+            setLastCheckFeedback(answerPayload.check_feedback);
+          }
+          if (answerPayload.check_score) {
+            setCheckScore(answerPayload.check_score);
+          }
+          if (typeof answerPayload.daily_streak === "number") {
+            setDailyStreak(answerPayload.daily_streak);
+          }
+          if (canUseBack) {
+            setSessionAnswers((prev) => ({
+              ...prev,
+              [item.item_key]: {
+                answer: answerPayload.answer,
+                note: answerPayload.note ?? "",
+                fixNote: "",
+                fixTag: null,
+                lockedCheck: true,
+              },
+            }));
+          }
+          setPendingFix(false);
+          setError("This check card was already locked with your first answer. Use Next to continue.");
+          return;
+        }
+        if (
           answerPayload?.status !== "ok" ||
           answerPayload.batch_id !== batchDetail.batch_id ||
           (comparing &&
@@ -794,14 +847,17 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         if (typeof answerPayload?.daily_streak === "number") {
           setDailyStreak(answerPayload.daily_streak);
         }
+        const savedNote = isLockedCheck && "note" in answerPayload ? (answerPayload.note ?? "") : rawOptionalNote;
+        const savedFixNote = answer === "fix" && (!isLockedCheck || !("note" in answerPayload) || savedNote === rawFixNote) ? rawFixNote : "";
+        const savedFixTag = answer === "fix" && (!isLockedCheck || !("note" in answerPayload) || savedNote === rawFixNote) ? (fixTag ?? null) : null;
         const nextAnswers = canUseBack
           ? {
               ...sessionAnswers,
               [item.item_key]: {
                 answer,
-                note: rawOptionalNote,
-                fixNote: answer === "fix" ? rawFixNote : "",
-                fixTag: answer === "fix" ? (fixTag ?? null) : null,
+                note: savedNote,
+                fixNote: savedFixNote,
+                fixTag: savedFixTag,
                 lockedCheck: isLockedCheck || Boolean(sessionAnswers[item.item_key]?.lockedCheck),
               },
             }
@@ -810,7 +866,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setSessionAnswers(nextAnswers);
           setSessionHistory((prev) => {
             const top = prev[prev.length - 1];
-            const entry = { itemIdx, itemKey: item.item_key, answer, note: outgoingNote };
+            const entry = { itemIdx, itemKey: item.item_key, answer, note: isLockedCheck && "note" in answerPayload ? (answerPayload.note ?? "") : outgoingNote };
             if (top && top.itemKey === item.item_key) {
               return [...prev.slice(0, -1), entry];
             }

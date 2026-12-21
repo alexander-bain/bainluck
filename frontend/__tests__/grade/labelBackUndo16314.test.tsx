@@ -683,4 +683,284 @@ describe("#16314 Back / Undo on /grade/label", () => {
       container.remove();
     }
   });
+
+  test("Lost-reply check retries: keeps server saved note on Back and shows Next on mismatched choice", async () => {
+    const items = makeItems();
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonRes({
+          batches: [
+            {
+              batch_id: INVENTED_BATCH_ID,
+              title: "Practice Drafts",
+              short_label: "Practice",
+              surface: "label_game_cards",
+              question_kind: "keep_fix_drop",
+              total_items: items.length,
+              completed_count: 0,
+              example_count: 0,
+            },
+          ],
+        });
+      }
+      if (url.includes(`/api/admin/ranking/label/batch/${INVENTED_BATCH_ID}`)) {
+        return jsonRes({
+          batch_id: INVENTED_BATCH_ID,
+          title: "Practice Drafts",
+          intro: "Grade each practice card.",
+          surface: "label_game_cards",
+          question_kind: "keep_fix_drop",
+          total_items: items.length,
+          already_completed: 0,
+          choices: CHOICES,
+          examples: [],
+          items,
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/answers")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        if (body.item_key === "inv-card-1") {
+          // Server kept first answer "keep" and original note "Original note".
+          return jsonRes({
+            status: "ok",
+            batch_id: INVENTED_BATCH_ID,
+            surface: "label_game_cards",
+            item_key: body.item_key,
+            position: body.position,
+            answer: "keep",
+            note: "Original note",
+            check_feedback: { is_check: true, caught: false, line: "Locked check card." },
+          });
+        }
+        return jsonRes({
+          status: "ok",
+          batch_id: INVENTED_BATCH_ID,
+          surface: "label_game_cards",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        });
+      }
+      return jsonRes({
+        batch_id: INVENTED_BATCH_ID,
+        title: "Practice Drafts",
+        total_items: items.length,
+        done_count: items.length,
+        answer_counts: { great: 0, keep: 1, fix: 0, dull: 0, drop: 1 },
+        check_performance: { planted_seen: 1, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+      });
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+      await openFirstCard(container);
+
+      // Case A: User retries locked check with a different choice ("drop") -> locked message + Next button shown.
+      await act(async () => {
+        findChoiceButton(container, "Drop").click();
+      });
+      await flushEffects();
+      expect(container.textContent).toContain("This check card was already locked with your first answer.");
+      const nextBtn = container.querySelector('[data-testid="label-forward-button"]') as HTMLButtonElement | null;
+      expect(nextBtn).not.toBeNull();
+
+      // Case B: Reload and submit matching choice "keep" with unsaved optional note -> Back displays "Original note".
+      await act(async () => {
+        root.unmount();
+      });
+      const container2 = document.createElement("div");
+      document.body.appendChild(container2);
+      const root2 = createRoot(container2);
+      try {
+        await act(async () => {
+          root2.render(<UnifiedLabelPage />);
+        });
+        await flushEffects();
+        await openFirstCard(container2);
+        const noteToggle = container2.querySelector('[data-testid="label-note-toggle"]') as HTMLButtonElement | null;
+        if (noteToggle) {
+          await act(async () => {
+            noteToggle.click();
+          });
+          await flushEffects();
+          const noteArea = container2.querySelector("textarea") as HTMLTextAreaElement | null;
+          if (noteArea) {
+            await act(async () => {
+              Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(noteArea, "Unsaved replacement note");
+              noteArea.dispatchEvent(new Event("input", { bubbles: true }));
+            });
+            await flushEffects();
+          }
+        }
+        await act(async () => {
+          findChoiceButton(container2, "Keep").click();
+        });
+        await flushEffects();
+        await act(async () => {
+          (container2.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+        });
+        await flushEffects();
+        const restoredNoteEl = container2.querySelector("textarea, input") as HTMLTextAreaElement | HTMLInputElement | null;
+        expect(restoredNoteEl?.value ?? container2.textContent).toContain("Original note");
+        expect(restoredNoteEl?.value ?? "").not.toContain("Unsaved replacement note");
+        expect(container2.textContent).not.toContain("Unsaved replacement note");
+      } finally {
+        await act(async () => {
+          root2.unmount();
+        });
+        container2.remove();
+      }
+    } finally {
+      try {
+        await act(async () => {
+          root.unmount();
+        });
+      } catch {
+        // Already unmounted in Case B transition.
+      }
+      container.remove();
+    }
+  });
+
+  test("Summary GET retries once on 401 after mid-flight token renewal and rejects wrong-batch 200", async () => {
+    const items = makeItems();
+    let releaseFirstSummary: (() => void) | null = null;
+    const firstSummaryGate = new Promise<void>((resolve) => {
+      releaseFirstSummary = resolve;
+    });
+    let summaryCalls = 0;
+    let returnWrongBatch = false;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonRes({
+          batches: [
+            {
+              batch_id: INVENTED_BATCH_ID,
+              title: "Practice Drafts",
+              short_label: "Practice",
+              surface: "label_game_cards",
+              question_kind: "keep_fix_drop",
+              total_items: items.length,
+              completed_count: 0,
+              example_count: 0,
+            },
+          ],
+        });
+      }
+      if (url.includes(`/api/admin/ranking/label/batch/${INVENTED_BATCH_ID}`)) {
+        return jsonRes({
+          batch_id: INVENTED_BATCH_ID,
+          title: "Practice Drafts",
+          intro: "Grade each practice card.",
+          surface: "label_game_cards",
+          question_kind: "keep_fix_drop",
+          total_items: items.length,
+          already_completed: 0,
+          choices: CHOICES,
+          examples: [],
+          items,
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/answers")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        return jsonRes({
+          status: "ok",
+          batch_id: INVENTED_BATCH_ID,
+          surface: "label_game_cards",
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/summary")) {
+        summaryCalls += 1;
+        if (returnWrongBatch) {
+          return jsonRes({
+            batch_id: "other-unrelated-batch",
+            title: "Unrelated Batch",
+            total_items: 99,
+            done_count: 99,
+            peer_overlap_items: 12,
+            peer_matched_items: 11,
+            answer_counts: { great: 99, keep: 0, fix: 0, dull: 0, drop: 0 },
+            check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+          });
+        }
+        if (summaryCalls === 1) {
+          await firstSummaryGate;
+          return jsonRes({ detail: "Expired token" }, 401);
+        }
+        return jsonRes({
+          batch_id: INVENTED_BATCH_ID,
+          title: "Practice Drafts",
+          total_items: items.length,
+          done_count: items.length,
+          peer_overlap_items: 2,
+          peer_matched_items: 2,
+          answer_counts: { great: 0, keep: 2, fix: 0, dull: 0, drop: 0 },
+          check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+        });
+      }
+      return jsonRes({ batches: [], total: 0, graded: 0, held: 0 });
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+      await openFirstCard(container);
+      // Answer both cards to trigger summary GET #1 (held).
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects();
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects();
+      expect(summaryCalls).toBe(1);
+
+      // Renew token while GET #1 is in flight, then reject GET #1 with 401 -> must retry with fresh token.
+      mockAuthState = { ...mockAuthState, secret: "tok-owner-renewed-summary" };
+      await act(async () => {
+        root.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+      if (releaseFirstSummary) (releaseFirstSummary as () => void)();
+      await flushEffects(6);
+      expect(summaryCalls).toBe(2);
+      expect(container.textContent).toContain("Saved.");
+
+      // Wrong-batch 200 on summary GET must be rejected and never show unrelated results.
+      returnWrongBatch = true;
+      await act(async () => {
+        (container.querySelector('[data-testid="label-summary-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects(6);
+      expect(container.textContent).toContain("Could not verify these totals");
+      expect(container.textContent).not.toContain("11 of 12");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });
