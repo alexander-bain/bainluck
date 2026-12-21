@@ -22146,13 +22146,21 @@ print(tostring(rc) .. '|' .. table.concat(ops, ','))
         if op == "EX":
             pytest.fail(f"subsecond warning extended with EX {val}")
 
-    # Advance past 250 ms expiry and deliver clean minutes -> recovers cleanly to OK.
+    # Advance past 250 ms expiry:
+    # 1. Overlapping clean minute (window_start=t0+60 < warn-B end=t0+65; 55s gap) stays active.
+    # 2. First complete clean minute (window_start=t0+66 > warn-B end=t0+65; 61s gap) recovers immediately to OK.
     store.pop(fail_key, None)
     pttl_map.pop(fail_key, None)
-    for end_s, bump in ((120, 180), (180, 220)):
-        ts_c = t0 + timedelta(seconds=end_s)
-        _seed_live(ts_c, bump)
-        for s in ("kalshi", "polymarket"):
-            _write(_mk_rcpt(s, end_s))
-        r_clean = run_dnpl_alert_check(cli_e2e, now=ts_c, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
-    assert r_clean["status"] == "ok", r_clean
+    ts_overlap = t0 + timedelta(seconds=120)
+    _seed_live(ts_overlap, 180)
+    for s in ("kalshi", "polymarket"):
+        _write(_mk_rcpt(s, 120))
+    r_overlap = run_dnpl_alert_check(cli_e2e, now=ts_overlap, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    assert r_overlap["status"] == "alert", r_overlap
+
+    ts_first_clean = t0 + timedelta(seconds=126)
+    _seed_live(ts_first_clean, 220)
+    for s in ("kalshi", "polymarket"):
+        _write(_mk_rcpt(s, 126))
+    r_first_clean = run_dnpl_alert_check(cli_e2e, now=ts_first_clean, ping_ok=lambda _e: True, ping_fail=lambda _e: True)
+    assert r_first_clean["status"] == "ok", r_first_clean
