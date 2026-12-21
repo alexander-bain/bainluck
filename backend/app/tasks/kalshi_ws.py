@@ -4840,10 +4840,18 @@ async def _run_kalshi_ws_consumer(*, sessions, prices):
                     await asyncio.wait_for(asyncio.shield(_flush_task), timeout=1.0)
                 except asyncio.CancelledError as exc:
                     interrupted = interrupted or exc
-                    _rem = _flush_deadline - time.monotonic()
-                    if _rem > 0 and not _flush_task.done():
-                        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                    while not _flush_task.done():
+                        _rem = _flush_deadline - time.monotonic()
+                        if _rem <= 0:
+                            break
+                        try:
                             await asyncio.wait_for(asyncio.shield(_flush_task), timeout=_rem)
+                        except asyncio.TimeoutError:
+                            break
+                        except asyncio.CancelledError:
+                            continue
+                        except Exception:
+                            break
                 except Exception:
                     pass
                 finally:

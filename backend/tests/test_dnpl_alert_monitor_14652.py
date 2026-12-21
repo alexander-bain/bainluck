@@ -11597,10 +11597,18 @@ async def test_ws_shutdown_flush_raising_or_hanging_never_blocks_exit():
             "                    await asyncio.wait_for(asyncio.shield(_flush_task), timeout=1.0)\n"
             "                except asyncio.CancelledError as exc:\n"
             f"                    {exc_var} = {exc_var} or exc\n"
-            "                    _rem = _flush_deadline - time.monotonic()\n"
-            "                    if _rem > 0 and not _flush_task.done():\n"
-            "                        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError, Exception):\n"
+            "                    while not _flush_task.done():\n"
+            "                        _rem = _flush_deadline - time.monotonic()\n"
+            "                        if _rem <= 0:\n"
+            "                            break\n"
+            "                        try:\n"
             "                            await asyncio.wait_for(asyncio.shield(_flush_task), timeout=_rem)\n"
+            "                        except asyncio.TimeoutError:\n"
+            "                            break\n"
+            "                        except asyncio.CancelledError:\n"
+            "                            continue\n"
+            "                        except Exception:\n"
+            "                            break\n"
             "                except Exception:\n"
             "                    pass\n"
             "                finally:\n"
@@ -20859,10 +20867,18 @@ def test_coordinator_7900480454_shutdown_flush_cancellation_preserves_failure_an
                                     interrupted = interrupted or exc
                                 else:
                                     history_interrupted = history_interrupted or exc
-                                _rem = _flush_deadline - time.monotonic()
-                                if _rem > 0 and not _flush_task.done():
-                                    with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                                while not _flush_task.done():
+                                    _rem = _flush_deadline - time.monotonic()
+                                    if _rem <= 0:
+                                        break
+                                    try:
                                         await asyncio.wait_for(asyncio.shield(_flush_task), timeout=_rem)
+                                    except asyncio.TimeoutError:
+                                        break
+                                    except asyncio.CancelledError:
+                                        continue
+                                    except Exception:
+                                        break
                             except Exception:
                                 pass
                             finally:
@@ -20892,9 +20908,10 @@ def test_coordinator_7900480454_shutdown_flush_cancellation_preserves_failure_an
                     assert raised_cancel is True, (feed, kind, write_outcome)
                     assert cleanup_events == ["gather_and_reap", "spans_closed"], (feed, kind, write_outcome, cleanup_events)
 
-                    if write_outcome == "completes_in_grace":
-                        # Write completed inside the bounded grace window before consumer exited.
-                        assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{feed}" in store, (feed, kind)
+                    if write_outcome in ("completes_in_grace", "double_cancel"):
+                        # Write completed inside the bounded grace window before consumer exited,
+                        # even when a second shutdown cancellation landed during the grace wait.
+                        assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{feed}" in store, (feed, kind, write_outcome)
                         ok_c: list[str] = []
                         fail_c: list[str] = []
                         out = run_dnpl_alert_check(
@@ -20903,9 +20920,9 @@ def test_coordinator_7900480454_shutdown_flush_cancellation_preserves_failure_an
                             ping_ok=lambda _e, _o=ok_c: (_o.append("ok") or True),
                             ping_fail=lambda _e, _f=fail_c: (_f.append("fail") or True),
                         )
-                        assert out["status"] == "alert" and ok_c == [] and fail_c == ["fail"], (feed, kind, out)
+                        assert out["status"] == "alert" and ok_c == [] and fail_c == ["fail"], (feed, kind, write_outcome, out)
                     else:
-                        # Write failed or was double-cancelled -> failure MUST remain retained.
+                        # Write failed inside grace -> failure MUST remain retained.
                         assert rcpt._pending_failure_snapshot is not None, (feed, kind, write_outcome)
                         assert rcpt._pending_failure_snapshot["failure_id"] == snap["failure_id"]
 
@@ -20947,5 +20964,167 @@ def test_coordinator_7900480454_shutdown_flush_cancellation_preserves_failure_an
         assert written_ids[-1] == "fid-older"
         assert inspect.iscoroutinefunction(rcpt._write_tracked_snapshot)
 
+    # 5. Checker 7903091651: second cancellation during the 25 ms backoff between attempt 2 and attempt 3.
+    async def _run_backoff_second_cancel_cases() -> None:
+        for feed, exc_var in (("kalshi", "interrupted"), ("polymarket", "history_interrupted")):
+            for kind in ("preview_errors", "authority_refused", "committed_only_fallback"):
+                store: dict[str, str] = {}
+                cli = _FakeRedis()
+                _seed_healthy_monitor(cli, store, t0)
+                writer = _make_store_writer(store)
+                cleanup_events: list[str] = []
+                attempts: list[str] = []
+                attempt2_started = asyncio.Event()
+                attempt2_release = asyncio.Event()
+
+                async def _fake_write(
+                    snapshot,
+                    *,
+                    timeout_s=0.5,
+                    _attempts=attempts,
+                    _a2_started=attempt2_started,
+                    _a2_release=attempt2_release,
+                    _w=writer,
+                ):
+                    _attempts.append(str(snapshot.get("failure_id") or ""))
+                    if len(_attempts) == 1:
+                        return False
+                    if len(_attempts) == 2:
+                        _a2_started.set()
+                        await _a2_release.wait()
+                        return False
+                    _w(
+                        f"{PREVIEW_RECEIPT_REDIS_KEY_PREFIX}{snapshot['source']}",
+                        json.dumps(snapshot),
+                        int(snapshot["window_end_ms"]),
+                        int(snapshot["emitted_at_ms"]),
+                        1,
+                        1 if snapshot.get("partial") else 0,
+                        f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{snapshot['source']}",
+                        str(snapshot.get("failure_id") or ""),
+                        300,
+                    )
+                    return True
+
+                monkeypatch.setattr(pr_mod, "_write_preview_receipt_snapshot", _fake_write)
+                rcpt = PreviewReceipt(feed, lambda: {})
+                ts_fail = t0 + timedelta(seconds=25)
+                snap = _mk_snap(
+                    feed,
+                    ts_fail,
+                    err=1 if kind == "preview_errors" else 0,
+                    ref=1 if kind == "authority_refused" else 0,
+                    pub=0 if kind == "committed_only_fallback" else 10,
+                    com=5,
+                    fid=f"backoff-{feed}-{kind}",
+                )
+                # Attempt 1 refused before shutdown begins; pending failure stays stashed.
+                assert await rcpt._write_tracked_snapshot(snap, timeout_s=1.0) is False
+                assert len(attempts) == 1
+                assert rcpt._pending_failure_snapshot is not None
+
+                async def _shutdown_harness(_rcpt=rcpt, _cleanup=cleanup_events, _exc_var=exc_var):
+                    interrupted = None
+                    history_interrupted = None
+                    preview_receipt = None
+                    with contextlib.suppress(Exception):
+                        preview_receipt = _rcpt
+                        preview_receipt.close()
+                    _flush_fail = getattr(preview_receipt, "flush_pending_failure", None)
+                    if _flush_fail is not None:
+                        _flush_deadline = time.monotonic() + 1.0
+                        _flush_task = asyncio.create_task(_flush_fail())
+                        try:
+                            await asyncio.wait_for(asyncio.shield(_flush_task), timeout=1.0)
+                        except asyncio.CancelledError as exc:
+                            if _exc_var == "interrupted":
+                                interrupted = interrupted or exc
+                            else:
+                                history_interrupted = history_interrupted or exc
+                            while not _flush_task.done():
+                                _rem = _flush_deadline - time.monotonic()
+                                if _rem <= 0:
+                                    break
+                                try:
+                                    await asyncio.wait_for(asyncio.shield(_flush_task), timeout=_rem)
+                                except asyncio.TimeoutError:
+                                    break
+                                except asyncio.CancelledError:
+                                    continue
+                                except Exception:
+                                    break
+                        except Exception:
+                            pass
+                        finally:
+                            if not _flush_task.done():
+                                _flush_task.cancel()
+                                with contextlib.suppress(asyncio.CancelledError, Exception):
+                                    await _flush_task
+                    _cleanup.append("gather_and_reap")
+                    _cleanup.append("spans_closed")
+                    exc_final = interrupted if _exc_var == "interrupted" else history_interrupted
+                    if exc_final is not None:
+                        raise exc_final
+
+                t = asyncio.create_task(_shutdown_harness())
+                await asyncio.wait_for(attempt2_started.wait(), timeout=2.0)
+                # First cancel while attempt 2 is blocked, wait 3 ms, then let attempt 2 fail.
+                t.cancel()
+                await asyncio.sleep(0.003)
+                attempt2_release.set()
+
+                # Wait until flush is active in the 25 ms backoff with no write in flight and pending failure present.
+                wait_deadline = time.monotonic() + 0.5
+                while time.monotonic() < wait_deadline:
+                    if (
+                        len(attempts) == 2
+                        and rcpt._flushing_pending_failure is True
+                        and rcpt._inflight_failure_done is None
+                        and rcpt._pending_failure_snapshot is not None
+                    ):
+                        break
+                    await asyncio.sleep(0.001)
+                assert len(attempts) == 2, (feed, kind, attempts)
+                assert rcpt._flushing_pending_failure is True, (feed, kind)
+                assert rcpt._inflight_failure_done is None, (feed, kind)
+                assert rcpt._pending_failure_snapshot is not None, (feed, kind)
+
+                # Second cancel lands during the 25 ms backoff between attempt 2 and attempt 3.
+                t.cancel()
+                raised_cancel = False
+                try:
+                    await t
+                except asyncio.CancelledError:
+                    raised_cancel = True
+
+                assert raised_cancel is True, (feed, kind)
+                assert cleanup_events == ["gather_and_reap", "spans_closed"], (feed, kind, cleanup_events)
+                assert attempts == [snap["failure_id"]] * 3, (feed, kind, attempts)
+                assert f"{PREVIEW_RECEIPT_FAILURE_REDIS_KEY_PREFIX}{feed}" in store, (feed, kind)
+
+                # Advance synthetic live markers cleanly and verify +30s alerts once, +31s deduplicates (never OK).
+                ok_c: list[str] = []
+                fail_c: list[str] = []
+                for poll_s, count_bump in ((30, 200), (31, 210)):
+                    ts_poll = t0 + timedelta(seconds=poll_s)
+                    for s_idx, s in enumerate(("kalshi", "polymarket")):
+                        store[f"{PREVIEW_AUTHORITY_LIVE_KEY_PREFIX}{s}"] = json.dumps({
+                            "bound": True,
+                            "authority_state": "ready",
+                            "incarnation": 4,
+                            "frames_published_total": count_bump + s_idx * 100,
+                            "last_frame_published_at": ts_poll.isoformat(),
+                            "dyno": "worker-ws.1",
+                        })
+                    out = run_dnpl_alert_check(
+                        cli,
+                        now=ts_poll,
+                        ping_ok=lambda _e, _o=ok_c: (_o.append("ok") or True),
+                        ping_fail=lambda _e, _f=fail_c: (_f.append("fail") or True),
+                    )
+                    assert out["status"] == "alert", (feed, kind, poll_s, out)
+                assert ok_c == [] and fail_c == ["fail"], (feed, kind, ok_c, fail_c)
+
     asyncio.run(_run_shutdown_cases())
     asyncio.run(_run_precedence_and_control())
+    asyncio.run(_run_backoff_second_cancel_cases())
