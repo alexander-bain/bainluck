@@ -397,4 +397,201 @@ describe("#16314 Back / Undo on /grade/label", () => {
       container.remove();
     }
   });
+
+  test("Fix reason tag never duplicates or stacks on repeat or switch, and preserves trailing note text", async () => {
+    const { formatFixReasonNote } = await import("@/lib/ranking/fixReasons");
+    expect(formatFixReasonNote("[name]", "[name] Clarify team", "")).toBe("[name] Clarify team");
+    expect(formatFixReasonNote("[fact]", "[name] Clarify team", "[second] Extra detail")).toBe(
+      "[fact] Clarify team Extra detail",
+    );
+    const longOpt = "a".repeat(120);
+    const longFix = "b".repeat(120);
+    const combined = formatFixReasonNote("[second]", `[name] ${longFix}`, longOpt);
+    expect(combined.startsWith("[second] ")).toBe(true);
+    expect(combined).not.toContain("[name]");
+    expect(combined.endsWith(longOpt)).toBe(true);
+  });
+
+  test("Back twice, revise card 1, advance to card 2, and repeat highlighted non-Fix answer preserves card 2 note", async () => {
+    const submitted: Array<{ item_key: string; answer: string; note: string | null; revise?: boolean }> = [];
+    installFetch(submitted);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+      await openFirstCard(container);
+
+      // Card 1: Great (no note)
+      await act(async () => {
+        findChoiceButton(container, "Great").click();
+      });
+      await flushEffects();
+
+      // Card 2: add note and save Keep
+      await act(async () => {
+        (container.querySelector('[data-testid="label-add-note-link"]') as HTMLButtonElement).click();
+      });
+      await flushEffects(2);
+      const noteInput = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+      await act(async () => {
+        setInputValue(noteInput, "keep this context");
+      });
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects();
+      expect(submitted[1].note).toBe("keep this context");
+
+      // Summary -> Back to card 2 -> Back to card 1 -> revise card 1 to Drop
+      await act(async () => {
+        (container.querySelector('[data-testid="label-summary-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      await act(async () => {
+        (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      await act(async () => {
+        findChoiceButton(container, "Drop").click();
+      });
+      await flushEffects();
+
+      // Card 2 must restore its saved note and send it (never null) when repeating Keep
+      expect(container.textContent).toContain("Orchard Festival Attendance");
+      const restoredInput = container.querySelector('input[aria-label="Optional note"]') as HTMLInputElement;
+      expect(restoredInput).not.toBeNull();
+      expect(restoredInput.value).toBe("keep this context");
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects();
+      expect(submitted[3]).toEqual({
+        item_key: "inv-card-2",
+        answer: "keep",
+        note: "keep this context",
+        revise: true,
+      });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  test("Locked check card disables choices on Back and advances via Next without resubmitting; mismatched 200 echo blocks advance", async () => {
+    const items = makeItems();
+    const submitted: Array<{ item_key: string; answer: string; revise?: boolean }> = [];
+    let mismatchEcho = false;
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/admin/ranking/label/batches")) {
+        return jsonRes({
+          batches: [
+            {
+              batch_id: INVENTED_BATCH_ID,
+              title: "Practice Drafts",
+              short_label: "Practice",
+              surface: "label_game_cards",
+              question_kind: "keep_fix_drop",
+              total_items: items.length,
+              completed_count: 0,
+              example_count: 0,
+            },
+          ],
+        });
+      }
+      if (url.includes(`/api/admin/ranking/label/batch/${INVENTED_BATCH_ID}`)) {
+        return jsonRes({
+          batch_id: INVENTED_BATCH_ID,
+          title: "Practice Drafts",
+          intro: "Grade each practice card.",
+          surface: "label_game_cards",
+          question_kind: "keep_fix_drop",
+          total_items: items.length,
+          already_completed: 0,
+          choices: CHOICES,
+          examples: [],
+          items,
+        });
+      }
+      if (url.includes("/api/admin/ranking/label/answers")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        submitted.push({ item_key: body.item_key, answer: body.answer, revise: body.revise });
+        if (mismatchEcho) {
+          return jsonRes({
+            status: "ok",
+            batch_id: INVENTED_BATCH_ID,
+            item_key: body.item_key,
+            position: body.position,
+            answer: "wrong-answer",
+          });
+        }
+        return jsonRes({
+          status: "ok",
+          batch_id: INVENTED_BATCH_ID,
+          item_key: body.item_key,
+          position: body.position,
+          answer: body.answer,
+          ...(body.item_key === "inv-card-1"
+            ? { check_feedback: { is_check: true, caught: true, line: "Good catch." } }
+            : {}),
+        });
+      }
+      return jsonRes({ batch_id: INVENTED_BATCH_ID, total_items: items.length, done_count: items.length, answer_counts: {} });
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<UnifiedLabelPage />);
+      });
+      await flushEffects();
+      await openFirstCard(container);
+
+      // Card 1 is a check card
+      await act(async () => {
+        findChoiceButton(container, "Drop").click();
+      });
+      await flushEffects();
+      expect(container.textContent).toContain("Orchard Festival Attendance");
+
+      // Step back to locked check card 1 -> choices disabled, locked banner shown, Next advances without resubmitting
+      await act(async () => {
+        (container.querySelector('[data-testid="label-back-button"]') as HTMLButtonElement).click();
+      });
+      await flushEffects();
+      expect(container.querySelector('[data-testid="label-locked-check-banner"]')).not.toBeNull();
+      expect(findChoiceButton(container, "Great").disabled).toBe(true);
+      const nextBtn = container.querySelector('[data-testid="label-forward-button"]') as HTMLButtonElement;
+      expect(nextBtn).not.toBeNull();
+      await act(async () => {
+        nextBtn.click();
+      });
+      await flushEffects();
+      expect(container.textContent).toContain("Orchard Festival Attendance");
+      expect(submitted).toHaveLength(1);
+
+      // Mismatched 200 echo on card 2 must NOT advance and must show error
+      mismatchEcho = true;
+      await act(async () => {
+        findChoiceButton(container, "Keep").click();
+      });
+      await flushEffects();
+      expect(container.textContent).toContain("Orchard Festival Attendance");
+      expect(container.textContent).toContain("Could not verify this answer");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

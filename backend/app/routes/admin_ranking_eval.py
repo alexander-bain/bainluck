@@ -4817,28 +4817,33 @@ async def post_unified_label_answer(
 
     note = (body.note or "").strip() or None
     credit: dict[str, Any] = {}
-    existing: RankingGrade | None = None
-    if body.revise:
-        if item.get("is_check") or item.get("check_kind") in ("planted", "known_clean"):
-            raise HTTPException(status_code=422, detail="Check cards cannot be revised.")
-        existing = (
-            await db.execute(
-                select(RankingGrade)
-                .where(
-                    RankingGrade.surface == surface,
-                    RankingGrade.slate_id == body.batch_id,
-                    RankingGrade.grader == grader,
-                    RankingGrade.item_key == body.item_key,
-                )
-                .order_by(RankingGrade.id.desc())
-                .limit(1)
+    if body.revise and (
+        item.get("is_check") or item.get("check_kind") in ("planted", "known_clean")
+    ):
+        raise HTTPException(status_code=422, detail="Check cards cannot be revised.")
+    existing = (
+        await db.execute(
+            select(RankingGrade)
+            .where(
+                RankingGrade.surface == surface,
+                RankingGrade.slate_id == body.batch_id,
+                RankingGrade.grader == grader,
+                RankingGrade.item_key == body.item_key,
             )
-        ).scalars().first()
-    if existing is not None:
+            .order_by(RankingGrade.id.desc())
+            .limit(1)
+        )
+    ).scalars().first()
+    if body.revise:
+        if existing is None:
+            raise HTTPException(status_code=409, detail="No previous grade to revise.")
         if existing.grade != encoded_grade or existing.note != note:
             existing.grade = encoded_grade
             existing.note = note
             await cu_inbox_service.commit_answer(db)
+    elif existing is not None:
+        if existing.grade != encoded_grade or existing.note != note:
+            raise HTTPException(status_code=409, detail="Card already graded.")
     else:
         grade = build_ranking_grade(
             slate_id=body.batch_id,
@@ -5940,6 +5945,7 @@ async def export_unified_label_answers_with_keys(
     }
 
     exported: list[dict[str, Any]] = []
+    deduped_indices: dict[tuple[str, str, str, str], int] = {}
     for r in rows:
         sid = str(r.slate_id or "")
         ikey = str(r.item_key or "")
@@ -5970,7 +5976,13 @@ async def export_unified_label_answers_with_keys(
         game_meta = _parse_game_card_answer_meta(sid, ikey)
         if game_meta is not None:
             entry.update(game_meta)
-        exported.append(entry)
+        dedupe_key = (str(r.surface or ""), sid, str(r.grader or "").lower(), ikey)
+        prev_idx = deduped_indices.get(dedupe_key)
+        if prev_idx is not None:
+            exported[prev_idx] = entry
+        else:
+            deduped_indices[dedupe_key] = len(exported)
+            exported.append(entry)
 
     return {
         "grader": clean_grader,

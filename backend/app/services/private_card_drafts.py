@@ -508,6 +508,8 @@ async def submit(db: AsyncSession, uid: int, body: Any) -> dict:
             existing.grade = code
             existing.note = note
             await inbox.commit_answer(db)
+    elif body.revise:
+        raise HTTPException(409, "No previous grade to revise.", headers=PRIVATE)
     else:
         db.add(
             build_ranking_grade(
