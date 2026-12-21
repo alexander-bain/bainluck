@@ -70,5 +70,69 @@
         "single_subject_crossroads": { "total": 4, "great": 0, "playable": 2 }
       }
     }
+  },
+  "wave_four_prospective": {
+    "cumulative_cards": 450,
+    "discover": {
+      "overall": { "total": 50, "great": 10, "keep": 21, "fix": 0, "dull": 19, "drop": 0 },
+      "groups": {
+        "top_ranked": { "total": 18, "great": 7, "keep": 6, "dull": 5 },
+        "overlooked": { "total": 24, "great": 2, "keep": 14, "dull": 8 },
+        "live_top": { "total": 2, "great": 1, "keep": 0, "dull": 1 },
+        "random_control": { "total": 6, "great": 0, "keep": 1, "dull": 5 }
+      },
+      "layouts": {
+        "two_choice": { "total": 23, "great": 6, "keep": 13, "dull": 4 },
+        "multi_row": { "total": 27, "great": 4, "keep": 8, "dull": 15 }
+      },
+      "fisher_p": {
+        "top_vs_random_playable": 0.028,
+        "top_vs_random_great": 0.092,
+        "overlooked_vs_random_playable": 0.04
+      },
+      "ranking": {
+        "auc_great_model": 0.671,
+        "auc_playable_model": 0.574,
+        "auc_great_all": 0.713,
+        "auc_playable_all": 0.671,
+        "brier_great": 0.181,
+        "exact_correct": 28,
+        "exact_total": 50,
+        "top_twenty": { "total": 20, "great": 8, "keep": 7, "dull": 5 },
+        "great_outside_old_screen": 9,
+        "old_screen_size": 1450
+      }
+    },
+    "combinations": {
+      "overall": { "total": 50, "great": 3, "keep": 10, "fix": 0, "dull": 36, "drop": 1 },
+      "groups": {
+        "ordinary_parts": { "total": 10, "great": 2, "keep": 2, "fix": 0, "dull": 6, "drop": 0 },
+        "model_top": { "total": 30, "great": 1, "keep": 8, "fix": 0, "dull": 20, "drop": 1 },
+        "matched_control": { "total": 10, "great": 0, "keep": 0, "fix": 0, "dull": 10, "drop": 0 }
+      },
+      "great_from_low_standalone_parts": 3,
+      "fisher_p": {
+        "model_vs_control_playable": 0.034,
+        "model_vs_control_great": 0.504,
+        "ordinary_vs_control_playable": 0.043
+      },
+      "ranking": {
+        "rubric_auc_great_model": 0.815,
+        "rubric_auc_playable_model": 0.715,
+        "rubric_auc_playable_top30": 0.724,
+        "rubric_auc_great_all": 0.855,
+        "rubric_auc_playable_all": 0.792,
+        "linear_auc_great_model": 0.613,
+        "linear_auc_playable_model": 0.587,
+        "linear_auc_playable_top30": 0.069,
+        "linear_auc_great_all": 0.695,
+        "linear_auc_playable_all": 0.699
+      },
+      "families": {
+        "open_ended_scout": { "total": 20, "great": 2, "playable": 10 },
+        "longshot_comparisons": { "total": 14, "great": 1, "playable": 3 },
+        "civic_collisions": { "total": 6, "great": 0, "playable": 0 }
+      }
+    }
   }
 }

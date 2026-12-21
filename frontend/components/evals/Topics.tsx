@@ -13,6 +13,8 @@ import {
   combinationsStudyTruth,
   greatOrKeepCount,
   otherCount,
+  waveFourStudyTruth,
+  waveThreeStudyTruth,
   type CombinationsStudy,
 } from "@/lib/evals/combinationsStudy";
 import { STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
@@ -239,11 +241,23 @@ export function ExamPicture({ exam }: { exam: TwinExam }) {
 /** Combining markets: three horizontal bars across rounds plus the standalone-part check summary. */
 export function CombiningPicture({ study }: { study: CombinationsStudy }) {
   const truth = combinationsStudyTruth(study);
+  const w3Truth = waveThreeStudyTruth(study);
+  const w4Truth = waveFourStudyTruth(study);
   const C = TOPIC_COPY.combining;
   const c = study.component_check;
-  const n = (value: number, className = "") => (
-    <Figure truth={truth} value={String(value)} className={className}>
+  const w3 = study.wave_three_prospective;
+  const w4 = study.wave_four_prospective;
+  const renderNum = (figTruth: FigureTruth, value: number, className = "") => (
+    <Figure truth={figTruth} value={String(value)} className={className}>
       {value.toLocaleString("en-US")}
+    </Figure>
+  );
+  const n = (value: number, className = "") => renderNum(truth, value, className);
+  const n3 = (value: number, className = "") => renderNum(w3Truth, value, className);
+  const n4 = (value: number, className = "") => renderNum(w4Truth, value, className);
+  const dec4 = (value: number, className = "") => (
+    <Figure truth={w4Truth} value={String(value)} className={className}>
+      {value.toFixed(3)}
     </Figure>
   );
   return (
@@ -317,40 +331,70 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
       <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1.5" data-combining-wave-three="">
         <h4 className="text-caption-strong text-text-primary">{C.waveThreeHeading}</h4>
         <p className="text-caption text-text-secondary">
-          {C.waveThreeLeadBefore} {n(study.wave_three_prospective.cumulative_cards, "text-text-primary")}{" "}
+          {C.waveThreeLeadBefore} {n3(w3.cumulative_cards, "text-text-primary")}{" "}
           {C.waveThreeLeadAfter}
         </p>
         <ul className="space-y-1 text-caption text-text-secondary">
           <li>
             <span className="font-medium text-text-primary">{C.waveThreeDiscoverLabel}</span>{" "}
-            {n(study.wave_three_prospective.discover.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
-            {n(greatOrKeepCount(study.wave_three_prospective.discover.overall), "text-accent-brand font-semibold")}{" "}
-            {C.waveThreeOf} {n(study.wave_three_prospective.discover.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
+            {n3(w3.discover.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n3(greatOrKeepCount(w3.discover.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n3(w3.discover.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
             {C.waveThreeTopVsLiveBefore}{" "}
-            {n(greatOrKeepCount(study.wave_three_prospective.discover.groups.top_ranked), "text-text-primary")}{" "}
-            {C.waveThreeOf} {n(study.wave_three_prospective.discover.groups.top_ranked.total)}{" "}
+            {n3(greatOrKeepCount(w3.discover.groups.top_ranked), "text-text-primary")}{" "}
+            {C.waveThreeOf} {n3(w3.discover.groups.top_ranked.total)}{" "}
             {C.waveThreeTopVsLiveMiddle}{" "}
-            {n(greatOrKeepCount(study.wave_three_prospective.discover.groups.live_top), "text-text-primary")}{" "}
-            {C.waveThreeOf} {n(study.wave_three_prospective.discover.groups.live_top.total)}{" "}
+            {n3(greatOrKeepCount(w3.discover.groups.live_top), "text-text-primary")}{" "}
+            {C.waveThreeOf} {n3(w3.discover.groups.live_top.total)}{" "}
             {C.waveThreeTopVsLiveAfter}
           </li>
           <li>
             <span className="font-medium text-text-primary">{C.waveThreeComboLabel}</span>{" "}
-            {n(study.wave_three_prospective.combinations.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
-            {n(greatOrKeepCount(study.wave_three_prospective.combinations.overall), "text-accent-brand font-semibold")}{" "}
-            {C.waveThreeOf} {n(study.wave_three_prospective.combinations.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
+            {n3(w3.combinations.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n3(greatOrKeepCount(w3.combinations.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n3(w3.combinations.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
             {C.waveThreeModelVsControlBefore}{" "}
-            {n(greatOrKeepCount(study.wave_three_prospective.combinations.groups.verified_model), "text-text-primary")}{" "}
-            {C.waveThreeOf} {n(study.wave_three_prospective.combinations.groups.verified_model.total)}{" "}
+            {n3(greatOrKeepCount(w3.combinations.groups.verified_model), "text-text-primary")}{" "}
+            {C.waveThreeOf} {n3(w3.combinations.groups.verified_model.total)}{" "}
             {C.waveThreeModelVsControlMiddle}{" "}
-            {n(greatOrKeepCount(study.wave_three_prospective.combinations.groups.matched_control), "text-text-primary")}{" "}
-            {C.waveThreeOf} {n(study.wave_three_prospective.combinations.groups.matched_control.total)}{" "}
+            {n3(greatOrKeepCount(w3.combinations.groups.matched_control), "text-text-primary")}{" "}
+            {C.waveThreeOf} {n3(w3.combinations.groups.matched_control.total)}{" "}
             {C.waveThreeModelVsControlAfter}
           </li>
         </ul>
         <p className="text-micro text-text-secondary">
-          {C.waveThreeCaveatBefore} {n(study.wave_three_prospective.discover.minutes_before_card_update)}{" "}
+          {C.waveThreeCaveatBefore} {n3(w3.discover.minutes_before_card_update)}{" "}
           {C.waveThreeCaveatAfter}
+        </p>
+      </div>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1.5" data-combining-wave-four="">
+        <h4 className="text-caption-strong text-text-primary">{C.waveFourHeading}</h4>
+        <p className="text-caption text-text-secondary">
+          {C.waveFourLeadBefore} {n4(w4.cumulative_cards, "text-text-primary")}{" "}
+          {C.waveFourLeadAfter}
+        </p>
+        <ul className="space-y-1 text-caption text-text-secondary">
+          <li>
+            <span className="font-medium text-text-primary">{C.waveFourDiscoverLabel}</span>{" "}
+            {n4(w4.discover.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n4(greatOrKeepCount(w4.discover.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n4(w4.discover.overall.total)} {C.waveThreeKeepOrGreat}.
+          </li>
+          <li>
+            <span className="font-medium text-text-primary">{C.waveFourComboLabel}</span>{" "}
+            {n4(w4.combinations.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n4(greatOrKeepCount(w4.combinations.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n4(w4.combinations.overall.total)} {C.waveThreeKeepOrGreat},{" "}
+            {n4(w4.combinations.overall.drop, "text-text-primary")} {C.waveFourDropLabel}.{" "}
+            {C.waveFourOrdinaryBefore}
+            {n4(w4.combinations.great_from_low_standalone_parts, "text-text-primary")}{" "}
+            {C.waveFourOrdinaryAfter}
+          </li>
+        </ul>
+        <p className="text-micro text-text-secondary">
+          {C.waveFourRubricBefore} {dec4(w4.combinations.ranking.rubric_auc_great_model, "text-text-primary")}{" "}
+          {C.waveFourRubricMiddle} {dec4(w4.combinations.ranking.linear_auc_great_model, "text-text-primary")}{" "}
+          {C.waveFourRubricAfter}
         </p>
       </div>
     </PictureCard>

@@ -340,6 +340,27 @@ describe("/evals S1 renders the shell", () => {
     expect(listed.length).toBe(EVALS_SOURCES.length);
   });
 
+  it("every Wave 3 and Wave 4 figure attributes to its own wave readback comment, never Wave 2", async () => {
+    const page = await mountPage();
+    const w3Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-three] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-three"] [data-evals-figure]')),
+    ];
+    expect(w3Nodes.length).toBeGreaterThan(50);
+    for (const fig of w3Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7925935308");
+    }
+
+    const w4Nodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-four] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-four"] [data-evals-figure]')),
+    ];
+    expect(w4Nodes.length).toBeGreaterThan(50);
+    for (const fig of w4Nodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7926566975");
+    }
+  });
+
   it("the words a render assembles pass the bans too", async () => {
     const page = await mountPage();
     const text = (page.textContent ?? "").replace(/\s+/g, " ");

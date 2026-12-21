@@ -8,6 +8,8 @@ import {
   loadCombinationsStudy,
   otherCount,
   singlesStudyTruth,
+  waveFourStudyTruth,
+  waveThreeStudyTruth,
 } from "@/lib/evals/combinationsStudy";
 
 function cloneRaw() {
@@ -23,7 +25,7 @@ afterEach(() => {
 });
 
 describe("loadCombinationsStudy", () => {
-  it("loads the committed aggregate study record and exposes FigureTruth", () => {
+  it("loads the committed aggregate study record and exposes distinct per-wave FigureTruth links", () => {
     const study = loadCombinationsStudy();
     expect(study).not.toBeNull();
     expect(study?.as_of).toBe(COMBINATIONS_RAW.as_of);
@@ -49,6 +51,19 @@ describe("loadCombinationsStudy", () => {
     expect(greatOrKeepCount(w3.combinations.groups.verified_model)).toBe(28);
     expect(greatOrKeepCount(w3.combinations.groups.matched_control)).toBe(0);
 
+    const w4 = study!.wave_four_prospective;
+    expect(w4.cumulative_cards).toBe(450);
+    expect(w4.discover.overall).toEqual({ total: 50, great: 10, keep: 21, fix: 0, dull: 19, drop: 0 });
+    expect(greatOrKeepCount(w4.discover.groups.top_ranked)).toBe(13);
+    expect(greatOrKeepCount(w4.discover.groups.overlooked)).toBe(16);
+    expect(greatOrKeepCount(w4.discover.layouts.two_choice)).toBe(19);
+    expect(greatOrKeepCount(w4.discover.layouts.multi_row)).toBe(12);
+    expect(w4.combinations.overall).toEqual({ total: 50, great: 3, keep: 10, fix: 0, dull: 36, drop: 1 });
+    expect(greatOrKeepCount(w4.combinations.groups.ordinary_parts)).toBe(4);
+    expect(greatOrKeepCount(w4.combinations.groups.model_top)).toBe(9);
+    expect(greatOrKeepCount(w4.combinations.groups.matched_control)).toBe(0);
+    expect(w4.combinations.great_from_low_standalone_parts).toBe(3);
+
     const truth = combinationsStudyTruth(study!);
     expect(truth.kind).toBe("last_run");
     expect(truth.asOf).toBe(COMBINATIONS_RAW.as_of);
@@ -58,12 +73,24 @@ describe("loadCombinationsStudy", () => {
     expect(singlesTruth.kind).toBe("last_run");
     expect(singlesTruth.asOf).toBe(COMBINATIONS_RAW.as_of);
     expect(singlesTruth.source.href).toContain("/issues/14083#issuecomment-7922513689");
+
+    const w3Truth = waveThreeStudyTruth(study!);
+    expect(w3Truth.kind).toBe("last_run");
+    expect(w3Truth.asOf).toBe(COMBINATIONS_RAW.as_of);
+    expect(w3Truth.source.href).toContain("/issues/14083#issuecomment-7925935308");
+
+    const w4Truth = waveFourStudyTruth(study!);
+    expect(w4Truth.kind).toBe("last_run");
+    expect(w4Truth.asOf).toBe(COMBINATIONS_RAW.as_of);
+    expect(w4Truth.source.href).toContain("/issues/14083#issuecomment-7926566975");
   });
 
   it("formats aggregate percentages and small p-values accurately", () => {
     expect(formatPercent(17, 18)).toBe("94.4%");
-    expect(formatPercent(4, 18)).toBe("22.2%");
+    expect(formatPercent(19, 23)).toBe("82.6%");
+    expect(formatPercent(12, 27)).toBe("44.4%");
     expect(formatPValue(0.03)).toBe("0.030");
+    expect(formatPValue(0.04)).toBe("0.040");
     expect(formatPValue(0.00001)).toBe("0.00001");
     expect(formatPValue(0.00033)).toBe("0.00033");
     expect(formatPValue(0.046)).toBe("0.046");
@@ -82,6 +109,10 @@ describe("loadCombinationsStudy", () => {
     const w3Extra = cloneRaw();
     w3Extra.wave_three_prospective.discover.query = "secret";
     expect(loadCombinationsStudy(w3Extra)).toBeNull();
+
+    const w4Extra = cloneRaw();
+    w4Extra.wave_four_prospective.combinations.title = "secret";
+    expect(loadCombinationsStudy(w4Extra)).toBeNull();
   });
 
   it("rejects bad dates", () => {
@@ -133,24 +164,21 @@ describe("loadCombinationsStudy", () => {
     badBeat.component_check.beat_best_part = 20;
     expect(loadCombinationsStudy(badBeat)).toBeNull();
 
-    // Great wholes with no Great part must strictly beat their best part.
     const impossibleZeroBeats = cloneRaw();
     impossibleZeroBeats.component_check.beat_best_part = 0;
     expect(loadCombinationsStudy(impossibleZeroBeats)).toBeNull();
 
-    // Every Great whole must at least match its best part.
     const impossibleMatchedLtGreat = cloneRaw();
     impossibleMatchedLtGreat.component_check.matched_or_beat_best_part = 15;
     expect(loadCombinationsStudy(impossibleMatchedLtGreat)).toBeNull();
 
-    // Ties + extra beats must cover Great wholes that had a Great part (16 - 7 = 9).
     const impossibleTieGap = cloneRaw();
     impossibleTieGap.component_check.matched_or_beat_best_part = 16;
     impossibleTieGap.component_check.beat_best_part = 8;
     expect(loadCombinationsStudy(impossibleTieGap)).toBeNull();
   });
 
-  it("rejects inconsistent Wave 3 prospective totals and families", () => {
+  it("rejects inconsistent Wave 3 and Wave 4 prospective totals and families", () => {
     const badDiscoverSum = cloneRaw();
     badDiscoverSum.wave_three_prospective.discover.groups.top_ranked.great += 1;
     expect(loadCombinationsStudy(badDiscoverSum)).toBeNull();
@@ -166,5 +194,21 @@ describe("loadCombinationsStudy", () => {
     const badAuc = cloneRaw();
     badAuc.wave_three_prospective.discover.ranking.auc_playable = 1.2;
     expect(loadCombinationsStudy(badAuc)).toBeNull();
+
+    const badW4Layout = cloneRaw();
+    badW4Layout.wave_four_prospective.discover.layouts.two_choice.dull += 1;
+    expect(loadCombinationsStudy(badW4Layout)).toBeNull();
+
+    const badW4Drop = cloneRaw();
+    badW4Drop.wave_four_prospective.combinations.groups.model_top.drop = 0;
+    expect(loadCombinationsStudy(badW4Drop)).toBeNull();
+
+    const badW4Families = cloneRaw();
+    badW4Families.wave_four_prospective.combinations.families.open_ended_scout.playable = 9;
+    expect(loadCombinationsStudy(badW4Families)).toBeNull();
+
+    const badW4Cumulative = cloneRaw();
+    badW4Cumulative.wave_four_prospective.cumulative_cards = 400;
+    expect(loadCombinationsStudy(badW4Cumulative)).toBeNull();
   });
 });
