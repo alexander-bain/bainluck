@@ -953,7 +953,7 @@ class TestBridge2JunkSalienceAndRelationalBundles:
         assert is_discover_junk_v9("WTI crude settle above $95?", "economics") is True
         assert is_discover_junk_v9("When will Starship land on Mars?", "tech") is True
         assert (
-            is_discover_junk_v9("Ceasefire before March 15?", "politics") is True
+            is_discover_junk_v9("Ceasefire before March 15, 2024?", "politics") is True
         )
         assert (
             is_discover_junk_v9(
