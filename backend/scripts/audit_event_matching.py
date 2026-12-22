@@ -294,33 +294,75 @@ def evaluate_layer3_event(event: dict, rf: dict) -> dict:
     return {"status": status, "missing": missing, "leaks": leaks}
 
 
-def classify_kalshi_market_types(market_names: set[str] | list[str]) -> set[str]:
-    """Kalshi event TYPES present, read off served market names."""
+# Full-game Kalshi types, read the way the game page reads them (#12516 review).
+# The page's own classifier (`_classify_game_market`) labels every row; a served
+# `market_type` IS that label and wins. Segment labels (half/quarter/inning/
+# period/map/set winners, totals and spreads) never count as the full game,
+# whatever words their title carries, and neither does any row in a period
+# section.
+_FULL_GAME_LABELS: dict[str, str] = {
+    "moneyline": "moneyline",
+    "game_total": "total_runs",
+    "spread": "spread",
+}
+_SEGMENT_SECTIONS: frozenset[str] = frozenset({"period_markets", "closed_period_markets"})
+_HITS_RE = re.compile(r"\bhits?\b")
+
+
+def _player_prop_types(name: str) -> set[str]:
+    lower = name.lower()
     types: set[str] = set()
-    for raw in market_names:
-        name = (raw or "").lower()
-        if "spread" in name:
-            types.add("spread")
-        if "total" in name and "base" not in name:
-            types.add("total_runs")
-        if "total bases" in name:
-            types.add("total_bases")
-        if "winner" in name or "game" in name:
-            types.add("moneyline")
-        elif ":" not in name and ("vs" in name or " at " in name):
-            types.add("moneyline")
-        if "first 5" in name or "f5" in name:
-            types.add("first_5")
-        if "hit" in name and ":" in name:
-            types.add("player_hits")
-        if "home run" in name:
-            types.add("home_runs")
-        if "strikeout" in name:
-            types.add("strikeouts")
-        if "team total" in name:
-            types.add("team_total")
-        if "rbi" in name or "runs + " in name:
-            types.add("hits_runs_rbis")
+    if ":" in lower and _HITS_RE.search(lower):
+        types.add("player_hits")
+    if "home run" in lower:
+        types.add("home_runs")
+    if "strikeout" in lower:
+        types.add("strikeouts")
+    if "rbi" in lower or "runs + " in lower:
+        types.add("hits_runs_rbis")
+    if "total bases" in lower:
+        types.add("total_bases")
+    return types
+
+
+def kalshi_row_types(row: dict, section: str) -> set[str]:
+    """L4 types one served Kalshi row stands for (empty for any other source)."""
+    from app.utils.game_market_class import kalshi_series_period, names_a_scoped_segment
+    from app.utils.game_market_classification import _classify_game_market
+
+    if row.get("source") != "kalshi":
+        return set()
+    name = row.get("market_name") or ""
+    external_id = row.get("external_id") or None
+    if section == "player_props":
+        return _player_prop_types(name)
+    label = row.get("market_type") or _classify_game_market(name, external_id)
+    if label == "player_prop":
+        return _player_prop_types(name)
+    if label == "team_total":
+        return {"team_total"}
+    is_segment = (
+        section in _SEGMENT_SECTIONS
+        or names_a_scoped_segment(name)
+        or kalshi_series_period(external_id) is not None
+        or label not in _FULL_GAME_LABELS
+    )
+    if is_segment:
+        f5 = kalshi_series_period(external_id) in {"f5", "f5total", "f5spread"}
+        return {"first_5"} if f5 or "first 5" in name.lower() else set()
+    return {_FULL_GAME_LABELS[label]}
+
+
+def kalshi_types_in_payload(gm: dict) -> set[str]:
+    """Every L4 Kalshi type a game-markets payload serves, section-aware."""
+    types: set[str] = set()
+    for section in GAME_MARKET_SECTIONS + ("closed_period_markets",):
+        rows = gm.get(section) or []
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if isinstance(row, dict):
+                types |= kalshi_row_types(row, section)
     return types
 
 
@@ -330,10 +372,7 @@ def evaluate_layer4_event(event: dict, gm: dict) -> dict:
     if not gm:
         return {"status": "endpoint_failed", "missing_sections": [], "missing_kalshi_types": []}
     missing_sections = [s for s in L4_EXPECTED_SECTIONS.get(sport, ()) if not gm.get(s)]
-    kalshi_names = {
-        i.get("market_name", "") for i in game_market_items(gm) if i.get("source") == "kalshi"
-    }
-    present = classify_kalshi_market_types(kalshi_names)
+    present = kalshi_types_in_payload(gm)
     missing_types = sorted(L4_REQUIRED_KALSHI_TYPES.get(sport, frozenset()) - present)
     status = "incomplete" if (missing_sections or missing_types) else "complete"
     return {
@@ -929,7 +968,7 @@ def run_l4_deep(sport: str):
 
         # Instead of querying Kalshi's API (which mixes dates/games), compare
         # what our DB has (via game-markets endpoint) against expected market types.
-        kalshi_event_types = classify_kalshi_market_types(our_market_names)
+        kalshi_event_types = kalshi_types_in_payload(gm)
 
         # Required types: markets that reliably have liquidity on Kalshi.
         # "Bonus" types exist on Kalshi but often have zero liquidity

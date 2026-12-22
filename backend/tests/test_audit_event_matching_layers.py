@@ -368,3 +368,96 @@ def test_api_base_flag_reaches_the_fetcher(monkeypatch, capsys):
     assert seen and all(u.startswith("http://audit.test/") for u in seen)
     receipt = json.loads(capsys.readouterr().out)
     assert receipt["layer1_event_existence"]["events"] == 0
+
+
+# ── LAYER 4 — full-game types only (review of #16337 at 60175db45f) ─────────
+#
+# The old name-only classifier read any title containing "winner" or "game" as
+# the game's moneyline: an NHL period winner completed L4, and so did a game
+# total. Types are now read the way the game page reads them: the served
+# section and `market_type`, then the page's own classifier; segments never
+# stand for the full game.
+
+NHL_EVENT = {
+    "id": 9,
+    "sport": "icehockey_nhl",
+    "home_team": "Home",
+    "away_team": "Away",
+}
+NBA_EVENT = {
+    "id": 10,
+    "sport": "basketball_nba",
+    "home_team": "Home",
+    "away_team": "Away",
+}
+NHL_PROP = {"source": "kalshi", "market_name": "Player D: Goals"}
+NHL_TOTAL = {"source": "betting", "market_name": "Total Goals"}
+PERIOD_WINNER = {"source": "kalshi", "market_name": "Away vs Home: 2nd Period Winner"}
+GAME_WINNER = {"source": "kalshi", "market_name": "Away vs Home: Game Winner"}
+NBA_TOTAL = {"source": "kalshi", "market_name": "Away vs Home: Total Points"}
+
+
+def _nhl(**sections):
+    return _gm(
+        event_id=9,
+        home="Home",
+        away="Away",
+        player_props=[NHL_PROP],
+        totals=[NHL_TOTAL],
+        **sections,
+    )
+
+
+def test_l4_nhl_without_a_full_game_winner_is_incomplete():
+    out = aem.evaluate_layer4_event(NHL_EVENT, _nhl())
+    assert out["missing_kalshi_types"] == ["moneyline"]
+
+
+def test_l4_a_period_winner_never_stands_for_the_game():
+    out = aem.evaluate_layer4_event(NHL_EVENT, _nhl(other=[PERIOD_WINNER]))
+    assert out["status"] == "incomplete"
+    assert out["missing_kalshi_types"] == ["moneyline"]
+
+
+def test_l4_positive_control_a_real_game_winner_completes_it():
+    for extra in ([GAME_WINNER], [PERIOD_WINNER, GAME_WINNER]):
+        out = aem.evaluate_layer4_event(NHL_EVENT, _nhl(other=extra))
+        assert out == {
+            "status": "complete",
+            "missing_sections": [],
+            "missing_kalshi_types": [],
+        }
+
+
+def test_l4_a_game_total_never_stands_for_the_winner():
+    gm = _gm(event_id=10, home="Home", away="Away", totals=[NBA_TOTAL])
+    assert aem.kalshi_types_in_payload(gm) == {"total_runs"}
+    out = aem.evaluate_layer4_event(NBA_EVENT, gm)
+    assert "moneyline" in out["missing_kalshi_types"]
+
+
+@pytest.mark.parametrize(
+    "row,section,expected",
+    [
+        (GAME_WINNER, "other", {"moneyline"}),
+        (PERIOD_WINNER, "other", set()),
+        # A served label wins over the title's words.
+        ({**GAME_WINNER, "market_type": "half_winner"}, "other", set()),
+        ({**PERIOD_WINNER, "market_type": "moneyline"}, "other", set()),
+        # A period section is never the full game, whatever the row says.
+        ({**GAME_WINNER, "market_type": "moneyline"}, "period_markets", set()),
+        (
+            {"source": "kalshi", "market_name": "Away vs Home: Spread"},
+            "spreads",
+            {"spread"},
+        ),
+        (
+            {"source": "kalshi", "market_name": "Away vs Home: First 5 Innings Total"},
+            "other",
+            {"first_5"},
+        ),
+        ({**GAME_WINNER, "source": "polymarket"}, "other", set()),
+    ],
+)
+def test_l4_row_types_follow_the_served_section_and_label(row, section, expected):
+    assert aem.kalshi_row_types(row, section) == expected
