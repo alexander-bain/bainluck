@@ -8,6 +8,7 @@ import ResultChip from "@/components/evals/ResultChip";
 import TruthChip from "@/components/evals/TruthChip";
 import { DOT_CLASS, ReviewerMarks, WatcherAlarms, type Dot } from "@/components/evals/TopScreen";
 import type { ForwardRecordState } from "@/components/evals/useForwardRecord";
+import { useNow } from "@/components/evals/useNow";
 import {
   COMBINATION_ROUND_ORDER,
   combinationsStudyTruth,
@@ -379,7 +380,8 @@ export function BreakagesPicture({ board }: { board: Scoreboard }) {
 
 /** The checks, larger: one alarm per check, the working count, and a legend with counts. */
 export function ChecksPicture({ list }: { list: WatcherList }) {
-  const health = watcherHealth(list);
+  const now = useNow();
+  const health = watcherHealth(list, now);
   const truth: FigureTruth = { kind: "reviewed", asOf: list.reviewedAt, source: list.scheduleSource };
   const C = TOPIC_COPY.checks;
   const n = (value: number, className = "") => (
@@ -390,10 +392,15 @@ export function ChecksPicture({ list }: { list: WatcherList }) {
   const counts: Record<Dot, number> = {
     problems: health.foundProblems,
     fixed: health.foundFixed,
+    overdue: health.overdue,
     stopped: health.stopped,
     unknown: health.unknown,
   };
-  const order: Dot[] = ["problems", "fixed", "stopped", "unknown"];
+  const order: Dot[] = ["problems", "fixed", "overdue", "stopped", "unknown"];
+  const legendLabel: Record<Dot, string> = {
+    ...C.legend,
+    overdue: "overdue (last recorded run is too old)",
+  };
   return (
     <PictureCard name="checks" scope={truth.kind} footer={<TruthChip truth={truth} />}>
       <p className="text-body text-text-primary">
@@ -407,7 +414,7 @@ export function ChecksPicture({ list }: { list: WatcherList }) {
             <li key={d} className="flex items-center gap-2" data-checks-legend-row={d}>
               <span aria-hidden="true" className={`inline-block h-3 w-3 shrink-0 rounded-full bg-current ${DOT_CLASS[d]}`} />
               <span>
-                {n(counts[d])} {C.legend[d]}
+                {n(counts[d])} {legendLabel[d]}
                 {d === "unknown" && (
                   <>
                     {" "}

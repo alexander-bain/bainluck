@@ -1064,8 +1064,8 @@ export const COMBINATIONS_COPY = {
     statRubricPlayableModel: "Decimal rubric, Great or Keep (model only, controls excluded)",
     statRubricGreatAll: "Decimal rubric, Great (all cards, including controls)",
     statRubricPlayableAll: "Decimal rubric, Great or Keep (all cards, including controls)",
-    statComboBrierModel: "Raw probability error score (model only; calibrated in next wave)",
-    statComboBrierAll: "Raw probability error score (all cards; calibrated in next wave)",
+    statComboBrierModel: "Raw probability error score (model only; historical plan; follow-up waves reviewed separately)",
+    statComboBrierAll: "Raw probability error score (all cards; historical plan; follow-up waves reviewed separately)",
     sourceLinkLabel: "Wave seven B aggregate readback",
   },
 } as const;
