@@ -267,6 +267,39 @@ def test_missing_fold_support_is_explicit():
         rs.inference(rows, [0] * 50, folds, (score, score), 10, 100, 472)
 
 
+def test_ordinary_cluster_support_controls_bootstrap():
+    pytest.importorskip("numpy")
+    original, _ = sample(300, 472)
+    for count in (5, 9, 10):
+        rows = []
+        j = 0
+        for row in original:
+            a, b = row.pair.a, row.pair.b
+            if max(a.e1, b.e1) < 0.5:
+                a = replace(a, story=f"shared-{j % count}")
+                row = replace(row, pair=replace(row.pair, a=a))
+                j += 1
+            rows.append(row)
+        cat = [leg for row in rows for leg in (row.pair.a, row.pair.b)]
+        result = rs.grouped_cv(rows, cat, draws=100, ablate=False)["full"]["ordinary"]
+        assert result["n"] == 167 and result["clusters"] == count
+        if count == 5:
+            assert result["auc"]["delta"] == pytest.approx(0.39934, abs=0.00001)
+            assert result["great_at_10"]["delta"] == pytest.approx(4.4)
+        metrics = (
+            result["auc"],
+            result["auc"]["equal_fold_mean"],
+            result["great_at_10"],
+        )
+        for metric in metrics:
+            if count < 10:
+                assert metric["ci95"] is None and metric["valid_draws"] == 0
+            else:
+                assert metric["ci95"][0] < metric["ci95"][1]
+        assert sum(result["clusters_per_fold"]) == count
+        assert min(result["clusters_per_fold"]) == count // 5
+
+
 def shuffled_catalogs():
     """Replay the shuffled bridge control. Pooling here is the negative control."""
     pooled, weighted, equal = [], [], []

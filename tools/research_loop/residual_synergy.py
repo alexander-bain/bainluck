@@ -422,6 +422,7 @@ def inference(rows, groups, folds, scores, k, draws, seed):
         "swaps": len(matches),
         "aggregation": "within_fold",
         "auc_weight": "positive_negative_pairs",
+        "clusters_per_fold": [len(fold) for fold in by_fold],
         "fold_sizes": [len(cell) for cell in cells],
         "auc_folds": sum(0 < sum(y[j] for j in cell) < len(cell) for cell in cells),
         "top_k_folds": sum(len(cell) >= k for cell in cells),
@@ -430,7 +431,10 @@ def inference(rows, groups, folds, scores, k, draws, seed):
     delta = _local_contrasts(cells, scores, keys, k)
     rng = random.Random(seed)
     boot = [[], [], []]
-    for _ in range(draws):
+    # A singleton component repeats identically in every bootstrap draw.
+    # Preserve its point estimate but do not silently assign it zero variance.
+    resample = min(result["clusters_per_fold"]) >= 2
+    for _ in range(draws if resample else 0):
         sampled = [
             [j for ids in rng.choices(fold, k=len(fold)) for j in ids]
             for fold in by_fold
