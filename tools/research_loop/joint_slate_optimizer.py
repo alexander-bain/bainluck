@@ -7,7 +7,7 @@ module never relaxes quotas, fabricates links or silently returns a heuristic.
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -89,12 +89,89 @@ def _prepare(pop: Population, cards, plan):
     return pool, quota, groups
 
 
+def _large(available, quota, groups, caps, mandatory, node_limit):
+    """Sparse integer model for larger slates with overlapping candidates.
+
+    HiGHS branches on the LP relaxation. Require zero requested gap, check the
+    integer witness independently and reject unproven incumbents. Prefer lower
+    aggregate input rank among equal scores. Sort rows and columns canonically
+    so residual ties do not depend on input, dict or hash iteration order.
+    """
+    try:
+        import numpy as np
+        from scipy.optimize import Bounds, LinearConstraint, milp
+        from scipy.sparse import coo_matrix
+    except ImportError:
+        return None
+    cards = sorted(available.values(), key=lambda c: (-c.weight, c.key))
+    pos = {c.key: i for i, c in enumerate(cards)}
+    if len(cards) < sum(quota.values()):
+        raise Infeasible("short supply")
+    budget = sum(quota.values())
+    multiplier = len(cards) * budget + 1
+    objective = [c.weight * multiplier + len(cards) - i for i, c in enumerate(cards)]
+    if max(objective) * budget >= 2**50:
+        # Avoid lossy conversion for especially large fixed point weights.
+        return None
+    rows = defaultdict(dict)
+    bound = {}
+    for kind, n in quota.items():
+        bound["count", kind] = (n, n)
+    for i, c in enumerate(cards):
+        rows["count", c.kind][i] = 1
+        for root in groups[c.key]:
+            rows["group", root][i] = 1
+            bound["group", root] = (0, 1)
+        if c.category in caps:
+            rows["cap", c.category][i] = 1
+            bound["cap", c.category] = (0, min(budget, caps[c.category]))
+        if c.anchor:
+            rows["match", c.anchor][pos[c.anchor]] = -1
+            rows["match", c.anchor][i] = 1
+            bound["match", c.anchor] = (-1, 0)
+    order = sorted(bound)
+    r, j, v = zip(*((r, j, v) for r, k in enumerate(order) for j, v in rows[k].items()))
+    incidence = coo_matrix((v, (r, j)), shape=(len(order), len(cards))).tocsc()
+    lo, hi = zip(*(bound[k] for k in order))
+    result = milp(
+        [-v for v in objective],
+        integrality=np.ones(len(cards)),
+        bounds=Bounds([int(c.key in mandatory) for c in cards], 1),
+        constraints=LinearConstraint(incidence, lo, hi),
+        options={"mip_rel_gap": 0.0, "node_limit": node_limit},
+    )
+    if result.status == 2:
+        raise Infeasible("no joint completion")
+    if not result.success or result.mip_gap != 0:
+        raise RuntimeError("integer proof incomplete")
+    picks = [i for i, x in enumerate(result.x) if x > 0.5]
+    members = [cards[i] for i in picks]
+    keys = {c.key for c in members}
+    occupied = [k for c in members for k in groups[c.key]]
+    anchors = [c.anchor for c in members if c.anchor]
+    categories = Counter(c.category for c in members)
+    score = sum(objective[i] for i in picks)
+    if (
+        not mandatory <= keys
+        or Counter(c.kind for c in members) != Counter(quota)
+        or len(occupied) != len(set(occupied))
+        or len(set(anchors)) != len(anchors)
+        or not set(anchors) <= keys
+        or any(categories[k] > n for k, n in caps.items())
+        or abs(result.fun + score) > 0.25
+        or abs(result.mip_dual_bound + score) > 0.25
+    ):
+        raise RuntimeError("inconsistent optimality certificate")
+    return Slate(sum(c.weight for c in members), tuple(sorted(keys)))
+
+
 def solve(pop, cards, plan, *, force=(), node_limit=2_000_000):
     """Exact branch and bound. An exhausted resource limit is never an optimum.
 
     Branch first on ordered singles, then on pairs and their linked controls.
     The sum of the largest remaining scores without conflicts bounds every
-    descendant. Equal optima use first traversal by descending weight then key.
+    descendant. Small instances use first traversal by descending weight then key.
+    At 32 slots and above, use the sparse solver when SciPy is available.
     """
     pool, quota, groups = _prepare(pop, cards, plan)
     available = {c.key: c for rows in pool.values() for c in rows}
@@ -104,6 +181,10 @@ def solve(pop, cards, plan, *, force=(), node_limit=2_000_000):
     mandatory.update(
         available[k].anchor for k in tuple(mandatory) if available[k].anchor
     )
+    if sum(quota.values()) >= 32:
+        result = _large(available, quota, groups, plan.caps, mandatory, node_limit)
+        if result is not None:
+            return result
     current = set()
     anchors = set()
     used = set()

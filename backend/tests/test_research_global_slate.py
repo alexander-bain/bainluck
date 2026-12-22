@@ -189,9 +189,9 @@ def graph(seed, n):
 
 def oracle(pop, cards, plan):
     """Independent integral optimization over a sparse incidence matrix."""
-    import numpy as np
-    from scipy.optimize import Bounds, LinearConstraint, milp
-    from scipy.sparse import coo_matrix
+    np = pytest.importorskip("numpy")
+    linear = pytest.importorskip("scipy.optimize")
+    coo_matrix = pytest.importorskip("scipy.sparse").coo_matrix
 
     rows = []
     low = []
@@ -202,7 +202,11 @@ def oracle(pop, cards, plan):
         low.append(l)
         high.append(h)
 
-    for t, k in (("single", 3), ("pair", 2), ("control", 1)):
+    for t, k in (
+        ("single", plan.singles),
+        ("pair", plan.pairs),
+        ("control", plan.controls),
+    ):
         limit({i: 1 for i, c in enumerate(cards) if c.kind == t}, k, k)
     for cat, cap in plan.caps.items():
         limit({i: 1 for i, c in enumerate(cards) if c.category == cat}, 0, cap)
@@ -215,17 +219,17 @@ def oracle(pop, cards, plan):
     for i, c in enumerate(cards):
         if c.anchor:
             limit({i: 1, int(c.anchor): -1}, -1, 0)
-    lock = min(
+    for lock in sorted(
         (c for c in cards if c.kind == "single"), key=lambda x: (-x.weight, x.key)
-    )
-    limit({int(lock.key): 1}, 1, 1)
+    )[: plan.lock]:
+        limit({int(lock.key): 1}, 1, 1)
     x, y, z = zip(*((i, j, v) for i, row in enumerate(rows) for j, v in row.items()))
     A = coo_matrix((z, (x, y)), shape=(len(rows), len(cards))).tocsc()
-    result = milp(
+    result = linear.milp(
         [-c.weight for c in cards],
         integrality=np.ones(len(cards)),
-        bounds=Bounds(0, 1),
-        constraints=LinearConstraint(A, low, high),
+        bounds=linear.Bounds(0, 1),
+        constraints=linear.LinearConstraint(A, low, high),
         options={"mip_rel_gap": 0},
     )
     assert result.success and result.mip_gap == 0
@@ -454,3 +458,47 @@ def test_disjointness_within_and_across_cards():
     assert opt.solve(
         pop, [pair, replace(pair, key="q", members=(a.key, c.key), weight=1)], plan
     ).keys == ("q",)
+
+
+def large_conflict(seed):
+    rng = random.Random(seed)
+    pop = idx.population(
+        [replace(market(i), price=0.25 if i % 2 else 0.44) for i in range(250)],
+        membership=[],
+        offers=EMPTY,
+    )
+    cards = []
+
+    def add(kind, members, link=""):
+        t = opt.Card(
+            str(len(cards)),
+            kind,
+            tuple(map(str, members)),
+            rng.choice("abcde"),
+            rng.randrange(1, 1000),
+            link,
+        )
+        cards.append(t)
+        return t
+
+    for i in range(250):
+        add("single", [i])
+    for _ in range(180):
+        a, b = rng.sample(range(0, 250, 2), 2)
+        c, d = rng.sample(range(1, 250, 2), 2)
+        p = add("pair", [a, c])
+        add("control", [b, d], p.key)
+    return pop, cards, opt.Plan(50, 40, 10, 20, dict.fromkeys("abcde", 25))
+
+
+def test_large_branch_bound_conflicts():
+    pytest.importorskip("scipy.optimize")
+    pop, cards, plan = large_conflict(472)
+    answer = opt.solve(pop, cards, plan)
+    assert answer.objective == oracle(pop, cards, plan)
+    assert len(answer.keys) == 100
+    assert (
+        len({pop.group[k] for c in cards if c.key in answer.keys for k in c.members})
+        == 150
+    )
+    assert answer == opt.solve(pop, reversed(cards), plan)
