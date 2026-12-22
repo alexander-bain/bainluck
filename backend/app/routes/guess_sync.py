@@ -32,7 +32,7 @@ from app.models.models import (
     User,
 )
 from app.services.database import get_db, get_db_rw
-from app.utils.guess_daily import today_pt
+from app.utils.guess_daily import _acquire_advisory_lock, today_pt
 
 router = APIRouter(prefix="/api/guess/me", tags=["guess"])
 logger = logging.getLogger(__name__)
@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 _MIN_DAY_PT = date(2025, 1, 1)
 _MAX_META_JSON_BYTES = 2000
 _MAX_RUNS_PER_DAY = 200
+_DAILY_ACCOUNT_LOCK_NS = 0x47555352  # GUSR
 _MAX_CATEGORIES_SNAPSHOT_ITEMS = 24
 _MAX_CATEGORIES_SNAPSHOT_ITEM_LEN = 64
 _MAX_CATEGORIES_SNAPSHOT_BYTES = 1024
@@ -567,8 +568,9 @@ async def attach_board_entry_to_existing_daily_game(
     group_code: str,
 ) -> bool:
     """Keep the group supplied by an accepted submission, never infer it from a public ID."""
-    # Different groups have different submission locks. Serialize their updates
-    # to this account so the first link and its metadata stay together.
+    # A row lock alone cannot see an uncommitted first save. Wait for that
+    # account's Daily writer before looking up the game, even on the first Add.
+    await _acquire_advisory_lock(db, _DAILY_ACCOUNT_LOCK_NS, int(user_id))
     existing_game = await db.scalar(
         select(GuessUserGame)
         .where(
@@ -749,6 +751,11 @@ async def _save_user_game(
     clean_client_id = _clean_client_game_id(payload.client_game_id)
     _validate_meta_json(payload.meta_json)
     _validate_answers(payload.answers)
+
+    # Use the same transaction lock as signed group submissions. One key per
+    # account keeps multi-day carry-ins independent of their input order.
+    if payload.game_kind == "daily":
+        await _acquire_advisory_lock(db, _DAILY_ACCOUNT_LOCK_NS, int(user_id))
 
     existing = await _find_existing_game(
         db,
