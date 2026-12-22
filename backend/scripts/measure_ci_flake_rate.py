@@ -53,7 +53,7 @@ DEFAULT_DAYS = 14
 DEFAULT_BRANCH = "master"
 MIN_JOB_RUNS = 30
 MIN_RUNS = 30
-MAX_RUNS = 400
+MAX_RUNS = 1500
 HEADLINE_EXCLUDED_JOBS: frozenset[str] = frozenset({"flaky-canary"})
 _FAILED = frozenset({"failure", "timed_out"})
 _COUNTED = _FAILED | {"success"}
@@ -274,7 +274,11 @@ def measure(
     branch: str = DEFAULT_BRANCH,
     max_runs: int = MAX_RUNS,
 ) -> dict:
-    runs = list_master_runs(get, now, days, branch, max_runs)
+    listed = list_master_runs(get, now, days, branch, max_runs + 1)
+    # The cap keeps the NEWEST runs, so a capped read covers fewer days than
+    # asked; say so instead of labelling it with the requested window.
+    truncated = len(listed) > max_runs
+    runs = listed[:max_runs]
     jobs_by_run = {int(r["id"]): jobs_for_run(get, int(r["id"])) for r in runs}
     created = sorted(r.get("created_at") or "" for r in runs)
     return {
@@ -285,6 +289,8 @@ def measure(
         "branch": branch or "all",
         "event": "push" if branch else "all",
         "window_days": days,
+        "truncated_at_max_runs": truncated,
+        "max_runs": max_runs,
         "first_run_created_at": created[0] if created else None,
         "last_run_created_at": created[-1] if created else None,
         "definition": (
@@ -302,6 +308,12 @@ def render_markdown(receipt: dict, top: int = 12) -> str:
         f"**CI chance-failure rate** · `{receipt['workflow']}` on `{receipt['branch']}` "
         f"· {receipt['window_days']} days to {receipt['measured_at']}",
         "",
+        f"- Runs covered: {receipt['first_run_created_at']} → {receipt['last_run_created_at']}"
+        + (
+            f" (**capped at {receipt['max_runs']} newest runs**: fewer days than asked)"
+            if receipt.get("truncated_at_max_runs")
+            else ""
+        ),
         f"- Runs: {receipt['runs']}; with ≥1 chance failure: "
         f"{receipt['runs_with_a_chance_failure']} "
         f"({h['rate_pct']}%, Wilson 95% {h['wilson95_pct']}, {h['status']})",

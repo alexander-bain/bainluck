@@ -241,3 +241,21 @@ def test_json_out_never_overwrites(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError):
         m.main(["--days", "1", "--json-out", str(out)])
     assert out.read_text() == "earlier"
+
+
+def test_a_capped_read_says_it_covers_fewer_days_than_asked():
+    runs = [_run(i, f"s{i}") for i in range(5)]
+    jobs = {i: [_job(i, SHARD, "success")] for i in range(5)}
+    now = dt.datetime(2020, 2, 3, tzinfo=dt.timezone.utc)
+
+    get, _ = _fake_github(runs, jobs)
+    capped = m.measure(get, now=now, days=1, max_runs=3)
+    assert capped["truncated_at_max_runs"] is True
+    assert capped["runs"] == 3
+    assert "capped at 3 newest runs" in m.render_markdown(capped)
+
+    get, _ = _fake_github(runs, jobs)
+    whole = m.measure(get, now=now, days=1, max_runs=5)
+    assert whole["truncated_at_max_runs"] is False
+    assert whole["runs"] == 5
+    assert "capped" not in m.render_markdown(whole)
