@@ -22,7 +22,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     @Published private(set) var lastPointsByPage: [Int: Int] = [:]
     @Published private(set) var lastLoadDetectedConflict545: Bool = false
 
-    private var requestNumber = 0
+    private(set) var requestNumber = 0
     private var trackedDay: String?
     private var lastLoadedRequestKey: String?
     private var inFlightRequestScope545: String?

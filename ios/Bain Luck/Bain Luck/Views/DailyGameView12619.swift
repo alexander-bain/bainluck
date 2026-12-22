@@ -312,17 +312,7 @@ struct DailyGameView12619: View {
                         }
                     }
                     .refreshable {
-                        if let activeGroupCode = activeGroupBoardCode {
-                            await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
-                        } else {
-                            await vm.reloadIfPacificDayChanged()
-                        }
-                        await publicBoardVM.load(
-                            day: currentBoardDayPT,
-                            page: currentPublicBoardPage,
-                            entryId: currentPlayerPublicBoardEntryId,
-                            groupCode: activeGroupBoardCode
-                        )
+                        await performFinishedPullRefresh545()
                     }
                 }
             }
@@ -3392,6 +3382,28 @@ struct DailyGameView12619: View {
         }
     }
 
+    func performFinishedPullRefresh545() async {
+        let pubReqBeforePull = publicBoardVM.requestNumber
+        let pullStartGroup = liveActiveGroupCode545() ?? activeGroupBoardCode
+        if let activeGroupCode = activeGroupBoardCode {
+            await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
+        } else {
+            await vm.reloadIfPacificDayChanged()
+        }
+        let liveGroupAfterPull = liveActiveGroupCode545() ?? activeGroupBoardCode
+        guard publicBoardVM.requestNumber == pubReqBeforePull,
+              !publicBoardVM.isRefreshing,
+              liveGroupAfterPull == pullStartGroup else {
+            return
+        }
+        await publicBoardVM.load(
+            day: currentBoardDayPT,
+            page: currentPublicBoardPage,
+            entryId: currentPlayerPublicBoardEntryId,
+            groupCode: activeGroupBoardCode
+        )
+    }
+
     private func reloadGroupBoardAndCrown(groupCode activeGroupCode: String, day: String?) async {
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(activeGroupCode)|\(day ?? "")"
@@ -4767,7 +4779,11 @@ struct DailyGameView12619: View {
         case .staleIgnored:
             return
         case .packChanged(let message):
+            let liveActiveCode545 = liveActiveGroupCode545()
             if let incoming {
+                guard liveActiveCode545 == nil || liveActiveCode545 == incoming else {
+                    return
+                }
                 keptGroupCodeState = incoming
                 groupStore.saveKeptGroupCode(incoming)
             }
@@ -4775,9 +4791,20 @@ struct DailyGameView12619: View {
             boardPostError = nil
             return
         case .failed(let message):
+            let liveActiveCode545 = liveActiveGroupCode545()
+            if let incoming {
+                guard liveActiveCode545 == nil || liveActiveCode545 == incoming else {
+                    return
+                }
+            }
             boardPostError = message
             return
         case .skippedIncomplete, .skippedNoSavedGame:
+            return
+        }
+
+        let liveActiveBeforeGroupLoad545 = liveActiveGroupCode545()
+        guard liveActiveBeforeGroupLoad545 == nil || liveActiveBeforeGroupLoad545 == syncedCode else {
             return
         }
 
