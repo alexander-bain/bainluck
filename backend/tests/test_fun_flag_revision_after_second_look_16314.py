@@ -542,15 +542,22 @@ async def test_withdrawn_keep_and_great_excluded_from_owner_kept_triage_cards_an
                 headers={"Authorization": "Bearer tok-owner"},
             )
             assert r_batch.status_code == 200
-            items = r_batch.json()["items"]
-            assert len(items) >= 3
+            items = [
+                it
+                for it in r_batch.json()["items"]
+                if not str(it.get("item_key") or "").startswith("triage:")
+            ]
+            assert len(items) >= 5
             it_keep_drop, it_great_fix, it_drop_keep = items[0], items[1], items[2]
+            it_keep_stay, it_great_stay = items[3], items[4]
 
-            # Save initial choices: keep, great, drop.
+            # Save initial choices: keep->drop, great->fix, drop->keep, unrevised keep, unrevised great.
             for it, ans in (
                 (it_keep_drop, "keep"),
                 (it_great_fix, "great"),
                 (it_drop_keep, "drop"),
+                (it_keep_stay, "keep"),
+                (it_great_stay, "great"),
             ):
                 r = await client.post(
                     f"{ROOT}/answers",
@@ -588,6 +595,8 @@ async def test_withdrawn_keep_and_great_excluded_from_owner_kept_triage_cards_an
             assert it_keep_drop["item_key"] not in kept_keys
             assert it_great_fix["item_key"] not in kept_keys
             assert it_drop_keep["item_key"] in kept_keys
+            assert it_keep_stay["item_key"] in kept_keys
+            assert it_great_stay["item_key"] in kept_keys
 
             # Helper daily triage spec must never receive withdrawn cards as known_clean checks.
             helper_spec, _ = await routes._resolve_label_batch_spec(
