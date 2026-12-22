@@ -9112,4 +9112,135 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
       nowSpy.mockRestore();
     }
   }, 30000);
+
+  test("ADD_HIDDEN_DURING_CONFLICT_AND_REOPEN_PRESERVES_PRIMARY: player 2 conflict never falls back to You or lets Add overwrite player 1", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      const groupCode = "GRP-CONFLICT-GUARD";
+      const p1 = makeCompletedEntry(PACK_DAY, "Maya");
+      const p2 = makeCompletedEntry(PACK_DAY, "Devon");
+      p1.guesses = p1.guesses.map((g, i) => (i === 0 ? (typeof g === "number" ? (g === 0 ? 1 : 0) : 1) : g));
+      const p1Ans = p1.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const p2Ans = p2.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const times = PACK_DAY.steps.map(() => 5);
+      const postedNicks: string[] = [];
+
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      saveGame({
+        packId: PACK_DAY.id,
+        packVersion: "pv-a",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [p1, p2],
+        link: [],
+      });
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: false,
+        isLoading: false,
+        user: null,
+        getToken: jest.fn(async () => null),
+      };
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes(`/groups/${groupCode}/entries`) && init?.method === "POST") {
+          const body = JSON.parse(String(init.body || "{}")) as { nickname: string };
+          postedNicks.push(body.nickname);
+          if (body.nickname === "Maya") {
+            return mockJsonResponse(201, {
+              group_code: groupCode,
+              day: PACK_DAY.id,
+              pack_version: "pv-a",
+              entry_id: 991,
+              entry_key: "key-991",
+              entries: [
+                {
+                  entry_id: 991,
+                  nickname: "Maya",
+                  answers: p1Ans,
+                  step_times: times,
+                  points: totalPoints(PACK_DAY, p1),
+                  step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p1, s).points),
+                  total_time_seconds: 15,
+                },
+              ],
+            });
+          }
+          if (body.nickname === "Devon") {
+            return mockJsonResponse(409, { detail: "That name is already on this board.", reason: "nickname_refused" });
+          }
+          return mockJsonResponse(201, {
+            group_code: groupCode,
+            day: PACK_DAY.id,
+            pack_version: "pv-a",
+            entry_id: 992,
+            entry_key: "key-992",
+            entries: [
+              {
+                entry_id: 991,
+                nickname: "Maya",
+                answers: p1Ans,
+                step_times: times,
+                points: totalPoints(PACK_DAY, p1),
+                step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p1, s).points),
+                total_time_seconds: 15,
+              },
+              {
+                entry_id: 992,
+                nickname: body.nickname,
+                answers: p2Ans,
+                step_times: times,
+                points: totalPoints(PACK_DAY, p2),
+                step_points: PACK_DAY.steps.map((_, s) => stepScore(PACK_DAY, p2, s).points),
+                total_time_seconds: 15,
+              },
+            ],
+          });
+        }
+        return mockJsonResponse(200, { ...makeBoard(PACK_DAY.id, groupCode), pack_version: "pv-a", entries: [] });
+      }) as unknown as typeof global.fetch;
+
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}&group=${groupCode}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+      });
+      await flushUi(8);
+      const addBtn = host.querySelector('[data-testid="add-my-game-btn"]') as HTMLButtonElement | null;
+      expect(addBtn).not.toBeNull();
+      await act(async () => {
+        addBtn!.click();
+      });
+      await flushUi(8);
+
+      // During conflict, Add must be hidden and player 2 must keep its name (never fall back to "You").
+      expect(host.querySelector('[data-testid="add-my-game-btn"]')).toBeNull();
+      expect(host.querySelector('[data-testid="conflict-name-input"]')).not.toBeNull();
+      const midSave = loadGame(PACK_DAY);
+      expect(midSave?.here[1]?.name).toBe("Devon");
+      expect(midSave?.boardEntryId).toBe(991);
+      expect(midSave?.boardNickname).toBe("Maya");
+
+      // Cold reopen after 409 must keep the conflict active without Add and without overwriting player 1.
+      await act(async () => {
+        root.unmount();
+      });
+      root = createRoot(host);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" initialGroupCode={groupCode} />);
+      });
+      await flushUi(8);
+      expect(host.querySelector('[data-testid="add-my-game-btn"]')).toBeNull();
+      expect(host.querySelector('[data-testid="conflict-name-input"]')).not.toBeNull();
+      expect(postedNicks).toEqual(["Maya", "Devon"]);
+      const afterReopen = loadGame(PACK_DAY);
+      expect(afterReopen?.boardEntryId).toBe(991);
+      expect(afterReopen?.boardNickname).toBe("Maya");
+      expect(afterReopen?.groupEntries?.[groupCode]?.entryId).toBe(991);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 30000);
 });

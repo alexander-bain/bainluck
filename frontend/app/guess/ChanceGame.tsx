@@ -4551,7 +4551,8 @@ export default function ChanceGame({
       try {
         for (const player of unsaved) {
           const isReplacement = Boolean(conflictReplacement && player.name === conflictReplacement.oldName);
-          const isUnnamed = !isReplacement && player.name.trim().toLowerCase() === "you";
+          const isPrimarySlot = herePlayers.indexOf(player) === 0;
+          const isUnnamed = !isReplacement && isPrimarySlot && player.name.trim().toLowerCase() === "you";
           const roundedTimes = pack.steps.map((_, s) =>
             Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(player.times[s] ?? 0))),
           );
@@ -4955,8 +4956,10 @@ export default function ChanceGame({
                 err,
                 "Pick another name to put this score on the board.",
               );
+              const isRefusedPrimary = herePlayers.indexOf(player) === 0;
               const fallbackName =
                 !isReplacementTarget &&
+                isRefusedPrimary &&
                 !gameRef.current.here.some(
                   (p) => p !== player && p.name.trim().toLowerCase() === "you",
                 )
@@ -6107,6 +6110,24 @@ export default function ChanceGame({
       (p) => p.guesses.length === pack.cards.length && p.guesses.every((g) => typeof g === "number"),
     );
     const firstPlayer = completedPlayers[0];
+    if (groupCode && refusedBoardName && refusedBoardName.groupCode === groupCode) {
+      const refusedKey = refusedBoardName.name.trim().toLowerCase();
+      const refusedEntryId =
+        groupEntries[groupCode]?.playerEntryIds?.[refusedKey] ?? savedEntryIds[refusedKey];
+      const stillRefused = game.here.some(
+        (p) => p.name.trim().toLowerCase() === refusedKey && !refusedEntryId,
+      );
+      if (stillRefused) {
+        const key = `${groupCode}:${game.here.map((p) => p.name).join(",")}`;
+        autoSubmittedRef.current = key;
+        if (saveStatusRef.current !== "conflict") {
+          setSaveStatus("conflict");
+          setConflictOldName(refusedBoardName.name);
+          setSaveError(refusedBoardName.error || "Pick another name to put this score on the board.");
+        }
+        return;
+      }
+    }
     if (firstPlayer) {
       const recoveryAuth = latestAuthRef.current;
       const recoveryOwnerUid = recoveryAuth?.isAuthenticated
@@ -7721,7 +7742,12 @@ export default function ChanceGame({
             </p>
           )
         )}
-        {!isLegacyPack && pendingJoinBoard && groupCode && !foreignOrPendingJoinedOwner && (
+        {!isLegacyPack &&
+          pendingJoinBoard &&
+          groupCode &&
+          !foreignOrPendingJoinedOwner &&
+          saveStatus !== "conflict" &&
+          refusedBoardName?.groupCode !== groupCode && (
           <section className={PANEL} data-testid="add-my-game-panel">
               <div className="text-sm font-black text-text-primary">
                 {isUnnamedSolo
