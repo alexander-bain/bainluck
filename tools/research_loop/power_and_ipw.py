@@ -140,8 +140,11 @@ def paired_test(pool, labels, metric):
             nxt[k + w] += n
             nxt[k - w] += n
         dist = nxt
+    raw = sum(a * b for a, b in zip(d, y))
     return {
-        "change": sum(a * b for a, b in zip(d, y)) / scale if scale else None,
+        "change": raw / scale if scale else None,
+        "matched_direction": int(obs > 0) - int(obs < 0),
+        "positive_both": raw > 0 and obs > 0,
         "p": sum(v for t, v in dist.items() if abs(t) >= abs(obs)) / sum(dist.values()),
         "matched": len(matches),
     }
@@ -167,7 +170,10 @@ def expected(delta, p, metric):
 def _alternative(pool, d, metric):
     p = [r.chance if r.chance is not None else r.residual for r in pool]
     target = TARGETS[metric]
-    if expected(d, p, metric) < target - 1e-12:
+    maximum = expected(d, p, metric)
+    if abs(maximum - target) <= 1e-12:
+        return p
+    if maximum < target:
         return None
     left, right = 0.0, 1.0
     for _ in range(38):
@@ -184,29 +190,53 @@ def _positive_rejection(active, total, alpha):
     return total >= _cutoff(tuple(sorted(active)), alpha)
 
 
-def _exact(matches, p, alpha, budget):
-    # Compress ternary discordance states by the multiset of active weights
-    # and signed total. Null p-values use exact pair swaps in every state.
-    states = {((), 0): 1.0}
+def _exact(matches, p, alpha, budget, delta):
+    """Track raw change separately from the centered swap statistic.
+
+    Concordant matches and unmatched cards can affect the raw change even
+    though they cannot change the conditional p-value.
+    """
+    states = {((), 0, 0): 1.0}
+    remaining = set(range(len(p)))
     for i, j, w in matches:
-        plus = (1 - p[i]) * p[j]
-        minus = p[i] * (1 - p[j])
+        remaining.difference_update((i, j))
+        outcomes = (
+            (0, 0, (1 - p[i]) * (1 - p[j])),
+            (0, delta[i] + delta[j], p[i] * p[j]),
+            (w, delta[j], (1 - p[i]) * p[j]),
+            (-w, delta[i], p[i] * (1 - p[j])),
+        )
         nxt = defaultdict(float)
-        for (active, total), mass in states.items():
+        for (active, total, raw), mass in states.items():
             other = tuple(sorted((*active, w)))
-            nxt[active, total] += mass * (1 - plus - minus)
-            nxt[other, total + w] += mass * plus
-            nxt[other, total - w] += mass * minus
+            for change, contribution, prob in outcomes:
+                if prob:
+                    nxt[
+                        other if change else active, total + change, raw + contribution
+                    ] += mass * prob
         if len(nxt) > budget:
             return None
         states = nxt
-    return math.fsum(
-        m for (a, v), m in states.items() if _positive_rejection(a, v, alpha)
-    )
+    # Convolve the remaining independent cards only for significant states.
+    passed = defaultdict(float)
+    for (active, total, raw), mass in states.items():
+        if _positive_rejection(active, total, alpha):
+            passed[raw] += mass
+    for i in sorted(remaining):
+        if not delta[i]:
+            continue
+        updated = defaultdict(float)
+        for raw, mass in passed.items():
+            updated[raw] += mass * (1 - p[i])
+            updated[raw + delta[i]] += mass * p[i]
+        if len(updated) > budget:
+            return None
+        passed = updated
+    return math.fsum(v for k, v in passed.items() if k > 0)
 
 
 def power(pool, metric, *, alpha=0.05, draws=2000, seed=472, budget=12000, error=0.05):
-    """Power to reject in the positive direction with a two-sided exact test."""
+    """Probability of positive full change AND positive significant matched signal."""
     if not 0 < alpha < 1 or not 0 < error < 1 or draws < 1 or budget < 0:
         raise ValueError("bad power parameters")
     d, matches = contrasts(pool, metric)
@@ -216,7 +246,7 @@ def power(pool, metric, *, alpha=0.05, draws=2000, seed=472, budget=12000, error
     effect = expected(d, probs, metric)
     if abs(effect - TARGETS[metric]) > 1e-8:
         raise ValueError("unbracketed alternative")
-    value = _exact(matches, probs, alpha, budget) if budget else None
+    value = _exact(matches, probs, alpha, budget, d) if budget else None
     if value is not None:
         return {
             "status": "exact",
@@ -229,8 +259,11 @@ def power(pool, metric, *, alpha=0.05, draws=2000, seed=472, budget=12000, error
     for _ in range(draws):
         active = []
         score = 0
+        outcome = [int(rng.random() < v) for v in probs]
+        if sum(v * t for v, t in zip(d, outcome)) <= 0:
+            continue
         for i, j, w in matches:
-            t = int(rng.random() < probs[j]) - int(rng.random() < probs[i])
+            t = outcome[j] - outcome[i]
             if t:
                 active.append(w)
                 score += t * w
@@ -330,7 +363,7 @@ def preregister(snapshot, metric, **settings):
     if result["status"] != "certified":
         raise ValueError("no certified design")
     body = {
-        "version": 1,
+        "version": 2,
         "snapshot": pin,
         "metric": metric,
         "settings": settings,

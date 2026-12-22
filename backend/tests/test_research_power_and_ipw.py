@@ -63,7 +63,7 @@ def test_exhaustive_distribution_and_swaps():
         assert result["p"] == pytest.approx(tail / (2 ** len(matches)))
         reject += probability * (result["p"] <= 0.25 and obs > 0)
     assert mean == pytest.approx(stats.expected(d, p, "auc"))
-    assert stats._exact(matches, p, 0.25, 1000) == pytest.approx(reject)
+    assert stats._exact(matches, p, 0.25, 1000, d) == pytest.approx(reject)
 
 
 def test_power_and_no_false_certification():
@@ -101,7 +101,7 @@ def test_power_and_no_false_certification():
 
 def test_atomic_snapshot_and_rejection_mutations():
     report = integrity.self_audit()
-    assert report["secondary_links"] == 504 and report["mutations_rejected"] == 10
+    assert report["secondary_links"] == 504 and report["mutations_rejected"] == 12
 
     def reject(data):
         with pytest.raises(ValueError):
@@ -225,6 +225,22 @@ def test_preregistration_and_frozen_scores():
         }
         for i, r in enumerate(pool)
     ]
+    pair = copy.deepcopy(snapshot)
+    pair["forecasts"][0]["members"].append("m534")
+    pair["forecasts"][0]["display_hash"] = integrity.sha256_json(["fixture", "pair"])
+    assert stats.preregister(pair, "auc", minimum=8)[1]["size"] == 29
+    pair["market_atoms"][534]["secondary"] = ["x504"]
+    with pytest.raises(ValueError):
+        stats.preregister(pair, "auc", minimum=8)
+    missing = copy.deepcopy(snapshot)
+    missing["market_atoms"][504]["identities"].append(
+        integrity.sha256_json(["venue", ["synthetic", "old"]])
+    )
+    missing["offers"].append(
+        {"offer": "extra", "version": "w7", "stories": ["legacy4"], "answered": False}
+    )
+    with pytest.raises(ValueError):
+        stats.preregister(missing, "auc", minimum=8)
     pin, planned = stats.preregister(snapshot, "auc", minimum=8)
     assert planned["basis"] == "exact"
     labels = {r.key: bool(r.chance) for r in pool[:-1]}
@@ -253,3 +269,61 @@ def test_dependent_design_with_zero_joint_support():
         assert sum(r[metric]["estimate"] for r in results) / 2 == pytest.approx(
             full[metric]["estimate"]
         )
+
+
+def test_full_deck_and_matched_contrast_can_disagree():
+    pool = []
+    uncertain = 11011 / 14395
+    for t in range(3):
+        for i in range(8):
+            j = 7 - i if t == 1 and i in (0, 7) else i
+            chance = float((i < 5, i in (0, 1, 2, 6), i < 3)[t])
+            if t == 2 and i == 3:
+                chance = uncertain
+            pool.append(
+                stats.Forecast(
+                    f"{t}{i}",
+                    (0.8, 0.6, 0.2)[t] + i / 100,
+                    (0.2, 0.6, 0.8)[t] + ((j + 4) % 8) / 100,
+                    t == 1,
+                    chance,
+                )
+            )
+    exact = stats.power(pool, "auc")
+    assert exact["power"] == pytest.approx(uncertain)
+    assert stats.plan(pool, "auc", minimum=8)["size"] is None
+    simulated = stats.power(pool, "auc", budget=0, draws=3000)
+    assert simulated["bounds"][0] <= uncertain <= simulated["bounds"][1]
+    for state, expected in ((False, -1 / 144), (True, 19 / 143)):
+        outcomes = {r.key: bool(r.chance) for r in pool}
+        outcomes["23"] = state
+        test = stats.paired_test(pool, outcomes, "auc")
+        assert test["p"] < 0.01 and test["matched_direction"] == 1
+        assert test["change"] == pytest.approx(expected)
+        assert test["positive_both"] is state
+
+
+def test_same_fold_link_inside_pair():
+    data = integrity.self_fixture()
+    data["forecasts"][0]["members"][1] = "m534"
+    integrity.audit(data, integrity.commitment(data))
+    data["market_atoms"][534]["secondary"] = ["x504"]
+    with pytest.raises(ValueError):
+        integrity.audit(data, integrity.commitment(data))
+
+
+def test_missing_venue_identity_before_pin():
+    data = integrity.self_fixture()
+    venue = integrity.sha256_json(["venue", ["synthetic", "old"]])
+    data["market_atoms"][504]["identities"].append(venue)
+    data["offers"].append(
+        {"offer": "prior", "version": "w7", "answered": False, "stories": ["legacy4"]}
+    )
+    data["story_membership"].append(
+        {"identity_digest": venue, "story": "legacy4", "fold": 4, "sealed": False}
+    )
+    with pytest.raises(ValueError):
+        integrity.audit(data, integrity.commitment(data))
+    data["story_membership"].pop()
+    with pytest.raises(ValueError):
+        integrity.audit(data, integrity.commitment(data))

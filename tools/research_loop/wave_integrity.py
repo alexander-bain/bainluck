@@ -116,14 +116,15 @@ def audit(data, expected, *, minimum_links=504):
         ):
             raise TypeError("malformed links")
         identity = sha256_json(["atom", k])
-        if identity not in registry:
-            raise ValueError("unregistered atom")
+        required = {identity, *(_digest(d) for d in row["identities"])}
+        if not required <= registry.keys():
+            raise ValueError("missing supplied membership")
         subjects = _subjects([row["primary"]])
         others = _subjects(row["secondary"])
         for alias in others:
             if alias in registry:
                 secondary.add((k, alias, registry[alias]["story"]))
-        marks = {identity, *subjects, *others, *(_digest(d) for d in row["identities"])}
+        marks = required | subjects | others
         for tag in sorted(marks):
             join(story, links.setdefault(tag, story))
     if len(secondary) < minimum_links:
@@ -171,7 +172,7 @@ def audit(data, expected, *, minimum_links=504):
         ):
             raise ValueError("invalid card")
         components = {root(atoms[k]["story"]) for k in members}
-        if components & (blocked | occupied):
+        if len(components) != len(members) or components & (blocked | occupied):
             raise ValueError("contamination")
         occupied.update(components)
     return {
@@ -261,7 +262,16 @@ def self_audit():
     bad = copy.deepcopy(data)
     bad["forecasts"][0]["residual"] = 0.4
     reject(bad, pin)
-    return {**result, "mutations_rejected": 10, "synthetic": True}
+    bad = copy.deepcopy(data)
+    bad["market_atoms"][534]["secondary"] = ["x504"]
+    bad["forecasts"][0]["members"][1] = "m534"
+    reject(bad)
+    bad = copy.deepcopy(data)
+    bad["market_atoms"][504]["identities"].append(
+        sha256_json(["venue", ["synthetic", "old"]])
+    )
+    reject(bad)
+    return {**result, "mutations_rejected": 12, "synthetic": True}
 
 
 def _unique(pairs):
