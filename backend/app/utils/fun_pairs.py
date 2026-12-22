@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
-from typing import Optional
+from typing import Any, Optional
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import and_, or_, select, tuple_
 from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket, RankingGrade
+from app.utils.fun_flag import (
+    TASTE_ARENA_SURFACE,
+    _extract_arena_duel_signal,
+)
 from app.utils.fun_label_batch import FUN_PAIRS, fun_item_key, fun_manifest
 from app.utils.guess_sheet_v3_pairings import canonical_pair_key
 
@@ -19,7 +24,7 @@ _DIRECT_NUMERIC_PAIR_RE = re.compile(r"^(?:fun|pair):(\d+):(\d+)$")
 
 
 async def load_owner_great_pairings(db: AsyncSession) -> Optional[frozenset[tuple[int, int]]]:
-    """Return canonical `(min_id, max_id)` market pairs graded `great` in `label-fun-pairs%`.
+    """Return canonical `(min_id, max_id)` market pairs graded `great` in `label-fun-pairs%` or `taste_arena_duel`.
 
     Fails closed (`frozenset()` with warning) on DB read errors/timeouts so `839: A` gates stay
     enabled. Returns `None` only for in-memory mock DBs or SQLite test schemas lacking
@@ -28,11 +33,21 @@ async def load_owner_great_pairings(db: AsyncSession) -> Optional[frozenset[tupl
     if not callable(getattr(db, "execute", None)):
         return None
     stmt = (
-        select(RankingGrade.item_key, RankingGrade.grade)
+        select(
+            RankingGrade.item_key,
+            RankingGrade.grade,
+            RankingGrade.surface,
+            RankingGrade.served_card_json,
+        )
         .where(
-            RankingGrade.surface == "label_triage",
             RankingGrade.expert.is_(True),
-            RankingGrade.slate_id.like(f"{FUN_PAIRS.removesuffix('-v1')}%"),
+            or_(
+                and_(
+                    RankingGrade.surface == "label_triage",
+                    RankingGrade.slate_id.like(f"{FUN_PAIRS.removesuffix('-v1')}%"),
+                ),
+                RankingGrade.surface == TASTE_ARENA_SURFACE,
+            ),
         )
         .order_by(RankingGrade.graded_at.desc(), RankingGrade.id.desc())
     )
@@ -54,17 +69,58 @@ async def load_owner_great_pairings(db: AsyncSession) -> Optional[frozenset[tupl
         return frozenset()
 
     latest_by_key: dict[str, str] = {}
-    for item_key, grade in rows:
+    latest_arena_by_pair: dict[tuple[int, int], tuple[str, set[str]]] = {}
+    for row in rows:
+        # Preserve compatibility with 2-tuple mock rows (item_key, grade)
+        if isinstance(row, (tuple, list)) and len(row) == 2 and not hasattr(row, "surface"):
+            item_key, grade = row[0], row[1]
+            surface = "label_triage"
+            served_card_json: Any = None
+        else:
+            item_key = getattr(row, "item_key", row[0])
+            grade = getattr(row, "grade", row[1])
+            surface = getattr(row, "surface", row[2] if len(row) >= 3 else "label_triage")
+            served_card_json = getattr(
+                row, "served_card_json", row[3] if len(row) >= 4 else None
+            )
+            if isinstance(served_card_json, str):
+                try:
+                    served_card_json = json.loads(served_card_json)
+                except (TypeError, ValueError):
+                    served_card_json = None
+
+        surface_norm = str(surface or "label_triage").strip().casefold()
+        if surface_norm == TASTE_ARENA_SURFACE:
+            class _RowProxy:
+                pass
+
+            proxy = _RowProxy()
+            proxy.item_key = item_key  # type: ignore[attr-defined]
+            proxy.grade = grade  # type: ignore[attr-defined]
+            proxy.served_card_json = served_card_json  # type: ignore[attr-defined]
+            mid_a, mid_b, verdict, issue_tags = _extract_arena_duel_signal(proxy)
+            if mid_a is None or mid_b is None or mid_a == mid_b:
+                continue
+            pair_key = canonical_pair_key(mid_a, mid_b)
+            if pair_key not in latest_arena_by_pair:
+                latest_arena_by_pair[pair_key] = (verdict, issue_tags)
+            continue
+
         key = str(item_key or "").strip()
         if not key or key in latest_by_key:
             continue
         latest_by_key[key] = str(grade or "").strip().casefold()
 
-    great_keys = {k for k, g in latest_by_key.items() if g == "great"}
-    if not great_keys:
-        return frozenset()
-
     approved: set[tuple[int, int]] = set()
+    for pair_key, (verdict, issue_tags) in latest_arena_by_pair.items():
+        if verdict == "both_great" and not issue_tags:
+            approved.add(pair_key)
+
+    great_keys = {k for k, g in latest_by_key.items() if g == "great"}
+    if not great_keys and not approved:
+        return frozenset()
+    if not great_keys:
+        return frozenset(approved)
     _, manifest_pairs = fun_manifest()
     key_to_ext_pair: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
         fun_item_key(left, right): (left, right) for left, right in manifest_pairs
