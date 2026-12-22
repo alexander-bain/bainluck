@@ -4691,6 +4691,47 @@ export default function ChanceGame({
             const savedEntryId =
               typeof resp.entry_id === "number" && resp.entry_id > 0 ? resp.entry_id : matchedEntryId;
             if (savedEntryId) {
+              const prevMetaForReuse = groupEntriesRef.current[code];
+              const existingIdsForCode = prevMetaForReuse?.playerEntryIds ?? {};
+              const oldReplaceKey = isReplacementTarget ? player.name.trim().toLowerCase() : "";
+              const assignedToOtherSavedKey = Object.entries(existingIdsForCode).some(
+                ([existingKey, existingId]) =>
+                  existingId === savedEntryId &&
+                  existingKey !== submittedKey &&
+                  (!oldReplaceKey || existingKey !== oldReplaceKey),
+              );
+              const assignedToOtherHerePlayer = gameRef.current.here.some((p) => {
+                const otherKey = p.name.trim().toLowerCase();
+                return (
+                  p !== player &&
+                  otherKey !== submittedKey &&
+                  (!oldReplaceKey || otherKey !== oldReplaceKey) &&
+                  p.entryId === savedEntryId
+                );
+              });
+              const returnedDifferentNickname = Boolean(
+                matched?.nickname &&
+                  matched.nickname.trim().toLowerCase() !== submittedKey,
+              );
+              const primaryIdCollides =
+                !isReplacementTarget &&
+                prevMetaForReuse?.entryId === savedEntryId &&
+                Boolean(
+                  prevMetaForReuse?.nickname &&
+                    prevMetaForReuse.nickname.trim().toLowerCase() !== submittedKey,
+                );
+              if (
+                assignedToOtherSavedKey ||
+                assignedToOtherHerePlayer ||
+                primaryIdCollides ||
+                returnedDifferentNickname
+              ) {
+                setSaveStatus("error");
+                setSaveError(
+                  "Could not confirm a separate board row for every player with the exact same answers and timing. Try saving again.",
+                );
+                return;
+              }
               saveSavedDailySubmission(pack.id, {
                 fingerprint: buildDailySubmissionFingerprint(answers, roundedTimes, playedPackVersionRef.current),
                 groupCode: code,
@@ -4832,6 +4873,30 @@ export default function ChanceGame({
             }
             return;
           }
+        }
+        const finalMeta = groupEntriesRef.current[code];
+        const finalIds = finalMeta?.playerEntryIds ?? {};
+        const usedFinalIds = new Set<number>();
+        let allCompletePlayersConfirmed = true;
+        for (const cp of complete) {
+          const isCpReplaced = Boolean(conflictReplacement && cp.name === conflictReplacement.oldName);
+          const cpKey = (isCpReplaced ? conflictReplacement!.newName : cp.name).trim().toLowerCase();
+          const cpIsPrimaryUnnamed = !isCpReplaced && cp === gameRef.current.here[0] && cpKey === "you";
+          const cpId =
+            (cpIsPrimaryUnnamed ? (finalMeta?.entryId ?? boardEntryIdRef.current) : finalIds[cpKey]) ??
+            (cp.entryId && cp.entryId > 0 ? cp.entryId : null);
+          if (typeof cpId !== "number" || cpId <= 0 || usedFinalIds.has(cpId)) {
+            allCompletePlayersConfirmed = false;
+            break;
+          }
+          usedFinalIds.add(cpId);
+        }
+        if (!allCompletePlayersConfirmed) {
+          setSaveStatus("error");
+          setSaveError(
+            "Could not confirm a separate board row for every player with the exact same answers and timing. Try saving again.",
+          );
+          return;
         }
         if (!joinedGroupsRef.current.includes(code)) {
           const nextJoined = [...joinedGroupsRef.current, code];
