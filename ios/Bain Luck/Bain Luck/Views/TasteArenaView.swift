@@ -165,7 +165,7 @@ struct TasteArenaView: View {
                         .frame(maxWidth: .infinity)
                         .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).stroke(DS.border, lineWidth: 1))
-                    } else if let duel = model.currentDuel {
+                    } else if let duel = model.currentDuel, !duel.duelId.hasPrefix("stop_") {
                         duelCardView(
                             side: "A",
                             card: duel.cardA,

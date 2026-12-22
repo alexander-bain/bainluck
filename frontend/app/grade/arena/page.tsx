@@ -138,9 +138,6 @@ function TasteArenaShell() {
   const loadDuel = useCallback(async (opts?: { freePlay?: boolean }) => {
     if (submitting || undoing) return;
     const useFreePlay = opts?.freePlay ?? freePlayMode;
-    if (opts?.freePlay === true) {
-      setFreePlayMode(true);
-    }
     const gen = ++nextDuelGenRef.current;
     submitGenRef.current += 1;
     setNextLoadFailed(false);
@@ -174,6 +171,14 @@ function TasteArenaShell() {
         { cache: "no-store" },
       );
       if (gen !== nextDuelGenRef.current) return;
+      const isStopResponse =
+        !next.duel_id ||
+        next.duel_id.startsWith("stop_") ||
+        next.deck?.mode === "wave_complete" ||
+        next.deck?.mode === "no_pairs_left";
+      if (opts?.freePlay === true && !isStopResponse) {
+        setFreePlayMode(true);
+      }
       setDuel(next);
       activeDuelIdRef.current = next.duel_id;
       setGuessA(null);
@@ -796,7 +801,7 @@ function TasteArenaShell() {
               </div>
             </div>
           );
-        })() : duel ? (
+        })() : duel && !duel.duel_id.startsWith("stop_") ? (
           <TasteArenaDuel
             duelId={duel.duel_id}
             cardA={duel.card_a}

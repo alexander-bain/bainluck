@@ -2507,3 +2507,133 @@ def test_checker_7938983148_completion_vs_no_pairs_left_all_four_scenarios():
         assert done4["deck"]["unpaired_cards"] == 0
 
 
+def test_stop_sentinel_turn_rejected_409_without_side_effects():
+    from app.routes import admin_utils
+    from app.services import private_card_drafts as drafts_svc
+
+    owner_uid = next(iter(admin_utils.DEFAULT_ADMIN_USER_IDS))
+    for mode_case in ("wave_complete", "no_pairs_left"):
+        batch_id = f"label-drafts-w9-combos-{mode_case[:4]}"
+        items = [
+            {
+                "item_key": f"s:{i}",
+                "card": {
+                    "title": f"Stop card {i}",
+                    "category": "Sports",
+                    "date_line": "versus",
+                    "layout": "rows",
+                    "preview_rows": [{"label": "Opt A", "percent": 60}, {"label": "Opt B", "percent": 40}],
+                },
+            }
+            for i in range(2)
+        ]
+
+        class _StopDB:
+            def __init__(self):
+                self.added = []
+
+            def add(self, row):
+                self.added.append(row)
+
+            async def execute(self, stmt):
+                text = str(stmt)
+                res = MagicMock()
+                if "ranking_grades" in text and "slate_id" in text and "grader" in text and "ranking_grades.id" not in text:
+                    rows = (
+                        [(batch_id, "s:0", f"user:{owner_uid}"), (batch_id, "s:1", f"user:{owner_uid}")]
+                        if mode_case == "wave_complete"
+                        else [(batch_id, "s:0", f"user:{owner_uid}")]
+                    )
+                    res.all.return_value = rows
+                    return res
+                res.all.return_value = []
+                res.scalars.return_value.all.return_value = []
+                return res
+
+        for _seed in range(5):
+            db = _StopDB()
+            store, fake_read, fake_publish, fake_cas = _make_fake_store()
+            store[drafts_svc._identity(owner_uid)] = DurableEnvelope.build(
+                identity=drafts_svc._identity(owner_uid),
+                schema_version=drafts_svc.VERSION,
+                payload={batch_id: items},
+                source="labeling",
+            )
+            owner_app, _ = _build_test_app(level="owner", user_id=owner_uid, db=db)
+            with _patch_store(fake_read, fake_publish, fake_cas):
+                client = TestClient(owner_app)
+                stop = client.get("/api/admin/taste-arena/next-duel").json()
+                assert stop["deck"]["mode"] == mode_case
+                assert stop["duel_id"].startswith("stop_")
+                rej = client.post(
+                    "/api/admin/taste-arena/turn",
+                    json={
+                        "duel_id": stop["duel_id"],
+                        "card_a_id": stop["card_a"]["id"],
+                        "card_b_id": stop["card_b"]["id"],
+                        "guess_a": 50,
+                        "guess_b": 50,
+                        "verdict": "both_great",
+                        "play_ms": 1500,
+                        "enable_llm_quip": False,
+                    },
+                )
+                assert rej.status_code == 409
+                assert len(db.added) == 0
+                assert svc.profile_identity(owner_uid) not in store
+
+
+def test_practice_origin_persisted_across_cold_worker_back_and_revisions():
+    added: list = []
+    db = _make_mock_db(added_rows=added)
+    store, fake_read, fake_publish, fake_cas = _make_fake_store()
+    app, _ = _build_test_app(level="owner", user_id=1, email="owner@example.com", db=db)
+
+    with _patch_store(fake_read, fake_publish, fake_cas):
+        client = TestClient(app)
+        for _ in range(4):
+            duel = client.get("/api/admin/taste-arena/next-duel?free_play=true").json()
+            assert duel["deck"]["mode"] == "live_pool"
+            # Cold worker: clear in-memory cache before first submit
+            svc._PENDING_DUELS.clear()
+            first = client.post(
+                "/api/admin/taste-arena/turn",
+                json={
+                    "duel_id": duel["duel_id"],
+                    "card_a_id": duel["card_a"]["id"],
+                    "card_b_id": duel["card_b"]["id"],
+                    "guess_a": 50 if duel["card_a"]["kind"] == "binary" else 0,
+                    "guess_b": 50 if duel["card_b"]["kind"] == "binary" else 0,
+                    "verdict": "a_better",
+                    "play_ms": 1400,
+                    "enable_llm_quip": False,
+                },
+            )
+            assert first.status_code == 200
+            saved = added[-1].served_card_json
+            assert saved["is_practice"] is True
+            assert saved["deck_mode"] == "live_pool"
+
+            # Back + 2 revisions on cold worker -> origin stays live_pool/is_practice=True!
+            for new_verdict in ("b_better", "both_great"):
+                svc._PENDING_DUELS.clear()
+                undone = client.post("/api/admin/taste-arena/undo", json={})
+                assert undone.status_code == 200
+                rev = client.post(
+                    "/api/admin/taste-arena/turn",
+                    json={
+                        "duel_id": duel["duel_id"],
+                        "card_a_id": duel["card_a"]["id"],
+                        "card_b_id": duel["card_b"]["id"],
+                        "guess_a": 50 if duel["card_a"]["kind"] == "binary" else 0,
+                        "guess_b": 50 if duel["card_b"]["kind"] == "binary" else 0,
+                        "verdict": new_verdict,
+                        "play_ms": 1400,
+                        "enable_llm_quip": False,
+                    },
+                )
+                assert rev.status_code == 200 and rev.json()["revised"] is True
+                assert added[-1].served_card_json["is_practice"] is True
+                assert added[-1].served_card_json["deck_mode"] == "live_pool"
+
+

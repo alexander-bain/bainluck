@@ -127,6 +127,8 @@ async def arena_submit_turn(
             play_ms=body.play_ms,
             enable_llm_quip=body.enable_llm_quip,
         )
+    except ValueError as validation_error:
+        raise HTTPException(status_code=409, detail=str(validation_error)) from validation_error
     except DurableWriteError as write_error:
         raise HTTPException(status_code=503, detail=str(write_error)) from write_error
 

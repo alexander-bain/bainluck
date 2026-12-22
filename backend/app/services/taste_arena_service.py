@@ -1280,7 +1280,7 @@ async def build_next_duel(
         deck_meta.get("wave_complete") or deck_meta.get("no_pairs_available")
     ):
         return {
-            "duel_id": f"wave_stop_{secrets.token_hex(4)}",
+            "duel_id": f"stop_{secrets.token_hex(6)}",
             "card_a": _strip_odds_for_client(_FALLBACK_CARDS[0]),
             "card_b": _strip_odds_for_client(_FALLBACK_CARDS[1]),
             "deck": deck_meta,
@@ -1324,10 +1324,14 @@ async def build_next_duel(
     # cross-worker submits always score against the exact original ordered offer
     # and evaluate the true attention-check denominator. Fail closed (503) if
     # durable registration cannot persist safely.
+    deck_mode = str((deck_meta or {}).get("mode") or "live_pool")
+    is_practice = bool(free_play or deck_mode == "live_pool")
     compact_offer = {
         "card_a": deepcopy(card_a),
         "card_b": deepcopy(card_b),
         "is_check": bool(is_check),
+        "deck_mode": deck_mode,
+        "is_practice": is_practice,
     }
     persisted = False
     async with _get_user_lock(user_id):
@@ -1407,6 +1411,8 @@ async def build_next_duel(
             "card_a": card_a,
             "card_b": card_b,
             "is_check": is_check,
+            "deck_mode": deck_mode,
+            "is_practice": is_practice,
             "user_id": int(user_id),
             "created_at": datetime.now(timezone.utc).isoformat(),
         },
@@ -1753,6 +1759,8 @@ async def submit_duel_turn(
     play_ms: int,
     enable_llm_quip: bool = True,
 ) -> dict[str, Any]:
+    if str(duel_id or "").startswith("stop_") or int(card_a_id) <= 0 or int(card_b_id) <= 0:
+        raise ValueError("Stop screen cannot be submitted as a duel")
     pending = _PENDING_DUELS.get(duel_id) or {}
     pending_is_check = bool(pending.get("is_check", False))
     clean_tags = sorted({t for t in issue_tags if t in VALID_ISSUE_TAGS})
@@ -1871,6 +1879,34 @@ async def submit_duel_turn(
                 and isinstance(existing_row.served_card_json, dict)
             ):
                 is_check = bool(existing_row.served_card_json.get("is_check", is_check))
+
+            # Preserve Practice origin durably across cold workers, Back, and revisions.
+            # Default to live_pool/is_practice=True when origin is unknown so Practice
+            # turns can never leak as curated non-practice grades.
+            turn_deck_mode = "live_pool"
+            turn_is_practice = True
+            origin_source: Optional[dict[str, Any]] = None
+            if is_revision and matches_last_turn and last_turn is not None and "is_practice" in last_turn:
+                origin_source = last_turn
+            elif served_offer is not None and ("is_practice" in served_offer or "deck_mode" in served_offer):
+                origin_source = served_offer
+            elif (
+                is_revision
+                and existing_row is not None
+                and isinstance(existing_row.served_card_json, dict)
+                and ("is_practice" in existing_row.served_card_json or "deck_mode" in existing_row.served_card_json)
+            ):
+                origin_source = existing_row.served_card_json
+            elif pending and ("is_practice" in pending or "deck_mode" in pending):
+                origin_source = pending
+            if origin_source is not None:
+                raw_mode = str(origin_source.get("deck_mode") or "").strip()
+                if raw_mode:
+                    turn_deck_mode = raw_mode
+                if "is_practice" in origin_source:
+                    turn_is_practice = bool(origin_source["is_practice"])
+                else:
+                    turn_is_practice = turn_deck_mode == "live_pool"
 
             actual_a, acc_a, reveal_line_a = _score_guess(card_a, guess_a)
             actual_b, acc_b, reveal_line_b = _score_guess(card_b, guess_b)
@@ -2082,6 +2118,8 @@ async def submit_duel_turn(
                         "verdict": verdict,
                         "issue_tags": clean_tags,
                         "is_check": is_check,
+                        "deck_mode": turn_deck_mode,
+                        "is_practice": turn_is_practice,
                         "had_streak_bonus": had_streak_bonus,
                         "xp_awarded": raw_turn_xp,
                         "earned_cents_original": original_earned_cents,
@@ -2110,6 +2148,8 @@ async def submit_duel_turn(
                 "first_play_ms": first_play_ms,
                 "last_revision_play_ms": safe_play_ms if is_revision else None,
                 "is_check": is_check,
+                "deck_mode": turn_deck_mode,
+                "is_practice": turn_is_practice,
                 "earned_cents": original_earned_cents,
                 "revised": is_revision,
             }

@@ -84,8 +84,6 @@ final class TasteArenaViewModel: ObservableObject {
 
     @MainActor
     func startFreePlay() async {
-        freePlayMode = true
-        stashedNextDuel = nil
         await loadNextDuel(forceFreePlay: true)
     }
 
@@ -121,6 +119,14 @@ final class TasteArenaViewModel: ObservableObject {
         do {
             let next = try await APIClient.shared.fetchTasteArenaNextDuel(freePlay: useFreePlay)
             guard nextDuelGeneration == targetNextGen else { return }
+            let isStopResponse =
+                next.duelId.hasPrefix("stop_")
+                || next.deck?.mode == "wave_complete"
+                || next.deck?.mode == "no_pairs_left"
+            if forceFreePlay && !isStopResponse {
+                freePlayMode = true
+                stashedNextDuel = nil
+            }
             resetDuelState(with: next)
         } catch {
             guard nextDuelGeneration == targetNextGen else { return }
