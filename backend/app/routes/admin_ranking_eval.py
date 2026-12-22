@@ -691,7 +691,7 @@ def _row_is_check_snapshot(row) -> bool:
         return False
     try:
         card = json.loads(raw) if isinstance(raw, str) else raw
-    except Exception:
+    except (TypeError, ValueError):
         return False
     if not isinstance(card, dict):
         return False
@@ -6006,7 +6006,7 @@ async def export_unified_label_answers_with_keys(
             if clean_batch is not None and r.surface != SURFACE_LABEL_OUTSIDE_100:
                 try:
                     batch_items = get_mixed_batch_items(sid)
-                except Exception:
+                except KeyError:
                     batch_items = []
                 resolved_checks.update(
                     str(it["item_key"])
@@ -6040,8 +6040,10 @@ async def export_unified_label_answers_with_keys(
                         )
                     except Exception as exc:
                         # Unit tests with fake DB adapters or archived slates fall back to row snapshots.
-                        logging.getLogger(__name__).debug(
-                            "Could not load daily slate check keys for %s: %s", sid, exc
+                        logging.getLogger(__name__).warning(
+                            "Could not load daily slate check keys for %s (%s); falling back to row snapshots.",
+                            sid,
+                            type(exc).__name__,
                         )
             check_keys_by_batch_grader[ck_cache_key] = resolved_checks
         is_check_key = (

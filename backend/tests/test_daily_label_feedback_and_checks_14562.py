@@ -1053,3 +1053,55 @@ async def test_ordinary_triage_prefix_uses_latest_and_runtime_check_snapshot_use
     finally:
         app.dependency_overrides.clear()
         sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_export_daily_slate_fallback_logs_privacy_safe_warning(monkeypatch, caplog):
+    import logging
+    from app.routes import admin_ranking_eval
+
+    sync_db, owner, helper_a, _helper_b = _setup_db(add_categories_column=True)
+    batch_id = "label-triage-daily-2025-03-16"
+    grader_key = f"user:{helper_a.id}"
+    sync_db.add(
+        RankingGrade(
+            slate_id=batch_id,
+            surface="label_triage",
+            grader=grader_key,
+            expert=False,
+            position=1,
+            item_key="chk-export-warn-1",
+            grade="shareable",
+            note=None,
+            graded_at=datetime(2025, 3, 16, 10, 0, 1, tzinfo=timezone.utc),
+            served_card_json=json.dumps({"item_key": "chk-export-warn-1", "is_check": True}),
+        )
+    )
+    sync_db.commit()
+
+    async def _boom(*_args, **_kwargs):
+        raise RuntimeError("sentinel-secret-text")
+
+    monkeypatch.setattr(admin_ranking_eval, "_resolve_label_batch_spec", _boom)
+    _install_auth_and_db(monkeypatch, sync_db, {"tok-owner": owner, "tok-helper": helper_a})
+    monkeypatch.setattr("app.routes.admin.get_db_rw", get_db)
+    try:
+        with caplog.at_level(logging.WARNING, logger="app.routes.admin_ranking_eval"):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                r_export = await client.get(
+                    f"/api/admin/ranking/label/answers-export?batch_id={batch_id}&grader={grader_key}",
+                    headers={"Authorization": "Bearer tok-owner"},
+                )
+        assert r_export.status_code == 200
+        warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+        assert any(
+            batch_id in msg
+            and "RuntimeError" in msg
+            and "sentinel-secret-text" not in msg
+            for msg in warnings
+        )
+    finally:
+        app.dependency_overrides.clear()
+        sync_db.close()
