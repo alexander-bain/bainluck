@@ -11,6 +11,11 @@ import re
 from typing import Any, Mapping, Sequence
 
 from app.utils.daily_label_set import is_placeholder_card_text
+from app.utils.graded_card import (
+    is_complement_pair,
+    rendered_card_percents,
+    rendered_percent,
+)
 
 PLAYABLE_CARD_MODES: frozenset[str] = frozenset(
     {"game_hidden_odds", "game_with_reveal", "discover"}
@@ -22,6 +27,11 @@ ALLOWED_COMBINATION_GENERATORS: frozenset[str] = frozenset(
         "G2_persona_crossroads",
         "G5b_longshot_yardstick",
         "G6_llm_scout",
+        "G1_same_entity_fate",
+        "G2_same_city_state_bridge",
+        "G3_shared_numeric_timeline",
+        "G4_cross_arena_marquee",
+        "G5_david_vs_goliath_foil",
     }
 )
 
@@ -432,40 +442,14 @@ def _normalize_category(raw: Any, *, daily_prefix: bool) -> str:
     return result[:_MAX_CATEGORY_LEN].strip()
 
 
-def _parse_percent_int(raw: Mapping[str, Any]) -> int | None:
-    if "percent" in raw and raw["percent"] is not None:
-        val = raw["percent"]
-        if isinstance(val, bool):
-            raise ValueError("Boolean is not a valid percent")
-        if isinstance(val, (int, float)):
-            if not math.isfinite(float(val)):
-                raise ValueError("Non-finite percent value")
-            pct = int(round(float(val)))
-        else:
-            pct = int(round(float(str(val).strip().rstrip("%"))))
-        if not 0 <= pct <= 100:
-            raise ValueError(f"Percent out of range 0..100: {pct}")
-        return pct
-
-    for prob_key in ("probability", "prob", "current_probability", "price"):
-        if prob_key in raw and raw[prob_key] is not None:
-            val = raw[prob_key]
-            if isinstance(val, bool):
-                raise ValueError(f"Boolean is not a valid {prob_key}")
-            fval = float(val)
-            if not math.isfinite(fval):
-                raise ValueError(f"Non-finite {prob_key} value")
-            if fval <= 1.0:
-                pct = int(round(fval * 100.0))
-            else:
-                pct = int(round(fval))
-            if not 0 <= pct <= 100:
-                raise ValueError(f"Probability out of range: {fval}")
-            return pct
-    return None
+_HIDDEN_ODDS_LEAK_RE = re.compile(
+    r"\d|percent|pct|[%％﹪]",
+    re.IGNORECASE,
+)
+_INTEGRAL_FLOAT_STR_RE = re.compile(r"^[-+]?\d+\.0+$")
 
 
-def _parse_probability_float(raw: Mapping[str, Any]) -> float | None:
+def _extract_raw_probability(raw: Mapping[str, Any]) -> float | None:
     for prob_key in ("probability", "prob", "current_probability", "price"):
         if prob_key in raw and raw[prob_key] is not None:
             val = raw[prob_key]
@@ -478,7 +462,38 @@ def _parse_probability_float(raw: Mapping[str, Any]) -> float | None:
                 fval = fval / 100.0
             if not 0.0 <= fval <= 1.0:
                 raise ValueError(f"Probability out of range: {fval}")
-            return round(fval, 4)
+            return fval
+    return None
+
+
+def _parse_percent_int(raw: Mapping[str, Any]) -> int | None:
+    if "percent" in raw and raw["percent"] is not None:
+        val = raw["percent"]
+        if isinstance(val, bool):
+            raise ValueError("Boolean is not a valid percent")
+        if isinstance(val, (int, float)):
+            if not math.isfinite(float(val)):
+                raise ValueError("Non-finite percent value")
+            pct = int(rendered_percent(float(val) / 100.0) or 0)
+        else:
+            pct = int(rendered_percent(float(str(val).strip().rstrip("%")) / 100.0) or 0)
+        if not 0 <= pct <= 100:
+            raise ValueError(f"Percent out of range 0..100: {pct}")
+        return pct
+
+    fval = _extract_raw_probability(raw)
+    if fval is not None:
+        rendered = rendered_percent(fval)
+        if rendered is None or not 0 <= rendered <= 100:
+            raise ValueError(f"Probability out of range: {fval}")
+        return int(rendered)
+    return None
+
+
+def _parse_probability_float(raw: Mapping[str, Any]) -> float | None:
+    fval = _extract_raw_probability(raw)
+    if fval is not None:
+        return round(fval, 4)
     if "percent" in raw and raw["percent"] is not None:
         pct = _parse_percent_int(raw)
         if pct is not None:
@@ -500,17 +515,29 @@ def _sanitize_draft_id(raw: Any) -> str:
 
 
 def _extract_raw_options(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    raw_list = item.get("preview_rows")
-    if not raw_list:
-        raw_list = item.get("options")
-    if not raw_list:
-        raw_list = item.get("outcomes")
-    if not raw_list or not isinstance(raw_list, Sequence) or isinstance(raw_list, (str, bytes)):
-        return []
+    raw_list: Any = None
+    for key in ("preview_rows", "options", "outcomes"):
+        val = item.get(key)
+        if val is not None:
+            raw_list = val
+            break
+    if raw_list is None:
+        raise ValueError("Card requires between 2 and 12 options")
+    if not isinstance(raw_list, Sequence) or isinstance(raw_list, (str, bytes)):
+        raise ValueError("Options must be a sequence of mappings")
     out: list[Mapping[str, Any]] = []
     for entry in raw_list:
-        if isinstance(entry, Mapping):
-            out.append(entry)
+        if not isinstance(entry, Mapping):
+            raise ValueError(
+                f"Each option must be a mapping, got {type(entry).__name__}"
+            )
+        out.append(entry)
+    if len(out) > _MAX_PREVIEW_ROWS:
+        raise ValueError(
+            f"Too many options ({len(out)}); maximum allowed is {_MAX_PREVIEW_ROWS}"
+        )
+    if len(out) < 2:
+        raise ValueError(f"Card requires at least 2 options, got {len(out)}")
     return out
 
 
@@ -586,21 +613,56 @@ def _build_preview_rows(
         seen_labels.add(label)
         final_labels.append(label)
 
+    complement_percents: dict[int, int] = {}
+    if (
+        mode != "game_hidden_odds"
+        and len(parsed) == 2
+        and {lbl.lower() for lbl in final_labels} == _YES_NO_SET
+        and all("percent" not in opt or opt["percent"] is None for _, _, opt in parsed)
+    ):
+        raw_probs = [_extract_raw_probability(opt) for _, _, opt in parsed]
+        if (
+            raw_probs[0] is not None
+            and raw_probs[1] is not None
+            and is_complement_pair(raw_probs)
+        ):
+            order = [0, 1] if raw_probs[0] >= raw_probs[1] else [1, 0]
+            pair_pcts = rendered_card_percents(
+                [raw_probs[order[0]], raw_probs[order[1]]]
+            )
+            if (
+                len(pair_pcts) == 2
+                and pair_pcts[0] is not None
+                and pair_pcts[1] is not None
+            ):
+                complement_percents[order[0]] = int(pair_pcts[0])
+                complement_percents[order[1]] = int(pair_pcts[1])
+
     rows: list[dict[str, Any]] = []
-    for label, (_, _, opt) in zip(final_labels, parsed, strict=True):
+    for idx, (label, (_, _, opt)) in enumerate(zip(final_labels, parsed, strict=True)):
         if mode == "game_hidden_odds":
             raw_dv = opt.get("display_value")
-            if isinstance(raw_dv, str) and raw_dv.strip():
-                dv = raw_dv.strip()
-                if len(dv) > _MAX_DISPLAY_VALUE_LEN:
-                    raise ValueError(f"display_value exceeds {_MAX_DISPLAY_VALUE_LEN} chars")
-                # Refuse numeric percentage strings that would spoil hidden odds.
-                if re.search(r"\d+\s*%", dv):
-                    dv = "Hidden"
-            else:
+            if not isinstance(raw_dv, str) or not raw_dv.strip():
                 dv = "Hidden"
+            else:
+                candidate = raw_dv.strip()
+                if _HIDDEN_ODDS_LEAK_RE.search(candidate):
+                    dv = "Hidden"
+                elif len(candidate) > _MAX_DISPLAY_VALUE_LEN:
+                    raise ValueError(f"display_value exceeds {_MAX_DISPLAY_VALUE_LEN} chars")
+                else:
+                    dv = candidate
             rows.append({"label": label, "percent": None, "display_value": dv})
         else:
+            if idx in complement_percents:
+                rows.append(
+                    {
+                        "label": label,
+                        "percent": complement_percents[idx],
+                        "display_value": None,
+                    }
+                )
+                continue
             pct = _parse_percent_int(opt)
             if pct is not None:
                 rows.append({"label": label, "percent": int(pct), "display_value": None})
@@ -733,14 +795,22 @@ def _deterministic_combo_why_now(
     source_generator: str,
     members: Sequence[Mapping[str, Any]],
 ) -> str:
-    pcts = [int(round(float(m["probability"]) * 100.0)) for m in members]
+    pcts = [int(rendered_percent(float(m["probability"])) or 0) for m in members]
     lo, hi = min(pcts), max(pcts)
     count = len(members)
     if source_generator == "G1_parallel_family":
         return f"{count} parallel outcomes side by side ({lo}% to {hi}%)."
+    if source_generator == "G1_same_entity_fate":
+        return f"Two angles on the same subject ({lo}% vs {hi}%)."
     if source_generator == "G2_persona_crossroads":
         return f"Competing paths in one spotlight ({lo}% to {hi}%)."
-    if source_generator == "G5b_longshot_yardstick":
+    if source_generator == "G2_same_city_state_bridge":
+        return f"Two storylines in the same place ({lo}% vs {hi}%)."
+    if source_generator == "G3_shared_numeric_timeline":
+        return f"Linked milestone odds on one timeline ({lo}% to {hi}%)."
+    if source_generator == "G4_cross_arena_marquee":
+        return f"Cross-arena marquee pairing ({lo}% vs {hi}%)."
+    if source_generator in ("G5b_longshot_yardstick", "G5_david_vs_goliath_foil"):
         return f"Benchmarking a longshot against the field ({lo}% vs {hi}%)."
     return f"{count} connected storylines tracked together ({lo}% to {hi}%)."
 
@@ -750,9 +820,20 @@ def _normalize_member_identity(raw_val: Any, *, field_name: str) -> str | None:
         return None
     if isinstance(raw_val, bool):
         raise ValueError(f"Boolean is not a valid {field_name}")
+    if isinstance(raw_val, float):
+        if not math.isfinite(raw_val):
+            raise ValueError(f"Non-finite float is not a valid {field_name}")
+        if raw_val.is_integer():
+            return str(int(raw_val))
+        return str(raw_val)
+    if isinstance(raw_val, int):
+        return str(raw_val)
     text = _collapse_ws(raw_val)
     if not text:
         raise ValueError(f"Empty {field_name} on bundle member")
+    if _INTEGRAL_FLOAT_STR_RE.match(text):
+        int_part = text.split(".", 1)[0]
+        return str(int(int_part))
     return text
 
 
@@ -994,3 +1075,637 @@ def select_odd_and_culture_sleepers(
         if len(chosen) >= budget:
             break
     return chosen
+
+
+# ── Bridge 2: Discover junk filter, non-fresh salience & relational pair bundles ─
+
+_SPORTS_CAT_TOKENS: frozenset[str] = frozenset(
+    {
+        "sports",
+        "sport",
+        "nba",
+        "nfl",
+        "mlb",
+        "nhl",
+        "wnba",
+        "ncaab",
+        "ncaaf",
+        "soccer",
+        "epl",
+        "ucl",
+        "mls",
+        "tennis",
+        "atp",
+        "wta",
+        "golf",
+        "pga",
+        "ufc",
+        "mma",
+        "boxing",
+        "f1",
+        "nascar",
+        "cricket",
+        "rugby",
+        "esports",
+    }
+)
+
+_MATCHUP_VS_RE = re.compile(r"\b(?:vs\.?|versus)\b", re.IGNORECASE)
+_MATCHUP_BARE_RE = re.compile(
+    r"^\s*[A-Za-z0-9][A-Za-z0-9 .'-]{1,40}\s+vs\.?\s+[A-Za-z0-9][A-Za-z0-9 .'-]{1,40}\s*$",
+    re.IGNORECASE,
+)
+_MATCHUP_SUBMARKET_RE = re.compile(
+    r"\b(?:spread|moneyline|handicap|map\s+\d+|set\s+\d+|game\s+\d+|"
+    r"1st\s+half|first\s+half|2nd\s+half|quarter|inning|over\s*/?\s*under|o/u)\b",
+    re.IGNORECASE,
+)
+_PLAYER_PROP_RE = re.compile(
+    r"\b(?:o/u|over\s*/?\s*under)\b|"
+    r"\b\d+(?:\.\d+)?\+?\s*(?:points|pts|rebounds|reb|assists|ast|yards|yds|"
+    r"touchdowns|tds|strikeouts|hits|goals|saves|shots|blocks|steals|"
+    r"three[- ]pointers|threes|3[- ]pointers|home\s+runs|rushing|passing|receiving)\b",
+    re.IGNORECASE,
+)
+_OUTCOME_OVER_RE = re.compile(r"^\s*over\s+\d", re.IGNORECASE)
+_OUTCOME_UNDER_RE = re.compile(r"^\s*under\s+\d", re.IGNORECASE)
+_CRYPTO_TICKER_RE = re.compile(
+    r"\b(?:btc|bitcoin|eth|ethereum|sol|solana|xrp|doge|dogecoin|ada|cardano|"
+    r"avax|matic|ltc|bnb|shib|pepe|bonk|wif|sui|link|uni)\b",
+    re.IGNORECASE,
+)
+_ASSET_MICROSTRIKE_RE = re.compile(
+    r"\b(?:up\s+or\s+down|intraday|15[- ]min|5[- ]min|hourly|"
+    r"close\s+(?:above|below)|finish\s+(?:above|below)|settle\s+(?:above|below)|"
+    r"(?:above|below|hit|reach)\s+\$\s*[\d,]+(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+_EQUITY_COMMODITY_RE = re.compile(
+    r"\b(?:wti|brent|crude|oil|gold|silver|copper|natgas|natural\s+gas|"
+    r"s&p\s*500|nasdaq|spy|qqq|nvda|tsla|aapl|msft|amzn|googl|pltr|mstr|coin)\b",
+    re.IGNORECASE,
+)
+_PRICE_DOLLAR_RE = re.compile(r"\$\s*[\d,]+(?:\.\d+)?")
+_WHEN_WILL_RE = re.compile(r"^\s*when\s+will\b", re.IGNORECASE)
+_BEFORE_DATE_RE = re.compile(
+    r"\bbefore\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+    r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|"
+    r"nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}\b",
+    re.IGNORECASE,
+)
+_DATE_LADDER_OUTCOME_RE = re.compile(
+    r"\b(?:by|before)\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+    r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|"
+    r"nov(?:ember)?|dec(?:ember)?|q[1-4]|20\d{2})\b",
+    re.IGNORECASE,
+)
+_LOCAL_RACE_RE = re.compile(
+    r"\b(?:city\s+council|school\s+board|county\s+commissioner|county\s+magistrate|"
+    r"water\s+board|borough|parish|oblast|prefecture|ward\s+\d+|district\s+\d+|"
+    r"alderman|sheriff|state\s+(?:senate|house|rep|representative|assembly)|"
+    r"township|selectman|coroner|register\s+of\s+deeds|municipal\s+election|"
+    r"local\s+election|provincial\s+council|regional\s+governor|"
+    r"governor\s+of\s+[a-z]+\s+(?:province|oblast|prefecture|municipality))\b",
+    re.IGNORECASE,
+)
+_LOCAL_MAYOR_RE = re.compile(
+    r"\bmayor\s+of\s+(?!new\s+york\b|nyc\b|los\s+angeles\b|chicago\b|london\b|"
+    r"paris\b|tokyo\b|san\s+francisco\b|boston\b|miami\b|seattle\b|austin\b|"
+    r"washington\b)[a-z]",
+    re.IGNORECASE,
+)
+_DISTRICT_CODE_RE = re.compile(r"\b[A-Z]{2}-\d{1,2}\b")
+
+_SALIENT_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "culture",
+        "entertainment",
+        "entertainment_celebrity",
+        "science_weird_religion",
+        "odd",
+        "tech",
+        "tech_ai",
+        "tech & ai",
+        "ai",
+        "awards",
+        "movies",
+        "music",
+        "sports",
+    }
+)
+
+_HOUSEHOLD_TOPIC_RE = re.compile(
+    r"\b(?:oscar(?:s)?|grammy(?:s)?|emmy(?:s)?|golden\s+globe(?:s)?|super\s+bowl|"
+    r"world\s+cup|nba|nfl|mlb|nhl|masters|wimbledon|coachella|snl|netflix|"
+    r"disney|star\s+wars|marvel|taylor\s+swift|beyonce|beyoncé|drake|apple|"
+    r"openai|anthropic|google|spacex|tesla|nvidia|nasa|alien(?:s)?|ufo(?:s)?|"
+    r"pope|time\s+person|nobel|chess|gta|avatar|james\s+bond|olympics)\b",
+    re.IGNORECASE,
+)
+
+_BRIDGE_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "the",
+        "will",
+        "who",
+        "what",
+        "which",
+        "when",
+        "where",
+        "how",
+        "does",
+        "best",
+        "next",
+        "first",
+        "last",
+        "year",
+        "new",
+        "win",
+        "wins",
+        "winner",
+        "award",
+        "awards",
+        "president",
+        "presidential",
+        "champion",
+        "championship",
+        "party",
+        "house",
+        "senate",
+        "governor",
+        "mayor",
+        "yes",
+        "no",
+        "before",
+        "after",
+        "open",
+        "world",
+        "cup",
+        "game",
+        "season",
+        "title",
+        "movie",
+        "film",
+        "song",
+        "album",
+        "picture",
+        "actor",
+        "actress",
+        "director",
+        "united",
+        "states",
+        "american",
+        "national",
+        "international",
+        "global",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    }
+)
+
+_PLACE_BRIDGE_TERMS: tuple[str, ...] = (
+    "new york city",
+    "new york",
+    "nyc",
+    "los angeles",
+    "san francisco",
+    "las vegas",
+    "washington",
+    "chicago",
+    "boston",
+    "miami",
+    "seattle",
+    "austin",
+    "houston",
+    "dallas",
+    "atlanta",
+    "denver",
+    "phoenix",
+    "philadelphia",
+    "detroit",
+    "london",
+    "paris",
+    "tokyo",
+    "california",
+    "texas",
+    "florida",
+    "ohio",
+    "pennsylvania",
+    "georgia",
+    "michigan",
+    "arizona",
+    "nevada",
+    "hollywood",
+    "broadway",
+    "wall street",
+    "silicon valley",
+    "white house",
+    "capitol hill",
+    "coachella",
+    "wembley",
+    "madison square garden",
+    "sofi stadium",
+)
+
+_MARQUEE_ARENA_TERMS: tuple[str, ...] = (
+    "oscars",
+    "grammys",
+    "emmys",
+    "super bowl",
+    "world cup",
+    "nba finals",
+    "stanley cup",
+    "olympics",
+    "coachella",
+    "wimbledon",
+    "masters",
+)
+
+
+def is_discover_junk_v9(
+    title: str,
+    category: str = "",
+    *,
+    volume_24h: float | None = None,
+    outcome_labels: Sequence[str] = (),
+) -> bool:
+    """Return True for low-value Discover market shapes (pure, zero-LLM)."""
+    title_s = _collapse_ws(title)
+    if not title_s or is_placeholder_card_text(title_s):
+        return True
+
+    if volume_24h is not None and not isinstance(volume_24h, bool):
+        try:
+            vol_f = float(volume_24h)
+        except (TypeError, ValueError):
+            return True
+        if not math.isfinite(vol_f) or vol_f <= 0.0:
+            return True
+
+    cat_low = _collapse_ws(category).lower()
+    is_sports_cat = any(tok in _SPORTS_CAT_TOKENS for tok in re.split(r"[\s_/:-]+", cat_low))
+
+    # 1. Unlinked vs. game matchups.
+    if _MATCHUP_BARE_RE.match(title_s):
+        return True
+    if _MATCHUP_VS_RE.search(title_s) and (
+        is_sports_cat or _MATCHUP_SUBMARKET_RE.search(title_s)
+    ):
+        return True
+
+    # 2. Player-prop O/U bags.
+    if _PLAYER_PROP_RE.search(title_s):
+        return True
+    if outcome_labels:
+        has_over = any(_OUTCOME_OVER_RE.search(str(lbl or "")) for lbl in outcome_labels)
+        has_under = any(_OUTCOME_UNDER_RE.search(str(lbl or "")) for lbl in outcome_labels)
+        if has_over and has_under:
+            return True
+
+    # 3. Crypto / stock / commodity micro-strikes.
+    if _CRYPTO_TICKER_RE.search(title_s) and (
+        _PRICE_DOLLAR_RE.search(title_s)
+        or _ASSET_MICROSTRIKE_RE.search(title_s)
+        or re.search(r"\b(?:above|below|hit|reach|close|price)\b", title_s, re.IGNORECASE)
+    ):
+        return True
+    if _ASSET_MICROSTRIKE_RE.search(title_s):
+        return True
+    if _EQUITY_COMMODITY_RE.search(title_s) and _PRICE_DOLLAR_RE.search(title_s):
+        return True
+
+    # 4. Cumulative "When will..." / "Before <date>" ladders.
+    if _WHEN_WILL_RE.search(title_s) or _BEFORE_DATE_RE.search(title_s):
+        return True
+    if outcome_labels:
+        date_rungs = sum(
+            1 for lbl in outcome_labels if _DATE_LADDER_OUTCOME_RE.search(str(lbl or ""))
+        )
+        if date_rungs >= 2:
+            return True
+
+    # 5. Municipal / district / foreign-local races.
+    if _LOCAL_RACE_RE.search(title_s) or _LOCAL_MAYOR_RE.search(title_s):
+        return True
+    if _DISTRICT_CODE_RE.search(title_s):
+        return True
+
+    return False
+
+
+def compute_non_fresh_salience_boost(
+    title: str,
+    category: str = "",
+    *,
+    volume_24h: float | None = None,
+    top_prob: float | None = None,
+    is_fun_flagged: bool = False,
+) -> float:
+    """Deterministic Discover salience lift bounded to ``[0.0, 18.0]``.
+
+    Deliberately accepts zero freshness/age/created_at inputs so evergreen
+    household stories with real decision tension can compete fairly.
+    """
+    if is_discover_junk_v9(title, category, volume_24h=volume_24h):
+        return 0.0
+
+    score = 0.0
+
+    # Decision tension (0..6.0) peaking at 50/50 within [0.12, 0.88].
+    if top_prob is not None and not isinstance(top_prob, bool):
+        try:
+            prob_f = float(top_prob)
+        except (TypeError, ValueError):
+            prob_f = float("nan")
+        if math.isfinite(prob_f) and 0.12 <= prob_f <= 0.88:
+            closeness = 1.0 - min(1.0, abs(prob_f - 0.50) / 0.38)
+            score += 3.0 + (3.0 * closeness)
+
+    # Household / broad-appeal domain boost (0..5.0).
+    cat_low = _collapse_ws(category).lower().replace("-", "_")
+    if cat_low in _SALIENT_CATEGORIES:
+        score += 2.5
+    if _HOUSEHOLD_TOPIC_RE.search(_collapse_ws(title)):
+        score += 2.5
+
+    # Positive volume boost (0..3.0).
+    if volume_24h is not None and not isinstance(volume_24h, bool):
+        try:
+            vol_f = float(volume_24h)
+        except (TypeError, ValueError):
+            vol_f = 0.0
+        if math.isfinite(vol_f) and vol_f > 0.0:
+            score += min(3.0, math.log10(1.0 + vol_f) * 0.6)
+
+    # Explicit fun-flagged lift (0..4.0).
+    if is_fun_flagged is True:
+        score += 4.0
+
+    return round(min(18.0, max(0.0, score)), 4)
+
+
+def _slugify_bridge_key(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+    return slug or "bridge"
+
+
+def _extract_relational_entities(candidate: Mapping[str, Any], title: str) -> set[str]:
+    explicit: set[str] = set()
+    raw_entities = candidate.get("entities")
+    if isinstance(raw_entities, Sequence) and not isinstance(raw_entities, (str, bytes)):
+        for ent in raw_entities:
+            clean = _collapse_ws(ent).lower()
+            if clean and clean not in _BRIDGE_STOPWORDS and len(clean) >= 3:
+                explicit.add(clean)
+    single_ent = _collapse_ws(candidate.get("entity")).lower()
+    if single_ent and single_ent not in _BRIDGE_STOPWORDS and len(single_ent) >= 3:
+        explicit.add(single_ent)
+    if explicit:
+        return explicit
+
+    found: set[str] = set()
+    # Multi-word capitalized proper noun phrases first.
+    for match in re.finditer(r"\b([A-Z][a-zA-Z0-9'&-]+(?:\s+[A-Z][a-zA-Z0-9'&-]+)+)\b", title):
+        phrase = match.group(1).strip()
+        words = [w.lower() for w in phrase.split() if w.lower() not in _BRIDGE_STOPWORDS]
+        if words:
+            norm = " ".join(words)
+            if len(norm) >= 4:
+                found.add(norm)
+    # Single distinctive capitalized tokens not at sentence start or known acronyms.
+    tokens = title.split()
+    for idx, raw_tok in enumerate(tokens):
+        tok = re.sub(r"^[^A-Za-z0-9]+|[^A-Za-z0-9]+$", "", raw_tok)
+        if not tok or len(tok) < 3:
+            continue
+        low = tok.lower()
+        if low in _BRIDGE_STOPWORDS:
+            continue
+        if (idx > 0 and tok[0].isupper()) or (tok.isupper() and len(tok) >= 3):
+            found.add(low)
+    return found
+
+
+def _extract_place_bridges(title: str) -> set[str]:
+    low = title.lower()
+    places: set[str] = set()
+    for term in _PLACE_BRIDGE_TERMS:
+        if re.search(rf"\b{re.escape(term)}\b", low):
+            places.add(term)
+    # Drop redundant "new york" when "new york city" matched the same title.
+    if "new york city" in places and "new york" in places:
+        places.discard("new york")
+    return places
+
+
+def _extract_arena_bridges(title: str) -> set[str]:
+    low = title.lower()
+    return {
+        term
+        for term in _MARQUEE_ARENA_TERMS
+        if re.search(rf"\b{re.escape(term)}\b", low)
+    }
+
+
+def discover_relational_pair_bundles(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    max_bundles: int = 4,
+    min_spread_pts: int = 8,
+    max_spread_pts: int = 30,
+) -> list[dict[str, Any]]:
+    """Pair open non-junk headline markets sharing an entity or city/arena bridge.
+
+    Returns up to ``max_bundles`` disjoint verified bundles compiled via
+    ``compile_discover_combination_bundle(..., tier2_verified=True)``.
+    """
+    budget = int(max_bundles)
+    if budget <= 0 or len(candidates) < 2:
+        return []
+
+    eligible: list[dict[str, Any]] = []
+    for entry in candidates:
+        if not isinstance(entry, Mapping):
+            continue
+        status = _collapse_ws(entry.get("status")).lower()
+        if status and status not in {"open", "active"}:
+            continue
+        raw_title = _collapse_ws(
+            entry.get("title") or entry.get("label") or entry.get("prompt_text")
+        )
+        if not raw_title or is_placeholder_card_text(raw_title):
+            continue
+        raw_category = _collapse_ws(
+            entry.get("category") or entry.get("topic") or entry.get("domain")
+        )
+        raw_vol = entry.get("volume_24h")
+        vol_f: float | None = None
+        if raw_vol is not None and not isinstance(raw_vol, bool):
+            try:
+                parsed_vol = float(raw_vol)
+                if math.isfinite(parsed_vol):
+                    vol_f = parsed_vol
+            except (TypeError, ValueError):
+                continue
+        raw_outcomes = entry.get("outcome_labels") or ()
+        if is_discover_junk_v9(
+            raw_title,
+            raw_category,
+            volume_24h=vol_f,
+            outcome_labels=raw_outcomes if isinstance(raw_outcomes, Sequence) and not isinstance(raw_outcomes, (str, bytes)) else (),
+        ):
+            continue
+        try:
+            prob = _parse_probability_float(entry)
+            market_id_key = _normalize_member_identity(
+                entry.get("market_id"), field_name="market_id"
+            )
+            atom_id_key = _normalize_member_identity(
+                entry.get("atom_id"), field_name="atom_id"
+            )
+        except ValueError:
+            continue
+        if prob is None or (market_id_key is None and atom_id_key is None):
+            continue
+        cleaned_label = clean_reader_option_label(raw_title, max_len=90)
+        if (
+            not cleaned_label
+            or is_placeholder_card_text(cleaned_label)
+            or _contains_internal_study_marker(cleaned_label) is not None
+        ):
+            continue
+        group_id = _collapse_ws(entry.get("group_id"))
+        pct_int = int(rendered_percent(prob) or 0)
+        places = _extract_place_bridges(raw_title)
+        arenas = _extract_arena_bridges(raw_title)
+        entities = _extract_relational_entities(entry, raw_title) - places - arenas
+        eligible.append(
+            {
+                "raw": entry,
+                "title": raw_title,
+                "label": cleaned_label,
+                "category": _normalize_category(raw_category, daily_prefix=False),
+                "prob": prob,
+                "pct": pct_int,
+                "vol": vol_f or 0.0,
+                "market_id_key": market_id_key,
+                "atom_id_key": atom_id_key,
+                "group_id": group_id,
+                "entities": entities,
+                "places": places,
+                "arenas": arenas,
+                "canonical_id": market_id_key or atom_id_key or cleaned_label.lower(),
+            }
+        )
+
+    if len(eligible) < 2:
+        return []
+
+    scored_pairs: list[tuple[tuple[float, str, str, str], dict[str, Any]]] = []
+    target_spread = (float(min_spread_pts) + float(max_spread_pts)) / 2.0
+    for i in range(len(eligible)):
+        a = eligible[i]
+        for j in range(i + 1, len(eligible)):
+            b = eligible[j]
+            if a["market_id_key"] is not None and a["market_id_key"] == b["market_id_key"]:
+                continue
+            if a["atom_id_key"] is not None and a["atom_id_key"] == b["atom_id_key"]:
+                continue
+            if a["group_id"] and a["group_id"] == b["group_id"]:
+                continue
+            if a["label"].lower() == b["label"].lower():
+                continue
+            spread = abs(a["pct"] - b["pct"])
+            if not (int(min_spread_pts) <= spread <= int(max_spread_pts)):
+                continue
+
+            shared_entities = sorted(a["entities"] & b["entities"])
+            shared_arenas = sorted(a["arenas"] & b["arenas"])
+            shared_places = sorted(a["places"] & b["places"])
+
+            if shared_entities:
+                bridge = shared_entities[0]
+                generator = "G1_same_entity_fate"
+                story_key = f"story:entity_{_slugify_bridge_key(bridge)}"
+                headline = f"{bridge.title()}: two linked storylines"
+                base_priority = 3.0
+            elif shared_arenas and a["category"] != b["category"]:
+                bridge = shared_arenas[0]
+                generator = "G4_cross_arena_marquee"
+                story_key = f"story:arena_{_slugify_bridge_key(bridge)}"
+                headline = f"{bridge.title()} across two angles"
+                base_priority = 2.5
+            elif shared_places:
+                bridge = shared_places[0]
+                generator = "G2_same_city_state_bridge"
+                story_key = f"story:place_{_slugify_bridge_key(bridge)}"
+                headline = f"{bridge.title()}: two markets to watch"
+                base_priority = 2.0
+            elif shared_arenas:
+                bridge = shared_arenas[0]
+                generator = "G4_cross_arena_marquee"
+                story_key = f"story:arena_{_slugify_bridge_key(bridge)}"
+                headline = f"{bridge.title()}: two markets to watch"
+                base_priority = 1.5
+            else:
+                continue
+
+            cross_cat_bonus = 0.5 if a["category"] != b["category"] else 0.0
+            spread_score = 1.0 - min(
+                1.0, abs(float(spread) - target_spread) / max(1.0, target_spread)
+            )
+            vol_score = min(1.0, math.log10(1.0 + a["vol"] + b["vol"]) / 6.0)
+            pair_score = base_priority + cross_cat_bonus + spread_score + vol_score
+
+            id_pair = sorted([a["canonical_id"], b["canonical_id"]])
+            rank_key = (-pair_score, story_key, id_pair[0], id_pair[1])
+
+            member_a: dict[str, Any] = {"label": a["label"], "probability": a["prob"]}
+            member_b: dict[str, Any] = {"label": b["label"], "probability": b["prob"]}
+            if a["raw"].get("market_id") is not None:
+                member_a["market_id"] = a["raw"]["market_id"]
+            if a["raw"].get("atom_id") is not None:
+                member_a["atom_id"] = a["raw"]["atom_id"]
+            if b["raw"].get("market_id") is not None:
+                member_b["market_id"] = b["raw"]["market_id"]
+            if b["raw"].get("atom_id") is not None:
+                member_b["atom_id"] = b["raw"]["atom_id"]
+
+            combo_payload: dict[str, Any] = {
+                "source_generator": generator,
+                "story_key": story_key,
+                "headline": headline,
+                "category": a["category"],
+                "tier2_verified": True,
+                "members": [member_a, member_b],
+            }
+            scored_pairs.append((rank_key, combo_payload))
+
+    scored_pairs.sort(key=lambda item: item[0])
+
+    selected: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    used_stories: set[str] = set()
+    for (_score_key, _sk, id_a, id_b), payload in scored_pairs:
+        if payload["story_key"] in used_stories:
+            continue
+        if id_a in used_ids or id_b in used_ids:
+            continue
+        bundle = compile_discover_combination_bundle(payload)
+        used_ids.add(id_a)
+        used_ids.add(id_b)
+        used_stories.add(payload["story_key"])
+        selected.append(bundle)
+        if len(selected) >= budget:
+            break
+    return selected

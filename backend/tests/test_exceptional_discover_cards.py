@@ -11,11 +11,16 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.services.private_card_drafts import Draft, Line
 from app.utils import game_cards_label_batch as game
 from app.utils.exceptional_discover_cards import (
+    ALLOWED_COMBINATION_GENERATORS,
     clean_reader_option_label,
     compile_discover_combination_bundle,
     compile_playable_card_draft,
+    compute_non_fresh_salience_boost,
+    discover_relational_pair_bundles,
+    is_discover_junk_v9,
     select_odd_and_culture_sleepers,
 )
+from app.utils.graded_card import rendered_card_percents
 
 
 class _Pr16307Card(BaseModel):
@@ -375,7 +380,10 @@ class TestCompilePlayableCardDraft:
             compile_playable_card_draft(self._sample_item(), mode="invalid")
         bad_opt = {
             **self._sample_item(),
-            "options": [{"label": "Yes", "percent": True}],
+            "options": [
+                {"label": "Yes", "percent": True},
+                {"label": "No", "percent": False},
+            ],
         }
         with pytest.raises(ValueError, match="Boolean"):
             compile_playable_card_draft(bad_opt, mode="discover")
@@ -720,3 +728,413 @@ class TestSelectOddAndCultureSleepers:
             )
             == []
         )
+
+
+class TestChecker7925178392Regressions:
+    def test_yes_no_half_point_rounding_parity_501_of_501(self) -> None:
+        matched_discover = 0
+        matched_reveal = 0
+        matched_footer = 0
+        for i in range(500, 1001):
+            hi = i / 1000.0
+            lo = (1000 - i) / 1000.0
+            expected_hi, expected_lo = rendered_card_percents([hi, lo])
+            item = {
+                "draft_id": f"pair-{i}",
+                "prompt_text": f"Will synthetic pair {i} resolve Yes?",
+                "category": "culture",
+                "options": [
+                    {"label": "Yes", "probability": hi},
+                    {"label": "No", "probability": lo},
+                ],
+            }
+            disc = compile_playable_card_draft(item, mode="discover")
+            rows_d = disc["card"]["preview_rows"]
+            assert (rows_d[0]["percent"], rows_d[1]["percent"]) == (
+                expected_hi,
+                expected_lo,
+            )
+            matched_discover += 1
+
+            rev = compile_playable_card_draft(item, mode="game_with_reveal")
+            rows_r = rev["card"]["preview_rows"]
+            assert (rows_r[0]["percent"], rows_r[1]["percent"]) == (
+                expected_hi,
+                expected_lo,
+            )
+            matched_reveal += 1
+            expected_leader_label = "Yes" if expected_hi >= expected_lo else "No"
+            expected_leader_pct = max(expected_hi, expected_lo)
+            assert (
+                rev["card"]["footer_note"]
+                == f"At the reveal: {expected_leader_label} leads at {expected_leader_pct}%."
+            )
+            matched_footer += 1
+
+        assert matched_discover == 501
+        assert matched_reveal == 501
+        assert matched_footer == 501
+
+        # Explicit Checker examples including reversed order (No first, Yes second).
+        pair_545 = compile_playable_card_draft(
+            {
+                "draft_id": "pair-545",
+                "prompt_text": "Will 54.5% synthetic market resolve Yes?",
+                "category": "culture",
+                "options": [
+                    {"label": "Yes", "probability": 0.545},
+                    {"label": "No", "probability": 0.455},
+                ],
+            },
+            mode="discover",
+        )
+        assert [r["percent"] for r in pair_545["card"]["preview_rows"]] == [55, 45]
+
+        pair_575_rev = compile_playable_card_draft(
+            {
+                "draft_id": "pair-575-rev",
+                "prompt_text": "Will 57.5% synthetic market resolve Yes?",
+                "category": "culture",
+                "options": [
+                    {"label": "No", "probability": 0.425},
+                    {"label": "Yes", "probability": 0.575},
+                ],
+            },
+            mode="game_with_reveal",
+        )
+        assert [r["percent"] for r in pair_575_rev["card"]["preview_rows"]] == [42, 58]
+        assert pair_575_rev["card"]["footer_note"] == "At the reveal: Yes leads at 58%."
+
+    def test_hidden_mode_masks_all_odds_encodings_99_of_99(self) -> None:
+        templates = (
+            lambda p: f"{p}%",
+            lambda p: f"{p} percent",
+            lambda p: f"{p} pct",
+            lambda p: f"{p}\uff05",
+            lambda p: f"{p}\ufe6a",
+            lambda p: str(p / 100.0),
+        )
+        for fmt in templates:
+            masked_count = 0
+            for k in range(1, 100):
+                item = {
+                    "draft_id": f"hide-{k}",
+                    "prompt_text": f"Will hidden test {k} resolve Yes?",
+                    "category": "culture",
+                    "options": [
+                        {"label": "Yes", "probability": k / 100.0, "display_value": fmt(k)},
+                        {
+                            "label": "No",
+                            "probability": (100 - k) / 100.0,
+                            "display_value": fmt(100 - k),
+                        },
+                    ],
+                }
+                compiled = compile_playable_card_draft(item, mode="game_hidden_odds")
+                for row in compiled["card"]["preview_rows"]:
+                    assert row["percent"] is None
+                    assert row["display_value"] == "Hidden"
+                masked_count += 1
+            assert masked_count == 99
+
+    def test_member_id_canonicalization_rejects_int_and_float_collision_24_of_24(
+        self,
+    ) -> None:
+        import itertools
+
+        generators = (
+            "G1_parallel_family",
+            "G2_persona_crossroads",
+            "G5b_longshot_yardstick",
+            "G6_llm_scout",
+        )
+        members = [
+            {"label": "Alpha Market", "probability": 0.25, "market_id": 123},
+            {"label": "Beta Market", "probability": 0.55, "market_id": 123.0},
+            {"label": "Gamma Market", "probability": 0.70, "market_id": 456},
+        ]
+        rejected = 0
+        for gen in generators:
+            for perm in itertools.permutations(members):
+                with pytest.raises(ValueError, match="Duplicate bundle member market_id"):
+                    compile_discover_combination_bundle(
+                        {
+                            "source_generator": gen,
+                            "story_key": "story:id_collision",
+                            "headline": "Canonical ID collision test",
+                            "tier2_verified": True,
+                            "members": list(perm),
+                        }
+                    )
+                rejected += 1
+        assert rejected == 24
+
+        # String integral float "123.0" also collides with int 123.
+        with pytest.raises(ValueError, match="Duplicate bundle member market_id"):
+            compile_discover_combination_bundle(
+                {
+                    "source_generator": "G1_parallel_family",
+                    "story_key": "story:str_float_collision",
+                    "headline": "String float collision test",
+                    "tier2_verified": True,
+                    "members": [
+                        {"label": "Alpha", "probability": 0.25, "market_id": 123},
+                        {"label": "Beta", "probability": 0.55, "market_id": "123.0"},
+                    ],
+                }
+            )
+        # Non-finite floats and booleans rejected.
+        for bad_id in (float("nan"), float("inf"), True, False, ""):
+            with pytest.raises(ValueError):
+                compile_discover_combination_bundle(
+                    {
+                        "source_generator": "G1_parallel_family",
+                        "story_key": "story:bad_id",
+                        "headline": "Bad ID test",
+                        "tier2_verified": True,
+                        "members": [
+                            {"label": "Alpha", "probability": 0.25, "market_id": bad_id},
+                            {"label": "Beta", "probability": 0.55, "market_id": 99},
+                        ],
+                    }
+                )
+
+    def test_strict_option_array_validation_across_all_modes(self) -> None:
+        bad_shapes = [
+            [{"label": f"Opt {i}", "probability": 0.05} for i in range(12)] + [None],
+            [{"label": "Only One", "probability": 0.5}, None],
+            ["Yes", "No"],
+            "not-a-list",
+            [{"label": "Solo", "probability": 0.5}],
+            [],
+        ]
+        for mode in ("game_hidden_odds", "game_with_reveal", "discover"):
+            for bad_options in bad_shapes:
+                with pytest.raises(ValueError):
+                    compile_playable_card_draft(
+                        {
+                            "draft_id": "bad-opts",
+                            "prompt_text": "Strict option validation check?",
+                            "category": "culture",
+                            "options": bad_options,
+                        },
+                        mode=mode,
+                    )
+        # If preview_rows is non-None and invalid, do not fall through to options.
+        with pytest.raises(ValueError):
+            compile_playable_card_draft(
+                {
+                    "draft_id": "no-fallthrough",
+                    "prompt_text": "No fallthrough check?",
+                    "category": "culture",
+                    "preview_rows": ["Yes", "No"],
+                    "options": [
+                        {"label": "Yes", "probability": 0.6},
+                        {"label": "No", "probability": 0.4},
+                    ],
+                },
+                mode="discover",
+            )
+
+
+class TestBridge2JunkSalienceAndRelationalBundles:
+    def test_is_discover_junk_v9_shapes_and_clean_controls(self) -> None:
+        assert is_discover_junk_v9("Lakers vs. Celtics", "sports") is True
+        assert is_discover_junk_v9("Arsenal vs Chelsea: Spread -1.5", "culture") is True
+        assert is_discover_junk_v9("LeBron James O/U 25.5 points", "sports") is True
+        assert (
+            is_discover_junk_v9(
+                "Game Total", "sports", outcome_labels=["Over 220.5", "Under 220.5"]
+            )
+            is True
+        )
+        assert is_discover_junk_v9("Bitcoin above $120,000 by Friday?", "crypto") is True
+        assert is_discover_junk_v9("NVDA close above $180 today?", "economics") is True
+        assert is_discover_junk_v9("WTI crude settle above $95?", "economics") is True
+        assert is_discover_junk_v9("When will Starship land on Mars?", "tech") is True
+        assert (
+            is_discover_junk_v9("Ceasefire before March 15?", "politics") is True
+        )
+        assert (
+            is_discover_junk_v9(
+                "Product launch?",
+                "tech",
+                outcome_labels=["By Jan 2027", "By June 2027"],
+            )
+            is True
+        )
+        assert is_discover_junk_v9("CO-04 House race winner?", "politics") is True
+        assert (
+            is_discover_junk_v9("School Board District 3 Election", "politics") is True
+        )
+        assert is_discover_junk_v9("Mayor of Springfield winner?", "politics") is True
+        assert (
+            is_discover_junk_v9("Oscars Best Picture Winner", "culture", volume_24h=0)
+            is True
+        )
+        assert (
+            is_discover_junk_v9("Oscars Best Picture Winner", "culture", volume_24h=-5)
+            is True
+        )
+        # Clean marquee/culture/major markets stay eligible.
+        assert (
+            is_discover_junk_v9("Oscars Best Picture Winner", "culture", volume_24h=25000)
+            is False
+        )
+        assert is_discover_junk_v9("2027 Super Bowl Champion", "sports") is False
+        assert is_discover_junk_v9("New York City Mayor Winner", "politics") is False
+        assert is_discover_junk_v9("OpenAI launches GPT-6 in 2027?", "tech") is False
+
+    def test_compute_non_fresh_salience_boost_signature_bounds_and_signals(self) -> None:
+        import inspect
+
+        sig = inspect.signature(compute_non_fresh_salience_boost)
+        assert "is_fresh" not in sig.parameters
+        assert "created_at" not in sig.parameters
+
+        # Junk always returns 0.0.
+        assert (
+            compute_non_fresh_salience_boost(
+                "Bitcoin above $120,000?",
+                "culture",
+                volume_24h=50000,
+                top_prob=0.50,
+                is_fun_flagged=True,
+            )
+            == 0.0
+        )
+        high = compute_non_fresh_salience_boost(
+            "Oscars Best Picture Winner",
+            "culture",
+            volume_24h=100000,
+            top_prob=0.50,
+            is_fun_flagged=True,
+        )
+        low_tension = compute_non_fresh_salience_boost(
+            "Oscars Best Picture Winner",
+            "culture",
+            volume_24h=100000,
+            top_prob=0.97,
+            is_fun_flagged=False,
+        )
+        assert 0.0 <= high <= 18.0
+        assert high == 18.0
+        assert 0.0 <= low_tension < high
+
+    def test_expanded_generators_and_relational_pair_bundles(self) -> None:
+        for gen in (
+            "G1_same_entity_fate",
+            "G2_same_city_state_bridge",
+            "G3_shared_numeric_timeline",
+            "G4_cross_arena_marquee",
+            "G5_david_vs_goliath_foil",
+        ):
+            assert gen in ALLOWED_COMBINATION_GENERATORS
+
+        candidates = [
+            {
+                "market_id": 1,
+                "group_id": "grp-a",
+                "title": "Will OpenAI launch a consumer device in 2027?",
+                "category": "tech",
+                "probability": 0.42,
+                "volume_24h": 15000,
+                "status": "open",
+            },
+            {
+                "market_id": 2,
+                "group_id": "grp-b",
+                "title": "Will OpenAI lead Chatbot Arena at year end?",
+                "category": "tech",
+                "probability": 0.60,
+                "volume_24h": 12000,
+                "status": "open",
+            },
+            # Same group_id should never pair with market 1.
+            {
+                "market_id": 3,
+                "group_id": "grp-a",
+                "title": "Will OpenAI announce an IPO in 2027?",
+                "category": "economics",
+                "probability": 0.55,
+                "volume_24h": 20000,
+                "status": "open",
+            },
+            # City bridge pair (Miami, spread 20 pts).
+            {
+                "market_id": 4,
+                "group_id": "grp-c",
+                "title": "Miami hosts major festival in 2027?",
+                "category": "culture",
+                "probability": 0.35,
+                "volume_24h": 8000,
+                "status": "open",
+            },
+            {
+                "market_id": 5,
+                "group_id": "grp-d",
+                "title": "Miami transit expansion approved in 2027?",
+                "category": "politics",
+                "probability": 0.55,
+                "volume_24h": 9000,
+                "status": "open",
+            },
+            # Spread too narrow (2 pts) -> ignored.
+            {
+                "market_id": 6,
+                "group_id": "grp-e",
+                "title": "SpaceX orbital test succeeds?",
+                "category": "tech",
+                "probability": 0.50,
+                "volume_24h": 1000,
+                "status": "open",
+            },
+            {
+                "market_id": 7,
+                "group_id": "grp-f",
+                "title": "SpaceX crewed flight announced?",
+                "category": "tech",
+                "probability": 0.52,
+                "volume_24h": 1000,
+                "status": "open",
+            },
+            # Junk market -> ignored even with matching entity.
+            {
+                "market_id": 8,
+                "group_id": "grp-g",
+                "title": "When will SpaceX launch next?",
+                "category": "tech",
+                "probability": 0.70,
+                "volume_24h": 5000,
+                "status": "open",
+            },
+            # Closed market -> ignored.
+            {
+                "market_id": 9,
+                "group_id": "grp-h",
+                "title": "SpaceX booster recovered safely?",
+                "category": "tech",
+                "probability": 0.80,
+                "volume_24h": 5000,
+                "status": "closed",
+            },
+        ]
+        bundles = discover_relational_pair_bundles(candidates, max_bundles=4)
+        assert len(bundles) == 2
+        gens = {b["source_generator"] for b in bundles}
+        assert "G1_same_entity_fate" in gens
+        assert "G2_same_city_state_bridge" in gens
+        used_mids = {m["market_id"] for b in bundles for m in b["members"]}
+        assert used_mids == {1, 2, 4, 5}
+        assert all(b["type"] == "bundle" and len(b["members"]) == 2 for b in bundles)
+
+    def test_feed_imports_bridge2_helpers(self) -> None:
+        from pathlib import Path
+
+        feed_src = (
+            Path(__file__).resolve().parent.parent / "app" / "routes" / "feed.py"
+        ).read_text(encoding="utf-8")
+        assert "is_discover_junk_v9(" in feed_src
+        assert "compute_non_fresh_salience_boost(" in feed_src
+        assert "discover_junk_v9_penalty" in feed_src
+        assert "discover_non_fresh_salience" in feed_src
