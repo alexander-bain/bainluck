@@ -301,6 +301,21 @@ def _parse_iso_date(value: Any) -> date | None:
         return None
 
 
+def has_qualifying_card_freeze(
+    as_of: Any,
+    cards_status: Any,
+    cards_frozen_at: Any,
+) -> bool:
+    """Return True iff card ratings carry a timezone-aware freeze timestamp <= as_of."""
+    if str(cards_status or "") != "frozen_snapshot":
+        return False
+    as_of_dt = _parse_iso_tz(as_of)
+    frozen_dt = _parse_iso_tz(cards_frozen_at)
+    if as_of_dt is None or frozen_dt is None:
+        return False
+    return frozen_dt <= as_of_dt
+
+
 @dataclass
 class CardRatingsSnapshot:
     """Point-in-time snapshot of ``guess_card_ratings`` frozen at or before cutoff."""
@@ -363,17 +378,46 @@ class BehavioralExport:
     def from_json(cls, data: Mapping[str, Any]) -> BehavioralExport:
         if data.get("schema") != EXPORT_SCHEMA:
             raise ValueError(f"expected schema {EXPORT_SCHEMA}")
+        as_of_raw = data.get("as_of")
+        if _parse_iso_tz(as_of_raw) is None:
+            raise ValueError("as_of must be a timezone-aware timestamp")
+        raw_cards = {str(k): dict(v) for k, v in data.get("cards", {}).items()}
+        raw_status = str(data.get("cards_status", "withheld_unfrozen"))
+        raw_frozen_at = (
+            None if data.get("cards_frozen_at") is None else str(data["cards_frozen_at"])
+        )
+        exclusions = {k: dict(v) for k, v in data.get("exclusions", {}).items()}
+        if has_qualifying_card_freeze(as_of_raw, raw_status, raw_frozen_at):
+            cards = raw_cards
+            cards_status = "frozen_snapshot"
+            frozen_dt = _parse_iso_tz(raw_frozen_at)
+            assert frozen_dt is not None
+            cards_frozen_at: str | None = _as_of_literal(frozen_dt)
+        elif raw_status == "frozen_snapshot":
+            raise ValueError("frozen_snapshot requires timezone-aware cards_frozen_at <= as_of")
+        else:
+            withheld_votes = sum(
+                max(0, _count(v.get("up")) + _count(v.get("down")))
+                for v in raw_cards.values()
+            )
+            if withheld_votes > 0 or raw_cards:
+                card_ex = dict(exclusions.get("cards", {}))
+                card_ex["withheld_unfrozen_card_votes"] = (
+                    int(card_ex.get("withheld_unfrozen_card_votes", 0)) + withheld_votes
+                )
+                exclusions["cards"] = card_ex
+            cards = {}
+            cards_status = "withheld_unfrozen"
+            cards_frozen_at = None
         return cls(
-            as_of=str(data["as_of"]),
+            as_of=str(as_of_raw),
             excluded_access_levels=tuple(data["excluded_access_levels"]),
-            cards={str(k): dict(v) for k, v in data.get("cards", {}).items()},
+            cards=cards,
             discover={str(k): dict(v) for k, v in data.get("discover", {}).items()},
             arena_edges=[dict(e) for e in data.get("arena_edges", [])],
-            exclusions={k: dict(v) for k, v in data.get("exclusions", {}).items()},
-            cards_status=str(data.get("cards_status", "withheld_unfrozen")),
-            cards_frozen_at=(
-                None if data.get("cards_frozen_at") is None else str(data["cards_frozen_at"])
-            ),
+            exclusions=exclusions,
+            cards_status=cards_status,
+            cards_frozen_at=cards_frozen_at,
         )
 
 
@@ -710,6 +754,7 @@ __all__ = [
     "CardRatingsSnapshot",
     "card_freeze_psql_program",
     "fold_export",
+    "has_qualifying_card_freeze",
     "psql_program",
     "summarize",
 ]

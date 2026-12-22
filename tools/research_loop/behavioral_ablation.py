@@ -52,7 +52,10 @@ from app.utils.behavioral_taste_signals import (  # noqa: E402
     rank_taste_adjustment,
 )
 from tools.research_loop import eval_harness as ev  # noqa: E402
-from tools.research_loop.behavioral_export import BehavioralExport  # noqa: E402
+from tools.research_loop.behavioral_export import (  # noqa: E402
+    BehavioralExport,
+    has_qualifying_card_freeze,
+)
 from tools.research_loop.single_engine import (  # noqa: E402
     BaseRanker,
     E1_SingleStack,
@@ -88,22 +91,30 @@ def build_profiles(
 ) -> tuple[dict[str, BehavioralTasteProfile], dict[str, int]]:
     """Fold the export into one profile per market id, sealed evidence removed first."""
     sealed = {str(m) for m in sealed_market_ids}
-    dropped = {"sealed_card_markets": 0, "sealed_discover_markets": 0, "sealed_arena_duels": 0}
+    dropped = {
+        "sealed_card_markets": 0,
+        "sealed_discover_markets": 0,
+        "sealed_arena_duels": 0,
+        "unfrozen_card_markets": 0,
+    }
 
     cards: dict[str, GameCardRatingCounts] = {}
-    for market, c in export.cards.items():
-        if market in sealed:
-            dropped["sealed_card_markets"] += 1
-            continue
-        cards[market] = GameCardRatingCounts(
-            up=c["up"],
-            down=c["down"],
-            unknown_subject=c["unknown_subject"],
-            too_hard=c["too_hard"],
-            too_obvious=c["too_obvious"],
-            confusing=c["confusing"],
-            not_interesting=c["not_interesting"],
-        )
+    if not has_qualifying_card_freeze(export.as_of, export.cards_status, export.cards_frozen_at):
+        dropped["unfrozen_card_markets"] = len(export.cards)
+    else:
+        for market, c in export.cards.items():
+            if market in sealed:
+                dropped["sealed_card_markets"] += 1
+                continue
+            cards[market] = GameCardRatingCounts(
+                up=c["up"],
+                down=c["down"],
+                unknown_subject=c["unknown_subject"],
+                too_hard=c["too_hard"],
+                too_obvious=c["too_obvious"],
+                confusing=c["confusing"],
+                not_interesting=c["not_interesting"],
+            )
 
     discover: dict[str, DiscoverInteractionCounts] = {}
     for market, d in export.discover.items():
@@ -400,7 +411,12 @@ def run_from_warehouse(
         base_factory=base_factory,
         config=config,
     )
+    cards_eligible = has_qualifying_card_freeze(
+        export.as_of, export.cards_status, export.cards_frozen_at
+    )
     report["export_as_of"] = export.as_of
+    report["export_cards_status"] = "frozen_snapshot" if cards_eligible else "withheld_unfrozen"
+    report["export_cards_frozen_at"] = export.cards_frozen_at if cards_eligible else None
     report["excluded_access_levels"] = list(export.excluded_access_levels)
     report["export_exclusions"] = export.exclusions
     report["sealed_evidence_dropped"] = dropped

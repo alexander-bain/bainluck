@@ -46,13 +46,15 @@ def _world(n: int = 400):
     return items, {it.atom_id: str(10_000 + i) for i, it in enumerate(items)}
 
 
-def _export(cards=None, discover=None, edges=None) -> bx.BehavioralExport:
+def _export(cards=None, discover=None, edges=None, *, frozen_cards: bool = True) -> bx.BehavioralExport:
     return bx.BehavioralExport(
         as_of="2026-01-15 00:00:00+00",
         excluded_access_levels=bx.DEFAULT_EXCLUDED_ACCESS_LEVELS,
         cards=cards or {},
         discover=discover or {},
         arena_edges=edges or [],
+        cards_status="frozen_snapshot" if frozen_cards else "withheld_unfrozen",
+        cards_frozen_at="2026-01-15 00:00:00+00" if frozen_cards else None,
     )
 
 
@@ -214,7 +216,12 @@ def test_sealed_evidence_is_dropped_before_bradley_terry() -> None:
     )
     assert mixed == clean
     assert "9" not in mixed
-    assert dropped == {"sealed_card_markets": 1, "sealed_discover_markets": 1, "sealed_arena_duels": 100}
+    assert dropped == {
+        "sealed_card_markets": 1,
+        "sealed_discover_markets": 1,
+        "sealed_arena_duels": 100,
+        "unfrozen_card_markets": 0,
+    }
     # Without the seal the sealed market's duels do move a development score.
     assert _profiles(_export(edges=dev + sealed_edges))["1"] != clean["1"]
 
@@ -245,8 +252,146 @@ def test_warehouse_run_reads_market_ids_and_seals(tmp_path: Path, monkeypatch) -
     assert report["sealed_evidence_dropped"]["sealed_arena_duels"] == 5
     assert report["coverage"]["covered_items"] == 200
     assert report["coverage"]["unmapped_items"] == 0
+    assert report["export_cards_status"] == "frozen_snapshot"
     text = json.dumps(report)
     assert "atom-" not in text and "key-" not in text and "10000" not in text
+
+
+def test_legacy_unfrozen_export_withholds_cards_preserves_other_streams_and_frozen_control_restores(
+    tmp_path: Path,
+) -> None:
+    """Checker #16340 retest (7960894232): legacy behavioral_export_v1 without frozen_at."""
+    items, by_atom = _world(200)
+    path = tmp_path / "two_grader.sqlite"
+    init_warehouse(path).close()
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "INSERT INTO catalog_snapshots (snapshot_id, exported_at, source_db_sha256,"
+        " total_markets, total_outcomes, notes)"
+        " VALUES ('snap', '2026-01-14T00:00:00+00:00', 'sha', ?, 0, 'synthetic')",
+        (len(items),),
+    )
+    conn.executemany(
+        "INSERT INTO market_atoms (atom_id, snapshot_id, market_id, source, external_id, atom_kind,"
+        " raw_title, canonical_proposition, event_linked, book_valid, taste_valid,"
+        " twin_equivalence_id, entailment_group_id, story_cluster_id, cv_fold, is_sealed_eval)"
+        " VALUES (?, 'snap', ?, 'kalshi', ?, 'binary_market', ?, ?, 0, 1, 1, '', '', ?, ?, 0)",
+        [
+            (
+                it.atom_id, int(by_atom[it.atom_id]), it.atom_id,
+                it.raw_title, it.canonical_proposition, it.story_cluster_id, it.cv_fold,
+            )
+            for it in items
+        ],
+    )
+    judgments = []
+    for grader in ("grader-one", "grader-two"):
+        for it in items:
+            judgments.append((
+                f"{grader}-{it.atom_id}", grader, 1, "2026-01-14T12:00:00+00:00", "snap",
+                "label_triage", "slate-1", "dev", "ordinal_5", "single_atom", it.atom_id,
+                json.dumps([it.atom_id]), None, json.dumps([int(by_atom[it.atom_id])]),
+                json.dumps({"title": it.raw_title}), None,
+                it.canonical_grade, it.canonical_grade, it.ordinal_target,
+                0, 0, None, 0, None, 1.0, it.story_cluster_id, it.cv_fold, 0, 1, "synthetic.json",
+            ))
+    conn.executemany(
+        "INSERT INTO unified_judgments ("
+        "judgment_uid, grader_id, is_founder, graded_at, as_of_snapshot_id, surface, slate_id,"
+        " population_regime, judgment_type, target_kind, item_key, atom_ids_json,"
+        " right_atom_ids_json, market_ids_json, shown_text_json, shown_wording_style,"
+        " raw_grade, canonical_grade, ordinal_target, playable_if_fixed, unsuitable, failure_tag,"
+        " is_repeat_swap, sampling_propensity, sample_weight, story_cluster_id, cv_fold,"
+        " is_sealed_eval, retrospective_cv_only, source_file)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        judgments,
+    )
+    conn.commit()
+    conn.close()
+
+    legacy_cards = {by_atom[it.atom_id]: _card(40, 2) for it in items}
+    # Exact 42cfa4a00c behavioral_export_v1 shape (no cards_status / cards_frozen_at keys).
+    legacy_payload = {
+        "schema": bx.EXPORT_SCHEMA,
+        "as_of": "2026-01-15 00:00:00+00",
+        "excluded_access_levels": list(bx.DEFAULT_EXCLUDED_ACCESS_LEVELS),
+        "cards": legacy_cards,
+        "discover": {},
+        "arena_edges": [],
+        "exclusions": {"cards": {}, "discover": {}, "arena": {}},
+    }
+    loaded_legacy = bx.BehavioralExport.from_json(legacy_payload)
+    assert loaded_legacy.cards == {}
+    assert loaded_legacy.cards_status == "withheld_unfrozen"
+    assert loaded_legacy.cards_frozen_at is None
+    assert loaded_legacy.exclusions["cards"]["withheld_unfrozen_card_votes"] == 200 * 42
+
+    # Mixed-grader guard still rejects omitted grader_id.
+    with pytest.raises(ValueError):
+        ba.run_from_warehouse(path, loaded_legacy, base_factory=engine.B0_Random)
+
+    for grader in ("grader-one", "grader-two"):
+        rep = ba.run_from_warehouse(
+            path, loaded_legacy, grader_id=grader, base_factory=engine.B0_Random
+        )
+        assert rep["status"] == "UNDERPOWERED"
+        assert rep["coverage"]["covered_items"] == 0
+        assert rep["export_cards_status"] == "withheld_unfrozen"
+        assert rep["export_cards_frozen_at"] is None
+
+    # Direct in-memory unfrozen BehavioralExport (bypassing from_json) also withholds cards.
+    in_memory_unfrozen = _export(cards=legacy_cards, frozen_cards=False)
+    prof_mem, dropped_mem = ba.build_profiles(in_memory_unfrozen, sealed_market_ids=set())
+    assert prof_mem == {}
+    assert dropped_mem["unfrozen_card_markets"] == 200
+    rep_mem = ba.run_from_warehouse(
+        path, in_memory_unfrozen, grader_id="grader-one", base_factory=engine.B0_Random
+    )
+    assert rep_mem["status"] == "UNDERPOWERED"
+    assert rep_mem["coverage"]["covered_items"] == 0
+    assert rep_mem["export_cards_status"] == "withheld_unfrozen"
+
+    # Independent eligible streams survive even when legacy card totals are withheld.
+    mixed_legacy = {
+        **legacy_payload,
+        "discover": {by_atom["atom-0"]: _disc(5, 0, 20)},
+        "arena_edges": [{"item_a": by_atom["atom-1"], "item_b": by_atom["atom-2"], "outcome": "a_better", "weight": 2}],
+    }
+    loaded_mixed = bx.BehavioralExport.from_json(mixed_legacy)
+    assert loaded_mixed.cards == {}
+    assert loaded_mixed.discover == mixed_legacy["discover"]
+    assert loaded_mixed.arena_edges == mixed_legacy["arena_edges"]
+    mixed_profiles, _ = ba.build_profiles(loaded_mixed, sealed_market_ids=set())
+    assert set(mixed_profiles) == {by_atom["atom-0"], by_atom["atom-1"], by_atom["atom-2"]}
+
+    # Valid frozen control restores all 200 markets.
+    frozen_payload = {
+        **legacy_payload,
+        "cards_status": "frozen_snapshot",
+        "cards_frozen_at": "2026-01-15 00:00:00+00",
+    }
+    loaded_frozen = bx.BehavioralExport.from_json(frozen_payload)
+    rep_frozen = ba.run_from_warehouse(
+        path, loaded_frozen, grader_id="grader-one", base_factory=engine.B0_Random
+    )
+    assert rep_frozen["status"] == "MEASURED"
+    assert rep_frozen["coverage"]["covered_items"] == 200
+    assert rep_frozen["export_cards_status"] == "frozen_snapshot"
+    assert rep_frozen["export_cards_frozen_at"] == "2026-01-15 00:00:00+00"
+
+    # Post-cutoff frozen_snapshot claim is rejected outright.
+    with pytest.raises(ValueError):
+        bx.BehavioralExport.from_json({
+            **legacy_payload,
+            "cards_status": "frozen_snapshot",
+            "cards_frozen_at": "2026-01-16 00:00:00+00",
+        })
+    with pytest.raises(ValueError):
+        bx.BehavioralExport.from_json({
+            **legacy_payload,
+            "cards_status": "frozen_snapshot",
+            "cards_frozen_at": None,
+        })
 
 
 # ---------------------------------------------------------------------------
