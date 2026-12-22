@@ -169,7 +169,11 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
   const [summary, setSummary] = useState<UnifiedLabelSummaryResponse | null>(null);
   // Returning to the inbox or opening another set invalidates late totals and errors.
   const summaryRequest = useRef(0);
-  useEffect(() => () => { summaryRequest.current += 1; }, []);
+  const batchDetailRequest = useRef(0);
+  useEffect(() => () => {
+    summaryRequest.current += 1;
+    batchDetailRequest.current += 1;
+  }, []);
   const [nameInput, setNameInput] = useState("");
   const [expert, setExpert] = useState(false);
   const effectiveExpert = isAccountLabeler
@@ -618,40 +622,56 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
       const targetBatchId = overrideBatchId ?? selectedBatchId;
       const isComparison = targetBatchId === FUN_CHOICE;
       if (isComparison && !canCompare) return;
-      if (overrideBatchId) {
-        setSelectedBatchId(overrideBatchId);
-      }
-      if (!isAccountLabeler) {
-        try {
-          localStorage.setItem(GRADER_NAME_STORAGE_KEY, cleanName);
-        } catch {
-          // storage unavailable
-        }
-      }
+      const request = ++batchDetailRequest.current;
       setError(null);
       setLoading(true);
-      setGrader(cleanName);
-      setSessionSaved(0);
-      setSessionSkipped(0);
-      setSessionHistory([]);
-      setSessionAnswers({});
-      setPendingFixTag(null);
-      setComparisonOmit(null);
-      summaryRequest.current += 1;
-      setSummary(null);
-      setLastCheckFeedback(null);
-      setNote("");
       try {
         const detail = await read<UnifiedBatchDetailResponse>(
           batchDetailPath(targetBatchId),
           secret,
           isComparison ? { cache: "no-store" } : labelRequestInit(isAccountLabeler ? null : cleanName),
         );
-        if (detail?.batch_id !== targetBatchId || (local && !targetBatchId.startsWith("label-cu-")) ||
+        if (request !== batchDetailRequest.current) return;
+        const detailCountsValid =
+          typeof detail?.total_items === "number" &&
+          Number.isInteger(detail.total_items) &&
+          detail.total_items >= 0 &&
+          Array.isArray(detail.items) &&
+          detail.total_items >= detail.items.length &&
+          (detail.already_completed === undefined ||
+            (typeof detail.already_completed === "number" &&
+              Number.isInteger(detail.already_completed) &&
+              detail.already_completed >= 0));
+        if (detail?.batch_id !== targetBatchId || !detailCountsValid || (local && !targetBatchId.startsWith("label-cu-")) ||
             (isComparison ? !validFunChoiceBatch(detail) : detail.surface === FUN_SURFACE)) {
           setError("Could not verify this set. Reopen the inbox and try again.");
           return;
         }
+        if (detail.total_items <= 0) {
+          setError("This set has no cards ready right now.");
+          return;
+        }
+        if (overrideBatchId) {
+          setSelectedBatchId(overrideBatchId);
+        }
+        if (!isAccountLabeler) {
+          try {
+            localStorage.setItem(GRADER_NAME_STORAGE_KEY, cleanName);
+          } catch {
+            // storage unavailable
+          }
+        }
+        setGrader(cleanName);
+        setSessionSaved(0);
+        setSessionSkipped(0);
+        setSessionHistory([]);
+        setSessionAnswers({});
+        setPendingFixTag(null);
+        setComparisonOmit(null);
+        summaryRequest.current += 1;
+        setSummary(null);
+        setLastCheckFeedback(null);
+        setNote("");
         setBatchDetail(detail);
         if (detail.flagged_changes) setChanges(detail.flagged_changes);
         setCheckScore(detail.check_score ?? null);
@@ -664,7 +684,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         setExampleIdx(0);
         setExamplePick(null);
         setItemIdx(0);
-        setNote("");
         setFixNote("");
         setNoteOpen(false);
         setPendingFix(false);
@@ -672,11 +691,6 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
         const guideKey = guideSeenStorageKey(detail.batch_id, cleanName);
         const alreadySawGuide = isComparison || Boolean(guideSeenMap[guideKey] || (!local && readSeenGuideMap()[guideKey]));
         const hasPracticeExamples = Boolean(detail.examples && detail.examples.length > 0);
-        if (detail.total_items <= 0) {
-          setStage("intro");
-          setError("This set has no cards ready right now.");
-          return;
-        }
         if (targetStage === "batch" && detail.items.length === 0) {
           setStage("summary");
           await loadSummary(detail, cleanName, Math.max(detail.already_completed ?? 0, detail.total_items));
@@ -704,17 +718,20 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
           setStage("batch");
         }
       } catch (e: unknown) {
+        if (request !== batchDetailRequest.current) return;
         if (isComparison && !isAdminAuthError(e)) {
           setError("Could not load these comparisons. Reopen this set to try again.");
           return;
         }
-        handleGradeDeckReadError(e, "Could not load this batch", {
+        handleGradeDeckReadError(e, "Could not load this set. Try again.", {
           clearSecret,
           setError,
         });
       } finally {
-        setLoading(false);
-        setInitialBatchesLoaded(true);
+        if (request === batchDetailRequest.current) {
+          setLoading(false);
+          setInitialBatchesLoaded(true);
+        }
       }
     },
     [isAccountLabeler, accountDisplayName, nameInput, selectedBatchId, secret, clearSecret, guideSeenMap, loadSummary, read, local, canCompare],
@@ -2326,6 +2343,7 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
               <button
                 type="button"
                 data-testid="label-summary-next-waiting"
+                disabled={loading}
                 onClick={() => {
                   const needsPractice =
                     nextWaitingBatch.example_count > 0 &&
@@ -2333,9 +2351,9 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
                     nextWaitingBatch.completed_count === 0;
                   void startBatch(needsPractice ? "examples" : "batch", nextWaitingBatch.batch_id);
                 }}
-                className="w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse"
+                className="w-full min-h-[50px] rounded-xl bg-accent-brand px-4 py-3 text-base font-semibold text-text-inverse disabled:opacity-60"
               >
-                Next set: {formatLabelCardEyebrowDate(nextWaitingBatch.title)}
+                {loading ? "Opening next set…" : `Next set: ${formatLabelCardEyebrowDate(nextWaitingBatch.title)}`}
               </button>
             </>
           )}
@@ -2351,6 +2369,8 @@ function UnifiedLabelSession({ auth, local }: { auth: ReturnType<typeof useAdmin
             type="button"
             onClick={() => {
               summaryRequest.current += 1;
+              batchDetailRequest.current += 1;
+              setLoading(false);
               // A deliberate choice still opens its summary from Past sets.
               // Leaving that summary ends the choice, so the next action
               // follows the new order even when the old row still exists.

@@ -1791,4 +1791,164 @@ describe("#16314 Back / Undo on /grade/label", () => {
       }
     }
   });
+
+  test("Held Next set detail keeps verified summary intact, disables double-click, handles 500 cleanly, and discards reply after Back to Labeling", async () => {
+    const items = makeItems();
+    const secondBatchId = "label-triage-invented-next-16314";
+    for (const outcome of ["exit", "fail500"] as const) {
+      let resolveSecondDetail!: (res: Response) => void;
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/admin/ranking/label/batches")) {
+          return jsonRes({
+            grader: "user:owner-1",
+            batches: [
+              {
+                batch_id: INVENTED_BATCH_ID,
+                title: "Practice Claim",
+                short_label: "Claim",
+                surface: "label_game_cards",
+                question_kind: "keep_fix_drop",
+                total_items: 1,
+                completed_count: 0,
+                example_count: 0,
+              },
+              {
+                batch_id: secondBatchId,
+                title: "Practice Triage",
+                short_label: "Triage",
+                surface: "label_triage",
+                question_kind: "keep_fix_drop",
+                total_items: 1,
+                completed_count: 0,
+                example_count: 0,
+              },
+            ],
+          });
+        }
+        if (url.includes(`/api/admin/ranking/label/batch/${INVENTED_BATCH_ID}`)) {
+          return jsonRes({
+            batch_id: INVENTED_BATCH_ID,
+            title: "Practice Claim",
+            intro: "Grade this claim.",
+            surface: "label_game_cards",
+            question_kind: "keep_fix_drop",
+            total_items: 1,
+            already_completed: 0,
+            choices: CHOICES,
+            examples: [],
+            items: [items[0]],
+          });
+        }
+        if (url.includes(`/api/admin/ranking/label/batch/${secondBatchId}`)) {
+          return new Promise<Response>((resolve) => {
+            resolveSecondDetail = resolve;
+          });
+        }
+        if (url.includes("/api/admin/ranking/label/answers")) {
+          const body = JSON.parse(String(init?.body || "{}"));
+          return jsonRes({
+            status: "ok",
+            batch_id: INVENTED_BATCH_ID,
+            surface: "label_game_cards",
+            item_key: body.item_key,
+            position: body.position,
+            answer: body.answer,
+            grader: "user:owner-1",
+            expert: true,
+          });
+        }
+        return jsonRes({
+          batch_id: INVENTED_BATCH_ID,
+          surface: "label_game_cards",
+          grader: "user:owner-1",
+          grader_expert: true,
+          title: "Practice Claim",
+          total_items: 1,
+          done_count: 1,
+          answer_counts: { keep: 1 },
+          check_performance: { planted_seen: 0, planted_caught: 0, known_clean_seen: 0, known_clean_right: 0 },
+        });
+      }) as typeof fetch;
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(<UnifiedLabelPage />);
+        });
+        await flushEffects();
+        await openFirstCard(container);
+        await act(async () => {
+          findChoiceButton(container, "Keep").click();
+        });
+        await flushEffects(4);
+        expect(container.textContent).toContain("1 of 1 cards finished");
+        expect(container.querySelector('[data-testid="label-summary-back-button"]')).not.toBeNull();
+
+        const nextBtn = container.querySelector('[data-testid="label-summary-next-waiting"]') as HTMLButtonElement;
+        expect(nextBtn).not.toBeNull();
+        await act(async () => {
+          nextBtn.click();
+        });
+        await flushEffects(2);
+
+        // While second detail GET is held: verified summary stays intact, Back stays visible, Next set is disabled.
+        const heldText = container.textContent || "";
+        expect(heldText).toContain("1 of 1 cards finished");
+        expect(heldText).not.toContain("Waiting for the set summary.");
+        expect(container.querySelector('[data-testid="label-summary-back-button"]')).not.toBeNull();
+        const heldNextBtn = container.querySelector('[data-testid="label-summary-next-waiting"]') as HTMLButtonElement;
+        expect(heldNextBtn.disabled).toBe(true);
+        expect(heldNextBtn.textContent).toContain("Opening next set");
+
+        if (outcome === "exit") {
+          const backToInbox = Array.from(container.querySelectorAll("button")).find((b) =>
+            b.textContent?.includes("Back to Labeling"),
+          ) as HTMLButtonElement;
+          await act(async () => {
+            backToInbox.click();
+          });
+          await flushEffects(3);
+          await act(async () => {
+            resolveSecondDetail(
+              jsonRes({
+                batch_id: secondBatchId,
+                title: "Practice Triage",
+                intro: "Grade this triage card.",
+                surface: "label_triage",
+                question_kind: "keep_fix_drop",
+                total_items: 1,
+                already_completed: 0,
+                choices: CHOICES,
+                examples: [],
+                items: [items[1]],
+              }),
+            );
+          });
+          await flushEffects(4);
+          // Late detail reply must NOT pull the grader out of the inbox.
+          expect(container.textContent).not.toContain("Orchard Festival Attendance");
+          expect(container.textContent).toContain("Start cards");
+        } else {
+          await act(async () => {
+            resolveSecondDetail(jsonRes({ detail: "boom" }, 500));
+          });
+          await flushEffects(4);
+          // Detail 500 keeps prior verified summary + Back and avoids blaming totals verification.
+          const errText = container.textContent || "";
+          expect(errText).toContain("1 of 1 cards finished");
+          expect(container.querySelector('[data-testid="label-summary-back-button"]')).not.toBeNull();
+          expect(errText).toContain("Admin API error 500");
+          expect(errText).not.toContain("Could not verify these totals");
+        }
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      }
+    }
+  });
 });
