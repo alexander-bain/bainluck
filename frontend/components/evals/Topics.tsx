@@ -8,7 +8,19 @@ import ResultChip from "@/components/evals/ResultChip";
 import TruthChip from "@/components/evals/TruthChip";
 import { DOT_CLASS, ReviewerMarks, WatcherAlarms, type Dot } from "@/components/evals/TopScreen";
 import type { ForwardRecordState } from "@/components/evals/useForwardRecord";
-import { STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
+import {
+  COMBINATION_ROUND_ORDER,
+  combinationsStudyTruth,
+  greatOrKeepCount,
+  otherCount,
+  waveFiveStudyTruth,
+  waveFourStudyTruth,
+  waveSevenBStudyTruth,
+  waveSixStudyTruth,
+  waveThreeStudyTruth,
+  type CombinationsStudy,
+} from "@/lib/evals/combinationsStudy";
+import { COMBINATIONS_COPY, STORY_COPY, TOPIC_COPY, TOP_COPY } from "@/lib/evals/copy";
 import { EXAMPLE_AMERICAN_ODDS, EXAMPLE_CONTRACT_CENTS, americanOddsText, americanToPercent } from "@/lib/evals/example";
 import { UNGRADED_OUTCOMES_ISSUE, barPointsText } from "@/lib/evals/forwardRecord";
 import { reviewerTally, type ReviewerResults } from "@/lib/evals/reviewerResults";
@@ -225,6 +237,284 @@ export function ExamPicture({ exam }: { exam: TwinExam }) {
       <p className="text-caption text-text-secondary" data-exam-why="">
         {C.why}
       </p>
+    </PictureCard>
+  );
+}
+
+/** Combining markets: three horizontal bars across rounds plus the standalone-part check summary. */
+export function CombiningPicture({ study }: { study: CombinationsStudy }) {
+  const truth = combinationsStudyTruth(study);
+  const w3Truth = waveThreeStudyTruth(study);
+  const w4Truth = waveFourStudyTruth(study);
+  const w5Truth = waveFiveStudyTruth(study);
+  const w6Truth = waveSixStudyTruth(study);
+  const w7bTruth = waveSevenBStudyTruth(study);
+  const C = TOPIC_COPY.combining;
+  const c = study.component_check;
+  const w3 = study.wave_three_prospective;
+  const w4 = study.wave_four_prospective;
+  const w5 = study.wave_five_prospective;
+  const w6 = study.wave_six_prospective;
+  const w7b = study.wave_seven_b_prospective;
+  const renderNum = (figTruth: FigureTruth, value: number, className = "") => (
+    <Figure truth={figTruth} value={String(value)} className={className}>
+      {value.toLocaleString("en-US")}
+    </Figure>
+  );
+  const n = (value: number, className = "") => renderNum(truth, value, className);
+  const n3 = (value: number, className = "") => renderNum(w3Truth, value, className);
+  const n4 = (value: number, className = "") => renderNum(w4Truth, value, className);
+  const n5 = (value: number, className = "") => renderNum(w5Truth, value, className);
+  const n6 = (value: number, className = "") => renderNum(w6Truth, value, className);
+  const n7b = (value: number, className = "") => renderNum(w7bTruth, value, className);
+  const renderDec = (figTruth: FigureTruth, value: number, className = "") => (
+    <Figure truth={figTruth} value={String(value)} className={className}>
+      {value.toFixed(3)}
+    </Figure>
+  );
+  const dec4 = (value: number, className = "") => renderDec(w4Truth, value, className);
+  return (
+    <PictureCard name="combining" scope={truth.kind} footer={<TruthChip truth={truth} />}>
+      <div className="space-y-1">
+        <h3 className="text-caption-strong text-text-primary">{C.heading}</h3>
+        <p className="text-caption text-text-secondary">{C.lead}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-text-secondary">
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-sm bg-accent-brand" />
+          {C.legendGreat}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-sm bg-accent-brand/50" />
+          {C.legendKeep}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-sm border border-surface-border bg-surface-deep" />
+          {C.legendOther}
+        </span>
+      </div>
+      <Exhibit truth={truth} label={C.chartLabel}>
+        <div className="space-y-3">
+          {COMBINATION_ROUND_ORDER.map((roundId) => {
+            const row = study.rounds[roundId];
+            const good = greatOrKeepCount(row);
+            const other = otherCount(row);
+            const greatPct = row.total > 0 ? (100 * row.great) / row.total : 0;
+            const keepPct = row.total > 0 ? (100 * row.keep) / row.total : 0;
+            return (
+              <div key={roundId} className="space-y-1" data-combining-round={roundId}>
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-caption">
+                  <span className="font-medium text-text-primary">{C.roundLabels[roundId]}</span>
+                  <span className="text-text-secondary">
+                    {n(good, "font-semibold text-accent-brand")} {C.ofWord} {n(row.total)} {C.greatKeepSuffix} ·{" "}
+                    {n(other)} {C.otherSuffix}
+                  </span>
+                </div>
+                <div
+                  className="flex h-3 w-full overflow-hidden rounded-full border border-surface-border bg-surface-deep"
+                  data-combining-bar={roundId}
+                  aria-hidden="true"
+                >
+                  {row.great > 0 && (
+                    <div className="h-full bg-accent-brand" style={{ width: `${greatPct}%` }} />
+                  )}
+                  {row.keep > 0 && (
+                    <div className="h-full bg-accent-brand/50" style={{ width: `${keepPct}%` }} />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Exhibit>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1" data-combining-synergy="">
+        <h4 className="text-caption-strong text-text-primary">{C.synergyHeading}</h4>
+        <p className="text-caption text-text-secondary">{C.synergyNote}</p>
+        <p className="text-caption text-text-secondary">
+          {C.synergyBefore} {n(c.great_combinations, "text-text-primary")} {C.synergyMiddleGreat}{" "}
+          {n(c.great_without_great_part, "text-text-primary")} {C.synergyWithoutGreat}{" "}
+          {n(c.great_from_all_dull_parts, "text-text-primary")} {C.synergyAllDull}
+        </p>
+        <p className="text-caption text-text-secondary">
+          {C.synergyBeatBefore} {n(c.checked_combinations, "text-text-primary")} {C.synergyBeatMiddle}{" "}
+          {n(c.beat_best_part, "text-text-primary")} {C.synergyBeatAfter}{" "}
+          {n(c.matched_or_beat_best_part, "text-text-primary")} {C.synergyMatchedAfter}
+        </p>
+      </div>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1.5" data-combining-wave-three="">
+        <h4 className="text-caption-strong text-text-primary">{C.waveThreeHeading}</h4>
+        <p className="text-caption text-text-secondary">
+          {C.waveThreeLeadBefore} {n3(w3.cumulative_cards, "text-text-primary")}{" "}
+          {C.waveThreeLeadAfter}
+        </p>
+        <ul className="space-y-1 text-caption text-text-secondary">
+          <li>
+            <span className="font-medium text-text-primary">{C.waveThreeDiscoverLabel}</span>{" "}
+            {n3(w3.discover.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n3(greatOrKeepCount(w3.discover.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n3(w3.discover.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
+            {C.waveThreeTopVsLiveBefore}{" "}
+            {n3(greatOrKeepCount(w3.discover.groups.top_ranked), "text-text-primary")}{" "}
+            {C.waveThreeOf} {n3(w3.discover.groups.top_ranked.total)}{" "}
+            {C.waveThreeTopVsLiveMiddle}{" "}
+            {n3(greatOrKeepCount(w3.discover.groups.live_top), "text-text-primary")}{" "}
+            {C.waveThreeOf} {n3(w3.discover.groups.live_top.total)}{" "}
+            {C.waveThreeTopVsLiveAfter}
+          </li>
+          <li>
+            <span className="font-medium text-text-primary">{C.waveThreeComboLabel}</span>{" "}
+            {n3(w3.combinations.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n3(greatOrKeepCount(w3.combinations.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n3(w3.combinations.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
+            {C.waveThreeModelVsControlBefore}{" "}
+            {n3(greatOrKeepCount(w3.combinations.groups.verified_model), "text-text-primary")}{" "}
+            {C.waveThreeOf} {n3(w3.combinations.groups.verified_model.total)}{" "}
+            {C.waveThreeModelVsControlMiddle}{" "}
+            {n3(greatOrKeepCount(w3.combinations.groups.matched_control), "text-text-primary")}{" "}
+            {C.waveThreeOf} {n3(w3.combinations.groups.matched_control.total)}{" "}
+            {C.waveThreeModelVsControlAfter}
+          </li>
+        </ul>
+        <p className="text-micro text-text-secondary">
+          {C.waveThreeCaveatBefore} {n3(w3.discover.minutes_before_card_update)}{" "}
+          {C.waveThreeCaveatAfter}
+        </p>
+      </div>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1.5" data-combining-wave-four="">
+        <h4 className="text-caption-strong text-text-primary">{C.waveFourHeading}</h4>
+        <p className="text-caption text-text-secondary">
+          {C.waveFourLeadBefore} {n4(w4.cumulative_cards, "text-text-primary")}{" "}
+          {C.waveFourLeadAfter}
+        </p>
+        <ul className="space-y-1 text-caption text-text-secondary">
+          <li>
+            <span className="font-medium text-text-primary">{C.waveFourDiscoverLabel}</span>{" "}
+            {n4(w4.discover.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n4(greatOrKeepCount(w4.discover.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n4(w4.discover.overall.total)} {C.waveThreeKeepOrGreat}.
+          </li>
+          <li>
+            <span className="font-medium text-text-primary">{C.waveFourComboLabel}</span>{" "}
+            {n4(w4.combinations.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n4(greatOrKeepCount(w4.combinations.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n4(w4.combinations.overall.total)} {C.waveThreeKeepOrGreat},{" "}
+            {n4(w4.combinations.overall.drop, "text-text-primary")} {C.waveFourDropLabel}.{" "}
+            {C.waveFourOrdinaryBefore}
+            {n4(w4.combinations.great_from_low_standalone_parts, "text-text-primary")}{" "}
+            {C.waveFourOrdinaryAfter}
+          </li>
+        </ul>
+        <p className="text-micro text-text-secondary">
+          {C.waveFourRubricBefore} {dec4(w4.combinations.ranking.rubric_auc_great_model, "text-text-primary")}{" "}
+          {C.waveFourRubricMiddle} {dec4(w4.combinations.ranking.linear_auc_great_model, "text-text-primary")}{" "}
+          {C.waveFourRubricAfter}
+        </p>
+      </div>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1.5" data-combining-wave-five="">
+        <h4 className="text-caption-strong text-text-primary">{C.waveFiveHeading}</h4>
+        <p className="text-caption text-text-secondary">
+          {C.waveFiveLeadBefore} {n5(w5.cumulative_cards, "text-text-primary")}{" "}
+          {C.waveFiveLeadAfter}
+        </p>
+        <ul className="space-y-1 text-caption text-text-secondary">
+          <li>
+            <span className="font-medium text-text-primary">{C.waveFiveDiscoverLabel}</span>{" "}
+            {n5(w5.discover.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n5(greatOrKeepCount(w5.discover.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n5(w5.discover.overall.total)} {C.waveThreeKeepOrGreat},{" "}
+            {n5(w5.discover.overall.fix, "text-text-primary")} {C.waveFiveFixLabel}.
+          </li>
+          <li>
+            <span className="font-medium text-text-primary">{C.waveFiveComboLabel}</span>{" "}
+            {n5(w5.combinations.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n5(greatOrKeepCount(w5.combinations.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n5(w5.combinations.overall.total)} {C.waveThreeKeepOrGreat}.
+          </li>
+        </ul>
+        <p className="text-micro text-text-secondary">{C.waveFiveExhaustionNote}</p>
+      </div>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1.5" data-combining-wave-six="">
+        <h4 className="text-caption-strong text-text-primary">{C.waveSixHeading}</h4>
+        <p className="text-caption text-text-secondary">
+          {C.waveSixLeadBefore} {n6(w6.cumulative_cards, "text-text-primary")}{" "}
+          {C.waveSixLeadAfter}
+        </p>
+        <ul className="space-y-1 text-caption text-text-secondary">
+          <li>
+            <span className="font-medium text-text-primary">{C.waveSixDiscoverLabel}</span>{" "}
+            {n6(w6.discover.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n6(greatOrKeepCount(w6.discover.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n6(w6.discover.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
+            {C.waveSixFreshNoteBefore}{" "}
+            {n6(w6.discover.groups.fresh_post_archive.great, "text-text-primary")} {C.waveThreeOf}{" "}
+            {n6(w6.discover.groups.fresh_post_archive.total)} {C.waveSixFreshNoteMiddle}{" "}
+            {n6(greatOrKeepCount(w6.discover.groups.fresh_post_archive), "text-text-primary")} {C.waveThreeOf}{" "}
+            {n6(w6.discover.groups.fresh_post_archive.total)} {C.waveSixFreshNoteAfter}
+          </li>
+          <li>
+            <span className="font-medium text-text-primary">{C.waveSixComboLabel}</span>{" "}
+            {n6(w6.combinations.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n6(greatOrKeepCount(w6.combinations.groups.model_candidates), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n6(w6.combinations.groups.model_candidates.total)} {C.waveThreeKeepOrGreat}.
+          </li>
+        </ul>
+        <p className="text-micro text-text-secondary">
+          {C.waveSixTopicNoteBefore}{" "}
+          {n6(w6.topic_diagnostic.low_interest.dull, "text-text-primary")} {C.waveThreeOf}{" "}
+          {n6(w6.topic_diagnostic.low_interest.total)} {C.waveSixTopicNoteMiddle}{" "}
+          {n6(greatOrKeepCount(w6.topic_diagnostic.mainstream), "text-text-primary")} {C.waveThreeOf}{" "}
+          {n6(w6.topic_diagnostic.mainstream.total)} {C.waveSixTopicNoteAfter}
+        </p>
+      </div>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1.5" data-combining-wave-seven-b="">
+        <h4 className="text-caption-strong text-text-primary">{C.waveSevenBHeading}</h4>
+        <p className="text-caption text-text-secondary">
+          {C.waveSevenBLeadBefore}{" "}
+          {n7b(w7b.discover.overall.total + w7b.combinations.overall.total, "text-text-primary")}{" "}
+          {C.waveSevenBLeadMiddle} {n7b(w7b.cumulative_cards, "text-text-primary")}
+          {C.waveSevenBLeadAfter}
+        </p>
+        <ul className="space-y-1 text-caption text-text-secondary">
+          <li>
+            <span className="font-medium text-text-primary">{C.waveSevenBDiscoverLabel}</span>{" "}
+            {n7b(w7b.discover.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n7b(greatOrKeepCount(w7b.discover.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n7b(w7b.discover.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
+            {C.waveSevenBFreshGreatBefore}{" "}
+            {n7b(w7b.discover.fresh_vs_archived.fresh.great, "text-text-primary")} {C.waveThreeOf}{" "}
+            {n7b(w7b.discover.overall.great)} {C.waveSevenBFreshGreatAfter}
+          </li>
+          <li>
+            <span className="font-medium text-text-primary">{C.waveSevenBComboLabel}</span>{" "}
+            {n7b(w7b.combinations.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n7b(greatOrKeepCount(w7b.combinations.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n7b(w7b.combinations.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
+            {C.waveSevenBControlNote}
+          </li>
+        </ul>
+      </div>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1" data-combining-trajectory="">
+        <h4 className="text-caption-strong text-text-primary">{C.waveFiveTrajectoryHeading}</h4>
+        <p className="text-caption text-text-secondary">
+          {COMBINATIONS_COPY.waveFive.trajectoryWaveThree}:{" "}
+          {renderDec(w3Truth, w3.combinations.ranking.auc_great_model, "text-text-primary font-medium")} ·{" "}
+          {COMBINATIONS_COPY.waveFive.trajectoryWaveFour}:{" "}
+          {renderDec(w4Truth, w4.combinations.ranking.rubric_auc_great_model, "text-text-primary font-medium")} ·{" "}
+          {COMBINATIONS_COPY.waveFive.trajectoryWaveFive}:{" "}
+          {renderDec(w5Truth, w5.combinations.ranking.rubric_auc_great_model, "text-text-primary font-medium")} ·{" "}
+          {COMBINATIONS_COPY.waveFive.trajectoryWaveSix}:{" "}
+          {renderDec(w6Truth, w6.combinations.ranking.rubric_auc_great_model, "text-text-primary font-medium")} ·{" "}
+          {COMBINATIONS_COPY.waveFive.trajectoryWaveSevenB}:{" "}
+          {renderDec(w7bTruth, w7b.combinations.ranking.rubric_auc_great_model, "text-accent-brand font-semibold")}
+        </p>
+        <p className="text-micro text-text-secondary">
+          {C.waveFiveTrajectoryNoteBefore}{" "}
+          {n7b(w7b.combinations.groups.model_pairs.great + w7b.combinations.groups.model_trio.great, "text-text-primary")}{" "}
+          {C.waveFiveTrajectoryNoteMiddle}{" "}
+          {n7b(w7b.combinations.groups.model_pairs.total + w7b.combinations.groups.model_trio.total, "text-text-primary")}{" "}
+          {C.waveFiveTrajectoryNoteAfter}
+        </p>
+      </div>
     </PictureCard>
   );
 }
