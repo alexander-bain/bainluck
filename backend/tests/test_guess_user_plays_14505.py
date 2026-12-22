@@ -428,8 +428,13 @@ async def test_me_games_populates_me_stats_streaks_accuracy_and_board_flag(monke
 
 
 @pytest.mark.asyncio
-async def test_group_entry_fills_empty_board_entry_id_on_existing_daily_game(monkeypatch):
-    """Signed-in group submission fills empty board_entry_id on matching existing GuessUserGame."""
+@pytest.mark.parametrize("carry_in", [False, True], ids=["direct", "transfer"])
+@pytest.mark.parametrize("own_retry", [False, True], ids=["fresh", "case-variant-retry"])
+@pytest.mark.parametrize("peer_first", [False, True], ids=["linked-first", "duplicate-first"])
+async def test_group_entry_fills_empty_board_entry_id_on_existing_daily_game(
+    monkeypatch, carry_in, own_retry, peer_first
+):
+    """A duplicate from a peer must neither claim an empty link nor replace a valid one."""
     engine, session_factory = _setup_sqlite_db()
     day = date(2025, 11, 15)
     pack = _sample_pack(day.isoformat(), "p115")
@@ -464,30 +469,47 @@ async def test_group_entry_fills_empty_board_entry_id_on_existing_daily_game(mon
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[get_db_rw] = _override_db
 
+    signed_in = {"Authorization": "Bearer tok-g1"}
+    game_payload = {
+        "game_kind": "daily",
+        "day_pt": day.isoformat(),
+        "client_game_id": "web-daily-2025-11-15",
+        "score": 250,
+        "correct_count": 15,
+        "cards_count": 15,
+        "step_times": [10, 10, 10],
+        "answers": _build_daily_answers(pack["cards"], count=15, hit_all=True),
+    }
+    play = {"day": day.isoformat(), "answers": perfect, "step_times": [10, 10, 10]}
+    peer_group = "/api/guess/groups/famlink1/entries"
+    own_group = "/api/guess/groups/famlink2/entries"
+
+    async def assert_restored(expected_id):
+        # New request and database session, independent of the submission response.
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as reader:
+            result = await reader.get(
+                "/api/guess/me/games", headers=signed_in, params={"day": day.isoformat()}
+            )
+            assert result.status_code == 200
+            assert result.json()["daily_game"]["board_entry_id"] == expected_id
+
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            # 1. Player saves Daily via /me/games before posting to any group board.
-            r_save = await client.post(
-                "/api/guess/me/games",
-                headers={"Authorization": "Bearer tok-g1"},
-                json={
-                    "game_kind": "daily",
-                    "day_pt": day.isoformat(),
-                    "client_game_id": "web-daily-2025-11-15",
-                    "score": 250,
-                    "correct_count": 15,
-                    "cards_count": 15,
-                    "step_times": [10, 10, 10],
-                    "answers": _build_daily_answers(pack["cards"], count=15, hit_all=True),
-                },
-            )
-            assert r_save.status_code == 200
-            assert r_save.json()["game"]["board_entry_id"] is None
+            if carry_in:
+                saved = await client.post(
+                    "/api/guess/me/games/carry-in", headers=signed_in, json={"games": [game_payload]}
+                )
+                assert saved.status_code == 200
+                assert saved.json()["saved_count"] == 1
+            else:
+                saved = await client.post("/api/guess/me/games", headers=signed_in, json=game_payload)
+                assert saved.status_code == 200
+                assert saved.json()["game"]["board_entry_id"] is None
 
-            # 2. Signed-in group post with different answers never attaches board_entry_id.
+            # Different answers must leave the saved game unlinked.
             r_mismatch = await client.post(
                 "/api/guess/groups/famlink0/entries",
-                headers={"Authorization": "Bearer tok-g1"},
+                headers=signed_in,
                 json={
                     "day": day.isoformat(),
                     "nickname": "Devon",
@@ -498,20 +520,45 @@ async def test_group_entry_fills_empty_board_entry_id_on_existing_daily_game(mon
             assert r_mismatch.status_code == 201
             assert r_mismatch.json()["entries"][0]["is_signed_in"] is False
 
-            # 3. Signed-in group post with matching answers fills empty board_entry_id and marks is_signed_in.
-            r_match = await client.post(
-                "/api/guess/groups/famlink1/entries",
-                headers={"Authorization": "Bearer tok-g1"},
-                json={
-                    "day": day.isoformat(),
-                    "nickname": "Maya",
-                    "answers": perfect,
-                    "step_times": [10, 10, 10],
-                },
-            )
-            assert r_match.status_code == 201
-            matched_entry_id = int(r_match.json()["entry_id"])
-            assert r_match.json()["entries"][0]["is_signed_in"] is True
+            await assert_restored(None)
+
+            peer = await client.post(peer_group, json={**play, "nickname": "Peer"})
+            assert peer.status_code == 201
+            peer_id = peer.json()["entry_id"]
+
+            async def assert_peer_duplicate(expected_link):
+                duplicate = await client.post(
+                    peer_group, headers=signed_in, json={**play, "nickname": "Player"}
+                )
+                assert duplicate.status_code == 200
+                body = duplicate.json()
+                assert body["entry_id"] == peer_id
+                assert "entry_key" not in body
+                assert len(body["entries"]) == 1
+                assert body["entries"][0]["entry_id"] == peer_id
+                await assert_restored(expected_link)
+                assert body["entries"][0]["is_signed_in"] is False
+
+            if peer_first:
+                await assert_peer_duplicate(None)
+
+            prior_id = None
+            if own_retry:
+                first = await client.post(own_group, json={**play, "nickname": "pLaYeR"})
+                assert first.status_code == 201
+                prior_id = first.json()["entry_id"]
+                await assert_restored(None)
+            own = await client.post(own_group, headers=signed_in, json={**play, "nickname": "Player"})
+            assert own.status_code == (200 if own_retry else 201)
+            matched_entry_id = own.json()["entry_id"]
+            assert matched_entry_id != peer_id
+            if own_retry:
+                assert matched_entry_id == prior_id
+            assert len(own.json()["entries"]) == 1
+            assert own.json()["entries"][0]["is_signed_in"] is True
+            await assert_restored(matched_entry_id)
+
+            await assert_peer_duplicate(matched_entry_id)
 
             with session_factory() as session:
                 game = session.scalar(select(GuessUserGame).where(GuessUserGame.user_id == uid1))
