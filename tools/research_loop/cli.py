@@ -415,6 +415,10 @@ def _rank(
                     "volume_24h": it.volume_24h,
                     "old_1450_eligible": it.old_1450_eligible,
                     "discover_incumbent_score": it.discover_incumbent_score,
+                    **(
+                        {"b1_input_v1": B1_Discover_Incumbent.input_state(it)}
+                        if mname == "B1_Discover_Incumbent" else {}
+                    ),
                     "discover_rank": it.discover_rank,
                     "story_cluster_id": it.story_cluster_id,
                     "entailment_group_id": it.entailment_group_id,

@@ -167,11 +167,14 @@ def record_proposal(conn, proposal, entries, blind, stamp):
                 "acquisition_arm": entry["acquisition_arm"],
                 "sampling_propensity": entry["sampling_propensity"],
                 **({"fresh_v1": entry["fresh_v1"]} if "fresh_v1" in entry else {}),
+                **({"b1_input_v1": entry["b1_input_v1"]} if "b1_input_v1" in entry else {}),
                 "predictions": forecasts[key],
             }
         )
     if proposal == BATCH_2_ID:
         validate_trial(cards, 2)
+    elif any("b1_input_v1" in c for c in cards):
+        _discover_inputs(cards)
     _put(conn, "proposal:" + proposal, cards, stamp)
     return sha256_json(cards)
 
@@ -1000,6 +1003,35 @@ def _forecast_errors(labels, calls):
     }
 
 
+def _discover_inputs(cards):
+    """Count input status separately from the scored numeric baseline."""
+    states = ("missing", "zero", "negative", "positive")
+    known = [c["b1_input_v1"] for c in cards if "b1_input_v1" in c]
+    for state in known:
+        _require(
+            type(state) is dict
+            and set(state) == {"input", "suppressed"}
+            and state["input"] in states
+            and type(state["suppressed"]) is bool,
+            "invalid Discover source state",
+        )
+    return {
+        "known": len(known),
+        "unknown": len(cards) - len(known),
+        "inputs": (
+            {key: sum(s["input"] == key for s in known) for key in states}
+            if known
+            else None
+        ),
+        "suppressed": sum(s["suppressed"] for s in known) if known else None,
+        "suppressed_positive": (
+            sum(s["suppressed"] and s["input"] == "positive" for s in known)
+            if known
+            else None
+        ),
+    }
+
+
 def _probability_coverage(rows, models):
     """Audit saved probabilities separately from grade calls and ranking utility."""
 
@@ -1118,6 +1150,8 @@ def _measure(rows):
         "great_keep_comparisons": counts["great"] * counts["keep"],
         "great_rest_comparisons": counts["great"] * (len(rows) - counts["great"]),
     }
+    if "B1_Discover_Incumbent" in all_models:
+        result["coverage"]["discover_inputs"] = _discover_inputs([c for c, _ in rows])
     models = [name for name in all_models if not missing[name]]
     great = {k for k, g in labels.items() if g == "great"}
     scores = {}

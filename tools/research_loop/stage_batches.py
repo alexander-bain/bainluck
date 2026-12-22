@@ -870,11 +870,26 @@ def stage_batches_1_and_2(
 
         rank_idx = _build_ranking_index(single_rankings)
 
+        # Preserve earlier proposal schemas. Numeric zeros alone cannot
+        # recover whether the original Discover input was absent or blocked.
+        previous_singles = _get(conn, "proposal:" + single_id)
+        recorded_inputs = {
+            c["target_key"] for c in previous_singles or () if "b1_input_v1" in c
+        }
         b1_blind_cards: list[dict[str, Any]] = []
         b1_key_entries: list[dict[str, Any]] = []
         for pos, item in enumerate(b1_selected, start=1):
             aid = item["atom_id"]
             a = item["atom"]
+            b1_source = rank_idx["B1_Discover_Incumbent"][aid][1].get("b1_input_v1")
+            if previous_singles is not None and aid not in recorded_inputs:
+                b1_source = None
+            if b1_source is not None:
+                from .single_engine import B1_Discover_Incumbent, MarketItem
+
+                expected = B1_Discover_Incumbent.input_state(MarketItem.from_mapping(a))
+                if sha256_json(b1_source) != sha256_json(expected):
+                    raise ValueError("changed Discover input state")
             card_id = f"B1-{pos:02d}"
             title_safe = str(a.get("raw_title") or "")
             context_safe = a["face"]["category"]
@@ -896,6 +911,7 @@ def stage_batches_1_and_2(
                     "card_id": card_id,
                     "position": pos,
                     "atom_id": aid,
+                    **({"b1_input_v1": b1_source} if b1_source is not None else {}),
                     "title": str(a.get("raw_title") or ""),
                     "atom_kind": a.get("atom_kind"),
                     "macro_domain": a.get("macro_domain"),

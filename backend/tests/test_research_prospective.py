@@ -1959,3 +1959,55 @@ def test_b2_only_predicts_great_even_when_legacy_columns_were_populated():
     assert absent["predicted"] == 0 and absent["missing"] == 3
     assert absent["scored_only"]["auc"] is absent["scored_only"]["brier"] is None
     assert play["by_model"][e1]["common_scored"]["predicted"] == 3
+
+
+def test_discover_numeric_output_cannot_establish_source_coverage():
+    from tools.research_loop.single_engine import B1_Discover_Incumbent, MarketItem
+
+    model = B1_Discover_Incumbent()
+    examples = [
+        (None, None),
+        (0, None),
+        (60, " BLOCKED "),
+        (60, None),
+        (None, "suppressed"),
+        (-1, "excluded"),
+        (0, "dropped"),
+    ]
+    items = [
+        MarketItem(
+            str(i),
+            "Item",
+            "Item",
+            discover_incumbent_score=source,
+            discover_quality_class=quality,
+        )
+        for i, (source, quality) in enumerate(examples)
+    ]
+    forecasts = model.predict(items)
+    assert [p.p_playable for p in forecasts] == [0, 0, 0, 0.6, 0, 0, 0]
+    assert [p.p_great for p in forecasts] == [0, 0, 0, 0.36, 0, 0, 0]
+    rows = []
+    for i, p in enumerate(forecasts):
+        c = card(i + 1, [str(i)])
+        c["predictions"][model.model_id] = dict(
+            c["predictions"].pop("model"), p_playable=p.p_playable, p_great=p.p_great
+        )
+        rows.append((c, "keep"))
+    old = pro._measure(rows)["coverage"]
+    assert old["discover_inputs"]["unknown"] == len(items)
+    assert old["discover_inputs"]["inputs"] is None
+    for (c, _), item in zip(rows, items, strict=True):
+        c["b1_input_v1"] = model.input_state(item)
+    new = pro._measure(rows)["coverage"]
+    assert new["discover_inputs"] == dict(
+        known=7,
+        unknown=0,
+        inputs=dict(missing=2, zero=2, negative=1, positive=2),
+        suppressed=4,
+        suppressed_positive=1,
+    )
+    assert new["probabilities"] == old["probabilities"]
+    c["b1_input_v1"]["suppressed"] = 1
+    with pytest.raises(ValueError, match="Discover source"):
+        pro._measure(rows)

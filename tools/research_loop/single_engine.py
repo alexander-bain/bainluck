@@ -951,13 +951,28 @@ class B1_Discover_Incumbent(BaseRanker):
             self._scale_max = max(1.0, vals[int(0.95 * (len(vals) - 1))])
         return self
 
+    @staticmethod
+    def input_state(it: MarketItem) -> dict:
+        """Observe input availability independently of the baseline's zero fallback."""
+        qcls = (it.discover_quality_class or "").strip().lower()
+        value = it.discover_incumbent_score
+        if value is None:
+            state = "missing"
+        elif value == 0:
+            state = "zero"
+        else:
+            state = "negative" if value < 0 else "positive"
+        return {
+            "input": state,
+            "suppressed": qcls in {"suppressed", "blocked", "invalid", "excluded", "dropped"},
+        }
+
     def predict(self, items: Sequence[MarketItem]) -> list[ScoreOutput]:
         out: list[ScoreOutput] = []
-        suppressed_classes = {"suppressed", "blocked", "invalid", "excluded", "dropped"}
         for it in items:
-            qcls = (it.discover_quality_class or "").strip().lower()
+            status = self.input_state(it)
             raw = float(it.discover_incumbent_score or 0.0)
-            if raw <= 0.0 or qcls in suppressed_classes:
+            if raw <= 0.0 or status["suppressed"]:
                 score = 0.0
                 norm = 0.0
             else:

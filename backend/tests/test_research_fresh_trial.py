@@ -432,6 +432,9 @@ def test_frozen_pairs_through_both_study_joins(
         for name in (*stages.FIXED_MODELS, "B2_FunRank_Hashed", "E1_SingleStack")
     }
 
+    for row in ranks["B1_Discover_Incumbent"]:
+        row.update(b1_input_v1=dict(input="missing", suppressed=False), utility_score=0)
+
     ranks["E1_SingleStack"].extend(
         dict(
             atom_id=str(i),
@@ -579,10 +582,15 @@ def test_frozen_pairs_through_both_study_joins(
             warehouse, tmp_path, batch=n, plan_path=write(tmp_path / "plan", plan)
         )
         assert "fresh_v1" not in (tmp_path / f"study_{n}_blind.json").read_text()
+        assert "b1_input_v1" not in (tmp_path / f"study_{n}_blind.json").read_text()
         answers = export(warehouse, n, ["great", "dull", "keep", "dull", "dull"] * 10)
         report = pro.evaluate_batch(
             warehouse, batch=n, grades_path=write(tmp_path / "return", answers)
         )
+        if n == 1:
+            coverage = report["by_shape"]["single"]["coverage"]["discover_inputs"]
+            assert coverage["known"] == coverage["inputs"]["missing"] == 50
+            assert coverage["suppressed"] == coverage["unknown"] == 0
     assert report["member_test_v1"]["pair"]["covered"] == 40
     assert report["fresh_trial"]["model_only"]["n"] == 40
     assert report["fresh_trial"]["all_including_controls"]["n"] == 50
