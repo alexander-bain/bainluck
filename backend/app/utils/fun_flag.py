@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import logging
-from typing import Any, Iterable
+from typing import Any
 
 from sqlalchemy import and_, or_, select, tuple_
 from sqlalchemy.exc import DBAPIError, OperationalError
@@ -37,22 +36,52 @@ def _parse_real_arena_market_id(raw: Any) -> int | None:
     return None
 
 
-def _load_served_card_dict(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, str) and raw.strip():
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict):
-                return parsed
-        except (TypeError, ValueError):
-            return {}
-    return {}
+def _resolve_single_owner_uid() -> int | None:
+    """Return the unique built-in owner user ID when unambiguous, else ``None``."""
+    from app.routes import admin_utils
+
+    owner_ids = admin_utils.DEFAULT_ADMIN_USER_IDS
+    if len(owner_ids) != 1:
+        return None
+    uid = next(iter(owner_ids))
+    if isinstance(uid, bool) or not isinstance(uid, int):
+        return None
+    return int(uid)
+
+
+def _is_intended_owner_arena_row(row: Any, owner_uid: int | None) -> bool:
+    """Return True only when a ``taste_arena_duel`` row comes from the designated owner."""
+    if owner_uid is None:
+        return False
+    served = getattr(row, "served_card_json", None)
+    if not isinstance(served, dict):
+        return False
+    raw_uid = served.get("user_id")
+    if raw_uid is None or isinstance(raw_uid, bool) or isinstance(raw_uid, float):
+        return False
+    if isinstance(raw_uid, str):
+        if not raw_uid.strip().isdigit():
+            return False
+        row_uid = int(raw_uid.strip())
+    elif isinstance(raw_uid, int):
+        row_uid = raw_uid
+    else:
+        return False
+    if row_uid != int(owner_uid):
+        return False
+    grader = getattr(row, "grader", None)
+    if grader is not None:
+        grader_str = str(grader).strip()
+        if grader_str.startswith("user:") and grader_str != f"user:{owner_uid}":
+            return False
+    return True
 
 
 def _extract_arena_duel_signal(row: Any) -> tuple[int | None, int | None, str, set[str]]:
     """Extract ``(mid_a, mid_b, verdict, issue_tags)`` from a ``taste_arena_duel`` row."""
-    served = _load_served_card_dict(getattr(row, "served_card_json", None))
+    served = getattr(row, "served_card_json", None)
+    if not isinstance(served, dict):
+        served = {}
     mid_a = _parse_real_arena_market_id(served.get("card_a_id"))
     mid_b = _parse_real_arena_market_id(served.get("card_b_id"))
     if mid_a is None or mid_b is None:
@@ -127,6 +156,7 @@ async def load_fun_flagged_market_ids(db: AsyncSession | None) -> set[int]:
             RankingGrade.slate_id,
             RankingGrade.item_key,
             RankingGrade.grade,
+            RankingGrade.grader,
             RankingGrade.served_card_json,
             RankingGrade.graded_at,
             RankingGrade.id,
@@ -150,11 +180,14 @@ async def load_fun_flagged_market_ids(db: AsyncSession | None) -> set[int]:
             return set()
         raise
 
+    owner_uid = _resolve_single_owner_uid()
     latest_by_key: dict[str, str] = {}
     latest_seq_by_key: dict[str, int] = {}
     for seq, row in enumerate(rows):
         surface = str(getattr(row, "surface", FUN_FLAG_SURFACE) or FUN_FLAG_SURFACE).strip().lower()
         if surface == TASTE_ARENA_SURFACE:
+            if not _is_intended_owner_arena_row(row, owner_uid):
+                continue
             mid_a, mid_b, verdict, issue_tags = _extract_arena_duel_signal(row)
             if verdict == "both_dull":
                 for mid in (mid_a, mid_b):
@@ -162,21 +195,12 @@ async def load_fun_flagged_market_ids(db: AsyncSession | None) -> set[int]:
                         key = str(mid)
                         latest_by_key[key] = "dull"
                         latest_seq_by_key[key] = seq
-            elif not issue_tags:
-                if verdict == "both_great":
-                    for mid in (mid_a, mid_b):
-                        if mid is not None:
-                            key = str(mid)
-                            latest_by_key[key] = FUN_FLAG_GRADE
-                            latest_seq_by_key[key] = seq
-                elif verdict == "a_better" and mid_a is not None:
-                    key = str(mid_a)
-                    latest_by_key[key] = FUN_FLAG_GRADE
-                    latest_seq_by_key[key] = seq
-                elif verdict == "b_better" and mid_b is not None:
-                    key = str(mid_b)
-                    latest_by_key[key] = FUN_FLAG_GRADE
-                    latest_seq_by_key[key] = seq
+            elif verdict == "both_great" and not issue_tags:
+                for mid in (mid_a, mid_b):
+                    if mid is not None:
+                        key = str(mid)
+                        latest_by_key[key] = FUN_FLAG_GRADE
+                        latest_seq_by_key[key] = seq
             continue
 
         ikey = str(getattr(row, "item_key", "") or "").strip()
