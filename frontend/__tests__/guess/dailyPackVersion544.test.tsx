@@ -9586,4 +9586,114 @@ describe("Call 544 — web Daily pack_version and 409 daily_pack_changed", () =>
       nowSpy.mockRestore();
     }
   }, 30000);
+
+  test("GUEST_CARRY_CLAIMS_OWNER_SO_EMPTY_ACCOUNT_B_NEVER_INHERITS: first transfer claims ownership across sign-out and cold reopen", async () => {
+    const fixedNow = Date.parse(`${PACK_DAY.id}T12:00:00Z`);
+    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      const groupCode = "GRP-CARRY-CLAIM";
+      const guestEntry = makeCompletedEntry(PACK_DAY, "You");
+      const guestAns = guestEntry.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const times = PACK_DAY.steps.map(() => 5);
+      const carryInCalls: string[] = [];
+      const savePosts: string[] = [];
+
+      window.localStorage.clear();
+      saveBetCheckAnswer("no");
+      saveGame({
+        packId: PACK_DAY.id,
+        packVersion: "pv-a",
+        groupCode,
+        joinedGroups: [groupCode],
+        groupEntries: {
+          [groupCode]: { entryId: 801, entryKey: "key-801", nickname: "Player 8011", answers: guestAns },
+        },
+        boardNickname: "Player 8011",
+        boardEntryId: 801,
+        boardEntryKey: "key-801",
+        phase: "results",
+        index: PACK_DAY.cards.length - 1,
+        turn: 0,
+        here: [{ ...guestEntry, entryId: 801 }],
+        link: [],
+      });
+      // Step 2: sign into empty account A and let carry-in succeed.
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: true,
+        isLoading: false,
+        user: { uid: "acc-a-claim", email: "a@example.com", displayName: "Maya" },
+        getToken: jest.fn(async () => "tok-a-claim"),
+      };
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const auth = new Headers(init?.headers).get("Authorization");
+        if (url.includes("/api/guess/me/games/carry-in") && init?.method === "POST") {
+          carryInCalls.push(auth ?? "guest");
+          return mockJsonResponse(200, { results: [{ status: "saved" }] });
+        }
+        if (url.includes("/api/guess/me/games") && init?.method === "POST") {
+          savePosts.push(auth ?? "guest");
+          return mockJsonResponse(201, { saved: true });
+        }
+        if (url.includes("/api/guess/me/games")) {
+          return mockJsonResponse(200, {
+            day_pt: PACK_DAY.id,
+            daily_played: false,
+            daily_game: null,
+            games: [],
+            daily_days_played: 0,
+            daily_streak: 0,
+          });
+        }
+        return mockJsonResponse(200, { ...makeBoard(PACK_DAY.id, groupCode), pack_version: "pv-a", entries: [] });
+      }) as unknown as typeof global.fetch;
+
+      window.history.replaceState({}, "", `/guess?day=${PACK_DAY.id}`);
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" />);
+      });
+      await flushUi(10);
+      expect(carryInCalls).toEqual(["Bearer tok-a-claim"]);
+      expect(loadGame(PACK_DAY)?.resultOwnerUid).toBe("acc-a-claim");
+      expect(loadGame(PACK_DAY)?.groupEntries?.[groupCode]?.ownerUid).toBe("acc-a-claim");
+
+      // Step 3: sign out fully, cold reopen bare /guess as guest, then sign into empty account B.
+      await act(async () => {
+        root.unmount();
+      });
+      root = createRoot(host);
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: false,
+        isLoading: false,
+        user: null,
+        getToken: jest.fn(async () => null),
+      };
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" />);
+      });
+      await flushUi(6);
+
+      mockAuthState = {
+        ...mockAuthState,
+        isAuthenticated: true,
+        isLoading: false,
+        user: { uid: "acc-b-empty", email: "b@example.com", displayName: "Devon" },
+        getToken: jest.fn(async () => "tok-b-empty"),
+      };
+      await act(async () => {
+        root.render(<ChanceGame pack={PACK_DAY} packVersion="pv-a" />);
+      });
+      await flushUi(10);
+
+      // Expected B to stay empty: NO carry-in or save POST sent for B!
+      expect(carryInCalls).toEqual(["Bearer tok-a-claim"]);
+      expect(savePosts).not.toContain("Bearer tok-b-empty");
+      expect(host.querySelector('[data-testid="results-hero-summary"]')).toBeNull();
+      expect(times.length).toBe(PACK_DAY.steps.length);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  }, 30000);
 });

@@ -5843,6 +5843,24 @@ export default function ChanceGame({
             boardEntryIdRef.current === resp.daily_game.board_entry_id;
           if (!localMatches) {
             applyAccountDaily(resp.daily_game);
+          } else if (resultOwnerUidRef.current === null) {
+            resultOwnerUidRef.current = authUserKey;
+            setResultOwnerUid(authUserKey);
+            const matchCode = groupCodeRef.current;
+            if (
+              matchCode &&
+              groupEntriesRef.current[matchCode] &&
+              !groupEntriesRef.current[matchCode].ownerUid
+            ) {
+              const ownedMeta: SavedGroupBoardEntry = {
+                ...groupEntriesRef.current[matchCode],
+                ownerUid: authUserKey,
+              };
+              const nextEntries = withSavedGroupBoardEntry(groupEntriesRef.current, matchCode, ownedMeta);
+              groupEntriesRef.current = nextEntries;
+              setGroupEntries(nextEntries);
+              rememberOwnedGroupReceipt(authUserKey, matchCode, ownedMeta);
+            }
           }
           return;
         }
@@ -5946,6 +5964,28 @@ export default function ChanceGame({
               applyAccountDaily(refreshed.daily_game);
             }
           } else if (item?.status === "saved") {
+            if (resultOwnerUidRef.current === null) {
+              resultOwnerUidRef.current = authUserKey;
+              setResultOwnerUid(authUserKey);
+            }
+            if (
+              confirmedCarryGroup &&
+              groupEntriesRef.current[confirmedCarryGroup] &&
+              !groupEntriesRef.current[confirmedCarryGroup].ownerUid
+            ) {
+              const ownedMeta: SavedGroupBoardEntry = {
+                ...groupEntriesRef.current[confirmedCarryGroup],
+                ownerUid: authUserKey,
+              };
+              const nextEntries = withSavedGroupBoardEntry(
+                groupEntriesRef.current,
+                confirmedCarryGroup,
+                ownedMeta,
+              );
+              groupEntriesRef.current = nextEntries;
+              setGroupEntries(nextEntries);
+              rememberOwnedGroupReceipt(authUserKey, confirmedCarryGroup, ownedMeta);
+            }
             void refreshAccountStreak();
             void refreshMyStats();
           }
@@ -6052,6 +6092,31 @@ export default function ChanceGame({
     });
     void saveOrQueueGuessGame(authUserKey, payload, { getToken: auth.getToken }).then((res) => {
       if (res.saved) {
+        const liveUid = latestAuthRef.current?.isAuthenticated
+          ? (latestAuthRef.current.user?.uid || "signed-in")
+          : null;
+        if (resultOwnerUidRef.current === null && liveUid === authUserKey) {
+          resultOwnerUidRef.current = authUserKey;
+          setResultOwnerUid(authUserKey);
+          if (
+            confirmedSyncGroup &&
+            groupEntriesRef.current[confirmedSyncGroup] &&
+            !groupEntriesRef.current[confirmedSyncGroup].ownerUid
+          ) {
+            const ownedMeta: SavedGroupBoardEntry = {
+              ...groupEntriesRef.current[confirmedSyncGroup],
+              ownerUid: authUserKey,
+            };
+            const nextEntries = withSavedGroupBoardEntry(
+              groupEntriesRef.current,
+              confirmedSyncGroup,
+              ownedMeta,
+            );
+            groupEntriesRef.current = nextEntries;
+            setGroupEntries(nextEntries);
+            rememberOwnedGroupReceipt(authUserKey, confirmedSyncGroup, ownedMeta);
+          }
+        }
         markCarriedInDay(authUserKey, pack.id);
         setDailyAccountSyncPending(false);
         void refreshAccountStreak();
