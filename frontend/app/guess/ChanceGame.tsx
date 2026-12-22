@@ -2391,6 +2391,12 @@ export default function ChanceGame({
     if (!renameBusy || !sendNamePromptOpen) setSendNameBusyHint(false);
   }, [renameBusy, sendNamePromptOpen]);
   const [publicBoard, setPublicBoard] = useState<PublicBoardResponse | null>(null);
+  const publicBoardContextRef = useRef<{
+    day: string;
+    authUid: string | null;
+    resultOwnerUid: string | null;
+    entryId: number | null;
+  } | null>(null);
   const [publicBoardLoading, setPublicBoardLoading] = useState(false);
   const [publicBoardError, setPublicBoardError] = useState<PublicBoardErrorState | null>(null);
   const [publicPage, setPublicPage] = useState(1);
@@ -3905,6 +3911,7 @@ export default function ChanceGame({
     boardEntryIdRef.current = null;
     setAccountPublicEntryId(null);
     accountPublicEntryIdRef.current = null;
+    publicBoardContextRef.current = null;
     setPublicBoard(null);
     setBoardEntryKey(null);
     boardEntryKeyRef.current = null;
@@ -4017,6 +4024,7 @@ export default function ChanceGame({
     resultOwnerUidRef.current = starterUid;
     setResultOwnerUid(starterUid);
     setSavedEntryIds({});
+    publicBoardContextRef.current = null;
     setPublicBoard(null);
     setShowStartBoard(false);
     setPublicPage(1);
@@ -4085,6 +4093,7 @@ export default function ChanceGame({
     resultOwnerUidRef.current = starterUid;
     setResultOwnerUid(starterUid);
     setSavedEntryIds({});
+    publicBoardContextRef.current = null;
     setPublicBoard(null);
     setShowStartBoard(false);
     setPublicPage(1);
@@ -4633,6 +4642,29 @@ export default function ChanceGame({
                 const incomingKey =
                   typeof resp.entry_key === "string" && resp.entry_key.trim() ? resp.entry_key.trim() : null;
                 const prevGroupMeta = groupEntriesRef.current[code];
+                const alreadyOwnedId = Boolean(
+                  finalId &&
+                    (prevGroupMeta?.entryId === finalId ||
+                      Object.values(prevGroupMeta?.playerEntryIds ?? {}).includes(finalId) ||
+                      (groupCodeRef.current === code && boardEntryIdRef.current === finalId)),
+                );
+                const returnedDifferentNickname = Boolean(
+                  matched?.nickname &&
+                    matched.nickname.trim().toLowerCase() !== candidateNick.trim().toLowerCase(),
+                );
+                const unverifiedDuplicateReceipt = Boolean(
+                  !incomingKey &&
+                    finalId &&
+                    !alreadyOwnedId &&
+                    (returnedDifferentNickname || !matched),
+                );
+                if (unverifiedDuplicateReceipt) {
+                  setSaveStatus("error");
+                  setSaveError(
+                    "Could not confirm a separate board row for your game with the exact same answers and timing. Try saving again.",
+                  );
+                  return;
+                }
                 const sameGroupStoredKey =
                   prevGroupMeta && (prevGroupMeta.entryId === null || finalId === null || prevGroupMeta.entryId === finalId)
                     ? prevGroupMeta.entryKey
@@ -4840,11 +4872,22 @@ export default function ChanceGame({
                   prevMetaForReuse?.nickname &&
                     prevMetaForReuse.nickname.trim().toLowerCase() !== submittedKey,
                 );
+              const namedIncomingKey =
+                typeof resp.entry_key === "string" && resp.entry_key.trim() ? resp.entry_key.trim() : null;
+              const namedAlreadyOwnedId = Boolean(
+                prevMetaForReuse?.entryId === savedEntryId ||
+                  Object.values(existingIdsForCode).includes(savedEntryId) ||
+                  (groupCodeRef.current === code && boardEntryIdRef.current === savedEntryId),
+              );
+              const namedUnverifiedDuplicateReceipt = Boolean(
+                !namedIncomingKey && !namedAlreadyOwnedId && !matched,
+              );
               if (
                 assignedToOtherSavedKey ||
                 assignedToOtherHerePlayer ||
                 primaryIdCollides ||
-                returnedDifferentNickname
+                returnedDifferentNickname ||
+                namedUnverifiedDuplicateReceipt
               ) {
                 setSaveStatus("error");
                 setSaveError(
@@ -5112,6 +5155,17 @@ export default function ChanceGame({
     const reqOwner = currentAuthUidForPublic;
     const reqResultOwner = resultOwnerUidRef.current;
     const reqEntryId = publicBoardRequestEntryId;
+    const prevBoardCtx = publicBoardContextRef.current;
+    if (
+      prevBoardCtx &&
+      (prevBoardCtx.day !== pack.id ||
+        prevBoardCtx.authUid !== reqOwner ||
+        prevBoardCtx.resultOwnerUid !== reqResultOwner ||
+        prevBoardCtx.entryId !== reqEntryId)
+    ) {
+      publicBoardContextRef.current = null;
+      setPublicBoard(null);
+    }
     setPublicBoardLoading(true);
     setPublicBoardError(null);
     fetchPublicBoard(pack.id, publicPage, 20, reqEntryId)
@@ -5191,6 +5245,12 @@ export default function ChanceGame({
             }
           }
         }
+        publicBoardContextRef.current = {
+          day: pack.id,
+          authUid: reqOwner,
+          resultOwnerUid: reqResultOwner,
+          entryId: reqEntryId,
+        };
         setPublicBoard(res);
       })
       .catch((err) => {
@@ -5899,6 +5959,7 @@ export default function ChanceGame({
           boardEntryIdRef.current = null;
           setAccountPublicEntryId(null);
           accountPublicEntryIdRef.current = null;
+          publicBoardContextRef.current = null;
           setPublicBoard(null);
           setBoardEntryKey(null);
           boardEntryKeyRef.current = null;
