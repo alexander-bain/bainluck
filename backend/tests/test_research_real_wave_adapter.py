@@ -179,17 +179,18 @@ def test_choice_decoded_once_and_whole_exposure(slot, answer, encoding, reversed
         wave.warehouse([dict(r, shown_text_json="{}")])
 
 
+def _choice_atom(k):
+    return {
+        "atom_id": k,
+        "atom_kind": "binary_market",
+        "source": "venue",
+        "external_id": k,
+    }
+
+
 @pytest.mark.parametrize("swap", [False, True])
 @pytest.mark.parametrize("group", [False, True])
 def test_partial_sides_survive_and_resolve_later(swap, group):
-    def atom(k):
-        return {
-            "atom_id": k,
-            "atom_kind": "binary_market",
-            "source": "venue",
-            "external_id": k,
-        }
-
     left = ["fun:venue:a"]
     right = ["fun:venue:a", "fun:venue:b", "fun:venue:c"] if group else ["fun:venue:c"]
     if swap:
@@ -207,7 +208,7 @@ def test_partial_sides_survive_and_resolve_later(swap, group):
         "right_atom_ids_json": "[]",
         "shown_text_json": json.dumps(doc),
     }
-    cat = [atom("a"), atom("b")]
+    cat = [_choice_atom("a"), _choice_atom("b")]
     counts, seen, held = wave.warehouse([r], atoms=cat)
     assert seen == ({"a", "b"} if group else {"a"}) and not held
     assert counts["preferences"] == 1 and not counts["comparison_history"]["complete"]
@@ -215,7 +216,7 @@ def test_partial_sides_survive_and_resolve_later(swap, group):
     _, seen2, held2 = wave.warehouse([dict(r, is_sealed_eval=1)], atoms=cat)
     assert seen == seen2 == held2
     for carry in (seen, seen2, held2):
-        assert carry.resolve([atom("c")]) == set()
+        assert carry.resolve([_choice_atom("c")]) == set()
         assert carry == ({"a", "b", "c"} if group else {"a", "c"})
     # A damaged display can leave no judgment. The structural indexes still apply.
     counts, blocked, _ = wave.warehouse(
@@ -232,4 +233,23 @@ def test_partial_sides_survive_and_resolve_later(swap, group):
         and blocked == {"a", "b"}
         and not counts["comparison_history"]["complete"]
     )
-    assert not blocked.resolve([atom("c")]) and blocked == {"a", "b", "c"}
+    assert not blocked.resolve([_choice_atom("c")]) and blocked == {"a", "b", "c"}
+
+
+def test_equal_membership_keeps_independent_pending_choices():
+    def binding(key):
+        return wave.choice_identity(f"fun:venue:{key}")
+
+    left = wave.Exclusions([binding("a"), binding("b")])
+    right = wave.Exclusions([binding("c")])
+    right.add("a")
+    assert left.resolve([_choice_atom("a")]) == {binding("b")}
+    assert left == right == {"a"} == left
+    assert frozenset(left) == right and left != ["a"]
+    assert left.resolve([]) == {binding("b")}
+    assert right.resolve([_choice_atom("b")]) == {binding("c")}
+    assert not left.resolve([_choice_atom("b")])
+    assert left != right and right != left
+    assert not right.resolve([_choice_atom("c")])
+    assert left == {"a", "b"} and right == {"a", "c"}
+    assert not left.resolve([]) and not right.resolve([])
