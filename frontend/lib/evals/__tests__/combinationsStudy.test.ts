@@ -10,6 +10,7 @@ import {
   singlesStudyTruth,
   waveFiveStudyTruth,
   waveFourStudyTruth,
+  waveSevenBStudyTruth,
   waveSixFreshnessTruth,
   waveSixStudyTruth,
   waveThreeStudyTruth,
@@ -117,6 +118,17 @@ describe("loadCombinationsStudy", () => {
     expect(w6Freshness.asOf).toBe(COMBINATIONS_RAW.as_of);
     expect(w6Freshness.source.href).toContain("/issues/14083#issuecomment-7928311647");
     expect(w6.combinations.fresh_vs_archived_control).toEqual({ fresh: 0, archived: 10 });
+
+    const w7b = study!.wave_seven_b_prospective;
+    expect(w7b.cumulative_cards).toBe(750);
+    expect(w7b.discover.overall).toEqual({ total: 50, great: 8, keep: 8, fix: 0, dull: 34, drop: 0 });
+    expect(w7b.combinations.overall).toEqual({ total: 50, great: 2, keep: 5, fix: 0, dull: 43, drop: 0 });
+    expect(w7b.combinations.ranking.rubric_auc_great_model).toBe(0.936);
+
+    const w7bTruth = waveSevenBStudyTruth(study!);
+    expect(w7bTruth.kind).toBe("last_run");
+    expect(w7bTruth.asOf).toBe(COMBINATIONS_RAW.as_of);
+    expect(w7bTruth.source.href).toContain("/issues/14083#issuecomment-7932730929");
   });
 
   it("formats aggregate percentages and small p-values accurately", () => {
@@ -328,5 +340,32 @@ describe("loadCombinationsStudy", () => {
     badKeepDullSwap.wave_six_prospective.combinations.fresh_vs_archived_model.archived.keep += 1;
     badKeepDullSwap.wave_six_prospective.combinations.fresh_vs_archived_model.archived.dull -= 1;
     expect(loadCombinationsStudy(badKeepDullSwap)).toBeNull();
+  });
+
+  it("rejects Wave 7B freshness swaps and cumulative regressions", () => {
+    const badModelSwap = cloneRaw();
+    badModelSwap.wave_seven_b_prospective.combinations.fresh_vs_archived_model.fresh.keep -= 1;
+    badModelSwap.wave_seven_b_prospective.combinations.fresh_vs_archived_model.fresh.dull += 1;
+    badModelSwap.wave_seven_b_prospective.combinations.fresh_vs_archived_model.archived.keep += 1;
+    badModelSwap.wave_seven_b_prospective.combinations.fresh_vs_archived_model.archived.dull -= 1;
+    expect(loadCombinationsStudy(badModelSwap)).toBeNull();
+
+    const badCtrlSwap = cloneRaw();
+    badCtrlSwap.wave_seven_b_prospective.combinations.fresh_vs_archived_control.fresh.great -= 1;
+    badCtrlSwap.wave_seven_b_prospective.combinations.fresh_vs_archived_control.fresh.dull += 1;
+    badCtrlSwap.wave_seven_b_prospective.combinations.fresh_vs_archived_control.archived.great += 1;
+    badCtrlSwap.wave_seven_b_prospective.combinations.fresh_vs_archived_control.archived.dull -= 1;
+    expect(loadCombinationsStudy(badCtrlSwap)).toBeNull();
+
+    const badDiscoverSwap = cloneRaw();
+    badDiscoverSwap.wave_seven_b_prospective.discover.fresh_vs_archived.fresh.great -= 1;
+    badDiscoverSwap.wave_seven_b_prospective.discover.fresh_vs_archived.fresh.dull += 1;
+    badDiscoverSwap.wave_seven_b_prospective.discover.fresh_vs_archived.archived.great += 1;
+    badDiscoverSwap.wave_seven_b_prospective.discover.fresh_vs_archived.archived.dull -= 1;
+    expect(loadCombinationsStudy(badDiscoverSwap)).toBeNull();
+
+    const badCum = cloneRaw();
+    badCum.wave_seven_b_prospective.cumulative_cards = 700;
+    expect(loadCombinationsStudy(badCum)).toBeNull();
   });
 });

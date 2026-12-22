@@ -277,5 +277,60 @@
       "low_interest": { "total": 13, "great": 0, "keep": 2, "dull": 11 },
       "mainstream": { "total": 87, "great": 20, "keep": 33, "dull": 34 }
     }
+  },
+  "wave_seven_b_prospective": {
+    "cumulative_cards": 750,
+    "discover": {
+      "overall": { "total": 50, "great": 8, "keep": 8, "fix": 0, "dull": 34, "drop": 0 },
+      "groups": {
+        "fresh_binary": { "total": 38, "great": 8, "keep": 7, "dull": 23 },
+        "older_mainstream": { "total": 6, "great": 0, "keep": 1, "dull": 5 },
+        "random_control": { "total": 6, "great": 0, "keep": 0, "dull": 6 }
+      },
+      "fresh_vs_archived": {
+        "fresh": { "total": 38, "great": 8, "keep": 7, "dull": 23 },
+        "archived": { "total": 12, "great": 0, "keep": 1, "dull": 11 }
+      },
+      "fisher_p": {
+        "fresh_vs_random_playable": 0.067,
+        "fresh_vs_random_great": 0.276
+      },
+      "ranking": {
+        "auc_great_model": 0.705,
+        "auc_playable_model": 0.747,
+        "brier_great_model": 0.491,
+        "auc_great_all": 0.747,
+        "auc_playable_all": 0.791,
+        "brier_great_all": 0.437,
+        "exact_correct": 12,
+        "exact_total": 50
+      }
+    },
+    "combinations": {
+      "overall": { "total": 50, "great": 2, "keep": 5, "fix": 0, "dull": 43, "drop": 0 },
+      "groups": {
+        "model_pairs": { "total": 39, "great": 1, "keep": 5, "dull": 33 },
+        "model_trio": { "total": 1, "great": 0, "keep": 0, "dull": 1 },
+        "matched_control": { "total": 10, "great": 1, "keep": 0, "dull": 9 }
+      },
+      "fresh_vs_archived_model": {
+        "fresh": { "total": 23, "great": 0, "keep": 3, "dull": 20 },
+        "archived": { "total": 17, "great": 1, "keep": 2, "dull": 14 }
+      },
+      "fresh_vs_archived_control": {
+        "fresh": { "total": 6, "great": 1, "keep": 0, "dull": 5 },
+        "archived": { "total": 4, "great": 0, "keep": 0, "dull": 4 }
+      },
+      "ranking": {
+        "rubric_auc_great_model": 0.936,
+        "rubric_auc_playable_model": 0.583,
+        "rubric_auc_great_all": 0.521,
+        "rubric_auc_playable_all": 0.59,
+        "brier_great_model": 0.55,
+        "brier_great_all": 0.46,
+        "exact_correct": 6,
+        "exact_total": 50
+      }
+    }
   }
 }

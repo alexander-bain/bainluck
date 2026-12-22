@@ -12,6 +12,8 @@ import {
   WAVE_SIX_COMBO_GROUP_ORDER,
   WAVE_SIX_DISCOVER_GROUP_ORDER,
   WAVE_SIX_STRATA_ORDER,
+  WAVE_SEVEN_B_COMBO_GROUP_ORDER,
+  WAVE_SEVEN_B_DISCOVER_GROUP_ORDER,
   WAVE_FOUR_COMBO_GROUP_ORDER,
   WAVE_FOUR_DISCOVER_GROUP_ORDER,
   WAVE_FOUR_FAMILY_ORDER,
@@ -27,6 +29,7 @@ import {
   singlesStudyTruth,
   waveFiveStudyTruth,
   waveFourStudyTruth,
+  waveSevenBStudyTruth,
   waveSixFreshnessTruth,
   waveSixStudyTruth,
   waveThreeStudyTruth,
@@ -109,6 +112,7 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
   const w5Truth = waveFiveStudyTruth(study);
   const w6Truth = waveSixStudyTruth(study);
   const w6FreshnessTruth = waveSixFreshnessTruth(study);
+  const w7bTruth = waveSevenBStudyTruth(study);
   const c = study.component_check;
   const w3 = study.wave_three_prospective;
   const w3d = w3.discover;
@@ -122,15 +126,20 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
   const w6 = study.wave_six_prospective;
   const w6d = w6.discover;
   const w6c = w6.combinations;
+  const w7b = study.wave_seven_b_prospective;
+  const w7bd = w7b.discover;
+  const w7bc = w7b.combinations;
   const W3 = COPY.waveThree;
   const W4 = COPY.waveFour;
   const W5 = COPY.waveFive;
   const W6 = COPY.waveSix;
+  const W7B = COPY.waveSevenB;
   const f3 = makeFormatters(w3Truth);
   const f4 = makeFormatters(w4Truth);
   const f5 = makeFormatters(w5Truth);
   const f6 = makeFormatters(w6Truth);
   const f6f = makeFormatters(w6FreshnessTruth);
+  const f7b = makeFormatters(w7bTruth);
   const legacyMissedTotal =
     w3d.ranking.great_outside_old_screen +
     w4d.ranking.great_outside_old_screen +
@@ -1626,12 +1635,292 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
           </div>
         </div>
 
+        <div className="space-y-4 rounded-lg border border-surface-border bg-surface-deep p-4" data-testid="evals-wave-seven-b">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="text-caption-strong text-text-primary">{W7B.heading}</h3>
+            <a
+              href={w7bTruth.source.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-micro text-accent-brand hover:underline"
+            >
+              {W7B.sourceLinkLabel}
+            </a>
+          </div>
+          <p className="text-caption text-text-secondary">
+            {W7B.leadBefore} {f7b.num(w7bd.overall.total)} {W7B.leadMiddle} {f7b.num(w7bc.overall.total)}{" "}
+            {W7B.leadAfter} {f7b.num(w7b.cumulative_cards)} {W7B.leadEnd}
+          </p>
+
+          <div className="space-y-2">
+            <h4 className="text-caption-strong text-text-primary">{W7B.discoverHeading}</h4>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left" data-testid="evals-wave-seven-b-discover">
+                <thead>
+                  <tr className="border-b border-surface-border text-micro text-text-secondary">
+                    <th scope="col" className="py-2 pr-3 font-medium">{W3.colGroup}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colTotal}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colGreat}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colKeep}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colDull}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{W3.colPlayable}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{W3.colGreatShare}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr data-w7b-discover-row="overall">
+                    <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-medium text-text-primary whitespace-nowrap">
+                      {W3.overallRow}
+                    </th>
+                    <CountCell value={w7bd.overall.total} truth={w7bTruth} />
+                    <CountCell value={w7bd.overall.great} truth={w7bTruth} />
+                    <CountCell value={w7bd.overall.keep} truth={w7bTruth} />
+                    <CountCell value={w7bd.overall.dull} truth={w7bTruth} />
+                    <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                      {f7b.num(greatOrKeepCount(w7bd.overall))} ({f7b.pct(greatOrKeepCount(w7bd.overall), w7bd.overall.total)})
+                    </td>
+                    <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                      {f7b.pct(w7bd.overall.great, w7bd.overall.total)}
+                    </td>
+                  </tr>
+                  {WAVE_SEVEN_B_DISCOVER_GROUP_ORDER.map((groupId) => {
+                    const row = w7bd.groups[groupId];
+                    const playable = greatOrKeepCount(row);
+                    return (
+                      <tr key={groupId} data-w7b-discover-row={groupId}>
+                        <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                          {W7B.discoverGroupLabels[groupId]}
+                        </th>
+                        <CountCell value={row.total} truth={w7bTruth} />
+                        <CountCell value={row.great} truth={w7bTruth} />
+                        <CountCell value={row.keep} truth={w7bTruth} />
+                        <CountCell value={row.dull} truth={w7bTruth} />
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f7b.num(playable)} ({f7b.pct(playable, row.total)})
+                        </td>
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f7b.pct(row.great, row.total)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="space-y-1.5">
+              <h5 className="text-micro font-medium text-text-secondary">{W7B.freshVsArchivedHeading}</h5>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left" data-testid="evals-wave-seven-b-discover-freshness">
+                  <thead>
+                    <tr className="border-b border-surface-border text-micro text-text-secondary">
+                      <th scope="col" className="py-1.5 pr-3 font-medium">{W6.colCohort}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colGreat}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{W3.colPlayable}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(
+                      [
+                        ["fresh", W6.freshLabel, w7bd.fresh_vs_archived.fresh],
+                        ["archived", W6.archivedLabel, w7bd.fresh_vs_archived.archived],
+                      ] as const
+                    ).map(([id, label, row]) => (
+                      <tr key={id} data-w7b-discover-cohort={id}>
+                        <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                          {label}
+                        </th>
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f7b.num(row.great)} {W3.ofWord} {f7b.num(row.total)}
+                        </td>
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f7b.num(greatOrKeepCount(row))} {W3.ofWord} {f7b.num(row.total)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-caption">
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W7B.statFreshVsRandomPlayable}</dt>
+                <dd className="text-text-primary font-medium">{f7b.pVal(w7bd.fisher_p.fresh_vs_random_playable)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W7B.statFreshVsRandomGreat}</dt>
+                <dd className="text-text-primary font-medium">{f7b.pVal(w7bd.fisher_p.fresh_vs_random_great)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W3.statExactGrade}</dt>
+                <dd className="text-text-primary font-medium">
+                  {f7b.num(w7bd.ranking.exact_correct)} {W3.ofWord} {f7b.num(w7bd.ranking.exact_total)} ({f7b.wholePct(w7bd.ranking.exact_correct, w7bd.ranking.exact_total)})
+                </dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W4.statModelAucGreat}</dt>
+                <dd className="text-text-primary font-medium">{f7b.dec(w7bd.ranking.auc_great_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W4.statModelAucPlayable}</dt>
+                <dd className="text-text-primary font-medium">{f7b.dec(w7bd.ranking.auc_playable_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W7B.statBrierGreatModel}</dt>
+                <dd className="text-text-primary font-medium">{f7b.dec(w7bd.ranking.brier_great_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W4.statAllAucGreat}</dt>
+                <dd className="text-text-primary font-medium">{f7b.dec(w7bd.ranking.auc_great_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W4.statAllAucPlayable}</dt>
+                <dd className="text-text-primary font-medium">{f7b.dec(w7bd.ranking.auc_playable_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W7B.statBrierGreatAll}</dt>
+                <dd className="text-text-primary font-medium">{f7b.dec(w7bd.ranking.brier_great_all)}</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div className="space-y-2">
+            <h4 className="text-caption-strong text-text-primary">{W7B.combosHeading}</h4>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left" data-testid="evals-wave-seven-b-combos">
+                <thead>
+                  <tr className="border-b border-surface-border text-micro text-text-secondary">
+                    <th scope="col" className="py-2 pr-3 font-medium">{W3.colGroup}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colTotal}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colGreat}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colKeep}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{COPY.colDull}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{W3.colPlayable}</th>
+                    <th scope="col" className="px-2 py-2 font-medium">{W3.colGreatShare}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr data-w7b-combo-row="overall">
+                    <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-medium text-text-primary whitespace-nowrap">
+                      {W3.overallRow}
+                    </th>
+                    <CountCell value={w7bc.overall.total} truth={w7bTruth} />
+                    <CountCell value={w7bc.overall.great} truth={w7bTruth} />
+                    <CountCell value={w7bc.overall.keep} truth={w7bTruth} />
+                    <CountCell value={w7bc.overall.dull} truth={w7bTruth} />
+                    <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                      {f7b.num(greatOrKeepCount(w7bc.overall))} ({f7b.pct(greatOrKeepCount(w7bc.overall), w7bc.overall.total)})
+                    </td>
+                    <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                      {f7b.pct(w7bc.overall.great, w7bc.overall.total)}
+                    </td>
+                  </tr>
+                  {WAVE_SEVEN_B_COMBO_GROUP_ORDER.map((groupId) => {
+                    const row = w7bc.groups[groupId];
+                    const playable = greatOrKeepCount(row);
+                    return (
+                      <tr key={groupId} data-w7b-combo-row={groupId}>
+                        <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                          {W7B.comboGroupLabels[groupId]}
+                        </th>
+                        <CountCell value={row.total} truth={w7bTruth} />
+                        <CountCell value={row.great} truth={w7bTruth} />
+                        <CountCell value={row.keep} truth={w7bTruth} />
+                        <CountCell value={row.dull} truth={w7bTruth} />
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f7b.num(playable)} ({f7b.pct(playable, row.total)})
+                        </td>
+                        <td className="border-b border-surface-border px-2 py-1.5 text-caption text-text-primary whitespace-nowrap">
+                          {f7b.pct(row.great, row.total)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="space-y-1.5">
+              <h5 className="text-micro font-medium text-text-secondary">{W7B.freshVsArchivedCombosHeading}</h5>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left" data-testid="evals-wave-seven-b-combos-freshness">
+                  <thead>
+                    <tr className="border-b border-surface-border text-micro text-text-secondary">
+                      <th scope="col" className="py-1.5 pr-3 font-medium">{W6.colCohort}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colTotal}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colGreat}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colKeep}</th>
+                      <th scope="col" className="px-2 py-1.5 font-medium">{COPY.colDull}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(
+                      [
+                        ["model-fresh", W7B.freshModelLabel, w7bc.fresh_vs_archived_model.fresh],
+                        ["model-archived", W7B.archivedModelLabel, w7bc.fresh_vs_archived_model.archived],
+                        ["control-fresh", W7B.freshControlLabel, w7bc.fresh_vs_archived_control.fresh],
+                        ["control-archived", W7B.archivedControlLabel, w7bc.fresh_vs_archived_control.archived],
+                      ] as const
+                    ).map(([id, label, row]) => (
+                      <tr key={id} data-w7b-combo-cohort={id}>
+                        <th scope="row" className="border-b border-surface-border py-1.5 pr-3 text-caption font-normal text-text-primary whitespace-nowrap">
+                          {label}
+                        </th>
+                        <CountCell value={row.total} truth={w7bTruth} />
+                        <CountCell value={row.great} truth={w7bTruth} />
+                        <CountCell value={row.keep} truth={w7bTruth} />
+                        <CountCell value={row.dull} truth={w7bTruth} />
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <p className="text-micro text-text-secondary">{W7B.comboControlNote}</p>
+            <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-caption">
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W7B.statRubricGreatModel}</dt>
+                <dd className="text-accent-brand font-semibold">{f7b.dec(w7bc.ranking.rubric_auc_great_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W7B.statRubricPlayableModel}</dt>
+                <dd className="text-text-primary font-medium">{f7b.dec(w7bc.ranking.rubric_auc_playable_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W7B.statComboBrierModel}</dt>
+                <dd className="text-text-primary font-medium">{f7b.dec(w7bc.ranking.brier_great_model)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W7B.statRubricGreatAll}</dt>
+                <dd className="text-text-primary font-medium">{f7b.dec(w7bc.ranking.rubric_auc_great_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W7B.statRubricPlayableAll}</dt>
+                <dd className="text-text-primary font-medium">{f7b.dec(w7bc.ranking.rubric_auc_playable_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5">
+                <dt className="text-micro text-text-secondary">{W7B.statComboBrierAll}</dt>
+                <dd className="text-text-primary font-medium">{f7b.dec(w7bc.ranking.brier_great_all)}</dd>
+              </div>
+              <div className="rounded-lg border border-surface-border bg-surface-card p-2.5 sm:col-span-2 lg:col-span-3">
+                <dt className="text-micro text-text-secondary">{W3.statExactGrade}</dt>
+                <dd className="text-text-primary font-medium">
+                  {f7b.num(w7bc.ranking.exact_correct)} {W3.ofWord} {f7b.num(w7bc.ranking.exact_total)} ({f7b.wholePct(w7bc.ranking.exact_correct, w7bc.ranking.exact_total)})
+                </dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+
         <div className="space-y-2 rounded-lg border border-surface-border bg-surface-elevated p-4" data-testid="evals-three-wave-summary">
           <h3 className="text-caption-strong text-text-primary">{W5.trajectoryHeading}</h3>
           <p className="text-caption text-text-primary">
             {W5.trajectoryWaveThree}: {f3.dec(w3c.ranking.auc_great_model)} →{" "}
             {W5.trajectoryWaveFour}: {f4.dec(w4c.ranking.rubric_auc_great_model)} →{" "}
-            {W5.trajectoryWaveFive}: {f5.dec(w5c.ranking.rubric_auc_great_model)}
+            {W5.trajectoryWaveFive}: {f5.dec(w5c.ranking.rubric_auc_great_model)} →{" "}
+            {W5.trajectoryWaveSevenB}: {f7b.dec(w7bc.ranking.rubric_auc_great_model)}
           </p>
           <p className="text-micro text-text-secondary">
             {W5.statOldScreenCumulativeLabel}{" "}
@@ -1699,6 +1988,14 @@ export default function CombinationsSection({ study }: { study: CombinationsStud
             className="text-accent-brand hover:underline"
           >
             {W6.freshnessAddendumLabel}
+          </a>
+          <a
+            href={w7bTruth.source.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent-brand hover:underline"
+          >
+            {W7B.sourceLinkLabel}
           </a>
         </p>
       </div>

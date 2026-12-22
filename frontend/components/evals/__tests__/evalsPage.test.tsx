@@ -397,6 +397,15 @@ describe("/evals S1 renders the shell", () => {
     for (const fig of w6Nodes) {
       expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7927740810");
     }
+
+    const w7bNodes = [
+      ...Array.from(page.querySelectorAll('[data-combining-wave-seven-b] [data-evals-figure]')),
+      ...Array.from(page.querySelectorAll('[data-testid="evals-wave-seven-b"] [data-evals-figure]')),
+    ];
+    expect(w7bNodes.length).toBeGreaterThan(50);
+    for (const fig of w7bNodes) {
+      expect(fig.getAttribute("data-source")).toContain("/issues/14083#issuecomment-7932730929");
+    }
   });
 
   it("the words a render assembles pass the bans too", async () => {

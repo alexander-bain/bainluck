@@ -15,6 +15,7 @@ import {
   otherCount,
   waveFiveStudyTruth,
   waveFourStudyTruth,
+  waveSevenBStudyTruth,
   waveSixStudyTruth,
   waveThreeStudyTruth,
   type CombinationsStudy,
@@ -247,12 +248,14 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
   const w4Truth = waveFourStudyTruth(study);
   const w5Truth = waveFiveStudyTruth(study);
   const w6Truth = waveSixStudyTruth(study);
+  const w7bTruth = waveSevenBStudyTruth(study);
   const C = TOPIC_COPY.combining;
   const c = study.component_check;
   const w3 = study.wave_three_prospective;
   const w4 = study.wave_four_prospective;
   const w5 = study.wave_five_prospective;
   const w6 = study.wave_six_prospective;
+  const w7b = study.wave_seven_b_prospective;
   const renderNum = (figTruth: FigureTruth, value: number, className = "") => (
     <Figure truth={figTruth} value={String(value)} className={className}>
       {value.toLocaleString("en-US")}
@@ -263,6 +266,7 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
   const n4 = (value: number, className = "") => renderNum(w4Truth, value, className);
   const n5 = (value: number, className = "") => renderNum(w5Truth, value, className);
   const n6 = (value: number, className = "") => renderNum(w6Truth, value, className);
+  const n7b = (value: number, className = "") => renderNum(w7bTruth, value, className);
   const renderDec = (figTruth: FigureTruth, value: number, className = "") => (
     <Figure truth={figTruth} value={String(value)} className={className}>
       {value.toFixed(3)}
@@ -462,12 +466,38 @@ export function CombiningPicture({ study }: { study: CombinationsStudy }) {
           {n6(w6.topic_diagnostic.mainstream.total)} {C.waveSixTopicNoteAfter}
         </p>
       </div>
+      <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1.5" data-combining-wave-seven-b="">
+        <h4 className="text-caption-strong text-text-primary">{C.waveSevenBHeading}</h4>
+        <p className="text-caption text-text-secondary">
+          {C.waveSevenBLeadBefore} {n7b(w7b.cumulative_cards, "text-text-primary")}{" "}
+          {C.waveSevenBLeadAfter}
+        </p>
+        <ul className="space-y-1 text-caption text-text-secondary">
+          <li>
+            <span className="font-medium text-text-primary">{C.waveSevenBDiscoverLabel}</span>{" "}
+            {n7b(w7b.discover.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n7b(greatOrKeepCount(w7b.discover.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n7b(w7b.discover.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
+            {C.waveSevenBFreshGreatBefore}{" "}
+            {n7b(w7b.discover.fresh_vs_archived.fresh.great, "text-text-primary")} {C.waveThreeOf}{" "}
+            {n7b(w7b.discover.overall.great)} {C.waveSevenBFreshGreatAfter}
+          </li>
+          <li>
+            <span className="font-medium text-text-primary">{C.waveSevenBComboLabel}</span>{" "}
+            {n7b(w7b.combinations.overall.great, "text-text-primary")} {C.waveThreeGreat},{" "}
+            {n7b(greatOrKeepCount(w7b.combinations.overall), "text-accent-brand font-semibold")}{" "}
+            {C.waveThreeOf} {n7b(w7b.combinations.overall.total)} {C.waveThreeKeepOrGreat}.{" "}
+            {C.waveSevenBControlNote}
+          </li>
+        </ul>
+      </div>
       <div className="rounded-lg border border-surface-border bg-surface-elevated p-3 space-y-1" data-combining-trajectory="">
         <h4 className="text-caption-strong text-text-primary">{C.waveFiveTrajectoryHeading}</h4>
         <p className="text-caption text-text-secondary">
           {renderDec(w3Truth, w3.combinations.ranking.auc_great_model, "text-text-primary font-medium")} →{" "}
           {renderDec(w4Truth, w4.combinations.ranking.rubric_auc_great_model, "text-text-primary font-medium")} →{" "}
-          {renderDec(w5Truth, w5.combinations.ranking.rubric_auc_great_model, "text-accent-brand font-semibold")}
+          {renderDec(w5Truth, w5.combinations.ranking.rubric_auc_great_model, "text-text-primary font-medium")} →{" "}
+          {renderDec(w7bTruth, w7b.combinations.ranking.rubric_auc_great_model, "text-accent-brand font-semibold")}
         </p>
       </div>
     </PictureCard>
