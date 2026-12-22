@@ -4246,6 +4246,25 @@ async def archive_private_drafts(
     return await drafts.archive_batch(db, _label_owner(request), batch_id, force=force)
 
 
+@router.post("/label/drafts/{batch_id}/seal-manifest")
+async def seal_private_draft_manifest(
+    batch_id: str,
+    body: drafts.SealManifestRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db_rw),
+) -> dict[str, Any]:
+    """Write-once sealed pre-offer manifest for a private draft wave (#16355)."""
+    from app.routes.admin_utils import account_access_level
+
+    if account_access_level(request) is not None:
+        drafts._require(_label_owner(request))
+    else:
+        _check_admin_secret(request=request, allow_account=False)
+    response.headers.update(drafts.PRIVATE)
+    return await drafts.seal_manifest(db, batch_id, body)
+
+
 @router.post("/label/guess-ideas")
 async def assign_guess_ideas(
     request: Request,
@@ -5984,6 +6003,7 @@ async def export_unified_label_answers_with_keys(
     request: Request,
     grader: str | None = Query(None, max_length=120),
     batch_id: str | None = Query(None, max_length=120),
+    include_sealed_manifest: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     response: Response = None,
 ) -> dict[str, Any]:
@@ -5998,7 +6018,12 @@ async def export_unified_label_answers_with_keys(
     if response is not None:
         response.headers.update(drafts.PRIVATE)
     if isinstance(batch_id, str) and batch_id.startswith(drafts.PREFIX):
-        return await drafts.export(db, request, batch_id)
+        return await drafts.export(
+            db,
+            request,
+            batch_id,
+            include_sealed_manifest=include_sealed_manifest is True,
+        )
     stmt = select(RankingGrade).where(RankingGrade.surface.in_(LABEL_SURFACES))
     clean_grader = str(grader or "").strip() or None
     clean_batch = str(batch_id or "").strip() or None
@@ -6088,6 +6113,7 @@ async def export_unified_label_answers_with_keys(
             if (r.surface == SURFACE_LABEL_OUTSIDE_100 or bspec.get("surface") == SURFACE_LABEL_OUTSIDE_100)
             else None
         )
+        graded_iso = drafts.to_utc_iso(r.graded_at)
         entry: dict[str, Any] = {
             "set": sid,
             "item_key": ikey,
@@ -6095,7 +6121,13 @@ async def export_unified_label_answers_with_keys(
             "note": str(r.note) if getattr(r, "note", None) else None,
             "time": r.graded_at.isoformat() if r.graded_at else None,
             "grader": str(r.grader or ""),
+            "answered_at": graded_iso,
+            "first_answered_at": graded_iso,
+            "first_shown_at": None,
+            "grader_hash": drafts.anonymized_grader_hash(r.grader),
         }
+        if include_sealed_manifest is True:
+            entry["provenance_verified"] = False
         # Only explicit, practice-filtered single-market reads need a wording check.
         if clean_batch == sid and (
             sid == FUN_BASELINE
@@ -6116,11 +6148,14 @@ async def export_unified_label_answers_with_keys(
             deduped_indices[dedupe_key] = len(exported)
             exported.append(entry)
 
-    return {
+    out: dict[str, Any] = {
         "grader": clean_grader,
         "batch_id": clean_batch,
         "count": len(exported),
         "rows": exported,
     }
+    if include_sealed_manifest is True:
+        out["sealed_manifests"] = {}
+    return out
 
 

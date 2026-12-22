@@ -189,7 +189,10 @@ async def test_import_to_all_88_answers_and_private_join(setup):
     async with client(READ) as c:
         res = await c.get(EXPORT)
         assert res.status_code == 200 and "no-store" in res.headers["cache-control"]
-        assert res.json()["rows"] == [
+        assert [
+            {k: row[k] for k in ("set", "draft_id", "item_key", "answer")}
+            for row in res.json()["rows"]
+        ] == [
             dict(
                 set=BATCH,
                 draft_id=f"tree-{i}",
@@ -198,6 +201,10 @@ async def test_import_to_all_88_answers_and_private_join(setup):
             )
             for i in range(88)
         ]
+        for row in res.json()["rows"]:
+            assert row["answered_at"] and row["first_answered_at"]
+            assert row["first_shown_at"]
+            assert row["grader_hash"].startswith("grader:") and len(row["grader_hash"]) == 19
         assert BATCH not in (await c.get(ROOT + "/answers-export")).text
 
 

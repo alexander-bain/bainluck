@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
-from typing import Any, Literal
+import logging
+import re
+from datetime import datetime, timezone
+from typing import Any, Literal, Mapping
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -15,16 +19,23 @@ from app.routes import admin_utils
 from app.services import cu_label_inbox as inbox
 from app.utils import game_cards_label_batch as game
 from app.utils import unified_labeling as labels
-from app.utils.durable_state import DurableEnvelope, generation_for
+from app.utils.durable_state import DurableEnvelope, checksum_payload, generation_for
 from app.utils.label_inbox_order import DRAFTS as PREFIX
 from app.utils.ranking_grade_card import build_ranking_grade
+
+logger = logging.getLogger(__name__)
 
 SURFACE = "label_private_draft"
 VERSION = "private-drafts/v1"
 ARCHIVE_VERSION = "private-drafts-archive/v1"
+SEALED_MANIFEST_VERSION = "private-drafts-sealed-manifest/v1"
+FIRST_SHOWN_VERSION = "private-drafts-first-shown/v1"
 ARCHIVE_BATCH_SIZE = 50
 PRIVATE = {"Cache-Control": "private, no-store"}
 MAX_BYTES = 1024 * 1024
+_FIRST_SHOWN_MAX_CAS_RETRIES = 3
+_BATCH_ID_RE = re.compile(r"^label-drafts-[a-z0-9][a-z0-9_-]{0,49}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class _Input(BaseModel):
@@ -79,6 +90,79 @@ class Batch(_Input):
     drafts: list[Draft] = Field(min_length=1, max_length=500)
 
 
+class SealedManifestItem(_Input):
+    item_key: str = Field(min_length=1, max_length=120)
+    arm: str = Field(min_length=1, max_length=80)
+    generator_family: str = Field(min_length=1, max_length=80)
+    atom_ids: list[str] = Field(default_factory=list, max_length=64)
+    story_cluster_ids: list[str] = Field(default_factory=list, max_length=64)
+    frozen_scores: dict[str, Any] = Field(default_factory=dict)
+
+
+class SealManifestRequest(_Input):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=False)
+    snapshot_id: str = Field(min_length=1, max_length=120)
+    manifest_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    is_historical_backfill: bool = False
+    frozen_at: str | None = Field(None, max_length=64)
+    items: dict[str, SealedManifestItem] = Field(min_length=1, max_length=500)
+
+
+def anonymized_grader_hash(grader: str | None) -> str:
+    """Deterministic non-PII ``grader:<12-hex-sha256>`` identifier."""
+    raw = str(grader or "").strip().lower()
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return f"grader:{digest}"
+
+
+def parse_utc_datetime(value: datetime | str | None) -> datetime | None:
+    if isinstance(value, datetime):
+        return (
+            value.astimezone(timezone.utc)
+            if value.tzinfo is not None
+            else value.replace(tzinfo=timezone.utc)
+        )
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return (
+        parsed.astimezone(timezone.utc)
+        if parsed.tzinfo is not None
+        else parsed.replace(tzinfo=timezone.utc)
+    )
+
+
+def to_utc_iso(value: datetime | str | None) -> str | None:
+    parsed = parse_utc_datetime(value)
+    return parsed.isoformat() if parsed is not None else None
+
+
+def is_provenance_verified(
+    *,
+    is_historical_backfill: bool,
+    frozen_at: datetime | str | None,
+    first_shown_at: datetime | str | None,
+    first_answered_at: datetime | str | None,
+) -> bool:
+    """Return True only for live manifests with ``frozen_at < first_shown_at <= first_answered_at``."""
+    if type(is_historical_backfill) is not bool or is_historical_backfill is not False:
+        return False
+    f_dt = parse_utc_datetime(frozen_at)
+    s_dt = parse_utc_datetime(first_shown_at)
+    a_dt = parse_utc_datetime(first_answered_at)
+    if f_dt is None or s_dt is None or a_dt is None:
+        return False
+    return f_dt < s_dt <= a_dt
+
+
 def designated(uid: int) -> bool:
     # The existing built-in owner is narrower than the configurable roles.
     return admin_utils.DEFAULT_ADMIN_USER_IDS == {uid}
@@ -102,6 +186,14 @@ def _identity(uid: int) -> str:
 
 def _archive_identity(uid: int) -> str:
     return f"label-drafts-archive:{uid}"
+
+
+def _sealed_manifest_identity(uid: int, batch_id: str) -> str:
+    return f"label-drafts-sealed:{uid}:{batch_id}"
+
+
+def _first_shown_identity(uid: int, batch_id: str) -> str:
+    return f"label-drafts-first-shown:{uid}:{batch_id}"
 
 
 async def _lock(db: AsyncSession, uid: int) -> None:
@@ -153,6 +245,219 @@ async def _load_archive(db: AsyncSession, uid: int) -> tuple[dict[str, dict], in
     ):
         raise HTTPException(503, "Private inbox unavailable.", headers=PRIVATE)
     return env.payload["archived"], result.generation
+
+
+async def _load_sealed_manifest(
+    db: AsyncSession, uid: int, batch_id: str
+) -> dict[str, Any] | None:
+    identity = _sealed_manifest_identity(uid, batch_id)
+    result = await inbox.read_snapshot(
+        db, identity, expected_version=SEALED_MANIFEST_VERSION, max_age_s=float("inf")
+    )
+    if result.missing:
+        return None
+    env = result.envelope
+    if (
+        not result.ok
+        or env is None
+        or env.identity != identity
+        or not isinstance(env.payload, dict)
+    ):
+        raise HTTPException(503, "Sealed manifest unavailable.", headers=PRIVATE)
+    return env.payload
+
+
+async def _load_first_shown(
+    db: AsyncSession, uid: int, batch_id: str
+) -> tuple[dict[str, str], int | None]:
+    identity = _first_shown_identity(uid, batch_id)
+    result = await inbox.read_snapshot(
+        db, identity, expected_version=FIRST_SHOWN_VERSION, max_age_s=float("inf")
+    )
+    if result.missing:
+        return {}, None
+    env = result.envelope
+    if (
+        not result.ok
+        or env is None
+        or env.identity != identity
+        or not isinstance(env.payload, dict)
+        or not isinstance(env.payload.get("items"), dict)
+    ):
+        raise HTTPException(503, "First-shown state unavailable.", headers=PRIVATE)
+    return dict(env.payload["items"]), result.generation
+
+
+async def _record_first_shown(
+    db: AsyncSession, uid: int, batch_id: str, item_keys: list[str]
+) -> None:
+    """Write-once server UTC stamp for each item the first time it is served to the grader."""
+    ordered_keys = [k for k in dict.fromkeys(item_keys) if k]
+    if not ordered_keys:
+        return
+    identity = _first_shown_identity(uid, batch_id)
+    for _ in range(_FIRST_SHOWN_MAX_CAS_RETRIES):
+        try:
+            shown_map, gen = await _load_first_shown(db, uid, batch_id)
+        except HTTPException:
+            logger.warning(
+                "Could not read first-shown state for %s; serving cards without update.",
+                batch_id,
+            )
+            return
+        missing = [k for k in ordered_keys if k not in shown_map]
+        if not missing:
+            return
+        now = inbox.utc_now()
+        stamp = to_utc_iso(now)
+        updated = {**shown_map, **{k: stamp for k in missing}}
+        env = DurableEnvelope.build(
+            identity=identity,
+            schema_version=FIRST_SHOWN_VERSION,
+            source="labeling",
+            generation=max((gen or 0) + 1, generation_for(now)),
+            generated_at=now,
+            payload={"batch_id": batch_id, "items": updated},
+        )
+        saved = await inbox.publish_cas_snapshot_in_txn(
+            db, env, expected_generation=gen
+        )
+        if saved["status"] == "ok":
+            await inbox.commit_answer(db)
+            return
+        if saved["status"] != "cas-miss":
+            logger.warning(
+                "First-shown CAS write failed for %s (%s); continuing.",
+                batch_id,
+                saved.get("status"),
+            )
+            return
+
+
+async def seal_manifest(
+    db: AsyncSession, batch_id: str, body: SealManifestRequest
+) -> dict[str, Any]:
+    """Write-once sealed pre-offer manifest stored in ``durable_state_snapshots``."""
+    if not _BATCH_ID_RE.match(batch_id):
+        raise HTTPException(422, "Invalid batch_id.", headers=PRIVATE)
+    uid = _owner()
+    await _lock(db, uid)
+
+    items_map: dict[str, dict[str, Any]] = {
+        draft_id: item.model_dump() for draft_id, item in body.items.items()
+    }
+    if body.is_historical_backfill:
+        hist_frozen = to_utc_iso(body.frozen_at)
+        if hist_frozen is None:
+            raise HTTPException(
+                422,
+                "Historical backfill requires a valid ISO-8601 frozen_at timestamp.",
+                headers=PRIVATE,
+            )
+        canonical_body: dict[str, Any] = {
+            "batch_id": batch_id,
+            "snapshot_id": body.snapshot_id,
+            "is_historical_backfill": True,
+            "frozen_at": hist_frozen,
+            "items": items_map,
+        }
+        frozen_at_iso = hist_frozen
+    else:
+        if body.frozen_at is not None:
+            raise HTTPException(
+                422,
+                "Live manifests cannot supply frozen_at; server stamps UTC time.",
+                headers=PRIVATE,
+            )
+        canonical_body = {
+            "batch_id": batch_id,
+            "snapshot_id": body.snapshot_id,
+            "is_historical_backfill": False,
+            "items": items_map,
+        }
+        frozen_at_iso = to_utc_iso(inbox.utc_now())
+
+    manifest_sha256 = (
+        body.manifest_sha256
+        if body.manifest_sha256 is not None
+        else checksum_payload(canonical_body)
+    )
+    if not _SHA256_RE.match(manifest_sha256):
+        raise HTTPException(422, "Invalid manifest_sha256.", headers=PRIVATE)
+
+    existing = await _load_sealed_manifest(db, uid, batch_id)
+    if existing is not None:
+        same_digest = existing.get("manifest_sha256") == manifest_sha256
+        same_snapshot = existing.get("snapshot_id") == body.snapshot_id
+        same_hist = existing.get("is_historical_backfill") is body.is_historical_backfill
+        same_items = existing.get("items") == items_map
+        same_frozen = (
+            (not body.is_historical_backfill)
+            or (existing.get("frozen_at") == frozen_at_iso)
+        )
+        if same_digest and same_snapshot and same_hist and same_items and same_frozen:
+            return {
+                "batch_id": batch_id,
+                "snapshot_id": existing["snapshot_id"],
+                "manifest_sha256": existing["manifest_sha256"],
+                "frozen_at": existing["frozen_at"],
+                "is_historical_backfill": existing["is_historical_backfill"],
+                "item_count": len(existing.get("items") or {}),
+                "already_sealed": True,
+            }
+        raise HTTPException(
+            409,
+            "Sealed manifest already exists with a different digest.",
+            headers=PRIVATE,
+        )
+
+    if not body.is_historical_backfill:
+        saved_answers = await _any_saved_grade_count(db, batch_id)
+        if saved_answers > 0:
+            raise HTTPException(
+                409,
+                "Cannot seal a live manifest after answers exist.",
+                headers=PRIVATE,
+            )
+
+    now = inbox.utc_now()
+    if frozen_at_iso is None:
+        frozen_at_iso = to_utc_iso(now)
+    manifest_payload: dict[str, Any] = {
+        "batch_id": batch_id,
+        "snapshot_id": body.snapshot_id,
+        "manifest_sha256": manifest_sha256,
+        "frozen_at": frozen_at_iso,
+        "is_historical_backfill": bool(body.is_historical_backfill),
+        "items": items_map,
+    }
+    env = DurableEnvelope.build(
+        identity=_sealed_manifest_identity(uid, batch_id),
+        schema_version=SEALED_MANIFEST_VERSION,
+        source="labeling",
+        generation=generation_for(now),
+        generated_at=now,
+        payload=manifest_payload,
+    )
+    saved = await inbox.publish_cas_snapshot_in_txn(
+        db, env, expected_generation=None
+    )
+    if saved["status"] != "ok":
+        raise HTTPException(
+            409 if saved["status"] == "cas-miss" else 503,
+            "Sealed manifest already exists." if saved["status"] == "cas-miss" else "Sealed manifest not saved.",
+            headers=PRIVATE,
+        )
+    await inbox.commit_answer(db)
+    return {
+        "batch_id": batch_id,
+        "snapshot_id": body.snapshot_id,
+        "manifest_sha256": manifest_sha256,
+        "frozen_at": frozen_at_iso,
+        "is_historical_backfill": bool(body.is_historical_backfill),
+        "item_count": len(items_map),
+        "already_sealed": False,
+    }
 
 
 def _spec(batch: str, items: list[dict]) -> dict:
@@ -499,6 +804,13 @@ async def detail(
             include_completed=include_completed,
             spec_override=spec,
         )
+        served_keys = [
+            str(it["item_key"])
+            for it in payload.get("items") or ()
+            if isinstance(it, Mapping) and it.get("item_key")
+        ]
+        if served_keys:
+            await _record_first_shown(db, uid, batch, served_keys)
     if batch in archived:
         payload["archived"] = True
     return payload
@@ -579,7 +891,13 @@ async def submit(db: AsyncSession, uid: int, body: Any) -> dict:
     )
 
 
-async def export(db: AsyncSession, request: Request, batch: str) -> dict:
+async def export(
+    db: AsyncSession,
+    request: Request,
+    batch: str,
+    *,
+    include_sealed_manifest: bool = False,
+) -> dict:
     if admin_utils.account_access_level(request) is not None:
         uid, _ = admin_utils.require_owner_account(request)
         _require(uid)
@@ -590,9 +908,58 @@ async def export(db: AsyncSession, request: Request, batch: str) -> dict:
             raise HTTPException(403, "Private export.", headers=PRIVATE)
         uid = _owner()
     spec, grades = await _batch(db, uid, batch)
-    rows = [
-        dict(set=batch, item_key=key, draft_id=key, answer=grades[key]["grade"])
-        for item in spec["real_items"]
-        if (key := item["item_key"]) in grades
-    ]
-    return {"batch_id": batch, "count": len(rows), "rows": rows}
+    shown_map, _ = await _load_first_shown(db, uid, batch)
+    manifest: dict[str, Any] | None = None
+    if include_sealed_manifest:
+        manifest = await _load_sealed_manifest(db, uid, batch)
+    rows: list[dict[str, Any]] = []
+    for item in spec["real_items"]:
+        key = item["item_key"]
+        if key not in grades:
+            continue
+        grade_row = grades[key]
+        first_answered_iso = to_utc_iso(grade_row.get("graded_at"))
+        answered_iso = to_utc_iso(grade_row.get("answered_at")) or first_answered_iso
+        first_shown_iso = to_utc_iso(shown_map.get(key))
+        entry: dict[str, Any] = {
+            "set": batch,
+            "item_key": key,
+            "draft_id": key,
+            "answer": grade_row["grade"],
+            "answered_at": answered_iso,
+            "first_answered_at": first_answered_iso,
+            "first_shown_at": first_shown_iso,
+            "grader_hash": anonymized_grader_hash(grade_row.get("grader")),
+        }
+        if include_sealed_manifest:
+            entry["provenance_verified"] = (
+                is_provenance_verified(
+                    is_historical_backfill=bool(manifest.get("is_historical_backfill")),
+                    frozen_at=manifest.get("frozen_at"),
+                    first_shown_at=first_shown_iso,
+                    first_answered_at=first_answered_iso,
+                )
+                if manifest is not None
+                else False
+            )
+        rows.append(entry)
+    out: dict[str, Any] = {"batch_id": batch, "count": len(rows), "rows": rows}
+    if include_sealed_manifest:
+        sealed_manifests: dict[str, Any] = {}
+        if manifest is not None:
+            batch_verified = (
+                bool(rows)
+                and manifest.get("is_historical_backfill") is False
+                and all(r.get("provenance_verified") is True for r in rows)
+            )
+            sealed_manifests[batch] = {
+                "batch_id": batch,
+                "snapshot_id": manifest.get("snapshot_id"),
+                "manifest_sha256": manifest.get("manifest_sha256"),
+                "frozen_at": manifest.get("frozen_at"),
+                "is_historical_backfill": manifest.get("is_historical_backfill"),
+                "items": manifest.get("items") or {},
+                "provenance_verified": batch_verified,
+            }
+        out["sealed_manifests"] = sealed_manifests
+    return out

@@ -1,0 +1,422 @@
+"""Tests for #16355: write-once sealed pre-offer manifests, first_shown_at, and export."""
+
+from __future__ import annotations
+
+import hashlib
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from app.main import app
+from app.models.models import RankingGrade
+from app.routes import admin_ranking_eval as routes, admin_utils
+from app.services import private_card_drafts as drafts
+from app.utils.durable_state import EnvelopeRead
+from tests.test_daily_real_card_label_set_14562 import _install_auth_and_db, _setup_db
+
+ROOT = "/api/admin/ranking/label"
+IMPORT = ROOT + "/drafts/import"
+BATCH = "label-drafts-vault16355"
+SEAL = ROOT + "/drafts/" + BATCH + "/seal-manifest"
+DETAIL = ROOT + "/batch/" + BATCH
+LIST = ROOT + "/batches?cu_inbox=1&fun_compare=1"
+SUMMARY = ROOT + "/summary?batch_id=" + BATCH
+EXPORT = ROOT + "/answers-export?batch_id=" + BATCH
+EXPORT_SEALED = EXPORT + "&include_sealed_manifest=true"
+WRITE = ROOT + "/answers"
+ADMIN = "invented-write-" + "x" * 32
+READ = "invented-read-" + "a" * 32
+
+T0 = datetime(2025, 11, 10, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _invented_batch(n: int = 2, batch_id: str = BATCH) -> dict:
+    return {
+        "batch_id": batch_id,
+        "drafts": [
+            {
+                "draft_id": f"vault-{i}",
+                "card": {
+                    "prompt_text": f"Will synthetic harbor event {i} happen?",
+                    "sub_text": "",
+                    "category": "culture",
+                    "preview_rows": [],
+                },
+            }
+            for i in range(n)
+        ],
+    }
+
+
+def _invented_manifest(
+    *,
+    snapshot_id: str = "snap-16355-a",
+    is_historical_backfill: bool = False,
+    frozen_at: str | None = None,
+    manifest_sha256: str | None = None,
+    arm: str = "arm_alpha",
+) -> dict:
+    payload: dict = {
+        "snapshot_id": snapshot_id,
+        "is_historical_backfill": is_historical_backfill,
+        "items": {
+            "vault-0": {
+                "item_key": "vault-0",
+                "arm": arm,
+                "generator_family": "gen_family_one",
+                "atom_ids": ["atom-001"],
+                "story_cluster_ids": ["cluster-001"],
+                "frozen_scores": {"e1": 0.72, "rank": 1},
+            },
+            "vault-1": {
+                "item_key": "vault-1",
+                "arm": "arm_beta",
+                "generator_family": "gen_family_two",
+                "atom_ids": ["atom-002"],
+                "story_cluster_ids": ["cluster-002"],
+                "frozen_scores": {"e1": 0.64, "rank": 2},
+            },
+        },
+    }
+    if frozen_at is not None:
+        payload["frozen_at"] = frozen_at
+    if manifest_sha256 is not None:
+        payload["manifest_sha256"] = manifest_sha256
+    return payload
+
+
+def _client(role: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"Authorization": "Bearer " + role},
+    )
+
+
+@pytest.fixture
+def env(monkeypatch):
+    db, owner, ordinary, other = _setup_db()
+    other.access_level = "admin"
+    db.commit()
+    _install_auth_and_db(monkeypatch, db, {"o": owner, "h": ordinary, "a": other})
+    monkeypatch.setenv("ADMIN_TOKEN", ADMIN)
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", READ)
+    monkeypatch.setattr(admin_utils, "DEFAULT_ADMIN_USER_IDS", {owner.id})
+    monkeypatch.setattr(
+        routes.discover_round, "answered_between", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        routes.choice_service,
+        "read_snapshot",
+        AsyncMock(return_value=EnvelopeRead("missing", "durable")),
+    )
+    clock = {"now": T0}
+    state: dict = {}
+
+    def _now() -> datetime:
+        return clock["now"]
+
+    async def _get(_, identity, **kw):
+        if identity not in state:
+            return EnvelopeRead("missing", "durable")
+        return EnvelopeRead("ok", "durable", envelope=state[identity])
+
+    async def _save(_, envelope, *, expected_generation):
+        assert envelope.source == "labeling"
+        current = state[envelope.identity].generation if envelope.identity in state else None
+        if expected_generation != current:
+            return {"status": "cas-miss"}
+        state[envelope.identity] = envelope
+        return {"status": "ok"}
+
+    monkeypatch.setattr(drafts.inbox, "utc_now", _now)
+    monkeypatch.setattr(drafts.inbox, "read_snapshot", _get)
+    monkeypatch.setattr(drafts.inbox, "publish_cas_snapshot_in_txn", _save)
+    routes._reset_label_l1_caches_for_tests()
+    try:
+        yield db, state, clock, owner
+    finally:
+        routes._reset_label_l1_caches_for_tests()
+        app.dependency_overrides.clear()
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_seal_manifest_write_once_idempotent_and_auth_guards(env):
+    _db, _state, clock, _owner = env
+    async with _client(ADMIN) as c:
+        assert (await c.post(IMPORT, json=_invented_batch())).status_code == 200
+
+    # Unauthorized roles refused with 403.
+    for role in (READ, "h", "a", "unknown"):
+        async with _client(role) as c:
+            res = await c.post(SEAL, json=_invented_manifest())
+            assert res.status_code == 403
+
+    # Live seal rejects client-supplied frozen_at.
+    async with _client(ADMIN) as c:
+        bad = await c.post(
+            SEAL, json=_invented_manifest(frozen_at="2025-11-01T00:00:00+00:00")
+        )
+        assert bad.status_code == 422
+
+    # First live seal succeeds with server-stamped UTC frozen_at.
+    clock["now"] = T0
+    manifest = _invented_manifest()
+    async with _client(ADMIN) as c:
+        first = await c.post(SEAL, json=manifest)
+        assert first.status_code == 200, first.text
+        first_body = first.json()
+        assert first_body["batch_id"] == BATCH
+        assert first_body["frozen_at"] == T0.isoformat()
+        assert first_body["is_historical_backfill"] is False
+        assert first_body["already_sealed"] is False
+        assert len(first_body["manifest_sha256"]) == 64
+
+    # Idempotent retry at a later clock returns 200 with the original frozen_at.
+    clock["now"] = T0 + timedelta(minutes=5)
+    async with _client("o") as c:
+        retry = await c.post(SEAL, json=manifest)
+        assert retry.status_code == 200
+        retry_body = retry.json()
+        assert retry_body["already_sealed"] is True
+        assert retry_body["manifest_sha256"] == first_body["manifest_sha256"]
+        assert retry_body["frozen_at"] == T0.isoformat()
+
+    # Different digest, modified items, or different snapshot_id rejected with 409.
+    async with _client(ADMIN) as c:
+        diff_sha = await c.post(
+            SEAL, json=_invented_manifest(manifest_sha256="b" * 64)
+        )
+        assert diff_sha.status_code == 409
+        diff_arm = await c.post(SEAL, json=_invented_manifest(arm="arm_changed"))
+        assert diff_arm.status_code == 409
+        diff_snap = await c.post(
+            SEAL, json=_invented_manifest(snapshot_id="snap-other")
+        )
+        assert diff_snap.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_live_seal_refused_after_answers_and_no_grader_leakage(env):
+    db, _state, clock, owner = env
+    async with _client(ADMIN) as c:
+        assert (await c.post(IMPORT, json=_invented_batch())).status_code == 200
+
+    # Grade one item first.
+    clock["now"] = T0 + timedelta(minutes=1)
+    async with _client("o") as c:
+        assert (
+            await c.post(
+                WRITE,
+                json={
+                    "batch_id": BATCH,
+                    "item_key": "vault-0",
+                    "position": 1,
+                    "answer": "keep",
+                },
+            )
+        ).status_code == 200
+
+    # Live seal after answers must fail closed with 409.
+    async with _client(ADMIN) as c:
+        res = await c.post(SEAL, json=_invented_manifest())
+        assert res.status_code == 409
+
+    # Historical backfill is allowed after answers, preserves explicit historical frozen_at.
+    hist_ts = "2025-10-01T08:00:00+00:00"
+    async with _client(ADMIN) as c:
+        hist = await c.post(
+            SEAL,
+            json=_invented_manifest(
+                is_historical_backfill=True, frozen_at=hist_ts
+            ),
+        )
+        assert hist.status_code == 200, hist.text
+        hist_body = hist.json()
+        assert hist_body["is_historical_backfill"] is True
+        assert hist_body["frozen_at"] == hist_ts
+
+    # Zero leakage of sealed fields on grader-facing endpoints or default export.
+    forbidden = (
+        "sealed_manifest",
+        "arm_alpha",
+        "arm_beta",
+        "gen_family_one",
+        "atom-001",
+        "cluster-001",
+        "frozen_scores",
+        hist_body["manifest_sha256"],
+    )
+    async with _client("o") as c:
+        for url in (LIST, DETAIL, SUMMARY, EXPORT):
+            r = await c.get(url)
+            assert r.status_code == 200
+            for marker in forbidden:
+                assert marker not in r.text, f"Leaked {marker!r} on {url}"
+
+    # Read-only token with include_sealed_manifest=true sees historical honesty flag.
+    async with _client(READ) as c:
+        exp = await c.get(EXPORT_SEALED)
+        assert exp.status_code == 200
+        body = exp.json()
+        assert body["sealed_manifests"][BATCH]["is_historical_backfill"] is True
+        assert body["sealed_manifests"][BATCH]["frozen_at"] == hist_ts
+        assert body["sealed_manifests"][BATCH]["provenance_verified"] is False
+        assert body["rows"][0]["provenance_verified"] is False
+        expected_hash = (
+            "grader:"
+            + hashlib.sha256(f"user:{owner.id}".encode("utf-8")).hexdigest()[:12]
+        )
+        assert body["rows"][0]["grader_hash"] == expected_hash
+        assert db.query(RankingGrade).count() == 1
+
+
+@pytest.mark.asyncio
+async def test_first_shown_at_write_once_and_provenance_verified_end_to_end(env):
+    db, state, clock, owner = env
+    async with _client(ADMIN) as c:
+        assert (await c.post(IMPORT, json=_invented_batch())).status_code == 200
+        clock["now"] = T0
+        sealed = await c.post(SEAL, json=_invented_manifest())
+        assert sealed.status_code == 200
+        sealed_sha = sealed.json()["manifest_sha256"]
+
+    # Summary does NOT stamp first_shown_at.
+    clock["now"] = T0 + timedelta(seconds=10)
+    async with _client("o") as c:
+        assert (await c.get(SUMMARY)).status_code == 200
+    assert drafts._first_shown_identity(owner.id, BATCH) not in state
+
+    # First card serve stamps immutable first_shown_at at T0 + 30s.
+    first_shown_ts = T0 + timedelta(seconds=30)
+    clock["now"] = first_shown_ts
+    async with _client("o") as c:
+        detail_res = await c.get(DETAIL)
+        assert detail_res.status_code == 200
+        assert "manifest_sha256" not in detail_res.text
+        assert "first_shown_at" not in detail_res.text
+
+    # Repeat card serve at T0 + 120s must NOT overwrite first_shown_at.
+    clock["now"] = T0 + timedelta(seconds=120)
+    async with _client("o") as c:
+        assert (await c.get(DETAIL)).status_code == 200
+
+    # Grade both items at T0 + 180s (after first_shown_at).
+    answered_ts = T0 + timedelta(seconds=180)
+    clock["now"] = answered_ts
+    async with _client("o") as c:
+        for i, ans in enumerate(("great", "keep")):
+            assert (
+                await c.post(
+                    WRITE,
+                    json={
+                        "batch_id": BATCH,
+                        "item_key": f"vault-{i}",
+                        "position": i + 1,
+                        "answer": ans,
+                    },
+                )
+            ).status_code == 200
+    # Pin graded_at deterministically in sqlite test DB.
+    for row in db.query(RankingGrade).all():
+        row.graded_at = answered_ts
+    db.commit()
+
+    # Export with ADMIN_READONLY_TOKEN & include_sealed_manifest=true verifies provenance.
+    async with _client(READ) as c:
+        default_exp = await c.get(EXPORT)
+        assert default_exp.status_code == 200
+        assert "sealed_manifests" not in default_exp.json()
+        assert default_exp.json()["rows"][0]["first_shown_at"] == first_shown_ts.isoformat()
+
+        full_exp = await c.get(EXPORT_SEALED)
+        assert full_exp.status_code == 200
+        data = full_exp.json()
+        sm = data["sealed_manifests"][BATCH]
+        assert sm["manifest_sha256"] == sealed_sha
+        assert sm["is_historical_backfill"] is False
+        assert sm["frozen_at"] == T0.isoformat()
+        assert sm["provenance_verified"] is True
+        expected_hash = (
+            "grader:"
+            + hashlib.sha256(f"user:{owner.id}".encode("utf-8")).hexdigest()[:12]
+        )
+        assert len(data["rows"]) == 2
+        for row in data["rows"]:
+            assert row["first_shown_at"] == first_shown_ts.isoformat()
+            assert row["first_answered_at"] == answered_ts.isoformat()
+            assert row["answered_at"] == answered_ts.isoformat()
+            assert row["grader_hash"] == expected_hash
+            assert row["provenance_verified"] is True
+
+        # Non-draft branch accepts include_sealed_manifest cleanly with empty map.
+        non_draft = await c.get(ROOT + "/answers-export?include_sealed_manifest=true")
+        assert non_draft.status_code == 200
+        assert non_draft.json()["sealed_manifests"] == {}
+
+
+@pytest.mark.asyncio
+async def test_first_shown_cas_retry_and_provenance_clock_violation(env, monkeypatch):
+    db, state, clock, owner = env
+    async with _client(ADMIN) as c:
+        assert (await c.post(IMPORT, json=_invented_batch(1))).status_code == 200
+        clock["now"] = T0
+        single_manifest = _invented_manifest()
+        single_manifest["items"] = {"vault-0": single_manifest["items"]["vault-0"]}
+        assert (await c.post(SEAL, json=single_manifest)).status_code == 200
+
+    # Simulate one transient cas-miss before succeeding.
+    orig_save = drafts.inbox.publish_cas_snapshot_in_txn
+    attempts = {"count": 0}
+
+    async def _flaky_save(session, envelope, *, expected_generation):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return {"status": "cas-miss"}
+        return await orig_save(session, envelope, expected_generation=expected_generation)
+
+    monkeypatch.setattr(drafts.inbox, "publish_cas_snapshot_in_txn", _flaky_save)
+    clock["now"] = T0 + timedelta(seconds=15)
+    async with _client("o") as c:
+        assert (await c.get(DETAIL)).status_code == 200
+    assert attempts["count"] == 2
+    assert drafts._first_shown_identity(owner.id, BATCH) in state
+
+    # Pure provenance ordering check: frozen_at < first_shown_at <= first_answered_at.
+    assert drafts.is_provenance_verified(
+        is_historical_backfill=False,
+        frozen_at=T0,
+        first_shown_at=T0 + timedelta(seconds=1),
+        first_answered_at=T0 + timedelta(seconds=1),
+    ) is True
+    assert drafts.is_provenance_verified(
+        is_historical_backfill=False,
+        frozen_at=T0,
+        first_shown_at=T0,
+        first_answered_at=T0 + timedelta(seconds=10),
+    ) is False
+    assert drafts.is_provenance_verified(
+        is_historical_backfill=False,
+        frozen_at=T0,
+        first_shown_at=T0 + timedelta(seconds=20),
+        first_answered_at=T0 + timedelta(seconds=10),
+    ) is False
+    assert drafts.is_provenance_verified(
+        is_historical_backfill=False,
+        frozen_at=T0,
+        first_shown_at=None,
+        first_answered_at=T0 + timedelta(seconds=10),
+    ) is False
+    assert drafts.is_provenance_verified(
+        is_historical_backfill=True,
+        frozen_at=T0 - timedelta(days=1),
+        first_shown_at=T0,
+        first_answered_at=T0 + timedelta(seconds=10),
+    ) is False
+    # Verify manifest items stored cleanly without mutating caller payload.
+    assert deepcopy(single_manifest["items"]["vault-0"]["arm"]) == "arm_alpha"
+    assert db.query(RankingGrade).count() == 0
