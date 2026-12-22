@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import itertools
 import math
+import random
 
 import pytest
 
@@ -30,6 +32,7 @@ FORBIDDEN_PII_KEYS = {
     "author_id",
     "voter_id",
     "rater_id",
+    "evidence_id",
 }
 
 
@@ -433,3 +436,229 @@ class TestPrivacyAndFeatureDict:
         )
         assert arena.consensus_weight == 0.0
         assert arena.bradley_terry_score is None
+
+
+class TestChecker7930377098Regressions:
+    """Explicit regression tests for all 4 Checker 7930377098 findings."""
+
+    @pytest.mark.parametrize(
+        "card_field,arena_field,expected_flag",
+        [
+            ("confusing", "confusing_wording_tags", "clarify_wording"),
+            ("unknown_subject", "too_niche_tags", "drop_niche_subject"),
+            ("too_obvious", "too_obvious_tags", "avoid_obvious"),
+        ],
+    )
+    def test_single_extra_complaint_never_removes_warning_both_directions(
+        self,
+        card_field: str,
+        arena_field: str,
+        expected_flag: str,
+    ):
+        # Forward: card alone triggers flag (2/8); adding 1 Arena tag on 92 wins keeps it.
+        base_fwd = build_behavioral_taste_profile(
+            "item:fwd-base",
+            "mixed",
+            card_ratings=GameCardRatingCounts(**{"down": 8, card_field: 2}),
+            arena=ArenaDuelCounts(wins=92),
+        )
+        plus_fwd = build_behavioral_taste_profile(
+            "item:fwd-plus",
+            "mixed",
+            card_ratings=GameCardRatingCounts(**{"down": 8, card_field: 2}),
+            arena=ArenaDuelCounts(**{"wins": 92, arena_field: 1}),
+        )
+        assert expected_flag in base_fwd.writer_prompt_flags
+        assert expected_flag in plus_fwd.writer_prompt_flags
+
+        # Reverse: Arena alone triggers flag (2/8); adding 1 card tag on 92 downs keeps it.
+        base_rev = build_behavioral_taste_profile(
+            "item:rev-base",
+            "mixed",
+            card_ratings=GameCardRatingCounts(down=92),
+            arena=ArenaDuelCounts(**{"wins": 8, arena_field: 2}),
+        )
+        plus_rev = build_behavioral_taste_profile(
+            "item:rev-plus",
+            "mixed",
+            card_ratings=GameCardRatingCounts(**{"down": 92, card_field: 1}),
+            arena=ArenaDuelCounts(**{"wins": 8, arena_field: 2}),
+        )
+        assert expected_flag in base_rev.writer_prompt_flags
+        assert expected_flag in plus_rev.writer_prompt_flags
+
+    def test_pooled_cross_stream_warning_fires_when_combined_meets_threshold(self):
+        profile = build_behavioral_taste_profile(
+            "item:pooled",
+            "mixed",
+            card_ratings=GameCardRatingCounts(down=4, confusing=1),
+            arena=ArenaDuelCounts(wins=4, confusing_wording_tags=1),
+        )
+        assert "clarify_wording" in profile.writer_prompt_flags
+
+    def test_overlapping_discover_actions_preserve_dismiss_rate_and_flag(self):
+        base = build_behavioral_taste_profile(
+            "mkt:overlap-base",
+            "discover_market",
+            discover=DiscoverInteractionCounts(impressions=10, likes=5, dismisses=5),
+        )
+        with_clicks = build_behavioral_taste_profile(
+            "mkt:overlap-clicks",
+            "discover_market",
+            discover=DiscoverInteractionCounts(
+                impressions=10,
+                likes=5,
+                dismisses=5,
+                detail_clicks=7,
+                pins=4,
+            ),
+        )
+        assert math.isclose(base.discover_dismiss_rate, 0.5, abs_tol=1e-12)
+        assert math.isclose(with_clicks.discover_dismiss_rate, 0.5, abs_tol=1e-12)
+        assert "avoid_boring" in base.writer_prompt_flags
+        assert "avoid_boring" in with_clicks.writer_prompt_flags
+
+    def test_both_dull_keeps_craft_exact_neutral_and_counts_each_duel_once(self):
+        edges = [ArenaDuelEdge("A", "B", "both_dull") for _ in range(10)]
+        agg = aggregate_arena_duel_counts(edges)
+        for key in ("A", "B"):
+            profile = build_behavioral_taste_profile(key, "arena_item", arena=agg[key])
+            assert profile.craft_score == 0.5
+            assert profile.craft_n_eff == 0.0
+            assert math.isclose(profile.arena_n_eff, 10.0, abs_tol=1e-12)
+            assert math.isclose(profile.n_eff, 10.0, abs_tol=1e-12)
+            assert profile.interest_score < 0.5
+            assert profile.taste_score < 0.5
+
+        great_edges = [ArenaDuelEdge("A", "B", "both_great") for _ in range(10)]
+        great_agg = aggregate_arena_duel_counts(great_edges)
+        great_profile = build_behavioral_taste_profile(
+            "A", "arena_item", arena=great_agg["A"]
+        )
+        assert math.isclose(great_profile.arena_n_eff, 10.0, abs_tol=1e-12)
+        assert great_profile.craft_score > 0.5
+
+    def test_weighted_edges_invariant_under_splitting_and_evidence_dedup(self):
+        one_heavy = [ArenaDuelEdge("A", "B", "a_better", weight=1.0)]
+        hundred_light = [
+            ArenaDuelEdge("A", "B", "a_better", weight=0.01) for _ in range(100)
+        ]
+        agg_one = aggregate_arena_duel_counts(one_heavy)
+        agg_hundred = aggregate_arena_duel_counts(hundred_light)
+
+        p_one = build_behavioral_taste_profile("A", "arena_item", arena=agg_one["A"])
+        p_hundred = build_behavioral_taste_profile(
+            "A", "arena_item", arena=agg_hundred["A"]
+        )
+
+        assert math.isclose(
+            agg_one["A"].bradley_terry_score or 0.0,
+            agg_hundred["A"].bradley_terry_score or 0.0,
+            abs_tol=1e-12,
+        )
+        assert math.isclose(p_one.n_eff, 1.0, abs_tol=1e-12)
+        assert math.isclose(p_hundred.n_eff, 1.0, abs_tol=1e-12)
+        assert math.isclose(p_one.confidence, 0.0625, abs_tol=1e-12)
+        assert math.isclose(p_hundred.confidence, 0.0625, abs_tol=1e-12)
+        assert math.isclose(
+            rank_taste_adjustment(p_one),
+            rank_taste_adjustment(p_hundred),
+            abs_tol=1e-12,
+        )
+
+        # Duplicate evidence_id collapses replays to a single observation.
+        replayed = [
+            ArenaDuelEdge("A", "B", "a_better", weight=1.0, evidence_id="ev-42")
+            for _ in range(50)
+        ]
+        agg_replayed = aggregate_arena_duel_counts(replayed)
+        p_replayed = build_behavioral_taste_profile(
+            "A", "arena_item", arena=agg_replayed["A"]
+        )
+        assert math.isclose(p_replayed.n_eff, 1.0, abs_tol=1e-12)
+        assert math.isclose(p_replayed.confidence, 0.0625, abs_tol=1e-12)
+        assert "evidence_id" not in p_replayed.to_feature_dict()
+        assert "evidence_id" not in p_replayed.to_summary_dict()
+
+    def test_synthetic_4096_grid_finite_and_bounded(self):
+        # 4 * 4 * 4 * 4 * 4 * 4 = 4,096 profiles across all 3 streams.
+        card_ups = (0, 2, 10, 40)
+        card_downs = (0, 2, 10, 40)
+        disc_likes = (0, 1, 8, 30)
+        disc_dismisses = (0, 1, 8, 30)
+        arena_wins = (0, 1, 5, 20)
+        arena_dull = (0, 1, 5, 20)
+
+        checked = 0
+        for cu, cd, dl, dd, aw, ad in itertools.product(
+            card_ups, card_downs, disc_likes, disc_dismisses, arena_wins, arena_dull
+        ):
+            profile = build_behavioral_taste_profile(
+                f"grid:{checked}",
+                "mixed",
+                card_ratings=GameCardRatingCounts(
+                    up=cu,
+                    down=cd,
+                    confusing=cd // 2,
+                    not_interesting=cd - (cd // 2),
+                ),
+                discover=DiscoverInteractionCounts(
+                    likes=dl,
+                    dismisses=dd,
+                    detail_clicks=dl,
+                    impressions=dl + dd,
+                ),
+                arena=ArenaDuelCounts(wins=aw, ties=ad, dull_tags=ad),
+            )
+            feats = profile.to_feature_dict()
+            assert FORBIDDEN_PII_KEYS.isdisjoint(feats.keys())
+            assert 0.0 <= profile.taste_score <= 1.0
+            assert 0.0 <= profile.interest_score <= 1.0
+            assert 0.0 <= profile.craft_score <= 1.0
+            assert 0.0 <= profile.confidence <= 1.0
+            adj = rank_taste_adjustment(profile, max_delta=0.15)
+            assert -0.15 <= adj <= 0.15
+            assert all(
+                isinstance(v, float) and math.isfinite(v) for v in feats.values()
+            )
+            checked += 1
+
+        assert checked == 4096
+
+    def test_100_mirrored_reordered_bradley_terry_fits_match(self):
+        rng = random.Random(16311)
+        items = ["i0", "i1", "i2", "i3", "i4"]
+        outcomes = ("a_better", "b_better", "both_great", "both_dull", "tie")
+        flip = {
+            "a_better": "b_better",
+            "b_better": "a_better",
+            "both_great": "both_great",
+            "both_dull": "both_dull",
+            "tie": "tie",
+        }
+        for _ in range(100):
+            n_edges = rng.randint(1, 20)
+            edges = [
+                ArenaDuelEdge(
+                    item_a=(pair := rng.sample(items, 2))[0],
+                    item_b=pair[1],
+                    outcome=rng.choice(outcomes),
+                    weight=round(rng.uniform(0.1, 3.0), 3),
+                )
+                for _ in range(n_edges)
+            ]
+            mirrored = [
+                ArenaDuelEdge(
+                    item_a=e.item_b,
+                    item_b=e.item_a,
+                    outcome=flip[e.outcome],
+                    weight=e.weight,
+                )
+                for e in edges
+            ]
+            rng.shuffle(mirrored)
+            s_orig = fit_bradley_terry_scores(edges)
+            s_mir = fit_bradley_terry_scores(mirrored)
+            assert set(s_orig) == set(s_mir)
+            for key in s_orig:
+                assert math.isclose(s_orig[key], s_mir[key], abs_tol=1e-10)

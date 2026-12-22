@@ -110,6 +110,7 @@ _FORBIDDEN_OUTPUT_KEYS: frozenset[str] = frozenset(
         "author_id",
         "voter_id",
         "rater_id",
+        "evidence_id",
     }
 )
 
@@ -255,7 +256,15 @@ class GameCardRatingCounts:
 
 @dataclass(frozen=True)
 class DiscoverInteractionCounts:
-    """Aggregate crowd interaction counts for a Discover market or story."""
+    """Aggregate crowd interaction counts for a Discover market or story.
+
+    Overlap contract: ``likes`` and ``dismisses`` are treated as mutually
+    exclusive per impression, whereas ``pins`` and ``detail_clicks`` may occur
+    on the same impression as a like or dismiss. Consequently the minimum
+    number of unique impressions implied by the counts is
+    ``max(likes + dismisses, pins, detail_clicks)``, never the raw sum of all
+    four action counters.
+    """
 
     likes: int = 0
     pins: int = 0
@@ -284,45 +293,54 @@ class DiscoverInteractionCounts:
 
 @dataclass(frozen=True)
 class ArenaDuelCounts:
-    """Aggregate Taste Arena pairwise duel counts and verdict tags."""
+    """Aggregate Taste Arena pairwise duel counts and verdict tags.
 
-    wins: int = 0
-    losses: int = 0
-    ties: int = 0
-    great_tags: int = 0
-    keep_tags: int = 0
-    dull_tags: int = 0
-    drop_tags: int = 0
+    Count fields accept non-negative finite floats (while remaining fully
+    compatible with integer inputs) so weighted pairwise observations such as
+    ``100`` edges of weight ``0.01`` preserve exact effective mass (``1.0``).
+    """
+
+    wins: float = 0.0
+    losses: float = 0.0
+    ties: float = 0.0
+    great_tags: float = 0.0
+    keep_tags: float = 0.0
+    dull_tags: float = 0.0
+    drop_tags: float = 0.0
     consensus_weight: float = 1.0
-    confusing_wording_tags: int = 0
-    too_niche_tags: int = 0
-    too_obvious_tags: int = 0
-    forced_pairing_tags: int = 0
-    stale_odds_tags: int = 0
+    confusing_wording_tags: float = 0.0
+    too_niche_tags: float = 0.0
+    too_obvious_tags: float = 0.0
+    forced_pairing_tags: float = 0.0
+    stale_odds_tags: float = 0.0
     bradley_terry_score: Optional[float] = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "wins", _non_neg_int(self.wins))
-        object.__setattr__(self, "losses", _non_neg_int(self.losses))
-        object.__setattr__(self, "ties", _non_neg_int(self.ties))
-        object.__setattr__(self, "great_tags", _non_neg_int(self.great_tags))
-        object.__setattr__(self, "keep_tags", _non_neg_int(self.keep_tags))
-        object.__setattr__(self, "dull_tags", _non_neg_int(self.dull_tags))
-        object.__setattr__(self, "drop_tags", _non_neg_int(self.drop_tags))
+        object.__setattr__(self, "wins", _non_neg_float(self.wins))
+        object.__setattr__(self, "losses", _non_neg_float(self.losses))
+        object.__setattr__(self, "ties", _non_neg_float(self.ties))
+        object.__setattr__(self, "great_tags", _non_neg_float(self.great_tags))
+        object.__setattr__(self, "keep_tags", _non_neg_float(self.keep_tags))
+        object.__setattr__(self, "dull_tags", _non_neg_float(self.dull_tags))
+        object.__setattr__(self, "drop_tags", _non_neg_float(self.drop_tags))
         object.__setattr__(
             self,
             "consensus_weight",
             _non_neg_float(self.consensus_weight, max_value=MAX_CONSENSUS_WEIGHT),
         )
         object.__setattr__(
-            self, "confusing_wording_tags", _non_neg_int(self.confusing_wording_tags)
+            self,
+            "confusing_wording_tags",
+            _non_neg_float(self.confusing_wording_tags),
         )
-        object.__setattr__(self, "too_niche_tags", _non_neg_int(self.too_niche_tags))
-        object.__setattr__(self, "too_obvious_tags", _non_neg_int(self.too_obvious_tags))
+        object.__setattr__(self, "too_niche_tags", _non_neg_float(self.too_niche_tags))
         object.__setattr__(
-            self, "forced_pairing_tags", _non_neg_int(self.forced_pairing_tags)
+            self, "too_obvious_tags", _non_neg_float(self.too_obvious_tags)
         )
-        object.__setattr__(self, "stale_odds_tags", _non_neg_int(self.stale_odds_tags))
+        object.__setattr__(
+            self, "forced_pairing_tags", _non_neg_float(self.forced_pairing_tags)
+        )
+        object.__setattr__(self, "stale_odds_tags", _non_neg_float(self.stale_odds_tags))
         bt = self.bradley_terry_score
         if bt is not None:
             if isinstance(bt, bool):
@@ -340,39 +358,46 @@ class ArenaDuelCounts:
     def from_row(cls, row: Mapping[str, Any]) -> "ArenaDuelCounts":
         """Build from an aggregate mapping, ignoring unknown/PII keys."""
         return cls(
-            wins=row.get("wins", 0),
-            losses=row.get("losses", 0),
-            ties=row.get("ties", 0),
-            great_tags=row.get("great_tags", 0),
-            keep_tags=row.get("keep_tags", 0),
-            dull_tags=row.get("dull_tags", 0),
-            drop_tags=row.get("drop_tags", 0),
+            wins=row.get("wins", 0.0),
+            losses=row.get("losses", 0.0),
+            ties=row.get("ties", 0.0),
+            great_tags=row.get("great_tags", 0.0),
+            keep_tags=row.get("keep_tags", 0.0),
+            dull_tags=row.get("dull_tags", 0.0),
+            drop_tags=row.get("drop_tags", 0.0),
             consensus_weight=row.get("consensus_weight", 1.0),
-            confusing_wording_tags=row.get("confusing_wording_tags", 0),
-            too_niche_tags=row.get("too_niche_tags", 0),
-            too_obvious_tags=row.get("too_obvious_tags", 0),
-            forced_pairing_tags=row.get("forced_pairing_tags", 0),
-            stale_odds_tags=row.get("stale_odds_tags", 0),
+            confusing_wording_tags=row.get("confusing_wording_tags", 0.0),
+            too_niche_tags=row.get("too_niche_tags", 0.0),
+            too_obvious_tags=row.get("too_obvious_tags", 0.0),
+            forced_pairing_tags=row.get("forced_pairing_tags", 0.0),
+            stale_odds_tags=row.get("stale_odds_tags", 0.0),
             bradley_terry_score=row.get("bradley_terry_score"),
         )
 
     @property
-    def duel_total(self) -> int:
+    def duel_total(self) -> float:
         return self.wins + self.losses + self.ties
 
     @property
-    def verdict_tag_total(self) -> int:
+    def verdict_tag_total(self) -> float:
         return self.great_tags + self.keep_tags + self.dull_tags + self.drop_tags
 
 
 @dataclass(frozen=True)
 class ArenaDuelEdge:
-    """One anonymized pairwise duel observation between two item keys."""
+    """One anonymized pairwise duel observation between two item keys.
+
+    When ``evidence_id`` is provided, repeated observations sharing the same
+    ``evidence_id`` are deduplicated (first-seen wins) before fitting
+    Bradley-Terry scores or aggregating counts. ``evidence_id`` is never
+    emitted on :class:`BehavioralTasteProfile` or exported feature dicts.
+    """
 
     item_a: str
     item_b: str
     outcome: str
     weight: float = 1.0
+    evidence_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         item_a = str(self.item_a or "").strip()
@@ -391,10 +416,28 @@ class ArenaDuelEdge:
             raise ValueError(
                 f"ArenaDuelEdge weight must be finite and non-negative, got {self.weight!r}"
             )
+        ev_id: Optional[str] = None
+        if self.evidence_id is not None:
+            cleaned = str(self.evidence_id).strip()
+            ev_id = cleaned if cleaned else None
         object.__setattr__(self, "item_a", item_a)
         object.__setattr__(self, "item_b", item_b)
         object.__setattr__(self, "outcome", outcome)
         object.__setattr__(self, "weight", w)
+        object.__setattr__(self, "evidence_id", ev_id)
+
+
+def _dedupe_duel_edges(edges: Sequence[ArenaDuelEdge]) -> list[ArenaDuelEdge]:
+    """Deduplicate edges sharing a non-empty ``evidence_id`` (first-seen wins)."""
+    seen: set[str] = set()
+    out: list[ArenaDuelEdge] = []
+    for edge in edges:
+        if edge.evidence_id is not None:
+            if edge.evidence_id in seen:
+                continue
+            seen.add(edge.evidence_id)
+        out.append(edge)
+    return out
 
 
 # --- Bradley-Terry pairwise duel solver (pure Python, damped MM) ---
@@ -423,6 +466,7 @@ def fit_bradley_terry_scores(
     """
     if not edges:
         return {}
+    deduped_edges = _dedupe_duel_edges(edges)
     safe_prior = max(1e-6, _finite_float(prior_strength, BT_PRIOR_STRENGTH))
     alpha = 0.5 * safe_prior
     safe_damping = min(1.0, max(0.05, _finite_float(damping, BT_DAMPING)))
@@ -433,7 +477,7 @@ def fit_bradley_terry_scores(
     wins: dict[str, float] = {}
     pair_totals: dict[str, dict[str, float]] = {}
 
-    for edge in edges:
+    for edge in deduped_edges:
         a = edge.item_a
         b = edge.item_b
         w = edge.weight
@@ -509,46 +553,55 @@ def aggregate_arena_duel_counts(
     consensus_weight: float = 1.0,
     prior_strength: float = BT_PRIOR_STRENGTH,
 ) -> dict[str, ArenaDuelCounts]:
-    """Fold pairwise :class:`ArenaDuelEdge` records into per-item counts + BT scores."""
-    bt_scores = fit_bradley_terry_scores(edges, prior_strength=prior_strength)
+    """Fold pairwise :class:`ArenaDuelEdge` records into weighted counts + BT scores.
+
+    Accumulates ``edge.weight`` into ``wins``, ``losses``, ``ties``, and verdict
+    tags so that ``1`` win of weight ``1.0`` and ``100`` wins of weight ``0.01``
+    yield identical effective mass, Bradley-Terry scores, confidence, and rank
+    adjustments. Edges sharing a non-empty ``evidence_id`` are deduplicated
+    (first-seen wins) prior to fitting and counting.
+    """
+    deduped_edges = _dedupe_duel_edges(edges)
+    bt_scores = fit_bradley_terry_scores(deduped_edges, prior_strength=prior_strength)
     if not bt_scores:
         return {}
 
-    acc: dict[str, dict[str, int]] = {
+    acc: dict[str, dict[str, float]] = {
         key: {
-            "wins": 0,
-            "losses": 0,
-            "ties": 0,
-            "great_tags": 0,
-            "dull_tags": 0,
+            "wins": 0.0,
+            "losses": 0.0,
+            "ties": 0.0,
+            "great_tags": 0.0,
+            "dull_tags": 0.0,
         }
         for key in bt_scores
     }
 
-    for edge in edges:
+    for edge in deduped_edges:
         if edge.item_a == edge.item_b or edge.weight == 0.0:
             continue
+        w = edge.weight
         a_bucket = acc[edge.item_a]
         b_bucket = acc[edge.item_b]
         if edge.outcome == "a_better":
-            a_bucket["wins"] += 1
-            b_bucket["losses"] += 1
+            a_bucket["wins"] += w
+            b_bucket["losses"] += w
         elif edge.outcome == "b_better":
-            a_bucket["losses"] += 1
-            b_bucket["wins"] += 1
+            a_bucket["losses"] += w
+            b_bucket["wins"] += w
         elif edge.outcome == "both_great":
-            a_bucket["ties"] += 1
-            b_bucket["ties"] += 1
-            a_bucket["great_tags"] += 1
-            b_bucket["great_tags"] += 1
+            a_bucket["ties"] += w
+            b_bucket["ties"] += w
+            a_bucket["great_tags"] += w
+            b_bucket["great_tags"] += w
         elif edge.outcome == "both_dull":
-            a_bucket["ties"] += 1
-            b_bucket["ties"] += 1
-            a_bucket["dull_tags"] += 1
-            b_bucket["dull_tags"] += 1
+            a_bucket["ties"] += w
+            b_bucket["ties"] += w
+            a_bucket["dull_tags"] += w
+            b_bucket["dull_tags"] += w
         else:
-            a_bucket["ties"] += 1
-            b_bucket["ties"] += 1
+            a_bucket["ties"] += w
+            b_bucket["ties"] += w
 
     return {
         key: ArenaDuelCounts(
@@ -789,10 +842,14 @@ def _discover_stream_stats(
             "engage_rate": 0.0,
             "dismiss_rate": 0.0,
         }
-    explicit_actions = (
-        counts.likes + counts.pins + counts.dismisses + counts.detail_clicks
+    # likes and dismisses are mutually exclusive per impression, while pins and
+    # detail_clicks can overlap with likes/dismisses on the same impression.
+    min_unique_impressions = max(
+        counts.likes + counts.dismisses,
+        counts.pins,
+        counts.detail_clicks,
     )
-    eff_impressions = max(counts.impressions, explicit_actions)
+    eff_impressions = max(counts.impressions, min_unique_impressions)
     if eff_impressions <= 0:
         return {
             "pos": 0.0,
@@ -802,7 +859,7 @@ def _discover_stream_stats(
             "engage_rate": 0.0,
             "dismiss_rate": 0.0,
         }
-    passive_skips = max(0, eff_impressions - explicit_actions)
+    passive_skips = max(0, eff_impressions - min_unique_impressions)
     pos = (
         DISCOVER_LIKE_WEIGHT * counts.likes
         + DISCOVER_PIN_WEIGHT * counts.pins
@@ -859,37 +916,54 @@ def _arena_stream_stats(
     duel_total = counts.duel_total
     tag_total = counts.verdict_tag_total
 
-    if duel_total > 0:
+    duel_mean: Optional[float] = None
+    if duel_total > 0.0:
         if counts.bradley_terry_score is not None:
-            duel_pos_raw = counts.bradley_terry_score * duel_total
-            duel_neg_raw = (1.0 - counts.bradley_terry_score) * duel_total
+            duel_mean = counts.bradley_terry_score
             win_rate = counts.bradley_terry_score
         else:
-            duel_pos_raw = counts.wins + 0.5 * counts.ties
-            duel_neg_raw = counts.losses + 0.5 * counts.ties
-            win_rate = _clamp01(duel_pos_raw / float(duel_total))
-        duel_pos = duel_pos_raw * cw * ARENA_DUEL_STREAM_WEIGHT
-        duel_neg = duel_neg_raw * cw * ARENA_DUEL_STREAM_WEIGHT
+            duel_mean = _clamp01((counts.wins + 0.5 * counts.ties) / duel_total)
+            win_rate = duel_mean
     else:
-        duel_pos = 0.0
-        duel_neg = 0.0
         win_rate = NEUTRAL_SCORE
 
-    if tag_total > 0:
+    tag_mean: Optional[float] = None
+    if tag_total > 0.0:
         tag_pos_raw = (
             ARENA_TAG_POS_WEIGHTS["great"] * counts.great_tags
             + ARENA_TAG_POS_WEIGHTS["keep"] * counts.keep_tags
             + ARENA_TAG_POS_WEIGHTS["dull"] * counts.dull_tags
             + ARENA_TAG_POS_WEIGHTS["drop"] * counts.drop_tags
         )
-        tag_neg_raw = float(tag_total) - tag_pos_raw
-        tag_score = _clamp01(tag_pos_raw / float(tag_total))
-        tag_pos = tag_pos_raw * cw * ARENA_TAG_STREAM_WEIGHT
-        tag_neg = tag_neg_raw * cw * ARENA_TAG_STREAM_WEIGHT
+        tag_mean = _clamp01(tag_pos_raw / tag_total)
+        tag_score = tag_mean
     else:
-        tag_pos = 0.0
-        tag_neg = 0.0
         tag_score = NEUTRAL_SCORE
+
+    # Single-count effective mass: a draw tagged both_great/both_dull appears in
+    # both duel_total and tag_total, so effective mass is max(duel, tag) rather
+    # than their sum, and scores are blended by stream weight.
+    arena_mass = max(duel_total, tag_total) * cw
+    if duel_mean is not None and tag_mean is not None:
+        blend_denom = ARENA_DUEL_STREAM_WEIGHT + ARENA_TAG_STREAM_WEIGHT
+        blended_mean = _clamp01(
+            (
+                ARENA_DUEL_STREAM_WEIGHT * duel_mean
+                + ARENA_TAG_STREAM_WEIGHT * tag_mean
+            )
+            / blend_denom
+        )
+        pos = blended_mean * arena_mass
+        neg = (1.0 - blended_mean) * arena_mass
+    elif duel_mean is not None:
+        pos = duel_mean * arena_mass
+        neg = (1.0 - duel_mean) * arena_mass
+    elif tag_mean is not None:
+        pos = tag_mean * arena_mass
+        neg = (1.0 - tag_mean) * arena_mass
+    else:
+        pos = 0.0
+        neg = 0.0
 
     # Micro-tags separate interest vs craft defects cleanly.
     interest_issue_neg = (
@@ -901,10 +975,8 @@ def _arena_stream_stats(
         + counts.forced_pairing_tags * 0.85
     ) * cw
 
-    pos = duel_pos + tag_pos
-    neg = duel_neg + tag_neg
-    n_eff = pos + neg + interest_issue_neg + craft_issue_neg
-    if n_eff <= 0.0:
+    has_signal = (pos + neg + interest_issue_neg + craft_issue_neg) > 0.0
+    if not has_signal:
         return {
             "pos": 0.0,
             "neg": 0.0,
@@ -918,11 +990,15 @@ def _arena_stream_stats(
             "tag_score": NEUTRAL_SCORE,
         }
 
-    # Interest gets duel preference + verdict tags + interest micro-tags.
-    interest_pos = duel_pos + tag_pos
-    interest_neg = duel_neg + tag_neg + interest_issue_neg
-    # Craft gets positive verdict tags + craft micro-tags (and never dullness alone).
-    craft_pos = tag_pos
+    # Interest gets blended duel/verdict preference plus interest micro-tags.
+    interest_pos = pos
+    interest_neg = neg + interest_issue_neg
+    # Craft positive credit comes ONLY from genuinely positive verdict tags
+    # (great/keep) — never dull or drop — so both_dull stays neutral (0.5).
+    craft_pos = (
+        ARENA_TAG_POS_WEIGHTS["great"] * counts.great_tags
+        + ARENA_TAG_POS_WEIGHTS["keep"] * counts.keep_tags
+    ) * cw
     craft_neg = craft_issue_neg
 
     return {
@@ -937,6 +1013,39 @@ def _arena_stream_stats(
         "win_rate": win_rate,
         "tag_score": tag_score,
     }
+
+
+def _reason_flag_fires(
+    card_count: float,
+    card_total: float,
+    arena_count: float,
+    arena_denom: float,
+) -> bool:
+    """Monotone cross-stream warning check.
+
+    Fires when the card stream alone, the Arena stream alone, or the pooled
+    count over fixed active exposure ``(card_total + arena_denom)`` meets the
+    minimum count and share thresholds. Adding a complaint can never switch the
+    denominator from one stream to both and suppress an active warning.
+    """
+    card_hits = (
+        card_total > 0.0
+        and card_count >= FLAG_MIN_REASON_COUNT
+        and (card_count / card_total) >= FLAG_MIN_REASON_SHARE
+    )
+    arena_hits = (
+        arena_denom > 0.0
+        and arena_count >= FLAG_MIN_REASON_COUNT
+        and (arena_count / arena_denom) >= FLAG_MIN_REASON_SHARE
+    )
+    pooled_denom = card_total + arena_denom
+    pooled_count = card_count + arena_count
+    pooled_hits = (
+        pooled_denom > 0.0
+        and pooled_count >= FLAG_MIN_REASON_COUNT
+        and (pooled_count / pooled_denom) >= FLAG_MIN_REASON_SHARE
+    )
+    return card_hits or arena_hits or pooled_hits
 
 
 def _derive_writer_prompt_flags(
@@ -998,40 +1107,16 @@ def _derive_writer_prompt_flags(
     if boring_card or boring_arena or boring_discover:
         flags.append("avoid_boring")
 
-    # 2. Niche / unknown subject signal.
-    niche_count = unknown_subject + arena_too_niche
-    niche_denom = (card_total if unknown_subject else 0) + (
-        arena_denom if arena_too_niche else 0
-    )
-    if (
-        niche_denom > 0
-        and niche_count >= FLAG_MIN_REASON_COUNT
-        and (niche_count / niche_denom) >= FLAG_MIN_REASON_SHARE
-    ):
+    # 2. Niche / unknown subject signal (monotone across card + Arena streams).
+    if _reason_flag_fires(unknown_subject, card_total, arena_too_niche, arena_denom):
         flags.append("drop_niche_subject")
 
-    # 3. Too obvious signal.
-    obvious_count = too_obvious + arena_too_obvious
-    obvious_denom = (card_total if too_obvious else 0) + (
-        arena_denom if arena_too_obvious else 0
-    )
-    if (
-        obvious_denom > 0
-        and obvious_count >= FLAG_MIN_REASON_COUNT
-        and (obvious_count / obvious_denom) >= FLAG_MIN_REASON_SHARE
-    ):
+    # 3. Too obvious signal (monotone across card + Arena streams).
+    if _reason_flag_fires(too_obvious, card_total, arena_too_obvious, arena_denom):
         flags.append("avoid_obvious")
 
-    # 4. Confusing wording signal (craft issue, separate from boring).
-    confusing_count = confusing + arena_confusing
-    confusing_denom = (card_total if confusing else 0) + (
-        arena_denom if arena_confusing else 0
-    )
-    if (
-        confusing_denom > 0
-        and confusing_count >= FLAG_MIN_REASON_COUNT
-        and (confusing_count / confusing_denom) >= FLAG_MIN_REASON_SHARE
-    ):
+    # 4. Confusing wording signal (craft issue, separate from boring; monotone).
+    if _reason_flag_fires(confusing, card_total, arena_confusing, arena_denom):
         flags.append("clarify_wording")
 
     # 5. Difficulty calibration signal.
