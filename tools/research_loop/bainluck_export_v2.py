@@ -8,6 +8,7 @@ Strictly read-only (REPEATABLE READ READ ONLY + ROLLBACK, no database writes).
 
 from __future__ import annotations
 
+import argparse
 import csv
 import datetime
 import fcntl
@@ -708,10 +709,45 @@ def run_export(
     return result
 
 
-def main() -> None:
+def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Read-only Bain Luck PostgreSQL -> compressed SQLite exporter (v2)."
+    )
+    parser.add_argument(
+        "output_dir",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="Directory to write the snapshot archive and manifest.",
+    )
+    parser.add_argument(
+        "--promote-to",
+        type=Path,
+        default=None,
+        help="Directory to atomically promote verified current.manifest.json and archive.",
+    )
+    parser.add_argument(
+        "--app",
+        default="bainluck",
+        help="Heroku app name when --database-url is not provided.",
+    )
+    parser.add_argument(
+        "--database-url",
+        default=None,
+        help="Explicit PostgreSQL connection URL (read-only session enforced).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _parse_cli_args(argv)
     try:
-        out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else None
-        manifest = run_export(out_dir)
+        manifest = run_export(
+            args.output_dir,
+            app=args.app,
+            database_url=args.database_url,
+            promote_to=args.promote_to,
+        )
     except (RuntimeError, ValueError) as exc:
         msg = (
             str(exc)
@@ -724,6 +760,8 @@ def main() -> None:
             f"Export stopped ({type(exc).__name__}). Do not share credentials or terminal logs."
         )
     print(f"Saved {manifest['output_file']} and manifest.")
+    if manifest.get("promoted_manifest_file"):
+        print("Promoted verified snapshot to current.manifest.json.")
     print(
         f"{manifest['total_markets']:,} open markets, "
         f"{manifest['event_linked_markets']:,} linked to events, "

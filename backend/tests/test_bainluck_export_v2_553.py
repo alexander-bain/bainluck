@@ -26,6 +26,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import uuid
 from contextlib import closing
@@ -831,5 +832,283 @@ def test_real_postgres_export_prefers_open_interest_column_over_conflicting_meta
         assert atoms2[103]["lifetime_volume"] == 3_500_000_000.0
         assert atoms2[103]["rules_text"] == _MULTILINE_RULES
         assert atoms2[201]["open_interest"] is None
+    finally:
+        _run_psql(admin_url, f"DROP DATABASE IF EXISTS {db_name} WITH (FORCE);")
+
+
+def test_cli_main_promote_success_and_guards_against_bad_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Coordinator 7931241904: verified promotion works from main() and refuses bad runs."""
+    out_dir = tmp_path / "cli_out"
+    current_dir = tmp_path / "cli_current"
+    secret_url = "postgresql://user:super-secret-pass@127.0.0.1:5432/nonexistent"
+
+    def _export_for(as_of: str, *, corrupt: bool = False):
+        def _fake_export_csv(work: Path, *, app: str = "bainluck", database_url: str | None = None) -> Path:
+            assert database_url == secret_url
+            csv_path = work / "read.csv"
+            if corrupt:
+                csv_path.write_text("bad,header\n1,2\n", encoding="utf-8")
+                return csv_path
+            return _write_csv(csv_path, _rows_with_as_of(as_of))
+
+        return _fake_export_csv
+
+    # 1. Successful promoted run at 12:00Z (must not echo database_url).
+    monkeypatch.setattr(exp, "export_csv", _export_for("2020-01-15T12:00:00+00:00"))
+    exp.main(
+        [
+            str(out_dir),
+            "--promote-to",
+            str(current_dir),
+            "--database-url",
+            secret_url,
+        ]
+    )
+    captured = capsys.readouterr()
+    assert "Promoted verified snapshot to current.manifest.json." in captured.out
+    assert "super-secret-pass" not in captured.out
+    assert "super-secret-pass" not in captured.err
+
+    cur_manifest_path = current_dir / "current.manifest.json"
+    cur_manifest_bytes = cur_manifest_path.read_bytes()
+    cur_manifest = json.loads(cur_manifest_bytes.decode("utf-8"))
+    cur_archive_path = current_dir / cur_manifest["output_file"]
+    cur_archive_bytes = cur_archive_path.read_bytes()
+    assert exp.verify_snapshot_manifest(cur_archive_path, cur_manifest_path)["as_of_utc"] == (
+        "2020-01-15T12:00:00+00:00"
+    )
+
+    def _assert_prior_intact() -> None:
+        assert cur_manifest_path.read_bytes() == cur_manifest_bytes
+        assert cur_archive_path.read_bytes() == cur_archive_bytes
+        assert exp.verify_snapshot_manifest(cur_archive_path, cur_manifest_path)["as_of_utc"] == (
+            "2020-01-15T12:00:00+00:00"
+        )
+        assert list(current_dir.glob("*.tmp")) == []
+
+    # 2. Corrupt run exits non-zero and preserves the prior promoted pair.
+    monkeypatch.setattr(exp, "export_csv", _export_for("2020-01-15T13:00:00+00:00", corrupt=True))
+    with pytest.raises(SystemExit) as exc_corrupt:
+        exp.main([str(out_dir), "--promote-to", str(current_dir), "--database-url", secret_url])
+    assert exc_corrupt.value.code not in (None, 0)
+    _assert_prior_intact()
+
+    # 3. Interrupted run mid-promotion exits non-zero and preserves the prior promoted pair.
+    monkeypatch.setattr(exp, "export_csv", _export_for("2020-01-15T13:00:00+00:00"))
+    real_replace = exp.os.replace
+
+    def _interrupt_replace(src, dst):
+        if Path(dst).name == "current.manifest.json":
+            raise OSError("simulated interruption before manifest swap")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(exp.os, "replace", _interrupt_replace)
+    with pytest.raises(SystemExit) as exc_int:
+        exp.main([str(out_dir), "--promote-to", str(current_dir), "--database-url", secret_url])
+    assert exc_int.value.code not in (None, 0)
+    monkeypatch.setattr(exp.os, "replace", real_replace)
+    _assert_prior_intact()
+
+    # 4. Older (11:00Z) and equal-time (12:00Z) runs exit non-zero with no rollback.
+    for bad_ts in ("2020-01-15T11:00:00+00:00", "2020-01-15T12:00:00+00:00"):
+        monkeypatch.setattr(exp, "export_csv", _export_for(bad_ts))
+        with pytest.raises(SystemExit) as exc_ts:
+            exp.main([str(out_dir), "--promote-to", str(current_dir), "--database-url", secret_url])
+        assert exc_ts.value.code not in (None, 0)
+        _assert_prior_intact()
+
+
+def test_cli_main_overlapping_runs_leave_newest_matching_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Overlapping CLI main() calls never roll back or leave mismatched/partial files."""
+    out_older = tmp_path / "ov_older"
+    out_newer = tmp_path / "ov_newer"
+    current_dir = tmp_path / "ov_current"
+    barrier = threading.Barrier(2)
+    older_ts = "2020-01-15T12:01:00+00:00"
+    newer_ts = "2020-01-15T12:02:00+00:00"
+
+    def _fake_export_csv(work: Path, *, app: str = "bainluck", database_url: str | None = None) -> Path:
+        ts = newer_ts if database_url == "newer" else older_ts
+        csv_path = _write_csv(work / "read.csv", _rows_with_as_of(ts))
+        barrier.wait(timeout=5)
+        return csv_path
+
+    monkeypatch.setattr(exp, "export_csv", _fake_export_csv)
+
+    outcomes: dict[str, str] = {}
+
+    def _worker(tag: str, out_dir: Path) -> None:
+        try:
+            exp.main([str(out_dir), "--promote-to", str(current_dir), "--database-url", tag])
+            outcomes[tag] = "ok"
+        except SystemExit as exc:
+            outcomes[tag] = f"exit:{exc.code}"
+
+    t1 = threading.Thread(target=_worker, args=("older", out_older))
+    t2 = threading.Thread(target=_worker, args=("newer", out_newer))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+
+    # Newer MUST always succeed; older either commits first (ok) or loses the monotonic race (exit).
+    assert outcomes["newer"] == "ok", outcomes
+    assert outcomes["older"] == "ok" or outcomes["older"].startswith("exit:"), outcomes
+
+    cur_manifest_path = current_dir / "current.manifest.json"
+    cur_manifest = json.loads(cur_manifest_path.read_text(encoding="utf-8"))
+    assert cur_manifest["as_of_utc"] == newer_ts
+    assert exp.verify_snapshot_manifest(current_dir / cur_manifest["output_file"], cur_manifest_path)[
+        "as_of_utc"
+    ] == newer_ts
+    assert list(current_dir.glob("*.tmp")) == []
+
+    # Same-second race: exactly one succeeds and the pair stays intact & verified.
+    current_same = tmp_path / "ov_same"
+    barrier_same = threading.Barrier(2)
+
+    def _fake_export_same(work: Path, *, app: str = "bainluck", database_url: str | None = None) -> Path:
+        csv_path = _write_csv(work / "read.csv", _rows_with_as_of(newer_ts))
+        barrier_same.wait(timeout=5)
+        return csv_path
+
+    monkeypatch.setattr(exp, "export_csv", _fake_export_same)
+    same_outcomes: dict[str, str] = {}
+
+    def _worker_same(tag: str, out_dir: Path) -> None:
+        try:
+            exp.main([str(out_dir), "--promote-to", str(current_same), "--database-url", tag])
+            same_outcomes[tag] = "ok"
+        except SystemExit as exc:
+            same_outcomes[tag] = f"exit:{exc.code}"
+
+    s1 = threading.Thread(target=_worker_same, args=("a", tmp_path / "same_a"))
+    s2 = threading.Thread(target=_worker_same, args=("b", tmp_path / "same_b"))
+    s1.start()
+    s2.start()
+    s1.join(timeout=10)
+    s2.join(timeout=10)
+    assert sorted(v == "ok" for v in same_outcomes.values()) == [False, True], same_outcomes
+    same_manifest_path = current_same / "current.manifest.json"
+    same_manifest = json.loads(same_manifest_path.read_text(encoding="utf-8"))
+    assert exp.verify_snapshot_manifest(
+        current_same / same_manifest["output_file"], same_manifest_path
+    )["as_of_utc"] == newer_ts
+    assert list(current_same.glob("*.tmp")) == []
+
+
+def test_real_postgres_cli_subprocess_promotes_and_refuses_equal_rerun(tmp_path: Path) -> None:
+    """Subprocess entrypoint promotes a verified snapshot from local PostgreSQL."""
+    if not shutil.which("psql"):
+        pytest.skip("psql client not available")
+
+    admin_url = os.environ.get("TEST_PG_ADMIN_URL", "postgresql:///postgres")
+    probe = subprocess.run(
+        ["psql", "--no-psqlrc", "--dbname", admin_url, "-c", "SELECT 1"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+        check=False,
+    )
+    if probe.returncode != 0:
+        pytest.skip("local PostgreSQL server not reachable")
+
+    db_name = f"test_export_cli_553_{uuid.uuid4().hex[:12]}"
+    base_prefix = admin_url.rsplit("/", 1)[0]
+    db_url = f"{base_prefix}/{db_name}"
+
+    def _run_psql(url: str, sql: str) -> None:
+        res = subprocess.run(
+            ["psql", "--no-psqlrc", "-v", "ON_ERROR_STOP=1", "--dbname", url],
+            input=sql.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=30,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr.decode("utf-8", errors="replace")
+
+    _run_psql(admin_url, f"CREATE DATABASE {db_name};")
+    try:
+        _run_psql(
+            db_url,
+            f"""
+            CREATE TABLE futures_markets (
+              id INTEGER PRIMARY KEY,
+              source VARCHAR(50) NOT NULL,
+              external_id VARCHAR(200) NOT NULL,
+              event_id INTEGER NULL,
+              name VARCHAR(300) NOT NULL,
+              description TEXT NULL,
+              category VARCHAR(50) NOT NULL,
+              llm_sport_category VARCHAR(50) NULL,
+              market_type VARCHAR(30) NULL,
+              group_id VARCHAR(200) NULL,
+              mutually_exclusive BOOLEAN NOT NULL,
+              status VARCHAR(20) NOT NULL,
+              resolution_date TIMESTAMPTZ NULL,
+              updated_at TIMESTAMPTZ NOT NULL,
+              volume_24h BIGINT NULL,
+              volume_updated_at TIMESTAMPTZ NULL,
+              volume BIGINT NULL,
+              open_interest INTEGER NULL,
+              market_metadata JSONB NULL,
+              created_at TIMESTAMPTZ NOT NULL
+            );
+            CREATE TABLE futures_outcomes (
+              id INTEGER PRIMARY KEY,
+              market_id INTEGER NOT NULL REFERENCES futures_markets(id),
+              external_id VARCHAR(200) NOT NULL,
+              name VARCHAR(300) NOT NULL,
+              current_probability NUMERIC(7,6) NULL,
+              last_updated TIMESTAMPTZ NOT NULL,
+              is_winner BOOLEAN NULL,
+              resolution_source VARCHAR(30) NULL
+            );
+            INSERT INTO futures_markets VALUES
+              (501, 'kalshi', 'K-CLI-501', NULL, 'Will Team Zeta win?', 'Rules text', 'championship', 'hockey', 'claim', 'grp-501', true, 'open', '{_RES_DATE}', '{_UPDATED_AT}', 100, '{_UPDATED_AT}', 5000, 42, '{{"open_interest": 9999}}'::jsonb, '{_CREATED_AT}');
+            INSERT INTO futures_outcomes VALUES
+              (5001, 501, 'K-CLI-501-YES', 'Yes', 0.550000, '{_UPDATED_AT}', false, NULL),
+              (5002, 501, 'K-CLI-501-NO', 'No', 0.450000, '{_UPDATED_AT}', false, NULL);
+            """,
+        )
+        repo_root = Path(__file__).resolve().parents[2]
+        out_dir = tmp_path / "sub_out"
+        cur_dir = tmp_path / "sub_cur"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "tools.research_loop.bainluck_export_v2",
+                str(out_dir),
+                "--promote-to",
+                str(cur_dir),
+                "--database-url",
+                db_url,
+            ],
+            cwd=str(repo_root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "Promoted verified snapshot to current.manifest.json." in proc.stdout
+        assert db_url not in proc.stdout
+        assert db_url not in proc.stderr
+
+        manifest_path = cur_dir / "current.manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert manifest["total_markets"] == 1
+        assert manifest["total_outcomes"] == 2
+        assert manifest["markets_with_open_interest"] == 1
+        verified = exp.verify_snapshot_manifest(cur_dir / manifest["output_file"], manifest_path)
+        assert verified["total_markets"] == 1
     finally:
         _run_psql(admin_url, f"DROP DATABASE IF EXISTS {db_name} WITH (FORCE);")
